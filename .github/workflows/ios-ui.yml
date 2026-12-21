@@ -51,6 +51,7 @@ jobs:
                      for key, rows in devices.items() if ".iOS-" in key
                      for d in rows if d["name"].startswith("iPhone")]
           print(max(options)[1])')
+          xcrun simctl bootstatus "$phone" -b
           xcodebuild -project XauXatNext.xcodeproj -scheme XauXatNext -configuration Debug \
             -destination "platform=iOS Simulator,id=$phone" -derivedDataPath "$RUNNER_TEMP/DerivedData" \
             -parallel-testing-enabled NO -resultBundlePath "$RUNNER_TEMP/UI.xcresult" test-without-building
