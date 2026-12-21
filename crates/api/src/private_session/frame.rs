@@ -115,6 +115,16 @@ impl Session {
         frame: &[u8],
         expected: Option<&[u8]>,
     ) -> Result<Vec<u8>> {
+        self.open_checked(kind, frame, expected, Ok)
+    }
+
+    pub(crate) fn open_checked<T>(
+        &mut self,
+        kind: Body,
+        frame: &[u8],
+        expected: Option<&[u8]>,
+        validate: impl FnOnce(Vec<u8>) -> Result<T>,
+    ) -> Result<T> {
         if frame.len() != 2 + SEALED_HEADER + 16 + kind.size()
             || frame[..2] != (SEALED_HEADER as u16).to_be_bytes()
         {
@@ -142,6 +152,7 @@ impl Session {
                 Ok(bytes) => {
                     let fields = Header::parse(&bytes)?;
                     let (next, plaintext) = open_body(rx, &fields)?;
+                    let plaintext = validate(plaintext)?;
                     rx.advance(next);
                     return Ok(plaintext);
                 }
@@ -160,6 +171,7 @@ impl Session {
         let (middle, ck, next_receive) = step(&self.root, &self.own, &fields.dh, ss.as_ref())?;
         let mut rx = Chain::new(self.next_receive.clone(), ck);
         let (next, plaintext) = open_body(&rx, &fields)?;
+        let plaintext = validate(plaintext)?;
         rx.advance(next);
         let own = fresh()?;
         let (ct, out_ss) = fields.peer.encapsulate(&mut rng()?);

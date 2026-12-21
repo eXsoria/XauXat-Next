@@ -116,7 +116,7 @@ fn object<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Result<T, TextError> 
     serde_json::from_slice(bytes).map_err(|_| TextError::Invalid)
 }
 
-fn version(v: &str) -> Result<(), TextError> {
+pub(crate) fn version(v: &str) -> Result<(), TextError> {
     let (min, max) = v.split_once('-').unwrap_or((v, v));
     let parse = |s: &str| {
         if s.starts_with('0') || !s.bytes().all(|b| b.is_ascii_digit()) {

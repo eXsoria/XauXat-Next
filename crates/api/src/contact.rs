@@ -1,0 +1,362 @@
+//! Single-use SimpleX duplex invitations for pre-secured messaging queues.
+//! The caller must first verify SKEY and the outer ClientMsg layer. This
+//! module never fetches a host or discloses a profile to an unknown router.
+use crate::{
+    agent::{self, Reference},
+    chat::Dispatch,
+    private_session::{Body, Offer, Proposal, Session},
+};
+use base64::{Engine, engine::general_purpose::URL_SAFE};
+use serde::Deserialize;
+use sha2::{Digest, Sha256};
+use xauxat_domain::invitation::{self, Invitation};
+pub use xauxat_domain::invitation::{KnownRouter, Queue, Router};
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Error {
+    Invalid,
+    UnknownRouter,
+    Unsupported,
+    Encryption,
+    Sequence,
+}
+type Result<T> = std::result::Result<T, Error>;
+const JOIN: &[u8] = b"\0\x08C1";
+const CONFIRM: &[u8] = b"\0\x08C0";
+const MESSAGE: &[u8] = b"\0\x08M";
+const DER: &[u8] = &[0x30, 0x2a, 0x30, 5, 6, 3, 0x2b, 0x65, 0x6e, 3, 0x21, 0];
+
+fn check(q: &Queue, known: &[KnownRouter<'_>]) -> Result<()> {
+    let r = &q.router;
+    if q.client_version != 4
+        || !q.sender_can_secure
+        || !q.recipient_spki.starts_with(DER)
+        || q.recipient_spki[12..] == [0; 32]
+    {
+        return Err(Error::Unsupported);
+    }
+    if r.port == 0
+        || !r.onion.strip_suffix(".onion").is_some_and(|s| {
+            s.len() == 56
+                && s.bytes()
+                    .all(|c| c.is_ascii_lowercase() || matches!(c, b'2'..=b'7'))
+        })
+        || !known
+            .iter()
+            .any(|k| k.onion == r.onion && k.port == r.port && k.fingerprint == r.fingerprint)
+    {
+        return Err(Error::UnknownRouter);
+    }
+    Ok(())
+}
+fn quote(s: &str) -> String {
+    use std::fmt::Write;
+    let mut out = String::new();
+    for b in s.bytes() {
+        if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) {
+            out.push(b as char)
+        } else {
+            write!(out, "%{b:02X}").unwrap()
+        }
+    }
+    out
+}
+fn checked_name(s: &str) -> Result<&str> {
+    if s.trim() != s
+        || s.is_empty()
+        || s.len() > 128
+        || s.chars()
+            .any(|c| c.is_control() || matches!(c,'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}'))
+    {
+        Err(Error::Invalid)
+    } else {
+        Ok(s)
+    }
+}
+fn profile(name: &str) -> Result<Vec<u8>> {
+    let name = checked_name(name)?;
+    serde_json::to_vec(&serde_json::json!({"v":"1","event":"x.info","params":{"profile":{"displayName":name,"fullName":""}}})).map_err(|_|Error::Invalid)
+}
+fn read_profile(data: &[u8]) -> Result<String> {
+    #[derive(Deserialize)]
+    struct Info {
+        v: String,
+        event: String,
+        params: Params,
+    }
+    #[derive(Deserialize)]
+    struct Params {
+        profile: Profile,
+    }
+    #[derive(Deserialize)]
+    struct Profile {
+        #[serde(rename = "displayName")]
+        name: String,
+    }
+    let info: Info = serde_json::from_slice(data).map_err(|_| Error::Invalid)?;
+    if info.event != "x.info" || crate::chat::version(&info.v).is_err() {
+        return Err(Error::Unsupported);
+    }
+    checked_name(&info.params.profile.name)?;
+    Ok(info.params.profile.name)
+}
+fn first(data: &[u8]) -> Result<Reference> {
+    Reference::from_stored(1, Sha256::digest(data).into()).map_err(|_| Error::Invalid)
+}
+fn short(out: &mut Vec<u8>, s: &[u8]) {
+    out.push(u8::try_from(s.len()).expect("validated queue field"));
+    out.extend(s);
+}
+fn duplex(q: &Queue, name: &str) -> Result<Vec<u8>> {
+    let mut out = b"D\x01\0\x04\x01".to_vec();
+    short(&mut out, q.router.onion.as_bytes());
+    short(&mut out, q.router.port.to_string().as_bytes());
+    short(&mut out, &q.router.fingerprint);
+    short(&mut out, &q.sender_id);
+    short(&mut out, &q.recipient_spki);
+    out.push(b'M');
+    out.extend(profile(name)?);
+    Ok(out)
+}
+fn field<'a>(input: &mut &'a [u8]) -> Result<&'a [u8]> {
+    let n = input.split_off_first().ok_or(Error::Invalid)?;
+    input.split_off(..*n as usize).ok_or(Error::Invalid)
+}
+fn read_duplex(data: &[u8], known: &[KnownRouter<'_>]) -> Result<(Queue, String)> {
+    let mut d = data
+        .strip_prefix(b"D\x01\0\x04\x01")
+        .ok_or(Error::Unsupported)?;
+    let onion = std::str::from_utf8(field(&mut d)?)
+        .map_err(|_| Error::Invalid)?
+        .to_owned();
+    let port = std::str::from_utf8(field(&mut d)?)
+        .map_err(|_| Error::Invalid)?
+        .parse()
+        .map_err(|_| Error::Invalid)?;
+    let fingerprint = field(&mut d)?.try_into().map_err(|_| Error::Invalid)?;
+    let sender_id = field(&mut d)?.try_into().map_err(|_| Error::Invalid)?;
+    let recipient_spki = field(&mut d)?.try_into().map_err(|_| Error::Invalid)?;
+    let q = Queue {
+        router: Router {
+            onion,
+            port,
+            fingerprint,
+        },
+        sender_id,
+        recipient_spki,
+        client_version: 4,
+        sender_can_secure: true,
+    };
+    check(&q, known)?;
+    Ok((
+        q,
+        read_profile(d.strip_prefix(b"M").ok_or(Error::Unsupported)?)?,
+    ))
+}
+
+pub struct Invite(Option<Offer>);
+pub struct Joining {
+    session: Option<Session>,
+    sent: Reference,
+}
+pub struct Accepted {
+    session: Option<Session>,
+    received: Reference,
+    queue: Queue,
+    name: String,
+}
+pub struct Contact {
+    session: Session,
+    sent: Reference,
+    received: Reference,
+    name: String,
+}
+impl Invite {
+    /// Share the returned link only out of band with the intended peer.
+    pub fn create(q: &Queue, known: &[KnownRouter<'_>]) -> Result<(Self, String)> {
+        check(q, known)?;
+        let (secret, p) = Offer::create().map_err(|_| Error::Encryption)?;
+        let r = &q.router;
+        let smp = format!(
+            "smp://{}@{}:{}/{}#/?v=4&dh={}&q=m",
+            URL_SAFE.encode(r.fingerprint),
+            r.onion,
+            r.port,
+            URL_SAFE.encode(q.sender_id),
+            quote(&URL_SAFE.encode(q.recipient_spki))
+        );
+        let e2e = format!(
+            "v=3&x3dh={},{}&kem_key={}",
+            URL_SAFE.encode(p.dh[0]),
+            URL_SAFE.encode(p.dh[1]),
+            URL_SAFE.encode(p.kem.as_ref())
+        );
+        let link = format!(
+            "simplex:/invitation#/?v=8&smp={}&e2e={}",
+            quote(&smp),
+            quote(&e2e)
+        );
+        Ok((Self(Some(secret)), link))
+    }
+
+    /// An authenticated first contact spends this invitation, including
+    /// when the peer supplies an unsupported profile or an untrusted queue.
+    pub fn receive(&mut self, bytes: &[u8], known: &[KnownRouter<'_>]) -> Result<Accepted> {
+        let rest = bytes.strip_prefix(JOIN).ok_or(Error::Invalid)?;
+        let (params, sealed) = rest.split_at_checked(2343).ok_or(Error::Invalid)?;
+        let (session, plain) =
+            Offer::accept(&mut self.0, params, sealed).map_err(|_| Error::Encryption)?;
+        let (queue, name) = read_duplex(&plain, known)?;
+        Ok(Accepted {
+            session: Some(session),
+            received: first(&plain)?,
+            queue,
+            name,
+        })
+    }
+}
+impl Joining {
+    /// The caller retains the exact ciphertext until confirmed by SMP.
+    pub fn start(
+        link: &str,
+        reply: &Queue,
+        name: &str,
+        known: &[KnownRouter<'_>],
+    ) -> Result<(Self, Queue, Vec<u8>)> {
+        check(reply, known)?;
+        let Invitation::Full(mut full) =
+            invitation::parse(link, known).map_err(|_| Error::Invalid)?
+        else {
+            return Err(Error::Unsupported);
+        };
+        if full.agent_version != 8 || full.queues.len() != 1 || full.client_data.is_some() {
+            return Err(Error::Unsupported);
+        }
+        let target = full.queues.pop().ok_or(Error::Invalid)?;
+        check(&target, known)?;
+        if target.router.fingerprint == reply.router.fingerprint
+            && target.sender_id == reply.sender_id
+        {
+            return Err(Error::Invalid);
+        }
+        let info = duplex(reply, name)?;
+        let (parameters, mut session) = Proposal::from_invitation(&full)
+            .and_then(|p| p.join())
+            .map_err(|_| Error::Encryption)?;
+        let mut bytes = JOIN.to_vec();
+        bytes.extend(parameters);
+        bytes.extend(
+            session
+                .seal(Body::Confirmation, &info)
+                .map_err(|_| Error::Encryption)?,
+        );
+        Ok((
+            Self {
+                session: Some(session),
+                sent: first(&info)?,
+            },
+            target,
+            bytes,
+        ))
+    }
+    pub fn finish(&mut self, bytes: &[u8]) -> Result<Contact> {
+        let session = self.session.as_mut().ok_or(Error::Sequence)?;
+        let (name, received) = session
+            .open_checked(
+                Body::Confirmation,
+                bytes.strip_prefix(CONFIRM).ok_or(Error::Invalid)?,
+                None,
+                |plain| {
+                    let invalid = || crate::private_session::Error::Invalid;
+                    let name = read_profile(plain.strip_prefix(b"I").ok_or_else(invalid)?)
+                        .map_err(|_| invalid())?;
+                    Ok((name, first(&plain).map_err(|_| invalid())?))
+                },
+            )
+            .map_err(|_| Error::Encryption)?;
+        Ok(Contact {
+            session: self.session.take().ok_or(Error::Sequence)?,
+            sent: self.sent,
+            received,
+            name,
+        })
+    }
+}
+impl Accepted {
+    pub fn peer_name(&self) -> &str {
+        &self.name
+    }
+    pub fn reply_queue(&self) -> &Queue {
+        &self.queue
+    }
+    /// Call after explicit user acceptance and a successful SKEY on the reply queue.
+    pub fn confirm(&mut self, name: &str) -> Result<(Contact, Vec<u8>)> {
+        let mut info = vec![b'I'];
+        info.extend(profile(name)?);
+        let mut bytes = CONFIRM.to_vec();
+        bytes.extend(
+            self.session
+                .as_mut()
+                .ok_or(Error::Sequence)?
+                .seal(Body::Confirmation, &info)
+                .map_err(|_| Error::Encryption)?,
+        );
+        Ok((
+            Contact {
+                session: self.session.take().ok_or(Error::Sequence)?,
+                sent: first(&info)?,
+                received: self.received,
+                name: self.name.clone(),
+            },
+            bytes,
+        ))
+    }
+}
+
+#[test]
+fn profile_version_ranges() {
+    for (v, valid) in [("1-19", true), ("2-19", false), ("1-0", false)] {
+        let data =
+            serde_json::json!({"v":v,"event":"x.info","params":{"profile":{"displayName":"A"}}});
+        assert_eq!(read_profile(data.to_string().as_bytes()).is_ok(), valid);
+    }
+}
+impl Contact {
+    pub fn peer_name(&self) -> &str {
+        &self.name
+    }
+    fn seal(&mut self, out: agent::Outgoing) -> Result<(Reference, Vec<u8>)> {
+        let mut bytes = MESSAGE.to_vec();
+        bytes.extend(
+            self.session
+                .seal(Body::Message, &out.plaintext)
+                .map_err(|_| Error::Encryption)?,
+        );
+        self.sent = out.reference;
+        Ok((self.sent, bytes))
+    }
+    pub fn text(&mut self, dispatch: &Dispatch) -> Result<(Reference, Vec<u8>)> {
+        self.seal(agent::text(Some(self.sent), dispatch).map_err(|_| Error::Invalid)?)
+    }
+    pub fn receipt(&mut self, received: Reference) -> Result<Vec<u8>> {
+        let out = agent::receipts(Some(self.sent), &[received]).map_err(|_| Error::Invalid)?;
+        self.seal(out).map(|p| p.1)
+    }
+    /// Use a staged state. Discard the stage on errors and commit the new
+    /// session with its history before sending an ACK or a delivery receipt.
+    pub fn receive(&mut self, bytes: &[u8]) -> Result<agent::Incoming> {
+        let sealed = bytes.strip_prefix(MESSAGE).ok_or(Error::Invalid)?;
+        let plain = self
+            .session
+            .open(Body::Message, sealed)
+            .map_err(|_| Error::Encryption)?;
+        let incoming =
+            agent::decode_authenticated(&plain, Some(self.received)).map_err(|_| Error::Invalid)?;
+        if incoming.order != agent::Order::Next || matches!(incoming.content, agent::Content::Hello)
+        {
+            return Err(Error::Sequence);
+        }
+        self.received = incoming.reference;
+        Ok(incoming)
+    }
+}
