@@ -122,8 +122,11 @@ class Operator:
         return self.chain + large(signed)
 
     def entry(self):
-        return {"onion": self.host.decode(), "port": 5223,
-                "pin": base64.urlsafe_b64encode(self.pin).decode()}
+        entry = {"onion": self.host.decode(), "port": 5223,
+                 "pin": base64.urlsafe_b64encode(self.pin).decode()}
+        if self.host.startswith(b"c"):
+            entry["password"] = "lab-c"
+        return entry
 
 
 def read(stream, n):
@@ -256,7 +259,18 @@ class Broker(socketserver.BaseRequestHandler):
         host, rest = split(req.body[6:])
         destination = self.server.operators[host]
         assert destination != proxy
-        assert rest == short(b"5223") + short(destination.pin) + b"0"
+        auth = b"1" + short(b"lab-c") if proxy.host.startswith(b"c") else b"0"
+        assert rest == short(b"5223") + short(destination.pin) + auth
+        self.server.attempts.append(proxy.host[:1])
+        if self.server.replace_route:
+            device = self.server.replace_route
+            self.server.replace_route = None
+            assert device.dll.xau_v3_route(device.handle, 1, self.server.server_address[1]) == 0
+            return
+        if self.server.reject:
+            self.server.reject -= 1
+            ch.send(req.corr, b"", b"ERR PROXY NO_SESSION")
+            return
         binding = secrets.token_bytes(32)
         key = X25519PrivateKey.generate()
         identity = destination.identity(key)
@@ -293,7 +307,13 @@ class Network(socketserver.ThreadingTCPServer):
     def __init__(self):
         # TCPServer binds the supplied numeric address, no external listener.
         super().__init__(("127.0.0.1", 0), Broker)
-        self.operators = {op.host: op for op in (Operator(b"a"), Operator(b"b"))}
+        self.storage = [Operator(b"a"), Operator(b"b")]
+        self.operators = {op.host: op for op in self.storage + [
+            Operator(b"c"), Operator(b"d"), Operator(b"e")
+        ]}
+        self.attempts = []
+        self.reject = 0
+        self.replace_route = None
         self.errors = queue.Queue()
         self.acked = queue.Queue()
         self.drop_ack = False
@@ -325,7 +345,9 @@ class Device:
         self.dll, self.network = dll, network
         folder.mkdir()
         entries = [op.entry() for op in network.operators.values()]
-        config = json.dumps({"enabled": True, "routers": entries[::-1] if reverse else entries})
+        if reverse:
+            entries[:2] = entries[:2][::-1]
+        config = json.dumps({"enabled": True, "routers": entries})
         self.args = (str(folder).encode(), secrets.token_bytes(32), secrets.token_bytes(48), config.encode())
         self.buffer = ctypes.create_string_buffer(8 * 1024 * 1024)
         self.handle = None
@@ -373,7 +395,18 @@ def exercise(a, b, network):
     b.call("join", link=invite["link"], name="Bruno\u202e", expect=-1)
     assert sum(len(op.queues) for op in network.operators.values()) == 2
     b.call("join", link=invite["link"], name="Bruno")
+    network.replace_route = b
+    b.call("flush", expect=-9)
+    assert network.attempts == [b"b"]
+    network.attempts.clear()
+    network.reject = 3
+    b.call("flush", expect=-10)
+    assert network.attempts == [b"b", b"c", b"d"]
+    network.attempts.clear()
+    network.reject = 1
     assert b.call("flush") == 1
+    assert network.attempts == [b"b", b"c"]
+    print("OK cancelled stale PRXY, capped attempts and alternate proxy with its own credential")
     assert b.call("snapshot")["phase"] == "joining"
     a.open()
     a.receive()
@@ -386,7 +419,7 @@ def exercise(a, b, network):
         assert snapshot["phase"] == "active" and snapshot["name"] == name
     print("OK duplex invitation, consent and paired restart")
     # An authenticated QUOTA notification must not permanently block SUB.
-    for op in network.operators.values():
+    for op in network.storage:
         mailbox = next(iter(op.queues.values()))
         marker = secrets.token_bytes(24)
         payload = b"QUOTA " + int(time.time()).to_bytes(8, "big")
@@ -404,7 +437,9 @@ def exercise(a, b, network):
     a.call("enqueue", text=text)
     assert a.rows() == [(text, 1)]
     network.drop_pres = True
+    network.attempts.clear()
     a.call("flush", expect=-8)
+    assert network.attempts == [b"a"]
     a.close()
     a.open()
     assert a.rows() == [(text, 3)]
@@ -434,7 +469,7 @@ def exercise(a, b, network):
     assert a.call("flush") == 1
     b.receive()
     assert b.rows() == [(text, 0), (answer, 6)]
-    for op in network.operators.values():
+    for op in network.storage:
         assert len(op.queues) == 2 and not any(q.pending for q in op.queues.values())
     print("OK asynchronous encrypted reply and receipt through distinct synthetic relays")
     assert b.dll.xau_v3_route(b.handle, 0, 0) == 0

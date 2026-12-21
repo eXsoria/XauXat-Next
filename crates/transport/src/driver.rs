@@ -1,7 +1,7 @@
 //! Blocking SMP worker API. An external lifecycle owner revokes the Tor
 //! gate without acquiring a worker lock. No public socket or plain SEND.
 use crate::{
-    TorGate,
+    Dial, TorGate,
     block_cipher::ClientCipher,
     smp::{
         self, Request, Response,
@@ -51,6 +51,9 @@ impl Worker {
             .map_err(|_| Failure::Unavailable)?
             .prepare_tunnel(&router.onion, router.port, TIME)
             .map_err(|_| Failure::Unavailable)?;
+        self.connect(router, dial)
+    }
+    fn connect(&self, router: &Router, dial: Dial) -> Result<Connection> {
         let result = dial.run();
         let tunnel = self
             .0
@@ -91,7 +94,54 @@ impl Worker {
         {
             return Err(Failure::Invalid);
         }
-        let mut c = self.dial(proxy)?;
+        self.relay_candidates([(proxy, password)], destination)
+    }
+    /// Try up to three distinct entries from the trusted operator directory.
+    /// Only setup can fail over. No SKEY or SEND is issued until this returns.
+    pub fn relay_candidates<'a>(
+        &self,
+        proxies: impl IntoIterator<Item = (&'a Router, Option<&'a [u8]>)>,
+        destination: &Router,
+    ) -> Result<Outbox> {
+        let current = self
+            .0
+            .lock()
+            .map_err(|_| Failure::Unavailable)?
+            .listener()
+            .map_err(|_| Failure::Unavailable)?
+            .still_valid();
+        let mut last = Failure::Invalid;
+        for (proxy, password) in proxies
+            .into_iter()
+            .filter(|(p, _)| {
+                p.fingerprint != destination.fingerprint
+                    && !p.onion.eq_ignore_ascii_case(&destination.onion)
+            })
+            .take(3)
+        {
+            let dial = {
+                let gate = self.0.lock().map_err(|_| Failure::Unavailable)?;
+                if !current() {
+                    return Err(Failure::Unavailable);
+                }
+                gate.prepare_tunnel(&proxy.onion, proxy.port, TIME)
+                    .map_err(|_| Failure::Unavailable)?
+            };
+            match self.open_relay(dial, proxy, password, destination) {
+                Err(e @ (Failure::Disconnected | Failure::Rejected)) => last = e,
+                result => return result,
+            }
+        }
+        Err(last)
+    }
+    fn open_relay(
+        &self,
+        dial: Dial,
+        proxy: &Router,
+        password: Option<&[u8]>,
+        destination: &Router,
+    ) -> Result<Outbox> {
+        let mut c = self.connect(proxy, dial)?;
         let hello = Pending::start(c.session(), destination, password)?;
         let bytes = exchange(&mut c, hello.request())?;
         let route = hello.accept(&one(&c, &bytes)?)?;
@@ -212,6 +262,24 @@ mod tests {
         ));
         assert!(matches!(
             worker.create_queue(&a, None),
+            Err(Failure::Unavailable)
+        ));
+    }
+    #[test]
+    fn relay_selection_cannot_switch_to_a_replacement_route() {
+        let owner = Arc::new(Mutex::new(TorGate::default()));
+        let worker = Worker::new(owner.clone());
+        let validate = || {
+            let mut gate = owner.lock().unwrap();
+            gate.path_changed(crate::Path::Wifi);
+            let token = gate.begin_validation().unwrap();
+            gate.finish_validation(token, Some(9050)).unwrap();
+        };
+        validate();
+        let proxy = router('b', 2);
+        let candidates = [(&proxy, None)].into_iter().inspect(|_| validate());
+        assert!(matches!(
+            worker.relay_candidates(candidates, &router('a', 1)),
             Err(Failure::Unavailable)
         ));
     }
