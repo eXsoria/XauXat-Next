@@ -4,9 +4,11 @@
 
 ## Desenvolvimento privado e acesso à rede
 
+Consultar o [dossiê de materiais, operadores e fontes por versão](LICENCAS.md) para a triagem de origem, o percurso de laboratório isolado e os cenários de aceitação de P01 e P17.
+
 O repositório mantém-se privado. A visibilidade do GitHub e as obrigações de licenciamento têm de ser tratadas em separado. O objetivo é um cliente open source. A proposta inicial é AGPLv3, sujeita à análise de origem e dependências da [issue 3](https://github.com/eXsoria/XauXat-Next/issues/3). A licença final do projeto ainda não foi adotada.
 
-- Antes de usar operadores predefinidos, verificar as [condições para clientes de terceiros](https://simplex.chat/privacy/). Estas exigem disponibilizar código sob licença aberta através da interface, mesmo para uma implementação independente. Se for usado código SimpleX aplicam-se as condições específicas da AGPLv3. Verificar aviso sobre a rede, aceitação dos termos antes do acesso, regras e limites equivalentes, usos admitidos, marca e especificações de há menos de um ano.
+- Antes de usar operadores predefinidos, verificar as [condições para clientes de terceiros](https://simplex.chat/privacy/). Estas exigem disponibilizar código sob licença aberta através da interface, mesmo para uma implementação independente. Se for usado código SimpleX aplicam-se as condições específicas da AGPLv3. Verificar aviso sobre a rede, aceitação dos termos antes do acesso, regras e limites equivalentes, usos admitidos, marca e especificações com no máximo um ano.
 - Enquanto o modelo de acesso não estiver validado, usar testes locais, simulações e ambientes expressamente autorizados. Não assumir que um repositório privado satisfaz a obrigação de disponibilizar as fontes.
 - Antes de distribuir uma build, incluindo a testers, rever requisitos de [AGPLv3](https://github.com/simplex-chat/simplex-chat/blob/stable/LICENSE), licenças de terceiros e regras da plataforma. Propor um canal de publicação de código correspondente por versão e testar o acesso pela app. A decisão de publicação exige autorização própria.
 - Cada componente adaptado precisa de referência à origem, titulares, licença, avisos e dependências. Usar apenas recursos próprios ou autorizados. Não presumir que o material gráfico do cliente oficial tem a licença do código.
