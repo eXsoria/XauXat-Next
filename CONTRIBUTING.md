@@ -12,9 +12,10 @@ Não guardar chaves, identificadores privados, mensagens, perfis ou dados operac
 
 A [issue 4](https://github.com/eXsoria/XauXat-Next/issues/4) introduz quatro bibliotecas locais. `domain` define os serviços, `storage` mantém uma fila de laboratório em memória, `transport` representa pedidos pendentes e `api` expõe o percurso integrado. A fila aceita apenas o tipo de serviço, gera identificadores locais e aplica um limite de 64 entradas para testar saturação. Não há rede, mensagens reais, persistência nem interface estrangeira nesta etapa.
 
-Usar Rust 1.100.1 com rustfmt, Clippy, o linker da plataforma e Python 3.10 ou superior. A CI usa Ubuntu 24.04 e binutils. Num checkout limpo, a partir da raiz, correr os comandos seguintes. Usar `python` se esse for o nome do interpretador Python 3 no sistema.
+Usar Rust 1.100.1 com rustfmt, Clippy, o linker da plataforma e Python 3.10 ou superior. A CI usa Ubuntu 24.04 e binutils. Num checkout limpo, a partir da raiz, correr os comandos seguintes. Usar `python` se esse for o nome do interpretador Python 3 no sistema. O M1 introduz as [dependências do texto direto](crates/api/TEXT.md). A primeira execução precisa de obter os pacotes fixados no lockfile.
 
 ```sh
+cargo fetch --locked
 python3 -B ci/test_core_policy.py
 python3 -B ci/check_core.py
 cargo fmt --all -- --check
@@ -29,6 +30,6 @@ O Cargo usa `Cargo.lock` sem acesso à rede. A instalação inicial da toolchain
 
 ### Independência do cliente
 
-Manter ferramentas e clientes de referência fora de `crates/` e do grafo Cargo. A [CI](.github/workflows/core.yml) verifica os quatro pacotes locais permitidos, rejeita scripts de compilação e bibliotecas nativas incorporadas na árvore e pesquisa marcadores do motor antigo nos símbolos, nas dependências dinâmicas e nos membros do arquivo estático de Linux. Os testes negativos estão em `ci/test_core_policy.py`.
+Manter ferramentas e clientes de referência fora de `crates/` e do grafo Cargo. A [CI](.github/workflows/core.yml) verifica os quatro pacotes locais, recusa scripts de compilação locais, limita as dependências externas e respetivos scripts à lista revista em `ci/check_core.py` e compara o SHA-256 de `Cargo.lock` com finais de linha LF. Continua a rejeitar bibliotecas nativas incorporadas na árvore e a pesquisar marcadores do motor antigo nos símbolos, nas dependências dinâmicas e nos membros do arquivo estático de Linux. Os testes negativos estão em `ci/test_core_policy.py`.
 
 A pesquisa por marcadores não comprova autoria nem deteta todos os objetos renomeados. Rever a origem, licença, configuração de ligação e política de CI antes de adicionar dependências. Inspecionar também os binários finais de cada plataforma na [issue 43](https://github.com/eXsoria/XauXat-Next/issues/43).

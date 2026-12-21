@@ -1,0 +1,251 @@
+//! Direct, non-expiring SimpleX text at the chat layer.
+//! The caller must authenticate the session and decrypt before decoding.
+//! Never send the JSON itself to the relay.
+use crate::delivery::{self, Attempt, Checkpoint, Ledger, MessageId, State};
+use base64::{
+    Engine,
+    engine::general_purpose::{STANDARD, URL_SAFE},
+};
+use serde::{Deserialize, Serialize};
+use serde_json::value::RawValue;
+
+/// Conservative limit for one uncompressed body, including JSON escaping.
+pub const MAX_BODY: usize = 13_380;
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum TextError {
+    Empty,
+    TooLarge,
+    Invalid,
+    Unsupported,
+    RandomUnavailable,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum ChatError {
+    Payload(TextError),
+    Storage(delivery::Error),
+    NotQueued,
+}
+
+/// One attempt handed to the session layer for end-to-end encryption.
+/// A plaintext body is never an SMP SEND command.
+pub struct Dispatch {
+    pub attempt: Attempt,
+    pub plaintext: Vec<u8>,
+}
+
+pub fn enqueue<C: Checkpoint>(ledger: &mut Ledger<C>, text: &str) -> Result<MessageId, ChatError> {
+    let msg = DirectText::compose(text).map_err(ChatError::Payload)?;
+    ledger
+        .enqueue_text(msg.id(), msg.text())
+        .map_err(ChatError::Storage)?;
+    Ok(msg.id())
+}
+
+/// A caller may only dispatch a committed outgoing row. Serialize before
+/// changing its state so encoding errors do not leave a phantom attempt.
+pub fn prepare<C: Checkpoint>(
+    ledger: &mut Ledger<C>,
+    id: MessageId,
+) -> Result<Dispatch, ChatError> {
+    let plaintext = {
+        let row = ledger
+            .history()
+            .map_err(ChatError::Storage)?
+            .find(|row| row.id == id && row.state == Some(State::Queued))
+            .ok_or(ChatError::NotQueued)?;
+        DirectText::restore(row.id, row.text)
+            .and_then(|msg| msg.encode())
+            .map_err(ChatError::Payload)?
+    };
+    let attempt = ledger.begin(id).map_err(ChatError::Storage)?;
+    Ok(Dispatch { attempt, plaintext })
+}
+
+/// Call only after session authentication and decryption for this conversation.
+/// Return true for a new committed row and false for an exact replay.
+pub fn receive_authenticated<C: Checkpoint>(
+    ledger: &mut Ledger<C>,
+    plaintext: &[u8],
+) -> Result<bool, ChatError> {
+    let msg = DirectText::decode_authenticated(plaintext).map_err(ChatError::Payload)?;
+    ledger
+        .receive_text(msg.id(), msg.text())
+        .map_err(ChatError::Storage)
+}
+
+/// No Debug or Display implementation. A direct message ID is stable across
+/// retries and scoped to one conversation and direction by the caller.
+pub struct DirectText {
+    id: MessageId,
+    text: String,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Envelope<P> {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    v: Option<String>,
+    #[serde(rename = "msgId")]
+    id: String,
+    event: String,
+    params: P,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Params<C> {
+    content: C,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Content {
+    #[serde(rename = "type")]
+    kind: String,
+    text: String,
+}
+
+// Struct deserializers also accept positional arrays. Protocol fields must be
+// named, including nested params and content, with no duplicate/extra fields.
+fn object<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Result<T, TextError> {
+    if bytes.iter().find(|b| !b.is_ascii_whitespace()) != Some(&b'{') {
+        return Err(TextError::Invalid);
+    }
+    serde_json::from_slice(bytes).map_err(|_| TextError::Invalid)
+}
+
+fn version(v: &str) -> Result<(), TextError> {
+    let (min, max) = v.split_once('-').unwrap_or((v, v));
+    let parse = |s: &str| {
+        if s.starts_with('0') || !s.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(TextError::Invalid);
+        }
+        s.parse::<u16>().map_err(|_| TextError::Invalid)
+    };
+    let (min, max) = (parse(min)?, parse(max)?);
+    if min > max {
+        return Err(TextError::Invalid);
+    }
+    if min != 1 {
+        return Err(TextError::Unsupported);
+    }
+    Ok(())
+}
+
+// The build 368 sender base64-encodes its 12 random bytes before the
+// SharedMsgId string encoder applies URL-safe base64. Reserve a disjoint
+// prefix for the bare 12-byte form in the written specification.
+const SHORT: [u8; 4] = [0xff; 4];
+
+fn decode_id(id: &str) -> Result<MessageId, TextError> {
+    if !matches!(id.len(), 16 | 24) {
+        return Err(TextError::Invalid);
+    }
+    let bytes = URL_SAFE.decode(id).map_err(|_| TextError::Invalid)?;
+    let mut local = [0; 16];
+    match bytes.len() {
+        12 => {
+            local[..4].copy_from_slice(&SHORT);
+            local[4..].copy_from_slice(&bytes);
+        }
+        16 if STANDARD.decode(&bytes).is_ok_and(|v| v.len() == 12) => local.copy_from_slice(&bytes),
+        _ => return Err(TextError::Invalid),
+    }
+    Ok(MessageId(local))
+}
+
+fn encode_id(id: MessageId) -> Result<String, TextError> {
+    let bytes = if id.0.starts_with(&SHORT) {
+        &id.0[4..]
+    } else {
+        &id.0[..]
+    };
+    let encoded = URL_SAFE.encode(bytes);
+    decode_id(&encoded)?;
+    Ok(encoded)
+}
+
+fn validate(text: &str) -> Result<(), TextError> {
+    if text.len() > MAX_BODY {
+        return Err(TextError::TooLarge);
+    }
+    if text.trim().is_empty() {
+        return Err(TextError::Empty);
+    }
+    Ok(())
+}
+
+impl DirectText {
+    /// Generate a fresh ID from the OS. Never call this for a retry.
+    pub fn compose(text: &str) -> Result<Self, TextError> {
+        validate(text)?;
+        let mut random = [0; 12];
+        getrandom::fill(&mut random).map_err(|_| TextError::RandomUnavailable)?;
+        let mut local = [0; 16];
+        STANDARD
+            .encode_slice(random, &mut local)
+            .map_err(|_| TextError::Invalid)?;
+        Self::restore(MessageId(local), text)
+    }
+
+    /// Reconstruct the same uncompressed chat body from a committed outgoing row.
+    pub fn restore(id: MessageId, text: &str) -> Result<Self, TextError> {
+        validate(text)?;
+        let message = Self {
+            id,
+            text: text.to_owned(),
+        };
+        message.encode()?;
+        Ok(message)
+    }
+
+    pub fn id(&self) -> MessageId {
+        self.id
+    }
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
+    pub fn encode(&self) -> Result<Vec<u8>, TextError> {
+        let msg = Envelope {
+            // Only advertise the original simple text format.
+            v: Some("1".to_owned()),
+            id: encode_id(self.id)?,
+            event: "x.msg.new".to_owned(),
+            params: Params {
+                content: Content {
+                    kind: "text".to_owned(),
+                    text: self.text.clone(),
+                },
+            },
+        };
+        let body = serde_json::to_vec(&msg).map_err(|_| TextError::Invalid)?;
+        if body.len() > MAX_BODY {
+            return Err(TextError::TooLarge);
+        }
+        Ok(body)
+    }
+
+    pub fn decode_authenticated(bytes: &[u8]) -> Result<Self, TextError> {
+        if bytes.len() > MAX_BODY {
+            return Err(TextError::TooLarge);
+        }
+        let env: Envelope<Box<RawValue>> = object(bytes)?;
+        if env.event != "x.msg.new" {
+            return Err(TextError::Unsupported);
+        }
+        version(env.v.as_deref().unwrap_or("1"))?;
+        let params: Params<Box<RawValue>> = object(env.params.get().as_bytes())?;
+        let content: Content = object(params.content.get().as_bytes())?;
+        if content.kind != "text" {
+            return Err(TextError::Unsupported);
+        }
+        validate(&content.text)?;
+        Ok(Self {
+            id: decode_id(&env.id)?,
+            text: content.text,
+        })
+    }
+}
