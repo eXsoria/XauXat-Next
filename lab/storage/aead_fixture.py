@@ -8,7 +8,8 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 
 def read_exact(size):
-    assert size <= 16384
+    if size > 2 * 1024 * 1024:
+        raise ValueError("invalid fixture size")
     data = sys.stdin.buffer.read(size)
     if len(data) != size:
         raise EOFError

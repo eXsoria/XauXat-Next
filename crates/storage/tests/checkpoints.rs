@@ -101,6 +101,95 @@ fn single_writer_restart_and_uncommitted_stage() {
 }
 
 #[test]
+fn v1_upgrade_is_atomic_and_preserves_delivery_order_on_restart() {
+    let dir = Sandbox::new();
+    let p = Fixture::default();
+    let reopen =
+        || Ledger::open(FileCheckpoint::existing(&dir.0, scope(), p.clone()).unwrap()).unwrap();
+    let legacy = MessageId([0; 16]);
+    let mut l = Ledger::open(FileCheckpoint::create(&dir.0, scope(), p.clone()).unwrap()).unwrap();
+    l.receive(legacy).unwrap();
+    l.enqueue(legacy).unwrap();
+    assert!(
+        p.records
+            .borrow()
+            .last()
+            .unwrap()
+            .bytes
+            .starts_with(b"XDL1")
+    );
+    p.locked.set(true);
+    assert_eq!(
+        l.enqueue_text(ID, "synthetic"),
+        Err(Error::StorageUnavailable)
+    );
+    assert_eq!(l.state(ID), Ok(None));
+    p.locked.set(false);
+    drop(l);
+    let mut l = reopen();
+    assert_eq!(l.history().unwrap().count(), 0);
+    assert_eq!(l.receive_text(legacy, "missing"), Err(Error::Duplicate));
+    l.enqueue_text(ID, "Olá! 👋").unwrap();
+    assert!(
+        p.records
+            .borrow()
+            .last()
+            .unwrap()
+            .bytes
+            .starts_with(b"XDL2")
+    );
+    l.begin(ID).unwrap();
+    p.locked.set(true);
+    assert_eq!(l.receive_text(ID, "Olá!"), Err(Error::StorageUnavailable));
+    p.locked.set(false);
+    drop(l);
+    let mut l = reopen();
+    assert_eq!(l.history().unwrap().count(), 1);
+    assert_eq!(l.state(ID), Ok(Some(State::Uncertain)));
+    assert!(l.receive_text(ID, "Olá!").unwrap());
+    l.receipt(ID, Receipt::Read).unwrap();
+    drop(l);
+    let mut l = reopen();
+    assert_eq!(l.receive_text(ID, "Olá!"), Ok(false));
+    assert_eq!(l.receive_text(ID, "altered"), Err(Error::Duplicate));
+    assert_eq!(l.enqueue_text(ID, "altered"), Err(Error::Duplicate));
+    assert!(l.incoming().unwrap() == [legacy, ID]);
+    assert_eq!(l.state(legacy), Ok(Some(State::Queued)));
+    assert!(
+        l.history()
+            .unwrap()
+            .map(|m| (m.id, m.text, m.state))
+            .eq([(ID, "Olá! 👋", Some(State::Read)), (ID, "Olá!", None)])
+    );
+}
+
+#[test]
+fn directional_limits_are_separate_and_replays_work_at_capacity() {
+    let dir = Sandbox::new();
+    let p = Fixture::default();
+    let mut l = Ledger::open(FileCheckpoint::create(&dir.0, scope(), p).unwrap()).unwrap();
+    let body = "á".repeat(MAX_TEXT_BYTES / 2);
+    assert_eq!(l.receive_text(ID, ""), Err(Error::InvalidText));
+    assert_eq!(
+        l.enqueue_text(ID, &format!("{body}x")),
+        Err(Error::InvalidText)
+    );
+    for i in 0..MAX_DIRECTION_BYTES / MAX_TEXT_BYTES {
+        assert!(
+            l.receive_text(MessageId((i as u128).to_le_bytes()), &body)
+                .unwrap()
+        );
+    }
+    assert_eq!(l.receive_text(ID, "x"), Err(Error::Full));
+    assert_eq!(l.receive_text(MessageId([0; 16]), &body), Ok(false));
+    l.enqueue_text(ID, &body).unwrap();
+    assert_eq!(
+        l.history().unwrap().len(),
+        MAX_DIRECTION_BYTES / MAX_TEXT_BYTES + 1
+    );
+}
+
+#[test]
 fn wrong_scope_missing_key_and_missing_file_never_reset_state() {
     let dir = Sandbox::new();
     let p = Fixture::default();
@@ -132,7 +221,7 @@ fn wrong_scope_missing_key_and_missing_file_never_reset_state() {
     assert_eq!(fs::read(&path).unwrap(), original);
     p.locked.set(false);
     assert_eq!(reopen(scope()).unwrap().state(ID), Ok(Some(State::Queued)));
-    for broken in [vec![], vec![0; 16385], vec![255; 8]] {
+    for broken in [vec![], vec![0; MAX_SEALED + 1], vec![255; 8]] {
         fs::write(&path, &broken).unwrap();
         assert!(reopen(scope()).is_err());
         assert_eq!(fs::read(&path).unwrap(), broken);

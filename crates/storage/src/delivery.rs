@@ -1,7 +1,7 @@
-//! Transactional metadata for one isolated conversation. No wire encoding.
+//! Transactional text and delivery state for one isolated conversation.
 pub mod files;
 mod snapshot;
-pub use snapshot::MAX_SNAPSHOT_BYTES;
+pub use snapshot::{MAX_SNAPSHOT_BYTES, MAX_V1_SNAPSHOT_BYTES};
 
 use std::sync::Arc;
 
@@ -38,6 +38,7 @@ pub enum Error {
     StorageUnavailable,
     ReopenRequired,
     InvalidSnapshot,
+    InvalidText,
     Full,
     Duplicate,
     InvalidTransition,
@@ -75,13 +76,63 @@ struct Entry {
 struct Snapshot {
     outgoing: Vec<Entry>,
     incoming: Vec<MessageId>,
+    history: Vec<Body>,
+}
+
+/// Index into the append-only per-direction tables. A receipt updates the
+/// original entry, so the timeline cannot show a stale copy of its state.
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum Slot {
+    Outgoing(usize),
+    Incoming(usize),
+}
+
+#[derive(Clone)]
+struct Body {
+    slot: Slot,
+    text: Arc<str>,
+}
+
+/// Local commit order. Incoming messages have no outgoing delivery state.
+pub struct TextMessage<'a> {
+    pub id: MessageId,
+    pub text: &'a str,
+    pub state: Option<State>,
 }
 
 /// Until retention is implemented, apply backpressure instead of evicting
 /// records and losing the ability to recognise a duplicate.
 pub const LIMIT: usize = 256;
+/// Storage limits in UTF-8 bytes. Protocol limits are enforced separately.
+pub const MAX_TEXT_BYTES: usize = 16 * 1024;
+pub const MAX_DIRECTION_BYTES: usize = 512 * 1024;
+
+fn validate_text(text: &str) -> Result<(), Error> {
+    if text.is_empty() || text.len() > MAX_TEXT_BYTES {
+        return Err(Error::InvalidText);
+    }
+    Ok(())
+}
 
 impl Snapshot {
+    fn append_body(&mut self, slot: Slot, text: &str) -> Result<(), Error> {
+        // A peer filling the inbox must not consume the local outbox allowance.
+        let used: usize = self
+            .history
+            .iter()
+            .filter(|b| matches!(b.slot, Slot::Outgoing(_)) == matches!(slot, Slot::Outgoing(_)))
+            .map(|b| b.text.len())
+            .sum();
+        if used + text.len() > MAX_DIRECTION_BYTES {
+            return Err(Error::Full);
+        }
+        self.history.push(Body {
+            slot,
+            text: Arc::from(text),
+        });
+        Ok(())
+    }
+
     fn entry(&mut self, id: MessageId) -> Result<&mut Entry, Error> {
         self.outgoing
             .iter_mut()
@@ -154,12 +205,25 @@ impl<C: Checkpoint> Ledger<C> {
     }
 
     pub fn enqueue(&mut self, id: MessageId) -> Result<(), Error> {
+        self.queue(id, None)
+    }
+
+    /// Commits the text and Queued state together before dispatch is allowed.
+    pub fn enqueue_text(&mut self, id: MessageId, text: &str) -> Result<(), Error> {
+        validate_text(text)?;
+        self.queue(id, Some(text))
+    }
+
+    fn queue(&mut self, id: MessageId, text: Option<&str>) -> Result<(), Error> {
         self.update(|s| {
             if s.outgoing.iter().any(|e| e.id == id) {
                 return Err(Error::Duplicate);
             }
             if s.outgoing.len() >= LIMIT {
                 return Err(Error::Full);
+            }
+            if let Some(text) = text {
+                s.append_body(Slot::Outgoing(s.outgoing.len()), text)?;
             }
             s.outgoing.push(Entry {
                 id,
@@ -274,12 +338,35 @@ impl<C: Checkpoint> Ledger<C> {
     /// True exactly once per incoming key. Rebuild the view from incoming()
     /// if the process stops after the commit and before presentation.
     pub fn receive(&mut self, id: MessageId) -> Result<bool, Error> {
-        if self.current()?.incoming.contains(&id) {
+        self.accept(id, None)
+    }
+
+    /// For an authenticated message. Only an exact replay returns Ok(false).
+    /// A reused key with missing or different content cannot replace history.
+    pub fn receive_text(&mut self, id: MessageId, text: &str) -> Result<bool, Error> {
+        validate_text(text)?;
+        self.accept(id, Some(text))
+    }
+
+    fn accept(&mut self, id: MessageId, text: Option<&str>) -> Result<bool, Error> {
+        let snapshot = self.current()?;
+        if let Some(index) = snapshot.incoming.iter().position(|key| *key == id) {
+            if let Some(text) = text
+                && !snapshot
+                    .history
+                    .iter()
+                    .any(|b| b.slot == Slot::Incoming(index) && &*b.text == text)
+            {
+                return Err(Error::Duplicate);
+            }
             return Ok(false);
         }
         self.update(|s| {
             if s.incoming.len() >= LIMIT {
                 return Err(Error::Full);
+            }
+            if let Some(text) = text {
+                s.append_body(Slot::Incoming(s.incoming.len()), text)?;
             }
             s.incoming.push(id);
             Ok(true)
@@ -288,5 +375,24 @@ impl<C: Checkpoint> Ledger<C> {
 
     pub fn incoming(&self) -> Result<&[MessageId], Error> {
         Ok(&self.current()?.incoming)
+    }
+
+    /// Only messages committed with text. Legacy metadata remains accessible
+    /// via incoming() and outgoing(), with no invented content or timestamps.
+    pub fn history(
+        &self,
+    ) -> Result<impl DoubleEndedIterator<Item = TextMessage<'_>> + ExactSizeIterator, Error> {
+        let s = self.current()?;
+        Ok(s.history.iter().map(|body| {
+            let (id, state) = match body.slot {
+                Slot::Incoming(i) => (s.incoming[i], None),
+                Slot::Outgoing(i) => (s.outgoing[i].id, Some(s.outgoing[i].state)),
+            };
+            TextMessage {
+                id,
+                text: &body.text,
+                state,
+            }
+        }))
     }
 }

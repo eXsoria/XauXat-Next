@@ -18,7 +18,7 @@ impl FixtureProcess {
         let mut size = [0; 4];
         output.read_exact(&mut size)?;
         let size = u32::from_le_bytes(size) as usize;
-        if !(1..=16384).contains(&size) {
+        if !(1..=MAX_SEALED).contains(&size) {
             return Err(io::ErrorKind::InvalidData.into());
         }
         let mut result = vec![0; size];
@@ -49,6 +49,8 @@ impl Protection for &mut FixtureProcess {
 #[ignore = "optional Python cryptography fixture, synthetic data only"]
 fn authenticated_file_roundtrip() {
     let dir = Sandbox::new();
+    let outgoing = "z".repeat(MAX_TEXT_BYTES);
+    let incoming = "corpo sintético com UTF-8 👋";
     let script =
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../lab/storage/aead_fixture.py");
     let mut p = FixtureProcess(
@@ -62,19 +64,30 @@ fn authenticated_file_roundtrip() {
     );
     {
         let mut l = Ledger::open(FileCheckpoint::create(&dir.0, scope(), &mut p).unwrap()).unwrap();
-        l.enqueue(ID).unwrap();
+        l.enqueue_text(ID, &outgoing).unwrap();
         let a = l.begin(ID).unwrap();
         l.finish(&a, Outcome::Accepted).unwrap();
-        l.receive(ID).unwrap();
+        l.receive_text(ID, incoming).unwrap();
     }
     let path = dir.0.join("current");
     let mut sealed = fs::read(&path).unwrap();
     assert!(!sealed.windows(16).any(|bytes| bytes == ID.0));
+    assert!(
+        !sealed
+            .windows(incoming.len())
+            .any(|bytes| bytes == incoming.as_bytes())
+    );
     {
         let mut l =
             Ledger::open(FileCheckpoint::existing(&dir.0, scope(), &mut p).unwrap()).unwrap();
         assert_eq!(l.state(ID), Ok(Some(State::Accepted)));
-        assert!(!l.receive(ID).unwrap());
+        assert!(!l.receive_text(ID, incoming).unwrap());
+        assert!(
+            l.history()
+                .unwrap()
+                .map(|m| m.text)
+                .eq([outgoing.as_str(), incoming])
+        );
     }
     let other = Scope {
         profile: [4; 16],
