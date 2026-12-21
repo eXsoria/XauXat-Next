@@ -1,6 +1,8 @@
-//! Bounded, volatile lab queue. No message bodies or persistent state.
+//! Storage contracts, delivery state and the original volatile lab queue.
 
 #![forbid(unsafe_code)]
+
+pub mod delivery;
 
 use xauxat_domain::Service;
 

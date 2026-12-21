@@ -4,6 +4,7 @@ mod session;
 pub use xauxat_domain::Service;
 pub use xauxat_storage::Full;
 use xauxat_storage::MemoryQueue;
+pub use xauxat_storage::delivery;
 pub use xauxat_transport::PendingRequest;
 
 #[derive(Default)]
