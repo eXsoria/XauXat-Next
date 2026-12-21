@@ -7,7 +7,7 @@ import re
 import subprocess
 
 ROOT = Path(__file__).resolve().parents[1]
-LOCK_DIGEST = "ac8d52c271d574ee45ca43bfe8080e142ac436a523bf2018318199645de674e8"
+LOCK_DIGEST = "5b8935f3bad30de95c551e44eeb5566a9375affc1a69bfdcfc9fa079a4d0eca6"
 REGISTRY = "registry+https://github.com/rust-lang/crates.io-index"
 REGISTRY_PACKAGES = {
     "crypto_secretbox", "generic-array", "opaque-debug", "poly1305", "salsa20", "version_check",

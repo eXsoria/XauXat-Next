@@ -106,7 +106,10 @@ fn exchange(
             .expand(b"SimpleXSbChain", bytes.as_mut())
             .unwrap();
         (
-            XSalsa20Poly1305::new_from_slice(&bytes[32..64]).unwrap(),
+            XSalsa20Poly1305::new(&salsa20::hsalsa::<salsa20::cipher::consts::U10>(
+                (&bytes[32..64]).into(),
+                &Default::default(),
+            )),
             Nonce::clone_from_slice(&bytes[64..]),
         )
     };

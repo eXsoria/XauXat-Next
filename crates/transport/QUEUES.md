@@ -20,7 +20,9 @@ Os formatos locais XQR1 e XQS1 incluem segredos. Só podem circular em memória 
 Referência de formato no [simplexmq fixado](https://github.com/simplex-chat/simplexmq/tree/30d3edf0e272c2da0af64f83dce9b7d53a5f1eb2/src/Simplex/Messaging), em Protocol, Crypto e Agent/Client. Os testes usam um router sintético e um vetor independente reproduzível com PyNaCl e cryptography. A validação com o operador e com dispositivos continua pendente.
 
 ```python
-from nacl.secret import SecretBox
+import sys
+sys.path.insert(0, "lab/mobile")
+from smp_box import smp_box
 from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey as Key
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 from hashlib import sha256
@@ -30,8 +32,8 @@ recipient = Key.from_private_bytes(b'R'*32)
 sender = Key.from_private_bytes(b'S'*32)
 dh = sender.exchange(recipient.public_key())
 pub = sender.public_key().public_bytes(Encoding.DER,PublicFormat.SubjectPublicKeyInfo)
-client = b'\x00\x041\x2c'+pub+b'N'*24+SecretBox(dh).encrypt(pad(b'_first',15904),b'N'*24).ciphertext
+client = b'\x00\x041\x2c'+pub+b'N'*24+smp_box(dh).encrypt(pad(b'_first',15904),b'N'*24).ciphertext
 body=(42).to_bytes(8,'big')+b'T '+client
-wire=SecretBox(b'K'*32).encrypt(pad(body,16066),b'I'*24).ciphertext
+wire=smp_box(b'K'*32).encrypt(pad(body,16066),b'I'*24).ciphertext
 print(len(client),len(wire),sha256(wire).hexdigest())
 ```

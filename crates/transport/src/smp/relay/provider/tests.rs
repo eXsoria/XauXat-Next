@@ -145,7 +145,7 @@ fn forward(server: &PKey<Private>, op: &Transfer, ack: &[u8]) -> (Vec<u8>, Vec<u
     let mut raw = raw.strip_prefix(b"PFWD \x00\x17").unwrap();
     let ephemeral: PublicKeyDer = short(&mut raw).unwrap().try_into().unwrap();
     let key = dh(server, &ephemeral).unwrap();
-    let cipher = XSalsa20Poly1305::new((&*key).into());
+    let cipher = crate::block_cipher::smp_box(&key);
     let mut nonce = req.correlation;
     nonce[1] ^= 23;
     let plain = cipher.decrypt(Nonce::from_slice(&nonce), raw).unwrap();
