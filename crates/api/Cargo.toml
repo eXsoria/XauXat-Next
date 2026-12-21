@@ -1,0 +1,13 @@
+[package]
+name = "xauxat-api"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["rlib", "staticlib", "cdylib"]
+
+[dependencies]
+xauxat-domain.workspace = true
+xauxat-storage.workspace = true
+xauxat-transport.workspace = true
