@@ -5,7 +5,7 @@ final class VaultTests: XCTestCase {
     func testVaultRequiresPINOnReentry() {
         continueAfterFailure = false
         let app = XCUIApplication()
-        app.launch()
+        app.launchInPortuguese()
         func tap(_ id: String) {
             let item = app.buttons[id]
             XCTAssertTrue(item.waitForExistence(timeout: 12), id)

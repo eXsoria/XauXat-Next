@@ -5,7 +5,7 @@ import SwiftUI
 enum MediaPanel: String, Identifiable {
     case gallery, camera, file, video, code, files, mask, share
     var id: String { rawValue }
-    var title: String {
+    var title: LocalizedStringKey {
         switch self {
         case .camera: return "Câmara"
         case .video: return "Vídeo"

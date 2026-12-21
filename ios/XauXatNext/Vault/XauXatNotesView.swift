@@ -77,7 +77,7 @@ struct XauXatNotesView: View {
                 Text("Abre o cofre e configura o PIN antes de apagar o conteúdo.")
             } else {
                 DemoPIN(access: request.staging ? $stagedPIN : $inbox.access, scope: request.scope,
-                        title: request.title, change: request.change) {
+                        title: request.title, titleIsName: true, change: request.change) {
                     guard phase == .active else { return }
                     resume = request.granted
                 }

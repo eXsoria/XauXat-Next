@@ -26,8 +26,8 @@ struct XauXatChatRow: View {
     let contactStyle: Bool
 
     private var detail: String {
-        if thread.isLocked { return "Conversa trancada" }
-        return contactStyle ? thread.bio : thread.messages.last?.previewText ?? "Ainda sem mensagens"
+        if thread.isLocked { return String(localized: "Conversa trancada") }
+        return contactStyle ? thread.bio : thread.messages.last?.previewText ?? String(localized: "Ainda sem mensagens")
     }
 
     var body: some View {

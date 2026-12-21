@@ -122,13 +122,13 @@ struct SwipeThread: View {
             Button("Selecionar") { perform(.select) }
             Button("Mais") { perform(.more) }
             Button("Arquivar") { perform(.archive) }
-            Button(thread.isLocked ? "Destrancar" : "Trancar") { perform(.lock) }
+            Button(thread.isLocked ? LocalizedStringKey("Destrancar") : "Trancar") { perform(.lock) }
         }
         .modifier(XauXatListPan(horizontal: true, changed: track, ended: finish))
         .onDisappear { dragging = false }
     }
 
-    private func action(_ title: String, _ symbol: String, _ ink: Color, _ background: Color,
+    private func action(_ title: LocalizedStringKey, _ symbol: String, _ ink: Color, _ background: Color,
                         _ command: ThreadAction, _ tag: String) -> some View {
         Button { revealed = nil; perform(command) } label: {
             VStack(spacing: 6) {
@@ -141,6 +141,7 @@ struct SwipeThread: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain).background(background)
+        .accessibilityLabel(title)
         .accessibilityIdentifier("xauxat.chatAction.\(tag).\(thread.id)")
     }
 
@@ -195,7 +196,7 @@ struct ThreadOptions: View {
         .background(palette.background.ignoresSafeArea())
     }
 
-    private func option(_ title: String, _ icon: String, _ command: ThreadAction) -> some View {
+    private func option(_ title: LocalizedStringKey, _ icon: String, _ command: ThreadAction) -> some View {
         VStack(spacing: 0) {
             Divider()
             Button { choose(command) } label: {

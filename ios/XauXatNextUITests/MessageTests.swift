@@ -5,7 +5,7 @@ final class MessageTests: XCTestCase {
     func testDraftAndHistory() {
         continueAfterFailure = false
         let app = XCUIApplication()
-        app.launch()
+        app.launchInPortuguese()
         func tap(_ id: String) {
             let item = app.descendants(matching: .any).matching(identifier: id).firstMatch
             XCTAssertTrue(item.waitForExistence(timeout: 12), id)

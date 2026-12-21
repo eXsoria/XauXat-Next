@@ -5,7 +5,7 @@ final class PeopleTests: XCTestCase {
     func testRejectContactDeletionWhenAppPINMissing() {
         let app = XCUIApplication()
         continueAfterFailure = false
-        app.launch()
+        app.launchInPortuguese()
         openContactDetails(app)
         for action in ["people.clear", "people.remove"] {
             tap(action, in: app)
@@ -43,7 +43,7 @@ final class PeopleTests: XCTestCase {
     func testCancelContactRemovalAndClearOnlyHistory() {
         continueAfterFailure = false
         let app = XCUIApplication()
-        app.launch()
+        app.launchInPortuguese()
 
         func find(_ identifier: String) -> XCUIElement {
             app.descendants(matching: .any).matching(identifier: identifier).firstMatch
@@ -90,7 +90,7 @@ final class PeopleTests: XCTestCase {
     func testPrivateInvite() {
         continueAfterFailure = false
         let app = XCUIApplication()
-        app.launch()
+        app.launchInPortuguese()
 
         func tap(_ id: String) {
             let item = app.descendants(matching: .any).matching(identifier: id).firstMatch

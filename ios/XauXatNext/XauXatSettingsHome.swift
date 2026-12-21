@@ -121,9 +121,9 @@ enum XauXatThemeMode: String, CaseIterable, Identifiable {
 
     var label: String {
         switch self {
-        case .dark: return "Escuro"
-        case .light: return "Claro"
-        case .system: return "Sistema"
+        case .dark: return String(localized: "Escuro")
+        case .light: return String(localized: "Claro")
+        case .system: return String(localized: "Sistema")
         }
     }
 

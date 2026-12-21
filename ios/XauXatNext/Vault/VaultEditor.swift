@@ -65,7 +65,7 @@ struct VaultEditor: View {
     }
 
     private var name: String { draft.name.trimmingCharacters(in: .whitespacesAndNewlines) }
-    private var title: String {
+    private var title: LocalizedStringKey {
         if draft.existing { return "Editar cofre" }
         return draft.membership == .local ? "Adicionar cofre" : "Criar cofre partilhado"
     }

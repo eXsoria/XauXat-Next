@@ -107,7 +107,7 @@ struct PeopleDetails: View {
                     Text("Os grupos com mais de 20 membros não enviam recibos.")
                 } else {
                     Picker("Enviar recibos", selection: item.people.receipts) {
-                        ForEach(["Predefinição", "Sim", "Não"], id: \.self) { Text($0) }
+                        ForEach(["Predefinição", "Sim", "Não"], id: \.self) { Text(LocalizedStringKey($0)) }
                     }
                     .disabled(chat.isBlocked || chat.people.left)
                 }
@@ -120,7 +120,7 @@ struct PeopleDetails: View {
                     XauXatSettingsList {
                         Section {
                             Picker("Apagar mensagens após", selection: item.people.retention) {
-                                ForEach(["Nunca", "1 dia", "1 semana", "1 mês", "3 meses", "1 ano"], id: \.self) { Text($0) }
+                                ForEach(["Nunca", "1 dia", "1 semana", "1 mês", "3 meses", "1 ano"], id: \.self) { Text(LocalizedStringKey($0)) }
                             }
                         } footer: {
                             Text("Opção deste dispositivo. A demonstração não apaga mensagens automaticamente.")
@@ -150,7 +150,7 @@ struct PeopleDetails: View {
                 }
             }
         }
-        .navigationTitle(chat.isGroup ? (chat.people.channel ? "Canal" : "Grupo") : "Contacto")
+        .navigationTitle(chat.isGroup ? (chat.people.channel ? LocalizedStringKey("Canal") : "Grupo") : "Contacto")
         .alert("Sair?", isPresented: $leaving) {
             Button("Sair", role: .destructive) {
                 item.people.left.wrappedValue = true
@@ -175,10 +175,10 @@ struct PeopleDetails: View {
         } message: {
             Text("Antes de limpar uma conversa ou eliminar um contacto, abre Definições → Privacidade e segurança → Bloqueio da aplicação.")
         }
-        .alert(pending?.action == .clear ? "Limpar conversa?" : "Eliminar contacto?",
+        .alert(pending?.action == .clear ? LocalizedStringKey("Limpar conversa?") : "Eliminar contacto?",
                isPresented: Binding(get: { pending != nil }, set: { if !$0 { pending = nil } }),
                presenting: pending) { request in
-            Button(request.action == .clear ? "Limpar" : "Eliminar", role: .destructive) {
+            Button(request.action == .clear ? LocalizedStringKey("Limpar") : "Eliminar", role: .destructive) {
                 guard thread != nil, inbox.isCurrent(request) else { return }
                 challenge = request
             }
@@ -306,7 +306,7 @@ private struct PeoplePreferences: View {
                 Toggle("Reações", isOn: $draft.reactions)
                 Toggle("Eliminação completa", isOn: $draft.fullDelete)
                 Picker("Validade partilhada", selection: $draft.expiry) {
-                    ForEach(["Desativada", "30 segundos", "5 minutos", "1 hora", "1 dia", "1 semana"], id: \.self) { Text($0) }
+                    ForEach(["Desativada", "30 segundos", "5 minutos", "1 hora", "1 dia", "1 semana"], id: \.self) { Text(LocalizedStringKey($0)) }
                 }
             } footer: {
                 Text("Apenas nesta sessão. Não há negociação com outros dispositivos nem eliminação automática.")
@@ -346,7 +346,7 @@ struct PeopleReport: View {
                 ForEach(["Spam", "Conteúdo impróprio", "Violação das regras da comunidade", "Perfil impróprio", "Outro motivo"], id: \.self) { choice in
                     Button { reason = choice } label: {
                         HStack {
-                            Text(choice)
+                            Text(LocalizedStringKey(choice))
                             Spacer()
                             if reason == choice { Image(systemName: "checkmark") }
                         }
