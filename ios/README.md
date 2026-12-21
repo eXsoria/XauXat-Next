@@ -1,6 +1,6 @@
 # XauXat Next para iPhone
 
-Primeira migração da interface do XauXat 368, [#75](https://github.com/eXsoria/XauXat-Next/issues/75). Prioridade atual em iOS. O aspeto e os percursos da referência orientam as próximas ligações ao motor.
+Migração da interface do XauXat 368 em [#75](https://github.com/eXsoria/XauXat-Next/issues/75). O [PR de integração](https://github.com/eXsoria/XauXat-Next/pull/84) reúne as sete áreas da aplicação. Para ensaiar o conjunto, usar a branch `ios/368-integrated`. O [inventário de percursos](../docs/percursos-368.csv) descreve os resultados esperados na referência. Os testes desta demonstração cobrem apenas parte desses percursos.
 
 ## Executar
 
@@ -13,16 +13,23 @@ xcodebuild -project ios/XauXatNext.xcodeproj -scheme XauXatNext -configuration D
   -destination 'generic/platform=iOS Simulator' build
 ```
 
-O [workflow](../.github/workflows/ios-ui.yml) compila a aplicação e os testes, abre a demonstração num simulador e recolhe capturas do XCTest. O teste Linux analisa a sintaxe Swift e executa as verificações de DemoInbox. Só o Xcode valida a compilação com SwiftUI.
+O [workflow](../.github/workflows/ios-ui.yml) compila a aplicação e os testes, abre a demonstração num simulador e recolhe capturas do XCTest. O teste Linux analisa a sintaxe Swift e executa as verificações de DemoInbox e da seleção de partilha. Só o Xcode valida a compilação com SwiftUI.
 
 ## O que experimentar
 
-- Entrar pela máscara e abrir Conversas, Grupos, Contactos, Cofre e Definições.
-- Puxar a lista para pesquisar. Abrir uma conversa, escrever uma mensagem de exemplo e voltar. Confirmar a pré-visualização e o contador de leitura. Abrir o mesmo contacto pelo separador Contactos.
-- Alterar o tema em Definições → Aspeto. Comparar ambos os temas e o comportamento com movimento reduzido com a referência.
-- Fechar o processo e reabrir para repor os exemplos.
+| Área | Ensaio local |
+| --- | --- |
+| #77 · Navegação e privacidade | Explorar as cinco abas, pesquisar, deslizar para silenciar, arquivar e trancar. Configurar um PIN fictício em Definições antes de limpar uma conversa. Sair da aplicação com uma folha aberta e regressar. |
+| #78 · [Identidades](Account.md) | Criar um perfil, editar o avatar, alternar identidades, proteger uma delas, alterar tema e ícone. O bloqueio da aplicação acompanha a troca de perfil. |
+| #79 · [Mensagens](Messages.md) | Continuar um rascunho, responder por gesto, editar, reagir, pesquisar e reencaminhar. |
+| #80 · [Contactos e grupos](People.md) | Criar um convite, gerir membros e testar restrições de envio, menções e chamadas. |
+| #81 · [Cofres](Vault.md) | Criar, trancar, reabrir, simular convites e alertas de ficheiros, verificar o limite com anexos e amostras. |
+| #82 · Partilha | Selecionar a extensão na folha de partilha do iOS. Inspecionar tipos declarados e destinos fictícios. A extensão não carrega o conteúdo nem envia. |
+| #83 · [Multimédia](Media.md) | Ensaiar voz, anexos, conteúdo de visualização única e controlos de chamada com exemplos gerados localmente. |
 
-Usar apenas dados fictícios. O modelo mantém o texto em memória e não confirma entregas. O cofre é visual, sem PIN, proteção ou gravação. Os dados apresentados, incluindo o perfil, são de demonstração. O identificador de laboratório é separado. Não há rede, chaves, extensões, notificações, compras nem pedidos de permissões. A UI ainda não comunica com o Rust. É preciso ligar aos poucos os modelos de apresentação à API de #5 e validar o fluxo completo de #26. Faltam, entre outros, o registo, anexos, gravação, chamadas, administração de grupos, gestos contextuais e operações de privacidade. A localização deste primeiro percurso é pt-PT.
+Usar apenas dados e códigos fictícios. A sessão termina ao fechar o processo. O ícone alternativo é uma preferência do próprio iOS. O PIN do primeiro arranque é descartado nesta demonstração. Os bloqueios em memória servem para testar o percurso da interface. Não há proteção de produção, persistência de conversas, biometria, pedidos de permissões, captura de multimédia, CallKit, compras, notificações do sistema ou entrega real. A aplicação usa um identificador separado e apresenta texto em pt-PT.
+
+Falta ligar a apresentação à API de #5, incluindo Tor, servidores SimpleX e notificações, e validar o fluxo completo de #26. Manter em aberto os casos de retoma, ligações externas, localização, extensões de notificações, acessibilidade, aparelhos físicos e assinatura. Comparar ambos os temas e movimento reduzido com a referência.
 
 ## Proveniência
 
