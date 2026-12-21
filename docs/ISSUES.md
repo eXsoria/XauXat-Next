@@ -8,10 +8,11 @@ Começar em paralelo por [#2](https://github.com/eXsoria/XauXat-Next/issues/2), 
 
 ## [M0 · Fundamentos e viabilidade](https://github.com/eXsoria/XauXat-Next/milestone/1)
 
-Inventário aprovado, cliente mínimo nos dois sistemas e Tor validado em laboratório.
+A prioridade de implementação é iOS. Manter a interface da build 368, validar o inventário e testar Tor em laboratório. Retomar o cliente Android numa fase posterior.
 
 | Issue | Entrega | Prioridade | Depende de | Cobertura |
 |---|---|---|---|---|
+| [#75](https://github.com/eXsoria/XauXat-Next/issues/75) | [Migrar a interface da build 368 para iOS](../ios/README.md) | P1 | Livre | P01 P03 P04 P09 |
 | [#2](https://github.com/eXsoria/XauXat-Next/issues/2) | Fixar a versão de referência e inventariar todas as ações acessíveis | P0 | Livre | P01–P17 |
 | [#3](https://github.com/eXsoria/XauXat-Next/issues/3) | Definir licenciamento, autoria e condições de utilização da rede | P0 | Livre | P01 P17 |
 | [#4](https://github.com/eXsoria/XauXat-Next/issues/4) | Criar o workspace Rust e a integração contínua mínima | P0 | Livre | P17 |

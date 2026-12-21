@@ -1,0 +1,241 @@
+// !$*UTF8*$!
+{
+  archiveVersion = 1;
+  classes = {};
+  objectVersion = 77;
+  objects = {
+    A00000000000000000000001 = {
+      isa = PBXProject;
+      attributes = {
+        BuildIndependentTargetsInParallel = 1;
+        LastUpgradeCheck = 2600;
+        TargetAttributes = { A00000000000000000000014 = { TestTargetID = A0000000000000000000000A; }; };
+      };
+      buildConfigurationList = A00000000000000000000005;
+      developmentRegion = pt;
+      hasScannedForEncodings = 0;
+      knownRegions = (pt, Base, en, );
+      mainGroup = A00000000000000000000002;
+      preferredProjectObjectVersion = 77;
+      productRefGroup = A00000000000000000000003;
+      projectDirPath = "";
+      projectRoot = "";
+      targets = (A0000000000000000000000A, A00000000000000000000014, );
+    };
+    A00000000000000000000002 = {
+      isa = PBXGroup;
+      children = (A0000000000000000000000B, A00000000000000000000015, A00000000000000000000003, );
+      sourceTree = "<group>";
+    };
+    A00000000000000000000003 = {
+      isa = PBXGroup;
+      children = (A0000000000000000000000C, A00000000000000000000016, );
+      name = Products;
+      sourceTree = "<group>";
+    };
+    A00000000000000000000004 = {
+      isa = PBXContainerItemProxy;
+      containerPortal = A00000000000000000000001;
+      proxyType = 1;
+      remoteGlobalIDString = A0000000000000000000000A;
+      remoteInfo = XauXatNext;
+    };
+    A00000000000000000000008 = {
+      isa = PBXTargetDependency;
+      target = A0000000000000000000000A;
+      targetProxy = A00000000000000000000004;
+    };
+    A0000000000000000000000A = {
+      isa = PBXNativeTarget;
+      buildConfigurationList = A0000000000000000000000F;
+      buildPhases = (A0000000000000000000000D, A0000000000000000000000E, A00000000000000000000012, );
+      buildRules = ();
+      dependencies = ();
+      fileSystemSynchronizedGroups = (A0000000000000000000000B, );
+      name = XauXatNext;
+      packageProductDependencies = ();
+      productName = XauXatNext;
+      productReference = A0000000000000000000000C;
+      productType = "com.apple.product-type.application";
+    };
+    A0000000000000000000000B = {
+      isa = PBXFileSystemSynchronizedRootGroup;
+      path = XauXatNext;
+      sourceTree = "<group>";
+    };
+    A0000000000000000000000C = {
+      isa = PBXFileReference;
+      explicitFileType = wrapper.application;
+      includeInIndex = 0;
+      path = XauXatNext.app;
+      sourceTree = BUILT_PRODUCTS_DIR;
+    };
+    A0000000000000000000000D = {
+      isa = PBXSourcesBuildPhase;
+      buildActionMask = 2147483647;
+      files = ();
+      runOnlyForDeploymentPostprocessing = 0;
+    };
+    A0000000000000000000000E = {
+      isa = PBXFrameworksBuildPhase;
+      buildActionMask = 2147483647;
+      files = ();
+      runOnlyForDeploymentPostprocessing = 0;
+    };
+    A00000000000000000000012 = {
+      isa = PBXResourcesBuildPhase;
+      buildActionMask = 2147483647;
+      files = ();
+      runOnlyForDeploymentPostprocessing = 0;
+    };
+    A00000000000000000000014 = {
+      isa = PBXNativeTarget;
+      buildConfigurationList = A00000000000000000000019;
+      buildPhases = (A00000000000000000000017, A00000000000000000000018, A0000000000000000000001C, );
+      buildRules = ();
+      dependencies = (A00000000000000000000008, );
+      fileSystemSynchronizedGroups = (A00000000000000000000015, );
+      name = XauXatNextUITests;
+      packageProductDependencies = ();
+      productName = XauXatNextUITests;
+      productReference = A00000000000000000000016;
+      productType = "com.apple.product-type.bundle.ui-testing";
+    };
+    A00000000000000000000015 = {
+      isa = PBXFileSystemSynchronizedRootGroup;
+      path = XauXatNextUITests;
+      sourceTree = "<group>";
+    };
+    A00000000000000000000016 = {
+      isa = PBXFileReference;
+      explicitFileType = wrapper.cfbundle;
+      includeInIndex = 0;
+      path = XauXatNextUITests.xctest;
+      sourceTree = BUILT_PRODUCTS_DIR;
+    };
+    A00000000000000000000017 = {
+      isa = PBXSourcesBuildPhase;
+      buildActionMask = 2147483647;
+      files = ();
+      runOnlyForDeploymentPostprocessing = 0;
+    };
+    A00000000000000000000018 = {
+      isa = PBXFrameworksBuildPhase;
+      buildActionMask = 2147483647;
+      files = ();
+      runOnlyForDeploymentPostprocessing = 0;
+    };
+    A0000000000000000000001C = {
+      isa = PBXResourcesBuildPhase;
+      buildActionMask = 2147483647;
+      files = ();
+      runOnlyForDeploymentPostprocessing = 0;
+    };
+    A00000000000000000000005 = {
+      isa = XCConfigurationList;
+      buildConfigurations = (A00000000000000000000006, A00000000000000000000007, );
+      defaultConfigurationIsVisible = 0;
+      defaultConfigurationName = Release;
+    };
+    A00000000000000000000006 = {
+      isa = XCBuildConfiguration;
+      buildSettings = {
+        SDKROOT = iphoneos;
+        IPHONEOS_DEPLOYMENT_TARGET = 15.0;
+        TARGETED_DEVICE_FAMILY = 1;
+        SWIFT_VERSION = 5.0;
+        CLANG_ENABLE_MODULES = YES;
+        SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+        ONLY_ACTIVE_ARCH = YES;
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS = "DEBUG $(inherited)";
+        ENABLE_TESTABILITY = YES;
+      };
+      name = Debug;
+    };
+    A00000000000000000000007 = {
+      isa = XCBuildConfiguration;
+      buildSettings = {
+        SDKROOT = iphoneos;
+        IPHONEOS_DEPLOYMENT_TARGET = 15.0;
+        TARGETED_DEVICE_FAMILY = 1;
+        SWIFT_VERSION = 5.0;
+        CLANG_ENABLE_MODULES = YES;
+        SWIFT_OPTIMIZATION_LEVEL = "-O";
+      };
+      name = Release;
+    };
+    A0000000000000000000000F = {
+      isa = XCConfigurationList;
+      buildConfigurations = (A00000000000000000000010, A00000000000000000000011, );
+      defaultConfigurationIsVisible = 0;
+      defaultConfigurationName = Release;
+    };
+    A00000000000000000000010 = {
+      isa = XCBuildConfiguration;
+      buildSettings = {
+        GENERATE_INFOPLIST_FILE = YES;
+        PRODUCT_NAME = "$(TARGET_NAME)";
+        PRODUCT_BUNDLE_IDENTIFIER = pt.exsoria.xauxat.next.demo;
+        CURRENT_PROJECT_VERSION = 1;
+        MARKETING_VERSION = 0.1;
+        CODE_SIGN_STYLE = Automatic;
+        ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+        INFOPLIST_KEY_CFBundleDisplayName = "XauXat Next";
+        INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
+        INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+        INFOPLIST_KEY_UISupportedInterfaceOrientations = UIInterfaceOrientationPortrait;
+      };
+      name = Debug;
+    };
+    A00000000000000000000011 = {
+      isa = XCBuildConfiguration;
+      buildSettings = {
+        GENERATE_INFOPLIST_FILE = YES;
+        PRODUCT_NAME = "$(TARGET_NAME)";
+        PRODUCT_BUNDLE_IDENTIFIER = pt.exsoria.xauxat.next.demo;
+        CURRENT_PROJECT_VERSION = 1;
+        MARKETING_VERSION = 0.1;
+        CODE_SIGN_STYLE = Automatic;
+        ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+        INFOPLIST_KEY_CFBundleDisplayName = "XauXat Next";
+        INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
+        INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+        INFOPLIST_KEY_UISupportedInterfaceOrientations = UIInterfaceOrientationPortrait;
+      };
+      name = Release;
+    };
+    A00000000000000000000019 = {
+      isa = XCConfigurationList;
+      buildConfigurations = (A0000000000000000000001A, A0000000000000000000001B, );
+      defaultConfigurationIsVisible = 0;
+      defaultConfigurationName = Release;
+    };
+    A0000000000000000000001A = {
+      isa = XCBuildConfiguration;
+      buildSettings = {
+        GENERATE_INFOPLIST_FILE = YES;
+        PRODUCT_NAME = "$(TARGET_NAME)";
+        PRODUCT_BUNDLE_IDENTIFIER = pt.exsoria.xauxat.next.demo.uitests;
+        CURRENT_PROJECT_VERSION = 1;
+        MARKETING_VERSION = 0.1;
+        CODE_SIGN_STYLE = Automatic;
+        TEST_TARGET_NAME = XauXatNext;
+      };
+      name = Debug;
+    };
+    A0000000000000000000001B = {
+      isa = XCBuildConfiguration;
+      buildSettings = {
+        GENERATE_INFOPLIST_FILE = YES;
+        PRODUCT_NAME = "$(TARGET_NAME)";
+        PRODUCT_BUNDLE_IDENTIFIER = pt.exsoria.xauxat.next.demo.uitests;
+        CURRENT_PROJECT_VERSION = 1;
+        MARKETING_VERSION = 0.1;
+        CODE_SIGN_STYLE = Automatic;
+        TEST_TARGET_NAME = XauXatNext;
+      };
+      name = Release;
+    };
+  };
+  rootObject = A00000000000000000000001;
+}

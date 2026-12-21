@@ -1,6 +1,6 @@
 # XauXat Next
 
-Cliente independente para a rede SimpleX, com motor Rust, interfaces nativas e mensagens sempre por Tor. Este repositório privado reúne o plano, as decisões e o trabalho de engenharia. A implementação ainda não começou.
+Cliente independente para a rede SimpleX, com motor Rust, interfaces nativas e mensagens sempre por Tor. Este repositório privado reúne o plano, as decisões e o trabalho de engenharia. A prioridade atual é [migrar a interface iOS do XauXat](ios/README.md). A demonstração local usa dados de exemplo e funciona separadamente do motor.
 
 **[Acompanhamento geral](https://github.com/eXsoria/XauXat-Next/issues/1) · [Começar pelas primeiras quatro semanas](https://github.com/eXsoria/XauXat-Next/labels/arranque) · [Marcos](https://github.com/eXsoria/XauXat-Next/milestones)**
 

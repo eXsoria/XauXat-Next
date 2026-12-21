@@ -1,0 +1,68 @@
+import Foundation
+
+struct DemoMessage: Identifiable {
+    let id = UUID()
+    let text: String
+    let outgoing: Bool
+    let time: String
+}
+
+struct DemoThread: Identifiable {
+    enum Kind { case direct, group, vault }
+
+    let id: String
+    let name: String
+    let kind: Kind
+    let bio: String
+    var unread: Int
+    var messages: [DemoMessage]
+
+    var isGroup: Bool { kind == .group }
+    var isVault: Bool { kind == .vault }
+}
+
+// Only synthetic, in-memory presentation data. No delivery state, storage or transport.
+struct DemoInbox {
+    private(set) var threads = [
+        DemoThread(id: "ines", name: "Inês Lopes", kind: .direct, bio: "Sempre a caminho.", unread: 1, messages: [
+            DemoMessage(text: "Ainda vamos à praia ao fim da tarde?", outgoing: true, time: "15:31"),
+            DemoMessage(text: "Sim! Encontramo-nos junto ao farol.", outgoing: false, time: "15:42")
+        ]),
+        DemoThread(id: "tiago", name: "Tiago Silva", kind: .direct, bio: "Porto", unread: 0, messages: [
+            DemoMessage(text: "Café amanhã?", outgoing: false, time: "12:02"),
+            DemoMessage(text: "Combinado, às dez.", outgoing: true, time: "12:04")
+        ]),
+        DemoThread(id: "rita", name: "Rita Costa", kind: .direct, bio: "Fotografia e viagens", unread: 0, messages: [
+            DemoMessage(text: "Adorei as fotografias de ontem!", outgoing: false, time: "09:28")
+        ]),
+        DemoThread(id: "trilhos", name: "Trilhos de domingo", kind: .group, bio: "", unread: 1, messages: [
+            DemoMessage(text: "Levo o mapa do percurso.", outgoing: false, time: "14:30")
+        ]),
+        DemoThread(id: "notas", name: "O meu cofre", kind: .vault, bio: "", unread: 0, messages: [
+            DemoMessage(text: "Lista para domingo\nÁgua, fruta e casaco.", outgoing: true, time: "08:45")
+        ])
+    ]
+
+    func matching(_ kind: DemoThread.Kind, search: String) -> [DemoThread] {
+        let term = search.trimmingCharacters(in: .whitespacesAndNewlines)
+        return threads.filter {
+            $0.kind == kind && (term.isEmpty || $0.name.localizedStandardContains(term))
+        }
+    }
+
+    func unread(_ kind: DemoThread.Kind) -> Int {
+        threads.filter { $0.kind == kind }.reduce(0) { $0 + $1.unread }
+    }
+
+    mutating func markRead(_ id: String) {
+        guard let index = threads.firstIndex(where: { $0.id == id }) else { return }
+        threads[index].unread = 0
+    }
+
+    mutating func append(_ text: String, to id: String) {
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              let index = threads.firstIndex(where: { $0.id == id }) else { return }
+        let time = Date().formatted(date: .omitted, time: .shortened)
+        threads[index].messages.append(DemoMessage(text: text, outgoing: true, time: time))
+    }
+}
