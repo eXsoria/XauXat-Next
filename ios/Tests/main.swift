@@ -134,3 +134,29 @@ func testDemoMedia() {
 }
 testDemoMedia()
 print("demo-media-ok")
+
+func testOneUseMedia() {
+    let photo = DemoAsset.gallery[0]
+    var once = DemoMedia(asset: photo, caption: "foto", policy: .once(save: false))
+    precondition(once.preview("")?.asset == photo)
+    precondition(once.status == .viewed && once.preview("") == nil)
+
+    var held = DemoMedia(asset: photo, caption: "teste", policy: .hold)
+    // Opening then cancelling before a press must not consume the photo.
+    precondition(held.preview("")?.asset == photo && held.status == .available)
+    precondition(held.preview("")?.caption == "teste")
+    precondition(held.revealHeldPhoto())
+    precondition(!held.revealHeldPhoto() && held.preview("") == nil)
+    precondition(held.caption.isEmpty && held.asset == nil)
+
+    let sample = DemoAsset(kind: .voice, label: "Voz", symbol: "waveform")
+    var voice = DemoMedia(asset: sample, caption: "", policy: .once(save: false))
+    precondition(voice.preview("")?.asset == sample && voice.status == .available)
+    precondition(!voice.playAudio { _ in false })
+    precondition(voice.status == .available && voice.preview("")?.asset == sample)
+    precondition(voice.playAudio { $0 == sample })
+    precondition(voice.status == .viewed && voice.asset == nil && voice.preview("") == nil)
+    precondition(!voice.playAudio { _ in fatalError("A segunda reprodução não devia iniciar") })
+}
+testOneUseMedia()
+print("demo-one-use-ok")

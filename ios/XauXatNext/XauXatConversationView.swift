@@ -37,6 +37,9 @@ struct XauXatConversationView: View {
     @State private var attachments = [DemoAsset]()
     @State private var policy = DemoMedia.Policy.normal
     @State private var code: DemoCode?
+    // Keep private captions in the same short-lived view as their attachment.
+    // A profile's ordinary text draft must never outlive a private photo or code.
+    @State private var privateCaption: String?
     @State private var expression: DemoAsset.Kind?
     @State private var voice = DemoVoiceState()
     @State private var calling = false
@@ -53,10 +56,12 @@ struct XauXatConversationView: View {
         scheme == .dark ? palette.ivory : Color(red: 146 / 255, green: 113 / 255, blue: 65 / 255)
     }
     private var draft: String {
-        get { editing == nil ? thread.draft : editText }
+        get { editing == nil ? (privateCaption ?? thread.draft) : editText }
         nonmutating set {
             if editing != nil {
                 editText = newValue
+            } else if privateCaption != nil {
+                privateCaption = newValue
             } else if let i = inbox.threads.firstIndex(where: { $0.id == id }) {
                 inbox.threads[i].draft = newValue
             }
@@ -107,10 +112,11 @@ struct XauXatConversationView: View {
                 if phase == .background { expression = nil; viewing = nil; calling = false }
             }
             .onChange(of: composing) { if $0 { expression = nil } }
+            .onChange(of: policy) { if $0 != .normal { moveToPrivateCaption() } }
             .onDisappear {
                 voice.pause()
                 player.stop()
-                if code != nil { draft = ""; mentions = [:]; clearMedia() }
+                if privateCaption != nil { clearMedia() }
             }
     }
 
@@ -124,6 +130,7 @@ struct XauXatConversationView: View {
                 composeContext
                 if !attachments.isEmpty {
                     AttachmentStrip(assets: attachments, locked: code != nil, policy: $policy) {
+                        if code == nil { privateCaption = nil }
                         attachments = []
                         policy = .normal
                     }
@@ -589,7 +596,7 @@ struct XauXatConversationView: View {
             .padding(10)
             .background(.regularMaterial)
         }
-        if let term = mentionQuery {
+        if !preparingMedia, let term = mentionQuery {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack {
                     ForEach(candidates.filter { term.isEmpty || $0.name.localizedStandardContains(term) }) { member in
@@ -635,7 +642,17 @@ struct XauXatConversationView: View {
         calling = true
     }
 
+    private func moveToPrivateCaption() {
+        guard privateCaption == nil, let i = inbox.threads.firstIndex(where: { $0.id == id }) else { return }
+        privateCaption = inbox.threads[i].draft
+        inbox.threads[i].draft = ""
+        inbox.threads[i].draftMentions = [:]
+        allowedHost = nil
+        declinedHost = nil
+    }
+
     private func clearMedia() {
+        privateCaption = nil
         attachments = []
         expression = nil
         policy = .normal
@@ -648,6 +665,7 @@ struct XauXatConversationView: View {
         switch value {
         case .code:
             ContentCodeSheet {
+                moveToPrivateCaption()
                 code = $0
                 policy = .normal
                 voice.once = false
@@ -664,6 +682,7 @@ struct XauXatConversationView: View {
                 guard canAttach && writable else { staleAction = true; return }
                 attachments = assets
                 policy = assets.first?.kind == .photo && code == nil && !thread.isVault ? .once(save: false) : .normal
+                if policy != .normal { moveToPrivateCaption() }
                 expression = nil
             }
         }
@@ -698,7 +717,14 @@ struct XauXatConversationView: View {
 
     private var codeButton: some View {
         Button {
-            if code != nil { code = nil } else { panel = .code }
+            if code != nil {
+                // Only explicit removal of a text code may return it to the ordinary editor.
+                code = nil
+                if attachments.isEmpty, let caption = privateCaption {
+                    privateCaption = nil
+                    draft = caption
+                }
+            } else { panel = .code }
         } label: {
             Image(systemName: code == nil ? "lock" : "lock.fill").frame(width: 30, height: 44)
         }

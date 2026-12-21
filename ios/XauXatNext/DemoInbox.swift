@@ -245,6 +245,28 @@ struct DemoMedia {
 
     var restricted: Bool { code != nil || policy != .normal || status != .available }
 
+    // A single-use photo is displayed immediately. Holding and playback
+    // require a separate user action after the viewer has been presented.
+    mutating func preview(_ input: String) -> DemoMedia? {
+        guard check(input) else { return nil }
+        let payload = self
+        if case .once = policy, asset?.kind == .photo { discard(.viewed) }
+        return payload
+    }
+
+    mutating func revealHeldPhoto() -> Bool {
+        guard status == .available, policy == .hold, asset?.kind == .photo else { return false }
+        discard(.viewed)
+        return true
+    }
+
+    mutating func playAudio(start: (DemoAsset) -> Bool) -> Bool {
+        guard status == .available, let item = asset,
+              item.kind == .voice || item.kind == .sound, start(item) else { return false }
+        if case .once = policy { discard(.viewed) }
+        return true
+    }
+
     mutating func check(_ input: String) -> Bool {
         guard status == .available else { return false }
         guard let code else { return true }
