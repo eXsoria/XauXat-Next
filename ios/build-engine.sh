@@ -15,7 +15,7 @@ for arch in $ARCHS; do
         iphonesimulator/x86_64) target=x86_64-apple-ios ;;
         *) echo "error: Unsupported XauXat Rust target" >&2; exit 1 ;;
     esac
-    cargo +1.100.1 rustc --release --frozen -p xauxat-api --lib --crate-type staticlib --target "$target"
+    cargo +1.100.1 rustc --release --frozen -p xauxat-api --features direct --lib --crate-type staticlib --target "$target"
     libraries+=("$CARGO_TARGET_DIR/$target/release/libxauxat_api.a")
 done
 output="$DERIVED_FILE_DIR/libxauxat_api.a"

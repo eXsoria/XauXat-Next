@@ -1,0 +1,28 @@
+# Mensagens individuais no iPhone
+
+A opção Cargo `direct` liga a ABI v3 ao ficheiro de conversa, às filas SMP v4 e ao transporte TLS do motor. O cabeçalho está em [XauChat.h](../../lab/mobile/XauChat.h). A integração com a plataforma é uma fronteira de confiança. Nunca fornecer um diretório de operadores recebido de um contacto.
+
+## Ciclo de vida
+
+- Depois do consentimento, `xau_v3_new` recebe a pasta privada com proteção de ficheiros e exclusão de backups, a chave de 32 bytes, o âmbito de 48 bytes e JSON de configuração. Não cria filas nem abre sockets. Usa um handle por pasta. A chave e o âmbito devem ser exclusivos deste contacto.
+- O JSON de configuração usa `enabled` verdadeiro e `routers`, de 2 a 64 elementos com `onion`, `port`, `pin` em base64url com padding e `password` opcional. O primeiro servidor recebe a fila local. Para um envio, o primeiro operador elegível com identidade e endereço distintos do destino funciona como relay. Só incluir operadores autorizados com suporte comprovado de encaminhamento onion. A aplicação valida a versão e os termos antes de disponibilizar este JSON.
+- `xau_v3_route` aceita o tipo de rede e a porta local apenas do gestor Tor depois de validar o circuito. Os valores 1, 2 e 3 significam Wi-Fi, móvel e outra rede. Usar 0 para revogar. Ao trancar ou fechar, chamar `xau_v3_close` e descartar texto e resultados tardios. Nenhuma operação de rede depende de manter o bloqueio do TorGate.
+- `xau_v3_call` usa pedidos JSON UTF-8. A chave `op` indica a operação. O chamador mantém os buffers válidos e separados até ao retorno. Os erros são negativos e não incluem dados do contacto. Códigos de -1 a -7 como em v2, -8 para rede, -9 para rota indisponível e -10 para recusa. Em -6 reabrir e conferir antes de repetir. Uma criação de resultado incerto nunca deve ser repetida automaticamente.
+
+| Operação | Outros campos | Resultado |
+| --- | --- | --- |
+| invite | | Cria a fila local e persiste o convite |
+| join | link, name | Cria a fila de resposta, guarda o remetente e a primeira confirmação |
+| confirm | name | Só após aceitação explícita, protege a fila de resposta e prepara a segunda confirmação |
+| enqueue | text | Guarda o texto localmente no estado ativo |
+| poll | | Espera um bloco numa tarefa independente, confirma apenas após gravação |
+| flush | | Envia uma confirmação ou pacote pendente. Retorna 1 se transmitiu, 0 sem trabalho |
+| snapshot | | Devolve o comprimento do JSON de estado no buffer de saída de 8 MiB |
+
+As operações restantes devolvem zero em caso de sucesso. A captura contém `phase` (inviting, joining, consent, active ou invalidated), `link` (só durante o convite), `name` (nome declarado pelo contacto) e `rows`. Cada linha contém `text`, `id` em base64 e `state` com os valores da ABI v2. A direção faz parte do identificador.
+
+Executar uma tarefa de receção e outra de envio. Escoar após join, confirm, enqueue, receção ou retoma. Respeitar o recuo após erros. O OK do destino não implica entrega. A aplicação não liga diretamente ao servidor de destino se o relay falhar. O limite do protótipo é uma conversa por handle e receção em primeiro plano.
+
+## Verificação
+
+`cargo test --frozen -p xauxat-api --features direct` inclui validação da configuração, revogação, chave e reabertura offline. A opção native TLS precisa de OpenSSL e do SDK da plataforma. Ver também [a integração do relay](../transport/RELAY.md) e [o estado do contacto](CONTACT.md). A interoperabilidade com operadores externos, a compilação no Xcode e o ensaio entre dispositivos continuam a exigir validação.

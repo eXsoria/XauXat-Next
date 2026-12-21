@@ -1,0 +1,146 @@
+use super::*;
+use std::{collections::BTreeMap, panic::catch_unwind};
+static CLIENTS: Mutex<BTreeMap<i64, Arc<Client>>> = Mutex::new(BTreeMap::new());
+static NEXT: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(1 << 48);
+
+fn guard(f: impl FnOnce() -> Result<i64> + std::panic::UnwindSafe) -> i64 {
+    catch_unwind(f).unwrap_or(Err(REOPEN)).unwrap_or_else(|e| e)
+}
+fn client(handle: i64) -> Result<Arc<Client>> {
+    CLIENTS
+        .lock()
+        .map_err(|_| CLOSED)?
+        .get(&handle)
+        .cloned()
+        .ok_or(CLOSED)
+}
+unsafe fn read<'a>(p: *const u8, n: usize, max: usize) -> Result<&'a [u8]> {
+    if p.is_null() || n == 0 || n > max || p.addr().checked_add(n).is_none() {
+        return Err(INVALID);
+    }
+    Ok(unsafe { std::slice::from_raw_parts(p, n) })
+}
+/// # Safety
+/// Caller provides readable, immutable buffers of the indicated lengths.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn xau_v3_new(
+    path: *const u8,
+    path_len: usize,
+    key: *const u8,
+    key_len: usize,
+    scope: *const u8,
+    scope_len: usize,
+    config: *const u8,
+    config_len: usize,
+) -> i64 {
+    guard(|| {
+        let folder = PathBuf::from(
+            std::str::from_utf8(unsafe { read(path, path_len, 4096)? }).map_err(|_| INVALID)?,
+        );
+        if !folder.is_absolute() || !folder.is_dir() {
+            return Err(INVALID);
+        }
+        let folder = folder.canonicalize().map_err(|_| STORAGE)?;
+        let key = Zeroizing::new(
+            unsafe { read(key, key_len, 32)? }
+                .try_into()
+                .map_err(|_| INVALID)?,
+        );
+        let scope = unsafe { read(scope, scope_len, 48)? }
+            .try_into()
+            .map_err(|_| INVALID)?;
+        let ops = operators(unsafe { read(config, config_len, 65536)? })?;
+        let mut map = CLIENTS.lock().map_err(|_| CLOSED)?;
+        if map.len() >= 8 || map.values().any(|c| c.folder == folder) {
+            return Err(FULL);
+        }
+        let handle = NEXT
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
+            .map_err(|_| FULL)?;
+        map.insert(
+            handle,
+            Arc::new(Client {
+                folder,
+                key,
+                scope,
+                ops,
+                gate: Default::default(),
+                io: Mutex::new(()),
+                send: Mutex::new(()),
+                inbox: Mutex::new(None),
+                closed: AtomicBool::new(false),
+            }),
+        );
+        Ok(handle)
+    })
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn xau_v3_route(handle: i64, path: i64, port: i64) -> i64 {
+    guard(|| {
+        client(handle)?.route(path, port)?;
+        Ok(0)
+    })
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn xau_v3_close(handle: i64) -> i64 {
+    guard(|| {
+        let mut map = CLIENTS.lock().map_err(|_| CLOSED)?;
+        let c = map.remove(&handle).ok_or(CLOSED)?;
+        c.closed.store(true, Ordering::Release);
+        c.gate.lock().unwrap_or_else(|e| e.into_inner()).suspend();
+        Ok(0)
+    })
+}
+#[derive(Deserialize)]
+#[serde(tag = "op", rename_all = "lowercase")]
+enum Operation {
+    Invite,
+    Join { link: String, name: String },
+    Confirm { name: String },
+    Enqueue { text: String },
+    Snapshot,
+    Flush,
+    Poll,
+}
+/// # Safety
+/// Input must be readable, output exclusively writable, and both buffers
+/// disjoint for their entire declared lengths until this call returns.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn xau_v3_call(
+    handle: i64,
+    input: *const u8,
+    input_len: usize,
+    output: *mut u8,
+    capacity: usize,
+) -> i64 {
+    guard(|| {
+        let c = client(handle)?;
+        let op = serde_json::from_slice(unsafe { read(input, input_len, 131072)? })
+            .map_err(|_| INVALID)?;
+        c.live()?;
+        match op {
+            Operation::Invite => c.create(None)?,
+            Operation::Join { link, name } => c.create(Some((&link, &name)))?,
+            Operation::Confirm { name } => return c.transmit(Some(&name)),
+            Operation::Enqueue { text } => c.db(|t| t.enqueue(&text).map(|_| ()).map_err(store))?,
+            Operation::Snapshot => {
+                let bytes = Zeroizing::new(c.snapshot()?);
+                if output.is_null()
+                    || capacity < bytes.len()
+                    || output.addr().checked_add(bytes.len()).is_none()
+                {
+                    return Err(INVALID);
+                }
+                c.live()?;
+                unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), output, bytes.len()) };
+                return Ok(bytes.len() as i64);
+            }
+            Operation::Flush => return c.transmit(None),
+            Operation::Poll => c.poll()?,
+        }
+        Ok(0)
+    })
+}
+
+#[cfg(test)]
+mod tests;
