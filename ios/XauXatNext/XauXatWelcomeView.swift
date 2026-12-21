@@ -6,6 +6,7 @@ import SwiftUI
 // XauXatHomeView.swift · a demonstração dispensa conta, PIN e notificações.
 struct XauXatWelcomeView: View {
     @Environment(\.colorScheme) private var colorScheme
+    @State private var showLocalThread = false
     let enter: () -> Void
     private var palette: XauXatPalette { XauXatPalette(colorScheme) }
 
@@ -17,6 +18,7 @@ struct XauXatWelcomeView: View {
             }
         }
         .background(palette.background.ignoresSafeArea())
+        .sheet(isPresented: $showLocalThread) { LocalThreadSheet() }
     }
 
     private func welcomeStep(_ geometry: GeometryProxy) -> some View {
@@ -69,6 +71,16 @@ struct XauXatWelcomeView: View {
                     enter()
                 }
                 .accessibilityIdentifier("enterDemo")
+
+                Button {
+                    showLocalThread = true
+                } label: {
+                    Label("Abrir ou criar conversa local", systemImage: "lock.bubble")
+                        .font(.subheadline.weight(.semibold))
+                        .frame(minHeight: 44)
+                }
+                .foregroundStyle(palette.ink)
+                .accessibilityIdentifier("direct.open")
             }
         }
         .padding(.horizontal, 22)

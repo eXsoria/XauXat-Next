@@ -4,7 +4,7 @@ Primeira migração da interface do XauXat 368, [#75](https://github.com/eXsoria
 
 ## Executar
 
-Abrir [XauXatNext.xcodeproj](XauXatNext.xcodeproj) em Xcode 26, selecionar o esquema partilhado XauXatNext e um simulador de iPhone. Usar ⌘R para explorar ou ⌘U para testar. O projeto tem como alvo iOS 15 ou superior. A navegação em iOS 26 usa as abas nativas. Os sistemas anteriores usam a barra flutuante da referência.
+Preparar primeiro o [motor Rust para iOS](History.md#compilação). Abrir [XauXatNext.xcodeproj](XauXatNext.xcodeproj) em Xcode 26, selecionar o esquema partilhado XauXatNext e um simulador de iPhone. Usar ⌘R para explorar ou ⌘U para testar. O projeto tem como alvo iOS 15 ou superior. A navegação em iOS 26 usa as abas nativas. Os sistemas anteriores usam a barra flutuante da referência.
 
 A partir da raiz do repositório, para compilar apenas a aplicação no Mac:
 
@@ -22,7 +22,9 @@ O [workflow](../.github/workflows/ios-ui.yml) compila a aplicação e os testes,
 - Alterar o tema em Definições → Aspeto. Comparar ambos os temas e o comportamento com movimento reduzido com a referência.
 - Fechar o processo e reabrir para repor os exemplos.
 
-Usar apenas dados fictícios. O modelo mantém o texto em memória e não confirma entregas. O cofre é visual, sem PIN, proteção ou gravação. Os dados apresentados, incluindo o perfil, são de demonstração. O identificador de laboratório é separado. Não há rede, chaves, extensões, notificações, compras nem pedidos de permissões. A UI ainda não comunica com o Rust. É preciso ligar aos poucos os modelos de apresentação à API de #5 e validar o fluxo completo de #26. Faltam, entre outros, o registo, anexos, gravação, chamadas, administração de grupos, gestos contextuais e operações de privacidade. A localização deste primeiro percurso é pt-PT.
+Usar apenas dados fictícios. «Explorar o XauXat» mantém os exemplos em memória, incluindo a simulação dos PINs. A localização é pt-PT.
+
+Nas boas-vindas, «Abrir ou criar conversa local» usa o [histórico persistente do motor](History.md#conversa-local) e o Keychain do iPhone. O texto fica na fila local, sem destinatário ou transmissão. Esta fila está separada dos exemplos, não é protegida pelos PINs simulados e não será enviada quando existirem contactos reais. Ainda falta validar o fluxo completo de #26.
 
 ## Proveniência
 
