@@ -1,0 +1,26 @@
+# Duas instâncias da ABI v3 em loopback
+
+O [teste](test_direct.py) carrega a biblioteca Rust compilada com a opção `direct`. Dois perfis usam chaves, diretórios e âmbitos distintos. A cada reabertura o teste recria o identificador da instância com a mesma chave e o mesmo diretório. A simulação termina o SOCKS5 num único socket em `127.0.0.1`, numa porta efémera. Não há resolução de nomes externos, serviço Tor, operador público nem servidor de produção.
+
+## Execução local e CI
+
+Correr na raiz do repositório, com o ambiente de compilação da aplicação, Python 3.11 e um ambiente virtual isolado. As dependências Python utilizadas nesta prova destinam-se exclusivamente ao teste e não integram a aplicação.
+
+```sh
+python -m venv .venv-direct
+. .venv-direct/bin/activate
+python -m pip install --only-binary=:all: pyOpenSSL==26.5.1 cryptography==51.0.1 PyNaCl==1.6.2
+cargo build --release --locked -p xauxat-api --features direct
+python -B lab/mobile/test_direct.py target/release/libxauxat_api.so
+```
+
+Em macOS usar a extensão `.dylib`. Em Windows com PowerShell usar `.venv-direct\Scripts\python.exe` e `target\release\xauxat_api.dll`. Se a compilação tiver ligado OpenSSL dinamicamente em Windows, acrescentar `--windows-dll-directory` seguido do diretório de confiança que contém as DLLs correspondentes. Com `CARGO_TARGET_DIR` definido, substituir `target` pelo caminho configurado. Evitar `-O`, porque desativa as verificações do teste. O comando devolve zero após todos os cenários e falha perante uma exceção ou verificação incorreta. O ensaio pode correr sem acesso à rede externa depois de instalar dependências e compilar a biblioteca.
+
+## Cobertura e limites
+
+- Criação das filas através de SOCKS5, TLS 1.3, ALPN, identidade do operador e assinatura de NEW. Cada operador simulado tem a sua autoridade, identidade e fila.
+- Convite completo, aceitação explícita, reabertura e confirmação mútua. O destinatário valida SKEY e SEND recebidos por PFWD. O intermediário é sempre distinto do destino.
+- Destinatário desligado, aceitação de SEND no destino seguida de perda de PRES, reabertura do remetente em estado incerto e reenvio. A primeira entrega perde o ACK. O mesmo pacote de agente chega três vezes, uma delas com outro identificador de servidor. O histórico apresenta uma linha e emite um único recibo.
+- Resposta após subscrição vazia, MSG sem correlação, confirmação de entrega e verificação do histórico nos dois sentidos. Revogar a rota impede nova subscrição e mantém a leitura local.
+
+As filas são voláteis. O teste implementa em Python apenas os comandos e formatos necessários. A validação da ABI não demonstra interoperabilidade com um servidor oficial, encaminhamento onion por operadores reais, entrega em segundo plano nem funcionamento do Keychain, interface Swift, Tor ou TestFlight.
