@@ -26,6 +26,10 @@ struct XauXatNextApp: App {
 struct XauXatHomeView: View {
     @Binding var theme: XauXatThemeMode
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.scenePhase) private var phase
+    @State private var locked = false
+    @State private var decoy = false
+    @State private var generation = UUID()
     @State private var tab: XauXatTab = .chats
     @State private var inbox = DemoInbox()
     @State private var showNewChat = false
@@ -34,6 +38,39 @@ struct XauXatHomeView: View {
     private var palette: XauXatPalette { XauXatPalette(colorScheme) }
 
     var body: some View {
+        Group {
+            if locked {
+                DemoPIN(access: $inbox.access, scope: .app, title: "XauXat", lockScreen: true, special: { result in
+                    if result == .duress { inbox = DemoInbox() }
+                    decoy = result == .decoy
+                    locked = false
+                }) {
+                    locked = false
+                }
+            } else if decoy {
+                VStack(spacing: 24) {
+                    XauXatMask(accent: palette.ivory, eyeColor: palette.ink)
+                    Text("Sem conversas").font(.title2)
+                    Button("Trancar") { decoy = false; locked = true }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(palette.background.ignoresSafeArea())
+            } else {
+                navigation.id(generation)
+            }
+        }
+        .onChange(of: phase) { phase in
+            if phase == .background {
+                generation = UUID()
+                showNewChat = false
+                showQRNotice = false
+                decoy = false
+                locked = inbox.access.has(.app)
+            }
+        }
+    }
+
+    private var navigation: some View {
         NavigationView {
             XauXatBottomNavigation(
                 palette: palette, selection: $tab,
@@ -48,7 +85,7 @@ struct XauXatHomeView: View {
                     )
                     Group {
                         if page == .settings {
-                            XauXatSettingsHome(palette: palette, theme: $theme)
+                            XauXatSettingsHome(palette: palette, theme: $theme, inbox: $inbox)
                         } else {
                             XauXatThreadList(page: page, palette: palette, inbox: $inbox)
                                 .id(page)
@@ -79,10 +116,33 @@ private struct XauXatThreadList: View {
     @Binding var inbox: DemoInbox
     @State private var search = ""
     @State private var showSearch = false
+    @State private var revealArchive = false
+    @State private var selection: Set<String>?
+    @State private var pending: Set<String> = []
+    @State private var removingContacts = false
+    @State private var revealed: String?
+    @State private var destination: String?
+    @State private var options: DemoThread?
+    @State private var queuedAction: ThreadAction?
+    @State private var pin: Challenge?
+    @State private var nextChallenge: Challenge?
+    @State private var notice = ""
+
+    private struct Challenge: Identifiable {
+        let id = UUID()
+        let scope: DemoAccess.Scope
+        let title: String
+        let success: () -> Void
+    }
 
     private var threads: [DemoThread] {
         let kind: DemoThread.Kind = page == .notes ? .vault : (page == .groups ? .group : .direct)
+        if revealArchive && page == .groups {
+            return inbox.threads.filter { $0.isArchived && $0.isGroup }
+        }
         let matches = inbox.matching(kind, search: search)
+            .filter { page == .contacts || !$0.cleared }
+            .sorted { $0.isFavorite && !$1.isFavorite }
         if page == .contacts {
             return matches.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
         }
@@ -100,24 +160,36 @@ private struct XauXatThreadList: View {
                 .padding(.top, 4)
                 .padding(.bottom, showSearch || page == .notes ? 18 : 6)
             if showSearch { searchBar }
+            if selection != nil { selectionBar }
+            if !notice.isEmpty {
+                Text(notice).font(.footnote).foregroundStyle(palette.danger)
+            }
             ScrollView {
                 LazyVStack(spacing: 0) {
                     if threads.isEmpty {
                         Text("Sem resultados").foregroundStyle(palette.muted).padding(.top, 30)
                     }
                     ForEach(threads) { thread in
-                        NavigationLink {
-                            ConversationDestination(id: thread.id, inbox: $inbox)
-                                .id(thread.id)
-                        } label: {
-                            if thread.isVault {
-                                vaultRow(thread)
-                            } else {
-                                XauXatChatRow(thread: thread, palette: palette, contactStyle: page == .contacts)
+                        if thread.isVault {
+                            NavigationLink {
+                                ConversationDestination(id: thread.id, inbox: $inbox).id(thread.id)
+                            } label: { vaultRow(thread) }
+                            .buttonStyle(.plain)
+                            .accessibilityIdentifier("thread.\(thread.id)")
+                        } else if selection != nil {
+                            Button {
+                                if selection?.remove(thread.id) == nil { selection?.insert(thread.id) }
+                            } label: {
+                                HStack {
+                                    Image(systemName: selection?.contains(thread.id) == true ? "checkmark.circle.fill" : "circle")
+                                    XauXatChatRow(thread: thread, palette: palette, contactStyle: page == .contacts)
+                                }
+                            }.buttonStyle(.plain).disabled(thread.isLocked)
+                        } else {
+                            SwipeThread(thread: thread, palette: palette, contacts: page == .contacts, revealed: $revealed) {
+                                perform($0, on: thread)
                             }
                         }
-                        .buttonStyle(.plain)
-                        .accessibilityIdentifier("thread.\(thread.id)")
                     }
                     if page == .notes {
                         Label("Adicionar cofre", systemImage: "plus.circle")
@@ -137,6 +209,141 @@ private struct XauXatThreadList: View {
                 if page != .notes && offset > 48 && !showSearch { showSearch = true }
             }
             .modifier(SearchAction(enabled: page != .notes, showSearch: $showSearch))
+            .onChange(of: threads.map(\.id)) { ids in selection?.formIntersection(ids) }
+        }
+        .background(
+            NavigationLink(isActive: Binding(get: { destination != nil }, set: { if !$0 { destination = nil } })) {
+                if let id = destination { ConversationDestination(id: id, inbox: $inbox).id(id) }
+            } label: { EmptyView() }
+        )
+        .sheet(item: $options, onDismiss: runQueued) { item in
+            ThreadOptions(thread: item, palette: palette) { command in
+                queuedAction = command
+                actionTarget = item.id
+                options = nil
+            }
+        }
+        .sheet(item: $pin, onDismiss: {
+            if let next = nextChallenge {
+                nextChallenge = nil
+                pin = next
+            }
+        }) { challenge in
+            DemoPIN(access: $inbox.access, scope: challenge.scope, title: challenge.title, complete: challenge.success)
+        }
+        .alert(removingContacts ? "Apagar contactos?" : "Apagar as mensagens selecionadas?", isPresented: $confirming) {
+            Button("Apagar", role: .destructive) { confirmDeletion() }
+            Button("Cancelar", role: .cancel) { pending = [] }
+        } message: {
+            Text("Esta ação afeta apenas os exemplos deste perfil.")
+        }
+        .onDisappear { reset() }
+    }
+
+    @State private var actionTarget: String?
+    @State private var confirming = false
+
+    private func reset() {
+        search = ""
+        showSearch = false
+        revealArchive = false
+        notice = ""
+        revealed = nil
+        selection = nil
+        pending = []
+    }
+
+    private func runQueued() {
+        defer { actionTarget = nil; queuedAction = nil }
+        guard let command = queuedAction, let target = actionTarget,
+              let thread = threads.first(where: { $0.id == target }) else { return }
+        perform(command, on: thread)
+    }
+
+    private var selectionBar: some View {
+        HStack {
+            Button("Cancelar") { selection = nil }
+            Spacer()
+            Button("Selecionar tudo") { selection = Set(threads.filter { !$0.isLocked }.map(\.id)) }
+            Spacer()
+            Button(role: .destructive) {
+                pending = selection ?? []
+                removingContacts = page == .contacts
+                confirming = !pending.isEmpty
+            } label: {
+                Label("Apagar (\(selection?.count ?? 0))", systemImage: "trash")
+            }.disabled(selection?.isEmpty != false)
+        }
+        .font(.subheadline)
+        .padding(.horizontal, 22)
+        .frame(minHeight: 44)
+    }
+
+    private func perform(_ action: ThreadAction, on thread: DemoThread) {
+        revealed = nil
+        notice = ""
+        let id = thread.id
+        guard let i = inbox.threads.firstIndex(where: { $0.id == id }) else { return }
+        switch action {
+        case .more: options = thread
+        case .select: selection = thread.isLocked ? [] : [id]
+        case .mute: inbox.threads[i].isMuted.toggle()
+        case .favorite: inbox.threads[i].isFavorite.toggle()
+        case .archive:
+            pin = Challenge(scope: .archive, title: thread.isArchived ? "Mostrar conversa" : "Arquivar") {
+                if let index = inbox.threads.firstIndex(where: { $0.id == id }) {
+                    inbox.threads[index].isArchived.toggle()
+                }
+            }
+        case .lock:
+            pin = Challenge(scope: .thread(id), title: thread.isLocked ? "Destrancar" : "Trancar") {
+                guard let index = inbox.threads.firstIndex(where: { $0.id == id }) else { return }
+                if inbox.threads[index].isLocked { inbox.access.remove(.thread(id)) }
+                inbox.threads[index].isLocked.toggle()
+            }
+        case .open:
+            if thread.isLocked {
+                pin = Challenge(scope: .thread(id), title: "Abrir conversa") { destination = id }
+            } else { destination = id }
+        case .delete, .remove:
+            pending = [id]
+            removingContacts = action == .remove
+            confirming = true
+        }
+    }
+
+    private func confirmDeletion() {
+        let targets = threads.filter { pending.contains($0.id) }
+        guard targets.count == pending.count else { return }
+        guard inbox.access.has(.app) else {
+            pending = []
+            selection = nil
+            notice = "Configura um PIN em Definições → Privacidade e segurança → Bloqueio da aplicação antes de apagar."
+            return
+        }
+        let ids = pending
+        let remove = removingContacts
+        let apply: () -> Void = {
+            inbox.delete(ids: ids, removeContacts: remove)
+            selection = nil
+            pending = []
+        }
+        let owner = Challenge(scope: .app, title: "Confirmar eliminação", success: apply)
+        if let locked = targets.first(where: { $0.isLocked }) {
+            guard targets.count == 1, inbox.access.has(.thread(locked.id)) else { return }
+            pin = Challenge(scope: .thread(locked.id), title: "Destrancar") { nextChallenge = owner }
+        } else { pin = owner }
+    }
+
+    private func searchArchive() {
+        guard page == .groups, !inbox.access.linkedArchive, inbox.access.has(.archive),
+              DemoAccess.valid(search) else { return }
+        let result = inbox.access.check(search, for: .archive)
+        search = ""
+        switch result {
+        case .ok: revealArchive = true
+        case .suspended: notice = "Acesso temporariamente bloqueado."
+        default: notice = "Sem resultados."
         }
     }
 
@@ -165,10 +372,21 @@ private struct XauXatThreadList: View {
                 .foregroundStyle(palette.ink)
                 .disableAutocorrection(true)
                 .submitLabel(.search)
+                .onSubmit(searchArchive)
+                .onChange(of: search) { if !$0.isEmpty { revealArchive = false; notice = "" } }
                 .privacySensitive()
+            if page == .groups && inbox.access.linkedArchive {
+                Button {
+                    pin = Challenge(scope: .archive, title: "Grupos arquivados") {
+                        search = ""
+                        revealArchive = true
+                    }
+                } label: { Image(systemName: "archivebox") }
+                .accessibilityLabel("Grupos arquivados")
+                .accessibilityIdentifier("xauxat.search.archive")
+            }
             Button {
-                search = ""
-                showSearch = false
+                reset()
             } label: {
                 Image(systemName: "xmark.circle.fill").foregroundStyle(palette.muted)
             }
@@ -207,9 +425,7 @@ private struct ConversationDestination: View {
 
     var body: some View {
         if let thread = inbox.threads.first(where: { $0.id == id }) {
-            XauXatConversationView(thread: thread, messages: thread.messages) { text in
-                inbox.append(text, to: id)
-            }
+            XauXatConversationView(initialThread: thread, inbox: $inbox)
             .onAppear { inbox.markRead(id) }
         }
     }
