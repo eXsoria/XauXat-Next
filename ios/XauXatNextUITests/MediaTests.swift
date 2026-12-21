@@ -1,0 +1,57 @@
+import XCTest
+
+final class MediaTests: XCTestCase {
+    @MainActor
+    func testMediaAndAudioOnly() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launch()
+
+        func element(_ id: String) -> XCUIElement {
+            app.descendants(matching: .any).matching(identifier: id).firstMatch
+        }
+        func tap(_ id: String) {
+            let item = element(id)
+            XCTAssertTrue(item.waitForExistence(timeout: 12), id)
+            item.tap()
+        }
+        func capture(_ name: String) {
+            let attachment = XCTAttachment(screenshot: app.screenshot())
+            attachment.name = name
+            attachment.lifetime = .keepAlways
+            add(attachment)
+        }
+        tap("enterDemo")
+        tap("thread.ines")
+        tap("media.stickers")
+        XCTAssertTrue(element("expression-items").waitForExistence(timeout: 8))
+        capture("Autocolantes")
+        tap("expression.👍")
+        tap("call.start")
+        XCTAssertTrue(element("call.end").waitForExistence(timeout: 8))
+        XCTAssertFalse(app.buttons["Vídeo"].exists)
+        capture("Chamada de áudio")
+        tap("call.end")
+        let mic = element("voice.record")
+        XCTAssertTrue(mic.waitForExistence(timeout: 12))
+        mic.press(forDuration: 1.2)
+        XCTAssertTrue(element("voice.resume").waitForExistence(timeout: 8))
+        capture("Prévia de voz")
+        tap("voice.cancel")
+        tap("media.attach")
+        let photos = app.buttons["Fotografias"].firstMatch
+        XCTAssertTrue(photos.waitForExistence(timeout: 8))
+        photos.tap()
+        tap("media.sample.Praia")
+        tap("media.sample.Montanha")
+        tap("media.pick")
+        XCTAssertTrue(element("media.mode").waitForExistence(timeout: 8))
+        capture("Anexos")
+        tap("send")
+        let protected = app.descendants(matching: .any).matching(
+            NSPredicate(format: "identifier == %@ AND label CONTAINS %@", "message.bubble", "Ver uma vez")
+        )
+        XCTAssertTrue(protected.firstMatch.waitForExistence(timeout: 8))
+        XCTAssertEqual(protected.count, 2)
+    }
+}

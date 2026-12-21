@@ -261,3 +261,62 @@ func testVaultTransactions() {
 }
 testVaultTransactions()
 print("demo-vault-transactions-ok")
+func testDemoMedia() {
+    var sample = DemoInbox()
+    let media = Array(DemoAsset.gallery.prefix(2))
+    let source = sample.threads[0].messages[0].id
+    let code = DemoCode(value: "amostra", limit: 3, erase: true)
+    let before = sample.threads[0].messages.count
+    sample.threads[0].draft = "texto seguinte"
+    precondition(!sample.commitMedia(media, to: "ines", caption: "foto", quoting: UUID(), protection: .normal, code: nil, consumeDraft: true))
+    precondition(!sample.commitMedia(media, to: "ines", caption: "foto", quoting: source, protection: .normal, code: code, consumeDraft: true))
+    precondition(sample.threads[0].messages.count == before)
+    precondition(sample.commitMedia(media, to: "ines", caption: "foto", quoting: source, protection: .normal, code: nil, consumeDraft: true))
+    let batch = Array(sample.threads[0].messages.suffix(2))
+    precondition(batch[0].quotedID == nil && batch[0].media?.caption == "")
+    precondition(batch[1].quotedID == source && batch[1].media?.caption == "foto")
+    precondition(sample.threads[0].draft == "texto seguinte")
+    precondition(sample.forward([batch[0].id], from: "ines", to: "tiago"))
+    precondition(sample.threads[1].messages.last?.media?.asset == media.first)
+    precondition(sample.commitMedia([], to: "ines", caption: "reservado", quoting: nil, protection: .normal, code: code, consumeDraft: false))
+    let lockedItem = sample.threads[0].messages.last!
+    precondition(lockedItem.text == "Conteúdo protegido" && lockedItem.protectedContent && !lockedItem.editable)
+    precondition(!sample.forward([lockedItem.id], from: "ines", to: "tiago"))
+    precondition(!sample.commitText("resposta", to: "ines", quoting: lockedItem.id))
+    var locked = lockedItem.media!
+    precondition(locked.check("amostra"))
+    for _ in 0..<3 { precondition(!locked.check("erro")) }
+    precondition(locked.status == .removed && locked.caption.isEmpty && !locked.check("amostra"))
+    var once = DemoMedia(asset: media[0], caption: "uma vez", policy: .once(save: false))
+    precondition(once.restricted)
+    once.discard(.viewed)
+    precondition(once.asset == nil && !once.check(""))
+    sample.threads[0].canSend = false
+    precondition(!sample.commitMedia(media, to: "ines", caption: "foto", quoting: nil, protection: .normal, code: nil, consumeDraft: true))
+}
+testDemoMedia()
+print("demo-media-ok")
+
+func testIntegratedPolicies() {
+    var profile = DemoInbox()
+    guard let group = profile.threads.firstIndex(where: { $0.id == "trilhos" }),
+          let vault = profile.threads.firstIndex(where: { $0.id == "notas" }) else { fatalError() }
+    precondition(profile.mentionCandidates(for: "trilhos").map(\.id) == ["ines"])
+    profile.threads[group].people.members[0].blocked = true
+    precondition(profile.mentionCandidates(for: "trilhos").isEmpty)
+    profile.threads[group].people.options.reactions = false
+    let message = profile.threads[group].messages[0].id
+    profile.react("👍", to: message, in: "trilhos")
+    precondition(profile.threads[group].messages[0].reactions.isEmpty)
+    profile.threads[vault].vault.freePreview = true
+    let pair = Array(DemoAsset.gallery.prefix(2))
+    func addPair() -> Bool {
+        profile.commitMedia(pair, to: "notas", caption: "", quoting: nil, protection: .normal,
+                            code: nil, consumeDraft: false)
+    }
+    precondition(addPair() && addPair())
+    let count = profile.threads[vault].messages.count
+    precondition(!addPair() && profile.threads[vault].messages.count == count)
+}
+testIntegratedPolicies()
+print("integrated-ui-ok")

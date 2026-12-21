@@ -181,7 +181,7 @@ private struct VaultContents: View {
             }
             Button {
                 guard let current else { return }
-                let existingMedia = 0 // This independent branch has no media composer.
+                let existingMedia = current.messages.filter { $0.media?.asset != nil }.count
                 guard current.vault.allowsFiles(existingMedia: existingMedia, adding: 1) else {
                     quota = true
                     return
