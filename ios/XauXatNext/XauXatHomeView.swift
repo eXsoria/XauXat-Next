@@ -136,8 +136,19 @@ private struct XauXatThreadList: View {
             .onPreferenceChange(PullOffset.self) { offset in
                 if page != .notes && offset > 48 && !showSearch { showSearch = true }
             }
-            .accessibilityAction(named: Text("Pesquisar")) {
-                if page != .notes { showSearch = true }
+            .modifier(SearchAction(enabled: page != .notes, showSearch: $showSearch))
+        }
+    }
+
+    private struct SearchAction: ViewModifier {
+        let enabled: Bool
+        @Binding var showSearch: Bool
+
+        @ViewBuilder func body(content: Content) -> some View {
+            if enabled {
+                content.accessibilityAction(named: Text("Pesquisar")) { showSearch = true }
+            } else {
+                content
             }
         }
     }

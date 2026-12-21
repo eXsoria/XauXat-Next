@@ -165,6 +165,7 @@ struct XauXatConversationView: View {
         .padding(message.outgoing ? .leading : .trailing, 46)
         .frame(maxWidth: .infinity, alignment: message.outgoing ? .trailing : .leading)
         .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("message.bubble")
     }
 
     private func bubbleColor(outgoing: Bool) -> Color {

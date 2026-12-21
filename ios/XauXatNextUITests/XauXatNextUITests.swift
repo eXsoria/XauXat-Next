@@ -22,6 +22,14 @@ final class XauXatNextUITests: XCTestCase {
             let item = app.tabBars.buttons[label]
             if item.exists { item.tap() } else { tap("xauxat.tab.\(id)") }
         }
+        func bubble(_ text: String) -> XCUIElement {
+            app.descendants(matching: .any)
+                .matching(NSPredicate(format: "identifier == %@ AND label CONTAINS %@", "message.bubble", text))
+                .firstMatch
+        }
+        func back() {
+            app.navigationBars.buttons.firstMatch.tap()
+        }
 
         XCTAssertTrue(app.buttons["enterDemo"].waitForExistence(timeout: 12))
         capture("Boas-vindas")
@@ -35,14 +43,20 @@ final class XauXatNextUITests: XCTestCase {
         editor.tap()
         editor.typeText("Teste local")
         tap("send")
-        let sent = app.descendants(matching: .any)
-            .matching(NSPredicate(format: "label CONTAINS %@", "Teste local")).firstMatch
-        XCTAssertTrue(sent.waitForExistence(timeout: 5))
-        app.navigationBars.buttons.firstMatch.tap()
+        XCTAssertTrue(bubble("Teste local").waitForExistence(timeout: 5))
+        back()
+        tap("thread.tiago")
+        XCTAssertTrue(bubble("Combinado, às dez.").waitForExistence(timeout: 5))
+        XCTAssertFalse(bubble("Teste local").exists)
+        back()
         tab("groups", "Grupos")
         XCTAssertTrue(app.staticTexts["Grupos"].waitForExistence(timeout: 5))
         tab("contacts", "Contactos")
         XCTAssertTrue(app.staticTexts["Contactos"].waitForExistence(timeout: 5))
+        tap("thread.ines")
+        XCTAssertTrue(bubble("Teste local").waitForExistence(timeout: 5))
+        XCTAssertFalse(bubble("Combinado, às dez.").exists)
+        back()
         tab("notes", "Cofre")
         XCTAssertTrue(app.staticTexts["Cofre"].waitForExistence(timeout: 5))
         capture("Cofre")
