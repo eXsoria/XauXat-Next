@@ -16,6 +16,9 @@ jobs:
           persist-credentials: false
       - run: |
           swiftc --version
+          swiftc -parse ios/Share/*.swift
+          swiftc ios/Share/ShareSelection.swift ios/ShareTests/main.swift -o "$RUNNER_TEMP/share"
+          "$RUNNER_TEMP/share"
           swiftc -parse ios/XauXatNext/*.swift ios/XauXatNextUITests/*.swift
           swiftc ios/XauXatNext/DemoInbox.swift ios/Tests/main.swift -o "$RUNNER_TEMP/demo"
           "$RUNNER_TEMP/demo"
