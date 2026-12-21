@@ -7,9 +7,16 @@ import re
 import subprocess
 
 ROOT = Path(__file__).resolve().parents[1]
-LOCK_DIGEST = "25e366dfce80bd21200201c26a8571829d543c2f2736bd3c85bf61c7c72c2674"
+LOCK_DIGEST = "2332f7902c775cb5e2cdd197ddb87bb08d28987b4b4bc21aeb429d31f591da8a"
 REGISTRY = "registry+https://github.com/rust-lang/crates.io-index"
 REGISTRY_PACKAGES = {
+    "autocfg", "base16ct", "chacha20", "const-oid", "crypto-bigint",
+    "der", "ed448-goldilocks", "elliptic-curve", "ff", "group",
+    "hash2curve", "hex", "hkdf", "hmac", "keccak",
+    "num-traits", "pkcs8", "ppv-lite86", "rand", "rand_chacha",
+    "rand_core", "sec1", "shake", "sntrup", "spki",
+    "sponge-cursor", "subtle", "thiserror", "thiserror-impl", "x448",
+    "zerocopy", "zerocopy-derive", "zeroize_derive",
     "aead", "aes", "aes-gcm", "block-buffer", "cipher", "cmov", "cpubits", "cpufeatures",
     "crypto-common", "ctr", "ctutils", "digest", "ghash", "hybrid-array", "inout", "polyval",
     "sha2", "typenum", "universal-hash", "zeroize",
@@ -18,6 +25,7 @@ REGISTRY_PACKAGES = {
     "unicode-ident", "zmij",
 }
 BUILD_SCRIPTS = {
+    "num-traits", "thiserror", "zerocopy",
     "cpufeatures",
     "getrandom", "libc", "proc-macro2", "quote", "serde", "serde_core", "serde_json", "zmij",
 }
@@ -40,11 +48,13 @@ def check_packages(metadata):
     for pkg in metadata["packages"]:
         name = pkg["name"]
         if name in REGISTRY_PACKAGES:
+            # The pinned proc macros use two incompatible generations of syn.
+            identity = (name, pkg.get("version")) if name == "syn" else name
             scripts = [t for t in pkg["targets"] if "custom-build" in t["kind"]]
-            if (name in registry or pkg["source"] != REGISTRY or pkg["links"]
+            if (identity in registry or pkg["source"] != REGISTRY or pkg["links"]
                     or len(scripts) != int(name in BUILD_SCRIPTS)):
                 raise ValueError(f"Unexpected registry dependency: {name}")
-            registry.add(name)
+            registry.add(identity)
             continue
         if name not in PACKAGES or name in seen or pkg["source"] or pkg["links"]:
             raise ValueError(f"Unexpected dependency or native library: {name}")
