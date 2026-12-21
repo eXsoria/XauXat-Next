@@ -24,7 +24,7 @@ from hashlib import sha256
 secret, binding = bytes(range(32)), bytes(range(32,64))
 keys=HKDF(SHA512(),64,binding,b'SimpleXSbChainInit').derive(secret)
 plaintext=b'\x00\x04PING' + b'#' * (16368-6)
-for direction in [keys[:32],keys[32:]]:
+for direction in [keys[32:],keys[:32]]:
  for _ in range(2):
   block=HKDF(SHA512(),88,b'',b'SimpleXSbChain').derive(direction)
   direction=block[:32]

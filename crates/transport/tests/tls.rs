@@ -110,7 +110,8 @@ fn exchange(
     };
     let mut sealed = [0; BLOCK];
     tls.read_exact(&mut sealed).unwrap();
-    let (cipher, nonce) = keys(&chains[..32]);
+    // The server receives on the second chain (Transport.hs, smpTHandleServer).
+    let (cipher, nonce) = keys(&chains[32..]);
     let ping = cipher.decrypt(&nonce, sealed.as_ref()).unwrap();
     let mut expected = vec![0, 34, 1, 0, 31, 0, 24];
     expected.extend([2; 24]);
@@ -118,7 +119,7 @@ fn exchange(
     expected.resize(INNER, b'#');
     assert!(ping == expected);
     expected[33] = b'O';
-    let (cipher, nonce) = keys(&chains[32..]);
+    let (cipher, nonce) = keys(&chains[..32]);
     tls.write_all(&cipher.encrypt(&nonce, expected.as_ref()).unwrap())
         .unwrap();
     tls.flush().unwrap();

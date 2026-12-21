@@ -51,7 +51,8 @@ impl ClientCipher {
         // Only restore the state after successful authentication/encryption.
         // On any failure both chain keys are discarded.
         let mut chains = self.chains.take()?;
-        let (send, recv) = chains.split_at_mut(32);
+        // SMP assigns (send, receive) to the server. The client swaps them.
+        let (recv, send) = chains.split_at_mut(32);
         let chain = match direction {
             Direction::Send if input.len() == INNER => send,
             Direction::Receive if input.len() == BLOCK => recv,
@@ -97,7 +98,7 @@ mod tests {
         let binding = std::array::from_fn(|i| 32 + i as u8);
         let client = ClientCipher::new(&secret, &binding).unwrap();
         let mut peer = ClientCipher::new(&secret, &binding).unwrap();
-        // The reference router swaps the two halves on initialization.
+        // Undo the client swap to model the reference router.
         peer.chains.as_mut().unwrap().rotate_left(32);
         (client, peer)
     }
@@ -114,7 +115,7 @@ mod tests {
         let plain = block();
         // Independently computed SHA256 of each complete 16 KiB block.
         // See BLOCKS.md for the synthetic inputs and reproduction procedure.
-        for (outbound, inbound) in [
+        for (inbound, outbound) in [
             (
                 "5b45e5326e0cc17062b1327d70af38e26b5867511f52ebd023b79485522bc797",
                 "b24c65bc01a679106f1cd357f50368454e1de3599067ce9d7530348ae95e4ead",
