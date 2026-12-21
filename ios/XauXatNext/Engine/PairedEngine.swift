@@ -1,0 +1,237 @@
+import Foundation
+import Darwin
+
+/// Config and access documents are build inputs, never user or link inputs.
+struct PairedAccess: Sendable {
+    let terms: URL
+    let source: URL
+    let config: Data
+
+    private struct Access: Decodable {
+        let terms: String
+        let source: String
+        let version: String
+        let build: String
+    }
+    private struct Config: Decodable {
+        struct Router: Decodable {
+            let onion: String
+            let port: UInt16
+            let pin: String
+        }
+        let enabled: Bool
+        let routers: [Router]
+    }
+
+    static func bundled() -> Self? {
+        let bundle = Bundle.main
+        guard let config = bundle.url(forResource: "XauOperators", withExtension: "json"),
+              let access = bundle.url(forResource: "XauAccess", withExtension: "json"),
+              let version = bundle.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String,
+              let build = bundle.object(forInfoDictionaryKey: "CFBundleVersion") as? String,
+              let routers = try? Data(contentsOf: config),
+              let policy = try? Data(contentsOf: access) else { return nil }
+        return Self(config: routers, policy: policy, version: version, build: build)
+    }
+
+    init?(config: Data, policy: Data, version: String, build: String) {
+        let decoder = JSONDecoder()
+        guard !version.isEmpty, !build.isEmpty, config.count <= 65_536, policy.count <= 4096,
+              let access = try? decoder.decode(Access.self, from: policy),
+              access.version == version, access.build == build,
+              access.terms == "https://simplex.chat/privacy/", let terms = URL(string: access.terms),
+              let source = URL(string: access.source), source.scheme == "https",
+              let host = source.host, !host.isEmpty, source.user == nil, source.password == nil,
+              !source.path.isEmpty, source.path != "/",
+              let parsed = try? decoder.decode(Config.self, from: config),
+              parsed.enabled, (2...64).contains(parsed.routers.count) else { return nil }
+        var hosts = Set<String>()
+        var pins = Set<Data>()
+        for router in parsed.routers {
+            let b64 = router.pin.replacingOccurrences(of: "-", with: "+")
+                .replacingOccurrences(of: "_", with: "/")
+            guard router.port > 0, router.onion.utf8.count == 62, router.onion.hasSuffix(".onion"),
+                  router.onion.utf8.prefix(56).allSatisfy({ (97...122).contains($0) || (50...55).contains($0) }),
+                  !router.pin.contains("+"), !router.pin.contains("/"),
+                  let pin = Data(base64Encoded: b64), pin.count == 32, pin.contains(where: { $0 != 0 }),
+                  pin.base64EncodedString() == b64,
+                  hosts.insert(router.onion).inserted, pins.insert(pin).inserted else { return nil }
+        }
+        self.terms = terms
+        self.source = source
+        self.config = config
+    }
+}
+
+struct PairedSnapshot: Sendable {
+    enum Phase: String, Decodable, Sendable { case inviting, joining, consent, active, invalidated }
+    let phase: Phase
+    let name: String
+    let link: String
+    let rows: [XauHistory.Message]
+
+    private struct Wire: Decodable {
+        struct Row: Decodable {
+            let id: Data
+            let state: UInt8
+            let text: String
+        }
+        let phase: Phase
+        let name: String
+        let link: String
+        let rows: [Row]
+    }
+
+    init(data: Data) throws {
+        let raw = try JSONDecoder().decode(Wire.self, from: data)
+        guard raw.rows.count <= 512,
+              raw.phase == .active || raw.rows.isEmpty,
+              raw.phase == .inviting ? raw.link.hasPrefix("simplex:/invitation#") : raw.link.isEmpty else {
+            throw PairedFailure.invalid
+        }
+        phase = raw.phase
+        name = raw.name
+        link = raw.link
+        var ids = Set<XauHistory.Message.RowID>()
+        rows = try raw.rows.map { row -> XauHistory.Message in
+            guard row.id.count == 16, let state = XauHistory.State(rawValue: row.state) else {
+                throw PairedFailure.invalid
+            }
+            let message = XauHistory.Message(id: row.id, text: row.text, state: state)
+            guard ids.insert(message.rowID).inserted else { throw PairedFailure.invalid }
+            return message
+        }
+    }
+}
+
+enum PairedFailure: Error, Equatable {
+    case invalid, closed, full, unavailable, uncertain, exists, network, blocked, refused
+
+    init(_ code: Int64) {
+        switch code {
+        case -1: self = .invalid
+        case -2: self = .closed
+        case -3: self = .full
+        case -6: self = .uncertain
+        case -7: self = .exists
+        case -8: self = .network
+        case -9: self = .blocked
+        case -10: self = .refused
+        default: self = .unavailable
+        }
+    }
+}
+
+/// Blocking socket reads, outgoing network exchanges and local snapshots
+/// never wait on each other's dispatch queues or on the main actor.
+struct PairedLane: Sendable {
+    private let queue: DispatchQueue
+
+    init(_ name: String) {
+        queue = DispatchQueue(label: "pt.exsoria.xauxat.next.paired." + name, qos: .userInitiated)
+    }
+
+    func run<T: Sendable>(_ action: @Sendable @escaping () throws -> T) async throws -> T {
+        try await withCheckedThrowingContinuation { continuation in
+            queue.async {
+                do { continuation.resume(returning: try action()) }
+                catch { continuation.resume(throwing: error) }
+            }
+        }
+    }
+}
+
+/// Rust owns the live handle and invalidates outstanding work on close.
+/// Every operation owns distinct input and output buffers.
+final class PairedEngine: Sendable {
+    let existing: Bool
+    private let handle: Int64
+    private let scope: HistoryScope
+    private let directory: URL
+
+    init(identity: DirectIdentity, access: PairedAccess) throws {
+        let scope = HistoryScope(environment: identity.environment, profile: identity.profile,
+                                 conversation: identity.conversation, paired: true)
+        let current = try scope.directory().appendingPathComponent("current")
+        var info = stat()
+        let exists = lstat(current.path, &info) == 0
+        guard exists ? (info.st_mode & mode_t(S_IFMT)) == mode_t(S_IFREG) : errno == ENOENT else {
+            throw PairedFailure.unavailable
+        }
+        var key: Data
+        if exists { key = try scope.loadKey() } else { key = try scope.provisionKey() }
+        defer { key.resetBytes(in: 0..<key.count) }
+        let directory = try scope.prepareDirectory(creating: !exists)
+        let path = Array(directory.path.utf8)
+        let config = Array(access.config)
+        let token = key.withUnsafeBytes { (bytes: UnsafeRawBufferPointer) in
+            xau_v3_new(path, path.count, bytes.bindMemory(to: UInt8.self).baseAddress, bytes.count,
+                       scope.bytes, scope.bytes.count, config, config.count)
+        }
+        guard token > 0 else { throw PairedFailure(token) }
+        self.handle = token
+        self.scope = scope
+        self.directory = directory
+        self.existing = exists
+    }
+
+    func route(_ route: TorRoute?) -> Bool {
+        guard let route = route else {
+            _ = xau_v3_route(handle, 0, 0)
+            return false
+        }
+        let path: Int64
+        switch route.path {
+        case .wifi: path = 1
+        case .cellular: path = 2
+        case .otherOnline: path = 3
+        }
+        guard xau_v3_route(handle, path, Int64(route.port)) == 0 else {
+            _ = xau_v3_route(handle, 0, 0)
+            return false
+        }
+        return true
+    }
+
+    func close() {
+        _ = route(nil)
+        _ = xau_v3_close(handle)
+    }
+
+    private func protectCurrent() throws {
+        do {
+            try FileManager.default.setAttributes([.protectionKey: FileProtectionType.complete],
+                                                  ofItemAtPath: directory.appendingPathComponent("current").path)
+        } catch { throw PairedFailure.uncertain }
+    }
+
+    private func call(_ request: [String: String], output: inout Data) throws -> Int64 {
+        var input = try JSONEncoder().encode(request)
+        defer { input.resetBytes(in: 0..<input.count) }
+        let result = input.withUnsafeBytes { (src: UnsafeRawBufferPointer) in
+            output.withUnsafeMutableBytes { (dst: UnsafeMutableRawBufferPointer) in
+                xau_v3_call(handle, src.bindMemory(to: UInt8.self).baseAddress, src.count,
+                            dst.bindMemory(to: UInt8.self).baseAddress, dst.count)
+            }
+        }
+        guard result >= 0 else { throw PairedFailure(result) }
+        try protectCurrent()
+        return result
+    }
+
+    func perform(_ request: [String: String]) throws -> Int64 {
+        // Only snapshot has an output body.
+        var bytes = Data(count: 1)
+        return try call(request, output: &bytes)
+    }
+
+    func snapshot() throws -> PairedSnapshot {
+        var bytes = Data(count: 8_388_608)
+        defer { bytes.resetBytes(in: 0..<bytes.count) }
+        let size = try call(["op": "snapshot"], output: &bytes)
+        guard size > 0, size <= Int64(bytes.count) else { throw PairedFailure.invalid }
+        let snapshot = try PairedSnapshot(data: bytes.prefix(Int(size)))
+        try scope.finishCreation()
+        return snapshot
+    }
+}

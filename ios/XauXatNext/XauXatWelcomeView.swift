@@ -7,6 +7,7 @@ import SwiftUI
 struct XauXatWelcomeView: View {
     @Environment(\.colorScheme) private var colorScheme
     @State private var showLocalThread = false
+    @State private var showPairedThread = false
     let enter: () -> Void
     private var palette: XauXatPalette { XauXatPalette(colorScheme) }
 
@@ -19,6 +20,7 @@ struct XauXatWelcomeView: View {
         }
         .background(palette.background.ignoresSafeArea())
         .sheet(isPresented: $showLocalThread) { LocalThreadSheet() }
+        .sheet(isPresented: $showPairedThread) { PairedThreadSheet() }
     }
 
     private func welcomeStep(_ geometry: GeometryProxy) -> some View {
@@ -62,6 +64,12 @@ struct XauXatWelcomeView: View {
             Spacer(minLength: 26)
 
             VStack(spacing: compact ? 14 : 16) {
+                XauXatPrimaryButton(label: "CONVERSA POR CONVITE", enabled: true, compactLabel: true) {
+                    showPairedThread = true
+                }
+                .accessibilityIdentifier("paired.open")
+                Divider()
+
                 Text("DEMONSTRAÇÃO LOCAL")
                     .font(.system(size: 10, weight: .semibold, design: .default))
                     .tracking(1.2)

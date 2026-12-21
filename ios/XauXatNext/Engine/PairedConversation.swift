@@ -1,0 +1,297 @@
+import Foundation
+import Combine
+import UIKit
+
+@MainActor
+final class PairedConversation: NSObject, ObservableObject {
+    enum Stage: Equatable { case permission, opening, ready, locked, uncertain, unavailable, missing }
+
+    @Published private(set) var stage: Stage = .permission
+    @Published private(set) var snapshot: PairedSnapshot?
+    @Published private(set) var connected = false
+    @Published private(set) var busy = false
+    @Published private(set) var sendingIssue = false
+    @Published private(set) var receivingIssue = false
+    @Published private(set) var notice: String?
+    @Published var draft = ""
+    @Published var name = ""
+    @Published var invitation = ""
+    let access: PairedAccess?
+    private var engine: PairedEngine?
+    private var token = UUID()
+    private var currentIdentity: DirectIdentity?
+    private var inboxTask: Task<Void, Never>?
+    private var outboxTask: Task<Void, Never>?
+    private var requestFlush = false
+    private var reading: UInt64 = 0
+    private let local = PairedLane("local")
+    private let inbox = PairedLane("inbox")
+    private let outbox = PairedLane("outbox")
+
+    init(access: PairedAccess? = PairedAccess.bundled()) {
+        self.access = access
+        super.init()
+        for event in [UIApplication.willResignActiveNotification, UIApplication.didEnterBackgroundNotification,
+                      UIApplication.protectedDataWillBecomeUnavailableNotification] {
+            NotificationCenter.default.addObserver(self, selector: #selector(lock), name: event, object: nil)
+        }
+    }
+
+    private var foreground: Bool {
+        UIApplication.shared.applicationState == .active && UIApplication.shared.isProtectedDataAvailable
+    }
+
+    var canSend: Bool {
+        stage == .ready && snapshot?.phase == .active && !busy &&
+        !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    var validName: Bool {
+        Self.validName(name)
+    }
+
+    nonisolated static func validName(_ value: String) -> Bool {
+        !value.isEmpty && value.utf8.count <= 128 &&
+        value == value.trimmingCharacters(in: .whitespacesAndNewlines) &&
+        value.rangeOfCharacter(from: .controlCharacters) == nil
+    }
+
+    @objc func lock() {
+        let stay = stage == .permission || stage == .uncertain
+        token = UUID()
+        inboxTask?.cancel()
+        outboxTask?.cancel()
+        inboxTask = nil
+        outboxTask = nil
+        if let engine = engine {
+            engine.close()
+            self.engine = nil
+            EmbeddedTor.shared.stop()
+        }
+        connected = false
+        busy = false
+        sendingIssue = false
+        receivingIssue = false
+        snapshot = nil
+        draft = ""
+        invitation = ""
+        name = ""
+        notice = nil
+        currentIdentity = nil
+        if !stay { stage = .locked }
+    }
+
+    private func fail(_ failure: Stage) {
+        lock()
+        stage = failure
+    }
+
+    func agree() async {
+        guard stage == .permission, access != nil else { return }
+        await open()
+    }
+
+    func reopen(replacingMissing: Bool = false) async {
+        guard [.missing, .locked, .unavailable, .uncertain].contains(stage) else { return }
+        if replacingMissing && (stage != .missing || currentIdentity == nil) { return }
+        await open(replacing: replacingMissing ? currentIdentity : nil)
+    }
+
+    var canAbandon: Bool {
+        guard let phase = snapshot?.phase else { return false }
+        return stage == .ready && !busy && phase != .active
+    }
+
+    func abandon() async {
+        guard canAbandon, foreground, let identity = currentIdentity, let access = access else { return }
+        lock()
+        stage = .opening
+        let generation = token
+        do {
+            let pending = try await local.run {
+                let reader = try PairedEngine(identity: identity, access: access)
+                defer { reader.close() }
+                return try reader.snapshot().phase != .active
+            }
+            guard token == generation, foreground else { return }
+            if pending { _ = try await LocalThreadSlot.paired.abandonInvitation(identity) }
+            guard token == generation, foreground else { return }
+            await open()
+        } catch {
+            if token == generation { fail(.unavailable) }
+        }
+    }
+
+    private func open(replacing previous: DirectIdentity? = nil) async {
+        guard let access = access, foreground, !Task.isCancelled else { return }
+        stage = .opening
+        let generation = UUID()
+        token = generation
+        do {
+            let slot = LocalThreadSlot.paired
+            let identity: DirectIdentity
+            if let previous = previous {
+                identity = try await slot.startAnother(afterConfirmationFor: previous)
+            } else {
+                identity = try await slot.resolve()
+            }
+            guard token == generation, foreground else { return }
+            currentIdentity = identity
+            let missing = try await slot.missingDirectory(for: identity)
+            guard token == generation, foreground else { return }
+            guard !missing else { stage = .missing; return }
+            let opened = try await local.run { try PairedEngine(identity: identity, access: access) }
+            guard token == generation, foreground else { opened.close(); return }
+            engine = opened
+            if opened.existing { try await refresh(opened) }
+            guard engine === opened, foreground else { return }
+            stage = .ready
+            if snapshot?.phase != .invalidated { startTor() }
+            startWorkers(opened)
+        } catch {
+            if token == generation { fail(.unavailable) }
+        }
+    }
+
+    func startTor() {
+        guard let engine = engine, stage == .ready, foreground else { return }
+        EmbeddedTor.shared.start { [weak self, weak engine] route in
+            guard let self = self, let engine = engine, self.engine === engine else { return }
+            self.connected = engine.route(self.foreground ? route : nil)
+            if self.connected { self.requestFlush = true }
+        }
+    }
+
+    func invite() async {
+        guard snapshot == nil, connected else { return }
+        await mutate(["op": "invite"])
+    }
+
+    func join() async {
+        guard snapshot == nil, connected, validName else { return }
+        let link = invitation.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !link.isEmpty, link.utf8.count <= 16_384 else {
+            notice = "Confirma o link de convite."
+            return
+        }
+        await mutate(["op": "join", "name": name, "link": link])
+    }
+
+    func confirm() async {
+        guard snapshot?.phase == .consent, connected, validName else { return }
+        await mutate(["op": "confirm", "name": name])
+    }
+
+    func enqueue() async {
+        guard canSend else { return }
+        await mutate(["op": "enqueue", "text": draft])
+    }
+
+    private func mutate(_ command: [String: String]) async {
+        guard let engine = engine, stage == .ready, !busy, foreground else { return }
+        busy = true
+        notice = nil
+        let lane = command["op"] == "enqueue" ? local : outbox
+        do {
+            _ = try await lane.run { try engine.perform(command) }
+            guard self.engine === engine, foreground else { return }
+            draft = ""
+            invitation = ""
+            name = ""
+            requestFlush = true
+            do { try await refresh(engine) }
+            catch {
+                if self.engine === engine { fail(.uncertain) }
+                return
+            }
+        } catch {
+            guard self.engine === engine else { return }
+            switch error as? PairedFailure {
+            case .invalid:
+                notice = command["op"] == "enqueue" ? "Verifica o tamanho da mensagem." :
+                    "Confirma o nome e o convite."
+            case .full:
+                notice = "A fila está cheia. Tenta novamente mais tarde."
+            case .network, .blocked:
+                fail(.uncertain)
+            case .refused:
+                notice = "O pedido foi recusado. Confirma o convite e o operador."
+            default:
+                fail(.uncertain)
+            }
+        }
+        if self.engine === engine { busy = false }
+    }
+
+    private func refresh(_ engine: PairedEngine) async throws {
+        reading &+= 1
+        let sequence = reading
+        let result = try await local.run { try engine.snapshot() }
+        guard self.engine === engine, foreground, reading == sequence else { return }
+        snapshot = result
+        if result.phase == .invalidated {
+            _ = engine.route(nil)
+            connected = false
+            EmbeddedTor.shared.stop()
+        }
+    }
+
+    private func startWorkers(_ current: PairedEngine) {
+        inboxTask = Task { [weak self, weak current] in
+            var failures = 0
+            while !Task.isCancelled {
+                guard let self = self, let current = current, self.engine === current else { return }
+                let delay = await self.pump(current, receive: true, failures: &failures)
+                try? await Task.sleep(nanoseconds: delay)
+            }
+        }
+        outboxTask = Task { [weak self, weak current] in
+            var failures = 0
+            while !Task.isCancelled {
+                guard let self = self, let current = current, self.engine === current else { return }
+                let delay = await self.pump(current, receive: false, failures: &failures)
+                try? await Task.sleep(nanoseconds: delay)
+            }
+        }
+    }
+
+    private func pump(_ current: PairedEngine, receive: Bool, failures: inout Int) async -> UInt64 {
+        let idle: UInt64 = 400_000_000
+        guard foreground, connected, let phase = snapshot?.phase, phase != .invalidated else { return idle }
+        if receive {
+            guard phase != .consent else { return idle }
+        } else {
+            guard requestFlush && (phase == .active || phase == .joining) && !busy else { return idle }
+            requestFlush = false
+        }
+        let lane = receive ? inbox : outbox
+        do {
+            let code = try await lane.run { try current.perform(["op": receive ? "poll" : "flush"]) }
+            guard engine === current, foreground else { return idle }
+            if receive { receivingIssue = false } else { sendingIssue = false }
+            failures = 0
+            if receive || code > 0 {
+                do { try await refresh(current) }
+                catch {
+                    if engine === current { fail(.uncertain) }
+                    return idle
+                }
+                if engine === current { requestFlush = true }
+            }
+            return 50_000_000
+        } catch {
+            guard engine === current else { return idle }
+            if let failure = error as? PairedFailure,
+               failure == .uncertain || failure == .closed || failure == .unavailable {
+                fail(.uncertain)
+                return idle
+            }
+            if receive { receivingIssue = true } else {
+                sendingIssue = true
+                requestFlush = true
+            }
+            failures = min(failures + 1, 5)
+            return UInt64(1 << failures) * 1_000_000_000
+        }
+    }
+}

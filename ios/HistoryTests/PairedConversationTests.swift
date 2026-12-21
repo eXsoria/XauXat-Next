@@ -1,0 +1,121 @@
+import XCTest
+import Security
+import UIKit
+@testable import XauXatNext
+
+final class PairedConversationTests: XCTestCase {
+    private func access(enabled: Bool = true, source: String = "https://example.invalid/src/2.0-1",
+                        duplicate: Bool = false, release: String = "2.0", build: String = "1") throws -> PairedAccess? {
+        let rules: [String: String] = ["version": "2.0", "build": "1", "source": source,
+                                      "terms": "https://simplex.chat/privacy/"]
+        let hosts: [[String: Any]] = ["a", duplicate ? "a" : "b"].enumerated().map { index, letter in
+            ["onion": String(repeating: letter, count: 56) + ".onion", "port": 5223,
+             "pin": Data(repeating: UInt8(index + 1), count: 32).base64EncodedString()]
+        }
+        let config = try JSONSerialization.data(withJSONObject: ["enabled": enabled, "routers": hosts])
+        let policy = try JSONEncoder().encode(rules)
+        return PairedAccess(config: config, policy: policy, version: release, build: build)
+    }
+
+    func testPolicyMustMatchThisExactBuild() throws {
+        XCTAssertNotNil(try access())
+        XCTAssertNil(try access(enabled: false))
+        XCTAssertNil(try access(source: "http://example.invalid/unsafe"))
+        XCTAssertNil(try access(source: "file:///private/anything"))
+        XCTAssertNil(try access(release: "1.9"))
+        XCTAssertNil(try access(build: "2"))
+        XCTAssertNil(try access(duplicate: true))
+    }
+
+    func testOnlyExpectedPhasesAndRowsBecomeVisible() throws {
+        let identifier = Data(repeating: 3, count: 16).base64EncodedString()
+        func decode(_ phase: String, _ states: [UInt8], link: String = "") throws -> PairedSnapshot {
+            let rows: [[String: Any]] = states.map { state in
+                ["id": identifier, "text": "Olá", "state": state]
+            }
+            let raw = try JSONSerialization.data(withJSONObject: [
+                "phase": phase, "link": link, "name": "Pessoa", "rows": rows
+            ])
+            return try PairedSnapshot(data: raw)
+        }
+        let snapshot = try decode("active", [0, 6])
+        XCTAssertEqual(snapshot.rows.map(\.state), [.received, .delivered])
+        XCTAssertNotEqual(snapshot.rows.first?.rowID, snapshot.rows.last?.rowID)
+        XCTAssertThrowsError(try decode("active", [1, 6]))
+        XCTAssertThrowsError(try decode("active", [255]))
+        XCTAssertThrowsError(try decode("consent", [0]))
+        XCTAssertThrowsError(try decode("inviting", []))
+        XCTAssertThrowsError(try decode("active", [], link: "simplex:/invitation#/"))
+        XCTAssertThrowsError(try decode("unknown", []))
+    }
+
+    func testNamingLimits() {
+        XCTAssertTrue(PairedConversation.validName("João"))
+        XCTAssertFalse(PairedConversation.validName(" "))
+        XCTAssertFalse(PairedConversation.validName("Olá\nPessoa"))
+        XCTAssertFalse(PairedConversation.validName(String(repeating: "🇵🇹", count: 17)))
+    }
+
+    @MainActor
+    func testUnconfiguredCannotConnectAndLockClearsSensitiveInput() async {
+        let model = PairedConversation(access: nil)
+        await model.agree()
+        XCTAssertEqual(model.stage, .permission)
+        XCTAssertFalse(model.connected)
+        model.draft = "uma mensagem"
+        model.name = "um nome"
+        model.invitation = "um link"
+        NotificationCenter.default.post(name: UIApplication.willResignActiveNotification, object: nil)
+        XCTAssertTrue(model.draft.isEmpty)
+        XCTAssertTrue(model.name.isEmpty)
+        XCTAssertTrue(model.invitation.isEmpty)
+        XCTAssertNil(model.snapshot)
+    }
+
+    func testDistinctIdentityAndAbandonmentCannotReplaceTheWrongScope() async throws {
+        let account = UUID().uuidString
+        let live = LocalThreadSlot(account: account, paired: true)
+        let local = LocalThreadSlot(account: account)
+        defer {
+            SecItemDelete(live.query as CFDictionary)
+            SecItemDelete(local.query as CFDictionary)
+        }
+        let first = try await live.resolve()
+        let other = try await local.resolve()
+        XCTAssertNotEqual(first, other)
+        let next = try await live.abandonInvitation(first)
+        XCTAssertNotEqual(first, next)
+        do {
+            _ = try await live.abandonInvitation(first)
+            XCTFail("An outdated confirmation must not rotate the current pair")
+        } catch {}
+        let entries = try await live.entries()
+        XCTAssertEqual(entries, [next, first])
+        let localEntries = try await local.entries()
+        XCTAssertEqual(localEntries, [other])
+    }
+
+    func testRealBridgeCannotCreateQueueWithoutVerifiedRoute() throws {
+        let identity = DirectIdentity(environment: UUID(), profile: UUID(), conversation: UUID())
+        let scope = HistoryScope(environment: identity.environment, profile: identity.profile,
+                                 conversation: identity.conversation, paired: true)
+        let local = HistoryScope(environment: identity.environment, profile: identity.profile,
+                                 conversation: identity.conversation)
+        let path = try scope.directory()
+        XCTAssertNotEqual(path, try local.directory())
+        defer {
+            SecItemDelete(scope.query as CFDictionary)
+            try? FileManager.default.removeItem(at: path)
+        }
+        let policy = try XCTUnwrap(access())
+        let engine = try PairedEngine(identity: identity, access: policy)
+        defer { engine.close() }
+        XCTAssertFalse(engine.existing)
+        XCTAssertFalse(engine.route(nil))
+        XCTAssertThrowsError(try engine.perform(["op": "invite"])) { error in
+            XCTAssertEqual(error as? PairedFailure, .blocked)
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: path.appendingPathComponent("current").path))
+        XCTAssertThrowsError(try local.loadKey())
+    }
+}

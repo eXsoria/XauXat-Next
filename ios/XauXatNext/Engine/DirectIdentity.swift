@@ -10,20 +10,22 @@ struct DirectIdentity: Codable, Hashable, Sendable {
     let conversation: UUID
 }
 
-// Only the standalone local thread uses this slot. A paired thread supplies
-// its own DirectIdentity from the authenticated session instead.
+// Separate Keychain namespaces for local and paired conversations.
 actor LocalThreadSlot {
     static let shared = LocalThreadSlot(account: "local-thread")
+    static let paired = LocalThreadSlot(account: "paired-thread", paired: true)
     let account: String
+    let pairedNamespace: Bool
 
-    init(account: String) {
+    init(account: String, paired: Bool = false) {
         self.account = account
+        self.pairedNamespace = paired
     }
 
     nonisolated var query: [String: Any] {
         [
             kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: "pt.exsoria.xauxat.next.local.v2",
+            kSecAttrService as String: pairedNamespace ? "pt.exsoria.xauxat.next.index.v3" : "pt.exsoria.xauxat.next.local.v2",
             kSecAttrAccount as String: account,
             kSecAttrSynchronizable as String: false
         ]
@@ -55,7 +57,7 @@ actor LocalThreadSlot {
 
     func missingDirectory(for identity: DirectIdentity) throws -> Bool {
         let scope = HistoryScope(environment: identity.environment, profile: identity.profile,
-                                 conversation: identity.conversation)
+                                 conversation: identity.conversation, paired: pairedNamespace)
         let directory = try scope.directory()
         var attributes = stat()
         // fileExists can also return false for permission errors.
@@ -79,6 +81,18 @@ actor LocalThreadSlot {
         guard stored.first == identity, try missingDirectory(for: identity) else {
             throw XauHistory.Failure.unavailable
         }
+        return try advance(stored)
+    }
+
+    // Called after explicit abandonment and rechecking the encrypted phase.
+    // Do not remove any credentials or reuse an earlier conversation UUID.
+    func abandonInvitation(_ identity: DirectIdentity) throws -> DirectIdentity {
+        let stored = try entries()
+        guard pairedNamespace, stored.first == identity else { throw XauHistory.Failure.unavailable }
+        return try advance(stored)
+    }
+
+    private func advance(_ stored: [DirectIdentity]) throws -> DirectIdentity {
         let next = DirectIdentity(environment: UUID(), profile: UUID(), conversation: UUID())
         let updated = [kSecValueData as String: try JSONEncoder().encode([next] + stored)]
         guard !Task.isCancelled,
