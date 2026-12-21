@@ -1,0 +1,43 @@
+name: Mobile ABI
+on:
+  pull_request:
+    paths: ['crates/**', 'lab/mobile/**', '.github/workflows/mobile.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  bindings:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: |
+          rustup toolchain install 1.100.1 --profile minimal
+          cargo +1.100.1 build --release --frozen -p xauxat-api
+          swiftc -parse-as-library -import-objc-header lab/mobile/Bridge.h lab/mobile/Probe.swift target/release/libxauxat_api.a -o "$RUNNER_TEMP/probe"
+          "$RUNNER_TEMP/probe" | grep -Fx swift-session-ok
+          kotlinc lab/mobile/Probe.kt -include-runtime -d "$RUNNER_TEMP/probe.jar"
+          java -jar "$RUNNER_TEMP/probe.jar" "$PWD/target/release/libxauxat_api.so" | grep -Fx kotlin-session-ok
+  ios:
+    runs-on: macos-26
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: |
+          rustup toolchain install 1.100.1 --profile minimal --target aarch64-apple-ios-sim
+          bash lab/mobile/ios.sh
+  android:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: |
+          rustup toolchain install 1.100.1 --profile minimal --target x86_64-linux-android
+          sudo setfacl -m "u:$USER:rw" /dev/kvm
+          bash lab/mobile/android.sh
