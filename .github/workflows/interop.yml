@@ -1,7 +1,5 @@
 name: Laboratório de referência
 on:
-  push:
-    branches: [m0/issue-8]
   pull_request:
     paths: ['lab/interop/**', '.github/workflows/interop.yml']
   workflow_dispatch:
@@ -17,5 +15,6 @@ jobs:
           persist-credentials: false
       - run: |
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends python3-websockets libnuma1
+          sudo apt-get install -y --no-install-recommends python3-websockets python3-jsonschema libnuma1
+          /usr/bin/python3 lab/interop/check_result.py
           bash lab/interop/run.sh

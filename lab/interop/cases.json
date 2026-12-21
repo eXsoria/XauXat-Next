@@ -1,0 +1,70 @@
+[
+  {
+    "id": "REF-01",
+    "clients": [
+      "simplex-cli-7.0.2",
+      "simplex-cli-7.1.10"
+    ],
+    "expect": [
+      "A→B directRcv",
+      "B→A directRcv"
+    ],
+    "status": "verified",
+    "relay": "smp-server-7.1.0",
+    "transport": "isolated-loopback",
+    "evidence": "https://github.com/eXsoria/XauXat-Next/actions/runs/50842897720"
+  },
+  {
+    "id": "XX-01",
+    "clients": [
+      "xauxat-368",
+      "simplex-cli-7.0.2"
+    ],
+    "expect": [
+      "A→B texto",
+      "B→A texto",
+      "novo arranque preserva o contacto"
+    ],
+    "status": "pending"
+  },
+  {
+    "id": "NEXT-01",
+    "clients": [
+      "next",
+      "simplex-cli-7.1.10"
+    ],
+    "expect": [
+      "A→B texto",
+      "B→A texto",
+      "fila offline sem duplicação"
+    ],
+    "status": "pending"
+  },
+  {
+    "id": "NEXT-02",
+    "clients": [
+      "next",
+      "xauxat-368"
+    ],
+    "expect": [
+      "A→B texto",
+      "B→A texto",
+      "ficheiro recuperado após retoma"
+    ],
+    "status": "pending"
+  },
+  {
+    "id": "MIX-01",
+    "clients": [
+      "next",
+      "xauxat-368",
+      "simplex-cli-7.1.10"
+    ],
+    "expect": [
+      "grupo misto",
+      "permissões verificadas",
+      "funcionalidade exclusiva suportada ou recusa segura"
+    ],
+    "status": "pending"
+  }
+]

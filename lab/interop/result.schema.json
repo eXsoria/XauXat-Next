@@ -1,0 +1,90 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "case": {
+      "enum": [
+        "REF-01",
+        "XX-01",
+        "NEXT-01",
+        "NEXT-02",
+        "MIX-01"
+      ]
+    },
+    "versions": {
+      "type": "array",
+      "minItems": 2,
+      "maxItems": 3,
+      "items": {
+        "type": "string",
+        "pattern": "^(simplex-cli|xauxat|next)-[0-9]+(\\.[0-9]+){0,3}$"
+      }
+    },
+    "network": {
+      "enum": [
+        "isolated-loopback",
+        "isolated-tor-lab"
+      ]
+    },
+    "run": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "ab": {
+      "enum": [
+        "received",
+        "failed",
+        "not-run"
+      ]
+    },
+    "ba": {
+      "enum": [
+        "received",
+        "failed",
+        "not-run"
+      ]
+    },
+    "failure": {
+      "enum": [
+        "none",
+        "setup",
+        "connection",
+        "timeout",
+        "incompatible",
+        "delivery",
+        "privacy"
+      ]
+    }
+  },
+  "required": [
+    "case",
+    "versions",
+    "network",
+    "run",
+    "ab",
+    "ba",
+    "failure"
+  ],
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "failure": {
+            "const": "none"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "ab": {
+            "const": "received"
+          },
+          "ba": {
+            "const": "received"
+          }
+        }
+      }
+    }
+  ]
+}
