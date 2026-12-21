@@ -8,9 +8,18 @@ pub(super) fn onion_shape(name: &str) -> bool {
     })
 }
 
+pub(super) enum Reply {
+    Connected,
+    DestinationFailed,
+}
+
 /// RFC 1928, no authentication, CONNECT and domain-name address type only.
 /// No client-side name lookup. Bound addresses are consumed but never used.
-pub(super) fn connect(stream: &mut (impl Read + Write), onion: &str, port: u16) -> io::Result<()> {
+pub(super) fn connect(
+    stream: &mut (impl Read + Write),
+    onion: &str,
+    port: u16,
+) -> io::Result<Reply> {
     let invalid = || io::Error::from(io::ErrorKind::InvalidData);
     stream.write_all(&[5, 1, 0])?;
     stream.flush()?;
@@ -28,9 +37,9 @@ pub(super) fn connect(stream: &mut (impl Read + Write), onion: &str, port: u16) 
     let mut reply = [0; 4];
     stream.read_exact(&mut reply)?;
     let address_len = match reply {
-        [5, 0, 0, 1] => 4,
-        [5, 0, 0, 4] => 16,
-        [5, 0, 0, 3] => {
+        [5, _, 0, 1] => 4,
+        [5, _, 0, 4] => 16,
+        [5, _, 0, 3] => {
             let mut size = [0];
             stream.read_exact(&mut size)?;
             if size[0] == 0 {
@@ -41,5 +50,12 @@ pub(super) fn connect(stream: &mut (impl Read + Write), onion: &str, port: u16) 
         _ => return Err(invalid()),
     };
     let mut discard = [0; 257];
-    stream.read_exact(&mut discard[..address_len + 2])
+    stream.read_exact(&mut discard[..address_len + 2])?;
+    // Only classify a destination error after consuming the complete reply.
+    // Tor reserves F0..F7 for failures specific to an onion service.
+    match reply[1] {
+        0 => Ok(Reply::Connected),
+        2..=6 | 0xf0..=0xf7 => Ok(Reply::DestinationFailed),
+        _ => Err(invalid()),
+    }
 }

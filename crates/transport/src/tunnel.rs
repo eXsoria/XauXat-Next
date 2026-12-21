@@ -133,6 +133,7 @@ impl TorGate {
         }
         match completed.result {
             Ok(io) if !self.revoked() => Ok(Tunnel { io }),
+            Err(Blocked::DestinationFailed) if !self.revoked() => Err(Blocked::DestinationFailed),
             Err(Blocked::Unavailable) => Err(Blocked::Unavailable),
             _ => {
                 self.invalidate();
@@ -153,10 +154,14 @@ impl Dial {
         let result = match remaining(self.deadline) {
             // A worker queued past the deadline never attempted network I/O.
             Err(_) => Err(Blocked::Unavailable),
-            Ok(timeout) => self.connect(timeout).map_err(|_| {
-                self.registry.close();
-                Blocked::ProxyFailed
-            }),
+            Ok(timeout) => match self.connect(timeout) {
+                Ok((socks::Reply::Connected, stream)) => Ok(stream),
+                Ok((socks::Reply::DestinationFailed, _)) => Err(Blocked::DestinationFailed),
+                Err(_) => {
+                    self.registry.close();
+                    Err(Blocked::ProxyFailed)
+                }
+            },
         };
         DialResult {
             registry: self.registry,
@@ -164,7 +169,7 @@ impl Dial {
         }
     }
 
-    fn connect(&self, timeout: Duration) -> io::Result<Stream> {
+    fn connect(&self, timeout: Duration) -> io::Result<(socks::Reply, Stream)> {
         if self.registry.closed() {
             return Err(io::ErrorKind::NotConnected.into());
         }
@@ -176,10 +181,10 @@ impl Dial {
             registry: self.registry.clone(),
             deadline: Some(self.deadline),
         };
-        socks::connect(&mut stream, &self.onion, self.port)?;
+        let reply = socks::connect(&mut stream, &self.onion, self.port)?;
         stream.budget()?;
         stream.deadline = None;
-        Ok(stream)
+        Ok((reply, stream))
     }
 }
 

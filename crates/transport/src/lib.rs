@@ -57,6 +57,7 @@ pub enum Blocked {
     Unavailable,
     StaleValidation,
     InvalidDestination,
+    DestinationFailed,
     ProxyFailed,
 }
 
@@ -133,11 +134,13 @@ impl TorGate {
             return Err(Blocked::InvalidDestination);
         }
         let local = SocketAddrV4::new(Ipv4Addr::LOCALHOST, proxy_port);
-        open_local(local)
-            .and_then(|mut stream| socks::connect(&mut stream, onion, port))
-            .map_err(|_| {
+        match open_local(local).and_then(|mut stream| socks::connect(&mut stream, onion, port)) {
+            Ok(socks::Reply::Connected) => Ok(()),
+            Ok(socks::Reply::DestinationFailed) => Err(Blocked::DestinationFailed),
+            Err(_) => {
                 self.invalidate();
-                Blocked::ProxyFailed
-            })
+                Err(Blocked::ProxyFailed)
+            }
+        }
     }
 }

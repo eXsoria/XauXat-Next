@@ -40,15 +40,27 @@ fn accept(listener: &TcpListener) -> TcpStream {
 }
 
 fn handshake(listener: &TcpListener, dial: Dial) -> (TcpStream, DialResult) {
+    respond(listener, dial, &onion(), &[5, 0, 0, 1, 0, 0, 0, 0, 0, 0])
+}
+
+fn respond(
+    listener: &TcpListener,
+    dial: Dial,
+    onion: &str,
+    reply: &[u8],
+) -> (TcpStream, DialResult) {
     let worker = thread::spawn(move || dial.run());
     let mut peer = accept(listener);
     peer.write_all(&[5, 0]).unwrap();
     let mut request = [0; 69];
     peer.read_exact(&mut request).unwrap();
     assert_eq!(request[..5], [5, 1, 0, 3, 62]);
-    assert_eq!(&request[5..67], onion().as_bytes());
+    assert_eq!(&request[5..67], onion.as_bytes());
     assert_eq!(request[67..], 5223_u16.to_be_bytes());
-    peer.write_all(&[5, 0, 0, 1, 0, 0, 0, 0, 0, 0]).unwrap();
+    peer.write_all(reply).unwrap();
+    if reply.len() < 10 {
+        peer.shutdown(Shutdown::Write).unwrap();
+    }
     (peer, worker.join().unwrap())
 }
 
@@ -206,6 +218,42 @@ fn proxy_failure_revokes_siblings_before_completion_and_schedules_backoff() {
         r.poll(r.deadline().unwrap()),
         Some(Work::Validate(_))
     ));
+}
+
+#[test]
+fn complete_destination_rejections_preserve_other_tunnels_but_truncation_revokes() {
+    let (listener, port) = server();
+    let mut r = Recovery::default();
+    r.path_changed(Path::Wifi);
+    let s = restore(&mut r, port);
+    let (mut peer, result) = handshake(
+        &listener,
+        r.prepare_tunnel(&s, &onion(), 5223, WAIT).unwrap(),
+    );
+    let mut tunnel = r.finish_tunnel(result).unwrap();
+    assert!(r.subscribed(Instant::now(), &s));
+    let other = "b".repeat(56) + ".onion";
+    for code in [5, 4, 0xf2] {
+        let dial = r.prepare_tunnel(&s, &other, 5223, WAIT).unwrap();
+        let (failed, result) = respond(&listener, dial, &other, &[5, code, 0, 1, 0, 0, 0, 0, 0, 0]);
+        closed(failed);
+        assert!(!tunnel.revoked());
+        assert!(matches!(
+            r.finish_tunnel(result),
+            Err(Blocked::DestinationFailed)
+        ));
+        assert!(r.online(&s));
+        assert!(r.deadline().is_none());
+        peer.write_all(&[42]).unwrap();
+        let mut marker = [0];
+        tunnel.io.read_exact(&mut marker).unwrap();
+        assert_eq!(marker, [42]);
+    }
+    let dial = r.prepare_tunnel(&s, &other, 5223, WAIT).unwrap();
+    let (_, result) = respond(&listener, dial, &other, &[5, 5, 0, 1, 0, 0, 0, 0, 0]);
+    assert!(tunnel.revoked());
+    closed(peer);
+    assert!(matches!(r.finish_tunnel(result), Err(Blocked::ProxyFailed)));
 }
 
 #[test]

@@ -16,6 +16,8 @@ A sonda síncrona de laboratório usa apenas o endereço numérico de loopback p
 2. Executar `Dial::run` uma vez num trabalhador. Só existe ligação TCP a 127.0.0.1 na porta validada. A fila do trabalhador, a abertura local e a negociação SOCKS5 partilham um prazo máximo de 30 segundos, limitado também pelo prazo de reposição em curso. Um pedido expirado antes da execução não abre uma ligação.
 3. Entregar o resultado opaco ao mesmo gestor com `finish_tunnel`, incluindo em caso de falha. Depois chamar `poll` e armar o prazo indicado. O `Tunnel` fica reservado ao futuro adaptador TLS interno. A API pública permite apenas consultar a revogação local e descartar o túnel.
 
+Uma resposta CONNECT completa com erro de destino (`02` a `06` do [RFC 1928](https://www.rfc-editor.org/rfc/rfc1928.html#section-6) ou `F0` a `F7` das [extensões Tor](https://spec.torproject.org/socks-extensions.html)) devolve `DestinationFailed`. O gestor deve tratar a falha apenas para esse destino. As outras ligações continuam válidas.
+
 Perda da rota, suspensão, nova validação, falha na negociação ou destruição do gestor encerram os sockets da geração anterior, mesmo durante o diálogo SOCKS. A abertura TCP local pode terminar depois da revogação. Nesse caso o trabalhador recusa a negociação antes de enviar o destino. A revogação não retira bytes já aceites pelo sistema. O gestor deve continuar a sinalizar alterações de listener e de rede do mesmo tipo. Uma resposta antiga não reativa o túnel nem invalida a nova geração.
 
 Executar `cargo test --frozen -p xauxat-transport --lib tunnel`. Os testes de integração locais usam apenas um servidor SOCKS sintético em loopback, sem consultas DNS. Verificam a negociação, a continuidade da ligação, falhas, prazo, cancelamento e recusa após revogação. Faltam o gestor Tor em dispositivo, TLS com identidade verificada, relay intermediário SMP e provas de tráfego em aparelho. O destino passa apenas pela validação de formato onion da sonda.
@@ -40,7 +42,8 @@ Na raiz do workspace executar `cargo test --frozen -p xauxat-transport --test to
 | Perda de circuito e substituição da porta | Autorizações antigas ou de outro processo rejeitadas. A sonda seguinte utiliza apenas a nova porta |
 | Wi-Fi, rede móvel, suspensão, regresso a Wi-Fi e retoma | Os três serviços aguardam validação nova. Eventos repetidos da mesma rede conservam a rota |
 | Nomes fora do formato esperado ou porta de destino zero | Recusa antes de qualquer pedido ao adaptador |
-| Falha local, recusa SOCKS ou resposta incompleta | Erro genérico, revogação da rota para os três serviços, sem repetição direta |
+| Falha local, erro do proxy ou resposta incompleta | Erro genérico, revogação da rota para os três serviços, sem repetição direta |
+| Recusa válida de um destino | Falha isolada, restantes túneis mantidos sem nova validação |
 
 ## Limites
 
