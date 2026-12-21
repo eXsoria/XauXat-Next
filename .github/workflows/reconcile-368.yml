@@ -1,0 +1,47 @@
+name: M0 reference cases
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/reconcile-368.yml'
+      - 'docs/casos-referencia.csv'
+      - 'docs/percursos-368.csv'
+      - 'docs/reconciliacao-368.csv'
+      - 'docs/ISSUES.md'
+      - 'scripts/*368.py'
+      - 'scripts/check_reference_routes.py'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: macos-15
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: eXsoria/XauXat
+          ref: 141caa446145ad76b45135fc78409b5c1901362a
+          path: reference
+          persist-credentials: false
+      - name: Verify the generated evidence map
+        run: |
+          python3 scripts/reconcile_368.py reference "$RUNNER_TEMP/cases.csv"
+          cmp docs/reconciliacao-368.csv "$RUNNER_TEMP/cases.csv"
+      - name: Run seven offline suites
+        run: python3 scripts/run_reference_368.py reference
+      - name: Run isolated Swift fixtures without recording raw output
+        working-directory: reference
+        run: |
+          failed=0
+          for suite in call-ice-recovery compose-photo-send compose-send-draft delivery-dots group-posting relay-display vault-file-alerts voice-send-retry; do
+            if python3 -IB "scripts/ios/test-$suite.py" >/dev/null 2>&1; then
+              echo "$suite PASS"
+            else
+              echo "$suite FAIL"
+              failed=1
+            fi
+          done
+          exit "$failed"
