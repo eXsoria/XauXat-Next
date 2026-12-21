@@ -1,0 +1,39 @@
+name: Laboratório de componentes Swift
+on:
+  pull_request:
+    paths: ['lab/extraction/**', '.github/workflows/extraction.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+
+jobs:
+  candidates:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-26-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: eXsoria/XauXat
+          ref: 141caa446145ad76b45135fc78409b5c1901362a
+          path: reference
+          persist-credentials: false
+          sparse-checkout: |
+            apps/ios/Shared/Model
+            apps/ios/Shared/Views/Chat/ComposeMessage
+      - name: Verificar as quatro sondas Foundation
+        if: runner.os == 'Linux'
+        run: |
+          swiftc --version
+          python3 -B lab/extraction/run.py reference --foundation-only
+      - name: Verificar as quatro sondas Foundation e a vista SwiftUI
+        if: runner.os == 'macOS'
+        run: |
+          xcrun swiftc --version
+          python3 -B lab/extraction/run.py reference
