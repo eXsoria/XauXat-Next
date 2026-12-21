@@ -2,7 +2,9 @@
 
 [Issue 3](https://github.com/eXsoria/XauXat-Next/issues/3) · [P01 e P17](PARIDADE.md) · [Entrega](ENTREGA.md) · Revisão documental de 21 de dezembro de 2026
 
-**Estado atual.** O trabalho de desenvolvimento continua privado. Estão previstos apenas testes locais isolados com dados sintéticos. Não há nesta revisão uma licença definitiva para o Next, uma exceção concedida pelos operadores, autorização de publicação, uma app qualificada para a rede ou um canal de fontes já ativo. Rever o dossiê por versão, incluindo betas.
+**Estado atual.** O [repositório](https://github.com/eXsoria/XauXat-Next) é público. O código do Next usa a [GNU AGPLv3](../LICENSE) (`AGPL-3.0-only`). As dependências mantêm as respetivas licenças. A licença do código não concede direitos sobre marcas, logótipos ou recursos gráficos. Consultar os [avisos de iOS](../ios/NOTICE.md).
+
+A validação é feita por build, incluindo betas. Até verificar o acesso às fontes pela app e as condições dos operadores, manter os ensaios em laboratório isolado com dados sintéticos. A publicação das fontes não ativa servidores nem autoriza a distribuição de binários.
 
 ## 1. Triagem antes de importar material
 
@@ -24,7 +26,7 @@
 
 As [condições dos operadores, secções Conditions of Use e 3rd party client applications](https://simplex.chat/privacy/) abrangem o acesso à infraestrutura dos operadores predefinidos, mesmo quando o endereço não aparece na lista inicial do Next. Não presumir exceção para protótipos, testes, convites ou acesso via Tor.
 
-### Percurso do laboratório privado
+### Percurso do laboratório isolado
 
 1. Usar testes em memória ou serviços efémeros em loopback, sem operadores públicos, sem VPS de produção, APNs real ou pares externos. Fixar versões e usar perfis independentes descartáveis. Não distribuir builds a terceiros nesta etapa.
 2. Desativar listas de servidores reais e impedir tráfego de saída no ambiente, incluindo DNS e destinos recebidos de contactos. Ensaiar a interface Tor com um substituto local controlado. Isso não prova roteamento Tor real. Um interlocutor que não permita isolamento fica pendente em [#8](https://github.com/eXsoria/XauXat-Next/issues/8).
@@ -44,14 +46,14 @@ As [condições dos operadores, secções Conditions of Use e 3rd party client a
 
 A lista operacional acompanha os termos integrais. Validar também regras específicas dos operadores escolhidos e rever mudanças de condições antes de cada acesso novo. A revisão 3 de chat de 17/12/2026 é um ponto de partida documental. Permanecem por provar as versões e os limites implementados de chat, agente, SMP, XFTP e NTF.
 
-## 3. Disponibilizar fontes mantendo o desenvolvimento privado
+## 3. Fontes públicas por build
 
 A [AGPLv3](https://github.com/simplex-chat/simplex-chat/blob/stable/LICENSE) distingue trabalho privado sem entrega (§2), preservação de avisos e entrega de versões modificadas (§§4–5), código objeto e fonte correspondente (§§1 e 6), restrições adicionais (§10) e oferta de fontes a utilizadores remotos de versões modificadas que admitam essa interação (§13). Na VPS NTF mantida pela Exsoria, rever separadamente a oferta efetiva da fonte da [variante instalada](https://github.com/eXsoria/XauXat/blob/141caa446145ad76b45135fc78409b5c1901362a/server/ntf/README.md), incluindo modificações. Acesso à rede e entrega de uma cópia são verificações distintas.
 
-1. Definir, com aprovação, licença, avisos e modalidade de entrega compatível com cada loja e TestFlight. Avaliar termos adicionais, direitos de terceiros e informação de instalação quando aplicável. Não copiar uma exceção de loja de outro projeto.
-2. A partir da revisão exata do binário, preparar uma exportação separada por versão, build e plataforma. Incluir a fonte correspondente completa, alterações, licenças, créditos, manifestos, ficheiros de versões fixas, definições de interfaces e scripts necessários à compilação e instalação. Excluir segredos e perfis reais. Testar num checkout limpo sem acesso ao repositório privado.
-3. Após autorização, colocar o pacote numa área pública de versões independente do repositório privado, sob URL estável por build. Publicar a soma SHA-256, instruções e revisão. Garantir disponibilidade sem conta, pagamento ou convite enquanto exigido. Quando aplicável o §6(d), dar acesso equivalente e instruções claras junto da oferta do binário.
-4. Antes da distribuição ou acesso aos operadores, conforme o primeiro evento aplicável, abrir **Código-fonte desta versão** na entrada e em **Definições → Sobre → Código e licenças**. Exibir versão, build, créditos e URL copiável. Em instalação limpa sem sessão GitHub, descarregar o pacote, conferir hash e revisão e repetir a compilação. Guardar resultado por plataforma. Não usar apenas um link para a branch atual.
+1. Verificar a compatibilidade das condições de cada loja e do TestFlight com a licença, os avisos de terceiros e a modalidade de entrega. Avaliar termos adicionais e informação de instalação quando aplicável. Não copiar uma exceção de loja de outro projeto.
+2. Fixar a revisão pública usada para compilar. No [protótipo iOS](../ios/Prototype.md), `XauAccess.json` associa versão e build ao endereço `https://github.com/eXsoria/XauXat-Next/tree/<SHA completo da revisão>`. O [verificador](../ci/check_ios_access.py) compara o endereço com a revisão prevista. Um link para `main` pode passar a apontar para outro código.
+3. Preparar o pacote de fontes por versão, build e plataforma. Incluir alterações, licenças, créditos, manifestos, ficheiros de versões fixas, definições de interfaces e scripts e instruções necessários à compilação e instalação. Explicar como gerar os recursos de configuração sem segredos nem perfis reais. Após autorização, disponibilizar o pacote, a revisão e a soma SHA-256 num endereço estável, sem conta, pagamento ou convite. Quando aplicável o §6(d), dar acesso equivalente e instruções claras junto da oferta do binário.
+4. Antes da distribuição ou do acesso aos operadores, conforme o primeiro evento aplicável, abrir **Consultar o código desta versão** antes de aceitar os termos e **Código desta versão** no menu da [conversa por convite](../ios/Paired.md). Confirmar sem sessão GitHub a mesma revisão em ambos os percursos. Verificar a identificação da versão, build, créditos e acesso ao pacote. Conferir o SHA-256 e repetir a compilação a partir do pacote num ambiente limpo. Guardar os resultados por plataforma.
 5. Se o pacote estiver ausente, privado, incompleto ou divergente, reter a entrega e o acesso aos operadores até corrigir. Conservar os pacotes anteriores. Verificar os resultados em [#45](https://github.com/eXsoria/XauXat-Next/issues/45).
 
 ## 4. Ensaio local reproduzível

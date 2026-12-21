@@ -19,6 +19,7 @@ Em macOS usar a extensão `.dylib`. Em Windows com PowerShell usar `.venv-direct
 ## Cobertura e limites
 
 - Criação das filas através de SOCKS5, TLS 1.3, ALPN, identidade do operador e assinatura de NEW. Cada operador simulado tem a sua autoridade, identidade e fila.
+- Substituição da rota durante PRXY, limite de três tentativas e passagem para outro intermediário com autenticação própria após recusa. A perda de PRES depois de SEND não provoca nova seleção dentro da mesma operação.
 - Convite completo, aceitação explícita, reabertura e confirmação mútua. O destinatário valida SKEY e SEND recebidos por PFWD. O intermediário é sempre distinto do destino.
 - Destinatário desligado, aceitação de SEND no destino seguida de perda de PRES, reabertura do remetente em estado incerto e reenvio. A primeira entrega perde o ACK. O mesmo pacote de agente chega três vezes, uma delas com outro identificador de servidor. O histórico apresenta uma linha e emite um único recibo.
 - Resposta após subscrição vazia, MSG sem correlação, confirmação de entrega e verificação do histórico nos dois sentidos. Revogar a rota impede nova subscrição e mantém a leitura local.

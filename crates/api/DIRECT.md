@@ -5,7 +5,7 @@ A opção Cargo `direct` liga a ABI v3 ao ficheiro de conversa, às filas SMP v4
 ## Ciclo de vida
 
 - Depois do consentimento, `xau_v3_new` recebe a pasta privada com proteção de ficheiros e exclusão de backups, a chave de 32 bytes, o âmbito de 48 bytes e JSON de configuração. Não cria filas nem abre sockets. Usa um handle por pasta. A chave e o âmbito devem ser exclusivos deste contacto.
-- O JSON de configuração usa `enabled` verdadeiro e `routers`, de 2 a 64 elementos com `onion`, `port`, `pin` em base64url com padding e `password` opcional. O primeiro servidor recebe a fila local. Para um envio, o primeiro operador elegível com identidade e endereço distintos do destino funciona como relay. Só incluir operadores autorizados com suporte comprovado de encaminhamento onion. A aplicação valida a versão e os termos antes de disponibilizar este JSON.
+- O JSON de configuração usa `enabled` verdadeiro e `routers`, de 2 a 64 elementos com `onion`, `port`, `pin` em base64url com padding e `password` opcional. O primeiro servidor recebe a fila local. Para cada envio, o motor tenta abrir a rota por até três intermediários, pela ordem configurada, com identidade e endereço distintos do destino. Só incluir operadores autorizados com suporte comprovado de encaminhamento onion. A aplicação valida a versão e os termos antes de disponibilizar este JSON.
 - `xau_v3_route` aceita o tipo de rede e a porta local apenas do gestor Tor depois de validar o circuito. Os valores 1, 2 e 3 significam Wi-Fi, móvel e outra rede. Usar 0 para revogar. Ao trancar ou fechar, chamar `xau_v3_close` e descartar texto e resultados tardios. Nenhuma operação de rede depende de manter o bloqueio do TorGate.
 - `xau_v3_call` usa pedidos JSON UTF-8. A chave `op` indica a operação. O chamador mantém os buffers válidos e separados até ao retorno. Os erros são negativos e não incluem dados do contacto. Códigos de -1 a -7 como em v2, -8 para rede, -9 para rota indisponível e -10 para recusa. Em -6 reabrir e conferir antes de repetir. Uma criação de resultado incerto nunca deve ser repetida automaticamente.
 
@@ -22,6 +22,8 @@ A opção Cargo `direct` liga a ABI v3 ao ficheiro de conversa, às filas SMP v4
 As operações restantes devolvem zero em caso de sucesso. A captura contém `phase` (inviting, joining, consent, active ou invalidated), `link` (só durante o convite), `name` (nome declarado pelo contacto) e `rows`. Cada linha contém `text`, `id` em base64 e `state` com os valores da ABI v2. A direção faz parte do identificador.
 
 Executar uma tarefa de receção e outra de envio. Escoar após join, confirm, enqueue, receção ou retoma. Respeitar o recuo após erros. O OK do destino não implica entrega. A aplicação não liga diretamente ao servidor de destino se o relay falhar. O limite do protótipo é uma conversa por handle e receção em primeiro plano.
+
+Se houver desconexão ou recusa durante a abertura da rota, o motor pode tentar o intermediário seguinte com a credencial desse servidor. A revogação ou substituição da rota Tor cancela a seleção. A passagem a outro intermediário termina antes de SKEY e SEND. Não há repetição automática desses comandos durante a seleção.
 
 ## Verificação
 

@@ -1,5 +1,7 @@
 # Como trabalhar no XauXat Next
 
+O código do projeto usa a [GNU AGPLv3](LICENSE) (`AGPL-3.0-only`). Ao contribuir, confirmar que se pode disponibilizar o código nesses termos. Preservar as licenças de terceiros e documentar permissões específicas para marcas e recursos gráficos. Ver os [avisos de iOS](ios/NOTICE.md).
+
 1. Escolher uma [issue de arranque](https://github.com/eXsoria/XauXat-Next/labels/arranque) ou consultar as dependências no [mapa de trabalho](docs/ISSUES.md). As dependências indicam o necessário para fechar a tarefa e permitem protótipos prévios.
 2. Criar uma branch curta por alteração. Ligar a revisão à issue e aos identificadores da [matriz](docs/PARIDADE.md).
 3. Ao adaptar material, identificar a origem, revisão, titulares, licença, dependências e o que foi alterado. Verificar compilação independente e preservar avisos.

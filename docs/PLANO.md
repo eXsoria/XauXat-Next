@@ -57,6 +57,6 @@ A estimativa original de 70–102 pessoas-mês incluía 8–12 para persistênci
 | Tor ou NTF falha em segundo plano | Ensaiar a matriz física antes da beta, confirmar recuperação e não abrir rota direta |
 | Código adaptado continua dependente do fork | Inspecionar dependências e binários e testar cada extração fora da árvore antiga |
 | Equipa ou esforço diferentes do previsto | Medir semanas consumidas por fluxo aprovado, rever previsão sem baixar critérios de privacidade |
-| Termos da rede incompatíveis com uma etapa privada | Manter ensaios em laboratório e obter uma via autorizada antes do acesso aos operadores em causa |
+| Build sem acesso validado às fontes ou sem cumprir as condições da rede | Manter ensaios em laboratório e verificar os [requisitos de acesso](LICENCAS.md) antes de ativar os operadores |
 
 Cada nova função validada na referência deve ter caso de aceitação e issue correspondente. A decisão de distribuição é separada da conclusão de engenharia.
