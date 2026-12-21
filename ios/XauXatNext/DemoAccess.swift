@@ -33,6 +33,13 @@ struct DemoAccess {
         return true
     }
 
+    // A staged PIN cannot overwrite a more recent profile or reset unrelated failures.
+    mutating func commitNewVaultPIN(_ id: String, from staged: DemoAccess) -> Bool {
+        let scope = Scope.thread(id)
+        guard !has(scope), let value = staged.examples[scope] else { return false }
+        return set(value, for: scope)
+    }
+
     mutating func linkArchive() {
         guard has(.app) else { return }
         remove(.archive)
