@@ -143,6 +143,24 @@ precondition(inbox.threads.flatMap(\.messages).count == start.count + inbox.thre
 precondition(DemoInbox().threads.flatMap(\.messages).map(\.text) == start)
 print("demo-inbox-ok")
 
+func testReactionPermissions() {
+    var chats = DemoInbox()
+    let i = chats.threads.firstIndex { $0.id == "trilhos" }!
+    let message = chats.threads[i].messages[0].id
+    let reaction = DemoMessage.emoji[0]
+    chats.react(reaction, to: message, in: "trilhos")
+    precondition(chats.threads[i].messages[0].reactions == [reaction])
+    chats.threads[i].people.options.reactions = false
+    chats.react(reaction, to: message, in: "trilhos")
+    precondition(chats.threads[i].messages[0].reactions == [reaction])
+    chats.threads[i].people.options.reactions = true
+    chats.threads[i].people.left = true
+    chats.react(reaction, to: message, in: "trilhos")
+    chats.react(DemoMessage.emoji[1], to: message, in: "trilhos")
+    precondition(chats.threads[i].messages[0].reactions == [reaction])
+}
+testReactionPermissions()
+
 func testConversationActions() {
     var chats = DemoInbox()
     let original = chats.threads[0].messages[0]

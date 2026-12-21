@@ -102,6 +102,10 @@ struct PeopleState {
 }
 
 extension DemoThread {
+    var canReact: Bool {
+        !isVault && !isBlocked && !people.left && people.options.reactions
+    }
+
     var canEditGroupProfile: Bool {
         isGroup && !isLocked && !isArchived && !people.left && people.role == .owner
     }
@@ -320,7 +324,7 @@ extension DemoInbox {
 
     mutating func react(_ emoji: String, to messageID: UUID, in threadID: String) {
         guard DemoMessage.emoji.contains(emoji), let i = threads.firstIndex(where: { $0.id == threadID }),
-              !threads[i].isVault, !threads[i].isBlocked, threads[i].people.options.reactions,
+              threads[i].canReact,
               let j = threads[i].messages.firstIndex(where: { $0.id == messageID && !$0.protectedContent }) else { return }
         var reactions = threads[i].messages[j].reactions
         if let index = reactions.firstIndex(of: emoji) {
