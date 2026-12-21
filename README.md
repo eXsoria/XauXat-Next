@@ -1,6 +1,6 @@
 # XauXat Next
 
-Cliente independente para a rede SimpleX, com motor Rust, interfaces nativas e mensagens sempre por Tor. Este repositório privado reúne o plano, as decisões e o trabalho de engenharia. A prioridade atual é [migrar a interface iOS do XauXat](ios/README.md). A demonstração local usa dados de exemplo e funciona separadamente do motor.
+Cliente independente para a rede SimpleX, com motor Rust, interface nativa iOS e envio de mensagens por Tor e relay SMP. O [protótipo 2.0](ios/Prototype.md) liga uma conversa por convite ao motor. O [ensaio local de duas instalações](lab/mobile/DIRECT-LAB.md) usa operadores simulados. A configuração de rede para distribuição ainda não está ativa. A demonstração e o histórico local têm dados separados.
 
 **[Acompanhamento geral](https://github.com/eXsoria/XauXat-Next/issues/1) · [Começar pelas primeiras quatro semanas](https://github.com/eXsoria/XauXat-Next/labels/arranque) · [Marcos](https://github.com/eXsoria/XauXat-Next/milestones)**
 

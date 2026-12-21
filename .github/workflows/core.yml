@@ -12,7 +12,7 @@ permissions:
 jobs:
   core:
     runs-on: ubuntu-24.04
-    timeout-minutes: 12
+    timeout-minutes: 25
     env:
       RUSTUP_TOOLCHAIN: "1.100.1"
       CARGO_NET_OFFLINE: "true"
@@ -31,6 +31,7 @@ jobs:
       - name: Validate workspace and dependency policy
         run: |
           python3 -B ci/test_core_policy.py
+          python3 -B ci/test_ios_access.py
           python3 -B ci/check_core.py
       - name: Format, lint and test
         run: |
@@ -41,3 +42,11 @@ jobs:
         run: |
           cargo build --release --workspace --all-features --frozen
           python3 -B ci/check_core.py --linux-release
+      - name: Testar duas instalações pelo contrato móvel
+        run: |
+          python3 -m venv "$RUNNER_TEMP/duplex"
+          "$RUNNER_TEMP/duplex/bin/python" -m pip install --only-binary=:all: pyOpenSSL==26.5.1 cryptography==51.0.1 PyNaCl==1.6.2
+          "$RUNNER_TEMP/duplex/bin/python" -B lab/mobile/test_direct.py target/release/libxauxat_api.so
+          swiftc -parse-as-library -import-objc-header lab/mobile/XauChat.h lab/mobile/DirectProbe.swift \
+            -L "$PWD/target/release" -lxauxat_api -o "$RUNNER_TEMP/direct-probe"
+          LD_LIBRARY_PATH="$PWD/target/release:${LD_LIBRARY_PATH:-}" "$RUNNER_TEMP/direct-probe" | grep -Fx swift-direct-offline-ok
