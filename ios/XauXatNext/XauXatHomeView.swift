@@ -231,7 +231,7 @@ private struct XauXatThreadList: View {
         } message: {
             Text("Esta ação afeta apenas os exemplos deste perfil.")
         }
-        .onChange(of: page) { _ in reset() }
+        .onDisappear { reset() }
     }
 
     @State private var actionTarget: String?
@@ -300,7 +300,7 @@ private struct XauXatThreadList: View {
             } else { destination = id }
         case .delete, .remove:
             pending = [id]
-            removingContacts = action == .remove || page == .contacts
+            removingContacts = action == .remove
             confirming = true
         }
     }
@@ -332,7 +332,6 @@ private struct XauXatThreadList: View {
         case .ok: revealArchive = true
         case .suspended: notice = "Acesso temporariamente bloqueado."
         default: notice = "Sem resultados."
-        }
         }
     }
 

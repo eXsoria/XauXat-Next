@@ -109,7 +109,7 @@ struct SwipeThread: View {
                 action("Arquivar", "archivebox.fill", palette.ink, palette.surface, .archive, "archive")
                 action(thread.isLocked ? "Destrancar" : "Trancar", thread.isLocked ? "lock.open.fill" : "lock.fill",
                        palette.ivoryInk, palette.ivory, .lock, "lock")
-                action(thread.isGroup ? "Limpar" : "Apagar", "trash.fill", .white, .red, .delete, "destructive")
+                action(thread.isGroup ? "Limpar" : "Apagar", "trash.fill", .white, .red, contacts ? .remove : .delete, "destructive")
             }
             .frame(width: width)
             .offset(x: position + width)
