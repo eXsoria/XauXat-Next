@@ -17,6 +17,20 @@
       isa = PBXBuildFile;
       productRef = C00000000000000000000002;
     };
+    C00000000000000000000004 = {
+      isa = PBXBuildFile;
+      productRef = C00000000000000000000002;
+      settings = { ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); };
+    };
+    C00000000000000000000005 = {
+      isa = PBXCopyFilesBuildPhase;
+      buildActionMask = 2147483647;
+      dstPath = "";
+      dstSubfolderSpec = 10;
+      files = (C00000000000000000000004, );
+      name = "Embed Frameworks";
+      runOnlyForDeploymentPostprocessing = 0;
+    };
     B0000000000000000000000A = {
       isa = PBXNativeTarget;
       buildConfigurationList = B0000000000000000000000D;
@@ -141,7 +155,7 @@
     A0000000000000000000000A = {
       isa = PBXNativeTarget;
       buildConfigurationList = A0000000000000000000000F;
-      buildPhases = (B00000000000000000000001, A0000000000000000000000D, A0000000000000000000000E, A00000000000000000000012, A00000000000000000000028, );
+      buildPhases = (B00000000000000000000001, A0000000000000000000000D, A0000000000000000000000E, A00000000000000000000012, C00000000000000000000005, A00000000000000000000028, );
       buildRules = ();
       dependencies = (A00000000000000000000027, );
       fileSystemSynchronizedGroups = (A0000000000000000000000B, );
