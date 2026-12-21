@@ -227,6 +227,35 @@ fn sender_requires_authorization_and_obeys_size_limit() {
 }
 
 #[test]
+fn async_queue_error_preserves_other_replies_without_completing_a_request() {
+    let s = session();
+    let sub = s
+        .request(CORR, &QUEUE, Command::Subscribe, |_| {
+            Some(Authorization::Ed25519([6; 64]))
+        })
+        .unwrap();
+    let mixed = block(&[
+        reply(&[], &QUEUE, b"ERR BLOCKED reason=spam"),
+        reply(&CORR, &QUEUE, b"OK"),
+    ]);
+    let replies = s.responses(&mixed).unwrap();
+    assert_eq!(replies.len(), 2);
+    assert!(matches!(replies[0].event(), Event::Rejected));
+    assert_eq!(replies[0].queue(), QUEUE);
+    assert!(replies[0].correlation().is_none());
+    assert!(!replies[0].matches(&sub));
+    assert!(matches!(replies[1].event(), Event::Ok));
+    assert!(replies[1].matches(&sub));
+    for bad in [
+        reply(&[], &[], b"ERR BLOCKED reason=spam"),
+        reply(&[], &QUEUE, b"ERR "),
+        reply(&[], &QUEUE, b"OK"),
+    ] {
+        assert!(s.responses(&block(&[bad])).is_err());
+    }
+}
+
+#[test]
 fn malformed_batch_never_exposes_partial_results() {
     let s = session();
     let mut r = block(&[reply(&CORR, &[], b"PONG"), reply(&[], &QUEUE, b"END")]);

@@ -51,7 +51,7 @@ impl<'a> Response<'a> {
                 (Event::Pong, Kind::Ping)
                     | (Event::Created { .. }, Kind::New)
                     | (Event::Subscribed, Kind::Subscribe)
-                    | (Event::Ok, Kind::Acknowledge)
+                    | (Event::Ok, Kind::Subscribe | Kind::Acknowledge)
                     | (Event::Message { .. }, Kind::Subscribe | Kind::Acknowledge)
                     | (Event::Rejected, _)
             )
@@ -99,7 +99,7 @@ impl Session {
 fn event<'a>(raw: &'a [u8], queue: &[u8], correlated: bool) -> Result<Event<'a>> {
     if let Some(error) = raw.strip_prefix(b"ERR ")
         && !error.is_empty()
-        && correlated
+        && (correlated || !queue.is_empty())
     {
         return Ok(Event::Rejected);
     }
