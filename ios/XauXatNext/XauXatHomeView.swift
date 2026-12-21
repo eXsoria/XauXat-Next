@@ -6,6 +6,7 @@ import SwiftUI
 
 @main
 struct XauXatNextApp: App {
+    @ObservedObject private var account = AccountSession.shared
     @State private var entered = false
     @State private var theme: XauXatThemeMode = .system
 
@@ -13,7 +14,8 @@ struct XauXatNextApp: App {
         WindowGroup {
             Group {
                 if entered {
-                    XauXatHomeView(theme: $theme)
+                    XauXatHomeView(theme: $theme, inbox: account.inbox(for: account.currentID))
+                        .id(account.currentID)
                 } else {
                     XauXatWelcomeView { entered = true }
                 }
@@ -31,9 +33,15 @@ struct XauXatHomeView: View {
     @State private var decoy = false
     @State private var generation = UUID()
     @State private var tab: XauXatTab = .chats
-    @State private var inbox = DemoInbox()
+    @Binding var inbox: DemoInbox
     @State private var showNewChat = false
     @State private var showQRNotice = false
+
+    init(theme: Binding<XauXatThemeMode>, inbox: Binding<DemoInbox>) {
+        _theme = theme
+        _inbox = inbox
+        _locked = State(initialValue: inbox.wrappedValue.access.has(.app))
+    }
 
     private var palette: XauXatPalette { XauXatPalette(colorScheme) }
 

@@ -1,0 +1,105 @@
+// Local presentation state for XauXat Next. No account registration or persistence.
+import SwiftUI
+import UIKit
+
+struct AccountProfile: Identifiable {
+    let id = UUID()
+    var name: String
+    var description = ""
+    var avatar: UIImage?
+    var delivery: AccountDelivery = .off
+}
+
+@MainActor
+final class AccountSession: ObservableObject {
+    static let shared = AccountSession()
+    @Published private(set) var profiles: [AccountProfile]
+    @Published private(set) var currentID: UUID
+    @Published private var inboxes: [UUID: DemoInbox]
+    @Published var icon = XauXatThemeMode.system
+
+    private init() {
+        let profile = AccountProfile(name: "XauXat")
+        profiles = [profile]
+        currentID = profile.id
+        inboxes = [profile.id: DemoInbox()]
+    }
+
+    var current: AccountProfile {
+        // The current profile always exists. No deletion of active identities.
+        profiles.first { $0.id == currentID }!
+    }
+
+    static func validName(_ name: String) -> Bool {
+        // Comportamento de mkValidName em Commands.hs, 141caa446, para nomes já aparados.
+        let scalars = name.unicodeScalars
+        guard (1...50).contains(scalars.count), scalars.last != " " else { return false }
+        let prohibited = ".,;/\\#@'\"\u{60}~".unicodeScalars
+        var first = true
+        var space = false
+        var punctuation = false
+        for scalar in scalars {
+            guard !prohibited.contains(scalar) else { return false }
+            switch scalar.properties.generalCategory {
+            case .uppercaseLetter, .lowercaseLetter, .titlecaseLetter, .modifierLetter,
+                 .otherLetter, .decimalNumber, .otherSymbol:
+                punctuation = false
+            case .currencySymbol, .mathSymbol:
+                if first { return false }
+                punctuation = false
+            case .nonspacingMark, .spacingMark, .enclosingMark:
+                if first || space || punctuation { return false }
+            case .connectorPunctuation, .dashPunctuation, .otherPunctuation:
+                if first || punctuation { return false }
+                punctuation = true
+            default:
+                guard scalar == " ", !first, !space else { return false }
+            }
+            first = false
+            space = scalar == " "
+        }
+        return true
+    }
+
+    func finish(name: String, mode: AccountDelivery) {
+        guard Self.validName(name), profiles.count == 1 else { return }
+        profiles[0].name = name
+        profiles[0].delivery = mode
+    }
+
+    func available(_ name: String, editing id: UUID?) -> Bool {
+        Self.validName(name) && !profiles.contains {
+            $0.id != id && $0.name.localizedCaseInsensitiveCompare(name) == .orderedSame
+        }
+    }
+
+    func save(_ profile: AccountProfile) {
+        guard available(profile.name, editing: profile.id) else { return }
+        if let index = profiles.firstIndex(where: { $0.id == profile.id }) {
+            guard currentID == profile.id else { return }
+            profiles[index] = profile
+        } else {
+            profiles.append(profile)
+            inboxes[profile.id] = DemoInbox()
+        }
+    }
+
+    func select(_ id: UUID) {
+        guard profiles.contains(where: { $0.id == id }), inboxes[id] != nil else { return }
+        currentID = id
+    }
+
+    func setDelivery(_ mode: AccountDelivery, for id: UUID) {
+        guard currentID == id, let index = profiles.firstIndex(where: { $0.id == id }) else { return }
+        profiles[index].delivery = mode
+    }
+
+    func inbox(for id: UUID) -> Binding<DemoInbox> {
+        // Capture the original owner. Late updates from a dismissed screen cannot
+        // overwrite another identity's history after a switch.
+        Binding(get: { self.inboxes[id]! }, set: { value in
+            guard self.currentID == id else { return }
+            self.inboxes[id] = value
+        })
+    }
+}
