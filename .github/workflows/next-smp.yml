@@ -21,4 +21,12 @@ jobs:
           cargo +1.100.1 fetch --locked
           cargo +1.100.1 build --locked --offline -p xauxat-api --features direct
       - name: Convite, texto e recibos em loopback isolado
+        id: lab
         run: bash lab/interop/next_smp.sh target/debug/libxauxat_api.so
+      - name: Localizar a etapa da falha numa cópia descartável sem dados de sessão
+        if: failure() && steps.lab.outcome == 'failure'
+        run: |
+          copy=$(mktemp -d)
+          python3 -B lab/interop/next_smp.trace.py "$copy"
+          cargo +1.100.1 build --manifest-path "$copy/Cargo.toml" --target-dir "$PWD/target" --frozen -p xauxat-api --features direct
+          bash lab/interop/next_smp.sh target/debug/libxauxat_api.so
