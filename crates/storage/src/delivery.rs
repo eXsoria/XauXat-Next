@@ -1,4 +1,5 @@
 //! Transactional metadata for one isolated conversation. No wire encoding.
+pub mod files;
 mod snapshot;
 pub use snapshot::MAX_SNAPSHOT_BYTES;
 
