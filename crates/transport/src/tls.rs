@@ -246,6 +246,16 @@ impl<C: BlockCipher> SmpConnection<C> {
         Ok(())
     }
 
+    /// Wait without advancing either TLS or the cipher. Only for an idle
+    /// subscription with no outstanding requests, before reading a block.
+    pub fn wait_incoming(&self, timeout: Duration) -> Result<bool, Error> {
+        let tls = self.tls.as_ref().ok_or(Error::Transport)?;
+        if tls.ssl().pending() > 0 {
+            return Ok(true);
+        }
+        tls.get_ref().ready(timeout).map_err(|_| Error::Transport)
+    }
+
     /// Return an authenticated inner block for Session::responses.
     pub fn receive(&mut self, timeout: Duration) -> Result<Vec<u8>, Error> {
         let mut tls = self.tls.take().ok_or(Error::Transport)?;

@@ -12,3 +12,13 @@
 Formato verificado contra [Client.hs](https://github.com/simplex-chat/simplexmq/blob/30d3edf0e272c2da0af64f83dce9b7d53a5f1eb2/src/Simplex/Messaging/Client.hs#L1130-L1154) e [Server.hs](https://github.com/simplex-chat/simplexmq/blob/30d3edf0e272c2da0af64f83dce9b7d53a5f1eb2/src/Simplex/Messaging/Server.hs#L2185-L2208).
 
 `cargo test --frozen -p xauxat-transport --features smp-tls --lib relay::provider` cobre uma cadeia de três certificados, assinatura Ed448 da chave do destino, comandos SKEY e SEND assinados, resposta cifrada do destino, rejeições, alteração do conteúdo e sessão errada. O destino e a ligação são sintéticos. Falta validação numa rede autorizada com proxy e destino reais.
+
+## Utilização pelo motor
+
+`driver::Worker` usa a opção `smp-tls` e recebe a mesma instância de TorGate que o proprietário do ciclo de vida pode revogar. Executar numa tarefa de rede. O bloqueio do TorGate não é mantido durante o acesso à rede.
+
+- `create_queue` executa NEW e verifica IDS numa ligação dedicada. Persistir Recipient antes de divulgar a fila. Não repetir automaticamente uma criação de resultado incerto.
+- `subscribe` abre uma nova subscrição. Chamar `Inbox::receive` em ciclo. Só devolver verdadeiro depois de autenticar e persistir a entrega. Perante qualquer erro descartar a ligação e recuperar do estado durável.
+- `relay` abre uma ligação ao intermediário, recusando a mesma impressão digital ou o mesmo onion do destino. Usar `secure`, `confirmation` e `message` por ordem. O sucesso significa que o destino aceitou o comando. Nunca recorrer a uma ligação direta se o intermediário não suportar onion.
+
+O teste local de NEW e IDS atravessa SOCKS e TLS, verifica a assinatura da criação e devolve uma fila sintética. Não demonstra a disponibilidade de operadores nem o encaminhamento onion no exterior.
