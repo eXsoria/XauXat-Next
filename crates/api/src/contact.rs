@@ -70,7 +70,7 @@ fn quote(s: &str) -> String {
     }
     out
 }
-fn checked_name(s: &str) -> Result<&str> {
+pub(crate) fn checked_name(s: &str) -> Result<&str> {
     if s.trim() != s
         || s.is_empty()
         || s.len() > 128

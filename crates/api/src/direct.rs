@@ -120,6 +120,7 @@ fn operators(config: &[u8]) -> Result<Vec<Operator>> {
 
 struct Credentials {
     local: [u8; 32],
+    quota: Option<[u8; 24]>,
     recipient: Secret,
     sender: Option<Destination>,
 }
@@ -137,7 +138,11 @@ fn take<const N: usize>(data: &mut &[u8]) -> Result<[u8; N]> {
 impl Credentials {
     fn encode(&self) -> Result<Secret> {
         let mut v = Zeroizing::new(Vec::with_capacity(2048));
-        v.extend(b"XQC1");
+        v.extend(b"XQC2");
+        v.push(self.quota.is_some() as u8);
+        if let Some(id) = self.quota {
+            v.extend(id);
+        }
         v.extend(self.local);
         v.extend((self.recipient.len() as u16).to_be_bytes());
         v.extend_from_slice(&self.recipient);
@@ -150,7 +155,16 @@ impl Credentials {
     }
     fn load(t: &mut Thread) -> Result<Self> {
         let bytes = t.credentials().map_err(store)?;
-        let mut d = bytes.strip_prefix(b"XQC1").ok_or(INVALID)?;
+        let (mut d, quota) = if let Some(mut d) = bytes.strip_prefix(b"XQC2") {
+            let last = match take(&mut d)? {
+                [0] => None,
+                [1] => Some(take(&mut d)?),
+                _ => return Err(INVALID),
+            };
+            (d, last)
+        } else {
+            (bytes.strip_prefix(b"XQC1").ok_or(INVALID)?, None)
+        };
         let local = take(&mut d)?;
         let n = u16::from_be_bytes(take(&mut d)?) as usize;
         let recipient = Zeroizing::new(d.split_off(..n).ok_or(INVALID)?.to_vec());
@@ -170,6 +184,7 @@ impl Credentials {
             })
         };
         Ok(Self {
+            quota,
             local,
             recipient,
             sender,
@@ -271,13 +286,7 @@ impl Client {
         }
         let known = self.known();
         let sender = if let Some((link, name)) = join {
-            if name.trim().is_empty()
-                || name.trim() != name
-                || name.len() > 128
-                || name.chars().any(char::is_control)
-            {
-                return Err(INVALID);
-            }
+            crate::contact::checked_name(name).map_err(|_| INVALID)?;
             let Invitation::Full(f) = invitation::parse(link, &known).map_err(|_| INVALID)? else {
                 return Err(INVALID);
             };
@@ -310,6 +319,7 @@ impl Client {
             .invitation(&local.r.onion, local.r.port)
             .map_err(|_| INVALID)?;
         let cred = Credentials {
+            quota: None,
             local: local.r.fingerprint,
             recipient: recipient.export().map_err(|_| INVALID)?,
             sender,
@@ -342,13 +352,7 @@ impl Client {
             let mut cred = Credentials::load(t)?;
             let phase = t.phase().map_err(store)?;
             if let Some(name) = confirm {
-                if name.trim() != name
-                    || name.is_empty()
-                    || name.len() > 128
-                    || name.chars().any(char::is_control)
-                {
-                    return Err(INVALID);
-                }
+                crate::contact::checked_name(name).map_err(|_| INVALID)?;
                 let Phase::Consent { target, .. } = phase else {
                     return Err(REJECTED);
                 };
@@ -446,7 +450,16 @@ impl Client {
                     t.receive(&packet).map_err(store)?;
                     Ok(())
                 }
-                Body::Quota => Err(FULL),
+                // This notification belongs to the broker, not the agent
+                // chain. Persist its ID before ACK, including after restart.
+                Body::Quota => {
+                    let mut creds = Credentials::load(t)?;
+                    if creds.quota != Some(msg.id) {
+                        creds.quota = Some(msg.id);
+                        t.set_credentials(&creds.encode()?).map_err(store)?;
+                    }
+                    Ok(())
+                }
             });
             failure = saved.err();
             failure.is_none()
