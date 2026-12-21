@@ -3,6 +3,8 @@ mod abi_history;
 pub mod agent;
 pub mod chat;
 pub mod contact;
+#[cfg(feature = "direct")]
+mod direct;
 pub mod history;
 pub mod private_session;
 mod session;

@@ -54,6 +54,17 @@ int64_t xau_v2_count(int64_t handle);
  */
 int64_t xau_v2_read(int64_t handle, int64_t index, uint8_t *out, size_t capacity);
 
+/* Paired direct messages. Only in builds with feature direct.
+ * See crates/api/DIRECT.md for the JSON schema and lifecycle. */
+int64_t xau_v3_new(const uint8_t *path, size_t path_len,
+                   const uint8_t *key, size_t key_len,
+                   const uint8_t *scope, size_t scope_len,
+                   const uint8_t *config, size_t config_len);
+int64_t xau_v3_route(int64_t handle, int64_t path, int64_t port);
+int64_t xau_v3_close(int64_t handle);
+int64_t xau_v3_call(int64_t handle, const uint8_t *input, size_t input_len,
+                    uint8_t *output, size_t capacity);
+
 #ifdef __cplusplus
 }
 #endif
