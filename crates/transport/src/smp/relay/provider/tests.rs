@@ -80,13 +80,15 @@ fn connect(s: &Session, case: Case) -> Result<(Route, Sender, PKey<Private>)> {
     let leaf = certificate(&leaf_key, Some((&issuer, signing)), 3);
     let server = PKey::generate_x25519().unwrap();
     let spki = public(&server).unwrap();
-    let mut signed = vec![0x30, 0x81, 168];
-    signed.extend(spki);
+    let mut object = vec![0x30, 44];
+    object.extend(spki);
+    let mut signed = vec![0x30, 0x81, 170];
+    signed.extend(&object);
     signed.extend([0x30, 5, 6, 3, 0x2b, 0x65, 0x71, 3, 115, 0]);
     signed.extend(
         Signer::new_without_digest(&leaf_key)
             .unwrap()
-            .sign_oneshot_to_vec(&spki)
+            .sign_oneshot_to_vec(&object)
             .unwrap(),
     );
     if case == Case::InvalidSignature {
@@ -143,7 +145,7 @@ fn forward(server: &PKey<Private>, op: &Transfer, ack: &[u8]) -> (Vec<u8>, Vec<u
     let mut raw = raw.strip_prefix(b"PFWD \x00\x17").unwrap();
     let ephemeral: PublicKeyDer = short(&mut raw).unwrap().try_into().unwrap();
     let key = dh(server, &ephemeral).unwrap();
-    let cipher = XSalsa20Poly1305::new((&*key).into());
+    let cipher = crate::block_cipher::smp_box(&key);
     let mut nonce = req.correlation;
     nonce[1] ^= 23;
     let plain = cipher.decrypt(Nonce::from_slice(&nonce), raw).unwrap();

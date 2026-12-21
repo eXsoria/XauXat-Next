@@ -7,10 +7,7 @@ use super::{
     Authorization, Command, Correlation, Error, Event, MessageId, PublicKeyDer, Request, Response,
     Result, Session, byte, short, take, unpad, word,
 };
-use crypto_secretbox::{
-    Nonce, XSalsa20Poly1305,
-    aead::{Aead, KeyInit},
-};
+use crypto_secretbox::{Nonce, aead::Aead};
 use openssl::{
     derive::Deriver,
     pkey::{Id, PKey, Private},
@@ -68,7 +65,7 @@ fn open(key: &Secret, nonce: &[u8], encrypted: &[u8], size: usize) -> Result<Vec
     if nonce.len() != 24 || encrypted.len() != size + 16 {
         return Err(Error::InvalidBlock);
     }
-    let mut data = XSalsa20Poly1305::new((&**key).into())
+    let mut data = crate::block_cipher::smp_box(key)
         .decrypt(Nonce::from_slice(nonce), encrypted)
         .map_err(|_| Error::Authentication)?;
     let len = unpad(&data, size)?.len();
