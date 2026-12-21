@@ -4,6 +4,8 @@
 
 ## Desenvolvimento privado e acesso à rede
 
+Consultar o [dossiê de materiais, operadores e fontes por versão](LICENCAS.md) para a triagem de origem, o percurso de laboratório isolado e os cenários de aceitação de P01 e P17.
+
 O repositório mantém-se privado. A visibilidade do GitHub e as obrigações de licenciamento têm de ser tratadas em separado. O objetivo é um cliente open source. A proposta inicial é AGPLv3, sujeita à análise de origem e dependências da [issue 3](https://github.com/eXsoria/XauXat-Next/issues/3). A licença final do projeto ainda não foi adotada.
 
 - Antes de usar operadores predefinidos, verificar as [condições para clientes de terceiros](https://simplex.chat/privacy/). Estas exigem disponibilizar código sob licença aberta através da interface, mesmo para uma implementação independente. Se for usado código SimpleX aplicam-se as condições específicas da AGPLv3. Verificar aviso sobre a rede, aceitação dos termos antes do acesso, regras e limites equivalentes, usos admitidos, marca e especificações de há menos de um ano.
