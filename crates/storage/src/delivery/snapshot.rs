@@ -1,12 +1,19 @@
-//! Local schema v1. The checkpoint adapter must authenticate bytes before decode.
-use super::{Entry, Error, LIMIT, MessageId, Snapshot, State};
+//! Local schemas. The checkpoint adapter must authenticate bytes before decode.
+use super::{
+    Entry, Error, LIMIT, MAX_DIRECTION_BYTES, MessageId, Slot, Snapshot, State, validate_text,
+};
 
-const SCHEMA: &[u8; 4] = b"XDL1";
+const METADATA: &[u8; 4] = b"XDL1";
+const TEXT: &[u8; 4] = b"XDL2";
 const HEADER: usize = 8;
 const ID: usize = 16;
 const ROW: usize = ID + 8 + 1;
 /// Maximum plaintext size. Allow separate space for the encryption envelope.
-pub const MAX_SNAPSHOT_BYTES: usize = HEADER + LIMIT * (ROW + ID);
+pub const MAX_V1_SNAPSHOT_BYTES: usize = HEADER + LIMIT * (ROW + ID);
+// Direction, row index, UTF-8 byte length.
+const BODY_HEADER: usize = 1 + 2 + 2;
+pub const MAX_SNAPSHOT_BYTES: usize =
+    MAX_V1_SNAPSHOT_BYTES + 2 + 2 * (LIMIT * BODY_HEADER + MAX_DIRECTION_BYTES);
 const STATES: [State; 7] = [
     State::Queued,
     State::Sending,
@@ -19,7 +26,12 @@ const STATES: [State; 7] = [
 
 impl Snapshot {
     pub(super) fn encode(&self) -> Vec<u8> {
-        let mut bytes = SCHEMA.to_vec();
+        let mut bytes = if self.history.is_empty() {
+            METADATA
+        } else {
+            TEXT
+        }
+        .to_vec();
         bytes.extend((self.outgoing.len() as u16).to_le_bytes());
         bytes.extend((self.incoming.len() as u16).to_le_bytes());
         for entry in &self.outgoing {
@@ -30,19 +42,40 @@ impl Snapshot {
         for id in &self.incoming {
             bytes.extend(id.0);
         }
+        if !self.history.is_empty() {
+            bytes.extend((self.history.len() as u16).to_le_bytes());
+            for body in &self.history {
+                let (direction, index) = match body.slot {
+                    Slot::Incoming(i) => (0, i),
+                    Slot::Outgoing(i) => (1, i),
+                };
+                bytes.push(direction);
+                bytes.extend((index as u16).to_le_bytes());
+                bytes.extend((body.text.len() as u16).to_le_bytes());
+                bytes.extend(body.text.as_bytes());
+            }
+        }
         bytes
     }
 
     pub(super) fn decode(bytes: &[u8]) -> Result<Self, Error> {
-        if bytes.len() < HEADER || !bytes.starts_with(SCHEMA) {
+        if !(HEADER..=MAX_SNAPSHOT_BYTES).contains(&bytes.len()) {
             return Err(Error::InvalidSnapshot);
         }
+        let has_bodies = match &bytes[..4] {
+            b"XDL1" => false,
+            b"XDL2" => true,
+            _ => return Err(Error::InvalidSnapshot),
+        };
         let sent = u16::from_le_bytes([bytes[4], bytes[5]]) as usize;
         let received = u16::from_le_bytes([bytes[6], bytes[7]]) as usize;
-        if sent > LIMIT || received > LIMIT || bytes.len() != HEADER + sent * ROW + received * ID {
+        if sent > LIMIT || received > LIMIT {
             return Err(Error::InvalidSnapshot);
         }
-        let (outgoing, incoming) = bytes[HEADER..].split_at(sent * ROW);
+        let (rows, rest) = bytes[HEADER..]
+            .split_at_checked(sent * ROW + received * ID)
+            .ok_or(Error::InvalidSnapshot)?;
+        let (outgoing, incoming) = rows.split_at(sent * ROW);
         let mut snapshot = Self::default();
         for row in outgoing.as_chunks::<ROW>().0 {
             let id = MessageId(row[..ID].try_into().unwrap());
@@ -64,13 +97,109 @@ impl Snapshot {
             }
             snapshot.incoming.push(id);
         }
+        if has_bodies {
+            snapshot.decode_bodies(rest)?;
+        } else if !rest.is_empty() {
+            return Err(Error::InvalidSnapshot);
+        }
         Ok(snapshot)
+    }
+
+    fn decode_bodies(&mut self, bytes: &[u8]) -> Result<(), Error> {
+        let (count, mut rest) = bytes
+            .split_first_chunk::<2>()
+            .ok_or(Error::InvalidSnapshot)?;
+        let count = u16::from_le_bytes(*count) as usize;
+        if !(1..=self.outgoing.len() + self.incoming.len()).contains(&count) {
+            return Err(Error::InvalidSnapshot);
+        }
+        // Bodies may skip metadata-only rows but must not reuse or reverse them.
+        let (mut next_in, mut next_out) = (0, 0);
+        for _ in 0..count {
+            let (prefix, tail) = rest
+                .split_first_chunk::<BODY_HEADER>()
+                .ok_or(Error::InvalidSnapshot)?;
+            let index = u16::from_le_bytes([prefix[1], prefix[2]]) as usize;
+            let slot = match prefix[0] {
+                0 if (next_in..self.incoming.len()).contains(&index) => {
+                    next_in = index + 1;
+                    Slot::Incoming(index)
+                }
+                1 if (next_out..self.outgoing.len()).contains(&index) => {
+                    next_out = index + 1;
+                    Slot::Outgoing(index)
+                }
+                _ => return Err(Error::InvalidSnapshot),
+            };
+            let len = u16::from_le_bytes([prefix[3], prefix[4]]) as usize;
+            let (body, next) = tail.split_at_checked(len).ok_or(Error::InvalidSnapshot)?;
+            let text = str::from_utf8(body).map_err(|_| Error::InvalidSnapshot)?;
+            validate_text(text).map_err(|_| Error::InvalidSnapshot)?;
+            self.append_body(slot, text)
+                .map_err(|_| Error::InvalidSnapshot)?;
+            rest = next;
+        }
+        if !rest.is_empty() {
+            return Err(Error::InvalidSnapshot);
+        }
+        Ok(())
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn maximum_text_snapshot_roundtrips_with_both_directions_full() {
+        let mut sample = Snapshot::default();
+        let body = "x".repeat(MAX_DIRECTION_BYTES / LIMIT);
+        for i in 0..LIMIT {
+            let id = MessageId((i as u128).to_le_bytes());
+            sample.incoming.push(id);
+            sample.outgoing.push(Entry {
+                id,
+                number: 1,
+                state: State::Read,
+            });
+            sample.append_body(Slot::Incoming(i), &body).unwrap();
+            sample.append_body(Slot::Outgoing(i), &body).unwrap();
+        }
+        let bytes = sample.encode();
+        assert_eq!(bytes.len(), MAX_SNAPSHOT_BYTES);
+        assert!(Snapshot::decode(&bytes).unwrap().encode() == bytes);
+    }
+
+    #[test]
+    fn rejects_truncated_malformed_or_reused_body_references() {
+        let mut sample = Snapshot {
+            incoming: vec![MessageId([0; 16]), MessageId([1; 16])],
+            ..Snapshot::default()
+        };
+        sample.append_body(Slot::Incoming(0), "x").unwrap();
+        sample.append_body(Slot::Incoming(1), "y").unwrap();
+        let good = sample.encode();
+        for n in 0..good.len() {
+            assert!(Snapshot::decode(&good[..n]).is_err());
+        }
+        let first = HEADER + ID * 2 + 2;
+        let second = first + BODY_HEADER + 1;
+        for (index, value) in [
+            (3, b'1'),
+            (first - 2, 0),
+            (first - 2, 1),
+            (first, 1),
+            (first, 2),
+            (first + 1, 2),
+            (first + 3, 0),
+            (first + BODY_HEADER, 255),
+            (second + 1, 0),
+        ] {
+            let mut bad = good.clone();
+            bad[index] = value;
+            assert!(Snapshot::decode(&bad).is_err());
+        }
+    }
+
     #[test]
     fn rejects_truncation_trailing_bytes_bad_state_and_duplicates() {
         let sample = Snapshot {
@@ -80,6 +209,7 @@ mod tests {
                 state: State::Queued,
             }],
             incoming: vec![MessageId([1; 16]), MessageId([2; 16])],
+            history: vec![],
         };
         let good = sample.encode();
         assert_eq!(Snapshot::decode(&good).unwrap().encode(), good);

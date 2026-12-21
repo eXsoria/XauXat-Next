@@ -5,7 +5,8 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
-const MAX_SEALED: usize = 16 * 1024;
+/// Bound the encrypted read including at most 4 KiB of envelope overhead.
+pub const MAX_SEALED: usize = super::MAX_SNAPSHOT_BYTES + 4096;
 const DATA: &str = "current";
 const STAGING: &str = "pending";
 
