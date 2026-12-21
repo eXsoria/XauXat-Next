@@ -1,0 +1,16 @@
+import Foundation
+
+let now = Date(timeIntervalSince1970: 100)
+let deadline = now.addingTimeInterval(5)
+let rules = XauXatGroupAccessRules(maxUses: 1, expiresAt: deadline, requiresCode: true, individualAccessCount: nil)
+precondition(rules.validationError(availableCapacity: 1, at: now) == nil)
+precondition(rules.validationError(availableCapacity: 1, at: deadline) == .expiryInPast)
+let batch = XauXatGroupAccessRules(maxUses: 1, expiresAt: nil, requiresCode: false, individualAccessCount: 3)
+precondition(batch.validationError(availableCapacity: 2, at: now) == .insufficientCapacity(available: 2))
+let slot = XauXatGroupAccessRuleEvaluator(rules: rules)
+precondition(slot.claim(at: now, codeAccepted: false) == .codeRequired)
+precondition(slot.claim(at: deadline, codeAccepted: true) == .expired)
+precondition(slot.claim(at: now, codeAccepted: true) == .allowed(use: 1))
+precondition(slot.claim(at: now, codeAccepted: true) == .exhausted)
+slot.revoke()
+precondition(slot.claim(at: now, codeAccepted: true) == .revoked)

@@ -1,0 +1,32 @@
+name: Laboratório de componentes Swift
+on:
+  pull_request:
+    paths: ['lab/extraction/**', '.github/workflows/extraction.yml']
+  push:
+    branches: [m0/issue-7]
+    paths: ['lab/extraction/**', '.github/workflows/extraction.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+
+jobs:
+  candidates:
+    runs-on: macos-15
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: eXsoria/XauXat
+          ref: 141caa446145ad76b45135fc78409b5c1901362a
+          path: reference
+          persist-credentials: false
+          sparse-checkout: |
+            apps/ios/Shared/Model
+            apps/ios/Shared/Views/Chat/ComposeMessage
+      - name: Compilar e executar cinco sondas em diretórios temporários
+        run: |
+          xcrun swiftc --version
+          python3 -B lab/extraction/run.py reference
