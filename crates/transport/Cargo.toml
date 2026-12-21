@@ -13,4 +13,4 @@ zeroize = { version = "1.9", default-features = false }
 xauxat-domain.workspace = true
 
 [features]
-smp-tls = ["dep:openssl"]
+smp-tls = ["dep:openssl", "zeroize/alloc"]

@@ -122,6 +122,8 @@ impl Session {
 }
 
 pub struct Relay {
+    #[cfg(feature = "smp-tls")]
+    pub(super) fingerprint: [u8; 32],
     session: Arc<()>,
     binding: Vec<u8>,
     key: PublicKeyDer,
@@ -147,6 +149,8 @@ impl ProxyRequest {
         };
         let key = verify(&k.identity, &self.fingerprint).ok_or(Error::Authentication)?;
         Ok(Relay {
+            #[cfg(feature = "smp-tls")]
+            fingerprint: self.fingerprint,
             session: self.request.session,
             binding: k.binding.to_vec(),
             key,
