@@ -79,7 +79,10 @@ final class AccountTests: XCTestCase {
             if sending {
                 field.tap()
                 field.typeText(text)
-                tap("send")
+                // The system keyboard also exposes a button labelled "send".
+                let send = app.buttons.matching(identifier: "send").firstMatch
+                XCTAssertTrue(send.waitForExistence(timeout: 12))
+                send.tap()
             }
             func bubble(_ value: String) -> XCUIElement {
                 app.descendants(matching: .any)
