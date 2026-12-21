@@ -7,6 +7,7 @@ import SwiftUI
 struct XauXatSettingsHome: View {
     let palette: XauXatPalette
     @Binding var theme: XauXatThemeMode
+    @Binding var inbox: DemoInbox
 
     var body: some View {
         ScrollView {
@@ -41,7 +42,7 @@ struct XauXatSettingsHome: View {
                     XauXatSettingsRow(palette: palette, symbol: "person.2", title: "Identidades")
                         .disabled(true)
                     NavigationLink {
-                        XauXatPrivacyView()
+                        XauXatPrivacyView(inbox: $inbox)
                     } label: {
                         XauXatSettingsRow(palette: palette, symbol: "lock", title: "Privacidade e segurança")
                     }
@@ -91,35 +92,6 @@ struct XauXatSettingsHome: View {
             .padding(.bottom, 32)
         }
         .buttonStyle(.plain)
-    }
-}
-
-private struct XauXatPrivacyView: View {
-    @Environment(\.colorScheme) private var colorScheme
-
-    var body: some View {
-        let palette = XauXatPalette(colorScheme)
-        XauXatSettingsPage(spacing: 0) {
-            XauXatSectionTitle("DISPOSITIVO", palette: palette)
-            XauXatSettingsCard(palette: palette) {
-                XauXatSettingsRow(palette: palette, symbol: "lock", title: "Bloqueio da aplicação")
-                XauXatSettingsRow(palette: palette, symbol: "archivebox", title: "Conversas arquivadas")
-                XauXatSettingsRow(palette: palette, symbol: "number", title: "PIN dos grupos arquivados")
-                    .accessibilityIdentifier("xauxat.settings.archivePIN")
-                XauXatSettingsRow(
-                    palette: palette,
-                    symbol: "person.crop.circle.badge.checkmark",
-                    title: "Perfis protegidos",
-                    showSeparator: false
-                )
-            }
-            .disabled(true)
-            XauXatSettingsFooter {
-                Text("O bloqueio e a proteção por PIN estão indisponíveis nesta demonstração.")
-            }
-        }
-        .navigationBarHidden(false)
-        .navigationTitle("Privacidade e segurança")
     }
 }
 

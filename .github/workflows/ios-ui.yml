@@ -17,7 +17,7 @@ jobs:
       - run: |
           swiftc --version
           find ios/XauXatNext ios/XauXatNextUITests -name '*.swift' -print0 | xargs -0 swiftc -parse
-          swiftc ios/XauXatNext/DemoInbox.swift ios/Tests/main.swift -o "$RUNNER_TEMP/demo"
+          swiftc ios/XauXatNext/DemoInbox.swift ios/XauXatNext/DemoAccess.swift ios/Tests/main.swift -o "$RUNNER_TEMP/demo"
           "$RUNNER_TEMP/demo"
 
   iphone:
