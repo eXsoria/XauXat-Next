@@ -12,7 +12,15 @@ kotlinc lab/mobile/Probe.kt -include-runtime -d "$RUNNER_TEMP/probe.jar"
 img="system-images;android-34;default;x86_64"
 sdkmanager "emulator" "$img" >/dev/null
 emulator -accel-check
-echo no | avdmanager create avd --name nextm0 --package "$img"
+export ANDROID_USER_HOME="$RUNNER_TEMP/next-android"
+export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
+mkdir -p "$ANDROID_AVD_HOME"
+avdmanager create avd --name nextm0 --package "$img" --device pixel_6 --path "$ANDROID_AVD_HOME/nextm0.avd" --force </dev/null
+test -s "$ANDROID_AVD_HOME/nextm0.avd/config.ini"
+if [[ ! -s "$ANDROID_AVD_HOME/nextm0.ini" ]]; then
+  printf 'avd.ini.encoding=UTF-8\npath=%s\ntarget=android-34\n' "$ANDROID_AVD_HOME/nextm0.avd" >"$ANDROID_AVD_HOME/nextm0.ini"
+fi
+emulator -list-avds | grep -Fx nextm0
 adb start-server
 emulator -avd nextm0 -no-audio -no-window -no-snapshot -no-boot-anim -gpu software -no-metrics -no-skin -memory 2048 >"$RUNNER_TEMP/emulator.log" 2>&1 &
 emu=$!
