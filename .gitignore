@@ -1,0 +1,28 @@
+# Ferramentas de desenvolvimento
+.DS_Store
+.idea/
+.gradle/
+local.properties
+DerivedData/
+xcuserdata/
+target/
+build/
+# Configuração privada e assinatura
+.env
+.env.*
+!.env.example
+*.p8
+*.p12
+*.mobileprovision
+*.jks
+*.keystore
+*.key
+# Estado local
+*.sqlite
+*.sqlite3
+*.db
+*.db-wal
+*.db-shm
+*.log
+*.pcap
+*.pcapng
