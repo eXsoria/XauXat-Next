@@ -21,13 +21,16 @@ final class MediaTests: XCTestCase {
         tap("media.pick")
         let editor = app.textFields["composer"]
         XCTAssertTrue(editor.waitForExistence(timeout: 8))
+        let empty = editor.value as? String
         editor.tap()
-        editor.typeText("legenda reservada")
-        XCTAssertEqual(editor.value as? String, "legenda reservada")
+        let caption = "729164"
+        editor.typeText(caption)
+        let complete = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", caption), object: editor)
+        XCTAssertEqual(XCTWaiter.wait(for: [complete], timeout: 12), .completed)
         app.navigationBars.buttons.firstMatch.tap()
         tap("thread.ines")
         XCTAssertTrue(editor.waitForExistence(timeout: 8))
-        XCTAssertNotEqual(editor.value as? String, "legenda reservada")
+        XCTAssertEqual(editor.value as? String, empty)
         XCTAssertFalse(app.buttons["composer.send"].exists)
     }
 
