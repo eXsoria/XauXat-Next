@@ -129,6 +129,12 @@ impl Inbox {
         mut commit: impl FnMut(&Recipient, Delivery) -> bool,
     ) -> Result<usize> {
         let mut c = self.connection.take().ok_or(Failure::Disconnected)?;
+        if self.queue.pending().is_none()
+            && !c.wait_incoming(TIME).map_err(|_| Failure::Disconnected)?
+        {
+            self.connection = Some(c);
+            return Ok(0);
+        }
         let block = c.receive(TIME).map_err(|_| Failure::Disconnected)?;
         let mut saved = 0;
         for response in c.session().responses(&block)? {

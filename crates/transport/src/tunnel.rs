@@ -204,6 +204,31 @@ pub(crate) struct Stream {
 }
 
 impl Stream {
+    /// Idle subscription only. Never consume a partial record to detect a timeout.
+    #[cfg(feature = "smp-tls")]
+    pub(crate) fn ready(&self, timeout: Duration) -> io::Result<bool> {
+        if self.registry.closed() {
+            return Err(io::ErrorKind::NotConnected.into());
+        }
+        self.socket.set_read_timeout(Some(timeout.min(MAX_WAIT)))?;
+        let result = self.socket.peek(&mut [0u8; 1]);
+        if self.registry.closed() {
+            return Err(io::ErrorKind::NotConnected.into());
+        }
+        match result {
+            Ok(0) => Err(io::ErrorKind::UnexpectedEof.into()),
+            Ok(_) => Ok(true),
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock
+                ) =>
+            {
+                Ok(false)
+            }
+            Err(e) => Err(e),
+        }
+    }
     #[cfg(feature = "smp-tls")]
     pub(crate) fn set_deadline(&mut self, timeout: Duration) {
         self.deadline = Some(Instant::now() + timeout.min(MAX_WAIT));

@@ -282,11 +282,13 @@ fn check(case: Case) {
     let tunnel = gate.finish_tunnel(dial.run()).unwrap();
     if case == Case::Exchange {
         let mut session = tunnel.connect_smp(pin, WAIT, ClientCipher::new).unwrap();
+        assert!(!session.wait_incoming(Duration::from_millis(40)).unwrap());
         let ping = session
             .session()
             .request([2; 24], &[], Command::Ping, |_| None)
             .unwrap();
         session.send(&ping, WAIT).unwrap();
+        assert!(session.wait_incoming(WAIT).unwrap());
         let reply = session.receive(WAIT).unwrap();
         let responses = session.session().responses(&reply).unwrap();
         assert_eq!(responses.len(), 1);
