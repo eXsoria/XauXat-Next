@@ -203,16 +203,7 @@ struct XauXatConversationView: View {
         if thread.isVault || thread.wallpaper == "plain" {
             palette.background.ignoresSafeArea()
         } else {
-            GeometryReader { area in
-                Image("xauxat-chat-wallpaper")
-                    .resizable()
-                    .environment(\.colorScheme, wallpaperScheme)
-                    .scaledToFill()
-                    .frame(width: area.size.width, height: area.size.height)
-                    .clipped()
-            }
-            .ignoresSafeArea()
-            .accessibilityHidden(true)
+            ConversationWallpaper(scheme: wallpaperScheme)
         }
     }
 
@@ -442,8 +433,7 @@ struct XauXatConversationView: View {
     }
 
     private func bubble(_ message: DemoMessage) -> some View {
-        let fill = bubbleColor(outgoing: message.outgoing)
-        return VStack(alignment: .leading, spacing: 5) {
+        VStack(alignment: .leading, spacing: 5) {
             if !message.protectedContent {
                 if message.forwarded {
                     Label("Reencaminhada", systemImage: "arrowshape.turn.up.right")
@@ -471,30 +461,8 @@ struct XauXatConversationView: View {
                     .fixedSize()
             }
         }
-        .foregroundColor(palette.ink)
-        .padding(.horizontal, 12)
-        .padding(.vertical, 7)
-        .background(fill, in: RoundedRectangle(cornerRadius: 15, style: .continuous))
-        .background(alignment: message.outgoing ? .bottomTrailing : .bottomLeading) {
-            BubbleTip()
-                .fill(fill)
-                .frame(width: 16, height: 13)
-                .scaleEffect(x: message.outgoing ? 1 : -1, y: 1)
-                .offset(x: message.outgoing ? 5 : -5)
-        }
-        .padding(message.outgoing ? .leading : .trailing, 46)
-        .frame(maxWidth: .infinity, alignment: message.outgoing ? .trailing : .leading)
-        .accessibilityElement(children: .combine)
+        .modifier(ChatBubbleStyle(outgoing: message.outgoing))
         .accessibilityIdentifier("message.bubble")
-    }
-
-    private func bubbleColor(outgoing: Bool) -> Color {
-        switch (scheme == .dark, outgoing) {
-        case (true, true): return Color(red: 48 / 255, green: 41 / 255, blue: 33 / 255)
-        case (true, false): return Color(red: 38 / 255, green: 38 / 255, blue: 39 / 255)
-        case (false, true): return Color(red: 241 / 255, green: 233 / 255, blue: 218 / 255)
-        case (false, false): return Color(red: 245 / 255, green: 245 / 255, blue: 246 / 255)
-        }
     }
 
     // Parse only. No WebKit, DNS resolution or preview request is made.
@@ -682,5 +650,55 @@ private struct BubbleTip: Shape {
                           control: CGPoint(x: rect.midX + 2, y: rect.maxY - 2))
         path.addQuadCurve(to: .zero, control: CGPoint(x: 0, y: rect.maxY))
         return path
+    }
+}
+
+struct ConversationWallpaper: View {
+    let scheme: ColorScheme
+
+    var body: some View {
+        GeometryReader { area in
+            Image("xauxat-chat-wallpaper")
+                .resizable()
+                .environment(\.colorScheme, scheme)
+                .scaledToFill()
+                .frame(width: area.size.width, height: area.size.height)
+                .clipped()
+        }
+        .ignoresSafeArea()
+        .accessibilityHidden(true)
+    }
+}
+
+struct ChatBubbleStyle: ViewModifier {
+    @Environment(\.colorScheme) private var scheme
+    let outgoing: Bool
+
+    func body(content: Content) -> some View {
+        let fill = bubbleColor(outgoing: outgoing)
+        return content
+            .foregroundColor(XauXatPalette(scheme).ink)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 7)
+            .background(fill, in: RoundedRectangle(cornerRadius: 15, style: .continuous))
+            .background(alignment: outgoing ? .bottomTrailing : .bottomLeading) {
+                BubbleTip()
+                    .fill(fill)
+                    .frame(width: 16, height: 13)
+                    .scaleEffect(x: outgoing ? 1 : -1, y: 1)
+                    .offset(x: outgoing ? 5 : -5)
+            }
+            .padding(outgoing ? .leading : .trailing, 46)
+            .frame(maxWidth: .infinity, alignment: outgoing ? .trailing : .leading)
+            .accessibilityElement(children: .combine)
+    }
+
+    private func bubbleColor(outgoing: Bool) -> Color {
+        switch (scheme == .dark, outgoing) {
+        case (true, true): return Color(red: 48 / 255, green: 41 / 255, blue: 33 / 255)
+        case (true, false): return Color(red: 38 / 255, green: 38 / 255, blue: 39 / 255)
+        case (false, true): return Color(red: 241 / 255, green: 233 / 255, blue: 218 / 255)
+        case (false, false): return Color(red: 245 / 255, green: 245 / 255, blue: 246 / 255)
+        }
     }
 }
