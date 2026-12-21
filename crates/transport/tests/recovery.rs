@@ -49,13 +49,20 @@ fn probe(
     s: &Session,
     expected: Option<u16>,
 ) -> Result<(), Blocked> {
-    r.probe(now, s, &PENDING, &("a".repeat(56) + ".onion"), 1234, |ep| {
-        assert_eq!(
-            ep,
-            SocketAddrV4::new(Ipv4Addr::LOCALHOST, expected.expect("unexpected I/O"))
-        );
-        Ok(Proxy(&[5, 0, 5, 0, 0, 1, 0, 0, 0, 0, 0, 0]))
-    })
+    r.probe(
+        || now,
+        s,
+        &PENDING,
+        &("a".repeat(56) + ".onion"),
+        1234,
+        |ep| {
+            assert_eq!(
+                ep,
+                SocketAddrV4::new(Ipv4Addr::LOCALHOST, expected.expect("unexpected I/O"))
+            );
+            Ok(Proxy(&[5, 0, 5, 0, 0, 1, 0, 0, 0, 0, 0, 0]))
+        },
+    )
 }
 
 #[test]
@@ -141,7 +148,7 @@ fn timeout_and_proxy_failure_revoke_access_until_revalidated() {
     assert!(r.subscribed(now, &s));
     assert_eq!(
         r.probe::<Proxy>(
-            now,
+            || now,
             &s,
             &PENDING,
             &("a".repeat(56) + ".onion"),
@@ -174,4 +181,46 @@ fn failed_validations_back_off_with_a_cap_even_during_path_updates() {
     let s = restore(&mut r, now, 9001);
     r.session_failed(now, &s);
     assert_eq!(r.deadline(), Some(now + Duration::from_secs(32)));
+}
+
+#[test]
+fn slow_probe_starts_backoff_only_after_io_and_checks_restore_expiry() {
+    for failure in [true, false] {
+        let mut r = Recovery::default();
+        let now = Instant::now();
+        let clock = std::cell::Cell::new(now);
+        r.path_changed(Path::Wifi);
+        let s = restore(&mut r, now, 9001);
+        let end = if failure {
+            now + Duration::from_secs(3)
+        } else {
+            r.deadline().unwrap()
+        };
+        let result = r.probe(
+            || clock.get(),
+            &s,
+            &PENDING,
+            &("a".repeat(56) + ".onion"),
+            1234,
+            |_| {
+                clock.set(end);
+                if failure {
+                    Err(io::ErrorKind::TimedOut.into())
+                } else {
+                    Ok(Proxy(&[5, 0, 5, 0, 0, 1, 0, 0, 0, 0, 0, 0]))
+                }
+            },
+        );
+        assert_eq!(
+            result,
+            Err(if failure {
+                Blocked::ProxyFailed
+            } else {
+                Blocked::Unavailable
+            })
+        );
+        assert!(!r.subscribed(end, &s));
+        assert!(r.poll(end).is_none());
+        assert_eq!(r.deadline(), Some(end + Duration::from_secs(1)));
+    }
 }

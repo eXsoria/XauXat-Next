@@ -148,20 +148,26 @@ impl Recovery {
     /// Same bounded laboratory probe as TorGate, scoped to this round.
     pub fn probe<S: Read + Write>(
         &mut self,
-        now: Instant,
+        clock: impl Fn() -> Instant,
         session: &Session,
         request: &PendingRequest,
         onion: &str,
         port: u16,
         open_local: impl FnOnce(SocketAddrV4) -> io::Result<S>,
     ) -> Result<(), Blocked> {
-        self.expire(now);
+        self.expire(clock());
         if !self.current(session) {
             return Err(Blocked::Unavailable);
         }
         let result = self.gate.probe(request, onion, port, open_local);
+        let finished = clock();
         if result == Err(Blocked::ProxyFailed) {
-            self.retry(now);
+            self.retry(finished);
+        } else {
+            self.expire(finished);
+            if !self.current(session) {
+                return Err(Blocked::Unavailable);
+            }
         }
         result
     }
