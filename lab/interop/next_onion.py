@@ -11,6 +11,18 @@ import time
 import traceback
 
 
+def diagnostic(log):
+    # Print only fixed categories. Never echo log text, addresses or identities.
+    markers = ("unknown option", "private ip", "internal address", "public address",
+               "no such file", "permission denied", "error while loading", "shared librar",
+               "could not bind", "could not open", "could not read", "failed to read",
+               "failed to parse", "failed to validate", "invalid", "not a regular file",
+               "fingerprint", "unable to write", "key generation", "ignoring",
+               "testingtornetwork", "unrecognized", "authority certificate", "clock skew",
+               "no consensus", "not enough", "reachability", "unable to resolve")
+    return [s for s in markers if s in log.lower()]
+
+
 def authority(root, index):
     directory = root / f"r{index}"
     keys = directory / "keys"
@@ -23,10 +35,14 @@ def authority(root, index):
                     "-c", certificate, "-m", "1", "-a", address], check=True, timeout=30,
                    input=secrets.token_hex(24).encode() + b"\n", capture_output=True)
     identity = re.search(r"^fingerprint ([A-F0-9]{40})$", certificate.read_text(), re.M)[1]
-    result = subprocess.run([binaries / "tor", "-f", "/dev/null", "--orport", str(17000 + index),
-                             "--Address", "127.0.0.1", "--Nickname", f"r{index}",
-                             "--datadirectory", directory, "--list-fingerprint"],
-                            capture_output=True, check=True, timeout=20)
+    # Generate the relay identity offline before the directory list exists.
+    config = directory / "fingerprint.torrc"
+    config.write_text(f"DataDirectory {directory}\nNickname r{index}\nORPort {17000 + index}\nSocksPort 0\n")
+    result = subprocess.run([binaries / "tor", "-f", config, "--list-fingerprint"],
+                            capture_output=True, cwd=directory, timeout=20)
+    if result.returncode:
+        print("Tor identity", result.returncode, diagnostic((result.stdout + result.stderr).decode(errors="replace")))
+        result.check_returncode()
     fingerprint = b"".join(result.stdout.strip().splitlines()[-1].split()[1:]).decode()
     assert re.fullmatch("[A-F0-9]{40}", fingerprint)
     return f"DirAuthority r{index} orport={17000 + index} v3ident={identity} {address} {fingerprint}"
@@ -78,9 +94,7 @@ class Node:
     def check(self):
         if self.tor.poll() is not None:
             log = self.log.read_text(errors="replace").lower()
-            reasons = ("unknown option", "failed to parse", "could not bind", "could not open",
-                       "error while loading", "permission denied", "failed to validate")
-            print("Tor startup", self.directory.name, next((s for s in reasons if s in log), "stopped"))
+            print("Tor startup", self.directory.name, self.tor.returncode, diagnostic(log))
             raise RuntimeError
 
     def stop(self):
@@ -145,6 +159,8 @@ def main(root, library):
                 break
             if time.monotonic() > deadline:
                 print("Tor bootstrap percentages", progress)
+                for n in (relays[0], relays[-1], clients[0]):
+                    print(n.directory.name, diagnostic(n.log.read_text(errors="replace")))
                 raise TimeoutError
             time.sleep(2)
 

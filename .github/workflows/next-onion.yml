@@ -1,7 +1,7 @@
 name: Next com Tor e SMP em loopback
 on:
   pull_request:
-    paths: ['lab/interop/next_onion.py', '.github/workflows/next-onion.yml']
+    paths: ['lab/interop/next_onion.py', 'lab/interop/next_smp.py', 'lab/interop/next_smp.sh', '.github/workflows/next-onion.yml']
   workflow_dispatch:
 permissions:
   contents: read
