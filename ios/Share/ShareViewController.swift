@@ -29,16 +29,13 @@ final class ShareViewController: UIViewController {
     }
 }
 
-private enum ShareKind: String {
-    case text = "Texto", link = "Ligação", image = "Fotografia", movie = "Vídeo", file = "Ficheiro"
-    case invalid = "Partilha indisponível"
-
+private extension ShareKind {
     static func detect(_ providers: [NSItemProvider]) -> Self {
-        guard providers.count <= 1 else { return .invalid }
-        guard let provider = providers.first else { return .text }
+        guard providers.count == 1 else { return .invalid }
         let kinds: [(UTType, ShareKind)] = [(.image, .image), (.movie, .movie), (.fileURL, .file),
                                             (.url, .link), (.text, .text), (.data, .file)]
-        return kinds.first { provider.hasItemConformingToTypeIdentifier($0.0.identifier) }?.1 ?? .invalid
+        let kind = kinds.first { providers[0].hasItemConformingToTypeIdentifier($0.0.identifier) }?.1
+        return classify([[kind ?? .invalid]])
     }
 
     var symbol: String {
@@ -57,14 +54,12 @@ private struct ShareView: View {
     let kind: ShareKind
     let cancel: () -> Void
     @Environment(\.scenePhase) private var phase
-    @State private var search = ""
-    @State private var comment = ""
-    @State private var selected: String?
+    @State private var selection = ShareSelection()
     @State private var prohibited = false
-    private let targets = ["Inês Lopes", "Tiago Silva", "Trilhos de domingo", "Cofre principal"]
+
 
     private var matches: [String] {
-        targets.filter { search.isEmpty || $0.localizedStandardContains(search) }
+        ShareSelection.samples.filter { selection.search.isEmpty || $0.localizedStandardContains(selection.search) }
     }
 
     var body: some View {
@@ -73,11 +68,10 @@ private struct ShareView: View {
                 Section {
                     ForEach(matches, id: \.self) { name in
                         Button {
-                            guard name != "Cofre principal", kind != .invalid else {
+                            guard selection.toggle(name, kind: kind) else {
                                 prohibited = true
                                 return
                             }
-                            selected = selected == name ? nil : name
                         } label: {
                             HStack {
                                 Image(systemName: icon(name))
@@ -85,13 +79,13 @@ private struct ShareView: View {
                                     .foregroundColor(Color(uiColor: .tertiaryLabel))
                                 Text(name).foregroundColor(name == "Cofre principal" ? .secondary : .primary)
                                 Spacer()
-                                Image(systemName: selected == name ? "checkmark.circle.fill" : "circle")
+                                Image(systemName: selection.selected == name ? "checkmark.circle.fill" : "circle")
                                     .imageScale(.large)
-                                    .foregroundStyle(selected == name ? Color.accentColor : Color(uiColor: .tertiaryLabel))
+                                    .foregroundStyle(selection.selected == name ? Color.accentColor : Color(uiColor: .tertiaryLabel))
                             }
                             .contentShape(Rectangle())
                         }
-                        .accessibilityAddTraits(selected == name ? .isSelected : [])
+                        .accessibilityAddTraits(selection.selected == name ? .isSelected : [])
                     }
                 } header: {
                     Text("Destinos de exemplo")
@@ -100,7 +94,7 @@ private struct ShareView: View {
                 }
             }
             .navigationTitle("Partilhar")
-            .searchable(text: $search, placement: .navigationBarDrawer(displayMode: .always), prompt: "Pesquisar")
+            .searchable(text: $selection.search, placement: .navigationBarDrawer(displayMode: .always), prompt: "Pesquisar")
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancelar", action: cancel) } }
             .safeAreaInset(edge: .bottom) {
                 VStack(spacing: 0) {
@@ -110,7 +104,7 @@ private struct ShareView: View {
                         .frame(maxWidth: .infinity, minHeight: 54, alignment: .leading)
                     Divider()
                     HStack {
-                        TextField("Comentário de exemplo", text: $comment)
+                        TextField("Comentário de exemplo", text: $selection.comment)
                             .padding(.horizontal, 12)
                         Button { prohibited = true } label: {
                             Image(systemName: "arrow.up.circle.fill").resizable().frame(width: 28, height: 28)
@@ -132,7 +126,7 @@ private struct ShareView: View {
             Text("O destino ou conteúdo está indisponível nesta demonstração.")
         }
         .onChange(of: phase) { phase in
-            if phase == .background { selected = nil; comment = ""; search = "" }
+            if phase == .background { selection.clear() }
         }
     }
 
