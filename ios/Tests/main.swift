@@ -216,3 +216,48 @@ precondition(samples.threads[1].messages.isEmpty && samples.threads[1].cleared)
 samples.delete(ids: ["tiago"], removeContacts: true)
 precondition(samples.threads.count == 4 && !samples.threads[0].messages.isEmpty)
 print("demo-privacy-ok")
+
+func testVaultTransactions() {
+    var profile = DemoInbox()
+    var extra = DemoThread(id: "extra", name: "Viagem", kind: .vault, bio: "", unread: 0, messages: [])
+    extra.vault.files = [DemoVault.File(name: "exemplo.txt")]
+    // Suspension after confirming digit six, before the modal finishes dismissal.
+    var staged = profile.access
+    precondition(staged.set("271828", for: .thread("cancelled")))
+    staged = profile.access
+    precondition(!profile.access.has(.thread("cancelled")))
+    precondition(!profile.createVault(extra, staged: staged))
+    precondition(staged.set("271828", for: .thread("extra")))
+    precondition(profile.createVault(extra, staged: staged))
+    precondition(profile.access.has(.thread("extra")))
+    precondition(!profile.createVault(extra, staged: staged))
+    profile.append("nota local", to: "extra")
+
+    let ids = ["extra", "notas"]
+    let initial = profile.threads.flatMap(\.messages).map(\.text)
+    precondition(VaultDeletion(ids, in: profile) == nil)
+    precondition(!profile.access.has(.thread("notas")))
+    precondition(profile.access.set("314159", for: .thread("notas")))
+    let batch = VaultDeletion(ids, in: profile)!
+    precondition(batch.verified("notas") == nil)
+    precondition(profile.access.check("271828", for: .thread("extra")) == .ok)
+    let cancelledAtLast = batch.verified("extra")!
+    precondition(!cancelledAtLast.commit(to: &profile))
+    precondition(profile.threads.flatMap(\.messages).map(\.text) == initial)
+    precondition(profile.threads.last?.vault.files.count == 1)
+
+    precondition(profile.access.check("314159", for: .thread("notas")) == .ok)
+    let complete = cancelledAtLast.verified("notas")!
+    var invalidated = profile
+    invalidated.access.remove(.thread("extra"))
+    precondition(!complete.commit(to: &invalidated))
+    precondition(invalidated.threads.flatMap(\.messages).map(\.text) == initial)
+    precondition(complete.commit(to: &profile))
+    precondition(profile.threads.filter(\.isVault).count == 2)
+    precondition(profile.threads.filter(\.isVault).allSatisfy {
+        $0.messages.isEmpty && $0.vault.files.isEmpty && profile.access.has(.thread($0.id))
+    })
+    precondition(profile.threads.first?.messages.first?.text == initial.first)
+}
+testVaultTransactions()
+print("demo-vault-transactions-ok")

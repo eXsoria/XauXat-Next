@@ -21,6 +21,13 @@ final class VaultTests: XCTestCase {
         } else {
             tap("xauxat.tab.notes")
         }
+        tap("xauxat.vault.options.notas")
+        tap("Selecionar")
+        tap("xauxat.vault.delete")
+        XCTAssertTrue(app.alerts["Configura primeiro os cofres selecionados"].waitForExistence(timeout: 8))
+        XCTAssertFalse(app.buttons["pin.1"].exists)
+        tap("Fechar")
+        tap("Cancelar")
         tap("thread.notas")
         enterExample()
         XCTAssertTrue(app.staticTexts["Confirma o PIN"].waitForExistence(timeout: 8))

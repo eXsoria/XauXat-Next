@@ -12,6 +12,8 @@ struct XauXatNotesView: View {
     @State private var resume: (() -> Void)?
     @State private var selected: Set<String>?
     @State private var confirmDelete = false
+    @State private var needsSetup = false
+    @State private var stagedPIN = DemoAccess()
     @State private var confirmJoin = false
     @State private var epoch = UUID()
 
@@ -20,6 +22,8 @@ struct XauXatNotesView: View {
         let scope: DemoAccess.Scope
         let title: String
         let change: Bool
+        var staging = false
+        var verificationOnly = false
         let granted: () -> Void
     }
 
@@ -69,10 +73,14 @@ struct XauXatNotesView: View {
             }
         }
         .sheet(item: $challenge, onDismiss: resumeAfterDismissal) { request in
-            DemoPIN(access: $inbox.access, scope: request.scope, title: request.title,
-                    change: request.change) {
-                guard phase == .active else { return }
-                resume = request.granted
+            if request.verificationOnly && !inbox.access.has(request.scope) {
+                Text("Abre o cofre e configura o PIN antes de apagar o conteúdo.")
+            } else {
+                DemoPIN(access: request.staging ? $stagedPIN : $inbox.access, scope: request.scope,
+                        title: request.title, change: request.change) {
+                    guard phase == .active else { return }
+                    resume = request.granted
+                }
             }
         }
         .onChange(of: phase) { if $0 == .background { reset() } }
@@ -156,16 +164,28 @@ struct XauXatNotesView: View {
             Spacer()
             Button("Selecionar tudo") { selected = Set(folders.map(\.id)) }
             Spacer()
-            Button(role: .destructive) { confirmDelete = true } label: {
+            Button(role: .destructive) {
+                if VaultDeletion(targets.map(\.id), in: inbox) == nil { needsSetup = true }
+                else { confirmDelete = true }
+            } label: {
                 Label("Apagar (\(targets.count))", systemImage: "trash")
             }
             .disabled(targets.isEmpty)
+            .accessibilityIdentifier("xauxat.vault.delete")
         }
         .font(.subheadline).padding(.horizontal, 22).frame(minHeight: 44)
+        .alert("Configura primeiro os cofres selecionados", isPresented: $needsSetup) {
+            Button("Fechar", role: .cancel) {}
+        } message: {
+            Text("Abre cada cofre e configura o PIN antes de apagar o conteúdo. Todas as notas foram mantidas.")
+        }
         .alert("Apagar o conteúdo dos cofres?", isPresented: $confirmDelete) {
             Button("Apagar", role: .destructive) {
-                let ids = targets.map(\.id)
-                clearAfterVerification(ids[...], all: Set(ids))
+                guard let batch = VaultDeletion(targets.map(\.id), in: inbox) else {
+                    needsSetup = true
+                    return
+                }
+                clearAfterVerification(batch)
             }
             Button("Cancelar", role: .cancel) {}
         } message: {
@@ -173,18 +193,14 @@ struct XauXatNotesView: View {
         }
     }
 
-    private func clearAfterVerification(_ remaining: ArraySlice<String>, all: Set<String>) {
-        guard selected == all, !all.isEmpty, Set(targets.map(\.id)) == all else { return }
-        if let id = remaining.first {
+    private func clearAfterVerification(_ batch: VaultDeletion) {
+        guard selected == batch.ids, batch.valid(in: inbox) else { needsSetup = true; return }
+        if let id = batch.next {
             guard let folder = folders.first(where: { $0.id == id }) else { return }
-            authorize(id, title: folder.name) { clearAfterVerification(remaining.dropFirst(), all: all) }
-        } else {
-            var updated = inbox
-            updated.delete(ids: all, removeContacts: false)
-            for i in updated.threads.indices where all.contains(updated.threads[i].id) {
-                updated.threads[i].vault.files = []
+            authorize(id, title: folder.name, verificationOnly: true) {
+                if let progress = batch.verified(id) { clearAfterVerification(progress) }
             }
-            inbox = updated
+        } else if batch.commit(to: &inbox) {
             selected = nil
         }
     }
@@ -247,7 +263,8 @@ struct XauXatNotesView: View {
     private func prepare(_ draft: VaultDraft) {
         guard !draft.existing, !inbox.threads.contains(where: { $0.id == draft.id }) else { return }
         let create = {
-            authorize(draft.id, title: draft.name) { save(draft) }
+            stagedPIN = inbox.access
+            authorize(draft.id, title: draft.name, staging: true) { save(draft) }
         }
         if inbox.access.has(.app) {
             challenge = Challenge(scope: .app, title: "Confirmar PIN da aplicação", change: false, granted: create)
@@ -255,9 +272,10 @@ struct XauXatNotesView: View {
     }
 
     private func save(_ draft: VaultDraft) {
-        guard phase == .active, !draft.name.isEmpty, inbox.access.has(.thread(draft.id)) else { return }
+        guard phase == .active, !draft.name.isEmpty else { return }
         if draft.existing {
-            guard let index = inbox.threads.firstIndex(where: { $0.id == draft.id && $0.isVault && !$0.vault.shared }) else { return }
+            guard inbox.access.has(.thread(draft.id)),
+                  let index = inbox.threads.firstIndex(where: { $0.id == draft.id && $0.isVault && !$0.vault.shared }) else { return }
             inbox.threads[index].name = draft.name
             inbox.threads[index].vault.tint = draft.tint.rawValue
         } else {
@@ -266,18 +284,18 @@ struct XauXatNotesView: View {
             thread.vault.membership = draft.membership
             thread.vault.tint = draft.tint.rawValue
             if draft.membership == .member {
-                guard inbox.vaultInvitationPending else { return }
-                inbox.vaultInvitationPending = false
                 thread.vault.members = ["ines"]
                 thread.vault.files = [DemoVault.File(name: "Percurso de domingo.txt")]
             }
-            inbox.threads.append(thread)
+            _ = inbox.createVault(thread, staged: stagedPIN)
         }
     }
 
-    private func authorize(_ id: String, title: String, change: Bool = false, granted: @escaping () -> Void) {
+    private func authorize(_ id: String, title: String, change: Bool = false, staging: Bool = false,
+                           verificationOnly: Bool = false, granted: @escaping () -> Void) {
         let current = epoch
-        challenge = Challenge(scope: .thread(id), title: title, change: change) {
+        challenge = Challenge(scope: .thread(id), title: title, change: change, staging: staging,
+                              verificationOnly: verificationOnly) {
             guard phase == .active, epoch == current else { return }
             granted()
         }
@@ -294,9 +312,12 @@ struct XauXatNotesView: View {
         let action = resume
         resume = nil
         if phase == .active { action?() }
+        if challenge?.staging != true { stagedPIN = DemoAccess() }
     }
 
     private func reset() {
+        stagedPIN = DemoAccess()
+        needsSetup = false
         epoch = UUID()
         resume = nil
         editing = nil

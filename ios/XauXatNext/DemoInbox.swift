@@ -42,6 +42,58 @@ struct DemoVault {
     }
 }
 
+// A cancelled sheet drops this value. No message is touched until the last
+// challenge has succeeded and the complete selection has been checked again.
+struct VaultDeletion {
+    let ids: Set<String>
+    private var remaining: ArraySlice<String>
+    var next: String? { remaining.first }
+
+    init?(_ ordered: [String], in inbox: DemoInbox) {
+        ids = Set(ordered)
+        remaining = ordered[...]
+        guard ordered.count == ids.count, valid(in: inbox) else { return nil }
+    }
+
+    func valid(in inbox: DemoInbox) -> Bool {
+        !ids.isEmpty && ids.allSatisfy { id in
+            inbox.access.has(.thread(id)) &&
+                inbox.threads.contains { $0.id == id && $0.isVault && !$0.vault.shared }
+        }
+    }
+
+    func verified(_ id: String) -> Self? {
+        guard id == next else { return nil }
+        var copy = self
+        copy.remaining = remaining.dropFirst()
+        return copy
+    }
+
+    func commit(to inbox: inout DemoInbox) -> Bool {
+        guard remaining.isEmpty, valid(in: inbox) else { return false }
+        var updated = inbox
+        updated.delete(ids: ids, removeContacts: false)
+        for i in updated.threads.indices where ids.contains(updated.threads[i].id) {
+            updated.threads[i].vault.files = []
+        }
+        inbox = updated
+        return true
+    }
+}
+
+extension DemoInbox {
+    mutating func createVault(_ thread: DemoThread, staged: DemoAccess) -> Bool {
+        guard thread.isVault, !thread.name.isEmpty, !threads.contains(where: { $0.id == thread.id }),
+              thread.vault.membership != .member || vaultInvitationPending else { return false }
+        var updated = self
+        guard updated.access.commitNewVaultPIN(thread.id, from: staged) else { return false }
+        if thread.vault.membership == .member { updated.vaultInvitationPending = false }
+        updated.threads.append(thread)
+        self = updated
+        return true
+    }
+}
+
 struct DemoThread: Identifiable {
     enum Kind { case direct, group, vault }
 
