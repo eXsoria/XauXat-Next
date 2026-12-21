@@ -8,12 +8,18 @@
       <BuildActionEntry buildForTesting="YES" buildForRunning="NO" buildForProfiling="NO" buildForArchiving="NO" buildForAnalyzing="NO">
         <BuildableReference BuildableIdentifier="primary" BlueprintIdentifier="A00000000000000000000014" BuildableName="XauXatNextUITests.xctest" BlueprintName="XauXatNextUITests" ReferencedContainer="container:XauXatNext.xcodeproj"/>
       </BuildActionEntry>
+      <BuildActionEntry buildForTesting="YES" buildForRunning="NO" buildForProfiling="NO" buildForArchiving="NO" buildForAnalyzing="NO">
+        <BuildableReference BuildableIdentifier="primary" BlueprintIdentifier="B0000000000000000000000A" BuildableName="HistoryTests.xctest" BlueprintName="HistoryTests" ReferencedContainer="container:XauXatNext.xcodeproj"/>
+      </BuildActionEntry>
     </BuildActionEntries>
   </BuildAction>
   <TestAction buildConfiguration="Debug" selectedDebuggerIdentifier="Xcode.DebuggerFoundation.Debugger.LLDB" selectedLauncherIdentifier="Xcode.DebuggerFoundation.Launcher.LLDB" shouldUseLaunchSchemeArgsEnv="YES">
     <Testables>
       <TestableReference skipped="NO" parallelizable="NO">
         <BuildableReference BuildableIdentifier="primary" BlueprintIdentifier="A00000000000000000000014" BuildableName="XauXatNextUITests.xctest" BlueprintName="XauXatNextUITests" ReferencedContainer="container:XauXatNext.xcodeproj"/>
+      </TestableReference>
+      <TestableReference skipped="NO" parallelizable="NO">
+        <BuildableReference BuildableIdentifier="primary" BlueprintIdentifier="B0000000000000000000000A" BuildableName="HistoryTests.xctest" BlueprintName="HistoryTests" ReferencedContainer="container:XauXatNext.xcodeproj"/>
       </TestableReference>
     </Testables>
   </TestAction>

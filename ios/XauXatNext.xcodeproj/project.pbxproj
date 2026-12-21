@@ -4,12 +4,91 @@
   classes = {};
   objectVersion = 77;
   objects = {
+    B0000000000000000000000A = {
+      isa = PBXNativeTarget;
+      buildConfigurationList = B0000000000000000000000D;
+      buildPhases = (B0000000000000000000000E, B0000000000000000000000F, );
+      buildRules = ();
+      dependencies = (B00000000000000000000010, );
+      fileSystemSynchronizedGroups = (B0000000000000000000000B, );
+      name = HistoryTests;
+      packageProductDependencies = ();
+      productName = HistoryTests;
+      productReference = B0000000000000000000000C;
+      productType = "com.apple.product-type.bundle.unit-test";
+    };
+    B0000000000000000000000B = {
+      isa = PBXFileSystemSynchronizedRootGroup;
+      path = HistoryTests;
+      sourceTree = "<group>";
+    };
+    B0000000000000000000000C = {
+      isa = PBXFileReference;
+      explicitFileType = wrapper.cfbundle;
+      includeInIndex = 0;
+      path = HistoryTests.xctest;
+      sourceTree = BUILT_PRODUCTS_DIR;
+    };
+    B0000000000000000000000D = {
+      isa = XCConfigurationList;
+      buildConfigurations = (B00000000000000000000012, B00000000000000000000013, );
+      defaultConfigurationIsVisible = 0;
+      defaultConfigurationName = Release;
+    };
+    B0000000000000000000000E = {
+      isa = PBXSourcesBuildPhase;
+      buildActionMask = 2147483647;
+      files = ();
+      runOnlyForDeploymentPostprocessing = 0;
+    };
+    B0000000000000000000000F = {
+      isa = PBXFrameworksBuildPhase;
+      buildActionMask = 2147483647;
+      files = ();
+      runOnlyForDeploymentPostprocessing = 0;
+    };
+    B00000000000000000000010 = {
+      isa = PBXTargetDependency;
+      target = A0000000000000000000000A;
+      targetProxy = B00000000000000000000011;
+    };
+    B00000000000000000000011 = {
+      isa = PBXContainerItemProxy;
+      containerPortal = A00000000000000000000001;
+      proxyType = 1;
+      remoteGlobalIDString = A0000000000000000000000A;
+      remoteInfo = XauXatNext;
+    };
+    B00000000000000000000012 = {
+      isa = XCBuildConfiguration;
+      buildSettings = {
+        GENERATE_INFOPLIST_FILE = YES;
+        PRODUCT_NAME = "$(TARGET_NAME)";
+        PRODUCT_BUNDLE_IDENTIFIER = pt.exsoria.xauxat.next.demo.historytests;
+        CODE_SIGN_STYLE = Automatic;
+        TEST_HOST = "$(BUILT_PRODUCTS_DIR)/XauXatNext.app/XauXatNext";
+        BUNDLE_LOADER = "$(TEST_HOST)";
+      };
+      name = Debug;
+    };
+    B00000000000000000000013 = {
+      isa = XCBuildConfiguration;
+      buildSettings = {
+        GENERATE_INFOPLIST_FILE = YES;
+        PRODUCT_NAME = "$(TARGET_NAME)";
+        PRODUCT_BUNDLE_IDENTIFIER = pt.exsoria.xauxat.next.demo.historytests;
+        CODE_SIGN_STYLE = Automatic;
+        TEST_HOST = "$(BUILT_PRODUCTS_DIR)/XauXatNext.app/XauXatNext";
+        BUNDLE_LOADER = "$(TEST_HOST)";
+      };
+      name = Release;
+    };
     A00000000000000000000001 = {
       isa = PBXProject;
       attributes = {
         BuildIndependentTargetsInParallel = 1;
         LastUpgradeCheck = 2600;
-        TargetAttributes = { A00000000000000000000014 = { TestTargetID = A0000000000000000000000A; }; };
+        TargetAttributes = { B0000000000000000000000A = { TestTargetID = A0000000000000000000000A; }; A00000000000000000000014 = { TestTargetID = A0000000000000000000000A; }; };
       };
       buildConfigurationList = A00000000000000000000005;
       developmentRegion = pt;
@@ -20,16 +99,16 @@
       productRefGroup = A00000000000000000000003;
       projectDirPath = "";
       projectRoot = "";
-      targets = (A0000000000000000000000A, A00000000000000000000014, A0000000000000000000001E, );
+      targets = (B0000000000000000000000A, A0000000000000000000000A, A00000000000000000000014, A0000000000000000000001E, );
     };
     A00000000000000000000002 = {
       isa = PBXGroup;
-      children = (A0000000000000000000000B, A00000000000000000000015, A00000000000000000000003, A0000000000000000000001F, );
+      children = (B0000000000000000000000B, A0000000000000000000000B, A00000000000000000000015, A00000000000000000000003, A0000000000000000000001F, );
       sourceTree = "<group>";
     };
     A00000000000000000000003 = {
       isa = PBXGroup;
-      children = (A0000000000000000000000C, A00000000000000000000016, A00000000000000000000020, );
+      children = (A0000000000000000000000C, B0000000000000000000000C, A00000000000000000000016, A00000000000000000000020, );
       name = Products;
       sourceTree = "<group>";
     };
@@ -48,7 +127,7 @@
     A0000000000000000000000A = {
       isa = PBXNativeTarget;
       buildConfigurationList = A0000000000000000000000F;
-      buildPhases = (A0000000000000000000000D, A0000000000000000000000E, A00000000000000000000012, A00000000000000000000028, );
+      buildPhases = (B00000000000000000000001, A0000000000000000000000D, A0000000000000000000000E, A00000000000000000000012, A00000000000000000000028, );
       buildRules = ();
       dependencies = (A00000000000000000000027, );
       fileSystemSynchronizedGroups = (A0000000000000000000000B, );
@@ -69,6 +148,18 @@
       includeInIndex = 0;
       path = XauXatNext.app;
       sourceTree = BUILT_PRODUCTS_DIR;
+    };
+    B00000000000000000000001 = {
+      isa = PBXShellScriptBuildPhase;
+      alwaysOutOfDate = 1;
+      buildActionMask = 2147483647;
+      files = ();
+      inputPaths = ("$(SRCROOT)/build-engine.sh", "$(SRCROOT)/../lab/mobile/XauChat.h", );
+      name = "Build XauXat Rust";
+      outputPaths = ("$(DERIVED_FILE_DIR)/libxauxat_api.a", );
+      runOnlyForDeploymentPostprocessing = 0;
+      shellPath = /bin/bash;
+      shellScript = "exec /bin/bash \"$SRCROOT/build-engine.sh\"\n";
     };
     A0000000000000000000000D = {
       isa = PBXSourcesBuildPhase;
@@ -173,6 +264,9 @@
     A00000000000000000000010 = {
       isa = XCBuildConfiguration;
       buildSettings = {
+        ENABLE_USER_SCRIPT_SANDBOXING = NO;
+        SWIFT_OBJC_BRIDGING_HEADER = "$(SRCROOT)/../lab/mobile/XauChat.h";
+        OTHER_LDFLAGS = ("$(inherited)", "$(DERIVED_FILE_DIR)/libxauxat_api.a", );
         GENERATE_INFOPLIST_FILE = YES;
         PRODUCT_NAME = "$(TARGET_NAME)";
         PRODUCT_BUNDLE_IDENTIFIER = pt.exsoria.xauxat.next.demo;
@@ -190,6 +284,9 @@
     A00000000000000000000011 = {
       isa = XCBuildConfiguration;
       buildSettings = {
+        ENABLE_USER_SCRIPT_SANDBOXING = NO;
+        SWIFT_OBJC_BRIDGING_HEADER = "$(SRCROOT)/../lab/mobile/XauChat.h";
+        OTHER_LDFLAGS = ("$(inherited)", "$(DERIVED_FILE_DIR)/libxauxat_api.a", );
         GENERATE_INFOPLIST_FILE = YES;
         PRODUCT_NAME = "$(TARGET_NAME)";
         PRODUCT_BUNDLE_IDENTIFIER = pt.exsoria.xauxat.next.demo;
