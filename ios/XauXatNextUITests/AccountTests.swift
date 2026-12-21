@@ -79,7 +79,7 @@ final class AccountTests: XCTestCase {
             if sending {
                 field.tap()
                 field.typeText(text)
-                // The system keyboard also exposes a button labelled "composer.send".
+                // The system keyboard also exposes a button labelled "send".
                 let send = app.buttons.matching(identifier: "composer.send").firstMatch
                 XCTAssertTrue(send.waitForExistence(timeout: 12))
                 send.tap()
