@@ -3,6 +3,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod block_cipher;
 pub mod recovery;
 pub mod smp;
 mod socks;
