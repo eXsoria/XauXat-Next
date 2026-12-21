@@ -1,0 +1,31 @@
+name: Mobile ABI
+on:
+  push:
+    branches: [m0/issue-5]
+  pull_request:
+    paths: ['crates/**', 'lab/mobile/**', '.github/workflows/mobile.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  ios:
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: |
+          rustup toolchain install 1.100.1 --profile minimal --target aarch64-apple-ios-sim
+          bash lab/mobile/ios.sh
+  android:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: |
+          rustup toolchain install 1.100.1 --profile minimal --target x86_64-linux-android
+          sudo setfacl -m "u:$USER:rw" /dev/kvm
+          bash lab/mobile/android.sh

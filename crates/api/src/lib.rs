@@ -1,4 +1,5 @@
 //! Local-only smoke path for the workspace. No sockets or platform credentials.
+mod session;
 
 pub use xauxat_domain::Service;
 pub use xauxat_storage::Full;
