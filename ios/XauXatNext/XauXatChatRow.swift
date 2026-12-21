@@ -26,7 +26,8 @@ struct XauXatChatRow: View {
     let contactStyle: Bool
 
     private var detail: String {
-        contactStyle ? thread.bio : thread.messages.last?.text ?? "Ainda sem mensagens"
+        if thread.isLocked { return "Conversa trancada" }
+        return contactStyle ? thread.bio : thread.messages.last?.text ?? "Ainda sem mensagens"
     }
 
     var body: some View {
@@ -50,6 +51,10 @@ struct XauXatChatRow: View {
                 }
 
                 HStack(spacing: 7) {
+                    if thread.isLocked || thread.isMuted || thread.isFavorite {
+                        Image(systemName: thread.isLocked ? "lock.fill" : thread.isMuted ? "bell.slash.fill" : "star.fill")
+                            .font(.system(size: 10, weight: .semibold)).foregroundStyle(palette.faint)
+                    }
                     Text(detail)
                         .font(.system(size: 13.5, weight: .regular))
                         .foregroundStyle(palette.muted)
@@ -62,7 +67,7 @@ struct XauXatChatRow: View {
                         Image(systemName: "chevron.right")
                             .font(.system(size: 12, weight: .semibold))
                             .foregroundStyle(palette.faint)
-                    } else if thread.unread > 0 {
+                    } else if !thread.isLocked && thread.unread > 0 {
                         Text(verbatim: "\(thread.unread)")
                             .font(.system(size: 11, weight: .semibold))
                             .foregroundStyle(palette.ivoryInk)
