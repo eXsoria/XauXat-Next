@@ -1,6 +1,6 @@
 # XauXat Next para iPhone
 
-Migração da interface do XauXat 368 em [#75](https://github.com/eXsoria/XauXat-Next/issues/75). O [PR de integração](https://github.com/eXsoria/XauXat-Next/pull/84) reúne as sete áreas da aplicação. Para ensaiar o conjunto, usar a branch `ios/368-integrated`. O [inventário de percursos](../docs/percursos-368.csv) descreve os resultados esperados na referência. Os testes desta demonstração cobrem apenas parte desses percursos.
+Migração da interface do XauXat 368 em [#75](https://github.com/eXsoria/XauXat-Next/issues/75). O [PR de integração](https://github.com/eXsoria/XauXat-Next/pull/84) reúne as sete áreas da aplicação, as [ligações externas de demonstração](Links.md) e a [localização](Localization.md). Para ensaiar o conjunto, usar a branch `ios/368-integrated`. O [inventário de percursos](../docs/percursos-368.csv) descreve os resultados esperados na referência. Os testes desta demonstração cobrem apenas parte desses percursos. Ver [estado e lacunas de cada área](Paridade.md).
 
 ## Executar
 
@@ -27,7 +27,7 @@ O [workflow](../.github/workflows/ios-ui.yml) compila a aplicação e os testes,
 | #82 · Partilha | Selecionar a extensão na folha de partilha do iOS. Inspecionar tipos declarados e destinos fictícios. A extensão não carrega o conteúdo nem envia. |
 | #83 · [Multimédia](Media.md) | Ensaiar voz, anexos, conteúdo de visualização única e controlos de chamada com exemplos gerados localmente. |
 
-Usar apenas dados e códigos fictícios. A sessão termina ao fechar o processo. O ícone alternativo é uma preferência do próprio iOS. O PIN de exemplo escolhido no primeiro arranque vale apenas durante a sessão. O atalho Explorar inicia a sessão sem PIN. Os bloqueios em memória servem para testar o percurso da interface. Não há proteção de produção, persistência de conversas, biometria, pedidos de permissões, captura de multimédia, CallKit, compras, notificações do sistema ou entrega real. A aplicação usa um identificador separado e apresenta texto em pt-PT.
+Usar apenas dados e códigos fictícios. A sessão termina ao fechar o processo. O ícone alternativo é uma preferência do próprio iOS. O PIN de exemplo escolhido no primeiro arranque vale apenas durante a sessão. O atalho Explorar inicia a sessão sem PIN. Os bloqueios em memória servem para testar o percurso da interface. Não há proteção de produção, persistência de conversas, biometria, pedidos de permissões, captura de multimédia, CallKit, compras, notificações do sistema ou entrega real. A aplicação usa um identificador separado e usa pt-PT para os textos sem tradução e disponibiliza parte dos rótulos em 18 idiomas.
 
 Falta ligar a apresentação à API de #5, incluindo Tor, servidores SimpleX e notificações, e validar o fluxo completo de #26. Manter em aberto os casos de retoma, ligações externas, localização, extensões de notificações, acessibilidade, aparelhos físicos e assinatura. Comparar ambos os temas e movimento reduzido com a referência.
 

@@ -15,6 +15,7 @@ jobs:
         with:
           persist-credentials: false
       - run: |
+          python3 ios/Tests/verify_localizations.py
           swiftc --version
           find ios/XauXatNext ios/XauXatNextUITests -name '*.swift' -print0 | xargs -0 swiftc -parse
           swiftc ios/XauXatNext/DemoInbox.swift ios/XauXatNext/DemoAccess.swift ios/Tests/main.swift -o "$RUNNER_TEMP/demo"
