@@ -66,6 +66,97 @@ final class DirectConversationTests: XCTestCase {
     }
 
     @MainActor
+    func testMissingFolderRequiresConfirmationAndPreservesEarlierHistory() async throws {
+        let account = UUID().uuidString
+        let slot = LocalThreadSlot(account: account)
+        defer { SecItemDelete(slot.query as CFDictionary) }
+        let original = try await slot.resolve()
+        let scope = HistoryScope(environment: original.environment, profile: original.profile,
+                                 conversation: original.conversation)
+        let root = try scope.directory()
+        let detached = root.deletingLastPathComponent().appendingPathComponent(UUID().uuidString)
+        let manager = FileManager.default
+        defer {
+            SecItemDelete(scope.query as CFDictionary)
+            try? manager.removeItem(at: root)
+            try? manager.removeItem(at: detached)
+        }
+
+        let first = DirectConversation(identity: original)
+        await first.open()
+        first.edit("Histórico anterior")
+        await first.submit()
+        first.lock()
+        let originalKey = try scope.loadKey()
+        try manager.moveItem(at: root, to: detached)
+        let missing = try await slot.missingDirectory(for: original)
+        XCTAssertTrue(missing)
+        let unchanged = try await LocalThreadSlot(account: account).resolve()
+        XCTAssertEqual(unchanged, original)
+        let inaccessible = DirectConversation(identity: unchanged)
+        await inaccessible.open()
+        XCTAssertEqual(inaccessible.stage, .unavailable)
+        XCTAssertFalse(manager.fileExists(atPath: root.path))
+
+        // A stale confirmation after a transient disappearance is refused.
+        try manager.moveItem(at: detached, to: root)
+        do {
+            _ = try await slot.startAnother(afterConfirmationFor: original)
+            XCTFail("replaced a restored conversation")
+        } catch XauHistory.Failure.unavailable {}
+
+        try manager.moveItem(at: root, to: detached)
+        let replacement = try await slot.startAnother(afterConfirmationFor: original)
+        XCTAssertNotEqual(replacement, original)
+        let otherScope = HistoryScope(environment: replacement.environment, profile: replacement.profile,
+                                      conversation: replacement.conversation)
+        let otherRoot = try otherScope.directory()
+        defer {
+            SecItemDelete(otherScope.query as CFDictionary)
+            try? manager.removeItem(at: otherRoot)
+        }
+        let fresh = DirectConversation(identity: replacement)
+        await fresh.open()
+        XCTAssertEqual(fresh.stage, .ready)
+        XCTAssertTrue(fresh.rows.isEmpty)
+        XCTAssertTrue(try otherScope.loadKey() != originalKey)
+        fresh.lock()
+        do {
+            _ = try await slot.startAnother(afterConfirmationFor: original)
+            XCTFail("confirmation reused")
+        } catch XauHistory.Failure.unavailable {}
+
+        try manager.moveItem(at: detached, to: root)
+        let restarted = LocalThreadSlot(account: account)
+        let entries = try await restarted.entries()
+        XCTAssertEqual(entries, [replacement, original])
+        let earlier = DirectConversation(identity: original, allowCreation: false)
+        await earlier.open()
+        XCTAssertEqual(earlier.rows.map(\.text), ["Histórico anterior"])
+        XCTAssertTrue(try scope.loadKey() == originalKey)
+        earlier.lock()
+    }
+
+    @MainActor
+    func testNoReplacementWithoutConfirmedReadableKey() async throws {
+        let slot = LocalThreadSlot(account: UUID().uuidString)
+        defer { SecItemDelete(slot.query as CFDictionary) }
+        let original = try await slot.resolve()
+        let scope = HistoryScope(environment: original.environment, profile: original.profile,
+                                 conversation: original.conversation)
+        defer { SecItemDelete(scope.query as CFDictionary) }
+        for pending in [false, true] {
+            if pending { _ = try scope.provisionKey() }
+            do {
+                _ = try await slot.startAnother(afterConfirmationFor: original)
+                XCTFail("replaced an unconfirmed or inaccessible key")
+            } catch XauHistory.Failure.unavailable {}
+        }
+        let unchanged = try await slot.entries()
+        XCTAssertEqual(unchanged, [original])
+    }
+
+    @MainActor
     func testInvalidSlotIsNeverReplaced() async throws {
         let slot = LocalThreadSlot(account: UUID().uuidString)
         defer { SecItemDelete(slot.query as CFDictionary) }

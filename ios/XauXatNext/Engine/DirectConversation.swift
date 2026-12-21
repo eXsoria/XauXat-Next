@@ -46,15 +46,17 @@ final class DirectConversation: NSObject, ObservableObject {
     @Published private(set) var draft = ""
     @Published private(set) var warning: String?
     private let history: any DirectHistory
+    private let allowCreation: Bool
     private var generation = UUID()
 
-    convenience init(identity: DirectIdentity) {
+    convenience init(identity: DirectIdentity, allowCreation: Bool = true) {
         self.init(history: XauHistory(environment: identity.environment, profile: identity.profile,
-                                      conversation: identity.conversation))
+                                      conversation: identity.conversation), allowCreation: allowCreation)
     }
 
-    init(history: any DirectHistory) {
+    init(history: any DirectHistory, allowCreation: Bool = true) {
         self.history = history
+        self.allowCreation = allowCreation
         super.init()
         for name in [UIApplication.willResignActiveNotification, UIApplication.didEnterBackgroundNotification,
                      UIApplication.protectedDataWillBecomeUnavailableNotification] {
@@ -86,7 +88,7 @@ final class DirectConversation: NSObject, ObservableObject {
     func open() async {
         guard !Task.isCancelled,
               [Stage.initial, .locked, .unavailable, .checkHistory].contains(stage) else { return }
-        let create = stage == .initial
+        let create = stage == .initial && allowCreation
         let token = generation
         stage = .opening
         do {
