@@ -72,6 +72,26 @@ fn put_short(out: &mut Vec<u8>, s: &[u8]) -> Result<()> {
     out.extend(s);
     Ok(())
 }
+fn put_basic_auth(out: &mut Vec<u8>, password: Option<&[u8]>) -> Result<()> {
+    let Some(password) = password else {
+        out.push(b'0');
+        return Ok(());
+    };
+    if password.len() > u8::MAX as usize {
+        return Err(Error::TooLarge);
+    }
+    // The reference checks printable non-space Char8 values byte by byte.
+    // The high range excludes C1 controls, non-breaking space and soft hyphen.
+    if password.is_empty()
+        || password.iter().any(|&b| {
+            !matches!(b, b'!'..=b'~' | 0xa1..=0xac | 0xae..=0xff) || matches!(b, b'@' | b':' | b'/')
+        })
+    {
+        return Err(Error::InvalidCommand);
+    }
+    out.push(b'1');
+    put_short(out, password)
+}
 fn check_queue(id: &[u8]) -> Result<()> {
     if (16..=24).contains(&id.len()) {
         Ok(())

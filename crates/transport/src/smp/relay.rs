@@ -113,15 +113,7 @@ impl Session {
         put_short(&mut body, onion.as_bytes())?;
         put_short(&mut body, port.to_string().as_bytes())?;
         put_short(&mut body, &fingerprint)?;
-        if let Some(password) = password {
-            if password.is_empty() {
-                return Err(Error::InvalidCommand);
-            }
-            body.push(b'1');
-            put_short(&mut body, password)?;
-        } else {
-            body.push(b'0');
-        }
+        super::put_basic_auth(&mut body, password)?;
         Ok(ProxyRequest {
             request: unsigned(self, correlation, &[], Kind::Proxy, &body)?,
             fingerprint,

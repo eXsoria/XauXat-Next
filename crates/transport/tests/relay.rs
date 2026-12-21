@@ -1,6 +1,6 @@
 //! Hand-assembled SMP v23 frames with synthetic provider results.
 use xauxat_transport::smp::{
-    Authorization, BLOCK, Error, INNER, SenderCommand, Session,
+    Authorization, BLOCK, Command, Error, INNER, SenderCommand, Session,
     relay::{Forward, Relay, Sealed},
 };
 
@@ -36,6 +36,43 @@ fn reply(corr: &[u8; 24], entity: &[u8], event: &[u8], size: usize) -> Vec<u8> {
 }
 fn onion() -> String {
     "a".repeat(56) + ".onion"
+}
+
+#[test]
+fn basic_auth_is_validated_for_both_proxy_and_new_before_authorization() {
+    let s = proxy(23);
+    let new = |password| Command::New {
+        recipient_auth: &[8; 44],
+        recipient_dh: &[9; 44],
+        password: Some(password),
+    };
+    for bad in [
+        b"".as_slice(),
+        b"a b",
+        b"a\nb",
+        b"a@b",
+        b"a:b",
+        b"a/b",
+        b"a\x00b",
+        b"\x7f",
+        b"\x85",
+        b"\xa0",
+        b"\xad",
+        &[b'a'; 256],
+    ] {
+        assert!(s.proxy(CORR, &onion(), 5223, PIN, Some(bad)).is_err());
+        assert!(s.request(CORR, &[], new(bad), |_| panic!()).is_err());
+    }
+    let valid = b"ab!+7_-";
+    let request = s.proxy(CORR, &onion(), 5223, PIN, Some(valid)).unwrap();
+    let block = request.request().inner_block().unwrap();
+    let end = 2 + usize::from(u16::from_be_bytes([block[0], block[1]]));
+    assert!(block[..end].ends_with(b"1\x07ab!+7_-"));
+    s.request([10; 24], &[], new(valid), |signed| {
+        assert!(signed.ends_with(b"1\x07ab!+7_-S1M00"));
+        Some(Authorization::Ed25519([6; 64]))
+    })
+    .unwrap();
 }
 fn pkey(max: u8) -> Vec<u8> {
     let mut body = b"PKEY \x20".to_vec();
