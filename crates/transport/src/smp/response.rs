@@ -6,6 +6,8 @@ use std::sync::Arc;
 
 pub enum Event<'a> {
     Pong,
+    ProxyKey(super::relay::ProxyKey<'a>),
+    ProxyResponse(super::relay::ProxyResponse<'a>),
     Created {
         recipient: &'a [u8],
         sender: &'a [u8],
@@ -49,6 +51,8 @@ impl<'a> Response<'a> {
             && matches!(
                 (&self.event, request.kind),
                 (Event::Pong, Kind::Ping)
+                    | (Event::ProxyKey(_), Kind::Proxy)
+                    | (Event::ProxyResponse(_), Kind::Forward)
                     | (Event::Created { .. }, Kind::New)
                     | (Event::Subscribed, Kind::Subscribe)
                     | (Event::Ok, Kind::Subscribe | Kind::Acknowledge)
@@ -62,7 +66,14 @@ impl Session {
     /// Supply authenticated and decrypted, still padded, transport plaintext.
     /// No response is exposed until the entire batch has been validated.
     pub fn responses<'a>(&self, decrypted: &'a [u8]) -> Result<Vec<Response<'a>>> {
-        let mut batch = unpad(decrypted, INNER)?;
+        self.decode_batch(decrypted, INNER)
+    }
+    pub(super) fn decode_batch<'a>(
+        &self,
+        decrypted: &'a [u8],
+        size: usize,
+    ) -> Result<Vec<Response<'a>>> {
+        let mut batch = unpad(decrypted, size)?;
         let count = byte(&mut batch)?;
         if count == 0 {
             return Err(Error::InvalidBlock);
@@ -78,7 +89,12 @@ impl Session {
                 id => Some(id.try_into().map_err(|_| Error::InvalidBlock)?),
             };
             let queue = short(&mut raw)?;
-            if !queue.is_empty() {
+            // PRES and proxy errors use the proxy-to-destination TLS session
+            // identifier in the entity slot, which can exceed 24 bytes.
+            if !queue.is_empty()
+                && !(correlation.is_some()
+                    && (raw.starts_with(b"PRES ") || raw.starts_with(b"ERR PROXY ")))
+            {
                 check_queue(queue)?;
             }
             let event = event(raw, queue, correlation.is_some())?;
@@ -104,6 +120,9 @@ fn event<'a>(raw: &'a [u8], queue: &[u8], correlated: bool) -> Result<Event<'a>>
         return Ok(Event::Rejected);
     }
     if queue.is_empty() && correlated {
+        if let Some(key) = raw.strip_prefix(b"PKEY ") {
+            return Ok(Event::ProxyKey(super::relay::ProxyKey::parse(key)?));
+        }
         if raw == b"PONG" {
             return Ok(Event::Pong);
         }
@@ -128,6 +147,11 @@ fn event<'a>(raw: &'a [u8], queue: &[u8], correlated: bool) -> Result<Event<'a>>
     }
     if queue.is_empty() {
         return Err(Error::InvalidBlock);
+    }
+    if correlated && let Some(data) = raw.strip_prefix(b"PRES ") {
+        return Ok(Event::ProxyResponse(super::relay::ProxyResponse::parse(
+            data,
+        )?));
     }
     match raw {
         b"SOK 0" if correlated => Ok(Event::Subscribed),

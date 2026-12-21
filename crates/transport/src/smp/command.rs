@@ -37,7 +37,7 @@ pub struct Request {
     pub(super) correlation: Correlation,
     pub(super) queue: Vec<u8>,
     pub(super) kind: Kind,
-    encoded: Vec<u8>,
+    pub(super) encoded: Vec<u8>,
 }
 
 #[derive(Clone, Copy)]
@@ -46,6 +46,8 @@ pub(super) enum Kind {
     New,
     Subscribe,
     Acknowledge,
+    Proxy,
+    Forward,
 }
 
 impl Session {
