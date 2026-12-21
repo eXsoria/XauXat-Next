@@ -25,7 +25,7 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
-from nacl.secret import SecretBox
+from smp_box import smp_box
 
 
 def short(value):
@@ -116,9 +116,9 @@ class Operator:
         self.queues = {}
 
     def identity(self, key):
-        der = spki(key)
+        der = b"\x30\x2c" + spki(key)
         signature = self.signing.sign(der)
-        signed = b"\x30\x76" + der + bytes.fromhex("300506032b6570034100") + signature
+        signed = b"\x30\x78" + der + bytes.fromhex("300506032b6570034100") + signature
         return self.chain + large(signed)
 
     def entry(self):
@@ -143,7 +143,7 @@ def keys(seed):
     while True:
         material = HKDF(hashes.SHA512(), 88, b"", b"SimpleXSbChain").derive(seed)
         seed = material[:32]
-        yield SecretBox(material[32:64]), material[64:]
+        yield smp_box(material[32:64]), material[64:]
 
 
 class Channel:
@@ -183,7 +183,7 @@ class Mailbox:
         self.auth = serialization.load_der_public_key(auth)
         req.verify(self.auth, binding)
         secret = X25519PrivateKey.generate()
-        self.wrap = SecretBox(secret.exchange(serialization.load_der_public_key(router)))
+        self.wrap = smp_box(secret.exchange(serialization.load_der_public_key(router)))
         self.rx = secrets.token_bytes(24)
         self.tx = secrets.token_bytes(24)
         self.ids = b"IDS " + short(self.rx) + short(self.tx) + short(spki(secret)) + b"1M000"
@@ -283,7 +283,7 @@ class Broker(socketserver.BaseRequestHandler):
             assert not fwd.signature and fwd.entity == binding
             assert fwd.body.startswith(b"PFWD \0\x17")
             ephemeral, data = split(fwd.body[7:])
-            box = SecretBox(key.exchange(serialization.load_der_public_key(ephemeral)))
+            box = smp_box(key.exchange(serialization.load_der_public_key(ephemeral)))
             nonce = bytearray(fwd.corr)
             nonce[1] ^= 23
             inner = Request(box.decrypt(data, bytes(nonce)))

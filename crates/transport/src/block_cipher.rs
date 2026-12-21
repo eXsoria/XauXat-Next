@@ -8,7 +8,17 @@ use crypto_secretbox::{
 };
 use hkdf::Hkdf;
 use sha2::Sha512;
-use zeroize::Zeroizing;
+use zeroize::{Zeroize, Zeroizing};
+
+// SMP 7.1.0 Crypto.xSalsa20 uses the NaCl crypto_box precomputation
+// for both chain keys and raw X25519 results, before XSalsa20-Poly1305.
+pub(crate) fn smp_box(key: &[u8; 32]) -> XSalsa20Poly1305 {
+    let mut prepared =
+        salsa20::hsalsa::<salsa20::cipher::consts::U10>(key.into(), &Default::default());
+    let cipher = XSalsa20Poly1305::new(&prepared);
+    prepared.as_mut_slice().zeroize();
+    cipher
+}
 
 /// Dedicated to one regular client connection. Never clone or persist this state.
 pub struct ClientCipher {
@@ -64,7 +74,7 @@ impl ClientCipher {
             .ok()?;
         let (next, packet) = material.split_at(32);
         let (key, nonce) = packet.split_at(32);
-        let cipher = XSalsa20Poly1305::new_from_slice(key).ok()?;
+        let cipher = smp_box(key.try_into().ok()?);
         let nonce = Nonce::from_slice(nonce);
         let output = match direction {
             Direction::Send => cipher.encrypt(nonce, input),
@@ -117,12 +127,12 @@ mod tests {
         // See BLOCKS.md for the synthetic inputs and reproduction procedure.
         for (inbound, outbound) in [
             (
-                "5b45e5326e0cc17062b1327d70af38e26b5867511f52ebd023b79485522bc797",
-                "b24c65bc01a679106f1cd357f50368454e1de3599067ce9d7530348ae95e4ead",
+                "cfaf82c1dbd44736159a1cb4017c1944a5f91fcf1ac64bf97c53c64967712a20",
+                "cc361bcf0d47cff03907c923a8ee4e2e76801cef30e5637be8f18986be213915",
             ),
             (
-                "d237944895bd772923f7c7d17ebada1fecf518ea790f6cc92274b01894c39cfc",
-                "31e17eeefc73c9b1d3e78a4ca3358bf0a8343cc1a0a5b653e37c0bd6a6560935",
+                "263df3b8fd504f9eab0101ff63b04a5f8ceb07ee98299931df1331b855cefe87",
+                "50cb82d82e42c7d2df62b8863ca5c47d2164d9cde6251b2025a319ef875a1956",
             ),
         ] {
             let sent = client.seal(&plain).unwrap();

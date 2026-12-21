@@ -4,6 +4,8 @@ O [teste](test_direct.py) carrega a biblioteca Rust compilada com a opção `dir
 
 ## Execução local e CI
 
+Instalar a biblioteca nativa libsodium para a referência independente em Python (em Ubuntu, `libsodium23`). No Windows, definir `SODIUM_LIBRARY` com o caminho absoluto da DLL da plataforma. A aplicação usa RustCrypto. O teste usa a pré-computação NaCl de `crypto_box` por meio de libsodium e PyNaCl.
+
 Correr na raiz do repositório, com o ambiente de compilação da aplicação, Python 3.11 e um ambiente virtual isolado. As dependências Python utilizadas nesta prova destinam-se exclusivamente ao teste e não integram a aplicação.
 
 ```sh

@@ -4,10 +4,7 @@ use crate::smp::{
     relay::{Forward, Relay, Sealed},
     take,
 };
-use crypto_secretbox::{
-    Nonce, XSalsa20Poly1305,
-    aead::{Aead, KeyInit},
-};
+use crypto_secretbox::{Nonce, aead::Aead};
 use openssl::pkey::{Id, PKey};
 use xauxat_domain::invitation::Queue;
 use zeroize::Zeroizing;
@@ -104,7 +101,7 @@ impl Sender {
         ciphertext.extend(nonce);
         let plain = padded(&body, size)?;
         ciphertext.extend(
-            XSalsa20Poly1305::new((&*self.shared).into())
+            crate::block_cipher::smp_box(&self.shared)
                 .encrypt(Nonce::from_slice(&nonce), plain.as_slice())
                 .map_err(|_| Error::Authentication)?,
         );

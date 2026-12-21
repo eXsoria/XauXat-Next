@@ -17,7 +17,9 @@ Após `cargo fetch --locked` executar `cargo test --frozen -p xauxat-transport b
 Para reproduzir os vetores utilizar Python com cryptography e PyNaCl, fora da aplicação. Os dados são determinísticos e exclusivos do teste. Cada resultado é o resumo SHA-256 de um bloco completo, por ordem de envio e depois de receção do cliente.
 
 ```python
-from nacl.secret import SecretBox
+import sys
+sys.path.insert(0, "lab/mobile")
+from smp_box import smp_box
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 from cryptography.hazmat.primitives.hashes import SHA512
 from hashlib import sha256
@@ -28,7 +30,7 @@ for direction in [keys[32:],keys[:32]]:
  for _ in range(2):
   block=HKDF(SHA512(),88,b'',b'SimpleXSbChain').derive(direction)
   direction=block[:32]
-  encrypted=SecretBox(block[32:64]).encrypt(plaintext,block[64:]).ciphertext
+  encrypted=smp_box(block[32:64]).encrypt(plaintext,block[64:]).ciphertext
   print(sha256(encrypted).hexdigest())
 ```
 
