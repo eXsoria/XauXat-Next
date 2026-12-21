@@ -8,6 +8,9 @@ xcuserdata/
 target/
 build/
 # Configuração privada e assinatura
+/ios/XauXatNext/XauOperators.json
+/ios/XauXatNext/XauAccess.json
+*.xcarchive/
 .env
 .env.*
 !.env.example
