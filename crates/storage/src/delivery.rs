@@ -1,0 +1,290 @@
+//! Transactional metadata for one isolated conversation. No wire encoding.
+mod snapshot;
+
+use std::sync::Arc;
+
+/// Opaque stable key supplied by the session layer. Never recycled in this scope.
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub struct MessageId(pub [u8; 16]);
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum State {
+    Queued,
+    Sending,
+    Uncertain,
+    Rejected,
+    Accepted,
+    Delivered,
+    Read,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Outcome {
+    Accepted,
+    DefinitelyNotSent,
+    Unknown,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Receipt {
+    Delivered,
+    Read,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Error {
+    StorageUnavailable,
+    ReopenRequired,
+    InvalidSnapshot,
+    Full,
+    Duplicate,
+    InvalidTransition,
+    StaleAttempt,
+}
+
+/// Exclusive writer for this conversation. Authenticate reads and encrypt
+/// writes in the adapter. None means fresh creation ONLY. On ambiguous commit
+/// return Indeterminate and make a fresh read before another mutation.
+pub trait Checkpoint {
+    fn load(&mut self) -> Result<Option<Vec<u8>>, ReadFailure>;
+    fn replace(&mut self, snapshot: &[u8]) -> Result<(), WriteFailure>;
+}
+
+pub struct ReadFailure;
+pub enum WriteFailure {
+    Unchanged,
+    Indeterminate,
+}
+
+pub struct Attempt {
+    owner: Arc<()>,
+    id: MessageId,
+    number: u64,
+}
+
+#[derive(Clone)]
+struct Entry {
+    id: MessageId,
+    number: u64,
+    state: State,
+}
+
+#[derive(Clone, Default)]
+struct Snapshot {
+    outgoing: Vec<Entry>,
+    incoming: Vec<MessageId>,
+}
+
+/// Until retention is implemented, apply backpressure instead of evicting
+/// records and losing the ability to recognise a duplicate.
+pub const LIMIT: usize = 256;
+
+impl Snapshot {
+    fn entry(&mut self, id: MessageId) -> Result<&mut Entry, Error> {
+        self.outgoing
+            .iter_mut()
+            .find(|e| e.id == id)
+            .ok_or(Error::InvalidTransition)
+    }
+}
+
+pub struct Ledger<C> {
+    store: C,
+    data: Snapshot,
+    owner: Arc<()>,
+    poisoned: bool,
+}
+
+impl<C: Checkpoint> Ledger<C> {
+    pub fn open(mut store: C) -> Result<Self, Error> {
+        let data = match store.load().map_err(|_| Error::StorageUnavailable)? {
+            Some(bytes) => Snapshot::decode(&bytes)?,
+            None => Snapshot::default(),
+        };
+        let mut ledger = Self {
+            store,
+            data,
+            owner: Arc::new(()),
+            poisoned: false,
+        };
+        ledger.interrupt()?;
+        Ok(ledger)
+    }
+
+    fn current(&self) -> Result<&Snapshot, Error> {
+        if self.poisoned {
+            Err(Error::ReopenRequired)
+        } else {
+            Ok(&self.data)
+        }
+    }
+
+    fn update<T>(
+        &mut self,
+        change: impl FnOnce(&mut Snapshot) -> Result<T, Error>,
+    ) -> Result<T, Error> {
+        let mut next = self.current()?.clone();
+        let value = change(&mut next)?;
+        match self.store.replace(&next.encode()) {
+            Ok(()) => {
+                self.data = next;
+                Ok(value)
+            }
+            Err(WriteFailure::Unchanged) => Err(Error::StorageUnavailable),
+            Err(WriteFailure::Indeterminate) => {
+                self.poisoned = true;
+                Err(Error::ReopenRequired)
+            }
+        }
+    }
+
+    pub fn state(&self, id: MessageId) -> Result<Option<State>, Error> {
+        Ok(self
+            .current()?
+            .outgoing
+            .iter()
+            .find(|e| e.id == id)
+            .map(|e| e.state))
+    }
+
+    pub fn outgoing(&self) -> Result<impl Iterator<Item = (MessageId, State)> + '_, Error> {
+        Ok(self.current()?.outgoing.iter().map(|e| (e.id, e.state)))
+    }
+
+    pub fn enqueue(&mut self, id: MessageId) -> Result<(), Error> {
+        self.update(|s| {
+            if s.outgoing.iter().any(|e| e.id == id) {
+                return Err(Error::Duplicate);
+            }
+            if s.outgoing.len() >= LIMIT {
+                return Err(Error::Full);
+            }
+            s.outgoing.push(Entry {
+                id,
+                number: 0,
+                state: State::Queued,
+            });
+            Ok(())
+        })
+    }
+
+    /// The caller may start this attempt only after the commit succeeds.
+    pub fn begin(&mut self, id: MessageId) -> Result<Attempt, Error> {
+        let owner = self.owner.clone();
+        self.update(|s| {
+            let e = s.entry(id)?;
+            if e.state != State::Queued {
+                return Err(Error::InvalidTransition);
+            }
+            e.number = e.number.checked_add(1).ok_or(Error::Full)?;
+            e.state = State::Sending;
+            Ok(Attempt {
+                id,
+                number: e.number,
+                owner,
+            })
+        })
+    }
+
+    /// Recover the correlation token for an authoritative check after restart.
+    /// This does not start a transmission. Timeouts are always Unknown.
+    pub fn pending_confirmation(&self, id: MessageId) -> Result<Attempt, Error> {
+        let entry = self
+            .current()?
+            .outgoing
+            .iter()
+            .find(|e| e.id == id && e.state == State::Uncertain)
+            .ok_or(Error::InvalidTransition)?;
+        Ok(Attempt {
+            id,
+            number: entry.number,
+            owner: self.owner.clone(),
+        })
+    }
+
+    pub fn finish(&mut self, attempt: &Attempt, outcome: Outcome) -> Result<(), Error> {
+        if !Arc::ptr_eq(&self.owner, &attempt.owner) {
+            return Err(Error::StaleAttempt);
+        }
+        self.update(|s| {
+            let e = s.entry(attempt.id)?;
+            if e.number != attempt.number || !matches!(e.state, State::Sending | State::Uncertain) {
+                return Err(Error::StaleAttempt);
+            }
+            e.state = match outcome {
+                Outcome::Accepted => State::Accepted,
+                Outcome::DefinitelyNotSent => State::Rejected,
+                Outcome::Unknown => State::Uncertain,
+            };
+            Ok(())
+        })
+    }
+
+    /// Stop workers first. A crash before this commit is handled by open().
+    pub fn interrupt(&mut self) -> Result<(), Error> {
+        if !self
+            .current()?
+            .outgoing
+            .iter()
+            .any(|e| e.state == State::Sending)
+        {
+            return Ok(());
+        }
+        self.update(|s| {
+            for e in &mut s.outgoing {
+                if e.state == State::Sending {
+                    e.state = State::Uncertain;
+                }
+            }
+            Ok(())
+        })
+    }
+
+    pub fn retry(&mut self, id: MessageId) -> Result<(), Error> {
+        self.update(|s| {
+            let e = s.entry(id)?;
+            if e.state != State::Rejected {
+                return Err(Error::InvalidTransition);
+            }
+            e.state = State::Queued;
+            Ok(())
+        })
+    }
+
+    /// Only authenticated recipient receipts from this conversation.
+    pub fn receipt(&mut self, id: MessageId, receipt: Receipt) -> Result<(), Error> {
+        let target = match receipt {
+            Receipt::Delivered => State::Delivered,
+            Receipt::Read => State::Read,
+        };
+        match self.state(id)? {
+            Some(State::Read) => return Ok(()),
+            Some(State::Delivered) if target == State::Delivered => return Ok(()),
+            Some(State::Sending | State::Uncertain | State::Accepted | State::Delivered) => {}
+            _ => return Err(Error::InvalidTransition),
+        }
+        self.update(|s| {
+            s.entry(id)?.state = target;
+            Ok(())
+        })
+    }
+
+    /// True exactly once per incoming key. Rebuild the view from incoming()
+    /// if the process stops after the commit and before presentation.
+    pub fn receive(&mut self, id: MessageId) -> Result<bool, Error> {
+        if self.current()?.incoming.contains(&id) {
+            return Ok(false);
+        }
+        self.update(|s| {
+            if s.incoming.len() >= LIMIT {
+                return Err(Error::Full);
+            }
+            s.incoming.push(id);
+            Ok(true)
+        })
+    }
+
+    pub fn incoming(&self) -> Result<&[MessageId], Error> {
+        Ok(&self.current()?.incoming)
+    }
+}
