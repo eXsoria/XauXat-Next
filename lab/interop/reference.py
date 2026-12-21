@@ -27,7 +27,10 @@ def stop(p):
 async def wait_ready(p, port):
     for _ in range(150):
         if p.poll() is not None:
-            raise RuntimeError(f"process exited {p.returncode}")
+            print("exit", p.returncode)
+            report = p.stdout.read().decode(errors="replace").lower()
+            print("categories", [s for s in ("permission denied", "not found", "unknown", "invalid", "error", "usage", "database", "address already", "server information", "certificate", "cannot", "password", "migrate") if s in report])
+            raise RuntimeError("process exited")
         try:
             with socket.create_connection(("127.0.0.1", port), timeout=.2):
                 return
@@ -67,10 +70,12 @@ async def run(root):
         print("init", flush=True)
         subprocess.run([relay, "init", "--ip", "127.0.0.1", "--no-password", "--yes"],
                        check=True, timeout=30, **QUIET)
+        ini = home/"cfg"/"smp-server.ini"
+        ini.write_text(ini.read_text().replace("port = 5223,443", "port = 5223").replace("https = 443", "# https = 443"))
         uri = "smp://" + (home/"cfg"/"fingerprint").read_text().strip() + "@127.0.0.1:5223"
 
         async def launch(port, *args):
-            p = subprocess.Popen(args, **QUIET)
+            p = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
             processes.callback(stop, p)
             await wait_ready(p, port)
 
