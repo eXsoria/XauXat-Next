@@ -41,16 +41,22 @@ func testContactDeletion() {
     var session = DemoInbox()
     let before = session.threads[0]
     let id = before.id
-    let unprotected = session.deletion(for: id, action: .remove)!
+    precondition(session.deletion(for: id, action: .remove) == nil)
+    precondition(session.deletion(for: id, action: .clear) == nil)
+    precondition(!session.access.has(.app))
     precondition(session.access.set("314159", for: .app))
-    precondition(!session.confirm(unprotected))
     let remove = session.deletion(for: id, action: .remove)!
     let clear = session.deletion(for: id, action: .clear)!
-    precondition(remove.needsPIN && clear.needsPIN)
     precondition(!session.confirm(clear) && !session.confirm(remove))
     precondition(session.access.check("000000", for: .app, approving: remove.id) == .retry(2))
     precondition(!session.confirm(remove))
     precondition(session.access.check("314159", for: .app, approving: clear.id) == .ok)
+    var disabledPIN = session
+    disabledPIN.access.remove(.app)
+    precondition(!disabledPIN.confirm(clear) && !disabledPIN.confirm(remove))
+    precondition(disabledPIN.threads[0].messages.count == before.messages.count)
+    precondition(disabledPIN.access.set("314159", for: .app))
+    precondition(!disabledPIN.confirm(clear))
     // Neither a different operation nor a different profile may use the pending challenge.
     precondition(!session.confirm(remove))
     var other = DemoInbox()
@@ -80,10 +86,6 @@ func testContactDeletion() {
     precondition(!session.threads.contains { $0.id == id })
     precondition(session.threads[0].id == "tiago" && !session.threads[0].messages.isEmpty)
     precondition(session.deletion(for: "trilhos", action: .remove) == nil)
-    var noPIN = DemoInbox()
-    let clearWithoutPIN = noPIN.deletion(for: id, action: .clear)!
-    precondition(noPIN.confirm(clearWithoutPIN))
-    precondition(noPIN.threads[0].cleared)
 }
 
 func testPeopleGroupRoles() {

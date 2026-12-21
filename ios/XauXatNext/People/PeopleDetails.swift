@@ -13,6 +13,7 @@ struct PeopleDetails: View {
     @State private var pending: ContactDeletion?
     @State private var challenge: ContactDeletion?
     @State private var approved: ContactDeletion?
+    @State private var missingPIN = false
     @State private var blocking = false
     @State private var leaving = false
 
@@ -51,7 +52,7 @@ struct PeopleDetails: View {
             defer { approved = nil }
             if let approved { complete(approved) }
         }) { request in
-            if inbox.isCurrent(request) && request.needsPIN {
+            if inbox.isCurrent(request) {
                 DemoPIN(access: $inbox.access, scope: .app, title: "Confirmar eliminação", approving: request.id) {
                     approved = request
                 }
@@ -59,6 +60,15 @@ struct PeopleDetails: View {
                 Text("Conversa indisponível")
             }
         }
+    }
+
+    private func requestDeletion(_ action: ContactDeletion.Action) {
+        guard thread != nil else { return }
+        guard inbox.access.has(.app) else {
+            missingPIN = true
+            return
+        }
+        pending = inbox.deletion(for: id, action: action)
     }
 
     private func complete(_ request: ContactDeletion) {
@@ -133,9 +143,9 @@ struct PeopleDetails: View {
                     if !chat.isBlocked {
                         Button("Bloquear contacto", role: .destructive) { blocking = true }
                     } else { Label("Contacto bloqueado", systemImage: "hand.raised") }
-                    Button("Limpar conversa", role: .destructive) { pending = inbox.deletion(for: id, action: .clear) }
+                    Button("Limpar conversa", role: .destructive) { requestDeletion(.clear) }
                         .accessibilityIdentifier("people.clear")
-                    Button("Eliminar contacto", role: .destructive) { pending = inbox.deletion(for: id, action: .remove) }
+                    Button("Eliminar contacto", role: .destructive) { requestDeletion(.remove) }
                         .accessibilityIdentifier("people.remove")
                 }
             }
@@ -160,13 +170,17 @@ struct PeopleDetails: View {
             }
             Button("Cancelar", role: .cancel) {}
         } message: { Text("O histórico mantém-se neste dispositivo. Não será enviada uma denúncia.") }
+        .alert("Define um PIN da aplicação", isPresented: $missingPIN) {
+            Button("Fechar", role: .cancel) {}
+        } message: {
+            Text("Antes de limpar uma conversa ou eliminar um contacto, abre Definições → Privacidade e segurança → Bloqueio da aplicação.")
+        }
         .alert(pending?.action == .clear ? "Limpar conversa?" : "Eliminar contacto?",
                isPresented: Binding(get: { pending != nil }, set: { if !$0 { pending = nil } }),
                presenting: pending) { request in
             Button(request.action == .clear ? "Limpar" : "Eliminar", role: .destructive) {
                 guard thread != nil, inbox.isCurrent(request) else { return }
-                if request.needsPIN { challenge = request }
-                else { complete(request) }
+                challenge = request
             }
             Button("Cancelar", role: .cancel) {}
         } message: { request in

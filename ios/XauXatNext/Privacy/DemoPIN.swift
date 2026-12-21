@@ -20,7 +20,9 @@ struct DemoPIN: View {
     @State private var manual = false
 
     private var palette: XauXatPalette { XauXatPalette(scheme) }
-    private var creating: Bool { !access.has(scope) || (change && verified) }
+    // An approval is always a challenge. It must never create a new PIN, even
+    // when the setting changes while the sheet is already onscreen.
+    private var creating: Bool { approving == nil && (!access.has(scope) || (change && verified)) }
     private var prompt: String {
         if !creating { return "Introduz o PIN" }
         return first == nil ? "Cria um PIN de exemplo" : "Confirma o PIN"
@@ -97,6 +99,7 @@ struct DemoPIN: View {
     }
 
     private func type(_ digit: Int) {
+        guard approving == nil || access.has(scope) else { dismiss(); return }
         error = ""
         entered += String(digit)
         guard entered.count == 6 else { return }

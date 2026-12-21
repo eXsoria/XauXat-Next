@@ -210,7 +210,6 @@ struct ContactDeletion: Identifiable {
     let id = UUID()
     let action: Action
     let name: String
-    let needsPIN: Bool
     fileprivate let owner: UUID
     fileprivate let target: String
     fileprivate let instance: UUID
@@ -242,9 +241,9 @@ struct DemoInbox {
     var peopleInvites: [PeopleInvite] = []
 
     func deletion(for id: String, action: ContactDeletion.Action) -> ContactDeletion? {
-        guard let contact = threads.first(where: { $0.id == id }),
+        guard access.has(.app), let contact = threads.first(where: { $0.id == id }),
               contact.kind == .direct, !contact.isArchived, !contact.isLocked else { return nil }
-        return ContactDeletion(action: action, name: contact.name, needsPIN: access.has(.app),
+        return ContactDeletion(action: action, name: contact.name,
                                owner: peopleOwner, target: id, instance: contact.people.instance,
                                pinVersion: access.appPINVersion)
     }
@@ -252,12 +251,12 @@ struct DemoInbox {
     func isCurrent(_ request: ContactDeletion) -> Bool {
         guard request.owner == peopleOwner, request.pinVersion == access.appPINVersion,
               let current = deletion(for: request.target, action: request.action) else { return false }
-        return current.instance == request.instance && current.name == request.name && current.needsPIN == request.needsPIN
+        return current.instance == request.instance && current.name == request.name
     }
 
     // An approving DemoPIN writes the request ID only after a successful .app check.
     mutating func confirm(_ request: ContactDeletion) -> Bool {
-        guard isCurrent(request), !request.needsPIN || access.consumeApproval(for: request.id) else { return false }
+        guard isCurrent(request), access.consumeApproval(for: request.id) else { return false }
         delete(ids: [request.target], removeContacts: request.action == .remove)
         return true
     }
