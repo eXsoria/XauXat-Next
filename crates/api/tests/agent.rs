@@ -1,0 +1,100 @@
+use xauxat_api::{
+    agent::{self, Content, Order, Reference},
+    chat,
+    delivery::*,
+};
+
+struct Store;
+impl Checkpoint for Store {
+    fn load(&mut self) -> Result<Option<Vec<u8>>, ReadFailure> {
+        Ok(None)
+    }
+    fn replace(&mut self, _: &[u8]) -> Result<(), WriteFailure> {
+        Ok(())
+    }
+}
+
+#[test]
+fn private_header_is_big_endian_and_hashes_the_exact_frame() {
+    let first = agent::hello(None).unwrap();
+    assert!(first.plaintext == [b'M', 0, 0, 0, 0, 0, 0, 0, 1, 0, b'H']);
+    // Independent result from Python hashlib on the above byte string.
+    let expected = [
+        0x4a, 0xad, 0xcc, 0x81, 0xf0, 0x29, 0xb0, 0x3e, 0xfc, 0x41, 0x87, 0xb1, 0xa6, 0x9d, 0x4f,
+        0x35, 0x01, 0x41, 0x71, 0xc5, 0xd3, 0x2a, 0xa9, 0xeb, 0x78, 0x13, 0x0e, 0x55, 0x47, 0xd1,
+        0xfd, 0xca,
+    ];
+    assert!(first.reference.digest() == &expected);
+    let next = agent::hello(Some(first.reference)).unwrap();
+    assert!(next.plaintext[..10] == [b'M', 0, 0, 0, 0, 0, 0, 0, 2, 32]);
+    assert!(next.plaintext[10..42] == expected);
+    let last = Reference::from_stored(i64::MAX, [0; 32]).unwrap();
+    assert!(agent::hello(Some(last)).is_err());
+    assert!(Reference::from_stored(-1, [0; 32]).is_err());
+}
+
+#[test]
+fn two_ledgers_relate_receipt_to_the_exact_outbound_message() {
+    let mut a = Ledger::open(Store).unwrap();
+    let mut b = Ledger::open(Store).unwrap();
+    let id = chat::enqueue(&mut a, "Olá!").unwrap();
+    let dispatch = chat::prepare(&mut a, id).unwrap();
+    let hello = agent::hello(None).unwrap();
+    let wire = agent::text(Some(hello.reference), &dispatch).unwrap();
+    let received = agent::decode_authenticated(&wire.plaintext, Some(hello.reference)).unwrap();
+    assert_eq!(received.order, Order::Next);
+    let Content::Text(msg) = received.content else {
+        panic!()
+    };
+    assert!(id == msg.id());
+    assert!(b.receive_text(msg.id(), msg.text()).unwrap());
+    assert!(b.history().unwrap().map(|m| m.text).eq(["Olá!"]));
+    let reply = agent::receipts(None, &[received.reference]).unwrap();
+    let receipt = agent::decode_authenticated(&reply.plaintext, None).unwrap();
+    assert_eq!(receipt.order, Order::Next);
+    let Content::Receipts(items) = receipt.content else {
+        panic!()
+    };
+    assert!(items == [wire.reference]);
+    a.receipt(id, Receipt::Delivered).unwrap();
+    assert_eq!(a.state(id), Ok(Some(State::Delivered)));
+}
+
+#[test]
+fn distinguishes_gaps_older_duplicates_and_wrong_predecessors() {
+    let a = agent::hello(None).unwrap();
+    let b = agent::hello(Some(a.reference)).unwrap();
+    let c = agent::hello(Some(b.reference)).unwrap();
+    let inspect = |message: &[u8], prev| {
+        agent::decode_authenticated(message, Some(prev))
+            .unwrap()
+            .order
+    };
+    assert_eq!(inspect(&c.plaintext, a.reference), Order::Gap);
+    assert_eq!(inspect(&a.plaintext, b.reference), Order::Earlier);
+    assert_eq!(inspect(&b.plaintext, b.reference), Order::Replay);
+    let mut wrong = b.plaintext.clone();
+    wrong[11] ^= 1;
+    assert_eq!(inspect(&wrong, a.reference), Order::Conflicting);
+    assert_eq!(inspect(&wrong, b.reference), Order::Conflicting);
+}
+
+#[test]
+fn receipt_batch_is_bounded_and_parsed_in_full() {
+    let item = Reference::from_stored(33, [1; 32]).unwrap();
+    let b = agent::receipts(None, &[item, item]).unwrap();
+    assert!(b.plaintext[..12] == [b'M', 0, 0, 0, 0, 0, 0, 0, 1, 0, b'V', 2]);
+    assert!(b.plaintext[12..21] == [0, 0, 0, 0, 0, 0, 0, 33, 32]);
+    assert!(b.plaintext[53..55] == [0, 0]);
+    assert!(agent::receipts(None, &[]).is_err());
+    assert!(agent::receipts(None, &[item; 256]).is_err());
+    for end in 0..b.plaintext.len() {
+        assert!(agent::decode_authenticated(&b.plaintext[..end], None).is_err());
+    }
+    let mut invalid = b.plaintext.clone();
+    invalid[54] = 1;
+    assert!(agent::decode_authenticated(&invalid, None).is_err());
+    let mut extra = b.plaintext;
+    extra.push(0);
+    assert!(agent::decode_authenticated(&extra, None).is_err());
+}

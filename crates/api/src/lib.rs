@@ -1,4 +1,5 @@
 //! Local-only smoke path for the workspace. No sockets or platform credentials.
+pub mod agent;
 pub mod chat;
 pub mod history;
 mod session;

@@ -1,0 +1,209 @@
+//! Private SimpleX agent message format for established direct connections.
+//! These bytes are INSIDE the ratchet. Decode only after authentication.
+//! This module does not implement a ratchet, hold keys or authorize I/O.
+use crate::chat::{DirectText, Dispatch, MAX_BODY, TextError};
+use sha2::{Digest, Sha256};
+
+const MAX_FRAME: usize = MAX_BODY + 43; // 'M', Int64, length + SHA256, command
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Error {
+    Invalid,
+    Unsupported,
+    TooLarge,
+    InvalidText(TextError),
+}
+
+/// Persist this reference alongside its associated session and local message.
+/// The digest covers the exact agent bytes, not a re-encoded JSON value.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct Reference {
+    sequence: i64,
+    digest: [u8; 32],
+}
+
+impl Reference {
+    pub fn from_stored(sequence: i64, digest: [u8; 32]) -> Result<Self, Error> {
+        if sequence < 1 {
+            return Err(Error::Invalid);
+        }
+        Ok(Self { sequence, digest })
+    }
+    pub fn sequence(&self) -> i64 {
+        self.sequence
+    }
+    pub fn digest(&self) -> &[u8; 32] {
+        &self.digest
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Order {
+    Next,
+    Replay,
+    Conflicting,
+    Earlier,
+    Gap,
+}
+
+pub enum Content {
+    Hello,
+    Text(DirectText),
+    Receipts(Vec<Reference>),
+}
+
+pub struct Incoming {
+    pub reference: Reference,
+    pub order: Order,
+    pub content: Content,
+}
+
+/// Staged bytes for the session cipher. Do not advance the durable chain
+/// until the session, outgoing ciphertext and history can commit together.
+pub struct Outgoing {
+    pub reference: Reference,
+    pub plaintext: Vec<u8>,
+}
+
+fn header(previous: Option<Reference>, kind: u8) -> Result<(i64, Vec<u8>), Error> {
+    let sequence = match previous {
+        Some(prev) => prev.sequence.checked_add(1).ok_or(Error::Invalid)?,
+        None => 1,
+    };
+    let mut bytes = vec![b'M'];
+    bytes.extend(sequence.to_be_bytes());
+    if let Some(prev) = previous {
+        bytes.push(32);
+        bytes.extend(prev.digest);
+    } else {
+        bytes.push(0);
+    }
+    bytes.push(kind);
+    Ok((sequence, bytes))
+}
+
+fn finish(sequence: i64, plaintext: Vec<u8>) -> Result<Outgoing, Error> {
+    if plaintext.len() > MAX_FRAME {
+        return Err(Error::TooLarge);
+    }
+    let reference = Reference {
+        sequence,
+        digest: Sha256::digest(&plaintext).into(),
+    };
+    Ok(Outgoing {
+        reference,
+        plaintext,
+    })
+}
+
+pub fn hello(previous: Option<Reference>) -> Result<Outgoing, Error> {
+    let (sequence, bytes) = header(previous, b'H')?;
+    finish(sequence, bytes)
+}
+
+pub fn text(previous: Option<Reference>, dispatch: &Dispatch) -> Result<Outgoing, Error> {
+    DirectText::decode_authenticated(&dispatch.plaintext).map_err(Error::InvalidText)?;
+    let (sequence, mut bytes) = header(previous, b'M')?;
+    bytes.extend(&dispatch.plaintext);
+    finish(sequence, bytes)
+}
+
+/// A receipt is for the peer's agent message, not the local chat ID.
+/// Only the empty application receipt-info format is supported.
+pub fn receipts(previous: Option<Reference>, received: &[Reference]) -> Result<Outgoing, Error> {
+    if received.is_empty() || received.len() > 255 {
+        return Err(Error::Invalid);
+    }
+    let (sequence, mut bytes) = header(previous, b'V')?;
+    bytes.push(received.len() as u8);
+    for r in received {
+        bytes.extend(r.sequence.to_be_bytes());
+        bytes.push(32);
+        bytes.extend(r.digest);
+        bytes.extend(0u16.to_be_bytes());
+    }
+    finish(sequence, bytes)
+}
+
+fn take<const N: usize>(input: &mut &[u8]) -> Result<[u8; N], Error> {
+    let (value, rest) = input.split_first_chunk::<N>().ok_or(Error::Invalid)?;
+    *input = rest;
+    Ok(*value)
+}
+
+fn hash(input: &mut &[u8]) -> Result<Option<[u8; 32]>, Error> {
+    match take::<1>(input)?[0] {
+        0 => Ok(None),
+        32 => Ok(Some(take(input)?)),
+        _ => Err(Error::Invalid),
+    }
+}
+
+fn read_receipts(mut input: &[u8]) -> Result<Vec<Reference>, Error> {
+    let [count] = take(&mut input)?;
+    if count == 0 {
+        return Err(Error::Invalid);
+    }
+    let mut items = Vec::with_capacity(count as usize);
+    for _ in 0..count {
+        let sequence = i64::from_be_bytes(take(&mut input)?);
+        let digest = hash(&mut input)?.ok_or(Error::Invalid)?;
+        if u16::from_be_bytes(take(&mut input)?) != 0 {
+            return Err(Error::Unsupported);
+        }
+        items.push(Reference::from_stored(sequence, digest)?);
+    }
+    if !input.is_empty() {
+        return Err(Error::Invalid);
+    }
+    Ok(items)
+}
+
+fn classify(last: Option<Reference>, current: Reference, previous: Option<[u8; 32]>) -> Order {
+    let sequence = last.map_or(0, |r| r.sequence);
+    if current.sequence < sequence {
+        return Order::Earlier;
+    }
+    if current.sequence == sequence {
+        return if last == Some(current) {
+            Order::Replay
+        } else {
+            Order::Conflicting
+        };
+    }
+    if current.sequence - sequence > 1 {
+        return Order::Gap;
+    }
+    if previous != last.map(|r| r.digest) {
+        return Order::Conflicting;
+    }
+    Order::Next
+}
+
+/// Caller must reconcile gaps, older messages and replays before committing.
+/// Do not apply a receipt without matching both sequence and digest to an
+/// outstanding message from this exact conversation and direction.
+pub fn decode_authenticated(bytes: &[u8], last: Option<Reference>) -> Result<Incoming, Error> {
+    if bytes.len() > MAX_FRAME {
+        return Err(Error::TooLarge);
+    }
+    let mut input = bytes;
+    if take::<1>(&mut input)? != *b"M" {
+        return Err(Error::Unsupported);
+    }
+    let sequence = i64::from_be_bytes(take(&mut input)?);
+    let reference = Reference::from_stored(sequence, Sha256::digest(bytes).into())?;
+    let previous = hash(&mut input)?;
+    let order = classify(last, reference, previous);
+    let content = match take::<1>(&mut input)?[0] {
+        b'H' if input.is_empty() => Content::Hello,
+        b'M' => Content::Text(DirectText::decode_authenticated(input).map_err(Error::InvalidText)?),
+        b'V' => Content::Receipts(read_receipts(input)?),
+        _ => return Err(Error::Unsupported),
+    };
+    Ok(Incoming {
+        reference,
+        order,
+        content,
+    })
+}
