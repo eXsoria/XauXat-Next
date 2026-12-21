@@ -227,11 +227,49 @@ struct PeopleInvite: Identifiable {
     var revoked = false
 
     var payload: String { "XAUXAT-DEMO-" + id.uuidString }
+    var demoLink: String { DemoInviteLink.prefix + payload }
+
     func refusal(at now: Date) -> String? {
         if revoked { return "Convite revogado" }
         if let expiry, expiry <= now { return "Convite expirado" }
         if uses >= limit { return "Convite utilizado" }
         return nil
+    }
+}
+
+// R048. Only locally generated invite identifiers can enter the demo.
+// Route state never stores arbitrary URL text or the optional access code.
+struct DemoInviteLink: Identifiable {
+    static let prefix = "xauxat-next-demo://invite/"
+    let id = UUID()
+    let inviteID: UUID
+    let profile: UUID
+    let alternate: Bool
+
+    init?(_ url: URL, profile: UUID, alternate: Bool) {
+        let marker = Self.prefix + "XAUXAT-DEMO-"
+        let text = url.absoluteString
+        guard text.utf8.count == marker.utf8.count + 36, text.hasPrefix(marker),
+              let target = UUID(uuidString: String(text.suffix(36))),
+              text == marker + target.uuidString else { return nil }
+        inviteID = target
+        self.profile = profile
+        self.alternate = alternate
+    }
+
+    func matches(profile: UUID, alternate: Bool, locked: Bool) -> Bool {
+        !locked && self.profile == profile && self.alternate == alternate
+    }
+
+    func invitation(in inbox: DemoInbox, profile: UUID, alternate: Bool, locked: Bool) -> PeopleInvite? {
+        guard matches(profile: profile, alternate: alternate, locked: locked),
+              let invite = inbox.peopleInvites.first(where: { $0.id == inviteID }) else { return nil }
+        if let group = invite.groupID {
+            guard inbox.threads.contains(where: {
+                $0.id == group && $0.isGroup && !$0.isLocked && !$0.isArchived && $0.people.mayInvite
+            }) else { return nil }
+        }
+        return invite
     }
 }
 

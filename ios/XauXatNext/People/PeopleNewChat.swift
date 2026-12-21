@@ -137,6 +137,7 @@ private struct PeopleCreateGroup: View {
 
 struct PeopleQR: View {
     let payload: String
+    var shareLink: String? = nil
     @State private var sharing = false
 
     private var image: UIImage? {
@@ -159,7 +160,7 @@ struct PeopleQR: View {
                 Label("Partilhar exemplo", systemImage: "square.and.arrow.up")
             }
             .buttonStyle(.borderless)
-            .sheet(isPresented: $sharing) { PeopleShare(text: payload) }
+            .sheet(isPresented: $sharing) { PeopleShare(text: shareLink ?? payload) }
             Text("Código de demonstração. Não estabelece uma ligação SimpleX.")
                 .font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
         }
@@ -180,7 +181,6 @@ private struct PeopleScanner: View {
     @State private var denied = false
     @State private var selected: PeopleInvite?
     @State private var payload = ""
-    @State private var code = ""
     @State private var result: String?
     @State private var decision: String?
     @State private var channel = false
@@ -202,7 +202,7 @@ private struct PeopleScanner: View {
                 TextField("Código local", text: $payload)
                     .disableAutocorrection(true).textInputAutocapitalization(.never)
                 Button("Verificar código") {
-                    if let match = accessible.first(where: { $0.payload == payload }) {
+                    if let match = accessible.first(where: { $0.payload == payload || $0.demoLink == payload }) {
                         review(match)
                     } else { result = "O código não pertence a esta sessão." }
                 }
@@ -239,29 +239,15 @@ private struct PeopleScanner: View {
             Button("Recusar", role: .cancel) {}
         } message: { Text("Novidades · Apenas leitura") }
         .sheet(item: $selected, onDismiss: {
-            code = ""
             result = decision
             decision = nil
         }) { invite in
-            NavigationView {
-                XauXatSettingsPage {
-                    Text(invite.groupID == nil ? "Aceitar este contacto de exemplo?" : "Simular a entrada de um membro neste grupo?")
-                    if invite.code != nil {
-                        SecureField("Código de acesso", text: $code).keyboardType(.numberPad)
-                    }
-                    XauXatPrimaryButton(label: "Aceitar", enabled: true) {
-                        decision = inbox.acceptAccess(invite.id, code: code) ?? "Pedido aceite nesta sessão."
-                        selected = nil
-                        code = ""
-                    }
-                    Button("Recusar", role: .destructive) {
-                        selected = nil
-                        code = ""
-                    }
-                }
-                .navigationTitle("Pedido de ligação")
+            InviteDecision(invite: invite) { value in
+                decision = inbox.acceptAccess(invite.id, code: value) ?? "Pedido aceite nesta sessão."
+                selected = nil
+            } refuse: {
+                selected = nil
             }
-            .navigationViewStyle(.stack)
         }
         .alert("Convite", isPresented: Binding(get: { result != nil }, set: { if !$0 { result = nil } })) {
             Button("Fechar") { result = nil }
@@ -269,8 +255,71 @@ private struct PeopleScanner: View {
     }
 
     private func review(_ invite: PeopleInvite) {
-        code = ""
         if let refusal = invite.refusal(at: Date()) { result = refusal }
         else { selected = invite }
+    }
+}
+
+private struct InviteDecision: View {
+    let invite: PeopleInvite
+    let accept: (String) -> Void
+    let refuse: () -> Void
+    @State private var code = ""
+    @State private var decided = false
+
+    var body: some View {
+        NavigationView {
+            XauXatSettingsPage {
+                Text(invite.groupID == nil ? "Aceitar este contacto de exemplo?" : "Simular a entrada de um membro neste grupo?")
+                if invite.code != nil {
+                    SecureField("Código de acesso", text: $code).keyboardType(.numberPad)
+                }
+                XauXatPrimaryButton(label: "Aceitar", enabled: !decided) {
+                    guard !decided else { return }
+                    decided = true
+                    accept(code)
+                    code = ""
+                }
+                Button("Recusar", role: .destructive) {
+                    guard !decided else { return }
+                    decided = true
+                    code = ""
+                    refuse()
+                }
+            }
+            .navigationTitle("Pedido de ligação")
+        }
+        .navigationViewStyle(.stack)
+    }
+}
+
+struct ExternalInviteView: View {
+    let link: DemoInviteLink
+    @ObservedObject private var account = AccountSession.shared
+    @Environment(\.scenePhase) private var phase
+    @State private var result: String?
+
+    @ViewBuilder var body: some View {
+        if phase == .active, account.pendingInvite?.id == link.id,
+           link.matches(profile: account.currentID, alternate: account.alternate, locked: account.locked) {
+            let invite = account.invitation(link)
+            if let invite, invite.refusal(at: Date()) == nil, result == nil {
+                InviteDecision(invite: invite) { code in
+                    guard phase == .active else { return }
+                    result = account.acceptInvite(link, code: code)
+                } refuse: {
+                    account.cancelInvite(link)
+                }
+            } else {
+                NavigationView {
+                    XauXatSettingsPage {
+                        Text(result ?? invite?.refusal(at: Date()) ?? "Convite indisponível nesta sessão.")
+                        Button("Fechar") { account.cancelInvite(link) }
+                    }
+                    .navigationTitle("Pedido de ligação")
+                }
+                .navigationViewStyle(.stack)
+            }
+        }
     }
 }

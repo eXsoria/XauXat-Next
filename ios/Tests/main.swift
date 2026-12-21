@@ -389,3 +389,43 @@ func testAlternatePINs() {
 }
 testAlternatePINs()
 print("demo-alternate-ok")
+
+func testDemoInviteLinks() {
+    var inbox = DemoInbox()
+    let owner = UUID()
+    precondition(inbox.createAccess(groupID: "trilhos", incognito: false, limit: 1, batch: false,
+                                    expiry: nil, protected: true))
+    let invite = inbox.peopleInvites[0]
+    func parse(_ text: String) -> DemoInviteLink? {
+        guard let url = URL(string: text) else { return nil }
+        return DemoInviteLink(url, profile: owner, alternate: false)
+    }
+    let link = parse(invite.demoLink)!
+    precondition(link.inviteID == invite.id)
+    precondition(invite.demoLink == "xauxat-next-demo://invite/XAUXAT-DEMO-" + invite.id.uuidString)
+    for input in ["simplex:/invitation", "https://example.org/" + invite.payload,
+                  "xauxat-next-demo://other/" + invite.payload, "xauxat-next-demo://invite/invalid",
+                  "xauxat-next-demo://user@invite/" + invite.payload, "xauxat-next-demo://invite:80/" + invite.payload,
+                  invite.demoLink + "?profile=1", invite.demoLink + "#code", invite.demoLink + "/",
+                  invite.demoLink.replacingOccurrences(of: "XAUXAT-", with: "%58AUXAT-")] {
+        precondition(parse(input) == nil)
+    }
+    func resolve(_ box: DemoInbox, _ profile: UUID, _ alternate: Bool, _ locked: Bool) -> PeopleInvite? {
+        link.invitation(in: box, profile: profile, alternate: alternate, locked: locked)
+    }
+    precondition(resolve(inbox, UUID(), false, false) == nil)
+    precondition(resolve(inbox, owner, true, false) == nil)
+    precondition(resolve(inbox, owner, false, true) == nil)
+    precondition(resolve(DemoInbox(), owner, false, false) == nil)
+    let group = inbox.threads.firstIndex { $0.id == "trilhos" }!
+    inbox.threads[group].isLocked = true
+    precondition(resolve(inbox, owner, false, false) == nil)
+    inbox.threads[group].isLocked = false
+    precondition(resolve(inbox, owner, false, false)?.id == invite.id)
+    precondition(inbox.peopleInvites[0].uses == 0)
+    precondition(inbox.acceptAccess(link.inviteID, code: "") != nil)
+    precondition(inbox.acceptAccess(link.inviteID, code: invite.code!) == nil)
+    precondition(inbox.acceptAccess(link.inviteID, code: invite.code!) != nil)
+}
+testDemoInviteLinks()
+print("demo-invite-links-ok")
