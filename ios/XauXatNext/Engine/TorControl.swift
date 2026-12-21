@@ -2,10 +2,6 @@ import Darwin
 import Foundation
 import TorRuntime
 
-enum TorFailure: Error {
-    case unavailable
-}
-
 enum TorControlReply {
     // Only the two values requested in this order on our private socket.
     // Additional listeners, incomplete replies and event injection fail closed.
@@ -31,45 +27,20 @@ enum TorControlReply {
 
 // Access exclusively on EmbeddedTor.worker. All control I/O is bounded.
 // Do not expose the control descriptor, directory, replies or Tor logs.
-final class TorControl {
+final class TorControl: TorChannel {
     static var provider: String? {
         guard let value = xau_tor_version() else { return nil }
         return String(validatingUTF8: value)
     }
 
     private var socket: Int32 = -1
-    private var terminal = false
-    private var activePath: TorPath?
 
-    func check(_ path: TorPath?) throws -> UInt16? {
-        guard !terminal else { throw TorFailure.unavailable }
-        do {
-            guard let path else {
-                if activePath != nil {
-                    try configure("DisableNetwork=1")
-                    activePath = nil
-                }
-                return nil
-            }
-            if socket < 0 { try launch() }
-            if activePath != path {
-                try configure("ClientUseIPv4=\(path.ipv4 ? 1 : 0) ClientUseIPv6=\(path.ipv6 ? 1 : 0) DisableNetwork=0")
-                activePath = path
-            }
-            let reply = try command("GETINFO status/circuit-established net/listeners/socks")
-            return try TorControlReply.port(reply)
-        } catch {
-            // Closing the owning controller ends Tor. Never launch twice.
-            if socket >= 0 {
-                terminal = true
-                Darwin.close(socket)
-                socket = -1
-            }
-            throw TorFailure.unavailable
-        }
+    func finish() {
+        if socket >= 0 { Darwin.close(socket) }
+        socket = -1
     }
 
-    private func launch() throws {
+    func launch(_ token: TorPermit) throws {
         let fm = FileManager.default
         var root = try fm.url(for: .applicationSupportDirectory, in: .userDomainMask,
                               appropriateFor: nil, create: true)
@@ -80,23 +51,25 @@ final class TorControl {
         var values = URLResourceValues()
         values.isExcludedFromBackup = true
         try root.setResourceValues(values)
-        socket = root.path.withCString { xau_tor_start($0) }
-        guard socket >= 0 else {
-            terminal = true
-            throw TorFailure.unavailable
-        }
+        socket = try root.path.withCString { path in try token.perform { xau_tor_start(path) } }
+        guard socket >= 0 else { throw TorFailure.unavailable }
         var yes: Int32 = 1
         guard setsockopt(socket, SOL_SOCKET, SO_NOSIGPIPE, &yes, socklen_t(MemoryLayout<Int32>.size)) == 0,
               fcntl(socket, F_SETFL, O_NONBLOCK) == 0 else { throw TorFailure.unavailable }
     }
 
-    private func configure(_ options: String) throws {
-        guard try command("SETCONF " + options) == Array("250 OK\r\n".utf8) else {
+    func status(_ token: TorPermit) throws -> UInt16? {
+        try TorControlReply.port(command("GETINFO status/circuit-established net/listeners/socks", token: token))
+    }
+
+    func configure(_ options: String, token: TorPermit?) throws {
+        guard token != nil || options == "DisableNetwork=1" else { throw TorFailure.unavailable }
+        guard try command("SETCONF " + options, token: token) == Array("250 OK\r\n".utf8) else {
             throw TorFailure.unavailable
         }
     }
 
-    private func command(_ text: String) throws -> [UInt8] {
+    private func command(_ text: String, token: TorPermit?) throws -> [UInt8] {
         let end = ProcessInfo.processInfo.systemUptime + 5
         func wait(_ events: Int16) throws {
             var fd = pollfd(fd: socket, events: events, revents: 0)
@@ -106,7 +79,14 @@ final class TorControl {
         }
         let request = Array((text + "\r\n").utf8)
         try wait(Int16(POLLOUT))
-        let sent = request.withUnsafeBytes { Darwin.write(socket, $0.baseAddress, $0.count) }
+        let sent = try request.withUnsafeBytes { bytes -> Int in
+            // Hold the permit only across a non-blocking write, never poll or
+            // read. A suspended generation cannot send DisableNetwork=0.
+            if let token {
+                return try token.perform { Darwin.write(socket, bytes.baseAddress, bytes.count) }
+            }
+            return Darwin.write(socket, bytes.baseAddress, bytes.count)
+        }
         guard sent == request.count else { throw TorFailure.unavailable }
         let done = Array("250 OK\r\n".utf8)
         var reply: [UInt8] = []

@@ -18,4 +18,6 @@ O Tor inicia com rede desativada. Apenas quando a app está ativa, os dados prot
 
 ## Validação pendente
 
+O teste portátil `ios/Tests/TorRace/main.swift` suspende a fila do gestor antes de a app revogar uma validação. Também simula suspensão imediatamente antes do arranque e da ativação da rede. Verifica que a geração antiga não inicia tráfego e que uma nova geração pode retomar. Não acede à rede.
+
 Os testes em HistoryTests consultam a versão da biblioteca sem a iniciar e verificam a leitura de respostas, perda de circuito e revogação. O workflow verifica framework e avisos na aplicação. Confirmar no Xcode a compilação, a assinatura e a ligação simultânea com o transporte TLS. Ensaiar depois numa rede autorizada o arranque, Wi-Fi e rede móvel, IPv6, suspensão, bloqueio e perda de circuito. Confirmar que os sockets antigos fecham, o motor nunca tenta destinos diretos e a porta de controlo não é exposta. Estes testes ainda não demonstram uma troca entre dispositivos.
