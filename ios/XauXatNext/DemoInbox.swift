@@ -173,15 +173,15 @@ struct DemoInbox {
         ])
     ]
 
-    func matching(_ kind: DemoThread.Kind, search: String) -> [DemoThread] {
+    func matching(_ kind: DemoThread.Kind, search: String, chatTab: Bool = false) -> [DemoThread] {
         let term = search.trimmingCharacters(in: .whitespacesAndNewlines)
         return threads.filter {
-            !$0.isArchived && $0.kind == kind && (term.isEmpty || $0.name.localizedStandardContains(term))
+            !$0.isArchived && ($0.people.channel ? chatTab : $0.kind == kind) && (term.isEmpty || $0.name.localizedStandardContains(term))
         }
     }
 
     func unread(_ kind: DemoThread.Kind) -> Int {
-        threads.filter { $0.kind == kind && !$0.isLocked && !$0.isArchived && !$0.isMuted }.reduce(0) { $0 + $1.unread }
+        threads.filter { ($0.people.channel ? kind == .direct : $0.kind == kind) && !$0.isLocked && !$0.isArchived && !$0.isMuted }.reduce(0) { $0 + $1.unread }
     }
 
     mutating func markRead(_ id: String) {

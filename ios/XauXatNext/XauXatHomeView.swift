@@ -137,7 +137,7 @@ private struct XauXatThreadList: View {
         if revealArchive && page == .groups {
             return inbox.threads.filter { $0.isArchived && $0.isGroup }
         }
-        let matches = inbox.matching(kind, search: search)
+        let matches = inbox.matching(kind, search: search, chatTab: page == .chats)
             .filter { page == .contacts || !$0.cleared }
             .sorted { $0.isFavorite && !$1.isFavorite }
         if page == .contacts {
