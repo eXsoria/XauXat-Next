@@ -22,3 +22,48 @@ for thread in inbox.threads {
 precondition(inbox.threads.flatMap(\.messages).count == start.count + inbox.threads.count)
 precondition(DemoInbox().threads.flatMap(\.messages).map(\.text) == start)
 print("demo-inbox-ok")
+
+func testConversationActions() {
+    var chats = DemoInbox()
+    let original = chats.threads[0].messages[0]
+    let incoming = chats.threads[0].messages[1]
+    chats.threads[0].draft = "rascunho"
+    precondition(!chats.commitText("não", to: "ines", editing: incoming.id))
+    precondition(!chats.commitText("não", to: "tiago", quoting: incoming.id))
+    precondition(chats.commitText("revisto", to: "ines", editing: original.id))
+    precondition(chats.threads[0].messages[0].id == original.id)
+    precondition(chats.threads[0].messages[0].previousTexts == [original.text])
+    precondition(chats.threads[0].draft == "rascunho")
+    precondition(chats.commitText("Olá 🙂", to: "ines", quoting: incoming.id))
+    precondition(chats.threads[0].messages.last?.quotedID == incoming.id)
+    precondition(chats.threads[0].draft.isEmpty)
+    precondition(chats.commitText("@Inês Lopes", to: "trilhos", mentions: ["ines"]))
+    precondition(!chats.commitText("a", to: "trilhos", mentions: ["inexistente"]))
+    for symbol in DemoMessage.emoji.prefix(4) {
+        chats.react(symbol, to: incoming.id, in: "ines")
+    }
+    precondition(chats.threads[0].messages[1].reactions.count == 3)
+    chats.react("👍", to: incoming.id, in: "ines")
+    precondition(chats.threads[0].messages[1].reactions.count == 2)
+    let ids: Set<UUID> = [incoming.id, original.id]
+    let oldCount = chats.threads[1].messages.count
+    chats.threads[1].isLocked = true
+    precondition(!chats.forward(ids, from: "ines", to: "tiago"))
+    chats.threads[1].isLocked = false
+    chats.threads[0].messages[0].protectedContent = true
+    precondition(!chats.forward(ids, from: "ines", to: "tiago"))
+    precondition(chats.threads[1].messages.count == oldCount)
+    precondition(!chats.commitText("não", to: "ines", quoting: original.id))
+    chats.threads[0].messages[0].protectedContent = false
+    precondition(chats.forward(ids, from: "ines", to: "tiago"))
+    let copies = chats.threads[1].messages.suffix(2)
+    precondition(copies.map(\.text) == ["revisto", incoming.text])
+    precondition(copies.allSatisfy { !ids.contains($0.id) && $0.forwarded && !$0.editable && $0.reactions.isEmpty })
+    chats.removeMessages(ids, in: "tiago")
+    precondition(chats.threads[1].messages.count == oldCount + 2)
+    chats.removeMessages(ids, in: "ines")
+    precondition(chats.threads[0].messages.count == 1)
+    precondition(!chats.commitText("não", to: "ines", editing: original.id))
+}
+testConversationActions()
+print("message-actions-ok")
