@@ -286,10 +286,17 @@ final class PairedConversation: NSObject, ObservableObject {
                 fail(.uncertain)
                 return idle
             }
-            if receive { receivingIssue = true } else {
-                sendingIssue = true
-                requestFlush = true
+            // A poll can commit the message and receipt before losing the
+            // ACK. Likewise a failed send may already be marked uncertain.
+            guard foreground else { return idle }
+            if receive { receivingIssue = true } else { sendingIssue = true }
+            do { try await refresh(current) }
+            catch {
+                if engine === current { fail(.uncertain) }
+                return idle
             }
+            guard engine === current, foreground else { return idle }
+            requestFlush = true
             failures = min(failures + 1, 5)
             return UInt64(1 << failures) * 1_000_000_000
         }
