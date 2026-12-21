@@ -26,7 +26,7 @@ pub enum Event<'a> {
 }
 
 pub struct Response<'a> {
-    session: Arc<()>,
+    pub(super) session: Arc<()>,
     correlation: Option<&'a Correlation>,
     queue: &'a [u8],
     event: Event<'a>,

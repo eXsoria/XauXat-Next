@@ -2,6 +2,8 @@
 //! Handshake blocks go inside TLS. Application blocks MUST additionally
 //! pass through the session cipher. No raw send path is provided.
 mod command;
+#[cfg(feature = "smp-tls")]
+pub mod queue;
 pub mod relay;
 mod response;
 use std::sync::Arc;
