@@ -9,6 +9,16 @@
 - Usar `FileCheckpoint::create` unicamente na criação explícita da conversa. Para reabrir, passar o resultado de `FileCheckpoint::existing` a `Ledger::open`. Ficheiro ausente, autenticação falhada, esquema inválido e chave indisponível impedem a abertura. Nunca recuperar estes erros criando outro registo.
 - A gravação sincroniza um temporário no mesmo diretório e substitui o ficheiro atual. Uma interrupção antes da substituição deixa a versão anterior como autoridade. O próximo commit descarta o temporário. Em Unix sincroniza também o diretório. No Windows falta provar durabilidade do nome após perda de energia. Perante resultado indeterminado, parar os trabalhadores, descartar o escritor e reabrir antes de decidir o que fazer.
 
+## Cifra do histórico local
+
+[#10](https://github.com/eXsoria/XauXat-Next/issues/10) · P01, P09, P15. A implementação própria em [history.rs](../api/src/history.rs) liga `FileCheckpoint` à biblioteca [RustCrypto AES-GCM](https://docs.rs/aes-gcm/0.11.1/aes_gcm/). Usar `HistoryCipher::from_key` com uma chave aleatória de 32 bytes, independente por ambiente e exclusiva desta finalidade. O chamador deve obtê-la do armazenamento protegido do sistema e fechar o registo ao trancar o ambiente. Uma chave em falta impede a reabertura. Nunca a substituir automaticamente nem derivar diretamente de um PIN.
+
+O adaptador usa AES-256-GCM, nonce aleatório de 12 bytes fornecido pelo sistema, texto cifrado e etiqueta de 16 bytes, por esta ordem. O contexto de `FileCheckpoint` entra como dados associados. A chave mantida no adaptador usa `Zeroizing`. O texto apresentado e cópias em memória continuam a exigir cuidados de ciclo de vida na aplicação. A cifra local é separada da futura sessão ponta a ponta e não resolve a reposição de uma versão anterior do ficheiro.
+
+Dependências diretas novas `aes-gcm` 0.11.1 e `zeroize` 1.9.2, MIT ou Apache-2.0. O [lockfile](../../Cargo.lock) fixa as transitivas. A política do motor inclui as novas bibliotecas de RustCrypto e o script de compilação de cpufeatures. Rever as atribuições antes de distribuir (#3 e #43).
+
+Executar `cargo test --frozen -p xauxat-api --test sealed_history` após obter as dependências. O ensaio verifica um exemplo gerado de forma independente com Python cryptography e a reabertura de duas conversas sintéticas com chaves distintas, incluindo um envio interrompido. A passagem dos corpos de chat entre perfis é local em memória. Este teste não usa Python durante a execução.
+
 ## Evidência e limites
 
 Executar `cargo test --frozen -p xauxat-storage --test checkpoints`. Os testes de ficheiro usam referências opacas a dados sintéticos em memória para exercitar falhas de chave, saturação do limite de leitura, bloqueio, reabertura e interrupção durante a escrita.

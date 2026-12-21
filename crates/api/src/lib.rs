@@ -1,5 +1,6 @@
 //! Local-only smoke path for the workspace. No sockets or platform credentials.
 pub mod chat;
+pub mod history;
 mod session;
 
 pub use xauxat_domain::Service;
