@@ -22,6 +22,8 @@ const MAX_SEEN: usize = delivery::LIMIT * 2;
 #[derive(Debug, PartialEq, Eq)]
 pub enum Failure {
     Unavailable,
+    /// The current file may contain the operation. Reopen and inspect before retry.
+    Indeterminate,
     Invalid,
     Full,
     Rejected,
@@ -211,25 +213,37 @@ pub struct Thread {
     state: Buffer,
 }
 impl Thread {
-    pub fn create(path: &Path, scope: Scope, cipher: HistoryCipher, peer: Contact) -> Result<Self> {
-        let state = Rc::new(RefCell::new(
-            StateData {
-                peer,
-                sent: vec![],
-                pending: vec![],
-                seen: vec![],
-            }
-            .save()?,
-        ));
-        let file = FileCheckpoint::create(
+    pub fn create(
+        path: &Path,
+        scope: Scope,
+        cipher: HistoryCipher,
+        slot: &mut Option<Contact>,
+    ) -> Result<Self> {
+        let data = StateData {
+            peer: slot.take().ok_or(Failure::Stale)?,
+            sent: vec![],
+            pending: vec![],
+            seen: vec![],
+        };
+        let saved = data.save();
+        *slot = Some(data.peer);
+        let state = Rc::new(RefCell::new(saved?));
+        let file = match FileCheckpoint::create(
             path,
             scope,
             Combined {
                 cipher,
                 state: state.clone(),
             },
-        )
-        .map_err(|_| Failure::Unavailable)?;
+        ) {
+            Ok(file) => file,
+            Err(delivery::files::FileError::Indeterminate) => {
+                *slot = None;
+                return Err(Failure::Indeterminate);
+            }
+            Err(_) => return Err(Failure::Unavailable),
+        };
+        *slot = None;
         Ok(Self { file, state })
     }
     pub fn reopen(path: &Path, scope: Scope, cipher: HistoryCipher) -> Result<Self> {
@@ -268,9 +282,10 @@ impl Thread {
                 return Err(Failure::Full);
             }
             *self.state.borrow_mut() = state.save()?;
-            self.file
-                .replace(&buffer.borrow())
-                .map_err(|_| Failure::Unavailable)?;
+            self.file.replace(&buffer.borrow()).map_err(|e| match e {
+                WriteFailure::Indeterminate => Failure::Indeterminate,
+                WriteFailure::Unchanged => Failure::Unavailable,
+            })?;
         }
         Ok(result)
     }

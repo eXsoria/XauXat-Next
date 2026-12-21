@@ -145,8 +145,8 @@ fn fresh(a: &Dir, b: &Dir) -> (Thread, Thread) {
     let (left, confirm) = invite.receive(&join, d).unwrap().confirm("André").unwrap();
     let right = joining.finish(&confirm).unwrap();
     (
-        Thread::create(&a.0, scope(1), key(3), left).unwrap(),
-        Thread::create(&b.0, scope(2), key(4), right).unwrap(),
+        Thread::create(&a.0, scope(1), key(3), &mut Some(left)).unwrap(),
+        Thread::create(&b.0, scope(2), key(4), &mut Some(right)).unwrap(),
     )
 }
 #[test]
@@ -204,4 +204,33 @@ fn failed_write_discards_staged_session_and_blocks_ack() {
     left.accepted(&packet).unwrap();
     left.receive(&receipt).unwrap();
     assert_eq!(left.history().unwrap()[0].state, Some(State::Delivered));
+}
+
+#[test]
+fn initial_creation_retries_without_another_handshake() {
+    let a = Dir::new();
+    let qa = queue(4);
+    let qb = queue(5);
+    let d = &directory(&qa);
+    let (mut invite, link) = Invite::create(&qa, d).unwrap();
+    let (mut joining, _, join) = Joining::start(&link, &qb, "Beatriz", d).unwrap();
+    let (left, confirm) = invite.receive(&join, d).unwrap().confirm("André").unwrap();
+    let mut slot = Some(left);
+    let mut right = joining.finish(&confirm).unwrap();
+    let path = a.0.join("pending");
+    fs::create_dir(&path).unwrap();
+    assert!(matches!(
+        Thread::create(&a.0, scope(1), key(3), &mut slot),
+        Err(Failure::Unavailable)
+    ));
+    assert!(slot.is_some());
+    fs::remove_dir(&path).unwrap();
+    let mut left = Thread::create(&a.0, scope(1), key(3), &mut slot).unwrap();
+    assert!(slot.is_none());
+    left.enqueue("Retoma").unwrap();
+    let first = left.next_packet().unwrap().unwrap();
+    let Content::Text(t) = right.receive(&first).unwrap().content else {
+        panic!()
+    };
+    assert_eq!(t.text(), "Retoma");
 }
