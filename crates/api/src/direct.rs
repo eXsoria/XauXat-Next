@@ -381,14 +381,10 @@ impl Client {
         };
         let dest = cred.sender.as_mut().ok_or(REJECTED)?;
         let op = self.operator(dest.pin)?;
-        let relay = self
-            .ops
-            .iter()
-            .find(|o| o.r.fingerprint != dest.pin)
-            .ok_or(REJECTED)?;
+        let relays = self.ops.iter().map(|o| (&o.r, o.auth()));
         let mut route = self
             .worker()
-            .relay(&relay.r, relay.auth(), &op.r)
+            .relay_candidates(relays, &op.r)
             .map_err(network)?;
         if !dest.secured {
             route.secure(&dest.keys).map_err(network)?;

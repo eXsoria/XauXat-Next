@@ -49,6 +49,14 @@ pub(super) struct Listener {
 }
 
 impl Listener {
+    /// Keep a revocation check without holding the gate across network I/O.
+    /// A replacement listener has a new registry even on the same port.
+    #[cfg(feature = "smp-tls")]
+    pub(super) fn still_valid(&self) -> impl Fn() -> bool + use<> {
+        let registry = self.registry.clone();
+        move || !registry.closed()
+    }
+
     pub(super) fn new(port: u16) -> Self {
         Self {
             port,
