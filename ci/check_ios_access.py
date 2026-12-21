@@ -14,9 +14,18 @@ def require(condition):
         raise ValueError("configuration mismatch")
 
 
+def unique_fields(pairs):
+    # JSONDecoder and Python disagree on which duplicate wins.
+    result = {}
+    for key, value in pairs:
+        require(key not in result)
+        result[key] = value
+    return result
+
+
 def read(path, limit):
     require(path.is_file() and not path.is_symlink() and 0 < path.stat().st_size <= limit)
-    return json.loads(path.read_bytes())
+    return json.loads(path.read_bytes(), object_pairs_hook=unique_fields)
 
 
 def check(app, commit):

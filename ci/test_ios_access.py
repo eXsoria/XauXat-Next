@@ -35,6 +35,17 @@ class Access(unittest.TestCase):
                     check(app, commit)
             ops.write_text(json.dumps(dict(enabled=True, routers=[entry(1), entry(2)])))
             check(app, commit)
+            for file, field, alternate in [
+                (access, "source", "https://example.org/other"),
+                (ops, "port", 5555),
+                (ops, "enabled", False),
+            ]:
+                original = file.read_text()
+                key = json.dumps(field)
+                file.write_text(original.replace(key, key + ":" + json.dumps(alternate) + "," + key, 1))
+                with self.assertRaises(ValueError):
+                    check(app, commit)
+                file.write_text(original)
             with self.assertRaises(ValueError):
                 check(app, "2" * 40)
             for change in [dict(build="2"), dict(version="1.0"), dict(source="https://example.org/a")]:
