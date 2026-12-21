@@ -1,0 +1,475 @@
+"""Two ABI v3 clients, in-memory SMP operators and loopback SOCKS/TLS only.
+
+Run with a --features direct shared library. See DIRECT-LAB.md.
+This is a synthetic interoperability fixture, not a production server.
+"""
+import argparse
+import base64
+import collections
+import ctypes
+import datetime
+import json
+import os
+import pathlib
+import queue
+import secrets
+import socketserver
+import sys
+import tempfile
+import threading
+import time
+
+from OpenSSL import SSL
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+from nacl.secret import SecretBox
+
+
+def short(value):
+    return bytes([len(value)]) + value
+
+
+def split(value):
+    end = 1 + value[0]
+    assert len(value) >= end
+    return value[1:end], value[end:]
+
+
+def large(value):
+    return len(value).to_bytes(2, "big") + value
+
+
+def pad(value, size):
+    assert len(value) <= size - 2
+    return large(value).ljust(size, b"#")
+
+
+def unpad(data):
+    end = 2 + int.from_bytes(data[:2], "big")
+    assert end <= len(data) and data[end:] == b"#" * (len(data) - end)
+    return data[2:end]
+
+
+def reply(corr, entity, body, size=16368):
+    return pad(b"\x01" + large(b"\0" + short(corr) + short(entity) + body), size)
+
+
+class Request:
+    def __init__(self, padded):
+        batch = unpad(padded)
+        assert batch[:3] == b"\x01" + (len(batch) - 3).to_bytes(2, "big")
+        self.signature, self.signed = split(batch[3:])
+        if self.signature:
+            assert self.signed[:1] == b"0"
+            self.signed = self.signed[1:]
+        self.corr, rest = split(self.signed)
+        self.entity, self.body = split(rest)
+        assert len(self.corr) == 24
+
+    def verify(self, key, binding):
+        key.verify(self.signature, short(binding) + self.signed)
+
+
+def spki(key):
+    return key.public_key().public_bytes(
+        serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo
+    )
+
+
+def certificate(subject, key, parent=None):
+    name = x509.Name([x509.NameAttribute(x509.NameOID.COMMON_NAME, subject)])
+    now = datetime.datetime.now(datetime.timezone.utc)
+    return (
+        x509.CertificateBuilder().subject_name(name)
+        .issuer_name(parent[0].subject if parent else name)
+        .public_key(key.public_key()).serial_number(x509.random_serial_number())
+        .not_valid_before(now - datetime.timedelta(minutes=5))
+        .not_valid_after(now + datetime.timedelta(hours=2))
+        .add_extension(x509.BasicConstraints(ca=not parent, path_length=None), True)
+        .sign(parent[1] if parent else key, None)
+    )
+
+
+class Operator:
+    """Independent CA, TLS listener identity, and opaque destination queues."""
+
+    def __init__(self, letter):
+        self.host = letter * 56 + b".onion"
+        ca = Ed25519PrivateKey.generate()
+        issuer = certificate("lab-" + letter.decode(), ca)
+        self.pin = issuer.fingerprint(hashes.SHA256())
+        self.signing = Ed25519PrivateKey.generate()
+        leaf = certificate("lab.invalid", self.signing, (issuer, ca))
+        self.chain = b"\x02" + b"".join(
+            large(x.public_bytes(serialization.Encoding.DER)) for x in (leaf, issuer)
+        )
+        self.context = SSL.Context(SSL.TLS_SERVER_METHOD)
+        self.context.set_min_proto_version(SSL.TLS1_3_VERSION)
+        self.context.set_tls13_ciphersuites(b"TLS_CHACHA20_POLY1305_SHA256")
+        self.context.set_alpn_select_callback(lambda _, offered: b"smp/1" if b"smp/1" in offered else b"")
+        self.context.use_privatekey(self.signing)
+        self.context.use_certificate(leaf)
+        self.context.add_extra_chain_cert(issuer)
+        self.queues = {}
+
+    def identity(self, key):
+        der = spki(key)
+        signature = self.signing.sign(der)
+        signed = b"\x30\x76" + der + bytes.fromhex("300506032b6570034100") + signature
+        return self.chain + large(signed)
+
+    def entry(self):
+        return {"onion": self.host.decode(), "port": 5223,
+                "pin": base64.urlsafe_b64encode(self.pin).decode()}
+
+
+def read(stream, n):
+    data = b""
+    while len(data) < n:
+        chunk = stream.recv(n - len(data))
+        if not chunk:
+            raise EOFError
+        data += chunk
+    return data
+
+
+def keys(seed):
+    while True:
+        material = HKDF(hashes.SHA512(), 88, b"", b"SimpleXSbChain").derive(seed)
+        seed = material[:32]
+        yield SecretBox(material[32:64]), material[64:]
+
+
+class Channel:
+    def __init__(self, sock, op):
+        tls = self.tls = SSL.Connection(op.context, sock)
+        tls.set_accept_state()
+        tls.do_handshake()
+        assert tls.get_alpn_proto_negotiated() == b"smp/1"
+        self.binding = tls.get_peer_finished()
+        assert len(self.binding) == 32
+        key = X25519PrivateKey.generate()
+        hello = b"\0\x11\0\x17" + short(self.binding) + op.identity(key) + b"0"
+        tls.sendall(pad(hello, 16384))
+        client = unpad(read(tls, 16384))
+        assert client[:35] == b"\0\x17" + short(op.pin)
+        other, tail = split(client[35:])
+        assert tail == b"F0"
+        shared = key.exchange(serialization.load_der_public_key(other))
+        seed = HKDF(hashes.SHA512(), 64, self.binding, b"SimpleXSbChainInit").derive(shared)
+        self.tx, self.rx = keys(seed[:32]), keys(seed[32:])
+
+    def receive(self):
+        box, nonce = next(self.rx)
+        return Request(box.decrypt(read(self.tls, 16384), nonce))
+
+    def send(self, corr, entity, body):
+        box, nonce = next(self.tx)
+        self.tls.sendall(box.encrypt(reply(corr, entity, body), nonce).ciphertext)
+
+
+class Mailbox:
+    def __init__(self, req, binding):
+        assert not req.entity and req.body.startswith(b"NEW ")
+        auth, rest = split(req.body[4:])
+        router, tail = split(rest)
+        assert tail == b"0S1M00"
+        self.auth = serialization.load_der_public_key(auth)
+        req.verify(self.auth, binding)
+        secret = X25519PrivateKey.generate()
+        self.wrap = SecretBox(secret.exchange(serialization.load_der_public_key(router)))
+        self.rx = secrets.token_bytes(24)
+        self.tx = secrets.token_bytes(24)
+        self.ids = b"IDS " + short(self.rx) + short(self.tx) + short(spki(secret)) + b"1M000"
+        self.sender = None
+        self.pending = collections.deque()
+        self.ready = threading.Event()
+
+    def submit(self, req, binding):
+        assert req.entity == self.tx
+        if req.body.startswith(b"SKEY "):
+            key, rest = split(req.body[5:])
+            assert not rest and self.sender is None
+            self.sender = serialization.load_der_public_key(key)
+            req.verify(self.sender, binding)
+        else:
+            assert req.body.startswith((b"SEND T ", b"SEND F "))
+            req.verify(self.sender, binding)
+            assert len(req.body[7:]) in (15992, 16043)
+            msg_id = secrets.token_bytes(24)
+            payload = int(time.time()).to_bytes(8, "big") + req.body[5:]
+            wrapped = self.wrap.encrypt(pad(payload, 16066), msg_id).ciphertext
+            self.pending.append((msg_id, b"MSG " + short(msg_id) + wrapped))
+            self.ready.set()
+
+
+class Broker(socketserver.BaseRequestHandler):
+    def handle(self):
+        # Terminate SOCKS locally. No domain resolution, dial, or upstream proxy.
+        sock = self.request
+        assert read(sock, 3) == b"\x05\x01\x00"
+        sock.sendall(b"\x05\x00")
+        assert read(sock, 5) == b"\x05\x01\x00\x03\x3e"
+        op = self.server.operators[read(sock, 62)]
+        assert read(sock, 2) == b"\x14\x67"
+        sock.sendall(b"\x05\x00\x00\x01" + bytes(6))
+        ch = Channel(sock, op)
+        req = ch.receive()
+        if req.body.startswith(b"NEW "):
+            mailbox = Mailbox(req, ch.binding)
+            op.queues[mailbox.rx] = op.queues[mailbox.tx] = mailbox
+            ch.send(req.corr, b"", mailbox.ids)
+        elif req.body == b"SUB":
+            self.subscribe(op.queues[req.entity], ch, req)
+        else:
+            self.relay(op, ch, req)
+
+    def subscribe(self, mailbox, ch, req):
+        assert req.entity == mailbox.rx
+        req.verify(mailbox.auth, ch.binding)
+        corr = req.corr
+        if not mailbox.pending:
+            ch.send(corr, mailbox.rx, b"SOK 0")
+            corr = b""
+            assert mailbox.ready.wait(10)
+        msg_id, packet = mailbox.pending[0]
+        ch.send(corr, mailbox.rx, packet)
+        ack = ch.receive()
+        assert ack.entity == mailbox.rx and ack.body == b"ACK " + short(msg_id)
+        ack.verify(mailbox.auth, ch.binding)
+        if self.server.drop_ack:
+            self.server.drop_ack = False
+        else:
+            mailbox.pending.popleft()
+            if not mailbox.pending:
+                mailbox.ready.clear()
+        if not corr:
+            ch.send(ack.corr, mailbox.rx, b"OK")
+        self.server.acked.put(msg_id)
+        # The test disconnects each client deliberately after this ACK.
+
+    def relay(self, proxy, ch, req):
+        assert req.body.startswith(b"PRXY \x01") and not req.entity and not req.signature
+        host, rest = split(req.body[6:])
+        destination = self.server.operators[host]
+        assert destination != proxy
+        assert rest == short(b"5223") + short(destination.pin) + b"0"
+        binding = secrets.token_bytes(32)
+        key = X25519PrivateKey.generate()
+        identity = destination.identity(key)
+        ch.send(req.corr, b"", b"PKEY " + short(binding) + b"\0\x17\0\x17" + identity)
+        while True:
+            try:
+                fwd = ch.receive()
+            except (SSL.SysCallError, SSL.ZeroReturnError, EOFError, ConnectionError):
+                return
+            assert not fwd.signature and fwd.entity == binding
+            assert fwd.body.startswith(b"PFWD \0\x17")
+            ephemeral, data = split(fwd.body[7:])
+            box = SecretBox(key.exchange(serialization.load_der_public_key(ephemeral)))
+            nonce = bytearray(fwd.corr)
+            nonce[1] ^= 23
+            inner = Request(box.decrypt(data, bytes(nonce)))
+            assert inner.corr == fwd.corr
+            mailbox = destination.queues[inner.entity]
+            mailbox.submit(inner, binding)
+            if inner.body.startswith(b"SEND ") and self.server.drop_pres:
+                self.server.drop_pres = False
+                return
+            nonce = secrets.token_bytes(24)
+            clear = reply(inner.corr, mailbox.tx, b"OK", 16226)
+            pres = b"PRES 1" + nonce + box.encrypt(clear, nonce).ciphertext
+            ch.send(fwd.corr, binding, pres)
+            if inner.body.startswith(b"SEND "):
+                return
+
+
+class Network(socketserver.ThreadingTCPServer):
+    daemon_threads = True
+
+    def __init__(self):
+        # TCPServer binds the supplied numeric address, no external listener.
+        super().__init__(("127.0.0.1", 0), Broker)
+        self.operators = {op.host: op for op in (Operator(b"a"), Operator(b"b"))}
+        self.errors = queue.Queue()
+        self.acked = queue.Queue()
+        self.drop_ack = False
+        self.drop_pres = False
+
+    def handle_error(self, request, client_address):
+        self.errors.put(sys.exception())
+
+    def check(self):
+        if not self.errors.empty():
+            raise self.errors.get()
+
+
+def load(path):
+    dll = ctypes.CDLL(str(pathlib.Path(path).resolve(strict=True)))
+    i, p, n = ctypes.c_int64, ctypes.c_void_p, ctypes.c_size_t
+    for func, args in (
+        (dll.xau_v3_new, [p, n] * 4),
+        (dll.xau_v3_route, [i] * 3),
+        (dll.xau_v3_call, [i, p, n, p, n]),
+        (dll.xau_v3_close, [i]),
+    ):
+        func.restype, func.argtypes = i, args
+    return dll
+
+
+class Device:
+    def __init__(self, dll, network, folder, reverse):
+        self.dll, self.network = dll, network
+        folder.mkdir()
+        entries = [op.entry() for op in network.operators.values()]
+        config = json.dumps({"enabled": True, "routers": entries[::-1] if reverse else entries})
+        self.args = (str(folder).encode(), secrets.token_bytes(32), secrets.token_bytes(48), config.encode())
+        self.buffer = ctypes.create_string_buffer(8 * 1024 * 1024)
+        self.handle = None
+        self.open()
+
+    def open(self):
+        assert self.handle is None
+        self.handle = self.dll.xau_v3_new(*(arg for b in self.args for arg in (b, len(b))))
+        assert self.handle > 0, self.handle
+        assert self.dll.xau_v3_route(self.handle, 1, self.network.server_address[1]) == 0
+
+    def close(self):
+        if self.handle is not None:
+            assert self.dll.xau_v3_close(self.handle) == 0
+            self.handle = None
+
+    def call(self, op, *, expect=None, **options):
+        request = json.dumps({"op": op, **options}).encode()
+        code = self.dll.xau_v3_call(self.handle, request, len(request), self.buffer, len(self.buffer))
+        self.network.check()
+        if expect is not None:
+            assert code == expect, (op, code)
+            return
+        assert code >= 0, (op, code)
+        if op == "snapshot":
+            return json.loads(self.buffer[:code])
+        return code
+
+    def receive(self):
+        self.call("poll")
+        msg_id = self.network.acked.get(timeout=5)
+        self.close()
+        self.open()
+        return msg_id
+
+    def rows(self):
+        return [(r["text"], r["state"]) for r in self.call("snapshot")["rows"]]
+
+
+def exercise(a, b, network):
+    a.call("invite")
+    invite = a.call("snapshot")
+    assert invite["phase"] == "inviting"
+    a.close()
+    b.call("join", link=invite["link"], name="Bruno\u202e", expect=-1)
+    assert sum(len(op.queues) for op in network.operators.values()) == 2
+    b.call("join", link=invite["link"], name="Bruno")
+    assert b.call("flush") == 1
+    assert b.call("snapshot")["phase"] == "joining"
+    a.open()
+    a.receive()
+    assert a.call("snapshot")["phase"] == "consent"
+    a.call("confirm", name="Ana")
+    assert a.call("flush") == 1
+    b.receive()
+    for dev, name in ((a, "Bruno"), (b, "Ana")):
+        snapshot = dev.call("snapshot")
+        assert snapshot["phase"] == "active" and snapshot["name"] == name
+    print("OK duplex invitation, consent and paired restart")
+    # An authenticated QUOTA notification must not permanently block SUB.
+    for op in network.operators.values():
+        mailbox = next(iter(op.queues.values()))
+        marker = secrets.token_bytes(24)
+        payload = b"QUOTA " + int(time.time()).to_bytes(8, "big")
+        wrapped = mailbox.wrap.encrypt(pad(payload, 16066), marker).ciphertext
+        mailbox.pending.append((marker, b"MSG " + short(marker) + wrapped))
+        mailbox.ready.set()
+    network.drop_ack = True
+    quota = b.receive()
+    assert quota == b.receive()
+    a.receive()
+    assert not a.rows() and not b.rows()
+    print("OK invalid name rejected before NEW and quota redelivery acknowledged")
+    text, answer = "Olá, recebes? 👋", "Sim, recebido!"
+    b.close()
+    a.call("enqueue", text=text)
+    assert a.rows() == [(text, 1)]
+    network.drop_pres = True
+    a.call("flush", expect=-8)
+    a.close()
+    a.open()
+    assert a.rows() == [(text, 3)]
+    assert a.call("flush") == 1
+    assert a.rows() == [(text, 5)]
+    b.open()
+    network.drop_ack = True
+    first = b.receive()
+    assert b.rows() == [(text, 0)]
+    assert b.receive() == first
+    # The retry is a distinct broker message containing the same agent packet.
+    assert b.receive() != first
+    assert b.rows() == [(text, 0)]
+    assert b.call("flush") == 1
+    assert b.call("flush") == 0
+    a.receive()
+    assert a.rows() == [(text, 6)]
+    print("OK offline recipient, lost PRES + ACK, replay and one delivery receipt")
+    # Subscribe to the empty queue. The next message has no correlation.
+    a.call("poll")
+    b.call("enqueue", text=answer)
+    assert b.call("flush") == 1
+    a.call("poll")
+    network.acked.get(timeout=5)
+    a.call("poll")  # consume the correlated OK for the ACK
+    assert a.rows() == [(text, 6), (answer, 0)]
+    assert a.call("flush") == 1
+    b.receive()
+    assert b.rows() == [(text, 0), (answer, 6)]
+    for op in network.operators.values():
+        assert len(op.queues) == 2 and not any(q.pending for q in op.queues.values())
+    print("OK asynchronous encrypted reply and receipt through distinct synthetic relays")
+    assert b.dll.xau_v3_route(b.handle, 0, 0) == 0
+    b.call("poll", expect=-9)
+    assert b.rows() == [(text, 0), (answer, 6)]
+    print("OK network disabled after route revocation; history available locally")
+
+
+def main():
+    if not __debug__:
+        raise RuntimeError("Run without -O so test assertions are enabled")
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("library")
+    parser.add_argument("--windows-dll-directory", type=pathlib.Path)
+    args = parser.parse_args()
+    if args.windows_dll_directory:
+        with os.add_dll_directory(args.windows_dll_directory.resolve(strict=True)):
+            dll = load(args.library)
+    else:
+        dll = load(args.library)
+    with tempfile.TemporaryDirectory() as root, Network() as network:
+        thread = threading.Thread(target=network.serve_forever)
+        thread.start()
+        devices = []
+        try:
+            for i in range(2):
+                devices.append(Device(dll, network, pathlib.Path(root) / str(i), i))
+            exercise(*devices, network)
+        finally:
+            for device in devices:
+                device.close()
+            network.shutdown()
+            thread.join()
+            network.check()
+
+
+if __name__ == "__main__":
+    main()
