@@ -80,13 +80,15 @@ fn connect(s: &Session, case: Case) -> Result<(Route, Sender, PKey<Private>)> {
     let leaf = certificate(&leaf_key, Some((&issuer, signing)), 3);
     let server = PKey::generate_x25519().unwrap();
     let spki = public(&server).unwrap();
-    let mut signed = vec![0x30, 0x81, 168];
-    signed.extend(spki);
+    let mut object = vec![0x30, 44];
+    object.extend(spki);
+    let mut signed = vec![0x30, 0x81, 170];
+    signed.extend(&object);
     signed.extend([0x30, 5, 6, 3, 0x2b, 0x65, 0x71, 3, 115, 0]);
     signed.extend(
         Signer::new_without_digest(&leaf_key)
             .unwrap()
-            .sign_oneshot_to_vec(&spki)
+            .sign_oneshot_to_vec(&object)
             .unwrap(),
     );
     if case == Case::InvalidSignature {

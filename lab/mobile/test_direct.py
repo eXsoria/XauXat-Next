@@ -116,9 +116,9 @@ class Operator:
         self.queues = {}
 
     def identity(self, key):
-        der = spki(key)
+        der = b"\x30\x2c" + spki(key)
         signature = self.signing.sign(der)
-        signed = b"\x30\x76" + der + bytes.fromhex("300506032b6570034100") + signature
+        signed = b"\x30\x78" + der + bytes.fromhex("300506032b6570034100") + signature
         return self.chain + large(signed)
 
     def entry(self):

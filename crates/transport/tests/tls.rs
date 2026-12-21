@@ -225,13 +225,15 @@ fn check(case: Case) {
         header.push(2);
         let ephemeral = PKey::generate_x25519().unwrap();
         let spki = ephemeral.public_key_to_der().unwrap();
-        let mut signed = vec![0x30, 118];
-        signed.extend(&spki);
+        let mut object = vec![0x30, 44];
+        object.extend(&spki);
+        let mut signed = vec![0x30, 120];
+        signed.extend(&object);
         signed.extend([0x30, 5, 6, 3, 0x2b, 0x65, 0x70, 3, 65, 0]);
         signed.extend(
             Signer::new_without_digest(&key)
                 .unwrap()
-                .sign_oneshot_to_vec(&spki)
+                .sign_oneshot_to_vec(&object)
                 .unwrap(),
         );
         if case == Case::WrongSignature {
