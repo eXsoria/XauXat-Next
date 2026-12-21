@@ -297,16 +297,16 @@ struct ExternalInviteView: View {
     let link: DemoInviteLink
     @ObservedObject private var account = AccountSession.shared
     @Environment(\.scenePhase) private var phase
-    @State private var result: String?
 
     @ViewBuilder var body: some View {
         if phase == .active, account.pendingInvite?.id == link.id,
            link.matches(profile: account.currentID, alternate: account.alternate, locked: account.locked) {
+            let result = account.pendingInvite?.result
             let invite = account.invitation(link)
             if let invite, invite.refusal(at: Date()) == nil, result == nil {
                 InviteDecision(invite: invite) { code in
                     guard phase == .active else { return }
-                    result = account.acceptInvite(link, code: code)
+                    account.acceptInvite(link, code: code)
                 } refuse: {
                     account.cancelInvite(link)
                 }

@@ -423,6 +423,17 @@ func testDemoInviteLinks() {
     inbox.threads[group].isLocked = false
     precondition(resolve(inbox, owner, false, false)?.id == invite.id)
     precondition(inbox.peopleInvites[0].uses == 0)
+    precondition(inbox.createAccess(groupID: "trilhos", incognito: false, limit: 3, batch: false,
+                                    expiry: nil, protected: false))
+    let multi = inbox.peopleInvites[0]
+    var request = parse(multi.demoLink)!
+    for _ in 0..<2 {
+        request.accept(in: &inbox, code: "", profile: owner, alternate: false, locked: false)
+    }
+    precondition(inbox.peopleInvites[0].uses == 1 && request.result != nil)
+    var next = parse(multi.demoLink)!
+    next.accept(in: &inbox, code: "", profile: owner, alternate: false, locked: false)
+    precondition(inbox.peopleInvites[0].uses == 2)
     precondition(inbox.acceptAccess(link.inviteID, code: "") != nil)
     precondition(inbox.acceptAccess(link.inviteID, code: invite.code!) == nil)
     precondition(inbox.acceptAccess(link.inviteID, code: invite.code!) != nil)
