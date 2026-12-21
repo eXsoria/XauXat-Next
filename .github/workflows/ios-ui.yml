@@ -18,6 +18,9 @@ jobs:
           swiftc --version
           find ios/XauXatNext ios/XauXatNextUITests -name '*.swift' -print0 | xargs -0 swiftc -parse
           swiftc ios/XauXatNext/DemoInbox.swift ios/XauXatNext/DemoAccess.swift ios/Tests/main.swift -o "$RUNNER_TEMP/demo"
+          swiftc -parse ios/Share/*.swift
+          swiftc ios/Share/ShareSelection.swift ios/ShareTests/main.swift -o "$RUNNER_TEMP/share"
+          "$RUNNER_TEMP/share"
           "$RUNNER_TEMP/demo"
 
   iphone:
@@ -34,6 +37,9 @@ jobs:
           xcodebuild -project XauXatNext.xcodeproj -scheme XauXatNext -configuration Debug \
             -destination 'generic/platform=iOS Simulator' -derivedDataPath "$RUNNER_TEMP/DerivedData" \
             build-for-testing
+          plugin="$RUNNER_TEMP/DerivedData/Build/Products/Debug-iphonesimulator/XauXatNext.app/PlugIns/Share.appex"
+          test -x "$plugin/Share"
+          test "$(plutil -extract NSExtension.NSExtensionPrincipalClass raw -o - "$plugin/Info.plist")" = Share.ShareViewController
       - name: Abrir no iPhone e testar a navegação
         working-directory: ios
         run: |
