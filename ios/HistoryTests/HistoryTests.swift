@@ -80,4 +80,50 @@ final class HistoryTests: XCTestCase {
         let rows = try await history.messages()
         XCTAssertTrue(rows.isEmpty)
     }
+
+    @MainActor
+    func testInterruptedAfterPublicationRetiresPendingKeyBeforeReadOrEnqueue() async throws {
+        for enqueueFirst in [false, true] {
+            let environment = UUID(), profile = UUID(), conversation = UUID()
+            let scope = HistoryScope(environment: environment, profile: profile, conversation: conversation)
+            let root = try scope.directory()
+            let current = root.appendingPathComponent("current")
+            defer {
+                SecItemDelete(scope.query as CFDictionary)
+                try? FileManager.default.removeItem(at: root)
+            }
+            let initial = XauHistory(environment: environment, profile: profile, conversation: conversation)
+            try initial.unlock()
+            try await initial.create()
+            initial.lock()
+            let original = try scope.loadKey()
+            // Reproduce the exact durable state after publishing current and
+            // before updating the marker. Keep the actual key and ciphertext.
+            let pending = [kSecAttrGeneric as String: Data([0])]
+            guard SecItemUpdate(scope.query as CFDictionary, pending as CFDictionary) == errSecSuccess else {
+                return XCTFail("could not stage the interrupted creation")
+            }
+            let reopened = XauHistory(environment: environment, profile: profile, conversation: conversation)
+            try reopened.unlock()
+            if enqueueFirst {
+                try await reopened.enqueue("Teste após reinício")
+            } else {
+                let rows = try await reopened.messages()
+                XCTAssertTrue(rows.isEmpty)
+            }
+            var attributes = scope.query
+            attributes[kSecReturnAttributes as String] = true
+            var item: CFTypeRef?
+            XCTAssertEqual(SecItemCopyMatching(attributes as CFDictionary, &item), errSecSuccess)
+            let record = try XCTUnwrap(item as? [String: Any])
+            XCTAssertEqual(record[kSecAttrGeneric as String] as? Data, Data([1]))
+            try FileManager.default.removeItem(at: current)
+            do {
+                try await reopened.create()
+                XCTFail("recreated a previously authenticated history after losing its file")
+            } catch XauHistory.Failure.exists {}
+            XCTAssertFalse(FileManager.default.fileExists(atPath: current.path))
+            XCTAssertTrue(try scope.loadKey() == original)
+        }
+    }
 }

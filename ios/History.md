@@ -23,4 +23,6 @@ O chamador deve manter três UUIDs estáveis para ambiente, perfil e conversa. C
 
 O identificador do Keychain e da pasta é o resumo dos três UUIDs. Uma chave aleatória por âmbito fica no Keychain com `WhenUnlockedThisDeviceOnly` e sincronização desativada. Uma criação interrompida antes da publicação do primeiro ficheiro permite retomar a criação explícita com a mesma chave pendente. Se já existir histórico, nunca o recriar por falha de abertura. Perante `refreshRequired`, desbloquear e reler antes de tomar decisões. Não repetir automaticamente o envio.
 
+Se a criação for interrompida entre a publicação de `current` e a atualização do Keychain, a primeira reabertura autenticada confirma o marcador antes de ler ou enfileirar texto. Se a atualização falhar, a operação é recusada. Depois da confirmação, perder o ficheiro não permite criar um histórico vazio com a mesma chave.
+
 Um ator de trabalho serializa a abertura e fecha o registo Rust após cada operação. Perder o primeiro plano ou a disponibilidade dos dados protegidos revoga o acesso. Uma escrita já iniciada pode terminar. O chamador deve invocar `lock()` ao mudar de identidade e remover as próprias cópias de texto, inclusive ao suspender. Esta alteração introduz o adaptador e os testes. O compositor de demonstração continua a usar o seu próprio modelo até à integração posterior.

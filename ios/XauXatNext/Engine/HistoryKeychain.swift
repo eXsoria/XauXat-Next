@@ -110,6 +110,18 @@ struct HistoryScope: Sendable {
     }
 
     func finishCreation() throws {
+        // Only after Rust authenticated current. A crash may have left the
+        // pending marker in place after the initial file was published.
+        var metadata = query
+        metadata[kSecReturnAttributes as String] = true
+        var item: CFTypeRef?
+        guard SecItemCopyMatching(metadata as CFDictionary, &item) == errSecSuccess,
+              let record = item as? [String: Any],
+              let marker = record[kSecAttrGeneric as String] as? Data else {
+            throw XauHistory.Failure.refreshRequired
+        }
+        if marker == Data([1]) { return }
+        guard marker == Data([0]) else { throw XauHistory.Failure.refreshRequired }
         let attrs = [kSecAttrGeneric as String: Data([1])]
         guard SecItemUpdate(query as CFDictionary, attrs as CFDictionary) == errSecSuccess else {
             throw XauHistory.Failure.refreshRequired

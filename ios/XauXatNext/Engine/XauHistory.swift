@@ -151,10 +151,13 @@ private actor HistoryWorker {
         guard handle > 0 else { throw Failure(code: handle) }
         defer { _ = xau_v2_close(handle) }
 
+        // Finish a previously interrupted creation before exposing any rows
+        // or allowing the first write. This also covers a direct enqueue on
+        // restart without an intervening read.
+        try protectCurrent(in: directory)
+        try scope.finishCreation()
         switch action {
         case .create:
-            try protectCurrent(in: directory)
-            try scope.finishCreation()
             return []
         case .enqueue(let text):
             let utf8 = Array(text.utf8)
@@ -164,7 +167,6 @@ private actor HistoryWorker {
             try protectCurrent(in: directory)
             return []
         case .read:
-            try protectCurrent(in: directory)
             return try read(handle, token: token)
         }
     }
