@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import sys
 import tempfile
 import time
 
@@ -40,7 +41,7 @@ def isolate(name, content):
     return content, expected
 
 
-def measure(repo, inventory_only):
+def measure(repo, inventory_only, foundation_only):
     home = source(repo, "Views/XauXatHomeView.swift")
     metrics = {
         "lines": len(home.splitlines()),
@@ -51,7 +52,15 @@ def measure(repo, inventory_only):
     }
     print("XauXatHomeView", metrics)
     print("candidate | imported | lines | extraction ms | compilation ms | examples ms")
+    compiler = ["swiftc"]
+    env = os.environ.copy()
+    if sys.platform == "darwin":
+        compiler.insert(0, "xcrun")
+        env["MACOSX_DEPLOYMENT_TARGET"] = "14.0"
+    executed = 0
     for name, path in CANDIDATES.items():
+        if foundation_only and name == "waveform":
+            continue
         start = time.perf_counter()
         code, dependency = isolate(name, source(repo, path))
         extracted = time.perf_counter()
@@ -62,21 +71,27 @@ def measure(repo, inventory_only):
                 (work / "Candidate.swift").write_text(code, encoding="utf-8")
                 (work / "main.swift").write_bytes((ROOT / f"{name}.swift").read_bytes())
                 before = time.perf_counter()
-                subprocess.run(["xcrun", "swiftc", "-swift-version", "5", "-Onone",
+                subprocess.run([*compiler, "-swift-version", "5", "-Onone",
                                 "Candidate.swift", "main.swift", "-o", "probe"],
-                               cwd=work, check=True, timeout=180,
-                               env={**os.environ, "MACOSX_DEPLOYMENT_TARGET": "14.0"})
+                               cwd=work, check=True, timeout=180, env=env)
                 built = time.perf_counter()
                 subprocess.run([work / "probe"], cwd=work, check=True, timeout=20)
+                executed += 1
                 timing = [round((built - before) * 1000), round((time.perf_counter() - built) * 1000)]
         print(name, dependency, len(code.splitlines()), round((extracted-start)*1000, 1),
               *timing, sep=" | ", flush=True)
-    print("Inventory only" if inventory_only else "All five independent probes passed")
+    if inventory_only:
+        print("Inventory only")
+    elif executed != (4 if foundation_only else 5):
+        raise RuntimeError("Missing extraction probe")
+    else:
+        print(f"{executed} independent probes passed")
 
 
 if __name__ == "__main__":
     parser = ArgumentParser()
     parser.add_argument("reference", type=Path)
     parser.add_argument("--inventory-only", action="store_true")
+    parser.add_argument("--foundation-only", action="store_true")
     args = parser.parse_args()
-    measure(args.reference.resolve(), args.inventory_only)
+    measure(args.reference.resolve(), args.inventory_only, args.foundation_only)

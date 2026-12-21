@@ -4,14 +4,15 @@
 
 ## Reproduzir
 
-Usar uma cópia local de [eXsoria/XauXat](https://github.com/eXsoria/XauXat/tree/141caa446145ad76b45135fc78409b5c1901362a) que contenha o commit `141caa446145ad76b45135fc78409b5c1901362a`. O script ignora a branch ativa e usa sempre o objeto Git da revisão indicada. Instalar Python 3 e Git. Para compilar os exemplos é necessário macOS 14 ou superior e Xcode com SwiftUI.
+Usar uma cópia local de [eXsoria/XauXat](https://github.com/eXsoria/XauXat/tree/141caa446145ad76b45135fc78409b5c1901362a) que contenha o commit `141caa446145ad76b45135fc78409b5c1901362a`. O script ignora a branch ativa e usa sempre o objeto Git da revisão indicada. Instalar Python 3 e Git. As quatro sondas Foundation usam Swift 6 no Linux ou macOS. O ensaio adicional de renderização requer macOS 14 ou superior e Xcode com SwiftUI.
 
 ```sh
 python3 -B lab/extraction/run.py /caminho/XauXat --inventory-only
+python3 -B lab/extraction/run.py /caminho/XauXat --foundation-only
 python3 -B lab/extraction/run.py /caminho/XauXat
 ```
 
-O [workflow macOS](../../.github/workflows/extraction.yml) faz a segunda verificação. A primeira apenas confirma extração e dependências explícitas. Qualquer divergência das condições testadas falha o processo. Cada compilação usa só o candidato e o respetivo exemplo. A extração inclui o tempo de invocar Git e ler o ficheiro. As medidas variam com o cache do compilador. Não representam velocidade de desenvolvimento nem prazos de integração.
+O [workflow](../../.github/workflows/extraction.yml) executa o segundo comando em Ubuntu e o terceiro em macOS. Ambos compilam o mesmo código Swift para PIN, convites, entrega e gravação. Só o macOS valida a forma de onda. O primeiro comando apenas confirma extração e dependências explícitas. Qualquer divergência das condições testadas falha o processo. Cada compilação usa só o candidato e o respetivo exemplo. A extração inclui o tempo de invocar Git e ler o ficheiro. As medidas variam com o cache do compilador. Não representam velocidade de desenvolvimento nem prazos de integração.
 
 ## Decisões por candidato
 
@@ -37,7 +38,7 @@ Na referência da issue 2 há 29 percursos que citam diretamente este ficheiro, 
 
 ## Medições
 
-Uma execução local em Windows, em milissegundos, com `--inventory-only`. A medição do Swift pertence ao executor macOS do workflow.
+Uma execução local em Windows, em milissegundos, com `--inventory-only`. A medição da compilação e execução dos exemplos Swift consta do registo de cada executor do workflow.
 
 | Candidato | Linhas isoladas | Extração local |
 |---|---:|---:|

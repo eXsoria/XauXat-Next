@@ -8,7 +8,11 @@ permissions:
 
 jobs:
   candidates:
-    runs-on: macos-26-intel
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-26-intel]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -23,7 +27,13 @@ jobs:
           sparse-checkout: |
             apps/ios/Shared/Model
             apps/ios/Shared/Views/Chat/ComposeMessage
-      - name: Compilar e executar cinco sondas em diretórios temporários
+      - name: Verificar as quatro sondas Foundation
+        if: runner.os == 'Linux'
+        run: |
+          swiftc --version
+          python3 -B lab/extraction/run.py reference --foundation-only
+      - name: Verificar as quatro sondas Foundation e a vista SwiftUI
+        if: runner.os == 'macOS'
         run: |
           xcrun swiftc --version
           python3 -B lab/extraction/run.py reference
