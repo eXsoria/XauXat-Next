@@ -1,4 +1,4 @@
-//! Fail-closed admission and a SOCKS5 laboratory probe.
+//! Fail-closed admission, private SOCKS5 tunnels and a laboratory probe.
 //! A pending request does not confer permission to access the network.
 
 #![forbid(unsafe_code)]
@@ -6,6 +6,8 @@
 pub mod recovery;
 pub mod smp;
 mod socks;
+mod tunnel;
+pub use tunnel::{Dial, DialResult, Tunnel};
 
 use std::io::{self, Read, Write};
 use std::net::{Ipv4Addr, SocketAddrV4};
@@ -37,7 +39,7 @@ enum Route {
     #[default]
     Blocked,
     Checking(Arc<()>),
-    Ready(u16),
+    Ready(tunnel::Listener),
 }
 
 /// Per-process state, driven by a single owner serializing platform events.
@@ -55,6 +57,7 @@ pub enum Blocked {
     Unavailable,
     StaleValidation,
     InvalidDestination,
+    DestinationFailed,
     ProxyFailed,
 }
 
@@ -105,7 +108,7 @@ impl TorGate {
         }
         // Port 1 is the legacy closed-route sentinel.
         if let Some(port @ 2..) = verified_port {
-            self.route = Route::Ready(port);
+            self.route = Route::Ready(tunnel::Listener::new(port));
             Ok(())
         } else {
             self.invalidate();
@@ -126,18 +129,18 @@ impl TorGate {
         match request.service {
             Service::Smp | Service::Xftp | Service::Ntf => {}
         }
-        let Route::Ready(proxy_port) = self.route else {
-            return Err(Blocked::Unavailable);
-        };
+        let proxy_port = self.listener()?.port;
         if !socks::onion_shape(onion) || port == 0 {
             return Err(Blocked::InvalidDestination);
         }
         let local = SocketAddrV4::new(Ipv4Addr::LOCALHOST, proxy_port);
-        open_local(local)
-            .and_then(|mut stream| socks::connect(&mut stream, onion, port))
-            .map_err(|_| {
+        match open_local(local).and_then(|mut stream| socks::connect(&mut stream, onion, port)) {
+            Ok(socks::Reply::Connected) => Ok(()),
+            Ok(socks::Reply::DestinationFailed) => Err(Blocked::DestinationFailed),
+            Err(_) => {
                 self.invalidate();
-                Blocked::ProxyFailed
-            })
+                Err(Blocked::ProxyFailed)
+            }
+        }
     }
 }
