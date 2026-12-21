@@ -1,0 +1,14 @@
+# Encaminhamento privado SMP
+
+#11, #55 · P02, P03, P05. O módulo `smp::relay::provider` funciona com `smp-tls` e uma sessão v23 estabelecida por Tor com o proxy. O destino da fila tem uma identidade distinta. O módulo não abre sockets.
+
+1. Obter o router de destino validado e a credencial do proxy, se existir. Criar `Pending::start` e enviar `request()` pela ligação ao proxy. A resposta PKEY deve corresponder ao pedido.
+2. Consumir a operação com `accept`. O fornecedor verifica a cadeia apresentada pelo destino, o resumo SHA-256 do emissor imediato fixado, a finalidade de servidor e a assinatura Ed25519 ou Ed448 da chave X25519. Usa uma lista de confiança isolada e exige a mesma ordem da cadeia validada. A autorização da rota termina com a sessão do proxy.
+3. Para uma fila de mensagens nova, usar `Route::secure` e enviar `Transfer::request`. Só depois de `Transfer::finish` confirmar SKEY enviar a confirmação pelo mesmo mecanismo com `Route::send`. O motor deve conservar o estado do remetente e da fila de saída até obter a confirmação de cada comando.
+4. Cada PFWD usa uma chave efémera própria, uma correlação aleatória e a transformação do nonce prevista na versão 23. Apenas uma resposta PRES autenticada e associada à operação, fila e sessão corretas confirma o comando. Uma falha nunca autoriza o acesso direto ao destino. A entrega ao destinatário continua dependente de um recibo de agente.
+
+## Evidência e limites
+
+Formato verificado contra [Client.hs](https://github.com/simplex-chat/simplexmq/blob/30d3edf0e272c2da0af64f83dce9b7d53a5f1eb2/src/Simplex/Messaging/Client.hs#L1130-L1154) e [Server.hs](https://github.com/simplex-chat/simplexmq/blob/30d3edf0e272c2da0af64f83dce9b7d53a5f1eb2/src/Simplex/Messaging/Server.hs#L2185-L2208).
+
+`cargo test --frozen -p xauxat-transport --features smp-tls --lib relay::provider` cobre uma cadeia de três certificados, assinatura Ed448 da chave do destino, comandos SKEY e SEND assinados, resposta cifrada do destino, rejeições, alteração do conteúdo e sessão errada. O destino e a ligação são sintéticos. Falta validação numa rede autorizada com proxy e destino reais.

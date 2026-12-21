@@ -1,0 +1,248 @@
+use super::*;
+use crate::smp::{INNER, padded, put_short, short, unpad};
+use openssl::{
+    asn1::{Asn1Integer, Asn1Time},
+    bn::BigNum,
+    hash::MessageDigest,
+    pkey::Private,
+    sign::{Signer, Verifier},
+    x509::{X509NameBuilder, extension::BasicConstraints},
+};
+use std::sync::Arc;
+use xauxat_domain::invitation::Queue;
+
+const BINDING: [u8; 32] = [43; 32];
+const QUEUE: [u8; 24] = [7; 24];
+fn session() -> Session {
+    Session {
+        id: Arc::new(()),
+        version: 23,
+        binding: vec![3; 32],
+        fingerprint: [1; 32],
+        hello: Vec::new(),
+    }
+}
+fn certificate(key: &PKey<Private>, issuer: Option<(&X509, &PKey<Private>)>, serial: u32) -> X509 {
+    let mut x = X509::builder().unwrap();
+    let mut name = X509NameBuilder::new().unwrap();
+    name.append_entry_by_text("CN", &format!("test-{serial}"))
+        .unwrap();
+    let name = name.build();
+    x.set_version(2).unwrap();
+    x.set_serial_number(&Asn1Integer::from_bn(&BigNum::from_u32(serial).unwrap()).unwrap())
+        .unwrap();
+    x.set_subject_name(&name).unwrap();
+    x.set_issuer_name(issuer.map_or(name.as_ref(), |(ca, _)| ca.subject_name()))
+        .unwrap();
+    x.set_pubkey(key).unwrap();
+    x.set_not_before(&Asn1Time::days_from_now(0).unwrap())
+        .unwrap();
+    x.set_not_after(&Asn1Time::days_from_now(1).unwrap())
+        .unwrap();
+    if serial != 3 {
+        x.append_extension(BasicConstraints::new().critical().ca().build().unwrap())
+            .unwrap()
+    }
+    x.sign(issuer.map_or(key, |(_, k)| k), MessageDigest::null())
+        .unwrap();
+    x.build()
+}
+
+fn reply(corr: &Correlation, entity: &[u8], body: &[u8], size: usize) -> Vec<u8> {
+    let mut frame = vec![0];
+    put_short(&mut frame, corr).unwrap();
+    put_short(&mut frame, entity).unwrap();
+    frame.extend(body);
+    let mut batch = vec![1];
+    batch.extend((frame.len() as u16).to_be_bytes());
+    batch.extend(frame);
+    padded(&batch, size).unwrap()
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Case {
+    Good,
+    WrongIssuer,
+    WrongPin,
+    InvalidSignature,
+}
+fn connect(s: &Session, case: Case) -> Result<(Route, Sender, PKey<Private>)> {
+    let root_key = PKey::generate_ed25519().unwrap();
+    let root = certificate(&root_key, None, 1);
+    let issuer_key = PKey::generate_ed25519().unwrap();
+    let issuer = certificate(&issuer_key, Some((&root, &root_key)), 2);
+    let leaf_key = PKey::generate_ed448().unwrap();
+    let signing = if case == Case::WrongIssuer {
+        &root_key
+    } else {
+        &issuer_key
+    };
+    let leaf = certificate(&leaf_key, Some((&issuer, signing)), 3);
+    let server = PKey::generate_x25519().unwrap();
+    let spki = public(&server).unwrap();
+    let mut signed = vec![0x30, 0x81, 168];
+    signed.extend(spki);
+    signed.extend([0x30, 5, 6, 3, 0x2b, 0x65, 0x71, 3, 115, 0]);
+    signed.extend(
+        Signer::new_without_digest(&leaf_key)
+            .unwrap()
+            .sign_oneshot_to_vec(&spki)
+            .unwrap(),
+    );
+    if case == Case::InvalidSignature {
+        *signed.last_mut().unwrap() ^= 1;
+    }
+    let pin = if case == Case::WrongPin {
+        &root
+    } else {
+        &issuer
+    };
+    let router = Router {
+        onion: "b".repeat(56) + ".onion",
+        port: 5223,
+        fingerprint: pin
+            .digest(MessageDigest::sha256())
+            .unwrap()
+            .as_ref()
+            .try_into()
+            .unwrap(),
+    };
+    let pending = Pending::start(s, &router, None)?;
+    let mut body = b"PKEY ".to_vec();
+    put_short(&mut body, &BINDING).unwrap();
+    body.extend(b"\x00\x17\x00\x17\x03");
+    for item in [
+        leaf.to_der().unwrap(),
+        issuer.to_der().unwrap(),
+        root.to_der().unwrap(),
+        signed,
+    ] {
+        body.extend((item.len() as u16).to_be_bytes());
+        body.extend(item);
+    }
+    let bytes = reply(&pending.request().correlation, &[], &body, INNER);
+    let route = pending.accept(&s.responses(&bytes)?[0])?;
+    let sender = Sender::new(&Queue {
+        router,
+        sender_id: QUEUE,
+        client_version: 4,
+        sender_can_secure: true,
+        recipient_spki: public(&PKey::generate_x25519().unwrap()).unwrap(),
+    })?;
+    Ok((route, sender, server))
+}
+
+// Synthetic destination decrypts the PFWD from the wire and returns a PRES
+// for the original correlation and queue. Nothing is sent outside the test.
+fn forward(server: &PKey<Private>, op: &Transfer, ack: &[u8]) -> (Vec<u8>, Vec<u8>, PublicKeyDer) {
+    let req = op.request();
+    let mut raw = req.encoded.as_slice();
+    assert!(short(&mut raw).unwrap().is_empty());
+    assert_eq!(short(&mut raw).unwrap(), req.correlation);
+    assert_eq!(short(&mut raw).unwrap(), BINDING);
+    let mut raw = raw.strip_prefix(b"PFWD \x00\x17").unwrap();
+    let ephemeral: PublicKeyDer = short(&mut raw).unwrap().try_into().unwrap();
+    let key = dh(server, &ephemeral).unwrap();
+    let cipher = XSalsa20Poly1305::new((&*key).into());
+    let mut nonce = req.correlation;
+    nonce[1] ^= 23;
+    let plain = cipher.decrypt(Nonce::from_slice(&nonce), raw).unwrap();
+    let batch = unpad(&plain, 16226).unwrap().to_vec();
+    assert_eq!(batch[0], 1);
+    assert_eq!(
+        u16::from_be_bytes(batch[1..3].try_into().unwrap()) as usize,
+        batch.len() - 3
+    );
+    let mut body = b"PRES 1".to_vec();
+    let nonce = random().unwrap();
+    body.extend(nonce);
+    let inner = reply(&req.correlation, &QUEUE, ack, 16226);
+    body.extend(
+        cipher
+            .encrypt(Nonce::from_slice(&nonce), inner.as_slice())
+            .unwrap(),
+    );
+    (
+        reply(&req.correlation, &BINDING, &body, INNER),
+        batch,
+        ephemeral,
+    )
+}
+fn verify_sender<'a>(batch: &'a [u8], auth: &[u8]) -> &'a [u8] {
+    let mut raw = &batch[3..];
+    let sig = short(&mut raw).unwrap();
+    let mut raw = raw.strip_prefix(b"0").unwrap();
+    let mut signed = vec![32];
+    signed.extend(BINDING);
+    signed.extend(raw);
+    let key = PKey::public_key_from_der(auth).unwrap();
+    assert!(
+        Verifier::new_without_digest(&key)
+            .unwrap()
+            .verify_oneshot(sig, &signed)
+            .unwrap()
+    );
+    assert_eq!(short(&mut raw).unwrap().len(), 24);
+    assert_eq!(short(&mut raw).unwrap(), QUEUE);
+    raw
+}
+
+#[test]
+fn signed_destination_then_one_fresh_exchange_per_skey_and_send() {
+    let s = session();
+    let (route, sender, server) = connect(&s, Case::Good).unwrap();
+    let op = route.secure(&s, &sender).unwrap();
+    let (bytes, batch, key1) = forward(&server, &op, b"OK");
+    let auth = &batch[batch.len() - 44..];
+    assert_eq!(
+        verify_sender(&batch, auth)
+            .strip_prefix(b"SKEY \x2c")
+            .unwrap(),
+        auth
+    );
+    op.finish(&s, &s.responses(&bytes).unwrap()[0]).unwrap();
+
+    let msg = sender.seal_confirmation(b"hello").unwrap();
+    let op = route.send(&s, &sender, &msg, false).unwrap();
+    let (bytes, next, key2) = forward(&server, &op, b"OK");
+    assert_ne!(key1, key2);
+    assert_eq!(
+        verify_sender(&next, auth)
+            .strip_prefix(b"SEND F ")
+            .unwrap()
+            .len(),
+        15992
+    );
+    op.finish(&s, &s.responses(&bytes).unwrap()[0]).unwrap();
+}
+#[test]
+fn rejects_other_issuer_path_or_incorrect_signature() {
+    for case in [Case::WrongPin, Case::WrongIssuer, Case::InvalidSignature] {
+        assert!(matches!(
+            connect(&session(), case),
+            Err(Error::Authentication)
+        ));
+    }
+}
+#[test]
+fn distinguish_command_rejection_from_unauthenticated_response() {
+    let s = session();
+    let (route, sender, server) = connect(&s, Case::Good).unwrap();
+    assert!(matches!(
+        route.secure(&session(), &sender),
+        Err(Error::BindingMismatch)
+    ));
+    let op = route.secure(&s, &sender).unwrap();
+    let (bytes, _, _) = forward(&server, &op, b"ERR AUTH");
+    assert_eq!(
+        op.finish(&s, &s.responses(&bytes).unwrap()[0]),
+        Err(Error::DestinationRejected)
+    );
+    let op = route.secure(&s, &sender).unwrap();
+    let (mut bytes, _, _) = forward(&server, &op, b"OK");
+    bytes[150] ^= 1;
+    assert_eq!(
+        op.finish(&s, &s.responses(&bytes).unwrap()[0]),
+        Err(Error::Authentication)
+    );
+}

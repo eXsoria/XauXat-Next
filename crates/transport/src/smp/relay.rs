@@ -1,5 +1,7 @@
 //! SMP v23 forwarding for a non-service client. The proxy and destination
-//! are distinct. All cryptographic operations belong to the external provider.
+//! are distinct. The smp-tls feature supplies the authenticated provider.
+#[cfg(feature = "smp-tls")]
+pub mod provider;
 use super::{
     Authorization, Correlation, Error, Event, PublicKeyDer, Request, Response, Result,
     RouterIdentity, SenderCommand, Session, command::Kind, proxy_payload, put_short, read_identity,
