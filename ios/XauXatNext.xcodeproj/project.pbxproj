@@ -305,7 +305,8 @@
         OTHER_LDFLAGS = ("$(inherited)", "$(DERIVED_FILE_DIR)/libxauxat_api.a", );
         GENERATE_INFOPLIST_FILE = YES;
         PRODUCT_NAME = "$(TARGET_NAME)";
-        PRODUCT_BUNDLE_IDENTIFIER = pt.exsoria.xauxat.next.demo;
+        XAU_APP_ID = pt.exsoria.xauxat.next.demo;
+        PRODUCT_BUNDLE_IDENTIFIER = "$(XAU_APP_ID)";
         CURRENT_PROJECT_VERSION = 1;
         MARKETING_VERSION = 2.0;
         CODE_SIGN_STYLE = Automatic;
@@ -414,7 +415,8 @@
         INFOPLIST_FILE = "Share-Info.plist";
         INFOPLIST_KEY_CFBundleDisplayName = "XauXat Next";
         PRODUCT_NAME = "$(TARGET_NAME)";
-        PRODUCT_BUNDLE_IDENTIFIER = pt.exsoria.xauxat.next.demo.share;
+        XAU_SHARE_ID = pt.exsoria.xauxat.next.demo.share;
+        PRODUCT_BUNDLE_IDENTIFIER = "$(XAU_SHARE_ID)";
         CURRENT_PROJECT_VERSION = 1;
         MARKETING_VERSION = 2.0;
         SKIP_INSTALL = YES;

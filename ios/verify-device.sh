@@ -1,21 +1,51 @@
 #!/bin/bash
-# Unsigned device archive only. Never contacts App Store Connect or a relay.
+# Unsigned by default. Local signing is explicit and never exports or uploads.
 set -euo pipefail
-if [[ $# != 1 || -z "$1" ]]; then
-    echo "Provide a new output directory outside the checkout" >&2
+if [[ $# != 1 && ( $# != 6 || ${2:-} != --candidate ) ]] || [[ -z "${1:-}" ]]; then
+    echo "Usage: bash ios/verify-device.sh OUTPUT [--candidate TEAM APP_ID SHARE_ID BUILD]" >&2
     exit 1
+fi
+flags=(CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO)
+if [[ $# == 6 ]]; then
+    id='^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$'
+    if [[ ! $3 =~ ^[A-Z0-9]{10}$ || ! $4 =~ $id || ! $5 =~ $id ||
+          $5 != "$4".* || $4 == pt.exsoria.xauxat.next.demo || ! $6 =~ ^[1-9][0-9]{0,3}$ ]]; then
+        echo "Check the Apple team, registered bundle IDs and build number" >&2
+        exit 1
+    fi
+    flags=("DEVELOPMENT_TEAM=$3" "XAU_APP_ID=$4" "XAU_SHARE_ID=$5" "CURRENT_PROJECT_VERSION=$6"
+           CODE_SIGNING_ALLOWED=YES CODE_SIGNING_REQUIRED=YES)
 fi
 mkdir -p "$1"
 out=$(cd "$1" && pwd -P)
 cd "$(dirname "$0")"
 archive="$out/XauXatNext.xcarchive"
-if [[ -e "$archive" ]]; then
+root=$(cd .. && pwd -P)
+if [[ -e "$archive" || -e "$out/DerivedData" || "$out" == "$root" || "$out" == "$root"/* ]]; then
     echo "Choose a new archive directory" >&2
     exit 1
 fi
+require_clean() {
+    local changes
+    changes=$(git status --porcelain --untracked-files=normal)
+    if [[ -n "$changes" ]]; then
+        echo "Use a clean checkout of the reviewed revision" >&2
+        exit 1
+    fi
+}
+if [[ $# == 6 ]]; then
+    revision=$(git rev-parse HEAD)
+    require_clean
+    for file in XauAccess.json XauOperators.json; do
+        if [[ ! -s XauXatNext/$file || -L XauXatNext/$file ]]; then
+            echo "Missing reviewed build inputs" >&2
+            exit 1
+        fi
+    done
+fi
 xcodebuild -project XauXatNext.xcodeproj -scheme XauXatNext -configuration Release \
     -destination 'generic/platform=iOS' -derivedDataPath "$out/DerivedData" \
-    -archivePath "$archive" CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO archive
+    -archivePath "$archive" "${flags[@]}" archive
 app="$archive/Products/Applications/XauXatNext.app"
 share="$app/PlugIns/Share.appex"
 for item in "$app" "$share"; do
@@ -30,10 +60,24 @@ plutil -lint "$app/PrivacyInfo.xcprivacy"
 test -s "$app/TorNotices.txt"
 xcrun lipo "$app/Frameworks/TorRuntime.framework/TorRuntime" -verify_arch arm64
 xcrun otool -L "$app/XauXatNext" | grep -F 'TorRuntime.framework/TorRuntime'
-if [[ -e "$app/XauOperators.json" || -e "$app/XauAccess.json" ]]; then
-    test -z "$(git status --porcelain --untracked-files=normal)"
-    python3 ../ci/check_ios_access.py "$app" --commit "$(git rev-parse HEAD)"
+if [[ $# == 6 || -e "$app/XauOperators.json" || -e "$app/XauAccess.json" ]]; then
+    require_clean
+    python3 -B ../ci/check_ios_access.py "$app" --commit "$(git rev-parse HEAD)"
+    cmp -s XauXatNext/XauOperators.json "$app/XauOperators.json"
+    cmp -s XauXatNext/XauAccess.json "$app/XauAccess.json"
 else
     echo "No network configuration packaged. Offline validation only."
 fi
-echo "Unsigned arm64 archive checked. No signing or distribution performed."
+if [[ $# == 6 ]]; then
+    test "$(git rev-parse HEAD)" = "$revision"
+    test "$(plutil -extract CFBundleIdentifier raw -o - "$app/Info.plist")" = "$4"
+    test "$(plutil -extract CFBundleIdentifier raw -o - "$share/Info.plist")" = "$5"
+    test "$(plutil -extract CFBundleVersion raw -o - "$app/Info.plist")" = "$6"
+    for item in "$share" "$app"; do
+        codesign --verify --strict --deep "$item"
+        codesign -dv --verbose=4 "$item" 2>&1 | grep -Fx "TeamIdentifier=$3"
+    done
+    echo "Local signed archive checked. Apple validation and distribution are separate."
+else
+    echo "Unsigned arm64 archive checked. No signing or distribution performed."
+fi
