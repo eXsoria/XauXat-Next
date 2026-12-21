@@ -3,6 +3,7 @@ name = "xauxat-transport"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
+license.workspace = true
 
 [dependencies]
 openssl = { version = "0.10.83", features = ["vendored"], optional = true }

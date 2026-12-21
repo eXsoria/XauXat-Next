@@ -3,6 +3,7 @@ name = "xauxat-storage"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
+license.workspace = true
 
 [dependencies]
 xauxat-domain.workspace = true

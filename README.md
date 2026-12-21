@@ -14,7 +14,13 @@ Num perfil novo, aceitar as condições dos operadores, estabelecer uma ligaçã
 - Usamos os protocolos e os servidores de mensagens e ficheiros da rede SimpleX, incluindo os operadores SimpleX e Flux. Não vamos criar uma rede nem servidores SMP ou XFTP da Exsoria.
 - Mantemos a VPS de notificações iOS já existente. O áudio de chamadas usa relays WebRTC e é testado separadamente.
 - Preservamos as funcionalidades ativas do XauXat, incluindo as exclusivas. Uma limitação num cliente externo deve ser explícita.
-- O desenvolvimento é privado. O cliente destina-se a distribuição open source, com verificação de licenças e das condições dos operadores antes do uso aplicável. Nenhuma publicação está autorizada por este plano.
+- Antes de ativar a rede ou entregar uma build, validamos as [condições dos operadores e as fontes dessa versão](docs/LICENCAS.md).
+
+## Licença e código-fonte
+
+O código do XauXat Next está disponível neste repositório público sob a [GNU Affero General Public License, versão 3](LICENSE) (`AGPL-3.0-only`). As dependências e os componentes de terceiros mantêm os respetivos avisos e licenças. A licença do código não concede direitos sobre marcas, logótipos ou recursos gráficos. Consultar a [proveniência e os avisos de iOS](ios/NOTICE.md).
+
+Para obter as fontes de uma build iOS configurada, escolher **Consultar o código desta versão** antes de aceitar os termos ou **Código desta versão** no menu da conversa por convite. O endereço identifica a [revisão exata da build](ios/Prototype.md).
 
 ## Guia de trabalho
 
