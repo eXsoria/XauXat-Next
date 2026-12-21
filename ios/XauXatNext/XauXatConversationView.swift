@@ -576,7 +576,7 @@ struct XauXatConversationView: View {
                 }
                 .disabled(draft.allSatisfy { $0.isWhitespace })
                 .accessibilityLabel(thread.isVault ? "Guardar nota local" : "Simular envio")
-                .accessibilityIdentifier("send")
+                .accessibilityIdentifier("composer.send")
             }
         }
         .padding(.horizontal, 10)

@@ -20,7 +20,16 @@ final class XauXatNextUITests: XCTestCase {
         }
         func tab(_ id: String, _ label: String) {
             let item = app.tabBars.buttons[label]
-            if item.exists { item.tap() } else { tap("xauxat.tab.\(id)") }
+            guard item.exists else { tap("xauxat.tab.\(id)"); return }
+            // On a busy simulator the glass tab bar can still be settling after
+            // the previous transition. Verify the destination before proceeding.
+            let selected = NSPredicate(format: "selected == true")
+            for attempt in 1...2 {
+                item.tap()
+                let ready = XCTNSPredicateExpectation(predicate: selected, object: item)
+                if XCTWaiter.wait(for: [ready], timeout: 10) == .completed { return }
+                if attempt == 2 { XCTFail("Não foi possível abrir o separador \(label)") }
+            }
         }
         func bubble(_ text: String) -> XCUIElement {
             app.descendants(matching: .any)
@@ -42,7 +51,7 @@ final class XauXatNextUITests: XCTestCase {
         capture("Conversa")
         editor.tap()
         editor.typeText("Teste local")
-        tap("send")
+        tap("composer.send")
         XCTAssertTrue(bubble("Teste local").waitForExistence(timeout: 5))
         back()
         tap("thread.tiago")

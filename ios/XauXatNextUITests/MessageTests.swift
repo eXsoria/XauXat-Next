@@ -25,7 +25,7 @@ final class MessageTests: XCTestCase {
         tap("thread.ines")
         XCTAssertTrue(editor.waitForExistence(timeout: 8))
         XCTAssertEqual(editor.value as? String, "Rascunho")
-        tap("send")
+        tap("composer.send")
         let sent = app.descendants(matching: .any)
             .matching(NSPredicate(format: "identifier == %@ AND label CONTAINS %@", "message.bubble", "Rascunho"))
             .firstMatch
