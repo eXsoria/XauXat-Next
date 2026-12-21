@@ -21,6 +21,10 @@ final class DemoPlayer: ObservableObject {
     func stop() { preview?.stop(); preview = nil }
 
     func play(_ label: String, mask: String = "Original", speed: Float = 1) {
+        _ = start(label, mask: mask, speed: speed)
+    }
+
+    func start(_ label: String, mask: String, speed: Float = 1) -> Bool {
         stop()
         let notes: [Double]
         switch label {
@@ -55,7 +59,11 @@ final class DemoPlayer: ObservableObject {
         preview = try? AVAudioPlayer(data: data)
         preview?.enableRate = true
         preview?.rate = speed
-        preview?.play()
+        guard preview?.play() == true else {
+            stop()
+            return false
+        }
+        return true
     }
 }
 

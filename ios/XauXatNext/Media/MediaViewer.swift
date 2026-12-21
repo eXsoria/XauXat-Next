@@ -11,6 +11,7 @@ struct DemoViewer: View {
     @State private var input = ""
     @State private var unlocked: DemoMedia?
     @State private var pressed = false
+    @GestureState private var touching = false
     @State private var error = ""
     @State private var progress = 0.0
     @State private var downloading = false
@@ -54,11 +55,15 @@ struct DemoViewer: View {
             .privacySensitive()
             .navigationTitle("Pré-visualização")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Fechar") { dismiss() } } }
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Fechar") { close() } } }
         }
         .navigationViewStyle(.stack)
-        .onDisappear { tones.stop() }
-        .onChange(of: phase) { if $0 != .active { pressed = false; tones.stop(); dismiss() } }
+        .onDisappear { pressed = false; tones.stop() }
+        .onChange(of: phase) { if $0 != .active { close() } }
+        .onChange(of: touching) { active in
+            // GestureState is reset even when iOS cancels without calling onEnded.
+            if !active && pressed { close() }
+        }
         .task(id: downloading) {
             guard downloading else { return }
             while progress < 1 {
@@ -74,10 +79,9 @@ struct DemoViewer: View {
         guard let i = inbox.threads.firstIndex(where: { $0.id == threadID }),
               let j = inbox.threads[i].messages.firstIndex(where: { $0.id == messageID }),
               var media = inbox.threads[i].messages[j].media else { return }
-        if media.check(input) {
-            unlocked = media
+        if let payload = media.preview(input) {
+            unlocked = payload
             error = ""
-            if case .once = media.policy { media.discard(.viewed) }
         } else {
             error = "Código incorreto."
         }
@@ -85,11 +89,41 @@ struct DemoViewer: View {
         inbox.threads[i].messages[j].media = media
     }
 
+    private func close() {
+        pressed = false
+        tones.stop()
+        dismiss()
+    }
+
+    private func reveal() {
+        guard phase == .active, !pressed,
+              let i = inbox.threads.firstIndex(where: { $0.id == threadID }),
+              let j = inbox.threads[i].messages.firstIndex(where: { $0.id == messageID }),
+              var media = inbox.threads[i].messages[j].media,
+              media.revealHeldPhoto() else { return }
+        inbox.threads[i].messages[j].media = media
+        pressed = true
+    }
+
+    private func play() {
+        guard phase == .active,
+              let i = inbox.threads.firstIndex(where: { $0.id == threadID }),
+              let j = inbox.threads[i].messages.firstIndex(where: { $0.id == messageID }),
+              var media = inbox.threads[i].messages[j].media else { return }
+        guard media.playAudio(start: { tones.start($0.label, mask: $0.mask) }) else {
+            error = "Não foi possível iniciar a reprodução. Tenta novamente."
+            return
+        }
+        inbox.threads[i].messages[j].media = media
+        playing = true
+        error = ""
+    }
+
     @ViewBuilder private func content(_ media: DemoMedia) -> some View {
         if let item = media.asset {
             if media.policy == .hold {
                 ZStack {
-                    if pressed {
+                    if pressed && touching && phase == .active {
                         VStack {
                             SampleThumbnail(asset: item).aspectRatio(1, contentMode: .fit)
                             Text(media.caption)
@@ -100,7 +134,10 @@ struct DemoViewer: View {
                 }
                 .frame(maxWidth: .infinity, minHeight: 220)
                 .contentShape(Rectangle())
-                .gesture(DragGesture(minimumDistance: 0).onChanged { _ in pressed = true }.onEnded { _ in pressed = false })
+                .gesture(DragGesture(minimumDistance: 0)
+                    .updating($touching) { _, active, _ in active = true }
+                    .onChanged { _ in reveal() }
+                    .onEnded { _ in if pressed { close() } })
             } else {
                 if item.kind == .file || item.kind == .video {
                     Label(item.label, systemImage: item.symbol)
@@ -114,11 +151,8 @@ struct DemoViewer: View {
                     }
                 }
                 if item.kind == .voice || item.kind == .sound {
-                    Button {
-                        playing = true
-                        tones.play(item.label, mask: item.mask)
-                    } label: { Label("Ouvir amostra", systemImage: "play.circle.fill") }
-                    .disabled(playing && media.restricted)
+                    Button(action: play) { Label("Ouvir amostra", systemImage: "play.circle.fill") }
+                        .disabled(playing && media.policy != .normal)
                 } else if item.kind == .photo || item.kind == .sticker {
                     SampleThumbnail(asset: item).aspectRatio(1, contentMode: .fit)
                     if media.policy == .once(save: true) {

@@ -2,6 +2,36 @@ import XCTest
 
 final class MediaTests: XCTestCase {
     @MainActor
+    func testPrivateCaptionDoesNotBecomeText() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launch()
+        func tap(_ id: String) {
+            let item = app.descendants(matching: .any).matching(identifier: id).firstMatch
+            XCTAssertTrue(item.waitForExistence(timeout: 12), id)
+            item.tap()
+        }
+        tap("enterDemo")
+        tap("thread.ines")
+        tap("media.attach")
+        let photos = app.buttons["Fotografias"].firstMatch
+        XCTAssertTrue(photos.waitForExistence(timeout: 8))
+        photos.tap()
+        tap("media.sample.Praia")
+        tap("media.pick")
+        let editor = app.textFields["composer"]
+        XCTAssertTrue(editor.waitForExistence(timeout: 8))
+        editor.tap()
+        editor.typeText("legenda reservada")
+        XCTAssertEqual(editor.value as? String, "legenda reservada")
+        app.navigationBars.buttons.firstMatch.tap()
+        tap("thread.ines")
+        XCTAssertTrue(editor.waitForExistence(timeout: 8))
+        XCTAssertNotEqual(editor.value as? String, "legenda reservada")
+        XCTAssertFalse(app.buttons["send"].exists)
+    }
+
+    @MainActor
     func testMediaAndAudioOnly() {
         continueAfterFailure = false
         let app = XCUIApplication()
