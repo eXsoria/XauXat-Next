@@ -33,6 +33,17 @@ class CorePolicy(unittest.TestCase):
         with self.assertRaises(ValueError):
             check_lock(lock.replace('name = "base64"', 'name = "other"'))
 
+    def test_parallel_versions_restrict_scripts_and_duplicates(self):
+        old = {"name": "cpufeatures", "version": "0.2.17", "source": REGISTRY,
+               "links": None, "targets": []}
+        new = dict(old, version="0.3.2", targets=[{"kind": ["custom-build"]}])
+        packages = self.metadata["packages"]
+        check_packages({"packages": packages + [old, new]})
+        for extra in ([old, old], [dict(old, version="0.2.18")],
+                      [dict(old, targets=new["targets"])], [dict(new, targets=[])]):
+            with self.assertRaises(ValueError):
+                check_packages({"packages": packages + extra})
+
     def test_substituted_crate_or_native_link(self):
         sys_crate = {"name": "openssl-sys", "source": REGISTRY, "links": "openssl",
                      "targets": [{"kind": ["custom-build"]}]}

@@ -7,9 +7,10 @@ import re
 import subprocess
 
 ROOT = Path(__file__).resolve().parents[1]
-LOCK_DIGEST = "84dfc170144d2d4b011b036a66f706269fe5df56f9ae2e386f59bc3cb5ca62d7"
+LOCK_DIGEST = "ac8d52c271d574ee45ca43bfe8080e142ac436a523bf2018318199645de674e8"
 REGISTRY = "registry+https://github.com/rust-lang/crates.io-index"
 REGISTRY_PACKAGES = {
+    "crypto_secretbox", "generic-array", "opaque-debug", "poly1305", "salsa20", "version_check",
     "bitflags", "cc", "find-msvc-tools", "foreign-types", "foreign-types-shared",
     "openssl", "openssl-macros", "openssl-src", "openssl-sys", "pkg-config", "shlex", "vcpkg",
     "autocfg", "base16ct", "chacha20", "const-oid", "crypto-bigint",
@@ -27,10 +28,19 @@ REGISTRY_PACKAGES = {
     "unicode-ident", "zmij",
 }
 BUILD_SCRIPTS = {
+    "generic-array",
     "openssl", "openssl-sys",
     "num-traits", "thiserror", "zerocopy",
     "cpufeatures",
     "getrandom", "libc", "proc-macro2", "quote", "serde", "serde_core", "serde_json", "zmij",
+}
+# The stable RustCrypto NaCl adapter and the proc macros pull distinct
+# generations of these crates. Do not permit arbitrary duplicates.
+PARALLEL_VERSIONS = {
+    "aead": {"0.5.2", "0.6.1"}, "cipher": {"0.4.4", "0.5.3"},
+    "cpufeatures": {"0.2.17", "0.3.2"}, "crypto-common": {"0.1.7", "0.2.2"},
+    "inout": {"0.1.4", "0.2.6"}, "syn": {"2.0.119", "3.0.10"},
+    "universal-hash": {"0.5.1", "0.6.1"},
 }
 PACKAGES = {"xauxat-" + name: ROOT / "crates" / name
             for name in ("api", "domain", "storage", "transport")}
@@ -51,12 +61,15 @@ def check_packages(metadata):
     for pkg in metadata["packages"]:
         name = pkg["name"]
         if name in REGISTRY_PACKAGES:
-            # The pinned proc macros use two incompatible generations of syn.
-            identity = (name, pkg.get("version")) if name == "syn" else name
+            version = pkg.get("version")
+            if name in PARALLEL_VERSIONS and version not in PARALLEL_VERSIONS[name]:
+                raise ValueError(f"Unreviewed version of {name}")
+            identity = (name, version) if name in PARALLEL_VERSIONS else name
             scripts = [t for t in pkg["targets"] if "custom-build" in t["kind"]]
+            has_script = name in BUILD_SCRIPTS and identity != ("cpufeatures", "0.2.17")
             allowed_link = "openssl" if name == "openssl-sys" else None
             if (identity in registry or pkg["source"] != REGISTRY or pkg["links"] != allowed_link
-                    or len(scripts) != int(name in BUILD_SCRIPTS)):
+                    or len(scripts) != int(has_script)):
                 raise ValueError(f"Unexpected registry dependency: {name}")
             registry.add(identity)
             continue
