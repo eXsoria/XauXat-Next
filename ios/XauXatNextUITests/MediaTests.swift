@@ -5,7 +5,7 @@ final class MediaTests: XCTestCase {
     func testPrivateCaptionDoesNotBecomeText() {
         continueAfterFailure = false
         let app = XCUIApplication()
-        app.launch()
+        app.launchInPortuguese()
         func tap(_ id: String) {
             let item = app.descendants(matching: .any).matching(identifier: id).firstMatch
             XCTAssertTrue(item.waitForExistence(timeout: 12), id)
@@ -35,7 +35,7 @@ final class MediaTests: XCTestCase {
     func testMediaAndAudioOnly() {
         continueAfterFailure = false
         let app = XCUIApplication()
-        app.launch()
+        app.launchInPortuguese()
 
         func element(_ id: String) -> XCUIElement {
             app.descendants(matching: .any).matching(identifier: id).firstMatch

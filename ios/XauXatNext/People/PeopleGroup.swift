@@ -119,7 +119,7 @@ private struct PeopleAddMembers: View {
             if thread.people.role.manages {
                 Picker("Papel", selection: $role) {
                     ForEach(PeopleRole.allCases.filter { $0 != .owner && ($0 != .admin || thread.people.role == .owner) }, id: \.self) {
-                        Text($0.rawValue)
+                        Text(LocalizedStringKey($0.rawValue))
                     }
                 }
             }
@@ -185,7 +185,7 @@ private struct PeopleMemberDetail: View {
                         change { $0.role = role }
                     })) {
                         ForEach(PeopleRole.allCases.filter { $0 != .owner && ($0 != .admin || thread.people.role == .owner) }, id: \.self) {
-                            Text($0.rawValue)
+                            Text(LocalizedStringKey($0.rawValue))
                         }
                     }
                     if member.pending {

@@ -6,6 +6,7 @@ struct DemoPIN: View {
     @Binding var access: DemoAccess
     let scope: DemoAccess.Scope
     let title: String
+    var titleIsName = false
     var change = false
     var lockScreen = false
     var approving: UUID? = nil
@@ -23,7 +24,7 @@ struct DemoPIN: View {
     // An approval is always a challenge. It must never create a new PIN, even
     // when the setting changes while the sheet is already onscreen.
     private var creating: Bool { approving == nil && (!access.has(scope) || (change && verified)) }
-    private var prompt: String {
+    private var prompt: LocalizedStringKey {
         if !creating { return "Introduz o PIN" }
         return first == nil ? "Cria um PIN de exemplo" : "Confirma o PIN"
     }
@@ -37,7 +38,7 @@ struct DemoPIN: View {
             }
             .padding(.horizontal, 22)
             Spacer(minLength: 0)
-            Text(title).font(.headline)
+            (titleIsName ? Text(verbatim: title) : Text(LocalizedStringKey(title))).font(.headline)
             if scope == .archive && creating && !manual && access.has(.app) {
                 XauXatSettingsCard(palette: palette) {
                     Button {

@@ -5,7 +5,7 @@ final class XauXatNextUITests: XCTestCase {
     func testDemo() {
         continueAfterFailure = false
         let app = XCUIApplication()
-        app.launch()
+        app.launchInPortuguese()
 
         func capture(_ name: String) {
             let attachment = XCTAttachment(screenshot: app.screenshot())

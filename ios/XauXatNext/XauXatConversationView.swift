@@ -285,7 +285,7 @@ struct XauXatConversationView: View {
                 .accessibilityIdentifier("message.search")
             Menu {
                 Picker("Filtrar", selection: $filter) {
-                    ForEach(HistoryFilter.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                    ForEach(HistoryFilter.allCases, id: \.self) { Text(LocalizedStringKey($0.rawValue)).tag($0) }
                 }
             } label: {
                 Image(systemName: filter == .all ? "line.3.horizontal.decrease.circle" : "line.3.horizontal.decrease.circle.fill")
@@ -321,7 +321,7 @@ struct XauXatConversationView: View {
                             .font(.footnote).padding(8).background(.thinMaterial, in: Capsule())
                         }
                         if items.isEmpty {
-                            Text(searching ? "Sem resultados" : "Sem mensagens")
+                            Text(searching ? LocalizedStringKey("Sem resultados") : "Sem mensagens")
                                 .font(.callout)
                                 .padding(.horizontal, 12)
                                 .padding(.vertical, 6)
@@ -859,7 +859,7 @@ struct XauXatConversationView: View {
     private var editor: some View {
         let outline = RoundedRectangle(cornerRadius: 21)
         return HStack(spacing: 0) {
-            TextField(thread.isVault ? "Nota" : "Mensagem", text: Binding(get: { draft }, set: { draft = $0 }))
+            TextField(thread.isVault ? LocalizedStringKey("Nota") : "Mensagem", text: Binding(get: { draft }, set: { draft = $0 }))
                 .focused($composing)
                 .submitLabel(.send)
                 .onSubmit(submit)

@@ -5,7 +5,7 @@ final class AccountTests: XCTestCase {
     func testOnboardingAndDeliveryNotice() {
         continueAfterFailure = false
         let app = XCUIApplication()
-        app.launch()
+        app.launchInPortuguese()
 
         func button(_ id: String) -> XCUIElement {
             let item = app.buttons[id]
@@ -60,7 +60,7 @@ final class AccountTests: XCTestCase {
     func testSwitchPreservesSeparateHistories() {
         continueAfterFailure = false
         let app = XCUIApplication()
-        app.launch()
+        app.launchInPortuguese()
         func tap(_ id: String) {
             let item = app.buttons[id].firstMatch
             XCTAssertTrue(item.waitForExistence(timeout: 12), id)

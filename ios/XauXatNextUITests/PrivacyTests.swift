@@ -5,7 +5,7 @@ final class PrivacyTests: XCTestCase {
     func testSwipeAndMute() {
         continueAfterFailure = false
         let app = XCUIApplication()
-        app.launch()
+        app.launchInPortuguese()
         let start = app.buttons["enterDemo"]
         XCTAssertTrue(start.waitForExistence(timeout: 15))
         start.tap()
@@ -32,7 +32,7 @@ final class PrivacyTests: XCTestCase {
     func testAlternateAndReplacement() {
         continueAfterFailure = false
         let app = XCUIApplication()
-        app.launch()
+        app.launchInPortuguese()
         func tap(_ id: String) {
             let item = app.buttons[id].firstMatch
             XCTAssertTrue(item.waitForExistence(timeout: 12), id)

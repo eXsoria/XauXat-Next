@@ -12,7 +12,7 @@ struct ExpressionTray: View {
     @State private var query = ""
     @State private var adding = false
     private let icons = ["square.grid.2x2", "clock", "star", "face.smiling", "square.stack"]
-    private let labels = ["Todos", "Recentes", "Favoritos", "XauXat", "O meu pacote"]
+    private let labels: [LocalizedStringKey] = ["Todos", "Recentes", "Favoritos", "XauXat", "O meu pacote"]
 
     private var visible: [DemoAsset] {
         let items = library.items.filter { $0.kind == kind && (query.isEmpty || $0.label.localizedStandardContains(query)) }
