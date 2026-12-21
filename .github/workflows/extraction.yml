@@ -2,16 +2,13 @@ name: Laboratório de componentes Swift
 on:
   pull_request:
     paths: ['lab/extraction/**', '.github/workflows/extraction.yml']
-  push:
-    branches: [m0/issue-7]
-    paths: ['lab/extraction/**', '.github/workflows/extraction.yml']
   workflow_dispatch:
 permissions:
   contents: read
 
 jobs:
   candidates:
-    runs-on: macos-15
+    runs-on: macos-26-intel
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
