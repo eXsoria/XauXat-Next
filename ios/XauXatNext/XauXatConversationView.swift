@@ -30,7 +30,21 @@ struct XauXatConversationView: View {
     @State private var staleAction = false
     @State private var searching = false
     @State private var query = ""
-    @State private var unavailable = false
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var panel: MediaPanel?
+    @State private var viewing: DemoMessage?
+    @State private var attachments = [DemoAsset]()
+    @State private var policy = DemoMedia.Policy.normal
+    @State private var code: DemoCode?
+    @State private var expression: DemoAsset.Kind?
+    @State private var voice = DemoVoiceState()
+    @State private var calling = false
+    @State private var incoming = false
+    @StateObject private var player = DemoPlayer()
+    private var allowsVoice: Bool { writable }
+    private var allowsCalls: Bool { writable && !thread.isVault && !thread.isGroup }
+    private var preparingMedia: Bool { !attachments.isEmpty || voice.active || code != nil }
+    private var canAttach: Bool { !live && editing == nil && !voice.active }
     @FocusState private var composing: Bool
 
     private var palette: XauXatPalette { XauXatPalette(scheme) }
@@ -81,6 +95,25 @@ struct XauXatConversationView: View {
     }
 
     var body: some View {
+        conversation
+            .sheet(item: $panel) { mediaPanel($0) }
+            .sheet(item: $viewing) { item in
+                DemoViewer(inbox: $inbox, threadID: id, messageID: item.id)
+            }
+            .fullScreenCover(isPresented: $calling) { DemoAudioCall(name: thread.name, incoming: incoming) }
+            .onChange(of: scenePhase) { phase in
+                if phase != .active { voice.pause(); player.stop() }
+                if phase == .background { expression = nil; viewing = nil; calling = false }
+            }
+            .onChange(of: composing) { if $0 { expression = nil } }
+            .onDisappear {
+                voice.pause()
+                player.stop()
+                if code != nil { draft = ""; mentions = [:]; clearMedia() }
+            }
+    }
+
+    private var conversation: some View {
         VStack(spacing: 0) {
             if searching { searchBar }
             history
@@ -88,7 +121,16 @@ struct XauXatConversationView: View {
                 selectionBar
             } else if writable {
                 composeContext
+                if !attachments.isEmpty {
+                    AttachmentStrip(assets: attachments, locked: code != nil, policy: $policy) {
+                        attachments = []
+                        policy = .normal
+                    }
+                }
                 composer
+                if expression != nil {
+                    ExpressionTray(library: $inbox.expressions, kind: $expression, player: player, choose: useExpression)
+                }
             } else {
                 Text(thread.isBlocked ? "Contacto bloqueado" : "O envio está desativado nesta conversa.")
                     .font(.footnote).padding().frame(maxWidth: .infinity).background(.regularMaterial)
@@ -112,8 +154,10 @@ struct XauXatConversationView: View {
             }
             ToolbarItem(placement: .navigationBarTrailing) {
                 HStack(spacing: 16) {
-                    if !thread.isVault && !thread.isGroup {
-                        Button { unavailable = true } label: { Image(systemName: "phone") }
+                    if allowsCalls {
+                        Button { startCall(incoming: false) } label: { Image(systemName: "phone") }
+                            .disabled(voice.active)
+                            .accessibilityIdentifier("call.start")
                             .accessibilityLabel("Chamada de áudio")
                     }
                     Menu {
@@ -123,15 +167,23 @@ struct XauXatConversationView: View {
                         } label: {
                             Label("Pesquisar", systemImage: "magnifyingglass")
                         }
-                        Button { unavailable = true } label: {
+                        Button { panel = .files } label: {
                             Label("Ficheiros", systemImage: "doc")
                         }
-                        if !thread.isVault && writable && editing == nil {
+                        Button { panel = .share } label: {
+                            Label("Simular partilha", systemImage: "square.and.arrow.up")
+                        }.disabled(voice.active)
+                        #if DEBUG && targetEnvironment(simulator)
+                        if allowsCalls && !voice.active {
+                            Button("Simular chamada recebida") { startCall(incoming: true) }
+                        }
+                        #endif
+                        if !thread.isVault && writable && editing == nil && !preparingMedia {
                             Button { live.toggle(); composing = true } label: {
                                 Label(live ? "Terminar escrita em direto" : "Escrever em direto", systemImage: "waveform")
                             }
                         }
-                        if let host = Self.host(in: draft), declinedHost == host {
+                        if !preparingMedia, let host = Self.host(in: draft), declinedHost == host {
                             Button("Voltar a mostrar a opção de prévia") { declinedHost = nil }
                         }
                     } label: { Image(systemName: "ellipsis") }
@@ -142,11 +194,6 @@ struct XauXatConversationView: View {
             }
         }
         .tint(champagne)
-        .alert("Função indisponível", isPresented: $unavailable) {
-            Button("Fechar", role: .cancel) {}
-        } message: {
-            Text("Esta ação ainda não está disponível na demonstração.")
-        }
         .alert("A ação deixou de estar disponível", isPresented: $staleAction) {
             Button("Fechar", role: .cancel) {}
         }
@@ -314,6 +361,8 @@ struct XauXatConversationView: View {
                 if !selected.insert(message.id).inserted { selected.remove(message.id) }
             } else if searching {
                 jump(message.id)
+            } else if message.media != nil {
+                if !voice.active { viewing = message }
             } else if let quote = item(message.quotedID) {
                 jump(quote.id)
             }
@@ -322,7 +371,7 @@ struct XauXatConversationView: View {
     }
 
     private func canReply(_ message: DemoMessage) -> Bool {
-        writable && !thread.isVault && !message.protectedContent && selected.isEmpty && !live
+        writable && !thread.isVault && !message.protectedContent && selected.isEmpty && !live && !preparingMedia
     }
 
     private var allowForward: Bool { !thread.isVault && !thread.isLocked && !thread.isArchived }
@@ -338,6 +387,9 @@ struct XauXatConversationView: View {
     private func select(_ message: DemoMessage) {
         composing = false
         live = false
+        voice.pause()
+        player.stop()
+        expression = nil
         selected.insert(message.id)
     }
 
@@ -363,7 +415,7 @@ struct XauXatConversationView: View {
                         UIPasteboard.general.setItems([["public.utf8-plain-text": current.text]], options: [.localOnly: true])
                     }
                 } label: { Label("Copiar", systemImage: "doc.on.doc") }
-                if writable && message.editable && !live {
+                if writable && message.editable && !live && !preparingMedia {
                     Button {
                         cancelContext()
                         editing = message.id
@@ -426,8 +478,16 @@ struct XauXatConversationView: View {
                     Label(host, systemImage: "link").font(.caption).foregroundStyle(.secondary)
                 }
             }
+            if !message.protectedContent, let asset = message.media?.asset {
+                if asset.kind == .photo || asset.kind == .sticker {
+                    SampleThumbnail(asset: asset).frame(width: 158, height: 110)
+                } else {
+                    Label(asset.label, systemImage: asset.symbol).font(.headline)
+                    if asset.kind == .voice { Text("\(asset.duration) s · \(asset.mask)").font(.caption) }
+                }
+            }
             HStack(alignment: .bottom, spacing: 8) {
-                Text(message.protectedContent ? "Conteúdo protegido" : message.text)
+                Text(summary(message))
                     .fixedSize(horizontal: false, vertical: true)
                 if !message.previousTexts.isEmpty {
                     Image(systemName: "pencil").font(.caption2).accessibilityLabel("Editada")
@@ -453,6 +513,23 @@ struct XauXatConversationView: View {
         .frame(maxWidth: .infinity, alignment: message.outgoing ? .trailing : .leading)
         .accessibilityElement(children: .combine)
         .accessibilityIdentifier("message.bubble")
+    }
+
+    private func summary(_ message: DemoMessage) -> String {
+        guard message.protectedContent else {
+            if let media = message.media { return media.caption }
+            return message.text
+        }
+        guard let media = message.media else { return "Conteúdo protegido" }
+        switch media.status {
+        case .viewed: return "Conteúdo já aberto"
+        case .exhausted: return "Tentativas esgotadas"
+        case .removed: return "Conteúdo destruído"
+        case .available:
+            if media.code != nil { return "Conteúdo protegido" }
+            if media.policy == .hold { return "Manter premido para ver" }
+            return media.asset?.kind == .voice ? "Ouvir uma vez" : "Ver uma vez"
+        }
     }
 
     private func bubbleColor(outgoing: Bool) -> Color {
@@ -520,7 +597,7 @@ struct XauXatConversationView: View {
             }
             .background(.regularMaterial)
         }
-        if !thread.isVault && !live, let host = Self.host(in: draft), host != declinedHost {
+        if !thread.isVault && !live && !preparingMedia, let host = Self.host(in: draft), host != declinedHost {
             HStack {
                 Label(host, systemImage: "link").lineLimit(1)
                 Spacer()
@@ -539,32 +616,156 @@ struct XauXatConversationView: View {
         }
     }
 
-    private var composer: some View {
-        HStack(alignment: .bottom, spacing: 4) {
-            accessory("plus", "Anexar", size: 22)
-            if draft.isEmpty && !thread.isVault {
-                Button { unavailable = true } label: {
-                    Image("xauxat-mask")
-                        .renderingMode(.template)
-                        .resizable()
-                        .scaledToFit()
-                        .frame(width: 24, height: 24)
-                        .frame(width: 34, height: 44)
-                }
-                .foregroundColor(.secondary)
-                .accessibilityLabel("Efeitos de voz")
+    private func startCall(incoming: Bool) {
+        guard allowsCalls && !voice.active else { return }
+        player.stop()
+        composing = false
+        expression = nil
+        self.incoming = incoming
+        calling = true
+    }
+
+    private func clearMedia() {
+        attachments = []
+        expression = nil
+        policy = .normal
+        code = nil
+        voice.discard()
+        player.stop()
+    }
+
+    @ViewBuilder private func mediaPanel(_ value: MediaPanel) -> some View {
+        switch value {
+        case .code:
+            ContentCodeSheet {
+                code = $0
+                policy = .normal
+                voice.once = false
+                allowedHost = nil
             }
-            editor
-            if draft.isEmpty {
-                accessory("camera", "Câmara", size: 20)
-                accessory("mic.fill", "Gravar áudio", size: 21)
+        case .share:
+            DemoShare(inbox: $inbox)
+        case .mask:
+            DemoVoiceOptions(preset: $voice.preset, preview: voice.preview, player: player)
+        case .files:
+            MediaFiles(messages: messages)
+        default:
+            DemoPicker(panel: value) { assets in
+                guard canAttach && writable else { staleAction = true; return }
+                attachments = assets
+                policy = assets.first?.kind == .photo && code == nil && !thread.isVault ? .once(save: false) : .normal
+                expression = nil
+            }
+        }
+    }
+
+    private func useExpression(_ item: DemoAsset) -> Bool {
+        guard canAttach, !preparingMedia, writable else { return false }
+        if item.kind == .sound {
+            guard allowsVoice else { return false }
+            attachments = [item]
+        } else {
+            guard inbox.commitMedia([item], to: id, caption: "", quoting: quoting, protection: .normal,
+                                    code: nil, consumeDraft: false) else { staleAction = true; return false }
+            quoting = nil
+            endSearch()
+        }
+        return true
+    }
+
+    private func expressionButton(_ kind: DemoAsset.Kind, _ symbol: String, _ label: String) -> some View {
+        Button {
+            composing = false
+            player.stop()
+            expression = expression == kind ? nil : kind
+        } label: {
+            Image(systemName: symbol).frame(width: 34, height: 44)
+        }
+        .accessibilityLabel(Text(label))
+        .accessibilityIdentifier(kind == .sound ? "media.sounds" : "media.stickers")
+        .accessibilityAddTraits(expression == kind ? .isSelected : [])
+    }
+
+    private var codeButton: some View {
+        Button {
+            if code != nil { code = nil } else { panel = .code }
+        } label: {
+            Image(systemName: code == nil ? "lock" : "lock.fill").frame(width: 30, height: 44)
+        }
+        .accessibilityLabel(code == nil ? "Proteger com código" : "Remover código")
+        .accessibilityIdentifier("media.lock")
+    }
+
+    private var accessoryMenu: some View {
+        Menu {
+            ForEach([MediaPanel.gallery, .camera, .video, .file]) { choice in
+                Button(choice.title) { composing = false; expression = nil; panel = choice }
+                    .accessibilityIdentifier("media.\(choice.rawValue)")
+            }
+            if quoting == nil && !thread.isVault && code == nil {
+                Button("Proteger conteúdo com código") { expression = nil; panel = .code }
+            }
+        } label: {
+            Image(systemName: "plus").font(.system(size: 22)).frame(width: 34, height: 44)
+        }
+        .accessibilityIdentifier("media.attach")
+        .accessibilityLabel("Anexar")
+    }
+
+    private var voiceMaskButton: some View {
+        Button { player.stop(); panel = .mask } label: {
+            Image("xauxat-mask").renderingMode(.template).resizable().scaledToFit()
+                .frame(width: 24, height: 24).frame(width: 34, height: 44)
+        }
+        .foregroundColor(voice.preset == .original ? .secondary : champagne)
+        .accessibilityLabel("Efeitos de voz")
+    }
+
+    @ViewBuilder private var composer: some View {
+        if let code {
+            Label(code.limit.map { "Protegido · \($0) tentativas" } ?? "Protegido · sem limite", systemImage: "lock")
+                .font(.caption).frame(maxWidth: .infinity).padding(.top, 5).background(.regularMaterial)
+        }
+        if voice.active {
+            Text("Gravação de exemplo · sem microfone")
+                .font(.caption).frame(maxWidth: .infinity).padding(.top, 6).background(.regularMaterial)
+        }
+        HStack(alignment: .bottom, spacing: 4) {
+            if voice.preview {
+                previewControls
+            } else if voice.interaction.active {
+                TimelineView(.periodic(from: .now, by: 0.1)) { _ in
+                    VoiceRecordingStatus(interaction: voice.interaction, time: voice.elapsed, levels: voice.levels(voice.elapsed),
+                                         color: champagne, deleteRecording: { voice.discard() },
+                                         listenOnce: code == nil && !thread.isVault ? $voice.once : nil)
+                }.frame(height: 44)
+            } else {
+                if canAttach && attachments.isEmpty { accessoryMenu }
+                if !thread.isVault && allowsVoice && draft.isEmpty && !preparingMedia && canAttach { voiceMaskButton }
+                if canAttach && !thread.isVault && quoting == nil && (code != nil || !draft.isEmpty || !attachments.isEmpty) { codeButton }
+                editor
+                if canAttach && draft.isEmpty && attachments.isEmpty && code == nil {
+                    Button { panel = .camera; expression = nil } label: {
+                        Image(systemName: "camera").font(.system(size: 20)).frame(width: 34, height: 44)
+                    }.accessibilityLabel("Câmara")
+                }
+            }
+            if draft.isEmpty && attachments.isEmpty && allowsVoice && editing == nil && !live && !voice.preview {
+                VoiceRecordingButton(interaction: voice.interaction, color: champagne, begin: { locked in
+                    composing = false
+                    player.stop()
+                    expression = nil
+                    voice.begin(locked)
+                }, move: { voice.move($0, $1) }, release: { voice.release($0) }, cancelTouch: { _ in
+                    if voice.interaction.phase == .holding { voice.discard() }
+                }, pause: { voice.pause() })
             } else {
                 Button(action: submit) {
                     Image(systemName: "arrow.up.circle.fill")
                         .font(.system(size: 35))
                         .frame(width: 44, height: 44)
                 }
-                .disabled(draft.allSatisfy { $0.isWhitespace })
+                .disabled(!voice.preview && attachments.isEmpty && draft.allSatisfy { $0.isWhitespace })
                 .accessibilityLabel(thread.isVault ? "Guardar nota local" : "Simular envio")
                 .accessibilityIdentifier("send")
             }
@@ -572,6 +773,33 @@ struct XauXatConversationView: View {
         .padding(.horizontal, 10)
         .padding(.vertical, 4)
         .background(.regularMaterial)
+    }
+
+    private var previewControls: some View {
+        HStack(spacing: 4) {
+            Button { clearMedia() } label: { Image(systemName: "trash") }
+                .accessibilityLabel("Apagar gravação")
+                .accessibilityIdentifier("voice.cancel")
+            Button { player.play("Voz", mask: voice.preset.rawValue, speed: voice.speed) } label: {
+                Image(systemName: "play.fill")
+            }.accessibilityLabel("Ouvir amostra")
+            VoiceRecordingWaveform(levels: voice.levels(voice.duration))
+            Menu {
+                ForEach([Float(0.5), 1, 1.5, 2], id: \.self) { speed in
+                    Button(String(format: "%g×", speed)) { voice.speed = speed }
+                }
+            } label: { Text(String(format: "%g×", voice.speed)).font(.caption) }
+            if !thread.isVault {
+                voiceMaskButton
+                if code == nil { VoiceListenOnceButton(selection: $voice.once, color: champagne) }
+                if !voice.once && quoting == nil { codeButton }
+            }
+            Button { player.stop(); voice.resume() } label: { Image(systemName: "mic.fill") }
+                .accessibilityLabel("Retomar gravação")
+                .accessibilityIdentifier("voice.resume")
+        }
+        .frame(height: 44)
+        .buttonStyle(.plain)
     }
 
     private var editor: some View {
@@ -584,24 +812,17 @@ struct XauXatConversationView: View {
                 .accessibilityIdentifier("composer")
                 .padding(.leading, 12)
                 .layoutPriority(1)
-            if !thread.isVault && draft.isEmpty {
-                accessory("waveform", "Sons")
+            if canAttach && !preparingMedia {
+                if !thread.isVault && draft.isEmpty && allowsVoice {
+                    expressionButton(.sound, "waveform", "Sons")
+                }
+                expressionButton(.sticker, "face.smiling", "Autocolantes")
             }
-            accessory("face.smiling", "Autocolantes")
         }
         .padding(.trailing, 4)
         .frame(maxWidth: .infinity, minHeight: 44)
         .background(scheme == .dark ? palette.background : Color.white, in: outline)
         .overlay(outline.strokeBorder(Color.secondary.opacity(0.35), lineWidth: 0.5).allowsHitTesting(false))
-    }
-
-    private func accessory(_ symbol: String, _ label: String, size: CGFloat = 17) -> some View {
-        Button { unavailable = true } label: {
-            Image(systemName: symbol)
-                .font(.system(size: size))
-                .frame(width: 34, height: 44)
-        }
-        .accessibilityLabel(Text(label))
     }
 
     private func cancelContext() {
@@ -617,6 +838,19 @@ struct XauXatConversationView: View {
     }
 
     private func submit() {
+        if preparingMedia {
+            guard !voice.active || voice.preview else { return }
+            let assets = voice.preview ? [voice.asset] : attachments
+            let mode: DemoMedia.Policy = voice.preview ? (voice.once ? .once(save: false) : .normal) : policy
+            guard inbox.commitMedia(assets, to: id, caption: draft, quoting: quoting, protection: mode,
+                                    code: code, consumeDraft: true) else { staleAction = true; return }
+            clearMedia()
+            endSearch()
+            cancelContext()
+            allowedHost = nil
+            declinedHost = nil
+            return
+        }
         guard !draft.allSatisfy({ $0.isWhitespace }) else { return }
         let ids = mentions.compactMap { key, tag -> String? in
             let tokens = draft.components(separatedBy: tag)

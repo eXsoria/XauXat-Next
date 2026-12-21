@@ -12,9 +12,11 @@ struct DemoMessage: Identifiable {
     var mentionedIDs: [String] = []
     var previewHost: String?
     var protectedContent = false
+    var media: DemoMedia?
+
 
     static let emoji = ["👍", "👎", "😀", "😂", "😢", "❤️", "🚀", "✅"]
-    var editable: Bool { outgoing && !forwarded && !protectedContent }
+    var editable: Bool { outgoing && !forwarded && !protectedContent && media == nil }
 }
 
 struct DemoThread: Identifiable {
@@ -43,6 +45,7 @@ struct DemoThread: Identifiable {
 
 // Only synthetic, in-memory presentation data. No delivery state, storage or transport.
 struct DemoInbox {
+    var expressions = DemoExpressions()
     var access = DemoAccess()
     var threads = [
         DemoThread(id: "ines", name: "Inês Lopes", kind: .direct, bio: "Sempre a caminho.", unread: 1, messages: [
@@ -159,7 +162,7 @@ extension DemoInbox {
         let time = Date().formatted(date: .omitted, time: .shortened)
         threads[destination].cleared = false
         threads[destination].messages += items.map {
-            DemoMessage(text: $0.text, outgoing: true, time: time, forwarded: true)
+            DemoMessage(text: $0.text, outgoing: true, time: time, forwarded: true, media: $0.media)
         }
         return true
     }
@@ -185,5 +188,119 @@ extension DemoInbox {
                 threads[index].cleared = threads[index].kind == .direct
             }
         }
+    }
+}
+
+// Demo media from the 368 UI. Nothing here is an encrypted envelope, upload or system file.
+struct DemoAsset: Identifiable, Equatable {
+    enum Kind { case photo, video, file, voice, sticker, sound }
+    let id = UUID()
+    let kind: Kind
+    let label: String
+    let symbol: String
+    var duration = 0
+    var mask = "Original"
+    var personal = false
+
+    static let gallery: [DemoAsset] = [
+        .init(kind: .photo, label: "Praia", symbol: "sun.max.fill"),
+        .init(kind: .photo, label: "Montanha", symbol: "triangle.fill"),
+        .init(kind: .photo, label: "Ilha", symbol: "leaf.fill"),
+        .init(kind: .photo, label: "Bosque", symbol: "cloud.sun.fill"),
+        .init(kind: .photo, label: "Noite", symbol: "moon.stars.fill"),
+        .init(kind: .photo, label: "Cidade", symbol: "building.2.fill")
+    ]
+}
+
+struct DemoExpressions {
+    var items: [DemoAsset] = ["👍", "😂", "❤️", "🎉", "👀", "🔥"].map {
+        DemoAsset(kind: .sticker, label: $0, symbol: "")
+    } + ["Pop", "Ta-da", "Boing"].map { DemoAsset(kind: .sound, label: $0, symbol: "waveform") }
+    var favorites: Set<UUID> = []
+    var recent: [UUID] = []
+
+    mutating func record(_ item: DemoAsset) {
+        recent.removeAll { $0 == item.id }
+        recent.insert(item.id, at: 0)
+    }
+}
+
+struct DemoCode {
+    let value: String
+    let limit: Int?
+    let erase: Bool
+}
+
+struct DemoMedia {
+    enum Policy: Equatable { case normal, once(save: Bool), hold }
+    enum Status { case available, exhausted, removed, viewed }
+    var asset: DemoAsset?
+    var caption: String
+    let policy: Policy
+    var code: DemoCode?
+    var failures = 0
+    var status = Status.available
+    var savedInDemo: DemoAsset?
+
+    var restricted: Bool { code != nil || policy != .normal || status != .available }
+
+    mutating func check(_ input: String) -> Bool {
+        guard status == .available else { return false }
+        guard let code else { return true }
+        if code.value == input { return true }
+        failures += 1
+        if let limit = code.limit, failures >= limit {
+            if code.erase { discard(.removed) } else { status = .exhausted }
+        }
+        return false
+    }
+
+    mutating func discard(_ state: Status) {
+        asset = nil
+        caption = ""
+        code = nil
+        status = state
+    }
+}
+
+extension DemoInbox {
+    // All target and quote checks precede any mutation. A newer draft is never cleared.
+    mutating func commitMedia(_ assets: [DemoAsset], to id: String, caption: String, quoting: UUID?,
+                              protection: DemoMedia.Policy, code: DemoCode?, consumeDraft: Bool) -> Bool {
+        guard let i = threads.firstIndex(where: { $0.id == id }),
+              threads[i].canSend, !threads[i].isBlocked,
+              !assets.isEmpty || (code != nil && !caption.allSatisfy(\.isWhitespace)),
+              assets.count <= 1 || assets.allSatisfy({ $0.kind == .photo }) else { return false }
+        if let code {
+            guard !code.value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  (4...128).contains(code.value.utf8.count),
+                  code.limit.map({ [3, 5, 10].contains($0) }) ?? !code.erase,
+                  quoting == nil, protection == .normal else { return false }
+        }
+        if protection != .normal {
+            guard !assets.isEmpty, assets.allSatisfy({ $0.kind == .photo })
+                  || (assets.count == 1 && assets.first?.kind == .voice && protection == .once(save: false)) else { return false }
+        }
+        if let quoting {
+            guard !threads[i].isVault,
+                  threads[i].messages.contains(where: { $0.id == quoting && !$0.protectedContent }) else { return false }
+        }
+        let time = Date().formatted(date: .omitted, time: .shortened)
+        let count = max(1, assets.count)
+        for index in 0..<count {
+            let last = index == count - 1
+            let asset: DemoAsset? = assets.isEmpty ? nil : assets[index]
+            let media = DemoMedia(asset: asset, caption: last ? caption : "", policy: protection, code: code)
+            let summary = media.restricted ? "Conteúdo protegido" : (media.caption.isEmpty ? asset?.label ?? "" : media.caption)
+            threads[i].messages.append(DemoMessage(text: summary, outgoing: true, time: time,
+                                                   quotedID: last ? quoting : nil,
+                                                   protectedContent: media.restricted, media: media))
+        }
+        if consumeDraft && threads[i].draft == caption {
+            threads[i].draft = ""
+            threads[i].draftMentions = [:]
+        }
+        threads[i].cleared = false
+        return true
     }
 }
