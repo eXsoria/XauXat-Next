@@ -138,6 +138,7 @@ impl Creation {
             peer: None,
             active: Some(session.id.clone()),
             pending: None,
+            deferred: None,
         })
     }
 }
@@ -160,6 +161,8 @@ pub enum Body {
 #[derive(Debug, PartialEq, Eq)]
 pub enum Update {
     Ready,
+    /// Keep reading. The previous request is still in flight, do not resend it.
+    AwaitingReply,
     AckPending,
     Ended,
     Deleted,
@@ -176,6 +179,9 @@ pub struct Recipient {
     peer: Option<PublicKeyDer>,
     active: Option<Arc<()>>,
     pending: Option<Request>,
+    // At most one unacknowledged MSG can be outstanding on a messaging queue.
+    // Held only in this connection, never included in an exported state.
+    deferred: Option<(MessageId, Box<[u8]>)>,
 }
 impl Recipient {
     /// Supply the onion endpoint from the trusted operator table.
@@ -246,6 +252,7 @@ impl Recipient {
             peer,
             active: None,
             pending: None,
+            deferred: None,
         })
     }
 
@@ -263,6 +270,7 @@ impl Recipient {
         })?;
         self.pending = Some(request);
         self.active = Some(session.id.clone());
+        self.deferred = None;
         Ok(())
     }
     /// Write once over the current connection after subscribe or AckPending.
@@ -288,6 +296,25 @@ impl Recipient {
         {
             return Err(Error::BindingMismatch);
         }
+        // A broker can start delivering on an empty queue before its SOK
+        // (or the OK for the last ACK) reaches this connection. Preserve the
+        // correlation until the broker confirms the operation.
+        if self.pending.is_some()
+            && response.correlation().is_none()
+            && let Event::Message { id, encrypted } = response.event()
+        {
+            if let Some((saved_id, saved)) = &self.deferred {
+                if saved_id != *id || saved.as_ref() != *encrypted {
+                    self.pending = None;
+                    self.active = None;
+                    self.deferred = None;
+                    return Err(Error::InvalidBlock);
+                }
+            } else {
+                self.deferred = Some((**id, Box::from(*encrypted)));
+            }
+            return Ok(Update::AwaitingReply);
+        }
         let terminal = matches!(response.event(), Event::End | Event::Deleted);
         if !terminal
             && !match self.pending.as_ref() {
@@ -299,31 +326,43 @@ impl Recipient {
         }
         self.pending = None;
         self.active = None;
-        let result = match response.event() {
+        let deferred = self.deferred.take();
+        let (id, encrypted) = match response.event() {
             Event::End => return Ok(Update::Ended),
             Event::Deleted => return Ok(Update::Deleted),
             Event::Rejected => return Err(Error::DestinationRejected),
-            Event::Subscribed | Event::Ok => Update::Ready,
+            Event::Subscribed | Event::Ok => {
+                let Some((id, encrypted)) = &deferred else {
+                    self.active = Some(session.id.clone());
+                    return Ok(Update::Ready);
+                };
+                (id, encrypted.as_ref())
+            }
             Event::Message { id, encrypted } => {
-                let (delivery, peer) = self.decrypt(**id, encrypted)?;
-                let previous = self.peer;
-                self.peer = peer;
-                if !commit(self, delivery) {
-                    self.peer = previous;
-                    return Ok(Update::StorageFailed);
+                if let Some((saved_id, saved)) = &deferred
+                    && (saved_id != *id || saved.as_ref() != *encrypted)
+                {
+                    return Err(Error::InvalidBlock);
                 }
-                self.pending = Some(session.request(
-                    random()?,
-                    &self.recipient,
-                    Command::Acknowledge(id),
-                    |bytes| authorize(&self.sign, bytes),
-                )?);
-                Update::AckPending
+                (*id, *encrypted)
             }
             _ => return Err(Error::InvalidBlock),
         };
+        let (delivery, peer) = self.decrypt(*id, encrypted)?;
+        let previous = self.peer;
+        self.peer = peer;
+        if !commit(self, delivery) {
+            self.peer = previous;
+            return Ok(Update::StorageFailed);
+        }
+        self.pending = Some(session.request(
+            random()?,
+            &self.recipient,
+            Command::Acknowledge(id),
+            |bytes| authorize(&self.sign, bytes),
+        )?);
         self.active = Some(session.id.clone());
-        Ok(result)
+        Ok(Update::AckPending)
     }
 
     fn decrypt(&self, id: MessageId, encrypted: &[u8]) -> Result<(Delivery, Option<PublicKeyDer>)> {

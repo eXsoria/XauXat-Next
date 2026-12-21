@@ -235,6 +235,133 @@ fn signed_new_skey_send_async_msg_and_next_msg_in_ack() {
 }
 
 #[test]
+fn sub_and_ack_races_in_either_wire_order_share_one_commit_barrier() {
+    for ack in [false, true] {
+        for early in [false, true] {
+            for durable in [false, true] {
+                let s = session(PIN);
+                let mut r = create(&s);
+                let sender = Sender::new(&r.invitation(&onion(), 5223).unwrap()).unwrap();
+                let first = transmit(&sender, &sender.seal_confirmation(b"1").unwrap());
+                let (s, msg, expected) = if ack {
+                    let bytes = deliver(&r, [1; 24], &first);
+                    assert_eq!(
+                        process(&mut r, &s, &bytes, |_, _| true),
+                        Ok(Update::AckPending)
+                    );
+                    let second = transmit(&sender, &sender.seal_message(b"2").unwrap());
+                    let idle = Recipient::restore(&r.export().unwrap()).unwrap();
+                    (s, deliver(&idle, [2; 24], &second), [2; 24])
+                } else {
+                    let msg = deliver(&r, [1; 24], &first);
+                    let next = session(PIN);
+                    r.subscribe(&next).unwrap();
+                    (next, msg, [1; 24])
+                };
+                let before = r.export().unwrap();
+                let corr = r.pending().unwrap().correlation;
+                let ok = reply(r.pending(), &RCV, if ack { b"OK" } else { b"SOK 0" });
+                let mut batch = vec![2];
+                for block in if early { [msg, ok] } else { [ok, msg] } {
+                    batch.extend(&unpad(&block, INNER).unwrap()[1..]);
+                }
+                let bytes = padded(&batch, INNER).unwrap();
+                let replies = s.responses(&bytes).unwrap();
+                assert_eq!(
+                    r.process(&s, &replies[0], |_, _| panic!()),
+                    Ok(if early {
+                        Update::AwaitingReply
+                    } else {
+                        Update::Ready
+                    })
+                );
+                if early {
+                    assert_eq!(r.pending().unwrap().correlation, corr);
+                } else {
+                    assert!(r.pending().is_none());
+                }
+                let mut commits = 0;
+                let outcome = r.process(&s, &replies[1], |candidate, delivery| {
+                    commits += 1;
+                    assert!(candidate.pending().is_none());
+                    assert_eq!(delivery.id, expected);
+                    durable
+                });
+                assert_eq!(commits, 1);
+                if durable {
+                    assert_eq!(outcome, Ok(Update::AckPending));
+                    let block = r.pending().unwrap().inner_block().unwrap();
+                    assert_eq!(
+                        verify(&block, &s.binding, &RCV, &public(&r.sign).unwrap())
+                            .strip_prefix(b"ACK \x18")
+                            .unwrap(),
+                        expected
+                    );
+                } else {
+                    assert_eq!(outcome, Ok(Update::StorageFailed));
+                    assert!(r.pending().is_none() && r.export().unwrap() == before);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn early_message_is_bound_to_session_and_cleared_on_retry() {
+    let mut r = create(&session(PIN));
+    let tx = Sender::new(&r.invitation(&onion(), 5223).unwrap()).unwrap();
+    let first = transmit(&tx, &tx.seal_confirmation(b"1").unwrap());
+    let bytes = deliver(&r, [1; 24], &first);
+    let s = session(PIN);
+    r.subscribe(&s).unwrap();
+    let before = r.export().unwrap();
+    for _ in 0..2 {
+        assert_eq!(
+            process(&mut r, &s, &bytes, |_, _| panic!()),
+            Ok(Update::AwaitingReply)
+        );
+    }
+    assert!(r.export().unwrap() == before);
+    let old_ok = reply(r.pending(), &RCV, b"SOK 0");
+    let new = session(PIN);
+    r.subscribe(&new).unwrap();
+    assert_eq!(
+        process(&mut r, &s, &old_ok, |_, _| panic!()),
+        Err(Error::BindingMismatch)
+    );
+    let ok = reply(r.pending(), &RCV, b"SOK 0");
+    assert_eq!(
+        process(&mut r, &new, &ok, |_, _| panic!()),
+        Ok(Update::Ready)
+    );
+    assert!(r.pending().is_none());
+    assert_eq!(
+        process(&mut r, &new, &bytes, |_, msg| msg.id == [1; 24]),
+        Ok(Update::AckPending)
+    );
+}
+
+#[test]
+fn distinct_early_deliveries_fail_closed_without_ack() {
+    let mut r = create(&session(PIN));
+    let tx = Sender::new(&r.invitation(&onion(), 5223).unwrap()).unwrap();
+    let body = transmit(&tx, &tx.seal_confirmation(b"1").unwrap());
+    let first = deliver(&r, [1; 24], &body);
+    let second = deliver(&r, [2; 24], &body);
+    let s = session(PIN);
+    r.subscribe(&s).unwrap();
+    assert_eq!(
+        process(&mut r, &s, &first, |_, _| panic!()),
+        Ok(Update::AwaitingReply)
+    );
+    assert_eq!(
+        process(&mut r, &s, &second, |_, _| panic!()),
+        Err(Error::InvalidBlock)
+    );
+    assert!(r.pending().is_none());
+}
+
+#[test]
 fn storage_failure_no_ack_then_resume_and_redelivery_after_lost_ack() {
     let s = session(PIN);
     let mut r = create(&s);
