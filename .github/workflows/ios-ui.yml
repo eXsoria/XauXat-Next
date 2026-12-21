@@ -1,7 +1,7 @@
 name: Interface iOS
 on:
   pull_request:
-    paths: ['ios/**', '.github/workflows/ios-ui.yml']
+    paths: ['ios/**', 'crates/**', 'Cargo.*', 'lab/mobile/XauChat.h', '.github/workflows/ios-ui.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -30,6 +30,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+      - name: Preparar o motor Rust para iOS
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal --target aarch64-apple-ios,aarch64-apple-ios-sim,x86_64-apple-ios
+          cargo +1.100.1 fetch --locked
       - name: Compilar aplicação e testes
         working-directory: ios
         run: |
