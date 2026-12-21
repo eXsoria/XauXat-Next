@@ -36,3 +36,24 @@ A licença do código não concede direitos sobre marcas, logótipos ou recursos
 ## Dependências e distribuição
 
 O [pacote TorRuntime](Tor.md) tem [avisos próprios](XauXatNext/TorNotices.txt) para iCepa, Tor, libevent e OpenSSL. Para cada build, verificar as versões ligadas, incluir os avisos aplicáveis às dependências nativas e Rust e validar a [disponibilização das fontes](../docs/LICENCAS.md#3-fontes-públicas-por-build).
+
+### Motor Rust no iPhone
+
+Antes da assinatura, [a fase de compilação](build-engine.sh) instala na raiz de `XauXatNext.app` três recursos gerados pelo [gerador de avisos](../ci/ios_notices.py).
+
+| Ficheiro | Conteúdo |
+|---|---|
+| `RustNotices.txt` | 91 pacotes externos do grafo iOS de `xauxat-api/direct`, incluindo ferramentas de compilação. Referências numeradas para os textos completos de cada pacote, a licença do OpenSSL 4.1.0 fornecido pelo pacote `openssl-src` e as licenças MIT e Apache da biblioteca padrão |
+| `RustLibraryNotices.html` | Avisos da biblioteca padrão fornecidos com o compilador Rust 1.100.1 |
+| `XauXatLicense.txt` | Cópia da licença do código da aplicação |
+
+O inventário inclui ferramentas que podem não ficar no binário. O OpenSSL do motor é compilado a partir do código-fonte fixado no Cargo. O OpenSSL do Tor mantém os seus avisos separados em `TorNotices.txt`.
+
+Com as [dependências em cache](History.md#compilação) e Python 3.9 ou posterior, executar na raiz do projeto
+
+```bash
+python3 -B ci/test_ios_notices.py
+python3 -B ci/ios_notices.py "$(mktemp -d)"
+```
+
+O Cargo usa `--frozen` e o alvo `aarch64-apple-ios` para reproduzir o inventário de distribuição mesmo no simulador. O gerador confere a política de dependências e o SHA-256 do inventário e dos textos extraídos das crates. Qualquer atualização requer rever o grafo, as atribuições, as licenças adicionais dos componentes nativos e os avisos da nova ferramenta antes de atualizar o valor de `GRAPH_DIGEST`. Confirmar estes recursos no arquivo assinado e comparar com os componentes efetivamente distribuídos.
