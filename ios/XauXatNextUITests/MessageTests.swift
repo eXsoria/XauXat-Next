@@ -2,6 +2,25 @@ import XCTest
 
 final class MessageTests: XCTestCase {
     @MainActor
+    func testUnconfiguredInviteStaysOffline() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launch()
+        func item(_ identifier: String) -> XCUIElement {
+            app.descendants(matching: .any).matching(identifier: identifier).firstMatch
+        }
+        let entry = item("paired.open")
+        XCTAssertTrue(entry.waitForExistence(timeout: 12))
+        entry.tap()
+        XCTAssertTrue(item("paired.disabled").waitForExistence(timeout: 8))
+        for identifier in ["paired.consent", "paired.age", "paired.route", "paired.invite", "paired.join"] {
+            XCTAssertFalse(item(identifier).exists)
+        }
+        app.navigationBars.buttons["Fechar"].tap()
+        XCTAssertTrue(entry.waitForExistence(timeout: 8))
+    }
+
+    @MainActor
     func testDraftAndHistory() {
         continueAfterFailure = false
         let app = XCUIApplication()
