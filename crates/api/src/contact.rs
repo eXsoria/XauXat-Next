@@ -94,7 +94,7 @@ fn read_profile(data: &[u8]) -> Result<String> {
         name: String,
     }
     let info: Info = serde_json::from_slice(data).map_err(|_| Error::Invalid)?;
-    if info.event != "x.info" || info.v != "1" {
+    if info.event != "x.info" || crate::chat::version(&info.v).is_err() {
         return Err(Error::Unsupported);
     }
     checked_name(&info.params.profile.name)?;
@@ -156,11 +156,11 @@ fn read_duplex(data: &[u8], known: &[KnownRouter<'_>]) -> Result<(Queue, String)
 
 pub struct Invite(Option<Offer>);
 pub struct Joining {
-    session: Session,
+    session: Option<Session>,
     sent: Reference,
 }
 pub struct Accepted {
-    session: Session,
+    session: Option<Session>,
     received: Reference,
     queue: Queue,
     name: String,
@@ -208,7 +208,7 @@ impl Invite {
             Offer::accept(&mut self.0, params, sealed).map_err(|_| Error::Encryption)?;
         let (queue, name) = read_duplex(&plain, known)?;
         Ok(Accepted {
-            session,
+            session: Some(session),
             received: first(&plain)?,
             queue,
             name,
@@ -252,26 +252,32 @@ impl Joining {
         );
         Ok((
             Self {
-                session,
+                session: Some(session),
                 sent: first(&info)?,
             },
             target,
             bytes,
         ))
     }
-    pub fn finish(self, bytes: &[u8]) -> Result<Contact> {
-        let mut session = self.session;
-        let plain = session
-            .open(
+    pub fn finish(&mut self, bytes: &[u8]) -> Result<Contact> {
+        let session = self.session.as_mut().ok_or(Error::Sequence)?;
+        let (name, received) = session
+            .open_checked(
                 Body::Confirmation,
                 bytes.strip_prefix(CONFIRM).ok_or(Error::Invalid)?,
+                None,
+                |plain| {
+                    let invalid = || crate::private_session::Error::Invalid;
+                    let name = read_profile(plain.strip_prefix(b"I").ok_or_else(invalid)?)
+                        .map_err(|_| invalid())?;
+                    Ok((name, first(&plain).map_err(|_| invalid())?))
+                },
             )
             .map_err(|_| Error::Encryption)?;
-        let name = read_profile(plain.strip_prefix(b"I").ok_or(Error::Invalid)?)?;
         Ok(Contact {
-            session,
+            session: self.session.take().ok_or(Error::Sequence)?,
             sent: self.sent,
-            received: first(&plain)?,
+            received,
             name,
         })
     }
@@ -284,24 +290,35 @@ impl Accepted {
         &self.queue
     }
     /// Call after explicit user acceptance and a successful SKEY on the reply queue.
-    pub fn confirm(mut self, name: &str) -> Result<(Contact, Vec<u8>)> {
+    pub fn confirm(&mut self, name: &str) -> Result<(Contact, Vec<u8>)> {
         let mut info = vec![b'I'];
         info.extend(profile(name)?);
         let mut bytes = CONFIRM.to_vec();
         bytes.extend(
             self.session
+                .as_mut()
+                .ok_or(Error::Sequence)?
                 .seal(Body::Confirmation, &info)
                 .map_err(|_| Error::Encryption)?,
         );
         Ok((
             Contact {
-                session: self.session,
+                session: self.session.take().ok_or(Error::Sequence)?,
                 sent: first(&info)?,
                 received: self.received,
-                name: self.name,
+                name: self.name.clone(),
             },
             bytes,
         ))
+    }
+}
+
+#[test]
+fn profile_version_ranges() {
+    for (v, valid) in [("1-19", true), ("2-19", false), ("1-0", false)] {
+        let data =
+            serde_json::json!({"v":v,"event":"x.info","params":{"profile":{"displayName":"A"}}});
+        assert_eq!(read_profile(data.to_string().as_bytes()).is_ok(), valid);
     }
 }
 impl Contact {
