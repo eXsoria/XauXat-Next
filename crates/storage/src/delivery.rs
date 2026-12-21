@@ -1,5 +1,6 @@
 //! Transactional metadata for one isolated conversation. No wire encoding.
 mod snapshot;
+pub use snapshot::MAX_SNAPSHOT_BYTES;
 
 use std::sync::Arc;
 

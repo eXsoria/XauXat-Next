@@ -18,7 +18,7 @@ O gestor deve parar os trabalhadores antes de chamar `interrupt` e só iniciar n
 
 ## Contrato de armazenamento e limites
 
-`Checkpoint` recebe um registo local versionado em memória. O adaptador tem de garantir isolamento exclusivo, autenticação e cifra antes de gravar, escrita atómica e leitura limitada. Uma escrita recusada preserva a versão anterior. Se o resultado for indeterminado, descartar a instância e reabrir. Um registo ausente só pode iniciar uma conversa nova. O formato aceita até 256 entradas em cada direção (8 456 bytes no total). Enquanto não houver retenção, a saturação recusa novas entradas sem perder as antigas.
+`Checkpoint` recebe um registo local versionado em memória. O adaptador tem de garantir isolamento exclusivo, autenticação e cifra antes de gravar, escrita atómica e leitura limitada. Uma escrita recusada preserva a versão anterior. Se o resultado for indeterminado, descartar a instância e reabrir. Um registo ausente só pode iniciar uma conversa nova. O formato aceita até 256 entradas em cada direção (MAX_SNAPSHOT_BYTES = 10 504 bytes antes da cifra). Enquanto não houver retenção, a saturação recusa novas entradas sem perder as antigas.
 
 Executar `cargo test --frozen -p xauxat-api --test delivery` e `cargo test --frozen -p xauxat-storage`. Os testes usam apenas identificadores sintéticos e um adaptador em memória. Incluem interrupção antes e depois da confirmação, reabertura, ordem de recibos, duplicados, falhas de escrita e rejeição de esquema inválido.
 

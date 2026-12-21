@@ -5,6 +5,8 @@ const SCHEMA: &[u8; 4] = b"XDL1";
 const HEADER: usize = 8;
 const ID: usize = 16;
 const ROW: usize = ID + 8 + 1;
+/// Maximum plaintext size. Allow separate space for the encryption envelope.
+pub const MAX_SNAPSHOT_BYTES: usize = HEADER + LIMIT * (ROW + ID);
 const STATES: [State; 7] = [
     State::Queued,
     State::Sending,
