@@ -21,6 +21,7 @@ struct XauXatNextApp: App {
                     XauXatWelcomeView { entered = true }
                 }
             }
+            .background(SwitcherCover().allowsHitTesting(false))
             .preferredColorScheme(theme.scheme)
             .onChange(of: appPhase) { if $0 == .background { account.leaveProtectedProfile() } }
         }

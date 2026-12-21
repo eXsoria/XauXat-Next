@@ -139,6 +139,30 @@ enum XauXatThemeMode: String, CaseIterable, Identifiable {
 private struct XauXatAppearanceView: View {
     @Environment(\.colorScheme) private var colorScheme
     @Binding var selection: XauXatThemeMode
+    @State private var changing = false
+    @State private var iconError = false
+
+    private func readIcon() {
+        switch UIApplication.shared.alternateIconName {
+        case "LightAppIcon": account.icon = .light
+        case "DarkAppIcon": account.icon = .dark
+        default: account.icon = .system
+        }
+    }
+
+    private func applyIcon(_ mode: XauXatThemeMode) {
+        guard mode != account.icon, !changing else { return }
+        guard UIApplication.shared.supportsAlternateIcons else { iconError = true; return }
+        let name: String? = mode == .light ? "LightAppIcon" : mode == .dark ? "DarkAppIcon" : nil
+        changing = true
+        UIApplication.shared.setAlternateIconName(name) { error in
+            DispatchQueue.main.async {
+                changing = false
+                iconError = error != nil
+                readIcon()
+            }
+        }
+    }
     @ObservedObject private var account = AccountSession.shared
 
     private var palette: XauXatPalette { XauXatPalette(colorScheme) }
@@ -165,18 +189,23 @@ private struct XauXatAppearanceView: View {
                 .padding(.top, 34)
             HStack(spacing: 8) {
                 ForEach(XauXatThemeMode.allCases) { mode in
-                    Button { account.icon = mode } label: { iconCard(mode) }
+                    Button { applyIcon(mode) } label: { iconCard(mode) }
+                        .disabled(changing)
                         .accessibilityLabel("Ícone \(mode.label)")
                         .accessibilityIdentifier("account.icon.\(mode.rawValue)")
                         .accessibilityAddTraits(account.icon == mode ? .isSelected : [])
                 }
             }
             XauXatSettingsFooter {
-                Text("Pré-visualização local. O ícone do iPhone mantém-se inalterado.")
+                Text("A escolha do ícone aplica-se apenas ao XauXat Next.")
             }
         }
         .navigationBarHidden(false)
         .navigationTitle("Aspeto")
+        .onAppear { readIcon() }
+        .alert("Não foi possível alterar o ícone", isPresented: $iconError) {
+            Button("Fechar", role: .cancel) {}
+        }
         .buttonStyle(.plain)
     }
 
