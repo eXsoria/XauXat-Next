@@ -3,6 +3,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod recovery;
 mod socks;
 
 use std::io::{self, Read, Write};
