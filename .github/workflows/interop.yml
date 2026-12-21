@@ -1,0 +1,21 @@
+name: Laboratório de referência
+on:
+  pull_request:
+    paths: ['lab/interop/**', '.github/workflows/interop.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  referencia:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends python3-websockets python3-jsonschema libnuma1
+          /usr/bin/python3 lab/interop/check_result.py
+          /usr/bin/python3 lab/interop/test_events.py
+          bash lab/interop/run.sh

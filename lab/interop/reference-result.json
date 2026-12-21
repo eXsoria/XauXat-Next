@@ -1,0 +1,12 @@
+{
+  "case": "REF-01",
+  "versions": [
+    "simplex-cli-7.0.2",
+    "simplex-cli-7.1.10"
+  ],
+  "network": "isolated-loopback",
+  "run": 50842897720,
+  "ab": "received",
+  "ba": "received",
+  "failure": "none"
+}
