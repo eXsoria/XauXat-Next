@@ -1,0 +1,171 @@
+//! Authenticated SMP v23 forwarding for one destination. The TLS tunnel is
+//! to the proxy only. Destination trust comes from the operator identity pin,
+//! not the proxy. This module cannot open a direct connection.
+#[cfg(test)]
+mod tests;
+use super::{Forward, PADDED, ProxyRequest, Relay, SEALED, Sealed};
+use crate::{
+    smp::{
+        Correlation, Error, PublicKeyDer, Request, Response, Result, RouterIdentity, Session,
+        queue::{Envelope, Sender, dh, public, random},
+    },
+    tls::{pinned, signed_key},
+};
+use crypto_secretbox::{
+    Nonce, XSalsa20Poly1305,
+    aead::{Aead, KeyInit},
+};
+use openssl::{
+    pkey::PKey,
+    stack::Stack,
+    x509::{
+        X509, X509PurposeId, X509StoreContext, store::X509StoreBuilder, verify::X509VerifyFlags,
+    },
+};
+use xauxat_domain::invitation::Router;
+use zeroize::Zeroizing;
+
+pub struct Pending(ProxyRequest);
+pub struct Route(Relay);
+pub struct Transfer(Forward<ReplyKey>);
+struct ReplyKey {
+    secret: Zeroizing<[u8; 32]>,
+    request_nonce: Correlation,
+}
+
+impl Pending {
+    /// Use a validated operator entry for the destination and an authenticated
+    /// v23 session with a distinct proxy. Password belongs to the proxy.
+    pub fn start(session: &Session, destination: &Router, password: Option<&[u8]>) -> Result<Self> {
+        session
+            .proxy(
+                random()?,
+                &destination.onion,
+                destination.port,
+                destination.fingerprint,
+                password,
+            )
+            .map(Self)
+    }
+    pub fn request(&self) -> &Request {
+        self.0.request()
+    }
+    pub fn accept(self, response: &Response<'_>) -> Result<Route> {
+        let relay = self.0.accept(response, verify)?;
+        if relay.binding.len() != 32 || relay.binding == [0; 32] {
+            return Err(Error::BindingMismatch);
+        }
+        Ok(Route(relay))
+    }
+}
+impl Route {
+    pub fn secure(&self, session: &Session, sender: &Sender) -> Result<Transfer> {
+        sender.secure(&self.0, session, seal).map(Transfer)
+    }
+    /// Only after SKEY was accepted. The envelope must already contain
+    /// an encrypted agent confirmation or message for this sender.
+    pub fn send(
+        &self,
+        session: &Session,
+        sender: &Sender,
+        envelope: &Envelope,
+        notify: bool,
+    ) -> Result<Transfer> {
+        sender
+            .send(&self.0, session, envelope, notify, seal)
+            .map(Transfer)
+    }
+}
+impl Transfer {
+    pub fn request(&self) -> &Request {
+        self.0.request()
+    }
+    /// A successful PRES confirms a router command, never delivery to a peer.
+    pub fn finish(self, session: &Session, response: &Response<'_>) -> Result<()> {
+        self.0.finish(session, response, open)
+    }
+}
+
+fn verify(identity: &RouterIdentity<'_>, pin: &[u8; 32]) -> Option<PublicKeyDer> {
+    if !(2..=4).contains(&identity.chain.len()) {
+        return None;
+    }
+    let mut certs = Stack::new().ok()?;
+    for der in &identity.chain {
+        let cert = X509::from_der(der).ok()?;
+        if cert.to_der().ok()? != *der {
+            return None;
+        }
+        certs.push(cert).ok()?;
+    }
+    if !pinned(&certs, pin) {
+        return None;
+    }
+    // Build an isolated store for this response. Require the exact ordered
+    // path, including the pinned immediate issuer and the final root.
+    let mut store = X509StoreBuilder::new().ok()?;
+    store.set_purpose(X509PurposeId::SSL_SERVER).ok()?;
+    store.set_flags(X509VerifyFlags::CHECK_SS_SIGNATURE).ok()?;
+    store.add_cert(certs.pop()?).ok()?;
+    let mut intermediates = Stack::new().ok()?;
+    for cert in certs.iter().skip(1) {
+        intermediates.push(cert.to_owned()).ok()?;
+    }
+    let leaf = &certs[0];
+    let mut context = X509StoreContext::new().ok()?;
+    let valid = context
+        .init(&store.build(), leaf, &intermediates, |ctx| {
+            if !ctx.verify_cert()? {
+                return Ok(false);
+            }
+            let Some(chain) = ctx.chain() else {
+                return Ok(false);
+            };
+            if !pinned(chain, pin) || chain.len() != identity.chain.len() {
+                return Ok(false);
+            }
+            for (verified, expected) in chain.iter().zip(identity.chain.iter()) {
+                if verified.to_der()? != *expected {
+                    return Ok(false);
+                }
+            }
+            Ok(true)
+        })
+        .ok()?;
+    if !valid {
+        return None;
+    }
+    let server_key = leaf.public_key().ok()?;
+    signed_key(&server_key, identity.signed_key)?
+        .public_key_to_der()
+        .ok()?
+        .try_into()
+        .ok()
+}
+
+fn seal(peer: &PublicKeyDer, nonce: &Correlation, plaintext: &[u8]) -> Option<Sealed<ReplyKey>> {
+    if plaintext.len() != PADDED {
+        return None;
+    }
+    let local = PKey::generate_x25519().ok()?;
+    let secret = dh(&local, peer).ok()?;
+    let ciphertext = XSalsa20Poly1305::new((&*secret).into())
+        .encrypt(Nonce::from_slice(nonce), plaintext)
+        .ok()?;
+    Some(Sealed {
+        ephemeral: public(&local).ok()?,
+        ciphertext,
+        context: ReplyKey {
+            secret,
+            request_nonce: *nonce,
+        },
+    })
+}
+fn open(key: ReplyKey, nonce: &Correlation, ciphertext: &[u8]) -> Option<Vec<u8>> {
+    if ciphertext.len() != SEALED || *nonce == key.request_nonce {
+        return None;
+    }
+    XSalsa20Poly1305::new((&*key.secret).into())
+        .decrypt(Nonce::from_slice(nonce), ciphertext)
+        .ok()
+}

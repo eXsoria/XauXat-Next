@@ -44,7 +44,7 @@ pub struct SmpConnection<C> {
 
 const ALPN: &[u8] = b"\x05smp/1";
 
-fn pinned(chain: &StackRef<X509>, pin: &[u8; 32]) -> bool {
+pub(crate) fn pinned(chain: &StackRef<X509>, pin: &[u8; 32]) -> bool {
     // Transport/Shared.hs chainIdCaCerts selects the immediate issuer,
     // including when an operator or network certificate is appended.
     (2..=4).contains(&chain.len())
@@ -114,7 +114,7 @@ fn authenticated_chain(tls: &SslStream<Stream>, pin: &[u8; 32]) -> Option<Vec<Ve
 
 // Strict DER subset of SignedExact wrapping an X25519 SubjectPublicKeyInfo.
 // OpenSSL handles public key decoding, EdDSA verification and key agreement.
-fn signed_key(leaf: &PKey<Public>, raw: &[u8]) -> Option<PKey<Public>> {
+pub(crate) fn signed_key(leaf: &PKey<Public>, raw: &[u8]) -> Option<PKey<Public>> {
     let (body, oid, signature_len) = match leaf.id() {
         Id::ED25519 => (raw.strip_prefix(&[0x30, 118])?, 0x70, 64usize),
         Id::ED448 => (raw.strip_prefix(&[0x30, 0x81, 168])?, 0x71, 114usize),
