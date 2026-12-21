@@ -8,7 +8,10 @@ struct HistoryScope: Sendable {
     let bytes: [UInt8]
     let account: String
 
-    init(environment: UUID, profile: UUID, conversation: UUID) {
+    let paired: Bool
+
+    init(environment: UUID, profile: UUID, conversation: UUID, paired: Bool = false) {
+        self.paired = paired
         let ids = [environment, profile, conversation].flatMap { id in
             withUnsafeBytes(of: id.uuid) { Array($0) }
         }
@@ -19,7 +22,7 @@ struct HistoryScope: Sendable {
     var query: [String: Any] {
         [
             kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: "pt.exsoria.xauxat.next.history.v2",
+            kSecAttrService as String: paired ? "pt.exsoria.xauxat.next.paired.v3" : "pt.exsoria.xauxat.next.history.v2",
             kSecAttrAccount as String: account,
             kSecAttrSynchronizable as String: false
         ]
@@ -30,7 +33,7 @@ struct HistoryScope: Sendable {
             for: .applicationSupportDirectory, in: .userDomainMask,
             appropriateFor: nil, create: true
         )
-        return support.appendingPathComponent("XauHistory", isDirectory: true)
+        return support.appendingPathComponent(paired ? "XauPaired" : "XauHistory", isDirectory: true)
             .appendingPathComponent(account, isDirectory: true)
     }
 
