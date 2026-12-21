@@ -42,7 +42,8 @@ jobs:
           xcodebuild -version
           xcodebuild -project XauXatNext.xcodeproj -scheme XauXatNext -configuration Debug \
             -destination 'generic/platform=iOS Simulator' -derivedDataPath "$RUNNER_TEMP/DerivedData" \
-            build-for-testing
+            ARCHS="$(uname -m)" build-for-testing
+          set -x
           plugin="$RUNNER_TEMP/DerivedData/Build/Products/Debug-iphonesimulator/XauXatNext.app/PlugIns/Share.appex"
           test -x "$plugin/Share"
           app="$RUNNER_TEMP/DerivedData/Build/Products/Debug-iphonesimulator/XauXatNext.app"
