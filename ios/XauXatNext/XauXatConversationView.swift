@@ -17,6 +17,7 @@ struct XauXatConversationView: View {
     @State private var searching = false
     @State private var query = ""
     @State private var unavailable = false
+    @State private var showingDetails = false
     @FocusState private var composing: Bool
 
     private var palette: XauXatPalette { XauXatPalette(scheme) }
@@ -54,6 +55,12 @@ struct XauXatConversationView: View {
                     .lineLimit(1)
                 }
                 .accessibilityElement(children: .combine)
+                .contentShape(Rectangle())
+                .onTapGesture {
+                    if !thread.isVault { showingDetails = true }
+                }
+                .accessibilityAddTraits(thread.isVault ? [] : .isButton)
+                .accessibilityIdentifier("people.details")
             }
             ToolbarItem(placement: .navigationBarTrailing) {
                 HStack(spacing: 16) {
@@ -78,6 +85,9 @@ struct XauXatConversationView: View {
             }
         }
         .tint(champagne)
+        .sheet(isPresented: $showingDetails) {
+            PeopleDetails(inbox: $inbox, id: id)
+        }
         .alert("Função indisponível", isPresented: $unavailable) {
             Button("Fechar", role: .cancel) {}
         } message: {
@@ -86,12 +96,13 @@ struct XauXatConversationView: View {
     }
 
     @ViewBuilder private var backdrop: some View {
-        if thread.isVault {
+        if thread.isVault || thread.wallpaper == "plain" {
             palette.background.ignoresSafeArea()
         } else {
             GeometryReader { area in
                 Image("xauxat-chat-wallpaper")
                     .resizable()
+                    .environment(\.colorScheme, thread.wallpaper == "dark" ? .dark : thread.wallpaper == "light" ? .light : scheme)
                     .scaledToFill()
                     .frame(width: area.size.width, height: area.size.height)
                     .clipped()

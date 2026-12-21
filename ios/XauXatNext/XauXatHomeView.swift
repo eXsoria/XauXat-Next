@@ -63,12 +63,10 @@ struct XauXatHomeView: View {
         .navigationViewStyle(.stack)
         .tint(palette.ink)
         .sheet(isPresented: $showNewChat) {
-            XauXatNewChatSheet(palette: palette)
+            PeopleNewChat(inbox: $inbox, startWithQR: false)
         }
-        .alert("Leitor de QR indisponível", isPresented: $showQRNotice) {
-            Button("Fechar", role: .cancel) {}
-        } message: {
-            Text("Esta demonstração não liga novos contactos nem acede à câmara.")
+        .sheet(isPresented: $showQRNotice) {
+            PeopleNewChat(inbox: $inbox, startWithQR: true)
         }
     }
 }
@@ -210,38 +208,5 @@ private struct ConversationDestination: View {
             XauXatConversationView(initialThread: thread, inbox: $inbox)
             .onAppear { inbox.markRead(id) }
         }
-    }
-}
-
-private struct XauXatNewChatSheet: View {
-    let palette: XauXatPalette
-    @Environment(\.dismiss) private var dismiss
-
-    var body: some View {
-        NavigationView {
-            ScrollView {
-                XauXatSettingsCard(palette: palette) {
-                    XauXatSettingsRow(palette: palette, symbol: "bubble.left", title: "Nova conversa", value: "Conversa privada")
-                    XauXatSettingsRow(palette: palette, symbol: "person.3", title: "Criar grupo", value: "Convidar membros")
-                    XauXatSettingsRow(palette: palette, symbol: "qrcode", title: "Criar código QR privado")
-                    XauXatSettingsRow(palette: palette, symbol: "qrcode.viewfinder", title: "Ler código QR", showSeparator: false)
-                }
-                .disabled(true)
-                Text("A criação de ligações está indisponível nesta demonstração.")
-                    .font(.footnote).foregroundStyle(palette.muted).padding(.top, 12)
-            }
-            .padding(.horizontal, 22)
-            .background(palette.background.ignoresSafeArea())
-            .navigationTitle("Nova conversa")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .navigationBarTrailing) {
-                    Button { dismiss() } label: { Image(systemName: "xmark") }
-                        .accessibilityLabel("Fechar")
-                }
-            }
-        }
-        .navigationViewStyle(.stack)
-        .tint(palette.ink)
     }
 }

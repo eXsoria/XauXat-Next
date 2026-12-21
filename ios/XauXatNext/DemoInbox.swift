@@ -27,10 +27,130 @@ struct DemoThread: Identifiable {
 
     var isGroup: Bool { kind == .group }
     var isVault: Bool { kind == .vault }
+    var people = PeopleState()
+}
+
+// Demo-only presentation state. Reference: XauXat 141caa446, ChatInfoView,
+// GroupPreferencesView, GroupLinkView, XauXatGroupAccessRules and ChatTypes.
+enum PeopleRole: String, CaseIterable {
+    case observer = "Observador", member = "Membro", moderator = "Moderador"
+    case admin = "Administrador", owner = "Proprietário"
+    var manages: Bool { self == .owner || self == .admin }
+    var moderates: Bool { manages || self == .moderator }
+
+    func title(channel: Bool) -> String {
+        if channel && self == .observer { return "Subscritor" }
+        if channel && self == .member { return "Colaborador" }
+        return rawValue
+    }
+}
+
+struct PeopleMember: Identifiable {
+    let id: String
+    let name: String
+    var role: PeopleRole = .member
+    var blocked = false
+    var pending = false
+    var support: [String] = []
+}
+
+struct PeopleOptions: Equatable {
+    var voice = true
+    var calls = true
+    var reactions = true
+    var fullDelete = false
+    var membersCanSend = true
+    var directMessages = false
+    var membersCanInvite = false
+    var expiry = "Desativada"
+}
+
+struct PeopleState {
+    var originalName: String?
+    var alias = ""
+    var receipts = "Predefinição"
+    var retention = "Nunca"
+    var options = PeopleOptions()
+    var role: PeopleRole = .owner
+    var members: [PeopleMember] = []
+    var channel = false
+    var left = false
+    var incognito: String?
+    var consumedInvite = false
+    var switching = false
+    var reports: [String] = []
+    var support: [String] = []
+
+    var available: Int { max(0, 100 - members.count - 1) } // Plus in build 368, including self
+    var mayInvite: Bool { !left && (role.manages || (role != .observer && options.membersCanInvite)) }
+    var mayPost: Bool { !left && (role.manages || (role != .observer && options.membersCanSend)) }
+}
+
+struct PeopleInvite: Identifiable {
+    let id = UUID()
+    var groupID: String?
+    var incognito = false
+    var limit = 1
+    var expiry: Date?
+    var code: String?
+    var uses = 0
+    var revoked = false
+
+    var payload: String { "XAUXAT-DEMO-" + id.uuidString }
+    func refusal(at now: Date) -> String? {
+        if revoked { return "Convite revogado" }
+        if let expiry, expiry <= now { return "Convite expirado" }
+        if uses >= limit { return "Convite utilizado" }
+        return nil
+    }
 }
 
 // Only synthetic, in-memory presentation data. No delivery state, storage or transport.
 struct DemoInbox {
+    var peopleInvites: [PeopleInvite] = []
+
+    mutating func createAccess(groupID: String?, incognito: Bool, limit: Int, batch: Bool,
+                               expiry: Date?, protected: Bool) -> Bool {
+        guard limit > 0, !batch || limit >= 2, expiry.map({ $0 > Date() }) ?? true else { return false }
+        if let groupID {
+            guard let group = threads.first(where: { $0.id == groupID && $0.isGroup }),
+                  group.people.mayInvite, !group.isLocked, !group.isArchived else { return false }
+            let reserved = peopleInvites.filter { $0.groupID == groupID && $0.refusal(at: Date()) == nil }
+                .reduce(0) { $0 + $1.limit - $1.uses }
+            guard limit <= group.people.available - reserved else { return false }
+        } else if limit != 1 { return false }
+        for _ in 0..<(batch ? limit : 1) {
+            let code = protected ? String(Int.random(in: 100_000_000_000...999_999_999_999)) : nil
+            peopleInvites.insert(PeopleInvite(groupID: groupID, incognito: incognito, limit: batch ? 1 : limit,
+                                              expiry: expiry, code: code), at: 0)
+        }
+        return true
+    }
+
+    // A single local mutation after all validations. Only a synthetic identifier is shared.
+    mutating func acceptAccess(_ id: UUID, code: String, now: Date = Date()) -> String? {
+        guard let index = peopleInvites.firstIndex(where: { $0.id == id }) else { return "Convite desconhecido" }
+        let invite = peopleInvites[index]
+        if let error = invite.refusal(at: now) { return error }
+        if let expected = invite.code, code != expected { return "Código incorreto" }
+        let key = UUID().uuidString
+        let name = "Alex " + String(key.prefix(4))
+        if let groupID = invite.groupID {
+            guard let g = threads.firstIndex(where: { $0.id == groupID && $0.isGroup }),
+                  threads[g].people.mayInvite, !threads[g].isLocked, !threads[g].isArchived,
+                  threads[g].people.available > 0 else { return "Grupo indisponível ou sem vagas" }
+            threads[g].people.members.append(PeopleMember(id: key, name: name))
+        } else {
+            var contact = DemoThread(id: key, name: name, kind: .direct, bio: "Contacto de exemplo", unread: 0, messages: [])
+            contact.people.consumedInvite = true
+            if invite.incognito { contact.people.incognito = "Lua " + String(key.suffix(4)) }
+            threads.insert(contact, at: 0)
+        }
+        peopleInvites[index].uses += 1
+        if peopleInvites[index].uses == invite.limit { peopleInvites[index].code = nil }
+        return nil
+    }
+
     var threads = [
         DemoThread(id: "ines", name: "Inês Lopes", kind: .direct, bio: "Sempre a caminho.", unread: 1, messages: [
             DemoMessage(text: "Ainda vamos à praia ao fim da tarde?", outgoing: true, time: "15:31"),
@@ -45,7 +165,7 @@ struct DemoInbox {
         ]),
         DemoThread(id: "trilhos", name: "Trilhos de domingo", kind: .group, bio: "", unread: 1, messages: [
             DemoMessage(text: "Levo o mapa do percurso.", outgoing: false, time: "14:30")
-        ]),
+        ], people: PeopleState(members: [PeopleMember(id: "ines", name: "Inês Lopes")])),
         DemoThread(id: "notas", name: "O meu cofre", kind: .vault, bio: "", unread: 0, messages: [
             DemoMessage(text: "Lista para domingo\nÁgua, fruta e casaco.", outgoing: true, time: "08:45")
         ])

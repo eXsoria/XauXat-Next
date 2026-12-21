@@ -1,5 +1,42 @@
 import Foundation
 
+func testPeopleAccess() {
+    var session = DemoInbox()
+    let group = session.threads.firstIndex { $0.id == "trilhos" }!
+    let free = session.threads[group].people.available
+    let past = Date().addingTimeInterval(-30)
+    let future = Date().addingTimeInterval(3600)
+    precondition(!session.createAccess(groupID: "trilhos", incognito: false, limit: 1, batch: true, expiry: nil, protected: false))
+    precondition(!session.createAccess(groupID: "trilhos", incognito: false, limit: 1, batch: false, expiry: past, protected: false))
+    precondition(session.createAccess(groupID: "trilhos", incognito: false, limit: 2, batch: true, expiry: future, protected: true))
+    precondition(!session.createAccess(groupID: "trilhos", incognito: false, limit: free, batch: false, expiry: nil, protected: false))
+    let access = session.peopleInvites[0]
+    let code = access.code!
+    precondition(session.acceptAccess(access.id, code: "") != nil)
+    precondition(session.acceptAccess(access.id, code: code, now: future) != nil)
+    session.threads[group].isArchived = true
+    precondition(session.acceptAccess(access.id, code: code) != nil)
+    session.threads[group].isArchived = false
+    precondition(session.acceptAccess(access.id, code: code) == nil)
+    precondition(session.acceptAccess(access.id, code: code) != nil)
+    precondition(session.peopleInvites[0].code == nil)
+    precondition(session.threads[group].people.available == free - 1)
+    session.peopleInvites[1].revoked = true
+    let revoked = session.peopleInvites[1]
+    precondition(session.acceptAccess(revoked.id, code: revoked.code!) != nil)
+    session.threads[group].people.role = .member
+    session.threads[group].people.options.membersCanSend = false
+    session.threads[group].people.options.directMessages = true
+    precondition(!session.threads[group].people.mayPost && session.threads[group].people.options.directMessages)
+    precondition(session.createAccess(groupID: nil, incognito: true, limit: 1, batch: false, expiry: nil, protected: false))
+    let direct = session.peopleInvites[0]
+    precondition(session.acceptAccess(direct.id, code: "") == nil)
+    precondition(session.threads[0].people.incognito != nil)
+    precondition(session.acceptAccess(direct.id, code: "") != nil)
+}
+
+testPeopleAccess()
+
 var inbox = DemoInbox()
 let start = inbox.threads.flatMap(\.messages).map(\.text)
 precondition(inbox.matching(.direct, search: "  Inês ").map(\.id) == ["ines"])
