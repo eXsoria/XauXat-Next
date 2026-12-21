@@ -204,6 +204,16 @@ pub(crate) struct Stream {
 }
 
 impl Stream {
+    #[cfg(feature = "smp-tls")]
+    pub(crate) fn set_deadline(&mut self, timeout: Duration) {
+        self.deadline = Some(Instant::now() + timeout.min(MAX_WAIT));
+    }
+
+    #[cfg(feature = "smp-tls")]
+    pub(crate) fn valid(&self) -> bool {
+        self.budget().is_ok()
+    }
+
     fn budget(&self) -> io::Result<Duration> {
         if self.registry.closed() {
             return Err(io::ErrorKind::NotConnected.into());

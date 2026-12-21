@@ -7,9 +7,11 @@ import re
 import subprocess
 
 ROOT = Path(__file__).resolve().parents[1]
-LOCK_DIGEST = "2332f7902c775cb5e2cdd197ddb87bb08d28987b4b4bc21aeb429d31f591da8a"
+LOCK_DIGEST = "84dfc170144d2d4b011b036a66f706269fe5df56f9ae2e386f59bc3cb5ca62d7"
 REGISTRY = "registry+https://github.com/rust-lang/crates.io-index"
 REGISTRY_PACKAGES = {
+    "bitflags", "cc", "find-msvc-tools", "foreign-types", "foreign-types-shared",
+    "openssl", "openssl-macros", "openssl-src", "openssl-sys", "pkg-config", "shlex", "vcpkg",
     "autocfg", "base16ct", "chacha20", "const-oid", "crypto-bigint",
     "der", "ed448-goldilocks", "elliptic-curve", "ff", "group",
     "hash2curve", "hex", "hkdf", "hmac", "keccak",
@@ -25,6 +27,7 @@ REGISTRY_PACKAGES = {
     "unicode-ident", "zmij",
 }
 BUILD_SCRIPTS = {
+    "openssl", "openssl-sys",
     "num-traits", "thiserror", "zerocopy",
     "cpufeatures",
     "getrandom", "libc", "proc-macro2", "quote", "serde", "serde_core", "serde_json", "zmij",
@@ -51,7 +54,8 @@ def check_packages(metadata):
             # The pinned proc macros use two incompatible generations of syn.
             identity = (name, pkg.get("version")) if name == "syn" else name
             scripts = [t for t in pkg["targets"] if "custom-build" in t["kind"]]
-            if (identity in registry or pkg["source"] != REGISTRY or pkg["links"]
+            allowed_link = "openssl" if name == "openssl-sys" else None
+            if (identity in registry or pkg["source"] != REGISTRY or pkg["links"] != allowed_link
                     or len(scripts) != int(name in BUILD_SCRIPTS)):
                 raise ValueError(f"Unexpected registry dependency: {name}")
             registry.add(identity)

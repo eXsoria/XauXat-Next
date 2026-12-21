@@ -116,6 +116,11 @@ pub struct Session {
 }
 
 impl Session {
+    #[cfg(feature = "smp-tls")]
+    pub(crate) fn owns(&self, request: &Request) -> bool {
+        Arc::ptr_eq(&self.id, &request.session)
+    }
+
     /// After TLS ALPN smp/1. The verifier must return the client's ephemeral
     /// X25519 public key only after authenticating the peer and preparing the
     /// transport cipher. This module has no built-in provider.

@@ -34,6 +34,12 @@ class CorePolicy(unittest.TestCase):
             check_lock(lock.replace('name = "base64"', 'name = "other"'))
 
     def test_substituted_crate_or_native_link(self):
+        sys_crate = {"name": "openssl-sys", "source": REGISTRY, "links": "openssl",
+                     "targets": [{"kind": ["custom-build"]}]}
+        check_packages({"packages": self.metadata["packages"] + [sys_crate]})
+        for link in (None, "other"):
+            with self.assertRaises(ValueError):
+                check_packages({"packages": self.metadata["packages"] + [dict(sys_crate, links=link)]})
         for key, value in (("manifest_path", "reference/Cargo.toml"), ("links", "HSrts"),
                            ("source", "registry"), ("targets", [{"kind": ["custom-build"]}])):
             with self.subTest(key=key), self.assertRaises(ValueError):

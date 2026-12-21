@@ -5,4 +5,9 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
+openssl = { version = "0.10.83", features = ["vendored"], optional = true }
+zeroize = { version = "1.9", default-features = false, optional = true }
 xauxat-domain.workspace = true
+
+[features]
+smp-tls = ["dep:openssl", "dep:zeroize"]
