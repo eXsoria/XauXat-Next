@@ -1,5 +1,6 @@
 //! Single-writer contact checkpoints. Every change reloads the committed
 //! image into a disposable stage. No network bytes escape a failed change.
+mod pairing;
 use super::{Contact, Reference, agent, checked_name};
 use crate::{
     chat,
@@ -10,6 +11,8 @@ use crate::{
     history::HistoryCipher,
     private_session::Session,
 };
+use pairing::Stored;
+pub use pairing::{JoinRequest, Phase};
 use sha2::{Digest, Sha256};
 use std::{cell::RefCell, path::Path, rc::Rc};
 use zeroize::Zeroizing;
@@ -227,7 +230,15 @@ impl Thread {
         };
         let saved = data.save();
         *slot = Some(data.peer);
-        let state = Rc::new(RefCell::new(saved?));
+        let result = Self::initialize(path, scope, cipher, saved?);
+        if matches!(result, Ok(_) | Err(Failure::Indeterminate)) {
+            *slot = None;
+        }
+        result
+    }
+
+    fn initialize(path: &Path, scope: Scope, cipher: HistoryCipher, saved: Secret) -> Result<Self> {
+        let state = Rc::new(RefCell::new(saved));
         let file = match FileCheckpoint::create(
             path,
             scope,
@@ -238,12 +249,10 @@ impl Thread {
         ) {
             Ok(file) => file,
             Err(delivery::files::FileError::Indeterminate) => {
-                *slot = None;
                 return Err(Failure::Indeterminate);
             }
             Err(_) => return Err(Failure::Unavailable),
         };
-        *slot = None;
         Ok(Self { file, state })
     }
     pub fn reopen(path: &Path, scope: Scope, cipher: HistoryCipher) -> Result<Self> {
@@ -258,13 +267,20 @@ impl Thread {
         )
         .map_err(|_| Failure::Unavailable)?;
         let mut thread = Self { file, state };
-        thread.run(false, |_, _| Ok(()))?;
+        thread.transaction(false, |_, _| Ok(()))?;
         Ok(thread)
     }
     fn run<T>(
         &mut self,
         write: bool,
         op: impl FnOnce(&mut StateData, &mut Ledger<Scratch>) -> Result<T>,
+    ) -> Result<T> {
+        self.transaction(write, |stored, l| op(stored.active()?, l))
+    }
+    fn transaction<T>(
+        &mut self,
+        write: bool,
+        op: impl FnOnce(&mut Stored, &mut Ledger<Scratch>) -> Result<T>,
     ) -> Result<T> {
         let bytes = self
             .file
@@ -273,7 +289,7 @@ impl Thread {
             .ok_or(Failure::Unavailable)?;
         let buffer = Rc::new(RefCell::new(Zeroizing::new(bytes)));
         let mut ledger = Ledger::open(Scratch(buffer.clone()))?;
-        let mut state = StateData::read(&self.state.borrow())?;
+        let mut state = Stored::read(&self.state.borrow())?;
         let result = op(&mut state, &mut ledger)?;
         if write {
             // Reserve enough room for both full reference tables and all
@@ -311,7 +327,12 @@ impl Thread {
     /// Stop-and-wait in each direction. Re-read identical ciphertext after
     /// timeout or restart until the destination actually accepts this frame.
     pub fn next_packet(&mut self) -> Result<Option<Vec<u8>>> {
-        let existing = self.run(false, |s, _| Ok(s.pending.first().map(|p| p.bytes.clone())))?;
+        let existing = self.transaction(false, |stored, _| {
+            if stored.confirmation.is_some() {
+                return Err(Failure::Stale);
+            }
+            Ok(stored.active()?.pending.first().map(|p| p.bytes.clone()))
+        })?;
         if existing.is_some() {
             return Ok(existing);
         }
@@ -354,7 +375,8 @@ impl Thread {
             return Err(Failure::Rejected);
         }
         let hash: [u8; 32] = Sha256::digest(packet).into();
-        self.run(true, |s, l| {
+        self.transaction(true, |stored, l| {
+            let s = stored.active()?;
             if s.seen.contains(&hash) {
                 return Ok(false);
             }
@@ -383,6 +405,9 @@ impl Thread {
                 agent::Content::Hello => return Err(Failure::Rejected),
             }
             s.seen.push(hash);
+            // The first authenticated reply proves receipt of our confirmation,
+            // even when a relay OK was lost or has yet to arrive.
+            stored.confirmation = None;
             Ok(true)
         })
     }

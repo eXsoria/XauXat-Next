@@ -234,3 +234,162 @@ fn initial_creation_retries_without_another_handshake() {
     };
     assert_eq!(t.text(), "Retoma");
 }
+
+use durable::{JoinRequest, Phase};
+fn pairing(a: &Dir, b: &Dir) -> (Thread, Thread) {
+    let qa = queue(4);
+    let qb = queue(5);
+    let known = &directory(&qa);
+    let mut inviter = Thread::invite(
+        &a.0,
+        scope(1),
+        key(3),
+        &qa,
+        known,
+        b"secret queue credentials",
+    )
+    .unwrap();
+    let Phase::Inviting { link } = inviter.phase().unwrap() else {
+        panic!()
+    };
+    let raw = fs::read(a.0.join("current")).unwrap();
+    for needle in [link.as_bytes(), b"secret queue credentials"] {
+        assert!(!raw.windows(needle.len()).any(|x| x == needle));
+    }
+    drop(inviter);
+    let mut inviter = Thread::reopen(&a.0, scope(1), key(3)).unwrap();
+    assert!(matches!(inviter.phase().unwrap(),Phase::Inviting{link:stored} if link==stored));
+    assert!(inviter.enqueue("too early").is_err());
+    let request = JoinRequest {
+        link: &link,
+        reply: &qb,
+        name: "Beatriz",
+        known,
+    };
+    let joining = Thread::join(&b.0, scope(2), key(4), request, b"joining").unwrap();
+    (inviter, joining)
+}
+#[test]
+fn durable_join_and_consent_resume_after_each_transition() {
+    let (a, b) = (Dir::new(), Dir::new());
+    let qa = queue(4);
+    let known = &directory(&qa);
+    let (mut owner, mut peer) = pairing(&a, &b);
+    let join = peer.pending_confirmation().unwrap().unwrap();
+    drop(peer);
+    let mut peer = Thread::reopen(&b.0, scope(2), key(4)).unwrap();
+    assert!(
+        matches!(peer.phase().unwrap(),Phase::Joining{target} if target.sender_id==qa.sender_id)
+    );
+    assert_eq!(peer.pending_confirmation().unwrap().unwrap(), join);
+    assert_eq!(peer.confirmation_accepted(b"stale"), Err(Failure::Stale));
+    peer.confirmation_accepted(&join).unwrap();
+    drop(peer);
+    assert!(
+        owner
+            .receive_confirmation(&join, known, b"received")
+            .unwrap()
+    );
+    assert!(owner.pending_confirmation().unwrap().is_none());
+    assert!(owner.enqueue("not accepted yet").is_err());
+    owner.set_credentials(&[3; 2048]).unwrap();
+    assert_eq!(owner.set_credentials(&[3; 2049]), Err(Failure::Full));
+    drop(owner);
+    let mut owner = Thread::reopen(&a.0, scope(1), key(3)).unwrap();
+    assert!(
+        matches!(owner.phase().unwrap(),Phase::Consent{name,target} if name=="Beatriz" && target.sender_id==queue(5).sender_id)
+    );
+    assert!(!owner.receive_confirmation(&join, known, b"stale").unwrap());
+    assert_eq!(owner.credentials().unwrap().as_slice(), &[3; 2048]);
+    owner.confirm("André", b"secured").unwrap();
+    let reply = owner.pending_confirmation().unwrap().unwrap();
+    drop(owner);
+    let mut owner = Thread::reopen(&a.0, scope(1), key(3)).unwrap();
+    assert_eq!(owner.pending_confirmation().unwrap().unwrap(), reply);
+    assert!(!owner.receive_confirmation(&join, known, b"stale").unwrap());
+    assert_eq!(owner.credentials().unwrap().as_slice(), b"secured");
+    owner.enqueue("olá").unwrap();
+    assert_eq!(owner.next_packet(), Err(Failure::Stale));
+    owner.confirmation_accepted(&reply).unwrap();
+    let mut peer = Thread::reopen(&b.0, scope(2), key(4)).unwrap();
+    assert!(peer.pending_confirmation().unwrap().is_none());
+    assert!(peer.receive_confirmation(&reply, known, b"joined").unwrap());
+    drop(peer);
+    let mut peer = Thread::reopen(&b.0, scope(2), key(4)).unwrap();
+    assert!(matches!(peer.phase().unwrap(),Phase::Active{name} if name=="André"));
+    assert!(!peer.receive_confirmation(&reply, known, b"stale").unwrap());
+    assert_eq!(peer.credentials().unwrap().as_slice(), b"joined");
+    let text = owner.next_packet().unwrap().unwrap();
+    peer.receive(&text).unwrap();
+    owner
+        .receive(&peer.next_packet().unwrap().unwrap())
+        .unwrap();
+    assert_eq!(owner.history().unwrap()[0].state, Some(State::Delivered));
+}
+#[test]
+fn failed_confirmation_write_never_advances_keys_or_credentials() {
+    let (a, b) = (Dir::new(), Dir::new());
+    let qa = queue(4);
+    let known = &directory(&qa);
+    let (mut owner, mut peer) = pairing(&a, &b);
+    let join = peer.pending_confirmation().unwrap().unwrap();
+    let mut corrupt = join.clone();
+    *corrupt.last_mut().unwrap() ^= 1;
+    assert!(owner.receive_confirmation(&corrupt, known, b"bad").is_err());
+    let path = a.0.join("pending");
+    fs::create_dir(&path).unwrap();
+    assert!(
+        owner
+            .receive_confirmation(&join, known, b"uncommitted")
+            .is_err()
+    );
+    assert!(matches!(owner.phase().unwrap(), Phase::Inviting { .. }));
+    assert_eq!(
+        owner.credentials().unwrap().as_slice(),
+        b"secret queue credentials"
+    );
+    fs::remove_dir(&path).unwrap();
+    owner
+        .receive_confirmation(&join, known, b"received")
+        .unwrap();
+    fs::create_dir(&path).unwrap();
+    assert!(owner.confirm("André", b"uncommitted").is_err());
+    assert!(matches!(owner.phase().unwrap(), Phase::Consent { .. }));
+    assert_eq!(owner.credentials().unwrap().as_slice(), b"received");
+    fs::remove_dir(&path).unwrap();
+    owner.confirm("André", b"secured").unwrap();
+    let reply = owner.pending_confirmation().unwrap().unwrap();
+    let path = b.0.join("pending");
+    fs::create_dir(&path).unwrap();
+    assert!(
+        peer.receive_confirmation(&reply, known, b"uncommitted")
+            .is_err()
+    );
+    assert_eq!(peer.pending_confirmation().unwrap().unwrap(), join);
+    assert_eq!(peer.credentials().unwrap().as_slice(), b"joining");
+    fs::remove_dir(&path).unwrap();
+    peer.receive_confirmation(&reply, known, b"joined").unwrap();
+    assert!(peer.pending_confirmation().unwrap().is_none());
+    peer.enqueue("arrived before OK").unwrap();
+    let packet = peer.next_packet().unwrap().unwrap();
+    let mut damaged = packet.clone();
+    *damaged.last_mut().unwrap() ^= 1;
+    assert!(owner.receive(&damaged).is_err());
+    assert_eq!(owner.pending_confirmation().unwrap().unwrap(), reply);
+    owner.receive(&packet).unwrap();
+    assert!(owner.pending_confirmation().unwrap().is_none());
+    assert_eq!(owner.confirmation_accepted(&reply), Err(Failure::Stale));
+}
+#[test]
+fn untrusted_reply_queue_spends_the_invite_durably() {
+    let (a, b) = (Dir::new(), Dir::new());
+    let (mut owner, mut peer) = pairing(&a, &b);
+    let join = peer.pending_confirmation().unwrap().unwrap();
+    assert!(owner.receive_confirmation(&join, &[], b"spent").unwrap());
+    drop(owner);
+    let mut owner = Thread::reopen(&a.0, scope(1), key(3)).unwrap();
+    assert!(matches!(owner.phase().unwrap(), Phase::Invalidated));
+    assert!(!owner.receive_confirmation(&join, &[], b"stale").unwrap());
+    assert!(owner.confirm("André", b"secured").is_err());
+    assert!(owner.enqueue("too late").is_err());
+}
