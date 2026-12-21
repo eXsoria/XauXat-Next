@@ -4,6 +4,8 @@ Primeira migração da interface do XauXat 368, [#75](https://github.com/eXsoria
 
 ## Executar
 
+O Xcode resolve o [pacote TorRuntime](Tor.md) na primeira compilação e verifica o SHA-256 do artefacto. O ecrã local e a demonstração mantêm o Tor desligado.
+
 Preparar primeiro o [motor Rust para iOS](History.md#compilação). Abrir [XauXatNext.xcodeproj](XauXatNext.xcodeproj) em Xcode 26, selecionar o esquema partilhado XauXatNext e um simulador de iPhone. Usar ⌘R para explorar ou ⌘U para testar. O projeto tem como alvo iOS 15 ou superior. A navegação em iOS 26 usa as abas nativas. Os sistemas anteriores usam a barra flutuante da referência.
 
 A partir da raiz do repositório, para compilar apenas a aplicação no Mac:

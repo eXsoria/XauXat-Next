@@ -20,6 +20,8 @@ jobs:
           swiftc ios/XauXatNext/DemoInbox.swift ios/XauXatNext/DemoAccess.swift ios/Tests/main.swift -o "$RUNNER_TEMP/demo"
           swiftc -parse ios/Share/*.swift
           swiftc ios/Share/ShareSelection.swift ios/ShareTests/main.swift -o "$RUNNER_TEMP/share"
+          swiftc ios/XauXatNext/Engine/TorWorker.swift ios/Tests/TorRace/main.swift -o "$RUNNER_TEMP/tor-race"
+          "$RUNNER_TEMP/tor-race"
           "$RUNNER_TEMP/share"
           "$RUNNER_TEMP/demo"
 
@@ -43,6 +45,12 @@ jobs:
             build-for-testing
           plugin="$RUNNER_TEMP/DerivedData/Build/Products/Debug-iphonesimulator/XauXatNext.app/PlugIns/Share.appex"
           test -x "$plugin/Share"
+          app="$RUNNER_TEMP/DerivedData/Build/Products/Debug-iphonesimulator/XauXatNext.app"
+          test -f "$app/Frameworks/TorRuntime.framework/TorRuntime"
+          test -s "$app/TorNotices.txt"
+          image="$app/XauXatNext"
+          if [ -f "$app/XauXatNext.debug.dylib" ]; then image="$app/XauXatNext.debug.dylib"; fi
+          xcrun otool -L "$image" | grep -F 'TorRuntime.framework/TorRuntime'
           test "$(plutil -extract NSExtension.NSExtensionPrincipalClass raw -o - "$plugin/Info.plist")" = Share.ShareViewController
       - name: Abrir no iPhone e testar a navegação
         working-directory: ios
