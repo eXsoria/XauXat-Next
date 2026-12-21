@@ -245,6 +245,12 @@ struct DemoInviteLink: Identifiable {
     let inviteID: UUID
     let profile: UUID
     let alternate: Bool
+    private(set) var result: String?
+
+    mutating func accept(in inbox: inout DemoInbox, code: String, profile: UUID, alternate: Bool, locked: Bool) {
+        guard result == nil, let invite = invitation(in: inbox, profile: profile, alternate: alternate, locked: locked) else { return }
+        result = inbox.acceptAccess(invite.id, code: code) ?? "Pedido aceite nesta sessão."
+    }
 
     init?(_ url: URL, profile: UUID, alternate: Bool) {
         let marker = Self.prefix + "XAUXAT-DEMO-"

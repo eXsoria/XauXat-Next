@@ -35,13 +35,13 @@ final class AccountSession: ObservableObject {
         return link.invitation(in: inbox, profile: currentID, alternate: alternate, locked: locked)
     }
 
-    func acceptInvite(_ link: DemoInviteLink, code: String) -> String {
-        guard let invite = invitation(link), var inbox = inboxes[currentID] else {
-            return "Convite indisponível nesta sessão."
-        }
-        if let failure = inbox.acceptAccess(invite.id, code: code) { return failure }
+    func acceptInvite(_ link: DemoInviteLink, code: String) {
+        guard var request = pendingInvite, request.id == link.id, request.result == nil,
+              var inbox = inboxes[currentID] else { return }
+        request.accept(in: &inbox, code: code, profile: currentID, alternate: alternate, locked: locked)
+        guard request.result != nil else { return }
+        pendingInvite = request
         inboxes[currentID] = inbox
-        return "Pedido aceite nesta sessão."
     }
 
     // Snapshots hold only synthetic state. Never merge histories across environments.
