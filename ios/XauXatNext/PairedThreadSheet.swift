@@ -35,7 +35,7 @@ struct PairedThreadSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Fechar") { model.lock(); dismiss() }
+                    Button("Fechar") { model.closeSheet(); dismiss() }
                 }
                 ToolbarItem(placement: .navigationBarTrailing) {
                     if let access = model.access {
@@ -65,7 +65,7 @@ struct PairedThreadSheet: View {
                 model.lock()
             }
         }
-        .onDisappear { model.lock() }
+        .onDisappear { model.closeSheet() }
         .alert("Abandonar este convite?", isPresented: $abandoning) {
             Button("Cancelar", role: .cancel) {}
             Button("Abandonar", role: .destructive) {
@@ -96,11 +96,24 @@ struct PairedThreadSheet: View {
                 VStack(spacing: 20) {
                     Image(systemName: "lock.bubble.fill").font(.system(size: 44))
                     Text("XauXat 2.0").font(.title2.bold())
-                    Text("Este protótipo troca texto com uma pessoa na rede SimpleX através do Tor. Mantém a conversa aberta para receber mensagens.")
-                    Text("Usa apenas mensagens de teste. Os servidores da rede são geridos por terceiros. O teu histórico fica cifrado neste iPhone.")
+                    Text("O XauXat é uma aplicação independente para utilizar a rede SimpleX através do Tor.")
+                    Text("Troca apenas mensagens de teste com uma pessoa. Mantém a conversa aberta para receber mensagens. O histórico fica cifrado neste iPhone.")
+                    if let name = access.operatorName {
+                        Text("Servidores geridos por \(name)").font(.subheadline.weight(.semibold))
+                    } else {
+                        VStack(spacing: 8) {
+                            Text("Servidores desta versão").font(.subheadline.weight(.semibold))
+                            ForEach(access.destinations, id: \.self) { address in
+                                Text(verbatim: address).font(.system(.caption, design: .monospaced))
+                            }
+                        }
+                    }
                     Link("Ler os termos da rede SimpleX", destination: access.terms)
                     Link("Consultar o código desta versão", destination: access.source)
-                    XauXatPrimaryButton(label: "ACEITAR TERMOS E LIGAR", enabled: true, compactLabel: true) {
+                    Toggle("Tenho pelo menos 13 anos e autorização parental quando exigida no meu país.", isOn: $model.ageConfirmed)
+                        .multilineTextAlignment(.leading)
+                        .accessibilityIdentifier("paired.age")
+                    XauXatPrimaryButton(label: "ACEITAR TERMOS E LIGAR", enabled: model.ageConfirmed, compactLabel: true) {
                         Task { await model.agree() }
                     }
                     .accessibilityIdentifier("paired.consent")

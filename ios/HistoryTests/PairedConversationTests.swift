@@ -4,13 +4,15 @@ import UIKit
 @testable import XauXatNext
 
 final class PairedConversationTests: XCTestCase {
-    private func access(enabled: Bool = true, source: String = "https://example.invalid/src/2.0-1",
+    private func access(enabled: Bool = true,
+                        source: String = "https://github.com/eXsoria/XauXat-Next/tree/0123456789abcdef0123456789abcdef01234567",
                         duplicate: Bool = false, release: String = "2.0", build: String = "1") throws -> PairedAccess? {
         let rules: [String: String] = ["version": "2.0", "build": "1", "source": source,
                                       "terms": "https://simplex.chat/privacy/"]
         let hosts: [[String: Any]] = ["a", duplicate ? "a" : "b"].enumerated().map { index, letter in
             ["onion": String(repeating: letter, count: 56) + ".onion", "port": 5223,
-             "pin": Data(repeating: UInt8(index + 1), count: 32).base64EncodedString()]
+             "pin": Data(repeating: UInt8(index + 1), count: 32).base64EncodedString(),
+             "password": "fixture-only"]
         }
         let config = try JSONSerialization.data(withJSONObject: ["enabled": enabled, "routers": hosts])
         let policy = try JSONEncoder().encode(rules)
@@ -25,6 +27,43 @@ final class PairedConversationTests: XCTestCase {
         XCTAssertNil(try access(release: "1.9"))
         XCTAssertNil(try access(build: "2"))
         XCTAssertNil(try access(duplicate: true))
+    }
+
+    func testSourcesRequireAnExactPublicRevision() throws {
+        let prefix = "https://github.com/eXsoria/XauXat-Next/tree/"
+        let sha = String(repeating: "a", count: 40)
+        XCTAssertEqual(try access(source: prefix + sha)?.source.absoluteString, prefix + sha)
+        let invalidRevisions: [String] = [
+            "main", sha.uppercased(), String(sha.dropLast()), sha + "f", sha + "?ref=main",
+            sha + "#note", String(repeating: "z", count: 40)
+        ]
+        for invalid in invalidRevisions {
+            XCTAssertNil(try access(source: prefix + invalid))
+        }
+        XCTAssertNil(try access(source: "https://github.com/other/XauXat-Next/tree/" + sha))
+    }
+
+    func testUnknownPresetDisplaysOnlyHostAndPort() throws {
+        let policy = try XCTUnwrap(access())
+        XCTAssertNil(policy.operatorName)
+        XCTAssertEqual(policy.destinations, ["a", "b"].map { String(repeating: $0, count: 56) + ".onion:5223" })
+    }
+
+    @MainActor
+    func testNoOpeningWithoutAgeConfirmationAndConsent() async throws {
+        let model = PairedConversation(access: try XCTUnwrap(access()))
+        XCTAssertFalse(model.ageConfirmed)
+        await model.agree()
+        XCTAssertEqual(model.stage, .permission)
+        model.ageConfirmed = true
+        await model.reopen()
+        model.startTor()
+        XCTAssertEqual(model.stage, .permission)
+        XCTAssertFalse(model.connected)
+        model.closeSheet()
+        XCTAssertFalse(model.ageConfirmed)
+        await model.agree()
+        XCTAssertEqual(model.stage, .permission)
     }
 
     func testOnlyExpectedPhasesAndRowsBecomeVisible() throws {
@@ -59,6 +98,7 @@ final class PairedConversationTests: XCTestCase {
     @MainActor
     func testUnconfiguredCannotConnectAndLockClearsSensitiveInput() async {
         let model = PairedConversation(access: nil)
+        model.ageConfirmed = true
         await model.agree()
         XCTAssertEqual(model.stage, .permission)
         XCTAssertFalse(model.connected)

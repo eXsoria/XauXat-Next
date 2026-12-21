@@ -16,6 +16,7 @@ final class PairedConversation: NSObject, ObservableObject {
     @Published var draft = ""
     @Published var name = ""
     @Published var invitation = ""
+    @Published var ageConfirmed = false
     let access: PairedAccess?
     private var engine: PairedEngine?
     private var token = UUID()
@@ -75,6 +76,7 @@ final class PairedConversation: NSObject, ObservableObject {
         snapshot = nil
         draft = ""
         invitation = ""
+        ageConfirmed = false
         name = ""
         notice = nil
         currentIdentity = nil
@@ -86,8 +88,13 @@ final class PairedConversation: NSObject, ObservableObject {
         stage = failure
     }
 
+    func closeSheet() {
+        lock()
+        stage = .permission
+    }
+
     func agree() async {
-        guard stage == .permission, access != nil else { return }
+        guard stage == .permission, ageConfirmed, access != nil else { return }
         await open()
     }
 
