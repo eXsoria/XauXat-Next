@@ -803,7 +803,7 @@ struct XauXatConversationView: View {
                 }
                 .disabled(!voice.preview && attachments.isEmpty && draft.allSatisfy { $0.isWhitespace })
                 .accessibilityLabel(thread.isVault ? "Guardar nota local" : "Simular envio")
-                .accessibilityIdentifier("send")
+                .accessibilityIdentifier("composer.send")
             }
         }
         .padding(.horizontal, 10)

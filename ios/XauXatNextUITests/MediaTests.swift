@@ -28,7 +28,7 @@ final class MediaTests: XCTestCase {
         tap("thread.ines")
         XCTAssertTrue(editor.waitForExistence(timeout: 8))
         XCTAssertNotEqual(editor.value as? String, "legenda reservada")
-        XCTAssertFalse(app.buttons["send"].exists)
+        XCTAssertFalse(app.buttons["composer.send"].exists)
     }
 
     @MainActor
@@ -77,7 +77,7 @@ final class MediaTests: XCTestCase {
         tap("media.pick")
         XCTAssertTrue(element("media.mode").waitForExistence(timeout: 8))
         capture("Anexos")
-        tap("send")
+        tap("composer.send")
         let protected = app.descendants(matching: .any).matching(
             NSPredicate(format: "identifier == %@ AND label CONTAINS %@", "message.bubble", "Ver uma vez")
         )
