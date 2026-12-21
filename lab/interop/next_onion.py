@@ -150,7 +150,9 @@ def main(root, library):
         services = [Client(stack, root, authorities, i, p) for i, p in enumerate(ports)]
         clients = [Client(stack, root, authorities, i + 2) for i in range(2)]
         nodes = relays + services + clients
-        deadline = time.monotonic() + 240
+        # Onion descriptor publication can span multiple directory votes.
+        # Keep 90 seconds of the outer timeout for the actual exchange.
+        deadline = time.monotonic() + 330
         while True:
             for node in nodes:
                 node.check()
