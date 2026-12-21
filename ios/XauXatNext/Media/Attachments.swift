@@ -85,8 +85,8 @@ struct DemoPicker: View {
             .navigationTitle(panel.title)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancelar") { dismiss() } }
-                if panel == .gallery {
-                    ToolbarItem(placement: .confirmationAction) {
+                ToolbarItem(placement: .confirmationAction) {
+                    if panel == .gallery {
                         Button("Adicionar (\(selected.count))") { choose(selected); dismiss() }
                             .disabled(selected.isEmpty)
                             .accessibilityIdentifier("media.pick")
