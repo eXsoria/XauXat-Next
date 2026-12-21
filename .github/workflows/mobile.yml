@@ -15,6 +15,7 @@ jobs:
           persist-credentials: false
       - run: |
           rustup toolchain install 1.100.1 --profile minimal
+          cargo +1.100.1 fetch --locked
           cargo +1.100.1 build --release --frozen -p xauxat-api
           swiftc -parse-as-library -import-objc-header lab/mobile/Bridge.h lab/mobile/Probe.swift target/release/libxauxat_api.a -o "$RUNNER_TEMP/probe"
           "$RUNNER_TEMP/probe" | grep -Fx swift-session-ok
@@ -29,6 +30,7 @@ jobs:
           persist-credentials: false
       - run: |
           rustup toolchain install 1.100.1 --profile minimal --target aarch64-apple-ios-sim
+          cargo +1.100.1 fetch --locked
           bash lab/mobile/ios.sh
   android:
     runs-on: ubuntu-24.04
@@ -39,5 +41,6 @@ jobs:
           persist-credentials: false
       - run: |
           rustup toolchain install 1.100.1 --profile minimal --target x86_64-linux-android
+          cargo +1.100.1 fetch --locked
           sudo setfacl -m "u:$USER:rw" /dev/kvm
           bash lab/mobile/android.sh

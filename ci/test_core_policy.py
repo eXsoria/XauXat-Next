@@ -1,6 +1,6 @@
 import unittest
 
-from check_core import PACKAGES, check_packages, check_symbols
+from check_core import PACKAGES, REGISTRY, ROOT, check_lock, check_packages, check_symbols
 
 
 class CorePolicy(unittest.TestCase):
@@ -19,6 +19,19 @@ class CorePolicy(unittest.TestCase):
         for name in ("simplexmq", "reference_harness", "unreviewed"):
             with self.subTest(name=name), self.assertRaises(ValueError):
                 check_packages({"packages": self.metadata["packages"] + [{"name": name}]})
+
+    def test_pinned_registry_only(self):
+        crate = {"name": "base64", "source": REGISTRY, "links": None, "targets": []}
+        packages = self.metadata["packages"]
+        check_packages({"packages": packages + [crate]})
+        for extra in ([crate, crate], [dict(crate, source=None)], [dict(crate, links="native")],
+                      [dict(crate, targets=[{"kind": ["custom-build"]}])]):
+            with self.assertRaises(ValueError):
+                check_packages({"packages": packages + extra})
+        lock = (ROOT / "Cargo.lock").read_text("utf-8")
+        check_lock(lock)
+        with self.assertRaises(ValueError):
+            check_lock(lock.replace('name = "base64"', 'name = "other"'))
 
     def test_substituted_crate_or_native_link(self):
         for key, value in (("manifest_path", "reference/Cargo.toml"), ("links", "HSrts"),
