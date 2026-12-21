@@ -17,7 +17,8 @@ use std::{
 };
 use xauxat_transport::{
     Path, TorGate,
-    smp::{BLOCK, Command},
+    block_cipher::ClientCipher,
+    smp::{BLOCK, Command, Event, INNER},
     tls::{BlockCipher, Error},
 };
 const WAIT: Duration = Duration::from_secs(8);
@@ -62,12 +63,65 @@ fn certificate(key: &PKey<Private>, issuer: Option<(&X509, &PKey<Private>)>) -> 
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Case {
+    Exchange,
     Valid,
     WrongPin,
     WrongBinding,
     WrongSignature,
     NoAlpn,
     WrongIssuer,
+}
+
+// Synthetic router side for exactly one request and one reply. Use the
+// libraries directly, independently of the client's state machine.
+fn exchange(
+    tls: &mut (impl Read + Write),
+    local: &PKey<Private>,
+    binding: &[u8; 32],
+    hello: &[u8],
+) {
+    use crypto_secretbox::{
+        Nonce, XSalsa20Poly1305,
+        aead::{Aead, KeyInit},
+    };
+    use hkdf::Hkdf;
+    use sha2::Sha512;
+    use zeroize::Zeroizing;
+
+    assert_eq!(hello[37], 44);
+    let remote = PKey::public_key_from_der(&hello[38..82]).unwrap();
+    let mut deriver = openssl::derive::Deriver::new(local).unwrap();
+    deriver.set_peer(&remote).unwrap();
+    let mut shared = Zeroizing::new([0; 32]);
+    assert_eq!(deriver.derive(&mut shared[..]).unwrap(), 32);
+    let mut chains = Zeroizing::new([0; 64]);
+    Hkdf::<Sha512>::new(Some(binding), &shared[..])
+        .expand(b"SimpleXSbChainInit", chains.as_mut())
+        .unwrap();
+    let keys = |chain: &[u8]| {
+        let mut bytes = Zeroizing::new([0; 88]);
+        Hkdf::<Sha512>::new(None, chain)
+            .expand(b"SimpleXSbChain", bytes.as_mut())
+            .unwrap();
+        (
+            XSalsa20Poly1305::new_from_slice(&bytes[32..64]).unwrap(),
+            Nonce::clone_from_slice(&bytes[64..]),
+        )
+    };
+    let mut sealed = [0; BLOCK];
+    tls.read_exact(&mut sealed).unwrap();
+    let (cipher, nonce) = keys(&chains[..32]);
+    let ping = cipher.decrypt(&nonce, sealed.as_ref()).unwrap();
+    let mut expected = vec![0, 34, 1, 0, 31, 0, 24];
+    expected.extend([2; 24]);
+    expected.extend(b"\x00PING");
+    expected.resize(INNER, b'#');
+    assert!(ping == expected);
+    expected[33] = b'O';
+    let (cipher, nonce) = keys(&chains[32..]);
+    tls.write_all(&cipher.encrypt(&nonce, expected.as_ref()).unwrap())
+        .unwrap();
+    tls.flush().unwrap();
 }
 
 fn check(case: Case) {
@@ -131,10 +185,8 @@ fn check(case: Case) {
         let mut header = vec![0, 17, 0, 23, 32];
         header.extend(binding);
         header.push(2);
-        let spki = PKey::generate_x25519()
-            .unwrap()
-            .public_key_to_der()
-            .unwrap();
+        let ephemeral = PKey::generate_x25519().unwrap();
+        let spki = ephemeral.public_key_to_der().unwrap();
         let mut signed = vec![0x30, 118];
         signed.extend(&spki);
         signed.extend([0x30, 5, 6, 3, 0x2b, 0x65, 0x70, 3, 65, 0]);
@@ -157,9 +209,13 @@ fn check(case: Case) {
         frame.resize(BLOCK, b'#');
         tls.write_all(&frame).unwrap();
         let mut hello = [0; BLOCK];
-        if case == Case::Valid {
+        if matches!(case, Case::Valid | Case::Exchange) {
             tls.read_exact(&mut hello).unwrap();
             assert!(hello[2..5] == [0, 23, 32] && hello[5..37] == pin);
+            if case == Case::Exchange {
+                exchange(&mut tls, &ephemeral, &binding, &hello);
+                return;
+            }
         }
         assert!(!matches!(tls.read(&mut hello), Ok(1..)));
     });
@@ -171,6 +227,21 @@ fn check(case: Case) {
         .prepare_tunnel(&("b".repeat(56) + ".onion"), 5223, WAIT)
         .unwrap();
     let tunnel = gate.finish_tunnel(dial.run()).unwrap();
+    if case == Case::Exchange {
+        let mut session = tunnel.connect_smp(pin, WAIT, ClientCipher::new).unwrap();
+        let ping = session
+            .session()
+            .request([2; 24], &[], Command::Ping, |_| None)
+            .unwrap();
+        session.send(&ping, WAIT).unwrap();
+        let reply = session.receive(WAIT).unwrap();
+        let responses = session.session().responses(&reply).unwrap();
+        assert_eq!(responses.len(), 1);
+        assert!(responses[0].matches(&ping));
+        assert!(matches!(responses[0].event(), Event::Pong));
+        peer.join().unwrap();
+        return;
+    }
     let result = tunnel.connect_smp(pin, WAIT, |_, _| {
         assert!(case == Case::Valid);
         Some(Refuse)
@@ -189,6 +260,10 @@ fn check(case: Case) {
     peer.join().unwrap();
 }
 
+#[test]
+fn authenticated_ping_pong_over_local_socks_and_tls() {
+    check(Case::Exchange);
+}
 #[test]
 fn pinned_tls_negotiates_and_never_writes_if_cipher_refuses() {
     check(Case::Valid);
