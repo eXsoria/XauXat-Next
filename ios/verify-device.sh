@@ -25,6 +25,8 @@ for item in "$app" "$share"; do
     executable=$(plutil -extract CFBundleExecutable raw -o - "$item/Info.plist")
     xcrun lipo "$item/$executable" -verify_arch arm64
 done
+test -s "$app/PrivacyInfo.xcprivacy"
+plutil -lint "$app/PrivacyInfo.xcprivacy"
 test -s "$app/TorNotices.txt"
 xcrun lipo "$app/Frameworks/TorRuntime.framework/TorRuntime" -verify_arch arm64
 xcrun otool -L "$app/XauXatNext" | grep -F 'TorRuntime.framework/TorRuntime'

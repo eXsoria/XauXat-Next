@@ -6,7 +6,7 @@ O protótipo suporta uma conversa de texto individual por instalação. Inclui c
 
 - O [ensaio de duas instalações](../lab/mobile/DIRECT-LAB.md) carrega a biblioteca Rust e usa filas, SOCKS e TLS em loopback. A prova de integração [DirectProbe.swift](../lab/mobile/DirectProbe.swift) verifica a ponte C, a ausência de tráfego sem rota e a invalidação do handle.
 - No Mac, preparar as ferramentas do [motor](History.md) e o [pacote Tor](Tor.md). Executar os testes da aplicação no simulador pelo esquema partilhado XauXatNext. Confirmar os testes de histórico, convite, ciclo de vida Tor, navegação e partilha.
-- Para verificar um arquivo de dispositivo sem assinatura, executar na raiz `bash ios/verify-device.sh "$(mktemp -d)"`. O script verifica a aplicação, a extensão de partilha, o framework TorRuntime e os avisos. Não envia a build para a Apple. Sem configuração de rede incluída valida apenas o modo offline.
+- Para verificar um arquivo de dispositivo sem assinatura, executar na raiz `bash ios/verify-device.sh "$(mktemp -d)"`. O script verifica a aplicação, a extensão de partilha, o framework TorRuntime, os avisos e a presença e sintaxe do [manifesto de privacidade](Privacy.md). Não envia a build para a Apple. Sem configuração de rede incluída valida apenas o modo offline.
 
 ## Ativação no final do projeto
 
