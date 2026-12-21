@@ -4,6 +4,19 @@
   classes = {};
   objectVersion = 77;
   objects = {
+    C00000000000000000000001 = {
+      isa = XCLocalSwiftPackageReference;
+      relativePath = TorRuntime;
+    };
+    C00000000000000000000002 = {
+      isa = XCSwiftPackageProductDependency;
+      package = C00000000000000000000001;
+      productName = TorRuntime;
+    };
+    C00000000000000000000003 = {
+      isa = PBXBuildFile;
+      productRef = C00000000000000000000002;
+    };
     B0000000000000000000000A = {
       isa = PBXNativeTarget;
       buildConfigurationList = B0000000000000000000000D;
@@ -95,6 +108,7 @@
       hasScannedForEncodings = 0;
       knownRegions = (pt, Base, en, );
       mainGroup = A00000000000000000000002;
+      packageReferences = (C00000000000000000000001, );
       preferredProjectObjectVersion = 77;
       productRefGroup = A00000000000000000000003;
       projectDirPath = "";
@@ -132,7 +146,7 @@
       dependencies = (A00000000000000000000027, );
       fileSystemSynchronizedGroups = (A0000000000000000000000B, );
       name = XauXatNext;
-      packageProductDependencies = ();
+      packageProductDependencies = (C00000000000000000000002, );
       productName = XauXatNext;
       productReference = A0000000000000000000000C;
       productType = "com.apple.product-type.application";
@@ -170,7 +184,7 @@
     A0000000000000000000000E = {
       isa = PBXFrameworksBuildPhase;
       buildActionMask = 2147483647;
-      files = ();
+      files = (C00000000000000000000003, );
       runOnlyForDeploymentPostprocessing = 0;
     };
     A00000000000000000000012 = {
@@ -264,6 +278,7 @@
     A00000000000000000000010 = {
       isa = XCBuildConfiguration;
       buildSettings = {
+        LD_RUNPATH_SEARCH_PATHS = ("$(inherited)", "@executable_path/Frameworks", );
         ENABLE_USER_SCRIPT_SANDBOXING = NO;
         SWIFT_OBJC_BRIDGING_HEADER = "$(SRCROOT)/../lab/mobile/XauChat.h";
         OTHER_LDFLAGS = ("$(inherited)", "$(DERIVED_FILE_DIR)/libxauxat_api.a", );
@@ -284,6 +299,7 @@
     A00000000000000000000011 = {
       isa = XCBuildConfiguration;
       buildSettings = {
+        LD_RUNPATH_SEARCH_PATHS = ("$(inherited)", "@executable_path/Frameworks", );
         ENABLE_USER_SCRIPT_SANDBOXING = NO;
         SWIFT_OBJC_BRIDGING_HEADER = "$(SRCROOT)/../lab/mobile/XauChat.h";
         OTHER_LDFLAGS = ("$(inherited)", "$(DERIVED_FILE_DIR)/libxauxat_api.a", );
