@@ -53,7 +53,22 @@ final class PeopleTests: XCTestCase {
             if tab.exists { tab.tap() } else { tap("xauxat.tab.\(id)", in: app) }
         }
         func enterExamplePIN() {
-            for digit in [3, 1, 4, 1, 5, 9] { tap("pin.\(digit)", in: app) }
+            for (index, digit) in [3, 1, 4, 1, 5, 9].enumerated() {
+                let before = app.otherElements["PIN, \(index) de 6 dígitos"]
+                XCTAssertTrue(before.waitForExistence(timeout: 10))
+                let key = app.buttons["pin.\(digit)"]
+                XCTAssertTrue(key.waitForExistence(timeout: 10))
+                XCTAssertTrue(key.isHittable)
+                key.tap()
+                // Under load a synthesized tap can leave the counter unchanged.
+                // Retry only that tap, and only while the same count is visible.
+                let changed = NSPredicate(format: "exists == false")
+                let advance = XCTNSPredicateExpectation(predicate: changed, object: before)
+                if XCTWaiter.wait(for: [advance], timeout: 5) == .timedOut,
+                   before.exists, key.isHittable {
+                    key.tap()
+                }
+            }
         }
         tap("enterDemo", in: app)
         XCTAssertTrue(find("thread.ines").waitForExistence(timeout: 12))
