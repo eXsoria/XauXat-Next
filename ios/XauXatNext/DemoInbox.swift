@@ -17,6 +17,7 @@ struct DemoMessage: Identifiable {
 
     static let emoji = ["👍", "👎", "😀", "😂", "😢", "❤️", "🚀", "✅"]
     var editable: Bool { outgoing && !forwarded && !protectedContent && media == nil }
+    var previewText: String { protectedContent ? "Conteúdo protegido" : text }
 }
 
 struct DemoThread: Identifiable {
@@ -183,7 +184,7 @@ extension DemoInbox {
             for index in threads.indices where ids.contains(threads[index].id) {
                 threads[index].messages = []
                 threads[index].draft = ""
-                threads[index].draftMentions = []
+                threads[index].draftMentions.removeAll()
                 threads[index].unread = 0
                 threads[index].cleared = threads[index].kind == .direct
             }
