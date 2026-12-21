@@ -8,6 +8,16 @@ Cada `begin_validation` fecha a autorização anterior e emite um identificador 
 
 A sonda síncrona de laboratório usa apenas o endereço numérico de loopback para o adaptador. O destino segue no pedido SOCKS5 como nome, conforme as [secções 4 a 6 do RFC 1928](https://www.rfc-editor.org/rfc/rfc1928.html#section-4). O nome passa por um filtro sintático de 56 caracteres base32 minúsculos e sufixo onion. Não há API de resolução DNS ou de ligação direta neste módulo. O canal termina no fim da sonda. Nunca se escreve conteúdo de aplicação nem se retira um pedido da fila. Uma falha de ligação ou negociação fecha a autorização até nova validação.
 
+## M1 · Recuperação de subscrições
+
+[Issue 16](https://github.com/eXsoria/XauXat-Next/issues/16) · P02 e P05. Implementação própria em Rust, sem dependências novas.
+
+Um gestor por processo serializa os eventos em `recovery::Recovery`. Após cada evento ou conclusão, chama `poll` com o instante monotónico atual, executa o trabalho devolvido e arma um temporizador para `deadline`, se existir. Uma validação bem-sucedida solicita a reposição das subscrições mesmo com a fila de saída vazia. O gestor só chama `subscribed` depois de confirmar todas. A recuperação nunca inicia envios.
+
+O gestor cancela os trabalhadores e fecha os canais ao suspender, mudar de rede ou perder a rota. Usa `reset` para uma mudança efetiva de rede do mesmo tipo ou do listener. Um trabalhador comunica falhas com a sua própria sessão. Cada validação e reposição tem 30 segundos. A espera após falha cresce de 1 até 32 segundos. Avisos Wi-Fi repetidos preservam os prazos e as sessões saudáveis. Estes valores são provisórios.
+
+Executar `cargo test --frozen -p xauxat-transport --test recovery`. Os testes usam tempo simulado e uma sonda em memória. Cobrem 100 avisos repetidos com o mesmo pedido, transições Wi-Fi e dados móveis, portas novas, suspensão, callbacks tardios, falhas e retoma sem envio. Falta integrar os eventos de iOS, verificar subscrições SMP reais (#11) e reconciliar entregas (#14).
+
 ## Evidência reproduzível
 
 Na raiz do workspace executar `cargo test --frozen -p xauxat-transport --test tor`. O ensaio usa uma implementação de leitura e escrita em memória, sem sockets de sistema nem operadores externos. Os nomes, portas e pedidos são sintéticos.
