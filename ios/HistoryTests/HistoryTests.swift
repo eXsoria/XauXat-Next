@@ -42,8 +42,6 @@ final class HistoryTests: XCTestCase {
         let settings = try directory.resourceValues(forKeys: [.isExcludedFromBackupKey])
         XCTAssertEqual(settings.isExcludedFromBackup, true)
         let current = directory.appendingPathComponent("current")
-        let attrs = try FileManager.default.attributesOfItem(atPath: current.path)
-        XCTAssertEqual(attrs[.protectionKey] as? FileProtectionType, FileProtectionType.complete)
         let ciphertext = try Data(contentsOf: current)
         XCTAssertNil(ciphertext.range(of: Data(text.utf8)))
         var query = scope.query
@@ -60,6 +58,33 @@ final class HistoryTests: XCTestCase {
             XCTFail("read with missing key")
         } catch XauHistory.Failure.unavailable {}
         XCTAssertTrue(try Data(contentsOf: current) == ciphertext)
+    }
+
+    @MainActor
+    func testCompleteFileProtectionAfterReplacement() async throws {
+        let environment = UUID(), profile = UUID(), conversation = UUID()
+        let scope = HistoryScope(environment: environment, profile: profile, conversation: conversation)
+        let directory = try scope.directory()
+        defer {
+            SecItemDelete(scope.query as CFDictionary)
+            try? FileManager.default.removeItem(at: directory)
+        }
+        let history = XauHistory(environment: environment, profile: profile, conversation: conversation)
+        try history.unlock()
+        try await history.create()
+        try await history.enqueue("Proteção após escrita")
+        let current = directory.appendingPathComponent("current")
+        let attrs = try FileManager.default.attributesOfItem(atPath: current.path)
+        let protection = attrs[.protectionKey]
+        #if targetEnvironment(simulator)
+        // This attribute can be absent on CoreSimulator. A real device must
+        // report complete protection, including after an atomic replacement.
+        if protection == nil {
+            throw XCTSkip("Simulator did not report file protection. Run on a passcode-protected iPhone.")
+        }
+        #endif
+        let value = (protection as? FileProtectionType)?.rawValue ?? (protection as? String)
+        XCTAssertEqual(try XCTUnwrap(value), FileProtectionType.complete.rawValue)
     }
 
     @MainActor

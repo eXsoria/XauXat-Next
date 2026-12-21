@@ -1,5 +1,23 @@
 # Laboratório de interoperabilidade · P02, P03, P05–P07
 
+## Next com dois servidores SMP oficiais
+
+O [ensaio de referência](https://github.com/eXsoria/XauXat-Next/actions/runs/50912554039) usa a biblioteca Rust do Next através da ABI v3 e duas instâncias descartáveis de `smp-server` 7.1.0. Passaram o convite, a aceitação explícita, o envio e a leitura dos recibos de entrega nos dois sentidos. Os servidores fazem o encaminhamento PRXY. O SOCKS local só pode alcançar o serviço esperado em loopback. Este ensaio não mede a disponibilidade dos operadores públicos.
+
+O teste identificou duas diferenças face ao simulador anterior. A leitura da chave assinada tem de preservar a estrutura completa de `SignedExact`, e os blocos SMP usam a pré-computação NaCl de `crypto_box`. O [PR #121](https://github.com/eXsoria/XauXat-Next/pull/121) corrigiu ambas e atualizou os vetores independentes. As verificações de identidade e assinatura continuam obrigatórias.
+
+Para repetir no Ubuntu 24.04 x86-64, executar o [workflow SMP](../../.github/workflows/next-smp.yml). A preparação obtém as ferramentas e verifica a soma do executável de referência. Só depois de isolar a rede arranca os processos com um utilizador sem privilégios. Usar perfis gerados para cada execução. O resultado deve indicar as duas entregas e os dois recibos, sem revelar o conteúdo.
+
+O [ensaio de retoma](https://github.com/eXsoria/XauXat-Next/actions/runs/50914337052) repete o percurso com a mesma ordem de operadores em duas instalações novas. Fecha o destinatário antes de enviar e reabre os clientes entre o envio, a receção e o recibo. Confirma o histórico após nova abertura e verifica que não resta trabalho nas filas de saída. O processo de retoma usa armazenamento persistente da ABI num diretório temporário. A suspensão do iOS exige um ensaio adicional em dispositivos.
+
+## Next com Tor e dois serviços onion
+
+O [ensaio com Tor](https://github.com/eXsoria/XauXat-Next/actions/runs/50913784682/job/157164916924) substitui o SOCKS simulado por uma rede Tor de teste local com três autoridades, cinco relays, dois serviços onion v3 e dois clientes. O teste confirmou a formação da rede e a acessibilidade dos dois serviços antes de criar o convite. Os dois perfis Next aceitaram a conversa e trocaram texto com recibos nos dois sentidos através de instâncias oficiais de SMP.
+
+Esta execução usa o pacote Tor de Ubuntu dentro de um espaço de rede sem saída externa. O Tor incorporado na aplicação iOS e o encaminhamento entre os operadores públicos requerem validação própria. Os serviços e os perfis do teste são descartados no fim. Nenhum deles é necessário em produção.
+
+## Dois clientes oficiais de referência
+
 O ensaio [REF-01](https://github.com/eXsoria/XauXat-Next/actions/runs/50842897720) entregou texto nos dois sentidos em 21 de dezembro de 2026. Dois clientes CLI oficiais, [7.0.2](https://github.com/simplex-chat/simplex-chat/blob/v7.0.2/src/Simplex/Chat/Protocol.hs#L94) e [7.1.10](https://github.com/simplex-chat/simplex-chat/blob/v7.1.10/src/Simplex/Chat/Protocol.hs), declaram versões correntes do protocolo de chat 19 e 22. O servidor de referência é SMP 7.1.0 (versão do binário). A versão negociada no fio não foi medida. Cada lado criou um perfil novo, trocou um convite por memória e confirmou no destinatário um evento de receção direta com o marcador esperado.
 
 O primeiro binário representa a versão do SimpleX que serviu de base ao fork. Não é o cliente XauXat. Não houve ensaio do motor Next, das extensões exclusivas ou da rota Tor nesta prova. Os outros quatro cenários em [cases.json](cases.json) continuam pendentes.

@@ -84,8 +84,8 @@ class Socks(socketserver.ThreadingTCPServer):
 
 
 class Relay:
-    def __init__(self, stack, root, number, port, forward):
-        self.host = onion(number).decode()
+    def __init__(self, stack, root, number, port, forward, *, service=None):
+        self.host = onion(number).decode() if service is None else service
         directory = root / str(number)
         directory.mkdir()
         config = directory / "cfg"
@@ -165,6 +165,39 @@ def exercise(a, b):
         print("OK text and delivery receipt", index + 1)
 
 
+def same_directory(stack, root, dll, client):
+    from test_direct import Device
+
+    # Two fresh installs of the same build always get the same operator order.
+    first = Device(dll, client, root / "C", False)
+    stack.callback(first.close)
+    second = Device(dll, client, root / "D", False)
+    stack.callback(second.close)
+    exercise(first, second)
+    original = [device.rows() for device in (first, second)]
+    second.close()
+    text = "Olá 👋\nMensagem em espera"
+    first.call("enqueue", text=text)
+    first.close()
+    first.open()
+    assert first.call("flush") == 1
+    first.close()
+    second.open()
+    receive(second, lambda s: len(s["rows"]) == 3)
+    assert second.rows() == original[1] + [(text, 0)]
+    second.close()
+    second.open()
+    assert second.call("flush") == 1
+    first.open()
+    receive(first, lambda s: s["rows"][-1]["state"] == 6)
+    for device, rows, status in ((first, original[0], 6), (second, original[1], 0)):
+        device.close()
+        device.open()
+        assert device.rows() == rows + [(text, status)]
+        assert device.call("flush") == 0
+    print("OK identical directories, offline receipt, durable outboxes and exact history")
+
+
 def main(root, library):
     if not __debug__ or os.getuid() == 0 or {n for _, n in socket.if_nameindex()} != {"lo"}:
         raise RuntimeError
@@ -186,6 +219,9 @@ def main(root, library):
         stack.callback(b.close)
         try:
             exercise(a, b)
+            a.close()
+            b.close()
+            same_directory(stack, root, dll, client)
             for listener in [client, *forward]:
                 listener.check()
                 assert listener.used.is_set()

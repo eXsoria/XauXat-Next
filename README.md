@@ -1,12 +1,14 @@
 # XauXat Next
 
-Cliente independente para a rede SimpleX, com motor Rust, interface nativa iOS e envio de mensagens por Tor e relay SMP. O [protótipo 2.0](ios/Prototype.md) liga uma conversa por convite ao motor. O [ensaio local de duas instalações](lab/mobile/DIRECT-LAB.md) usa operadores simulados. A configuração de rede para distribuição ainda não está ativa. A demonstração e o histórico local têm dados separados.
+Cliente independente para a rede SimpleX, com motor Rust e interface nativa iOS. O [protótipo 2.0](ios/Prototype.md) permite uma conversa de texto por convite, com Tor e relay SMP. A demonstração e o histórico local têm dados separados. A compilação normal não inclui configuração de rede.
 
 **[Acompanhamento geral](https://github.com/eXsoria/XauXat-Next/issues/1) · [Começar pelas primeiras quatro semanas](https://github.com/eXsoria/XauXat-Next/labels/arranque) · [Marcos](https://github.com/eXsoria/XauXat-Next/milestones)**
 
-## Primeira demonstração
+## Testar o protótipo
 
-Num perfil novo, aceitar as condições dos operadores, estabelecer uma ligação com o cliente oficial, trocar mensagens por Tor, desligar a rede e voltar a receber sem duplicar mensagens. Repetir com o XauXat de referência. Durante a indisponibilidade do Tor, as mensagens ficam em espera.
+O [ensaio de falhas e retoma](lab/mobile/DIRECT-LAB.md) usa operadores simulados. O [ensaio com servidores oficiais](lab/interop/README.md) verifica a conversa entre dois clientes Next com instâncias locais de SMP. Estes testes não requerem infraestrutura própria em produção.
+
+Para o ensaio físico, preparar um [arquivo para iPhone](ios/Candidate.md) e seguir os [passos para dois dispositivos](ios/Paired.md). Testar com o cliente oficial e o XauXat de referência continua a ser um objetivo de interoperabilidade separado.
 
 ## Decisões de produto
 
@@ -31,6 +33,7 @@ Para obter as fontes de uma build iOS configurada, escolher **Consultar o códig
 | [Mapa das issues](docs/ISSUES.md) | Ordem de trabalho, prioridades e dependências |
 | [Paridade](docs/PARIDADE.md) | 17 áreas de aceitação e respetivas issues |
 | [Auditoria de cobertura](docs/COBERTURA.md) | Lacunas, decisões pendentes e 128 referências de teste |
+| [Auditoria de abertura](docs/ABERTURA.md) | Histórico, registos e artefactos verificados antes da publicação do repositório |
 | [Reutilização](docs/REUTILIZACAO.md) | O que extrair, adaptar ou reimplementar |
 | [Inventário dos 696 ficheiros](docs/inventario.csv) | Comparação entre SimpleX 7.0.2 e a base XauXat 368, com ligações por ficheiro |
 | [Referências técnicas](docs/REFERENCIAS.md) | Índice dos 54 documentos de origem e especificações externas |
