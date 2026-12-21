@@ -1,4 +1,17 @@
-# Sessão local de laboratório · P01 e P17
+# Sessão local e histórico · P01, P04, P05 e P17
+
+## ABI v2 · Texto e histórico no dispositivo
+
+[#5](https://github.com/eXsoria/XauXat-Next/issues/5), [#10](https://github.com/eXsoria/XauXat-Next/issues/10) e [#18](https://github.com/eXsoria/XauXat-Next/issues/18). Implementação própria sem novas dependências. Importar [XauChat.h](XauChat.h) e executar as chamadas numa fila de trabalho. O registo do processo serializa as operações de ficheiro e aceita até 16 históricos abertos. Os identificadores de sessão são transitórios. Nunca os persistir.
+
+1. Preparar um diretório privado por conversa, com proteção e exclusão de backups. Obter do Keychain a chave de armazenamento do ambiente. A aplicação é responsável pelos seus próprios buffers de chave e de texto. O Rust não retém os ponteiros recebidos.
+2. Abrir com `xau_v2_open`, indicando explicitamente criação ou reabertura. Usar sempre o mesmo âmbito de 48 bytes (ambiente, perfil e conversa). Uma falha de abertura nunca justifica criar automaticamente uma nova chave ou substituir o ficheiro.
+3. Enfileirar com `xau_v2_enqueue`. O sucesso indica gravação local em estado pendente. Usar `xau_v2_count` e `xau_v2_read` para obter o histórico por ordem de gravação. Distinguir a direção e o identificador ao identificar as linhas. Não registar texto, caminhos ou identificadores.
+4. Fechar com `xau_v2_close` ao trancar, trocar de ambiente ou terminar. Limpar os dados visíveis e os buffers da aplicação. Perante uma gravação de resultado indeterminado, fechar e reabrir para reconciliar o estado antes de decidir o próximo passo.
+
+Executar `cargo test --frozen -p xauxat-api --test abi_history`. O teste usa os símbolos C, ficheiros protegidos com chaves sintéticas, reabertura após falhas, concorrência de escrita e fecho, isolamento entre perfis e limites dos buffers. A ABI v2 não liga à rede nem simula entregas. Faltam validar o ciclo de vida da aplicação em dispositivo, a integração com o Keychain e a comunicação entre clientes.
+
+## ABI v1 · Sondas de laboratório
 
 A primeira fronteira Swift e Kotlin usa a função C `xau_v1` e uma entrada JNI com os mesmos três inteiros de 64 bits. Uma API C pequena permite testar os dois ambientes sem dependências nem geradores no workspace inicial. UniFFI reduz trabalho manual para registos e tipos complexos, mas requer ferramentas e geração de bindings. Reavaliar antes de introduzir texto, anexos ou eventos ricos. Não passar chaves, contactos ou mensagens nesta API.
 

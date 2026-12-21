@@ -1,4 +1,5 @@
-//! Local-only smoke path for the workspace. No sockets or platform credentials.
+//! Rust API and native bridges for the local engine.
+mod abi_history;
 pub mod agent;
 pub mod chat;
 pub mod history;
