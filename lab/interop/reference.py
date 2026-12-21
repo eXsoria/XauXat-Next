@@ -37,17 +37,30 @@ async def wait_ready(p, port):
     raise TimeoutError()
 
 
-async def command(ws, cmd):
-    await ws.send(json.dumps(dict(corrId="lab", cmd=cmd)))
-    while True:
-        event = json.loads(await ws.recv())
-        if event.get("corrId") == "lab":
-            return event["resp"]
+class Peer:
+    """One outstanding command per connection. Async events may arrive first."""
+
+    def __init__(self, ws):
+        self.ws = ws
+        self.events = asyncio.Queue(maxsize=256)
+
+    async def command(self, cmd):
+        await self.ws.send(json.dumps(dict(corrId="lab", cmd=cmd)))
+        while True:
+            event = json.loads(await self.ws.recv())
+            if event.get("corrId") == "lab":
+                return event["resp"]
+            self.events.put_nowait(event["resp"])
+
+    async def receive(self):
+        if not self.events.empty():
+            return self.events.get_nowait()
+        return json.loads(await self.ws.recv())["resp"]
 
 
 async def expect(ws, kind, token=None):
     while True:
-        body = json.loads(await ws.recv())["resp"]
+        body = await ws.receive()
         if body.get("type") == kind:
             if token is None:
                 return
@@ -85,14 +98,15 @@ async def run(root):
                          "-p", str(port), "-s", uri, "--smp-proxy", "never")
         async with websockets.connect("ws://127.0.0.1:8525") as a, websockets.connect("ws://127.0.0.1:8526") as b:
             print("invite", flush=True)
-            result = await command(a, "/connect")
+            a, b = Peer(a), Peer(b)
+            result = await a.command("/connect")
             invitation = result["connLinkInvitation"]["connFullLink"]
             print("connect", flush=True)
-            await command(b, "/connect " + invitation)
+            await b.command("/connect " + invitation)
             await asyncio.gather(expect(a, "contactConnected"), expect(b, "contactConnected"))
             for sender, peer, to, marker in [(a, b, "Porto", "ola-A"), (b, a, "Lima", "ola-B")]:
                 print("send", flush=True)
-                reply = await command(sender, "@" + to + " " + marker)
+                reply = await sender.command("@" + to + " " + marker)
                 if reply["type"] != "newChatItems":
                     raise RuntimeError("unexpected send response")
                 await expect(peer, "newChatItems", marker)

@@ -17,4 +17,5 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends python3-websockets python3-jsonschema libnuma1
           /usr/bin/python3 lab/interop/check_result.py
+          /usr/bin/python3 lab/interop/test_events.py
           bash lab/interop/run.sh
