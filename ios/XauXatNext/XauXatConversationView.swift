@@ -32,6 +32,9 @@ struct XauXatConversationView: View {
     @State private var searching = false
     @State private var query = ""
     @State private var unavailable = false
+    @State private var showingDetails = false
+    @State private var contactDeletion: ContactDeletion?
+    @Environment(\.dismiss) private var closeConversation
     @FocusState private var composing: Bool
 
     private var palette: XauXatPalette { XauXatPalette(scheme) }
@@ -110,6 +113,12 @@ struct XauXatConversationView: View {
                     .lineLimit(1)
                 }
                 .accessibilityElement(children: .combine)
+                .contentShape(Rectangle())
+                .onTapGesture {
+                    if !thread.isVault { showingDetails = true }
+                }
+                .accessibilityAddTraits(thread.isVault ? [] : .isButton)
+                .accessibilityIdentifier("people.details")
             }
             ToolbarItem(placement: .navigationBarTrailing) {
                 HStack(spacing: 16) {
@@ -143,6 +152,15 @@ struct XauXatConversationView: View {
             }
         }
         .tint(champagne)
+        .sheet(isPresented: $showingDetails, onDismiss: {
+            defer { contactDeletion = nil }
+            guard let contactDeletion, inbox.isCurrent(contactDeletion) else { return }
+            if inbox.confirm(contactDeletion) { closeConversation() }
+        }) {
+            PeopleDetails(inbox: $inbox, id: id, instance: initialThread.people.instance) {
+                contactDeletion = $0
+            }
+        }
         .alert("Função indisponível", isPresented: $unavailable) {
             Button("Fechar", role: .cancel) {}
         } message: {
@@ -308,10 +326,15 @@ struct XauXatConversationView: View {
                 if !message.protectedContent && !message.reactions.isEmpty {
                     HStack(spacing: 4) {
                         ForEach(message.reactions, id: \.self) { emoji in
-                            Button { inbox.react(emoji, to: message.id, in: id) } label: {
-                                Text("\(emoji) 1").font(.footnote).padding(6).background(.regularMaterial, in: Capsule())
+                            let badge = Text("\(emoji) 1").font(.footnote).padding(6).background(.regularMaterial, in: Capsule())
+                            Group {
+                                if thread.canReact {
+                                    Button { inbox.react(emoji, to: message.id, in: id) } label: { badge }
+                                        .accessibilityLabel("Retirar reação \(emoji)")
+                                } else {
+                                    badge
+                                }
                             }
-                            .accessibilityLabel("Retirar reação \(emoji)")
                             .contextMenu { Button("Quem reagiu") { inspecting = message } }
                         }
                     }
@@ -354,7 +377,7 @@ struct XauXatConversationView: View {
     @ViewBuilder private func actions(_ message: DemoMessage) -> some View {
         if selected.isEmpty {
             if !message.protectedContent {
-                if !thread.isVault && !thread.isBlocked {
+                if thread.canReact {
                     Menu {
                         ForEach(DemoMessage.emoji, id: \.self) { emoji in
                             let added = message.reactions.contains(emoji)

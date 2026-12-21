@@ -40,10 +40,194 @@ struct DemoThread: Identifiable {
 
     var isGroup: Bool { kind == .group }
     var isVault: Bool { kind == .vault }
+    var people = PeopleState()
+}
+
+// Demo-only presentation state. Reference: XauXat 141caa446, ChatInfoView,
+// GroupPreferencesView, GroupLinkView, XauXatGroupAccessRules and ChatTypes.
+enum PeopleRole: String, CaseIterable {
+    case observer = "Observador", member = "Membro", moderator = "Moderador"
+    case admin = "Administrador", owner = "Proprietário"
+    var manages: Bool { self == .owner || self == .admin }
+    var moderates: Bool { manages || self == .moderator }
+
+    func title(channel: Bool) -> String {
+        if channel && self == .observer { return "Subscritor" }
+        if channel && self == .member { return "Colaborador" }
+        return rawValue
+    }
+}
+
+struct PeopleMember: Identifiable {
+    let id: String
+    let name: String
+    var role: PeopleRole = .member
+    var blocked = false
+    var pending = false
+    var support: [String] = []
+}
+
+struct PeopleOptions: Equatable {
+    var voice = true
+    var calls = true
+    var reactions = true
+    var fullDelete = false
+    var membersCanSend = true
+    var directMessages = false
+    var membersCanInvite = false
+    var expiry = "Desativada"
+}
+
+struct PeopleState {
+    // Chat IDs can repeat when switching profiles or recreating a contact.
+    let instance = UUID()
+    var originalName: String?
+    var alias = ""
+    var receipts = "Predefinição"
+    var retention = "Nunca"
+    var options = PeopleOptions()
+    var role: PeopleRole = .owner
+    var members: [PeopleMember] = []
+    var channel = false
+    var left = false
+    var incognito: String?
+    var consumedInvite = false
+    var switching = false
+    var reports: [String] = []
+    var support: [String] = []
+
+    var available: Int { max(0, 100 - members.count - 1) } // Plus in build 368, including self
+    var mayInvite: Bool { !left && (role.manages || (role != .observer && options.membersCanInvite)) }
+    var mayPost: Bool { !left && (role.manages || (role != .observer && options.membersCanSend)) }
+}
+
+extension DemoThread {
+    var canReact: Bool {
+        !isVault && !isBlocked && !people.left && people.options.reactions
+    }
+
+    var canEditGroupProfile: Bool {
+        isGroup && !isLocked && !isArchived && !people.left && people.role == .owner
+    }
+
+    var canEditPeopleOptions: Bool {
+        kind == .direct ? !isBlocked && !isLocked && !isArchived : canEditGroupProfile
+    }
+
+    mutating func saveGroupProfile(_ proposed: String, welcome: String) -> Bool {
+        let cleaned = proposed.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard canEditGroupProfile, !cleaned.isEmpty, cleaned.count <= 64 else { return false }
+        name = cleaned
+        bio = welcome
+        return true
+    }
+
+    mutating func savePeopleOptions(_ options: PeopleOptions) -> Bool {
+        guard canEditPeopleOptions else { return false }
+        people.options = options
+        if isGroup { canSend = people.mayPost }
+        return true
+    }
+}
+
+struct ContactDeletion: Identifiable {
+    enum Action { case clear, remove }
+    let id = UUID()
+    let action: Action
+    let name: String
+    fileprivate let owner: UUID
+    fileprivate let target: String
+    fileprivate let instance: UUID
+    fileprivate let pinVersion: UUID
+}
+
+struct PeopleInvite: Identifiable {
+    let id = UUID()
+    var groupID: String?
+    var incognito = false
+    var limit = 1
+    var expiry: Date?
+    var code: String?
+    var uses = 0
+    var revoked = false
+
+    var payload: String { "XAUXAT-DEMO-" + id.uuidString }
+    func refusal(at now: Date) -> String? {
+        if revoked { return "Convite revogado" }
+        if let expiry, expiry <= now { return "Convite expirado" }
+        if uses >= limit { return "Convite utilizado" }
+        return nil
+    }
 }
 
 // Only synthetic, in-memory presentation data. No delivery state, storage or transport.
 struct DemoInbox {
+    let peopleOwner = UUID()
+    var peopleInvites: [PeopleInvite] = []
+
+    func deletion(for id: String, action: ContactDeletion.Action) -> ContactDeletion? {
+        guard access.has(.app), let contact = threads.first(where: { $0.id == id }),
+              contact.kind == .direct, !contact.isArchived, !contact.isLocked else { return nil }
+        return ContactDeletion(action: action, name: contact.name,
+                               owner: peopleOwner, target: id, instance: contact.people.instance,
+                               pinVersion: access.appPINVersion)
+    }
+
+    func isCurrent(_ request: ContactDeletion) -> Bool {
+        guard request.owner == peopleOwner, request.pinVersion == access.appPINVersion,
+              let current = deletion(for: request.target, action: request.action) else { return false }
+        return current.instance == request.instance && current.name == request.name
+    }
+
+    // An approving DemoPIN writes the request ID only after a successful .app check.
+    mutating func confirm(_ request: ContactDeletion) -> Bool {
+        guard isCurrent(request), access.consumeApproval(for: request.id) else { return false }
+        delete(ids: [request.target], removeContacts: request.action == .remove)
+        return true
+    }
+
+    mutating func createAccess(groupID: String?, incognito: Bool, limit: Int, batch: Bool,
+                               expiry: Date?, protected: Bool) -> Bool {
+        guard limit > 0, !batch || limit >= 2, expiry.map({ $0 > Date() }) ?? true else { return false }
+        if let groupID {
+            guard let group = threads.first(where: { $0.id == groupID && $0.isGroup }),
+                  group.people.mayInvite, !group.isLocked, !group.isArchived else { return false }
+            let reserved = peopleInvites.filter { $0.groupID == groupID && $0.refusal(at: Date()) == nil }
+                .reduce(0) { $0 + $1.limit - $1.uses }
+            guard limit <= group.people.available - reserved else { return false }
+        } else if limit != 1 { return false }
+        for _ in 0..<(batch ? limit : 1) {
+            let code = protected ? String(Int.random(in: 100_000_000_000...999_999_999_999)) : nil
+            peopleInvites.insert(PeopleInvite(groupID: groupID, incognito: incognito, limit: batch ? 1 : limit,
+                                              expiry: expiry, code: code), at: 0)
+        }
+        return true
+    }
+
+    // A single local mutation after all validations. Only a synthetic identifier is shared.
+    mutating func acceptAccess(_ id: UUID, code: String, now: Date = Date()) -> String? {
+        guard let index = peopleInvites.firstIndex(where: { $0.id == id }) else { return "Convite desconhecido" }
+        let invite = peopleInvites[index]
+        if let error = invite.refusal(at: now) { return error }
+        if let expected = invite.code, code != expected { return "Código incorreto" }
+        let key = UUID().uuidString
+        let name = "Alex " + String(key.prefix(4))
+        if let groupID = invite.groupID {
+            guard let g = threads.firstIndex(where: { $0.id == groupID && $0.isGroup }),
+                  threads[g].people.mayInvite, !threads[g].isLocked, !threads[g].isArchived,
+                  threads[g].people.available > 0 else { return "Grupo indisponível ou sem vagas" }
+            threads[g].people.members.append(PeopleMember(id: key, name: name))
+        } else {
+            var contact = DemoThread(id: key, name: name, kind: .direct, bio: "Contacto de exemplo", unread: 0, messages: [])
+            contact.people.consumedInvite = true
+            if invite.incognito { contact.people.incognito = "Lua " + String(key.suffix(4)) }
+            threads.insert(contact, at: 0)
+        }
+        peopleInvites[index].uses += 1
+        if peopleInvites[index].uses == invite.limit { peopleInvites[index].code = nil }
+        return nil
+    }
+
     var access = DemoAccess()
     var threads = [
         DemoThread(id: "ines", name: "Inês Lopes", kind: .direct, bio: "Sempre a caminho.", unread: 1, messages: [
@@ -59,21 +243,21 @@ struct DemoInbox {
         ]),
         DemoThread(id: "trilhos", name: "Trilhos de domingo", kind: .group, bio: "", unread: 1, messages: [
             DemoMessage(text: "Levo o mapa do percurso.", outgoing: false, time: "14:30")
-        ]),
+        ], people: PeopleState(members: [PeopleMember(id: "ines", name: "Inês Lopes")])),
         DemoThread(id: "notas", name: "O meu cofre", kind: .vault, bio: "", unread: 0, messages: [
             DemoMessage(text: "Lista para domingo\nÁgua, fruta e casaco.", outgoing: true, time: "08:45")
         ])
     ]
 
-    func matching(_ kind: DemoThread.Kind, search: String) -> [DemoThread] {
+    func matching(_ kind: DemoThread.Kind, search: String, chatTab: Bool = false) -> [DemoThread] {
         let term = search.trimmingCharacters(in: .whitespacesAndNewlines)
         return threads.filter {
-            !$0.isArchived && $0.kind == kind && (term.isEmpty || $0.name.localizedStandardContains(term))
+            !$0.isArchived && ($0.people.channel ? chatTab : $0.kind == kind) && (term.isEmpty || $0.name.localizedStandardContains(term))
         }
     }
 
     func unread(_ kind: DemoThread.Kind) -> Int {
-        threads.filter { $0.kind == kind && !$0.isLocked && !$0.isArchived && !$0.isMuted }.reduce(0) { $0 + $1.unread }
+        threads.filter { ($0.people.channel ? kind == .direct : $0.kind == kind) && !$0.isLocked && !$0.isArchived && !$0.isMuted }.reduce(0) { $0 + $1.unread }
     }
 
     mutating func markRead(_ id: String) {
@@ -95,8 +279,16 @@ struct DemoInbox {
 // Validate the current thread at confirmation, including after a sheet was presented.
 extension DemoInbox {
     func mentionCandidates(for source: String) -> [DemoThread] {
-        guard threads.contains(where: { $0.id == source && $0.isGroup }) else { return [] }
-        return threads.filter { $0.kind == .direct && !$0.isBlocked && !$0.isLocked && !$0.isArchived }
+        guard let group = threads.first(where: { $0.id == source && $0.isGroup }),
+              !group.people.left, !group.people.channel else { return [] }
+        return group.people.members.compactMap { member in
+            guard !member.blocked && !member.pending else { return nil }
+            if let contact = threads.first(where: { $0.id == member.id }) {
+                guard contact.kind == .direct, !contact.isBlocked, !contact.isLocked, !contact.isArchived else { return nil }
+                return contact
+            }
+            return DemoThread(id: member.id, name: member.name, kind: .direct, bio: "", unread: 0, messages: [])
+        }
     }
 
     @discardableResult
@@ -132,7 +324,7 @@ extension DemoInbox {
 
     mutating func react(_ emoji: String, to messageID: UUID, in threadID: String) {
         guard DemoMessage.emoji.contains(emoji), let i = threads.firstIndex(where: { $0.id == threadID }),
-              !threads[i].isVault, !threads[i].isBlocked,
+              threads[i].canReact,
               let j = threads[i].messages.firstIndex(where: { $0.id == messageID && !$0.protectedContent }) else { return }
         var reactions = threads[i].messages[j].reactions
         if let index = reactions.firstIndex(of: emoji) {
