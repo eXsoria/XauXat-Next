@@ -2,7 +2,21 @@
 
 No Mac, usar um checkout limpo da revisão pública aprovada, o Xcode com a equipa Apple configurada e os perfis locais dos dois identificadores registados. Confirmar no App Store Connect a app e o próximo número de build. Usar identificadores próprios para testes separados. Reutilizar o identificador de uma app instalada pode substituí-la e expor o estado anterior ao protótipo.
 
-1. Preparar os dois ficheiros de acesso revistos para esse commit e número de build conforme [o ensaio de conversa](Paired.md). Confirmar a disponibilidade das fontes, licença e termos. O número deve estar entre 1 e 9999.
+## Protótipo com os servidores SimpleX
+
+Preparar o [ambiente de compilação](History.md#compilação) num checkout limpo e descartável do commit aprovado. Rever a [lista de operadores](../docs/OPERADORES-IOS.md), as [condições de acesso](../docs/LICENCAS.md) e as [fontes da versão](../docs/PREPARAR-ACESSO-IOS.md). Reservar um número de build entre 1 e 9999. Definir `SHA` com os 40 caracteres do commit aprovado e `BUILD` com esse número. Exportar `TEAM_ID`, `APP_ID` e `SHARE_ID` no terminal. Só depois de concluir a revisão executar na raiz
+
+```bash
+out=$(mktemp -d)/XauXat &&
+bash ios/prepare-prototype.sh --confirm-reviewed "${SHA:?}" "${BUILD:?}" "$out" &&
+open "$out/XauXatNext.xcarchive"
+```
+
+O script obtém a lista pública de referência, confere os respetivos resumos, verifica as fontes públicas da build e prepara o arquivo. Não contacta os operadores nem envia o arquivo à Apple. Os dois JSON gerados ficam na cópia de trabalho, mesmo que a assinatura falhe. Não a reutilizar para outra build. Seguir o [ensaio autorizado](Paired.md#ensaio-autorizado) antes de distribuir. O workflow do GitHub testa o empacotamento com operadores sintéticos num arquivo descartável sem assinatura.
+
+## Se os recursos já estiverem preparados
+
+1. Verificar os dois ficheiros de acesso revistos para esse commit e número de build conforme [o ensaio de conversa](Paired.md). Confirmar a disponibilidade das fontes, licença e termos. O número deve estar entre 1 e 9999.
 2. Definir no terminal `TEAM_ID`, `APP_ID`, `SHARE_ID` e `BUILD` com os valores aprovados. O identificador da extensão começa com o da app seguido de um ponto. A partir da raiz executar
 
 ```bash

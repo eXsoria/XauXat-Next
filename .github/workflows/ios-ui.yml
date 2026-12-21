@@ -1,7 +1,7 @@
 name: Interface iOS
 on:
   pull_request:
-    paths: ['ios/**', 'crates/**', 'Cargo.*', 'lab/mobile/XauChat.h', '.github/workflows/ios-ui.yml']
+    paths: ['ios/**', 'crates/**', 'Cargo.*', 'ci/*ios*.py', 'lab/mobile/XauChat.h', '.github/workflows/ios-ui.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -53,9 +53,15 @@ jobs:
           if [ -f "$app/XauXatNext.debug.dylib" ]; then image="$app/XauXatNext.debug.dylib"; fi
           xcrun otool -L "$image" | grep -F 'TorRuntime.framework/TorRuntime'
           test "$(plutil -extract NSExtension.NSExtensionPrincipalClass raw -o - "$plugin/Info.plist")" = Share.ShareViewController
-      - name: Verificar arquivo Release para iPhone sem assinar nem distribuir
-        working-directory: ios
-        run: bash verify-device.sh "$RUNNER_TEMP/device"
+      - name: Verificar arquivo Release para iPhone com dados sintéticos e sem assinatura
+        run: |
+          python3 -B ci/rehearse_ios_access.py
+          bash ios/verify-device.sh "$RUNNER_TEMP/device"
+          app="$RUNNER_TEMP/device/XauXatNext.xcarchive/Products/Applications/XauXatNext.app"
+          python3 -B ci/check_ios_access.py "$app" --commit "$GITHUB_SHA"
+          test ! -e "$app/PlugIns/Share.appex/XauAccess.json"
+          test ! -e "$app/PlugIns/Share.appex/XauOperators.json"
+          rm ios/XauXatNext/XauAccess.json ios/XauXatNext/XauOperators.json
       - name: Abrir no iPhone e testar a navegação
         working-directory: ios
         run: |
