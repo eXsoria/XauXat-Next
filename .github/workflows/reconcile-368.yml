@@ -14,7 +14,11 @@ permissions:
   contents: read
 jobs:
   reference:
-    runs-on: macos-15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 12
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -30,9 +34,11 @@ jobs:
         run: |
           python3 scripts/reconcile_368.py reference "$RUNNER_TEMP/cases.csv"
           cmp docs/reconciliacao-368.csv "$RUNNER_TEMP/cases.csv"
+          python3 scripts/test_reconcile_368.py
       - name: Run seven offline suites
         run: python3 scripts/run_reference_368.py reference
       - name: Run isolated Swift fixtures without recording raw output
+        if: runner.os == 'macOS'
         working-directory: reference
         run: |
           failed=0

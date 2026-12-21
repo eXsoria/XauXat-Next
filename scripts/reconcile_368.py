@@ -19,12 +19,42 @@ SCRIPT = {
     "voice-send-retry": 33,
 }
 MOTOR = {
-    "ChatList": 18, "ChatRelays": 64, "Direct": 19, "Files": 22, "Forward": 19,
+    "ChatList": 18, "ChatRelays": 64, "Files": 22, "Forward": 19,
     "Groups": 20, "Local": 29, "Names": 13, "Profiles": 13, "Utils": 8,
     "JSONTests": 15, "MarkdownTests": 18, "MemberRelationsTests": 20,
-    "MessageBatching": 14, "MobileTests": 5, "OperatorTests": 3,
+    "MessageBatching": 14, "MobileTests": 5,
     "ProtocolTests": 15, "RandomServers": 11, "RemoteTests": 52,
     "SchemaDump": 10, "ValidNames": 13, "WebRTCTests": 35,
+}
+# Source lines are case IDs for the pinned REV. Do not assign new cases
+# in these mixed suites to a catch-all issue when updating the reference.
+REVIEWED = {
+    "OperatorTests": {
+        11: (40, 41, 45, 47, 54, 56, 58, 129, 135, 141, 147, 153, 160, 167, 178, 181),
+        17: (71, 89),
+    },
+    "Direct": {
+        10: (107, 110, 111, 112, 113),
+        11: (89, 90),
+        12: (143, 145, 147, 148, 174),
+        13: (57, 58, 82, 83, 85, 86, 87, 97, 98, 99, 120, 122, 123, 124, 125),
+        14: (77, 80),
+        15: (73, 74),
+        16: (121,),
+        17: (95,),
+        18: (75, 162),
+        19: (59, 64, 65, 66, 67, 68, 69, 79, 157),
+        22: (92, 93),
+        25: (115,),
+        28: (132,),
+        35: (101, 102),
+        39: (105, 106),
+        40: (136,),
+        56: (72, 138, 139, 140, 141, 152, 153, 154),
+        57: (71, 78, 117, 118, 126, 127, 128, 129, 130, 131, 133, 135, 159, 160),
+        58: (60, 61, 62, 63),
+        60: (70,),
+    },
 }
 EXCLUDED = {
     "APIDocs": "A API WebSocket do cliente herdado não é a API móvel do Next",
@@ -41,12 +71,15 @@ HARNESS = {
     "qr-image-tests": 13, "support-model-tests": 38,
 }
 METHODS = {
+    11: "Verificar servidores SMP, duplicados e papéis com destinos de laboratório",
+    17: "Testar seleção, aceitação e atribuição de operadores ao perfil",
     18: "Comparar apresentação, ordem e estado após edição e retoma",
     19: "Comparar mensagem e histórico em emissores e destinatários",
     20: "Repetir com grupo misto, variando o papel e os direitos de cada membro",
     22: "Validar integridade, estado do anexo e limpeza após interrupção",
     30: "Validar regras, alertas e isolamento com dois membros de um cofre",
     35: "Comparar transições e encerramento de chamada em duas pontas",
+    39: "Exportar e restaurar um perfil Next de teste com e sem anexos",
     55: "Verificar o estado gerido e a rota real sem reproduzir opções desativadas",
 }
 
@@ -66,11 +99,13 @@ def milestone_map():
     return milestones
 
 
-def motor_target(name, text):
+def motor_target(name, line, text):
     # Specific features take precedence over a suite's default area.
     if name in EXCLUDED:
         return 2  # scope review, not a feature ticket
-    if name in {"Direct", "Profiles", "Groups", "ProtocolTests", "MobileTests"}:
+    if name in REVIEWED:
+        return next((issue for issue, lines in REVIEWED[name].items() if int(line) in lines), 2)
+    if name in {"Profiles", "Groups", "ProtocolTests", "MobileTests"}:
         for pattern, issue in (
             ("vault", 30), ("switch address|sync ratchet|synchronize", 56),
             ("delet(?:e|ing) contact|clear chat|delete conversation", 58),
@@ -82,7 +117,7 @@ def motor_target(name, text):
         ):
             if re.search(pattern, text.split('"')[1], re.I):
                 return issue
-    return MOTOR[name]
+    return MOTOR.get(name, 2)
 
 
 def extra(source):
@@ -96,13 +131,18 @@ def extra(source):
 
     for path, line, text in grep('^ *it "', "tests/*.hs"):
         suite = Path(path).stem
-        issue = motor_target(suite, text)
+        issue = motor_target(suite, line, text)
         reason = EXCLUDED.get(suite)
+        method = METHODS.get(issue, "Comparar o contrato observado em perfis sintéticos e versões suportadas")
+        if suite == "Direct" and issue == 22:
+            method = "Testar configuração e ligação XFTP em laboratório por Tor"
+        if issue == 2:
+            method = "Rever âmbito na #2 antes de atribuir implementação"
         yield [f"{suite}:{line}", "Motor", text.split('"')[1], "",
-               "Excluir" if reason else "Substituir",
-               reason or "Validar o efeito sem depender de Hspec ou do Haskell",
-               issue, "Rever âmbito na #2" if reason else METHODS.get(
-                   issue, "Comparar o contrato observado em perfis sintéticos e versões suportadas"),
+               "Excluir" if reason else "Decidir" if issue == 2 else "Substituir",
+               reason or ("Sem equivalente confirmado" if issue == 2 else
+                          "Validar o efeito sem depender de Hspec ou do Haskell"),
+               issue, method,
                "Sem execução", BASE + path + "#L" + line]
 
     for path, line, text in grep(r"^ *(assert |(precondition|check|expect|require|assert)\()",
@@ -180,7 +220,7 @@ def reconcile(source):
             raise ValueError(f"Untraceable case: {key}")
         keys.add(key)
         yield [key, origin, name, related, plan, why, ISSUES + str(issue), milestones[issue],
-               how, state, "Por executar" if plan != "Excluir" else "Rever exclusão", link]
+               how, state, "Decisão pendente" if issue == 2 else "Por executar", link]
 
 
 if __name__ == "__main__":
