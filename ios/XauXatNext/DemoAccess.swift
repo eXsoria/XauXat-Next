@@ -15,6 +15,18 @@ struct DemoAccess {
     private(set) var appPINVersion = UUID()
     private var approvedRequest: UUID?
 
+    // O estado da aplicação pertence à sessão. Uma autorização pendente nunca
+    // passa para outra caixa, mesmo quando os identificadores coincidem.
+    mutating func adoptAppLock(from source: DemoAccess) {
+        for scope in [Scope.app, .decoy, .duress] {
+            examples[scope] = source.examples[scope]
+            failures[scope] = source.failures[scope]
+            blockedUntil[scope] = source.blockedUntil[scope]
+        }
+        appPINVersion = source.appPINVersion
+        approvedRequest = nil
+    }
+
     mutating func consumeApproval(for request: UUID) -> Bool {
         guard request == approvedRequest else { return false }
         approvedRequest = nil

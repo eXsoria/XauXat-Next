@@ -4,6 +4,7 @@ import SwiftUI
 
 struct XauXatPrivacyView: View {
     @Binding var inbox: DemoInbox
+    @ObservedObject private var account = AccountSession.shared
     @Environment(\.colorScheme) private var colorScheme
     @State private var flow: Choice?
     @State private var showArchive = false
@@ -41,7 +42,7 @@ struct XauXatPrivacyView: View {
                     row(.decoy, "person.crop.circle", "PIN alternativo")
                     row(.duress, "exclamationmark.triangle", "PIN de coação")
                     row(.disable, "lock.open", "Desativar bloqueio")
-                        .disabled(inbox.access.linkedArchive)
+                        .disabled(account.linkedArchiveExists)
                 }
                 NavigationLink { AccountIdentities(managing: true) } label: {
                     XauXatSettingsRow(palette: palette, symbol: "person.crop.circle.badge.checkmark", title: "Perfis protegidos")
@@ -53,8 +54,8 @@ struct XauXatPrivacyView: View {
                 Text("Demonstração em memória. Não uses um PIN real. O PIN alternativo abre um perfil vazio. O PIN de coação repõe apenas os exemplos desta sessão.")
                 Text("Para ver os grupos arquivados, introduz o PIN dos grupos na pesquisa. Se usares o PIN da aplicação, toca no arquivo junto à pesquisa.")
             }
-            if inbox.access.linkedArchive {
-                Text("Define um PIN de arquivo separado antes de desativar o bloqueio.")
+            if account.linkedArchiveExists {
+                Text("Define um PIN de arquivo separado em cada identidade antes de desativar o bloqueio.")
                     .font(.footnote).foregroundStyle(palette.muted)
             }
             NavigationLink(isActive: $showArchive) {

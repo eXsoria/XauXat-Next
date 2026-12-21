@@ -15,6 +15,9 @@ final class AccountSession: ObservableObject {
     static let shared = AccountSession()
     @Published private(set) var profiles: [AccountProfile]
     @Published private(set) var currentID: UUID
+    private var appLock = DemoAccess()
+    var linkedArchiveExists: Bool { inboxes.values.contains { $0.access.linkedArchive } }
+
     @Published private var inboxes: [UUID: DemoInbox]
     @Published private var hidden: [UUID: String] = [:]
     @Published var notice: XauXatRelayNotice.Level?
@@ -119,6 +122,9 @@ final class AccountSession: ObservableObject {
     func select(_ id: UUID, example: String = "") {
         guard profiles.contains(where: { $0.id == id }), inboxes[id] != nil else { return }
         guard hidden[id] == nil || hidden[id] == example else { return }
+        guard id != currentID, var destination = inboxes[id] else { return }
+        destination.access.adoptAppLock(from: appLock)
+        inboxes[id] = destination
         notice = nil
         currentID = id
     }
@@ -133,6 +139,7 @@ final class AccountSession: ObservableObject {
         // overwrite another identity's history after a switch.
         Binding(get: { self.inboxes[id]! }, set: { value in
             guard self.currentID == id else { return }
+            self.appLock.adoptAppLock(from: value.access)
             self.inboxes[id] = value
         })
     }

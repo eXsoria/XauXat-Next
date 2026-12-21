@@ -40,6 +40,11 @@ struct SwitcherCover: UIViewRepresentable {
             window.addSubview(curtain)
         }
 
-        @objc private func restore() { curtain.removeFromSuperview() }
+        @objc private func restore() {
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.window?.windowScene?.activationState == .foregroundActive else { return }
+                self.curtain.removeFromSuperview()
+            }
+        }
     }
 }

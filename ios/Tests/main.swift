@@ -297,6 +297,25 @@ func testDemoMedia() {
 testDemoMedia()
 print("demo-media-ok")
 
+func testSharedAppLock() {
+    var b = DemoAccess()
+    var a = DemoAccess()
+    var session = DemoAccess()
+    let request = UUID()
+    precondition(b.set("312645", for: .app))
+    precondition(b.set("321456", for: .thread("ines")))
+    precondition(b.check("312645", for: .app, approving: request) == .ok)
+    session.adoptAppLock(from: b)
+    a.adoptAppLock(from: session)
+    precondition(a.has(.app) && !a.has(.thread("ines")) && !a.consumeApproval(for: request))
+    precondition(a.check("000000", for: .app) == .retry(2))
+    session.adoptAppLock(from: a)
+    b.adoptAppLock(from: session)
+    precondition(b.check("000000", for: .app) == .retry(1))
+    precondition(b.has(.thread("ines")) && !b.consumeApproval(for: request))
+    precondition(b.check("312645", for: .app) == .ok)
+}
+testSharedAppLock()
 func testIntegratedPolicies() {
     var profile = DemoInbox()
     guard let group = profile.threads.firstIndex(where: { $0.id == "trilhos" }),
