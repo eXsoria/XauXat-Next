@@ -101,17 +101,20 @@ fn onion_shape(host: &str) -> bool {
 }
 
 fn router<'a>(
-    hosts: impl Iterator<Item = &'a str>,
+    hosts: impl Iterator<Item = &'a str> + Clone,
     port: Option<&str>,
     pin: Option<&str>,
     directory: &[KnownRouter<'_>],
 ) -> Result<Router, Error> {
     let mut address = None;
     let mut fingerprint = pin.map(binary::<32>).transpose()?;
-    let port = port
-        .map(|s| positive(s).ok_or(Error::InvalidQueue))
-        .transpose()?
-        .unwrap_or(5223);
+    // Only a short invitation with a single host and no pin or port
+    // abbreviates an entire preset. Full queues always provide a pin.
+    let mut port = match port {
+        Some(s) => Some(positive(s).ok_or(Error::InvalidQueue)?),
+        None if pin.is_none() && hosts.clone().count() == 1 => None,
+        None => Some(5223),
+    };
     for host in hosts {
         if !valid_host(host) {
             return Err(Error::InvalidQueue);
@@ -130,7 +133,8 @@ fn router<'a>(
             .iter()
             .filter(|r| r.host.eq_ignore_ascii_case(host) || r.onion.eq_ignore_ascii_case(host))
         {
-            if known.port != port
+            if known.port == 0
+                || port.is_some_and(|p| p != known.port)
                 || !onion_shape(known.onion)
                 || address.as_ref().is_some_and(|v| v != known.onion)
                 || fingerprint.is_some_and(|v| v != known.fingerprint)
@@ -138,12 +142,13 @@ fn router<'a>(
                 return Err(Error::RouterMismatch);
             }
             address = Some(known.onion.to_owned());
+            port = Some(known.port);
             fingerprint = Some(known.fingerprint);
         }
     }
     Ok(Router {
         onion: address.ok_or(Error::MissingOnion)?,
-        port,
+        port: port.ok_or(Error::MissingField)?,
         fingerprint: fingerprint.ok_or(Error::MissingField)?,
     })
 }

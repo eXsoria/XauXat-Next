@@ -100,6 +100,50 @@ fn short_invitation_requires_local_resolution_or_explicit_onion_and_pin() {
 }
 
 #[test]
+fn host_only_short_links_restore_the_unique_preset_port() {
+    let host = onion();
+    let preset = |port| KnownRouter {
+        host: "chat.invalid",
+        onion: &host,
+        port,
+        fingerprint: std::array::from_fn(|i| i as u8),
+    };
+    let https = format!("https://chat.invalid/i#{ID}/{PIN}");
+    for uri in [
+        https.clone(),
+        format!("simplex:/i#{ID}/{PIN}?h=chat.invalid"),
+        format!("{https}?p=443"),
+    ] {
+        let Invitation::Short(inv) = parse(&uri, &[preset(443)]).unwrap() else {
+            panic!()
+        };
+        assert_eq!(inv.router.port, 443);
+        assert!(inv.router.onion == host);
+        assert!(matches!(
+            parse(&uri, &[preset(443), preset(5223)]),
+            Err(Error::RouterMismatch)
+        ));
+        assert!(matches!(
+            parse(&uri, &[preset(0)]),
+            Err(Error::RouterMismatch)
+        ));
+    }
+    // Explicit port, pin, additional hosts and full queue addresses are never
+    // eligible for host-only preset expansion.
+    for bad in [
+        format!("{https}?p=5223"),
+        format!("{https}?c={PIN}"),
+        format!("{https}?h={host}"),
+        link().replace("%3A5223", ""),
+    ] {
+        assert!(matches!(
+            parse(&bad, &[preset(443)]),
+            Err(Error::RouterMismatch)
+        ));
+    }
+}
+
+#[test]
 fn malformed_or_unsupported_links_fail_closed() {
     let uri = link();
     for bad in [
