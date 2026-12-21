@@ -67,6 +67,8 @@ struct PeopleOptions: Equatable {
 }
 
 struct PeopleState {
+    // Chat IDs can repeat when switching profiles or recreating a contact.
+    let instance = UUID()
     var originalName: String?
     var alias = ""
     var receipts = "Predefinição"
@@ -85,6 +87,43 @@ struct PeopleState {
     var available: Int { max(0, 100 - members.count - 1) } // Plus in build 368, including self
     var mayInvite: Bool { !left && (role.manages || (role != .observer && options.membersCanInvite)) }
     var mayPost: Bool { !left && (role.manages || (role != .observer && options.membersCanSend)) }
+}
+
+extension DemoThread {
+    var canEditGroupProfile: Bool {
+        isGroup && !isLocked && !isArchived && !people.left && people.role == .owner
+    }
+
+    var canEditPeopleOptions: Bool {
+        kind == .direct ? !isBlocked && !isLocked && !isArchived : canEditGroupProfile
+    }
+
+    mutating func saveGroupProfile(_ proposed: String, welcome: String) -> Bool {
+        let cleaned = proposed.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard canEditGroupProfile, !cleaned.isEmpty, cleaned.count <= 64 else { return false }
+        name = cleaned
+        bio = welcome
+        return true
+    }
+
+    mutating func savePeopleOptions(_ options: PeopleOptions) -> Bool {
+        guard canEditPeopleOptions else { return false }
+        people.options = options
+        if isGroup { canSend = people.mayPost }
+        return true
+    }
+}
+
+struct ContactDeletion: Identifiable {
+    enum Action { case clear, remove }
+    let id = UUID()
+    let action: Action
+    let name: String
+    let needsPIN: Bool
+    fileprivate let owner: UUID
+    fileprivate let target: String
+    fileprivate let instance: UUID
+    fileprivate let pinVersion: UUID
 }
 
 struct PeopleInvite: Identifiable {
@@ -108,7 +147,29 @@ struct PeopleInvite: Identifiable {
 
 // Only synthetic, in-memory presentation data. No delivery state, storage or transport.
 struct DemoInbox {
+    let peopleOwner = UUID()
     var peopleInvites: [PeopleInvite] = []
+
+    func deletion(for id: String, action: ContactDeletion.Action) -> ContactDeletion? {
+        guard let contact = threads.first(where: { $0.id == id }),
+              contact.kind == .direct, !contact.isArchived, !contact.isLocked else { return nil }
+        return ContactDeletion(action: action, name: contact.name, needsPIN: access.has(.app),
+                               owner: peopleOwner, target: id, instance: contact.people.instance,
+                               pinVersion: access.appPINVersion)
+    }
+
+    func isCurrent(_ request: ContactDeletion) -> Bool {
+        guard request.owner == peopleOwner, request.pinVersion == access.appPINVersion,
+              let current = deletion(for: request.target, action: request.action) else { return false }
+        return current.instance == request.instance && current.name == request.name && current.needsPIN == request.needsPIN
+    }
+
+    // An approving DemoPIN writes the request ID only after a successful .app check.
+    mutating func confirm(_ request: ContactDeletion) -> Bool {
+        guard isCurrent(request), !request.needsPIN || access.consumeApproval(for: request.id) else { return false }
+        delete(ids: [request.target], removeContacts: request.action == .remove)
+        return true
+    }
 
     mutating func createAccess(groupID: String?, incognito: Bool, limit: Int, batch: Bool,
                                expiry: Date?, protected: Bool) -> Bool {

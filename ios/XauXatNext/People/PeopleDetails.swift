@@ -6,18 +6,25 @@ import SwiftUI
 struct PeopleDetails: View {
     @Binding var inbox: DemoInbox
     let id: String
+    let instance: UUID
+    let confirmed: (ContactDeletion) -> Void
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var scheme
-    @State private var removing = false
+    @State private var pending: ContactDeletion?
+    @State private var challenge: ContactDeletion?
+    @State private var approved: ContactDeletion?
     @State private var blocking = false
     @State private var leaving = false
 
-    private var thread: DemoThread? { inbox.threads.first { $0.id == id && !$0.isArchived && !$0.isLocked } }
+    private var thread: DemoThread? {
+        inbox.threads.first { $0.id == id && $0.people.instance == instance && !$0.isArchived && !$0.isLocked }
+    }
 
     private func binding(_ original: DemoThread) -> Binding<DemoThread> {
         Binding(get: { thread ?? original }, set: { update in
-            guard let index = inbox.threads.firstIndex(where: { $0.id == id && !$0.isArchived && !$0.isLocked }),
-                  update.id == id else { return }
+            guard let index = inbox.threads.firstIndex(where: {
+                $0.id == id && $0.people.instance == instance && !$0.isArchived && !$0.isLocked
+            }), update.id == id, update.people.instance == instance else { return }
             inbox.threads[index] = update
         })
     }
@@ -40,6 +47,24 @@ struct PeopleDetails: View {
         }
         .navigationViewStyle(.stack)
         .tint(XauXatPalette(scheme).ink)
+        .sheet(item: $challenge, onDismiss: {
+            defer { approved = nil }
+            if let approved { complete(approved) }
+        }) { request in
+            if inbox.isCurrent(request) && request.needsPIN {
+                DemoPIN(access: $inbox.access, scope: .app, title: "Confirmar eliminação", approving: request.id) {
+                    approved = request
+                }
+            } else {
+                Text("Conversa indisponível")
+            }
+        }
+    }
+
+    private func complete(_ request: ContactDeletion) {
+        guard thread != nil, inbox.isCurrent(request) else { return }
+        confirmed(request)
+        dismiss()
     }
 
     private func detail(_ item: Binding<DemoThread>) -> some View {
@@ -108,7 +133,10 @@ struct PeopleDetails: View {
                     if !chat.isBlocked {
                         Button("Bloquear contacto", role: .destructive) { blocking = true }
                     } else { Label("Contacto bloqueado", systemImage: "hand.raised") }
-                    Button("Eliminar contacto", role: .destructive) { removing = true }
+                    Button("Limpar conversa", role: .destructive) { pending = inbox.deletion(for: id, action: .clear) }
+                        .accessibilityIdentifier("people.clear")
+                    Button("Eliminar contacto", role: .destructive) { pending = inbox.deletion(for: id, action: .remove) }
+                        .accessibilityIdentifier("people.remove")
                 }
             }
         }
@@ -132,13 +160,20 @@ struct PeopleDetails: View {
             }
             Button("Cancelar", role: .cancel) {}
         } message: { Text("O histórico mantém-se neste dispositivo. Não será enviada uma denúncia.") }
-        .alert("Eliminar \(chat.name)?", isPresented: $removing) {
-            Button("Eliminar contacto", role: .destructive) {
-                inbox.threads.removeAll { $0.id == id && !$0.isLocked && !$0.isArchived && $0.kind == .direct }
-                dismiss()
+        .alert(pending?.action == .clear ? "Limpar conversa?" : "Eliminar contacto?",
+               isPresented: Binding(get: { pending != nil }, set: { if !$0 { pending = nil } }),
+               presenting: pending) { request in
+            Button(request.action == .clear ? "Limpar" : "Eliminar", role: .destructive) {
+                guard thread != nil, inbox.isCurrent(request) else { return }
+                if request.needsPIN { challenge = request }
+                else { complete(request) }
             }
             Button("Cancelar", role: .cancel) {}
-        } message: { Text("O contacto e o histórico de demonstração serão eliminados.") }
+        } message: { request in
+            Text(request.action == .clear
+                 ? "Apagar o histórico de \(request.name) e manter o contacto nesta sessão."
+                 : "Eliminar \(request.name) e o histórico de demonstração.")
+        }
     }
 }
 
@@ -237,7 +272,7 @@ private struct PeoplePreferences: View {
     @State private var loaded = false
     @Environment(\.dismiss) private var dismiss
 
-    private var editable: Bool { !thread.isGroup || thread.people.role.manages }
+    private var editable: Bool { thread.canEditPeopleOptions }
 
     var body: some View {
         XauXatSettingsList {
@@ -278,9 +313,7 @@ private struct PeoplePreferences: View {
         .toolbar {
             ToolbarItem(placement: .navigationBarTrailing) {
                 Button("Guardar") {
-                    thread.people.options = draft
-                    if thread.isGroup { thread.canSend = thread.people.mayPost }
-                    dismiss()
+                    if thread.savePeopleOptions(draft) { dismiss() }
                 }
                 .disabled(!editable || draft == thread.people.options)
             }

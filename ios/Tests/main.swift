@@ -37,6 +37,87 @@ func testPeopleAccess() {
 
 testPeopleAccess()
 
+func testContactDeletion() {
+    var session = DemoInbox()
+    let before = session.threads[0]
+    let id = before.id
+    let unprotected = session.deletion(for: id, action: .remove)!
+    precondition(session.access.set("314159", for: .app))
+    precondition(!session.confirm(unprotected))
+    let remove = session.deletion(for: id, action: .remove)!
+    let clear = session.deletion(for: id, action: .clear)!
+    precondition(remove.needsPIN && clear.needsPIN)
+    precondition(!session.confirm(clear) && !session.confirm(remove))
+    precondition(session.access.check("000000", for: .app, approving: remove.id) == .retry(2))
+    precondition(!session.confirm(remove))
+    precondition(session.access.check("314159", for: .app, approving: clear.id) == .ok)
+    // Neither a different operation nor a different profile may use the pending challenge.
+    precondition(!session.confirm(remove))
+    var other = DemoInbox()
+    other.threads = session.threads
+    other.access = session.access
+    precondition(!other.confirm(clear))
+    precondition(session.threads[0].messages.count == before.messages.count)
+    session.threads[0].isLocked = true
+    precondition(!session.confirm(clear))
+    session.threads[0].isLocked = false
+    session.threads[0].isArchived = true
+    precondition(!session.confirm(clear))
+    session.threads[0].isArchived = false
+    var replaced = session
+    replaced.threads[0] = DemoInbox().threads[0]
+    precondition(!replaced.confirm(clear))
+    precondition(session.confirm(clear))
+    precondition(session.threads[0].id == id && session.threads[0].messages.isEmpty && session.threads[0].cleared)
+    session.append("Novo texto", to: id)
+    precondition(!session.confirm(clear) && session.threads[0].messages.count == 1)
+    precondition(session.access.check("314159", for: .app, approving: remove.id) == .ok)
+    precondition(session.access.set("271828", for: .app))
+    precondition(!session.confirm(remove))
+    let refreshed = session.deletion(for: id, action: .remove)!
+    precondition(session.access.check("271828", for: .app, approving: refreshed.id) == .ok)
+    precondition(session.confirm(refreshed))
+    precondition(!session.threads.contains { $0.id == id })
+    precondition(session.threads[0].id == "tiago" && !session.threads[0].messages.isEmpty)
+    precondition(session.deletion(for: "trilhos", action: .remove) == nil)
+    var noPIN = DemoInbox()
+    let clearWithoutPIN = noPIN.deletion(for: id, action: .clear)!
+    precondition(noPIN.confirm(clearWithoutPIN))
+    precondition(noPIN.threads[0].cleared)
+}
+
+func testPeopleGroupRoles() {
+    var group = DemoInbox().threads.first { $0.id == "trilhos" }!
+    let original = group.people.options
+    var changed = original
+    changed.membersCanSend = false
+    changed.directMessages = true
+    let name = group.name
+    for role in PeopleRole.allCases where role != .owner {
+        group.people.role = role
+        if role == .admin { precondition(group.people.mayInvite && group.people.role.manages) }
+        precondition(!group.canEditPeopleOptions && !group.canEditGroupProfile)
+        precondition(!group.saveGroupProfile("Outro", welcome: "Novo"))
+        precondition(!group.savePeopleOptions(changed))
+        precondition(group.name == name && group.bio.isEmpty && group.people.options == original)
+    }
+    group.people.role = .owner
+    precondition(group.canEditGroupProfile && group.canEditPeopleOptions)
+    precondition(group.saveGroupProfile("  Equipa  ", welcome: "Olá"))
+    precondition(group.name == "Equipa" && group.bio == "Olá")
+    precondition(group.savePeopleOptions(changed) && group.people.options == changed)
+    group.people.role = .admin
+    precondition(!group.saveGroupProfile("Novo", welcome: ""))
+    precondition(!group.savePeopleOptions(original) && group.people.options == changed)
+    group.people.role = .owner
+    group.people.left = true
+    precondition(!group.saveGroupProfile("Novo", welcome: "") && !group.savePeopleOptions(original))
+}
+
+testContactDeletion()
+testPeopleGroupRoles()
+print("people-permissions-ok")
+
 var inbox = DemoInbox()
 let start = inbox.threads.flatMap(\.messages).map(\.text)
 precondition(inbox.matching(.direct, search: "  Inês ").map(\.id) == ["ines"])

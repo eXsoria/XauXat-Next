@@ -18,6 +18,8 @@ struct XauXatConversationView: View {
     @State private var query = ""
     @State private var unavailable = false
     @State private var showingDetails = false
+    @State private var contactDeletion: ContactDeletion?
+    @Environment(\.dismiss) private var closeConversation
     @FocusState private var composing: Bool
 
     private var palette: XauXatPalette { XauXatPalette(scheme) }
@@ -85,8 +87,14 @@ struct XauXatConversationView: View {
             }
         }
         .tint(champagne)
-        .sheet(isPresented: $showingDetails) {
-            PeopleDetails(inbox: $inbox, id: id)
+        .sheet(isPresented: $showingDetails, onDismiss: {
+            defer { contactDeletion = nil }
+            guard let contactDeletion, inbox.isCurrent(contactDeletion) else { return }
+            if inbox.confirm(contactDeletion) { closeConversation() }
+        }) {
+            PeopleDetails(inbox: $inbox, id: id, instance: initialThread.people.instance) {
+                contactDeletion = $0
+            }
         }
         .alert("Função indisponível", isPresented: $unavailable) {
             Button("Fechar", role: .cancel) {}

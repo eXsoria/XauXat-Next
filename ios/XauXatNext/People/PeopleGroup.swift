@@ -9,7 +9,7 @@ struct PeopleGroup: View {
 
     var body: some View {
         Section {
-            if thread.people.role.manages {
+            if thread.canEditGroupProfile {
                 NavigationLink("Perfil e mensagem de boas-vindas") { PeopleGroupProfile(thread: $thread) }
             }
             if thread.people.mayInvite {
@@ -76,6 +76,7 @@ private struct PeopleGroupProfile: View {
             Section("Mensagem de boas-vindas") { TextEditor(text: $welcome).frame(minHeight: 116) }
         }
         .navigationTitle("Perfil do grupo")
+        .disabled(!thread.canEditGroupProfile)
         .onAppear {
             name = thread.name
             welcome = thread.bio
@@ -83,11 +84,9 @@ private struct PeopleGroupProfile: View {
         .toolbar {
             ToolbarItem(placement: .navigationBarTrailing) {
                 Button("Guardar") {
-                    thread.name = cleaned
-                    thread.bio = welcome
-                    dismiss()
+                    if thread.saveGroupProfile(cleaned, welcome: welcome) { dismiss() }
                 }
-                .disabled(cleaned.isEmpty || cleaned.count > 64 || !thread.people.role.manages)
+                .disabled(cleaned.isEmpty || cleaned.count > 64 || !thread.canEditGroupProfile)
             }
         }
     }

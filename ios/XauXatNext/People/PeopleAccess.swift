@@ -75,7 +75,7 @@ struct PeopleAccess: View {
                 }
             }
             Button("Cancelar", role: .cancel) {}
-        } message: {
+        } message: { _ in
             Text("Deixará de ser possível usar este convite.")
         }
         .alert("Verifica a validade e a capacidade disponível.", isPresented: $failed) {

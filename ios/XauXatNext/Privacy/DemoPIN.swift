@@ -8,6 +8,7 @@ struct DemoPIN: View {
     let title: String
     var change = false
     var lockScreen = false
+    var approving: UUID? = nil
     var special: (DemoAccess.Result) -> Void = { _ in }
     let complete: () -> Void
     @Environment(\.dismiss) private var dismiss
@@ -109,7 +110,7 @@ struct DemoPIN: View {
             finish()
             return
         }
-        switch access.check(value, for: scope, atLockScreen: lockScreen) {
+        switch access.check(value, for: scope, atLockScreen: lockScreen, approving: approving) {
         case .ok:
             if change { verified = true } else { finish() }
         case .retry(let remaining):
