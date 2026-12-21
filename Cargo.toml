@@ -1,0 +1,13 @@
+[workspace]
+members = ["crates/api", "crates/domain", "crates/storage", "crates/transport"]
+resolver = "3"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace.dependencies]
+xauxat-domain = { path = "crates/domain" }
+xauxat-storage = { path = "crates/storage" }
+xauxat-transport = { path = "crates/transport" }
