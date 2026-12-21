@@ -43,6 +43,7 @@ struct AccountIdentities: View {
                         }
                         .padding(16).contentShape(Rectangle())
                     }
+                    .accessibilityIdentifier("identity.\(identity.name)")
                     .disabled(selected)
                     .accessibilityAddTraits(selected ? .isSelected : [])
                 }

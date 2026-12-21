@@ -31,7 +31,34 @@ final class AccountSession: ObservableObject {
     }
 
     static func validName(_ name: String) -> Bool {
-        !name.isEmpty && name.count <= 50 && name.rangeOfCharacter(from: .controlCharacters) == nil
+        // Comportamento de mkValidName em Commands.hs, 141caa446, para nomes já aparados.
+        let scalars = name.unicodeScalars
+        guard (1...50).contains(scalars.count), scalars.last != " " else { return false }
+        let prohibited = ".,;/\\#@'\"\u{60}~".unicodeScalars
+        var first = true
+        var space = false
+        var punctuation = false
+        for scalar in scalars {
+            guard !prohibited.contains(scalar) else { return false }
+            switch scalar.properties.generalCategory {
+            case .uppercaseLetter, .lowercaseLetter, .titlecaseLetter, .modifierLetter,
+                 .otherLetter, .decimalNumber, .otherSymbol:
+                punctuation = false
+            case .currencySymbol, .mathSymbol:
+                if first { return false }
+                punctuation = false
+            case .nonspacingMark, .spacingMark, .enclosingMark:
+                if first || space || punctuation { return false }
+            case .connectorPunctuation, .dashPunctuation, .otherPunctuation:
+                if first || punctuation { return false }
+                punctuation = true
+            default:
+                guard scalar == " ", !first, !space else { return false }
+            }
+            first = false
+            space = scalar == " "
+        }
+        return true
     }
 
     func finish(name: String, mode: AccountDelivery) {
