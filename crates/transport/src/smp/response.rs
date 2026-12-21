@@ -1,0 +1,152 @@
+use super::{
+    Correlation, Error, INNER, MessageId, PublicKeyDer, Request, Result, Session, byte,
+    check_queue, command::Kind, large, short, unpad,
+};
+use std::sync::Arc;
+
+pub enum Event<'a> {
+    Pong,
+    Created {
+        recipient: &'a [u8],
+        sender: &'a [u8],
+        router_dh: &'a PublicKeyDer,
+    },
+    Subscribed,
+    Ok,
+    Message {
+        id: &'a MessageId,
+        encrypted: &'a [u8],
+    },
+    End,
+    Deleted,
+    /// Never expose arbitrary server text. This is not permission to retry.
+    Rejected,
+}
+
+pub struct Response<'a> {
+    session: Arc<()>,
+    correlation: Option<&'a Correlation>,
+    queue: &'a [u8],
+    event: Event<'a>,
+}
+
+impl<'a> Response<'a> {
+    pub fn event(&self) -> &Event<'a> {
+        &self.event
+    }
+    pub fn queue(&self) -> &'a [u8] {
+        self.queue
+    }
+    pub fn correlation(&self) -> Option<&'a Correlation> {
+        self.correlation
+    }
+
+    /// Match only pending requests. Retire a matched request exactly once.
+    pub fn matches(&self, request: &Request) -> bool {
+        Arc::ptr_eq(&self.session, &request.session)
+            && self.correlation == Some(&request.correlation)
+            && self.queue == request.queue
+            && matches!(
+                (&self.event, request.kind),
+                (Event::Pong, Kind::Ping)
+                    | (Event::Created { .. }, Kind::New)
+                    | (Event::Subscribed, Kind::Subscribe)
+                    | (Event::Ok, Kind::Acknowledge)
+                    | (Event::Message { .. }, Kind::Subscribe | Kind::Acknowledge)
+                    | (Event::Rejected, _)
+            )
+    }
+}
+
+impl Session {
+    /// Supply authenticated and decrypted, still padded, transport plaintext.
+    /// No response is exposed until the entire batch has been validated.
+    pub fn responses<'a>(&self, decrypted: &'a [u8]) -> Result<Vec<Response<'a>>> {
+        let mut batch = unpad(decrypted, INNER)?;
+        let count = byte(&mut batch)?;
+        if count == 0 {
+            return Err(Error::InvalidBlock);
+        }
+        let mut replies = Vec::with_capacity(count.into());
+        for _ in 0..count {
+            let mut raw = large(&mut batch)?;
+            if !short(&mut raw)?.is_empty() {
+                return Err(Error::InvalidBlock);
+            }
+            let correlation = match short(&mut raw)? {
+                [] => None,
+                id => Some(id.try_into().map_err(|_| Error::InvalidBlock)?),
+            };
+            let queue = short(&mut raw)?;
+            if !queue.is_empty() {
+                check_queue(queue)?;
+            }
+            let event = event(raw, queue, correlation.is_some())?;
+            replies.push(Response {
+                session: self.id.clone(),
+                correlation,
+                queue,
+                event,
+            });
+        }
+        if !batch.is_empty() {
+            return Err(Error::InvalidBlock);
+        }
+        Ok(replies)
+    }
+}
+
+fn event<'a>(raw: &'a [u8], queue: &[u8], correlated: bool) -> Result<Event<'a>> {
+    if let Some(error) = raw.strip_prefix(b"ERR ")
+        && !error.is_empty()
+        && correlated
+    {
+        return Ok(Event::Rejected);
+    }
+    if queue.is_empty() && correlated {
+        if raw == b"PONG" {
+            return Ok(Event::Pong);
+        }
+        if let Some(mut ids) = raw.strip_prefix(b"IDS ") {
+            let recipient = short(&mut ids)?;
+            let sender = short(&mut ids)?;
+            check_queue(recipient)?;
+            check_queue(sender)?;
+            let router_dh = short(&mut ids)?
+                .try_into()
+                .map_err(|_| Error::InvalidBlock)?;
+            // Messaging only. No link, service or notification credentials.
+            if recipient == sender || ids != b"1M000" {
+                return Err(Error::InvalidBlock);
+            }
+            return Ok(Event::Created {
+                recipient,
+                sender,
+                router_dh,
+            });
+        }
+    }
+    if queue.is_empty() {
+        return Err(Error::InvalidBlock);
+    }
+    match raw {
+        b"SOK 0" if correlated => Ok(Event::Subscribed),
+        b"OK" if correlated => Ok(Event::Ok),
+        b"END" if !correlated => Ok(Event::End),
+        b"DELD" if !correlated => Ok(Event::Deleted),
+        _ => {
+            let mut body = raw.strip_prefix(b"MSG ").ok_or(Error::Unsupported)?;
+            let id = short(&mut body)?
+                .try_into()
+                .map_err(|_| Error::InvalidBlock)?;
+            // max message + receive metadata + padding length + tag
+            if body.len() != 16048 + 16 + 2 + 16 {
+                return Err(Error::InvalidBlock);
+            }
+            Ok(Event::Message {
+                id,
+                encrypted: body,
+            })
+        }
+    }
+}

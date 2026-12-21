@@ -4,6 +4,7 @@
 #![forbid(unsafe_code)]
 
 pub mod recovery;
+pub mod smp;
 mod socks;
 
 use std::io::{self, Read, Write};
