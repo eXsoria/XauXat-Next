@@ -1,0 +1,387 @@
+//! Pairing and its queue credentials share the ledger's encrypted transaction.
+//! No caller-visible operation can export a raw ratchet or offer.
+use super::{
+    Failure, HistoryCipher, Path, Result, Scope, Secret, Session, StateData, Thread, count,
+    put_ref, reference, take,
+};
+use crate::{
+    contact::{Accepted, Invite, Joining, KnownRouter, Queue, Router, check_shape, checked_name},
+    private_session::Offer,
+};
+use sha2::{Digest, Sha256};
+use zeroize::Zeroizing;
+
+const MAGIC: &[u8] = b"XDP1";
+const MAX_CREDENTIALS: usize = 2048;
+const JOIN_SIZE: usize = 15817;
+const REPLY_SIZE: usize = 13474;
+const LINK_BOUND: usize = 4096;
+
+pub struct JoinRequest<'a> {
+    pub link: &'a str,
+    pub reply: &'a Queue,
+    pub name: &'a str,
+    pub known: &'a [KnownRouter<'a>],
+}
+/// Local UI state. Never log an invitation, name or address.
+pub enum Phase {
+    Inviting { link: String },
+    Joining { target: Queue },
+    Consent { name: String, target: Queue },
+    Active { name: String },
+    Invalidated,
+}
+
+enum Stage {
+    Inviting(Box<Invite>, String),
+    Joining(Box<Joining>, Queue),
+    Consent(Box<Accepted>),
+    Active(Box<StateData>),
+    Invalidated,
+}
+pub(super) struct Stored {
+    stage: Stage,
+    credentials: Secret,
+    received: Option<[u8; 32]>,
+    pub(super) confirmation: Option<Vec<u8>>,
+}
+
+impl Thread {
+    /// Persist the receiving queue and private offer before sharing the link.
+    pub fn invite(
+        path: &Path,
+        scope: Scope,
+        cipher: HistoryCipher,
+        queue: &Queue,
+        known: &[KnownRouter<'_>],
+        credentials: &[u8],
+    ) -> Result<Self> {
+        let (invite, link) = Invite::create(queue, known).map_err(|_| Failure::Rejected)?;
+        let stored = Stored {
+            stage: Stage::Inviting(Box::new(invite), link),
+            credentials: secret(credentials)?,
+            received: None,
+            confirmation: None,
+        };
+        Self::initialize(path, scope, cipher, stored.save()?)
+    }
+
+    /// Save both queues and the first confirmation before SKEY or SEND.
+    pub fn join(
+        path: &Path,
+        scope: Scope,
+        cipher: HistoryCipher,
+        request: JoinRequest<'_>,
+        credentials: &[u8],
+    ) -> Result<Self> {
+        let (joining, target, packet) =
+            Joining::start(request.link, request.reply, request.name, request.known)
+                .map_err(|_| Failure::Rejected)?;
+        let stored = Stored {
+            stage: Stage::Joining(Box::new(joining), target),
+            credentials: secret(credentials)?,
+            received: None,
+            confirmation: Some(packet),
+        };
+        Self::initialize(path, scope, cipher, stored.save()?)
+    }
+
+    pub fn phase(&mut self) -> Result<Phase> {
+        self.transaction(false, |s, _| {
+            // Read-only stages are disposable. Move the public fields out.
+            Ok(match std::mem::replace(&mut s.stage, Stage::Invalidated) {
+                Stage::Inviting(_, link) => Phase::Inviting { link },
+                Stage::Joining(_, target) => Phase::Joining { target },
+                Stage::Consent(p) => Phase::Consent {
+                    name: p.name,
+                    target: p.queue,
+                },
+                Stage::Active(p) => Phase::Active { name: p.peer.name },
+                Stage::Invalidated => Phase::Invalidated,
+            })
+        })
+    }
+
+    pub fn credentials(&mut self) -> Result<Zeroizing<Vec<u8>>> {
+        self.transaction(false, |s, _| Ok(std::mem::take(&mut s.credentials)))
+    }
+    /// Persist sender material before SKEY. Never replace keys on a timeout.
+    pub fn set_credentials(&mut self, credentials: &[u8]) -> Result<()> {
+        self.transaction(true, |s, _| {
+            s.credentials = secret(credentials)?;
+            Ok(())
+        })
+    }
+
+    /// One inbound confirmation per party. A duplicate never overwrites newer
+    /// queue credentials. Only Ok permits ACK. An authenticated but unsupported
+    /// first profile spends the single-use invitation and leaves it Invalidated.
+    pub fn receive_confirmation(
+        &mut self,
+        packet: &[u8],
+        known: &[KnownRouter<'_>],
+        credentials: &[u8],
+    ) -> Result<bool> {
+        if !matches!(packet.len(), JOIN_SIZE | REPLY_SIZE) {
+            return Err(Failure::Rejected);
+        }
+        let digest: [u8; 32] = Sha256::digest(packet).into();
+        self.transaction(true, |s, _| {
+            if s.received == Some(digest) {
+                return Ok(false);
+            }
+            s.stage = match &mut s.stage {
+                Stage::Inviting(invite, _) => match invite.receive(packet, known) {
+                    Ok(accepted) => Stage::Consent(Box::new(accepted)),
+                    Err(_) if invite.0.is_none() => Stage::Invalidated,
+                    Err(_) => return Err(Failure::Rejected),
+                },
+                Stage::Joining(joining, _) => {
+                    let contact = joining.finish(packet).map_err(|_| Failure::Rejected)?;
+                    s.confirmation = None;
+                    active(contact)
+                }
+                _ => return Err(Failure::Stale),
+            };
+            s.credentials = secret(credentials)?;
+            s.received = Some(digest);
+            Ok(true)
+        })
+    }
+
+    /// Only after explicit user consent, set_credentials and a successful SKEY.
+    pub fn confirm(&mut self, name: &str, credentials: &[u8]) -> Result<()> {
+        self.transaction(true, |s, _| {
+            let Stage::Consent(peer) = &mut s.stage else {
+                return Err(Failure::Stale);
+            };
+            let (contact, reply) = peer.confirm(name).map_err(|_| Failure::Rejected)?;
+            s.stage = active(contact);
+            s.confirmation = Some(reply);
+            s.credentials = secret(credentials)?;
+            Ok(())
+        })
+    }
+
+    /// Retries reuse the same agent bytes with fresh outer SMP protection.
+    pub fn pending_confirmation(&mut self) -> Result<Option<Vec<u8>>> {
+        self.transaction(false, |s, _| Ok(s.confirmation.take()))
+    }
+
+    /// Require the exact envelope and the authenticated destination OK.
+    pub fn confirmation_accepted(&mut self, packet: &[u8]) -> Result<()> {
+        self.transaction(true, |s, _| {
+            if s.confirmation.as_deref() != Some(packet) {
+                return Err(Failure::Stale);
+            }
+            s.confirmation = None;
+            Ok(())
+        })
+    }
+}
+
+fn active(peer: super::Contact) -> Stage {
+    Stage::Active(Box::new(StateData {
+        peer,
+        pending: vec![],
+        sent: vec![],
+        seen: vec![],
+    }))
+}
+fn secret(data: &[u8]) -> Result<Secret> {
+    if data.len() > MAX_CREDENTIALS {
+        return Err(Failure::Full);
+    }
+    Ok(Zeroizing::new(data.to_vec()))
+}
+fn put(out: &mut Vec<u8>, bytes: &[u8]) -> Result<()> {
+    let size = u16::try_from(bytes.len()).map_err(|_| Failure::Full)?;
+    out.extend(size.to_be_bytes());
+    out.extend_from_slice(bytes);
+    Ok(())
+}
+fn blob<'a>(input: &mut &'a [u8], limit: usize) -> Result<&'a [u8]> {
+    let length = count(input, limit)?;
+    input.split_off(..length).ok_or(Failure::Invalid)
+}
+fn string(input: &mut &[u8], limit: usize) -> Result<String> {
+    Ok(std::str::from_utf8(blob(input, limit)?)
+        .map_err(|_| Failure::Invalid)?
+        .to_owned())
+}
+fn write_queue(out: &mut Vec<u8>, q: &Queue) -> Result<()> {
+    put(out, q.router.onion.as_bytes())?;
+    out.extend(q.router.port.to_be_bytes());
+    out.extend(q.router.fingerprint);
+    out.extend(q.sender_id);
+    out.extend(q.recipient_spki);
+    Ok(())
+}
+fn read_queue(input: &mut &[u8]) -> Result<Queue> {
+    let router = Router {
+        onion: string(input, 62)?,
+        port: u16::from_be_bytes(take(input)?),
+        fingerprint: take(input)?,
+    };
+    let q = Queue {
+        router,
+        sender_id: take(input)?,
+        recipient_spki: take(input)?,
+        client_version: 4,
+        sender_can_secure: true,
+    };
+    // This authenticated address was checked against the directory at pairing.
+    // Re-check the shape here. Transport still owns current operator policy.
+    check_shape(&q).map_err(|_| Failure::Invalid)?;
+    Ok(q)
+}
+
+impl Stored {
+    pub(super) fn active(&mut self) -> Result<&mut StateData> {
+        match &mut self.stage {
+            Stage::Active(peer) => Ok(peer),
+            _ => Err(Failure::Stale),
+        }
+    }
+
+    pub(super) fn save(&self) -> Result<Secret> {
+        let active = if let Stage::Active(data) = &self.stage {
+            Some(data.save()?)
+        } else {
+            None
+        };
+        let mut out = Zeroizing::new(Vec::with_capacity(
+            10240
+                + self.confirmation.as_ref().map_or(0, Vec::len)
+                + active.as_ref().map_or(0, |v| v.len()),
+        ));
+        out.extend(MAGIC);
+        put(&mut out, &self.credentials)?;
+        put(&mut out, self.confirmation.as_deref().unwrap_or_default())?;
+        if let Some(hash) = self.received {
+            out.push(1);
+            out.extend(hash)
+        } else {
+            out.push(0)
+        }
+        match &self.stage {
+            Stage::Inviting(invite, link) => {
+                out.push(b'I');
+                invite
+                    .0
+                    .as_ref()
+                    .ok_or(Failure::Invalid)?
+                    .checkpoint(&mut out);
+                put(&mut out, link.as_bytes())?;
+            }
+            Stage::Joining(joining, target) => {
+                out.push(b'J');
+                joining
+                    .session
+                    .as_ref()
+                    .ok_or(Failure::Invalid)?
+                    .checkpoint_joining(&mut out)
+                    .map_err(|_| Failure::Invalid)?;
+                put_ref(&mut out, joining.sent);
+                write_queue(&mut out, target)?;
+            }
+            Stage::Consent(accepted) => {
+                out.push(b'C');
+                accepted
+                    .session
+                    .as_ref()
+                    .ok_or(Failure::Invalid)?
+                    .checkpoint(&mut out)
+                    .map_err(|_| Failure::Invalid)?;
+                put_ref(&mut out, accepted.received);
+                write_queue(&mut out, &accepted.queue)?;
+                put(&mut out, accepted.name.as_bytes())?;
+            }
+            Stage::Active(_) => {
+                out.push(b'A');
+                out.extend_from_slice(&active.ok_or(Failure::Invalid)?);
+            }
+            Stage::Invalidated => out.push(b'X'),
+        }
+        Ok(out)
+    }
+
+    pub(super) fn read(bytes: &[u8]) -> Result<Self> {
+        // Standalone established contacts from the initial prototype.
+        if bytes.starts_with(super::MAGIC) {
+            return Ok(Self {
+                stage: Stage::Active(Box::new(StateData::read(bytes)?)),
+                credentials: Zeroizing::default(),
+                received: None,
+                confirmation: None,
+            });
+        }
+        let mut d = bytes.strip_prefix(MAGIC).ok_or(Failure::Invalid)?;
+        let credentials = secret(blob(&mut d, MAX_CREDENTIALS)?)?;
+        let packet = blob(&mut d, JOIN_SIZE)?;
+        let received = match take::<1>(&mut d)? {
+            [1] => Some(take(&mut d)?),
+            [0] => None,
+            _ => return Err(Failure::Invalid),
+        };
+        let stage = match take::<1>(&mut d)? {
+            [b'I'] if packet.is_empty() && received.is_none() => {
+                let offer = Offer::restore(&mut d).map_err(|_| Failure::Invalid)?;
+                let link = string(&mut d, LINK_BOUND)?;
+                Stage::Inviting(Box::new(Invite(Some(offer))), link)
+            }
+            [b'J']
+                if received.is_none()
+                    && (packet.is_empty()
+                        || (packet.len() == JOIN_SIZE
+                            && packet.starts_with(crate::contact::JOIN))) =>
+            {
+                let session = Session::restore_joining(&mut d).map_err(|_| Failure::Invalid)?;
+                let sent = reference(&mut d)?;
+                let target = read_queue(&mut d)?;
+                Stage::Joining(
+                    Box::new(Joining {
+                        session: Some(session),
+                        sent,
+                    }),
+                    target,
+                )
+            }
+            [b'C'] if packet.is_empty() && received.is_some() => {
+                let session = Session::restore(&mut d).map_err(|_| Failure::Invalid)?;
+                let received = reference(&mut d)?;
+                let queue = read_queue(&mut d)?;
+                let name = string(&mut d, 128)?;
+                checked_name(&name).map_err(|_| Failure::Invalid)?;
+                Stage::Consent(Box::new(Accepted {
+                    session: Some(session),
+                    received,
+                    queue,
+                    name,
+                }))
+            }
+            [b'A']
+                if packet.is_empty()
+                    || (received.is_some()
+                        && packet.len() == REPLY_SIZE
+                        && packet.starts_with(crate::contact::CONFIRM)) =>
+            {
+                let data = StateData::read(d)?;
+                d = &[];
+                Stage::Active(Box::new(data))
+            }
+            [b'X'] if packet.is_empty() && received.is_some() => Stage::Invalidated,
+            _ => return Err(Failure::Invalid),
+        };
+        if !d.is_empty() {
+            return Err(Failure::Invalid);
+        }
+        let confirmation = (!packet.is_empty()).then(|| packet.to_vec());
+        Ok(Self {
+            stage,
+            credentials,
+            received,
+            confirmation,
+        })
+    }
+}

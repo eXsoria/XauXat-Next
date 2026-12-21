@@ -7,9 +7,19 @@ P04 e P05. O motor suporta um convite completo com uma fila de mensagens SMP v4,
 3. Quem criou o convite usa `Invite::receive` após autenticar o pacote exterior. Mostrar o nome declarado e pedir aceitação. Depois de proteger a fila de resposta, `Accepted::confirm` cria a segunda confirmação. A outra parte usa `Joining::finish`. O nome por si só não autentica a identidade da pessoa.
 4. Cada confirmação é a mensagem 1 na respetiva direção. Guardar a referência de cada texto para conferir os recibos. Gravar em conjunto sessão, histórico e pendentes antes de reconhecer a receção no servidor. Usar cópias de trabalho que se possam descartar perante falhas. Nunca reencriptar um reenvio já preparado.
 
-Os envelopes devolvidos ainda precisam da camada ClientMsg, do transporte e da política Tor. Os testes cobrem dois motores no mesmo processo, em memória. Faltam persistência da sessão, integração com o iOS e interoperabilidade externa.
+Os envelopes devolvidos ainda precisam da camada ClientMsg, do transporte e da política Tor. Os testes cobrem dois motores no mesmo processo, em memória e com ficheiros cifrados que voltam a ser abertos após cada etapa. Faltam a integração com o iOS e a interoperabilidade externa.
 
 Referência fixada em [SimpleX Agent](https://github.com/simplex-chat/simplexmq/blob/30d3edf0e272c2da0af64f83dce9b7d53a5f1eb2/src/Simplex/Messaging/Agent.hs#L4420-L4484) e [representação dos envelopes](https://github.com/simplex-chat/simplexmq/blob/30d3edf0e272c2da0af64f83dce9b7d53a5f1eb2/src/Simplex/Messaging/Agent/Protocol.hs#L896-L966). Implementação em Rust sem incorporar código do cliente oficial.
+
+## Retoma do emparelhamento
+
+Usar `contact::durable::Thread` para persistir o convite, a sessão e até 2048 bytes de credenciais das filas na mesma operação. O adaptador é responsável pelo formato das credenciais, pela correspondência das filas à conversa e por validar o operador antes de cada ligação. Ler as credenciais atuais com `credentials` e manter os bytes temporários protegidos em memória. Uma confirmação repetida conserva as credenciais mais recentes.
+
+1. Criar com `Thread::invite` e só depois partilhar o link devolvido por `phase` em `Inviting`. No destinatário usar `Thread::join` com as credenciais de ambas as filas antes do SKEY. A fase `Joining` conserva o destino para retoma.
+2. Em ambas as pontas, após autenticar a caixa exterior, passar a confirmação e as credenciais atualizadas a `receive_confirmation`. Só reconhecer no servidor após sucesso. O resultado falso identifica uma confirmação repetida. Se a primeira confirmação estiver autenticada mas a fila ou o perfil forem incompatíveis, o convite fica gasto na fase terminal `Invalidated`.
+3. Na fase `Consent`, obter aceitação explícita, guardar a chave do remetente com `set_credentials` antes de enviar SKEY e chamar `confirm` depois do OK do destino. Uma interrupção exige recuperar a mesma chave e conferir o resultado da operação antes de retomar. Nunca gerar outra chave para repetir o pedido.
+4. Dar prioridade a `pending_confirmation` mesmo em `Active`. Reenviar os mesmos bytes de agente com nova caixa exterior. Após o OK do destino, usar `confirmation_accepted` com os bytes exatos. Uma resposta autenticada que chegue primeiro também retira a confirmação pendente. Um OK posterior devolve `Stale`.
+5. Em caso de gravação incerta, reabrir com `Thread::reopen` e conferir fase, credenciais e pendentes antes de repetir. O ficheiro aceita contactos já estabelecidos no formato XDC1. A primeira alteração guarda o formato XDP1.
 
 ## Retoma após o emparelhamento
 
@@ -19,4 +29,4 @@ Referência fixada em [SimpleX Agent](https://github.com/simplex-chat/simplexmq/
 - `accepted` exige o pacote original e o OK correlacionado do destino. Apenas um recibo autenticado para a referência completa indica entrega.
 - `receive` permite ACK do servidor apenas em caso de sucesso. Um duplicado já gravado devolve falso. Uma falha de escrita obriga a manter a mensagem no servidor e a reabrir em caso de resultado incerto.
 
-Este formato interno ainda não inclui credenciais das filas nem convites pendentes. Nunca restaurar uma cópia antiga da sessão. Excluir a pasta de backups. Faltam o acesso móvel e os ensaios em rede.
+Nunca restaurar uma cópia antiga da sessão. Excluir a pasta de backups. Faltam o acesso móvel e os ensaios em rede.

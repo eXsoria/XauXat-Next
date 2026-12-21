@@ -27,7 +27,7 @@ const CONFIRM: &[u8] = b"\0\x08C0";
 const MESSAGE: &[u8] = b"\0\x08M";
 const DER: &[u8] = &[0x30, 0x2a, 0x30, 5, 6, 3, 0x2b, 0x65, 0x6e, 3, 0x21, 0];
 
-fn check(q: &Queue, known: &[KnownRouter<'_>]) -> Result<()> {
+fn check_shape(q: &Queue) -> Result<()> {
     let r = &q.router;
     if q.client_version != 4
         || !q.sender_can_secure
@@ -42,9 +42,17 @@ fn check(q: &Queue, known: &[KnownRouter<'_>]) -> Result<()> {
                 && s.bytes()
                     .all(|c| c.is_ascii_lowercase() || matches!(c, b'2'..=b'7'))
         })
-        || !known
-            .iter()
-            .any(|k| k.onion == r.onion && k.port == r.port && k.fingerprint == r.fingerprint)
+    {
+        return Err(Error::UnknownRouter);
+    }
+    Ok(())
+}
+fn check(q: &Queue, known: &[KnownRouter<'_>]) -> Result<()> {
+    check_shape(q)?;
+    let r = &q.router;
+    if !known
+        .iter()
+        .any(|k| k.onion == r.onion && k.port == r.port && k.fingerprint == r.fingerprint)
     {
         return Err(Error::UnknownRouter);
     }
