@@ -84,8 +84,8 @@ class Socks(socketserver.ThreadingTCPServer):
 
 
 class Relay:
-    def __init__(self, stack, root, number, port, forward):
-        self.host = onion(number).decode()
+    def __init__(self, stack, root, number, port, forward, *, service=None):
+        self.host = onion(number).decode() if service is None else service
         directory = root / str(number)
         directory.mkdir()
         config = directory / "cfg"

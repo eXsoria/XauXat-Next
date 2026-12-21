@@ -1,0 +1,26 @@
+name: Next com Tor e SMP em loopback
+on:
+  pull_request:
+    paths: ['lab/interop/next_onion.py', '.github/workflows/next-onion.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+
+jobs:
+  next-onion:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    env:
+      OPENSSL_NO_VENDOR: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libnuma1 libssl-dev libevent-2.1-7t64 libseccomp2
+          rustup toolchain install 1.100.1 --profile minimal
+          cargo +1.100.1 fetch --locked
+          cargo +1.100.1 build --locked --offline -p xauxat-api --features direct
+      - name: Convite e mensagens em dois serviços onion descartáveis
+        run: bash lab/interop/next_smp.sh target/debug/libxauxat_api.so --onion
