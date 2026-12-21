@@ -27,6 +27,7 @@ struct DemoThread: Identifiable {
     var unread: Int
     var messages: [DemoMessage]
     var isLocked = false
+    var cleared = false
     var isArchived = false
     var isFavorite = false
     var isMuted = false
@@ -42,6 +43,7 @@ struct DemoThread: Identifiable {
 
 // Only synthetic, in-memory presentation data. No delivery state, storage or transport.
 struct DemoInbox {
+    var access = DemoAccess()
     var threads = [
         DemoThread(id: "ines", name: "Inês Lopes", kind: .direct, bio: "Sempre a caminho.", unread: 1, messages: [
             DemoMessage(text: "Ainda vamos à praia ao fim da tarde?", outgoing: true, time: "15:31"),
@@ -83,6 +85,7 @@ struct DemoInbox {
               let index = threads.firstIndex(where: { $0.id == id }) else { return }
         guard threads[index].canSend, !threads[index].isBlocked else { return }
         let time = Date().formatted(date: .omitted, time: .shortened)
+        threads[index].cleared = false
         threads[index].messages.append(DemoMessage(text: text, outgoing: true, time: time))
     }
 }
@@ -119,6 +122,7 @@ extension DemoInbox {
             let time = Date().formatted(date: .omitted, time: .shortened)
             threads[i].messages.append(DemoMessage(text: text, outgoing: true, time: time,
                                                   quotedID: quoting, mentionedIDs: mentions, previewHost: preview))
+            threads[i].cleared = false
             threads[i].draft = ""
             threads[i].draftMentions.removeAll()
         }
@@ -153,6 +157,7 @@ extension DemoInbox {
         let items = origin.messages.filter { ids.contains($0.id) && !$0.protectedContent }
         guard items.count == ids.count else { return false }
         let time = Date().formatted(date: .omitted, time: .shortened)
+        threads[destination].cleared = false
         threads[destination].messages += items.map {
             DemoMessage(text: $0.text, outgoing: true, time: time, forwarded: true)
         }
@@ -162,5 +167,23 @@ extension DemoInbox {
     mutating func removeMessages(_ ids: Set<UUID>, in source: String) {
         guard let i = threads.firstIndex(where: { $0.id == source }) else { return }
         threads[i].messages.removeAll { ids.contains($0.id) }
+    }
+}
+
+extension DemoInbox {
+    mutating func delete(ids: Set<String>, removeContacts: Bool) {
+        guard ids.isSubset(of: Set(threads.map(\.id))) else { return }
+        if removeContacts {
+            for id in ids { access.remove(.thread(id)) }
+            threads.removeAll { ids.contains($0.id) && $0.kind == .direct }
+        } else {
+            for index in threads.indices where ids.contains(threads[index].id) {
+                threads[index].messages = []
+                threads[index].draft = ""
+                threads[index].draftMentions = []
+                threads[index].unread = 0
+                threads[index].cleared = threads[index].kind == .direct
+            }
+        }
     }
 }

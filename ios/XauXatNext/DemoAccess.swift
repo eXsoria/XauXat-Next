@@ -1,0 +1,79 @@
+// UI de demonstração. Usa apenas valores fictícios e descarta tudo ao fechar.
+// Percursos do XauXat 141caa446, LocalAuth/ConversationAccess.swift.
+// Estas regras não são um mecanismo de autenticação ou armazenamento de produção.
+import Foundation
+
+struct DemoAccess {
+    enum Scope: Hashable {
+        case app, archive, thread(String), decoy, duress
+    }
+
+    private var examples: [Scope: String] = [:]
+    private var failures: [Scope: Int] = [:]
+    private var blockedUntil: [Scope: TimeInterval] = [:]
+    private(set) var linkedArchive = false
+
+    func has(_ scope: Scope) -> Bool { examples[key(scope)] != nil }
+
+    private func key(_ scope: Scope) -> Scope {
+        scope == .archive && linkedArchive ? .app : scope
+    }
+
+    static func valid(_ value: String) -> Bool {
+        value.utf8.count == 6 && value.utf8.allSatisfy { (48...57).contains($0) }
+    }
+
+    mutating func set(_ value: String, for scope: Scope) -> Bool {
+        guard Self.valid(value), !examples.contains(where: { $0.key != scope && $0.value == value }) else {
+            return false
+        }
+        if scope == .archive { linkedArchive = false }
+        examples[scope] = value
+        reset(scope)
+        return true
+    }
+
+    mutating func linkArchive() {
+        guard has(.app) else { return }
+        remove(.archive)
+        linkedArchive = true
+    }
+
+    mutating func remove(_ scope: Scope) {
+        if scope == .app && linkedArchive { return }
+        if scope == .archive { linkedArchive = false }
+        examples.removeValue(forKey: scope)
+        reset(scope)
+    }
+
+    private mutating func reset(_ scope: Scope) {
+        failures.removeValue(forKey: scope)
+        blockedUntil.removeValue(forKey: scope)
+    }
+
+    enum Result: Equatable { case ok, retry(Int), suspended, decoy, duress }
+
+    mutating func check(_ input: String, for scope: Scope, atLockScreen: Bool = false,
+                        now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> Result {
+        let target = key(scope)
+        if let until = blockedUntil[target] {
+            guard now >= until else { return .suspended }
+            reset(target)
+        }
+        if Self.valid(input) {
+            if examples[target] == input {
+                reset(target)
+                return .ok
+            }
+            if scope == .app && atLockScreen {
+                if examples[.decoy] == input { return .decoy }
+                if examples[.duress] == input { return .duress }
+            }
+        }
+        failures[target, default: 0] += 1
+        let remaining = 3 - failures[target, default: 0]
+        if remaining > 0 { return .retry(remaining) }
+        blockedUntil[target] = now + 3600
+        return .suspended
+    }
+}
