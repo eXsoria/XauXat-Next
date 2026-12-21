@@ -2,7 +2,7 @@ import Foundation
 
 struct DemoMessage: Identifiable {
     let id = UUID()
-    let text: String
+    var text: String
     let outgoing: Bool
     let time: String
 }
@@ -11,11 +11,19 @@ struct DemoThread: Identifiable {
     enum Kind { case direct, group, vault }
 
     let id: String
-    let name: String
+    var name: String
     let kind: Kind
-    let bio: String
+    var bio: String
     var unread: Int
     var messages: [DemoMessage]
+    var isLocked = false
+    var isArchived = false
+    var isFavorite = false
+    var isMuted = false
+    var isBlocked = false
+    var canSend = true
+    var draft = ""
+    var wallpaper = "default"
 
     var isGroup: Bool { kind == .group }
     var isVault: Bool { kind == .vault }
@@ -23,7 +31,7 @@ struct DemoThread: Identifiable {
 
 // Only synthetic, in-memory presentation data. No delivery state, storage or transport.
 struct DemoInbox {
-    private(set) var threads = [
+    var threads = [
         DemoThread(id: "ines", name: "Inês Lopes", kind: .direct, bio: "Sempre a caminho.", unread: 1, messages: [
             DemoMessage(text: "Ainda vamos à praia ao fim da tarde?", outgoing: true, time: "15:31"),
             DemoMessage(text: "Sim! Encontramo-nos junto ao farol.", outgoing: false, time: "15:42")
@@ -46,12 +54,12 @@ struct DemoInbox {
     func matching(_ kind: DemoThread.Kind, search: String) -> [DemoThread] {
         let term = search.trimmingCharacters(in: .whitespacesAndNewlines)
         return threads.filter {
-            $0.kind == kind && (term.isEmpty || $0.name.localizedStandardContains(term))
+            !$0.isArchived && $0.kind == kind && (term.isEmpty || $0.name.localizedStandardContains(term))
         }
     }
 
     func unread(_ kind: DemoThread.Kind) -> Int {
-        threads.filter { $0.kind == kind }.reduce(0) { $0 + $1.unread }
+        threads.filter { $0.kind == kind && !$0.isLocked && !$0.isArchived && !$0.isMuted }.reduce(0) { $0 + $1.unread }
     }
 
     mutating func markRead(_ id: String) {
@@ -62,6 +70,7 @@ struct DemoInbox {
     mutating func append(_ text: String, to id: String) {
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               let index = threads.firstIndex(where: { $0.id == id }) else { return }
+        guard threads[index].canSend, !threads[index].isBlocked else { return }
         let time = Date().formatted(date: .omitted, time: .shortened)
         threads[index].messages.append(DemoMessage(text: text, outgoing: true, time: time))
     }

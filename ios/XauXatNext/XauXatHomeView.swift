@@ -207,9 +207,7 @@ private struct ConversationDestination: View {
 
     var body: some View {
         if let thread = inbox.threads.first(where: { $0.id == id }) {
-            XauXatConversationView(thread: thread, messages: thread.messages) { text in
-                inbox.append(text, to: id)
-            }
+            XauXatConversationView(initialThread: thread, inbox: $inbox)
             .onAppear { inbox.markRead(id) }
         }
     }

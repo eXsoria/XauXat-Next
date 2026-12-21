@@ -5,9 +5,12 @@
 import SwiftUI
 
 struct XauXatConversationView: View {
-    let thread: DemoThread
-    let messages: [DemoMessage]
-    let onSend: (String) -> Void
+    let initialThread: DemoThread
+    @Binding var inbox: DemoInbox
+    private var id: String { initialThread.id }
+    private var thread: DemoThread { inbox.threads.first { $0.id == id } ?? initialThread }
+    private var messages: [DemoMessage] { thread.messages }
+    private func onSend(_ text: String) { inbox.append(text, to: id) }
 
     @Environment(\.colorScheme) private var scheme
     @State private var draft = ""
@@ -29,7 +32,12 @@ struct XauXatConversationView: View {
         VStack(spacing: 0) {
             if searching { searchBar }
             history
-            composer
+            if thread.canSend && !thread.isBlocked {
+                composer
+            } else {
+                Text(thread.isBlocked ? "Contacto bloqueado" : "O envio está desativado nesta conversa.")
+                    .font(.footnote).padding().frame(maxWidth: .infinity).background(.regularMaterial)
+            }
         }
         .background(backdrop)
         .navigationBarHidden(false)
