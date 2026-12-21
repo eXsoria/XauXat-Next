@@ -51,6 +51,7 @@ func testConversationActions() {
     precondition(!chats.forward(ids, from: "ines", to: "tiago"))
     chats.threads[1].isLocked = false
     chats.threads[0].messages[0].protectedContent = true
+    precondition(chats.threads[0].messages[0].previewText == "Conteúdo protegido")
     precondition(!chats.forward(ids, from: "ines", to: "tiago"))
     precondition(chats.threads[1].messages.count == oldCount)
     precondition(!chats.commitText("não", to: "ines", quoting: original.id))
@@ -59,6 +60,9 @@ func testConversationActions() {
     let copies = chats.threads[1].messages.suffix(2)
     precondition(copies.map(\.text) == ["revisto", incoming.text])
     precondition(copies.allSatisfy { !ids.contains($0.id) && $0.forwarded && !$0.editable && $0.reactions.isEmpty })
+    chats.threads[3].draftMentions = ["ines": "@Inês"]
+    chats.delete(ids: ["trilhos"], removeContacts: false)
+    precondition(chats.threads[3].draftMentions.isEmpty)
     chats.removeMessages(ids, in: "tiago")
     precondition(chats.threads[1].messages.count == oldCount + 2)
     chats.removeMessages(ids, in: "ines")

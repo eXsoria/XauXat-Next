@@ -27,6 +27,7 @@ struct XauXatConversationView: View {
     @State private var jumpID: UUID?
     @State private var limit = 40
     @State private var filter = HistoryFilter.all
+    @State private var staleMention = false
     @State private var staleAction = false
     @State private var searching = false
     @State private var query = ""
@@ -146,6 +147,15 @@ struct XauXatConversationView: View {
             Button("Fechar", role: .cancel) {}
         } message: {
             Text("Esta ação ainda não está disponível na demonstração.")
+        }
+        .alert("Menção indisponível", isPresented: $staleMention) {
+            Button("Manter só o texto") {
+                let allowed = Set(inbox.mentionCandidates(for: id).map(\.id))
+                mentions = mentions.filter { allowed.contains($0.key) }
+            }
+            Button("Cancelar", role: .cancel) {}
+        } message: {
+            Text("Um dos membros já não está disponível. Mantém o nome como texto simples e volta a enviar quando quiseres.")
         }
         .alert("A ação deixou de estar disponível", isPresented: $staleAction) {
             Button("Fechar", role: .cancel) {}
@@ -627,6 +637,8 @@ struct XauXatConversationView: View {
             } ? key : nil
         }
         let preview = !live && !thread.isVault && Self.host(in: draft) == allowedHost ? allowedHost : nil
+        let allowed = Set(inbox.mentionCandidates(for: id).map(\.id))
+        guard ids.allSatisfy(allowed.contains) else { staleMention = true; return }
         guard inbox.commitText(draft, to: id, editing: editing, quoting: quoting, mentions: ids, preview: preview) else {
             staleAction = true
             return
