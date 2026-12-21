@@ -7,6 +7,7 @@ import SwiftUI
 @main
 struct XauXatNextApp: App {
     @ObservedObject private var account = AccountSession.shared
+    @Environment(\.scenePhase) private var appPhase
     @State private var entered = false
     @State private var theme: XauXatThemeMode = .system
 
@@ -21,6 +22,7 @@ struct XauXatNextApp: App {
                 }
             }
             .preferredColorScheme(theme.scheme)
+            .onChange(of: appPhase) { if $0 == .background { account.leaveProtectedProfile() } }
         }
     }
 }
@@ -124,6 +126,7 @@ private struct XauXatThreadList: View {
     let page: XauXatTab
     let palette: XauXatPalette
     @Binding var inbox: DemoInbox
+    @ObservedObject private var account = AccountSession.shared
     @State private var search = ""
     @State private var showSearch = false
     @State private var revealArchive = false
@@ -168,6 +171,10 @@ private struct XauXatThreadList: View {
                 .padding(.horizontal, 22)
                 .padding(.top, 4)
                 .padding(.bottom, showSearch || page == .notes ? 18 : 6)
+            if let level = account.notice, page == .groups || page == .chats {
+                XauXatRelayNotice(level: level, palette: palette)
+                    .padding(.horizontal, 22).padding(.bottom, 12)
+            }
             if showSearch { searchBar }
             if selection != nil { selectionBar }
             if !notice.isEmpty {

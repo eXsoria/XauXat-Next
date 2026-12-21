@@ -16,6 +16,8 @@ final class AccountSession: ObservableObject {
     @Published private(set) var profiles: [AccountProfile]
     @Published private(set) var currentID: UUID
     @Published private var inboxes: [UUID: DemoInbox]
+    @Published private var hidden: [UUID: String] = [:]
+    @Published var notice: XauXatRelayNotice.Level?
     @Published var icon = XauXatThemeMode.system
 
     private init() {
@@ -84,8 +86,40 @@ final class AccountSession: ObservableObject {
         }
     }
 
-    func select(_ id: UUID) {
+    var visibleCount: Int { profiles.count - hidden.count }
+
+    func visible(_ profile: AccountProfile, query: String) -> Bool {
+        guard let example = hidden[profile.id] else {
+            return query.isEmpty || profile.name.localizedStandardContains(query)
+        }
+        return profile.id == currentID || query == example
+    }
+
+    func isProtected(_ id: UUID) -> Bool { hidden[id] != nil }
+
+    func toggleProtection(_ id: UUID, example: String) -> Bool {
+        guard profiles.contains(where: { $0.id == id }), !example.isEmpty,
+              example == example.trimmingCharacters(in: .whitespacesAndNewlines) else { return false }
+        if let existing = hidden[id] {
+            guard existing == example else { return false }
+            hidden.removeValue(forKey: id)
+        } else {
+            guard visibleCount > 1, !hidden.values.contains(example) else { return false }
+            hidden[id] = example
+        }
+        return true
+    }
+
+    func leaveProtectedProfile() {
+        if isProtected(currentID), let other = profiles.first(where: { !isProtected($0.id) }) {
+            select(other.id)
+        }
+    }
+
+    func select(_ id: UUID, example: String = "") {
         guard profiles.contains(where: { $0.id == id }), inboxes[id] != nil else { return }
+        guard hidden[id] == nil || hidden[id] == example else { return }
+        notice = nil
         currentID = id
     }
 

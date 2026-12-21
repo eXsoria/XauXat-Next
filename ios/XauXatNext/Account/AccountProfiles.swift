@@ -23,48 +23,68 @@ struct AccountAvatar: View {
 struct AccountIdentities: View {
     @ObservedObject private var account = AccountSession.shared
     @Environment(\.colorScheme) private var scheme
+    var managing = false
+    @State private var search = ""
+    @State private var protection: AccountProfile?
     @State private var adding = false
     @State private var target: AccountProfile?
 
     var body: some View {
         let palette = XauXatPalette(scheme)
         XauXatSettingsPage {
+            SecureField("Palavra-passe do perfil", text: $search)
+                .textInputAutocapitalization(.never).disableAutocorrection(true)
+                .padding().background(palette.surface, in: RoundedRectangle(cornerRadius: 16))
+                .accessibilityIdentifier("profiles.search")
             XauXatSettingsCard(palette: palette) {
-                ForEach(account.profiles) { identity in
+                ForEach(account.profiles.filter { account.visible($0, query: search) }) { identity in
                     let selected = identity.id == account.currentID
-                    Button { target = identity } label: {
+                    Button {
+                        if managing { protection = identity } else { target = identity }
+                    } label: {
                         HStack(spacing: 14) {
                             AccountAvatar(profile: identity, size: 44)
                             Text(identity.name).foregroundStyle(palette.ink)
                             Spacer()
-                            if selected {
+                            if managing {
+                                Image(systemName: account.isProtected(identity.id) ? "lock.open" : "lock")
+                            } else if selected {
                                 Image(systemName: "checkmark.circle.fill").foregroundStyle(palette.success)
                             }
                         }
                         .padding(16).contentShape(Rectangle())
                     }
                     .accessibilityIdentifier("identity.\(identity.name)")
-                    .disabled(selected)
+                    .disabled(managing ? (!account.isProtected(identity.id) && account.visibleCount < 2) : selected)
                     .accessibilityAddTraits(selected ? .isSelected : [])
                 }
-                Button { adding = true } label: {
+                if !managing { Button { adding = true } label: {
                     XauXatSettingsRow(palette: palette, symbol: "person.badge.plus", title: "Criar identidade", showSeparator: false)
                 }
                 .accessibilityIdentifier("account.create")
+                }
+            }
+            if managing {
+                Text("Mantém pelo menos uma identidade visível. Usa uma palavra-passe fictícia na pesquisa para ver os perfis protegidos. Esta simulação só existe durante a sessão.")
+                    .font(.footnote).foregroundStyle(palette.muted)
             }
             Text("Cada identidade começa com os mesmos exemplos. As alterações ficam separadas durante a sessão.")
                 .font(.footnote).foregroundStyle(palette.muted)
         }
         .buttonStyle(.plain)
         .navigationBarHidden(false)
-        .navigationTitle("Identidades XauXat")
+        .navigationTitle(managing ? "Perfis protegidos" : "Identidades XauXat")
+        .onDisappear { search = "" }
+        .sheet(item: $protection) { item in
+            ProfileProtection(profile: item) { search = "" }
+        }
         .sheet(isPresented: $adding) {
             AccountProfileEditor(profile: AccountProfile(name: ""), creating: true)
         }
         .alert(item: $target) { identity in
             Alert(title: Text("Mudar para \(identity.name)?"),
                   message: Text("Voltas à lista de conversas desta identidade."),
-                  primaryButton: .default(Text("Mudar")) { account.select(identity.id) },
+                  primaryButton: .default(Text("Mudar")) { account.select(identity.id, example: search) },
                   secondaryButton: .cancel(Text("Cancelar")))
         }
     }

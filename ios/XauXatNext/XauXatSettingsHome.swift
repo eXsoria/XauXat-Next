@@ -52,7 +52,7 @@ struct XauXatSettingsHome: View {
                     .padding(.top, 26)
                 XauXatSettingsCard(palette: palette) {
                     NavigationLink { AccountIdentities() } label: {
-                        XauXatSettingsRow(palette: palette, symbol: "person.2", title: "Identidades", value: String(account.profiles.count))
+                        XauXatSettingsRow(palette: palette, symbol: "person.2", title: "Identidades", value: String(account.visibleCount))
                     }
                     .accessibilityIdentifier("account.identities")
                     NavigationLink {

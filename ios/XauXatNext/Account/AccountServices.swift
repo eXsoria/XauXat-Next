@@ -40,6 +40,7 @@ struct AccountPlus: View {
 }
 
 struct AccountConnection: View {
+    @ObservedObject private var account = AccountSession.shared
     @Environment(\.colorScheme) private var scheme
     @State private var checked = false
     @State private var copied = false
@@ -60,6 +61,13 @@ struct AccountConnection: View {
                 XauXatValueRow(palette: palette, title: "Rota de mensagens", value: "Onion obrigatório")
                 XauXatValueRow(palette: palette, title: "Relay intermédio", value: "Sempre")
                 XauXatValueRow(palette: palette, title: "Última verificação", value: checked ? "Bloqueada" : "Por verificar", showSeparator: false)
+            }
+            XauXatSettingsCard(palette: palette) {
+                Picker("Simular aviso na lista", selection: $account.notice) {
+                    Text("Sem aviso").tag(XauXatRelayNotice.Level?.none)
+                    Text("A ligar").tag(XauXatRelayNotice.Level?.some(.connecting))
+                    Text("Instável").tag(XauXatRelayNotice.Level?.some(.unstable))
+                }.padding()
             }
             XauXatPrimaryButton(label: "Verificar ligação", enabled: true) {
                 checked = true

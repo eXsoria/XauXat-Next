@@ -43,6 +43,9 @@ struct XauXatPrivacyView: View {
                     row(.disable, "lock.open", "Desativar bloqueio")
                         .disabled(inbox.access.linkedArchive)
                 }
+                NavigationLink { AccountIdentities(managing: true) } label: {
+                    XauXatSettingsRow(palette: palette, symbol: "person.crop.circle.badge.checkmark", title: "Perfis protegidos")
+                }
                 XauXatSettingsRow(palette: palette, symbol: "faceid", title: "Biometria", value: "Indisponível", showSeparator: false)
                     .disabled(true)
             }
