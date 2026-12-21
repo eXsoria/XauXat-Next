@@ -59,7 +59,7 @@ Um perfil novo é o ponto de partida. Não importar a base, a fila ou a sessão 
 |---|---|
 | UniFFI ou interface C pequena | Medir tamanho, cancelamento, diagnóstico e custo de manutenção em ambas as plataformas |
 | Biblioteca de persistência e Tor no Android | Validar licença, suporte, desempenho real, manutenção e limites do sistema |
-| Estratégia de disponibilização das fontes | Verificar autoria, licenças de terceiros, canal de distribuição e termos dos operadores |
+| [Fontes por build](LICENCAS.md) | Confirmar acesso público à revisão exata pela app, integridade do pacote, licenças de terceiros e termos dos operadores |
 | Compras na versão de lançamento | Manter os comportamentos de teste identificados e não fixar preços ou produtos novos |
 | Políticas de acessibilidade e desempenho | Recolher valores de referência e testar em equipamentos representativos |
 
