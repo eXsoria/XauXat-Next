@@ -1,5 +1,7 @@
 # Matriz de paridade
 
+[Percursos da build 368 por ação, evidência e issue](PERCURSOS-368.md)
+
 [Plano](PLANO.md) · [Critérios de entrega](ENTREGA.md) · [Mapa das issues](ISSUES.md)
 
 A validar em instalações novas. Comparar a experiência com o XauXat de referência sem importar perfis. Registar cada resultado nas issues com versão, sistema, aparelho, passos, evidência sanitizada e lacunas. A cobertura indicada é planeada. As revisões gerais estão em [#2](https://github.com/eXsoria/XauXat-Next/issues/2), [#9](https://github.com/eXsoria/XauXat-Next/issues/9), [#41](https://github.com/eXsoria/XauXat-Next/issues/41), [#46](https://github.com/eXsoria/XauXat-Next/issues/46) e [#51](https://github.com/eXsoria/XauXat-Next/issues/51).
