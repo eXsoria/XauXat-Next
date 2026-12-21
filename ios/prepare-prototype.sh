@@ -11,7 +11,9 @@ if [[ -e "$4" || -L "$4" ]]; then
     echo "Choose a new directory outside the checkout" >&2
     exit 1
 fi
-out=$(cd "$(dirname "$4")" && pwd -P)/$(basename "$4")
+parent=$(cd -- "$(dirname -- "$4")" && pwd -P)
+leaf=$(basename -- "$4")
+out="$parent/$leaf"
 cd "$(dirname "$0")/.."
 root=$(pwd -P)
 if [[ "$out" == "$root"/* || "$(git rev-parse HEAD)" != "$2" ]]; then
