@@ -42,7 +42,7 @@ final class XauXatNextUITests: XCTestCase {
         capture("Conversa")
         editor.tap()
         editor.typeText("Teste local")
-        tap("send")
+        tap("composer.send")
         XCTAssertTrue(bubble("Teste local").waitForExistence(timeout: 5))
         back()
         tap("thread.tiago")
