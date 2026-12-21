@@ -370,6 +370,8 @@ def exercise(a, b, network):
     invite = a.call("snapshot")
     assert invite["phase"] == "inviting"
     a.close()
+    b.call("join", link=invite["link"], name="Bruno\u202e", expect=-1)
+    assert sum(len(op.queues) for op in network.operators.values()) == 2
     b.call("join", link=invite["link"], name="Bruno")
     assert b.call("flush") == 1
     assert b.call("snapshot")["phase"] == "joining"
@@ -383,6 +385,20 @@ def exercise(a, b, network):
         snapshot = dev.call("snapshot")
         assert snapshot["phase"] == "active" and snapshot["name"] == name
     print("OK duplex invitation, consent and paired restart")
+    # An authenticated QUOTA notification must not permanently block SUB.
+    for op in network.operators.values():
+        mailbox = next(iter(op.queues.values()))
+        marker = secrets.token_bytes(24)
+        payload = b"QUOTA " + int(time.time()).to_bytes(8, "big")
+        wrapped = mailbox.wrap.encrypt(pad(payload, 16066), marker).ciphertext
+        mailbox.pending.append((marker, b"MSG " + short(marker) + wrapped))
+        mailbox.ready.set()
+    network.drop_ack = True
+    quota = b.receive()
+    assert quota == b.receive()
+    a.receive()
+    assert not a.rows() and not b.rows()
+    print("OK invalid name rejected before NEW and quota redelivery acknowledged")
     text, answer = "Olá, recebes? 👋", "Sim, recebido!"
     b.close()
     a.call("enqueue", text=text)
