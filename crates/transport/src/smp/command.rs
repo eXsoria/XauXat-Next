@@ -37,7 +37,7 @@ pub struct Request {
     pub(super) correlation: Correlation,
     pub(super) queue: Vec<u8>,
     pub(super) kind: Kind,
-    encoded: Vec<u8>,
+    pub(super) encoded: Vec<u8>,
 }
 
 #[derive(Clone, Copy)]
@@ -46,6 +46,8 @@ pub(super) enum Kind {
     New,
     Subscribe,
     Acknowledge,
+    Proxy,
+    Forward,
 }
 
 impl Session {
@@ -83,15 +85,7 @@ impl Session {
                 signed.extend(b"NEW ");
                 put_short(&mut signed, recipient_auth)?;
                 put_short(&mut signed, recipient_dh)?;
-                if let Some(password) = password {
-                    if password.is_empty() {
-                        return Err(Error::InvalidCommand);
-                    }
-                    signed.push(b'1');
-                    put_short(&mut signed, password)?;
-                } else {
-                    signed.push(b'0');
-                }
+                super::put_basic_auth(&mut signed, password)?;
                 signed.extend(b"S1M00");
                 Kind::New
             }

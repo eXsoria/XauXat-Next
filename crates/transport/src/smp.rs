@@ -2,6 +2,7 @@
 //! Handshake blocks go inside TLS. Application blocks MUST additionally
 //! pass through the session cipher. No raw send path is provided.
 mod command;
+pub mod relay;
 mod response;
 use std::sync::Arc;
 
@@ -22,6 +23,8 @@ pub enum Error {
     Unsupported,
     BindingMismatch,
     Authentication,
+    ProxyRejected,
+    DestinationRejected,
     TooLarge,
 }
 
@@ -69,6 +72,26 @@ fn put_short(out: &mut Vec<u8>, s: &[u8]) -> Result<()> {
     out.extend(s);
     Ok(())
 }
+fn put_basic_auth(out: &mut Vec<u8>, password: Option<&[u8]>) -> Result<()> {
+    let Some(password) = password else {
+        out.push(b'0');
+        return Ok(());
+    };
+    if password.len() > u8::MAX as usize {
+        return Err(Error::TooLarge);
+    }
+    // The reference checks printable non-space Char8 values byte by byte.
+    // The high range excludes C1 controls, non-breaking space and soft hyphen.
+    if password.is_empty()
+        || password.iter().any(|&b| {
+            !matches!(b, b'!'..=b'~' | 0xa1..=0xac | 0xae..=0xff) || matches!(b, b'@' | b':' | b'/')
+        })
+    {
+        return Err(Error::InvalidCommand);
+    }
+    out.push(b'1');
+    put_short(out, password)
+}
 fn check_queue(id: &[u8]) -> Result<()> {
     if (16..=24).contains(&id.len()) {
         Ok(())
@@ -88,6 +111,7 @@ pub struct Session {
     id: Arc<()>,
     version: u16,
     binding: Vec<u8>,
+    fingerprint: [u8; 32],
     hello: Vec<u8>,
 }
 
@@ -112,22 +136,7 @@ impl Session {
         if binding.is_empty() || binding != tls_binding {
             return Err(Error::BindingMismatch);
         }
-        let count = byte(&mut data)?;
-        if !(2..=4).contains(&count) {
-            return Err(Error::InvalidBlock);
-        }
-        let mut chain = Vec::new();
-        for _ in 0..count {
-            let cert = large(&mut data)?;
-            if cert.is_empty() {
-                return Err(Error::InvalidBlock);
-            }
-            chain.push(cert);
-        }
-        let signed_key = large(&mut data)?;
-        if signed_key.is_empty() {
-            return Err(Error::InvalidBlock);
-        }
+        let identity = read_identity(&mut data)?;
         // Since v21 the advertised maximum selects the optional server info.
         // Leave future handshake extension bytes uninterpreted.
         if max >= 21 {
@@ -139,7 +148,7 @@ impl Session {
                 _ => return Err(Error::InvalidBlock),
             }
         }
-        let identity = RouterIdentity { chain, signed_key };
+
         let key = verify(identity, expected_fingerprint).ok_or(Error::Authentication)?;
         let mut hello = version.to_be_bytes().to_vec();
         put_short(&mut hello, expected_fingerprint)?;
@@ -150,6 +159,7 @@ impl Session {
             id: Arc::new(()),
             version,
             binding: binding.to_vec(),
+            fingerprint: *expected_fingerprint,
             hello: padded(&hello, BLOCK)?,
         })
     }
@@ -160,4 +170,25 @@ impl Session {
     pub fn client_hello(&self) -> &[u8] {
         &self.hello
     }
+}
+
+fn read_identity<'a>(data: &mut &'a [u8]) -> Result<RouterIdentity<'a>> {
+    let count = byte(data)?;
+    if !(2..=4).contains(&count) {
+        return Err(Error::InvalidBlock);
+    }
+    let mut chain = Vec::new();
+    for _ in 0..count {
+        let cert = large(data)?;
+        if cert.is_empty() {
+            return Err(Error::InvalidBlock);
+        }
+        chain.push(cert);
+    }
+    let signed_key = large(data)?;
+    if signed_key.is_empty() {
+        return Err(Error::InvalidBlock);
+    }
+
+    Ok(RouterIdentity { chain, signed_key })
 }
