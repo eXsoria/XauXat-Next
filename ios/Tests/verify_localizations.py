@@ -34,6 +34,7 @@ def main():
     code = "\n".join(f.read_text(encoding="utf-8") for f in APP.rglob("*.swift"))
     for key, value in labels.items():
         assert key == value and json.dumps(key, ensure_ascii=False) in code, key
+    assert locales["en"]["Ligações"] == "Links" and locales["es"]["Ligações"] == "Enlaces"
     assert locales["en"].keys() == labels.keys()
     for lang, lookup in locales.items():
         assert REQUIRED <= lookup.keys() <= labels.keys(), lang
