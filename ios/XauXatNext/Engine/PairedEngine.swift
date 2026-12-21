@@ -1,11 +1,19 @@
 import Foundation
 import Darwin
+import CryptoKit
 
 /// Config and access documents are build inputs, never user or link inputs.
 struct PairedAccess: Sendable {
     let terms: URL
     let source: URL
     let config: Data
+    let operatorName: String?
+    let destinations: [String]
+
+    private static let sourcePrefix = "https://github.com/eXsoria/XauXat-Next/tree/"
+    // Canonical XauOperators.json for the reviewed 11-server SimpleX Chat preset.
+    // A changed file always falls back to displaying the actual destinations.
+    private static let simplexPreset = "71b5cd37722e2704fb4848b25b19f2455544f2dffc09c03e3e5f9fb4e0918cb7"
 
     private struct Access: Decodable {
         let terms: String
@@ -40,9 +48,10 @@ struct PairedAccess: Sendable {
               let access = try? decoder.decode(Access.self, from: policy),
               access.version == version, access.build == build,
               access.terms == "https://simplex.chat/privacy/", let terms = URL(string: access.terms),
-              let source = URL(string: access.source), source.scheme == "https",
-              let host = source.host, !host.isEmpty, source.user == nil, source.password == nil,
-              !source.path.isEmpty, source.path != "/",
+              access.source.utf8.starts(with: Self.sourcePrefix.utf8),
+              access.source.utf8.count == Self.sourcePrefix.utf8.count + 40,
+              access.source.utf8.suffix(40).allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }),
+              let source = URL(string: access.source),
               let parsed = try? decoder.decode(Config.self, from: config),
               parsed.enabled, (2...64).contains(parsed.routers.count) else { return nil }
         var hosts = Set<String>()
@@ -60,6 +69,9 @@ struct PairedAccess: Sendable {
         self.terms = terms
         self.source = source
         self.config = config
+        let digest = SHA256.hash(data: config).map { String(format: "%02x", $0) }.joined()
+        self.operatorName = digest == Self.simplexPreset ? "SimpleX Chat Ltd" : nil
+        self.destinations = parsed.routers.map { "\($0.onion):\($0.port)" }
     }
 }
 
