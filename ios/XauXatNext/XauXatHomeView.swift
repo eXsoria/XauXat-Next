@@ -20,14 +20,31 @@ struct XauXatNextApp: App {
                 } else if entered {
                     XauXatHomeView(theme: $theme, inbox: account.inbox(for: account.currentID))
                         .id(account.currentID)
+                        .sheet(item: visibleInvite) { link in
+                            ExternalInviteView(link: link)
+                        }
                 } else {
                     XauXatWelcomeView { entered = true }
                 }
             }
+            .onOpenURL { account.queueInvite($0) }
             .background(SwitcherCover().allowsHitTesting(false))
             .preferredColorScheme(theme.scheme)
             .onChange(of: appPhase) { if $0 == .background { account.suspend() } }
         }
+    }
+
+    private var visibleInvite: Binding<DemoInviteLink?> {
+        let request = account.pendingInvite
+        return Binding(get: {
+            guard entered, appPhase == .active, let request,
+                  account.pendingInvite?.id == request.id,
+                  request.matches(profile: account.currentID, alternate: account.alternate, locked: account.locked)
+            else { return nil }
+            return request
+        }, set: { value in
+            if value == nil, let request { account.cancelInvite(request) }
+        })
     }
 }
 

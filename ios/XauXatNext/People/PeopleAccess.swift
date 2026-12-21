@@ -49,7 +49,7 @@ struct PeopleAccess: View {
                         if let refusal = invite.refusal(at: Date()) {
                             Text(refusal).foregroundStyle(.secondary)
                         } else {
-                            PeopleQR(payload: invite.payload)
+                            PeopleQR(payload: invite.payload, shareLink: invite.demoLink)
                             if let code = invite.code {
                                 Button(showCode == invite.id ? "Ocultar código" : "Ver código") {
                                     showCode = showCode == invite.id ? nil : invite.id

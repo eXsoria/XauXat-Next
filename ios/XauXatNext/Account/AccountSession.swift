@@ -19,6 +19,31 @@ final class AccountSession: ObservableObject {
     @Published private(set) var locked = false
     @Published private(set) var alternate = false
 
+    @Published private(set) var pendingInvite: DemoInviteLink?
+
+    func queueInvite(_ url: URL) {
+        guard pendingInvite == nil, let link = DemoInviteLink(url, profile: currentID, alternate: alternate) else { return }
+        pendingInvite = link
+    }
+
+    func cancelInvite(_ link: DemoInviteLink) {
+        if pendingInvite?.id == link.id { pendingInvite = nil }
+    }
+
+    func invitation(_ link: DemoInviteLink) -> PeopleInvite? {
+        guard pendingInvite?.id == link.id, let inbox = inboxes[currentID] else { return nil }
+        return link.invitation(in: inbox, profile: currentID, alternate: alternate, locked: locked)
+    }
+
+    func acceptInvite(_ link: DemoInviteLink, code: String) -> String {
+        guard let invite = invitation(link), var inbox = inboxes[currentID] else {
+            return "Convite indisponível nesta sessão."
+        }
+        if let failure = inbox.acceptAccess(invite.id, code: code) { return failure }
+        inboxes[currentID] = inbox
+        return "Pedido aceite nesta sessão."
+    }
+
     // Snapshots hold only synthetic state. Never merge histories across environments.
     private struct Snapshot {
         var profiles: [AccountProfile]
@@ -37,6 +62,7 @@ final class AccountSession: ObservableObject {
     private var activeLock: DemoAccess { alternate ? appLock.forAlternateProfile() : appLock }
 
     func suspend() {
+        pendingInvite = nil
         locked = appLock.has(.app)
         leaveProtectedProfile()
     }
@@ -52,6 +78,7 @@ final class AccountSession: ObservableObject {
             switching = !alternate
         default: return
         }
+        if switching || result == .duress { pendingInvite = nil }
         if switching {
             let next = inactive ?? Snapshot.empty()
             inactive = Snapshot(profiles: profiles, currentID: currentID, inboxes: inboxes, hidden: hidden)
@@ -178,6 +205,7 @@ final class AccountSession: ObservableObject {
         guard profiles.contains(where: { $0.id == id }), inboxes[id] != nil else { return }
         guard hidden[id] == nil || hidden[id] == example else { return }
         guard id != currentID, var destination = inboxes[id] else { return }
+        pendingInvite = nil
         locked = appLock.has(.app)
         destination.access.adoptAppLock(from: activeLock)
         inboxes[id] = destination
