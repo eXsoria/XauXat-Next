@@ -2,6 +2,8 @@
 
 #![forbid(unsafe_code)]
 
+pub mod invitation;
+
 /// Logical service, never an address, message, token or identifier of a person.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Service {
