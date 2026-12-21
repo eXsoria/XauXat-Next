@@ -137,6 +137,7 @@ private struct XauXatThreadList: View {
     @State private var options: DemoThread?
     @State private var queuedAction: ThreadAction?
     @State private var pin: Challenge?
+    @State private var nextChallenge: Challenge?
     @State private var notice = ""
 
     private struct Challenge: Identifiable {
@@ -225,7 +226,12 @@ private struct XauXatThreadList: View {
                 options = nil
             }
         }
-        .sheet(item: $pin) { challenge in
+        .sheet(item: $pin, onDismiss: {
+            if let next = nextChallenge {
+                nextChallenge = nil
+                pin = next
+            }
+        }) { challenge in
             DemoPIN(access: $inbox.access, scope: challenge.scope, title: challenge.title, complete: challenge.success)
         }
         .alert(removingContacts ? "Apagar contactos?" : "Apagar as mensagens selecionadas?", isPresented: $confirming) {
@@ -278,6 +284,7 @@ private struct XauXatThreadList: View {
 
     private func perform(_ action: ThreadAction, on thread: DemoThread) {
         revealed = nil
+        notice = ""
         let id = thread.id
         guard let i = inbox.threads.firstIndex(where: { $0.id == id }) else { return }
         switch action {
@@ -311,6 +318,12 @@ private struct XauXatThreadList: View {
     private func confirmDeletion() {
         let targets = threads.filter { pending.contains($0.id) }
         guard targets.count == pending.count else { return }
+        guard inbox.access.has(.app) else {
+            pending = []
+            selection = nil
+            notice = "Configura um PIN em Definições → Privacidade e segurança → Bloqueio da aplicação antes de apagar."
+            return
+        }
         let ids = pending
         let remove = removingContacts
         let apply: () -> Void = {
@@ -318,12 +331,11 @@ private struct XauXatThreadList: View {
             selection = nil
             pending = []
         }
+        let owner = Challenge(scope: .app, title: "Confirmar eliminação", success: apply)
         if let locked = targets.first(where: { $0.isLocked }) {
-            guard targets.count == 1 else { return }
-            pin = Challenge(scope: .thread(locked.id), title: "Confirmar eliminação", success: apply)
-        } else if inbox.access.has(.app) {
-            pin = Challenge(scope: .app, title: "Confirmar eliminação", success: apply)
-        } else { apply() }
+            guard targets.count == 1, inbox.access.has(.thread(locked.id)) else { return }
+            pin = Challenge(scope: .thread(locked.id), title: "Destrancar") { nextChallenge = owner }
+        } else { pin = owner }
     }
 
     private func searchArchive() {
