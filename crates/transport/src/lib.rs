@@ -6,6 +6,8 @@
 pub mod recovery;
 pub mod smp;
 mod socks;
+#[cfg(feature = "smp-tls")]
+pub mod tls;
 mod tunnel;
 pub use tunnel::{Dial, DialResult, Tunnel};
 
