@@ -50,7 +50,8 @@ final class PrivacyTests: XCTestCase {
         }
         func returnToApp(_ digits: String) {
             XCUIDevice.shared.press(.home)
-            XCTAssertTrue(app.wait(for: .runningBackground, timeout: 10))
+            let suspended = app.wait(for: .runningBackground, timeout: 4) || app.state == .runningBackgroundSuspended
+            XCTAssertTrue(suspended)
             app.activate()
             XCTAssertTrue(app.staticTexts["Introduz o PIN"].waitForExistence(timeout: 10))
             enter(digits)
@@ -67,15 +68,28 @@ final class PrivacyTests: XCTestCase {
         returnToApp("234567")
         XCTAssertTrue(app.staticTexts["Sem resultados"].waitForExistence(timeout: 10))
         XCTAssertFalse(reference.exists)
+        tap("Ler código QR")
+        tap("Experimentar um convite de canal")
+        tap("Subscrever")
+        let close = app.alerts["Convite"].buttons["Fechar"]
+        XCTAssertTrue(close.waitForExistence(timeout: 10))
+        close.tap()
+        tap("Fechar")
+        let channel = app.buttons["thread.demo-channel"]
+        XCTAssertTrue(channel.waitForExistence(timeout: 10))
         returnToApp("123456")
         XCTAssertTrue(reference.waitForExistence(timeout: 10))
+        XCTAssertFalse(channel.exists)
         returnToApp("345678")
-        XCTAssertTrue(app.staticTexts["Sem resultados"].waitForExistence(timeout: 10))
+        XCTAssertTrue(channel.waitForExistence(timeout: 10))
         XCTAssertFalse(reference.exists)
         returnToApp("123456")
         XCTAssertTrue(app.staticTexts["PIN incorreto. Tentativas restantes: 2."].waitForExistence(timeout: 10))
         enter("345678")
-        XCTAssertTrue(app.staticTexts["Sem resultados"].waitForExistence(timeout: 10))
+        XCTAssertTrue(channel.waitForExistence(timeout: 10))
         XCTAssertFalse(reference.exists)
+        returnToApp("234567")
+        XCTAssertTrue(app.staticTexts["Sem resultados"].waitForExistence(timeout: 10))
+        XCTAssertFalse(channel.exists)
     }
 }
