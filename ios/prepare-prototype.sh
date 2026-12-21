@@ -1,0 +1,30 @@
+#!/bin/bash
+# Manual local archive. Never signs in CI or uploads to Apple.
+set -euo pipefail
+if [[ $# != 4 || $1 != --confirm-reviewed || ! $2 =~ ^[0-9a-f]{40}$ ||
+      ! $3 =~ ^[1-9][0-9]{0,3}$ || -z $4 || -n ${CI:-} ]]; then
+    echo "Usage on a Mac: bash ios/prepare-prototype.sh --confirm-reviewed SHA BUILD NEW_OUTPUT_DIR" >&2
+    exit 1
+fi
+: "${TEAM_ID:?}" "${APP_ID:?}" "${SHARE_ID:?}"
+if [[ -e "$4" || -L "$4" ]]; then
+    echo "Choose a new directory outside the checkout" >&2
+    exit 1
+fi
+parent=$(cd -- "$(dirname -- "$4")" && pwd -P)
+leaf=$(basename -- "$4")
+out="$parent/$leaf"
+cd "$(dirname "$0")/.."
+root=$(pwd -P)
+if [[ "$out" == "$root"/* || "$(git rev-parse HEAD)" != "$2" ]]; then
+    echo "Check the output directory and revision" >&2
+    exit 1
+fi
+umask 077
+mkdir "$out"
+ref=3d1abbbb916dc742f3fec82fe2901d813be73a40
+curl -fsS "https://raw.githubusercontent.com/simplex-chat/simplex-chat/$ref/src/Simplex/Chat/Operators/Presets.hs" -o "$out/Presets.hs"
+python3 -B ci/simplex_presets.py "$out/Presets.hs" "$out/operators.json"
+python3 -B ci/prepare_ios_access.py --commit "$2" --operators "$out/operators.json" --build "$3" --confirm-reviewed
+bash ios/verify-device.sh "$out" --candidate "$TEAM_ID" "$APP_ID" "$SHARE_ID" "$3"
+printf 'Validated local archive at %s/XauXatNext.xcarchive\n' "$out"

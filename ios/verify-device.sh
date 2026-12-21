@@ -65,6 +65,9 @@ done
 test -s "$app/PrivacyInfo.xcprivacy"
 plutil -lint "$app/PrivacyInfo.xcprivacy"
 test -s "$app/TorNotices.txt"
+test -s "$app/RustNotices.txt"
+test -s "$app/RustLibraryNotices.html"
+cmp -s "$app/XauXatLicense.txt" ../LICENSE
 xcrun lipo "$app/Frameworks/TorRuntime.framework/TorRuntime" -verify_arch arm64
 xcrun otool -L "$app/XauXatNext" | grep -F 'TorRuntime.framework/TorRuntime'
 if [[ $# == 6 || -e "$app/XauOperators.json" || -e "$app/XauAccess.json" ]]; then
