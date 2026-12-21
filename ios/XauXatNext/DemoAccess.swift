@@ -12,6 +12,19 @@ struct DemoAccess {
     private var failures: [Scope: Int] = [:]
     private var blockedUntil: [Scope: TimeInterval] = [:]
     private(set) var linkedArchive = false
+    private(set) var appPINVersion = UUID()
+    private var approvedRequest: UUID?
+
+    mutating func consumeApproval(for request: UUID) -> Bool {
+        guard request == approvedRequest else { return false }
+        approvedRequest = nil
+        return true
+    }
+
+    private mutating func invalidateAppApproval() {
+        appPINVersion = UUID()
+        approvedRequest = nil
+    }
 
     func has(_ scope: Scope) -> Bool { examples[key(scope)] != nil }
 
@@ -29,6 +42,7 @@ struct DemoAccess {
         }
         if scope == .archive { linkedArchive = false }
         examples[scope] = value
+        if scope == .app { invalidateAppApproval() }
         reset(scope)
         return true
     }
@@ -43,6 +57,7 @@ struct DemoAccess {
         if scope == .app && linkedArchive { return }
         if scope == .archive { linkedArchive = false }
         examples.removeValue(forKey: scope)
+        if scope == .app { invalidateAppApproval() }
         reset(scope)
     }
 
@@ -54,14 +69,16 @@ struct DemoAccess {
     enum Result: Equatable { case ok, retry(Int), suspended, decoy, duress }
 
     mutating func check(_ input: String, for scope: Scope, atLockScreen: Bool = false,
-                        now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> Result {
+                        now: TimeInterval = ProcessInfo.processInfo.systemUptime, approving request: UUID? = nil) -> Result {
         let target = key(scope)
+        approvedRequest = nil
         if let until = blockedUntil[target] {
             guard now >= until else { return .suspended }
             reset(target)
         }
         if Self.valid(input) {
             if examples[target] == input {
+                if scope == .app && !atLockScreen { approvedRequest = request }
                 reset(target)
                 return .ok
             }
