@@ -4,6 +4,8 @@
 #![forbid(unsafe_code)]
 
 pub mod block_cipher;
+#[cfg(feature = "smp-tls")]
+pub mod driver;
 pub mod recovery;
 pub mod smp;
 mod socks;

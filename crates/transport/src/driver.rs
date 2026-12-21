@@ -1,0 +1,228 @@
+//! Blocking SMP worker API. An external lifecycle owner revokes the Tor
+//! gate without acquiring a worker lock. No public socket or plain SEND.
+use crate::{
+    TorGate,
+    block_cipher::ClientCipher,
+    smp::{
+        self, Request, Response,
+        queue::{Creation, Delivery, Recipient, Sender, Update},
+        relay::provider::{Pending, Route, Transfer},
+    },
+    tls::SmpConnection,
+};
+use std::{
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+use xauxat_domain::invitation::Router;
+type Connection = SmpConnection<ClientCipher>;
+const TIME: Duration = Duration::from_secs(30);
+#[derive(Debug, PartialEq, Eq)]
+pub enum Failure {
+    Unavailable,
+    Invalid,
+    Disconnected,
+    Rejected,
+    Storage,
+    Ended,
+    Deleted,
+}
+type Result<T> = std::result::Result<T, Failure>;
+impl From<smp::Error> for Failure {
+    fn from(e: smp::Error) -> Self {
+        match e {
+            smp::Error::DestinationRejected | smp::Error::ProxyRejected => Self::Rejected,
+            _ => Self::Invalid,
+        }
+    }
+}
+/// The owner supplies locally selected, verified operator entries. A relay
+/// must have a different identity and onion from the destination.
+#[derive(Clone)]
+pub struct Worker(Arc<Mutex<TorGate>>);
+impl Worker {
+    pub fn new(gate: Arc<Mutex<TorGate>>) -> Self {
+        Self(gate)
+    }
+    fn dial(&self, router: &Router) -> Result<Connection> {
+        let dial = self
+            .0
+            .lock()
+            .map_err(|_| Failure::Unavailable)?
+            .prepare_tunnel(&router.onion, router.port, TIME)
+            .map_err(|_| Failure::Unavailable)?;
+        let result = dial.run();
+        let tunnel = self
+            .0
+            .lock()
+            .map_err(|_| Failure::Unavailable)?
+            .finish_tunnel(result)
+            .map_err(|_| Failure::Disconnected)?;
+        tunnel
+            .connect_smp(router.fingerprint, TIME, ClientCipher::new)
+            .map_err(|_| Failure::Disconnected)
+    }
+    /// Do not automatically retry NEW on an ambiguous transport failure.
+    /// Persist the returned queue before sharing any invitation.
+    pub fn create_queue(&self, router: &Router, password: Option<&[u8]>) -> Result<Recipient> {
+        let mut c = self.dial(router)?;
+        let creation = Creation::new(c.session(), password)?;
+        let bytes = exchange(&mut c, creation.request())?;
+        Ok(creation.accept(c.session(), &one(&c, &bytes)?)?)
+    }
+    pub fn subscribe(&self, router: &Router, mut queue: Recipient) -> Result<Inbox> {
+        let mut c = self.dial(router)?;
+        queue.subscribe(c.session())?;
+        write_pending(&mut c, &queue)?;
+        Ok(Inbox {
+            connection: Some(c),
+            queue,
+        })
+    }
+    /// Open only to the intermediary. Authenticate the destination through it.
+    pub fn relay(
+        &self,
+        proxy: &Router,
+        password: Option<&[u8]>,
+        destination: &Router,
+    ) -> Result<Outbox> {
+        if proxy.fingerprint == destination.fingerprint
+            || proxy.onion.eq_ignore_ascii_case(&destination.onion)
+        {
+            return Err(Failure::Invalid);
+        }
+        let mut c = self.dial(proxy)?;
+        let hello = Pending::start(c.session(), destination, password)?;
+        let bytes = exchange(&mut c, hello.request())?;
+        let route = hello.accept(&one(&c, &bytes)?)?;
+        Ok(Outbox {
+            connection: Some(c),
+            route,
+        })
+    }
+}
+fn exchange(c: &mut Connection, req: &Request) -> Result<Vec<u8>> {
+    c.send(req, TIME).map_err(|_| Failure::Disconnected)?;
+    c.receive(TIME).map_err(|_| Failure::Disconnected)
+}
+fn one<'a>(c: &Connection, bytes: &'a [u8]) -> Result<Response<'a>> {
+    let mut replies = c.session().responses(bytes)?;
+    if replies.len() != 1 {
+        return Err(Failure::Invalid);
+    }
+    replies.pop().ok_or(Failure::Invalid)
+}
+fn write_pending(c: &mut Connection, q: &Recipient) -> Result<()> {
+    c.send(q.pending().ok_or(Failure::Invalid)?, TIME)
+        .map_err(|_| Failure::Disconnected)
+}
+pub struct Inbox {
+    connection: Option<Connection>,
+    queue: Recipient,
+}
+impl Inbox {
+    /// One block, in wire order. On any failure reopen from durable state.
+    /// The commit closure must authenticate the agent and save state before
+    /// returning true, including the updated queue on the first confirmation.
+    pub fn receive(
+        &mut self,
+        mut commit: impl FnMut(&Recipient, Delivery) -> bool,
+    ) -> Result<usize> {
+        let mut c = self.connection.take().ok_or(Failure::Disconnected)?;
+        let block = c.receive(TIME).map_err(|_| Failure::Disconnected)?;
+        let mut saved = 0;
+        for response in c.session().responses(&block)? {
+            match self.queue.process(c.session(), &response, &mut commit)? {
+                Update::Ready | Update::AwaitingReply => (),
+                Update::AckPending => {
+                    write_pending(&mut c, &self.queue)?;
+                    saved += 1;
+                }
+                Update::Ended => return Err(Failure::Ended),
+                Update::Deleted => return Err(Failure::Deleted),
+                Update::StorageFailed => return Err(Failure::Storage),
+            }
+        }
+        self.connection = Some(c);
+        Ok(saved)
+    }
+}
+pub struct Outbox {
+    connection: Option<Connection>,
+    route: Route,
+}
+impl Outbox {
+    fn transmit(
+        &mut self,
+        prepare: impl FnOnce(&Route, &smp::Session) -> std::result::Result<Transfer, smp::Error>,
+    ) -> Result<()> {
+        let mut c = self.connection.take().ok_or(Failure::Disconnected)?;
+        let transfer = prepare(&self.route, c.session())?;
+        let bytes = exchange(&mut c, transfer.request())?;
+        transfer.finish(c.session(), &one(&c, &bytes)?)?;
+        self.connection = Some(c);
+        Ok(())
+    }
+    /// Persist the sender before the first SKEY. Never regenerate credentials on retry.
+    pub fn secure(&mut self, sender: &Sender) -> Result<()> {
+        self.transmit(|route, s| route.secure(s, sender))
+    }
+    pub fn confirmation(&mut self, sender: &Sender, agent: &[u8]) -> Result<()> {
+        let envelope = sender.seal_confirmation(agent)?;
+        self.transmit(|route, s| route.send(s, sender, &envelope, true))
+    }
+    /// Success means destination acceptance, not delivery to the peer.
+    pub fn message(&mut self, sender: &Sender, agent: &[u8], notify: bool) -> Result<()> {
+        let envelope = sender.seal_message(agent)?;
+        self.transmit(|route, s| route.send(s, sender, &envelope, notify))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn router(letter: char, pin: u8) -> Router {
+        Router {
+            onion: format!("{}.onion", letter.to_string().repeat(56)),
+            port: 5223,
+            fingerprint: [pin; 32],
+        }
+    }
+    #[test]
+    fn refuses_direct_paths_before_any_connection() {
+        let worker = Worker::new(Arc::new(Mutex::new(TorGate::default())));
+        let a = router('a', 1);
+        assert!(matches!(
+            worker.relay(&a, None, &router('b', 1)),
+            Err(Failure::Invalid)
+        ));
+        assert!(matches!(
+            worker.relay(&a, None, &router('a', 2)),
+            Err(Failure::Invalid)
+        ));
+        assert!(matches!(
+            worker.relay(&a, None, &router('b', 2)),
+            Err(Failure::Unavailable)
+        ));
+        assert!(matches!(
+            worker.create_queue(&a, None),
+            Err(Failure::Unavailable)
+        ));
+    }
+    #[test]
+    fn revocation_blocks_worker_clones() {
+        let owner = Arc::new(Mutex::new(TorGate::default()));
+        let worker = Worker::new(owner.clone());
+        let mut g = owner.lock().unwrap();
+        g.path_changed(crate::Path::Wifi);
+        let token = g.begin_validation().unwrap();
+        g.finish_validation(token, Some(9050)).unwrap();
+        let clone = worker.clone();
+        g.suspend();
+        drop(g);
+        assert!(matches!(
+            clone.create_queue(&router('a', 1), None),
+            Err(Failure::Unavailable)
+        ));
+    }
+}

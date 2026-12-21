@@ -64,6 +64,7 @@ fn certificate(key: &PKey<Private>, issuer: Option<(&X509, &PKey<Private>)>) -> 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Case {
     Exchange,
+    Create,
     Valid,
     WrongPin,
     WrongBinding,
@@ -79,6 +80,7 @@ fn exchange(
     local: &PKey<Private>,
     binding: &[u8; 32],
     hello: &[u8],
+    case: Case,
 ) {
     use crypto_secretbox::{
         Nonce, XSalsa20Poly1305,
@@ -113,12 +115,47 @@ fn exchange(
     // The server receives on the second chain (Transport.hs, smpTHandleServer).
     let (cipher, nonce) = keys(&chains[32..]);
     let ping = cipher.decrypt(&nonce, sealed.as_ref()).unwrap();
-    let mut expected = vec![0, 34, 1, 0, 31, 0, 24];
-    expected.extend([2; 24]);
-    expected.extend(b"\x00PING");
+    let mut expected = if case == Case::Create {
+        let length = u16::from_be_bytes([ping[0], ping[1]]) as usize;
+        assert_eq!(ping[5], 64);
+        assert_eq!(&ping[70..72], b"0\x18");
+        assert_eq!(&ping[96..102], b"\x00NEW ,");
+        assert_eq!(&ping[length - 4..length + 2], b"0S1M00");
+        let k = PKey::public_key_from_der(&ping[102..146]).unwrap();
+        let mut signed = vec![32];
+        signed.extend(binding);
+        signed.extend(&ping[71..length + 2]);
+        let mut verifier = openssl::sign::Verifier::new_without_digest(&k).unwrap();
+        assert!(verifier.verify_oneshot(&ping[6..70], &signed).unwrap());
+        let mut ids = vec![0, 24];
+        ids.extend(&ping[72..96]);
+        ids.extend(b"\x00IDS \x18");
+        ids.extend([7; 24]);
+        ids.push(24);
+        ids.extend([8; 24]);
+        ids.push(44);
+        ids.extend(
+            PKey::generate_x25519()
+                .unwrap()
+                .public_key_to_der()
+                .unwrap(),
+        );
+        ids.extend(b"1M000");
+        let mut batch = ((ids.len() + 3) as u16).to_be_bytes().to_vec();
+        batch.push(1);
+        batch.extend((ids.len() as u16).to_be_bytes());
+        batch.extend(ids);
+        batch
+    } else {
+        let mut expected = vec![0, 34, 1, 0, 31, 0, 24];
+        expected.extend([2; 24]);
+        expected.extend(b"\x00PING");
+        expected.resize(INNER, b'#');
+        assert!(ping == expected);
+        expected[33] = b'O';
+        expected
+    };
     expected.resize(INNER, b'#');
-    assert!(ping == expected);
-    expected[33] = b'O';
     let (cipher, nonce) = keys(&chains[..32]);
     tls.write_all(&cipher.encrypt(&nonce, expected.as_ref()).unwrap())
         .unwrap();
@@ -210,11 +247,11 @@ fn check(case: Case) {
         frame.resize(BLOCK, b'#');
         tls.write_all(&frame).unwrap();
         let mut hello = [0; BLOCK];
-        if matches!(case, Case::Valid | Case::Exchange) {
+        if matches!(case, Case::Valid | Case::Exchange | Case::Create) {
             tls.read_exact(&mut hello).unwrap();
             assert!(hello[2..5] == [0, 23, 32] && hello[5..37] == pin);
-            if case == Case::Exchange {
-                exchange(&mut tls, &ephemeral, &binding, &hello);
+            if matches!(case, Case::Exchange | Case::Create) {
+                exchange(&mut tls, &ephemeral, &binding, &hello, case);
                 return;
             }
         }
@@ -224,6 +261,21 @@ fn check(case: Case) {
     gate.path_changed(Path::Wifi);
     let token = gate.begin_validation().unwrap();
     gate.finish_validation(token, Some(port)).unwrap();
+    if case == Case::Create {
+        let owner = std::sync::Arc::new(std::sync::Mutex::new(gate));
+        let worker = xauxat_transport::driver::Worker::new(owner);
+        let r = xauxat_domain::invitation::Router {
+            onion: "b".repeat(56) + ".onion",
+            port: 5223,
+            fingerprint: pin,
+        };
+        let queue = worker.create_queue(&r, None).unwrap();
+        let addr = queue.invitation(&r.onion, r.port).unwrap();
+        assert_eq!(addr.sender_id, [8; 24]);
+        assert_eq!(addr.router.fingerprint, pin);
+        peer.join().unwrap();
+        return;
+    }
     let dial = gate
         .prepare_tunnel(&("b".repeat(56) + ".onion"), 5223, WAIT)
         .unwrap();
@@ -264,6 +316,10 @@ fn check(case: Case) {
 #[test]
 fn authenticated_ping_pong_over_local_socks_and_tls() {
     check(Case::Exchange);
+}
+#[test]
+fn create_queue_through_authenticated_worker() {
+    check(Case::Create);
 }
 #[test]
 fn pinned_tls_negotiates_and_never_writes_if_cipher_refuses() {
