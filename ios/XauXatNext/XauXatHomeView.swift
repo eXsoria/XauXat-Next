@@ -94,6 +94,8 @@ struct XauXatHomeView: View {
                     Group {
                         if page == .settings {
                             XauXatSettingsHome(palette: palette, theme: $theme, inbox: $inbox)
+                        } else if page == .notes {
+                            XauXatNotesView(palette: palette, inbox: $inbox)
                         } else {
                             XauXatThreadList(page: page, palette: palette, inbox: $inbox)
                                 .id(page)
@@ -143,7 +145,7 @@ private struct XauXatThreadList: View {
     }
 
     private var threads: [DemoThread] {
-        let kind: DemoThread.Kind = page == .notes ? .vault : (page == .groups ? .group : .direct)
+        let kind: DemoThread.Kind = page == .groups ? .group : .direct
         if revealArchive && page == .groups {
             return inbox.threads.filter { $0.isArchived && $0.isGroup }
         }
@@ -177,13 +179,7 @@ private struct XauXatThreadList: View {
                         Text("Sem resultados").foregroundStyle(palette.muted).padding(.top, 30)
                     }
                     ForEach(threads) { thread in
-                        if thread.isVault {
-                            NavigationLink {
-                                ConversationDestination(id: thread.id, inbox: $inbox).id(thread.id)
-                            } label: { vaultRow(thread) }
-                            .buttonStyle(.plain)
-                            .accessibilityIdentifier("thread.\(thread.id)")
-                        } else if selection != nil {
+                        if selection != nil {
                             Button {
                                 if selection?.remove(thread.id) == nil { selection?.insert(thread.id) }
                             } label: {
@@ -197,13 +193,6 @@ private struct XauXatThreadList: View {
                                 perform($0, on: thread)
                             }
                         }
-                    }
-                    if page == .notes {
-                        Label("Adicionar cofre", systemImage: "plus.circle")
-                            .font(.headline)
-                            .foregroundStyle(palette.muted)
-                            .padding(.vertical, 16)
-                            .accessibilityHint("Indisponível na demonstração")
                     }
                 }
                 .padding(.horizontal, 22)
@@ -395,27 +384,9 @@ private struct XauXatThreadList: View {
         .padding(.horizontal, 22)
         .padding(.bottom, 12)
     }
-
-    private func vaultRow(_ thread: DemoThread) -> some View {
-        HStack(spacing: 14) {
-            Image(systemName: "lock.square.fill")
-                .font(.system(size: 19, weight: .medium))
-                .foregroundStyle(palette.ivoryInk)
-                .frame(width: 50, height: 50)
-                .background(palette.ivory, in: Circle())
-            VStack(alignment: .leading, spacing: 5) {
-                Text(thread.name).font(.headline).foregroundStyle(palette.ink)
-                Text("Notas de exemplo. Sem proteção ou gravação.")
-                    .font(.subheadline).foregroundStyle(palette.muted)
-            }
-            Spacer()
-        }
-        .padding(.vertical, 12)
-        .contentShape(Rectangle())
-    }
 }
 
-private struct ConversationDestination: View {
+struct ConversationDestination: View {
     let id: String
     @Binding var inbox: DemoInbox
 

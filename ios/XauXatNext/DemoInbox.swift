@@ -18,6 +18,30 @@ struct DemoMessage: Identifiable {
     var editable: Bool { outgoing && !forwarded && !protectedContent }
 }
 
+// Shared-vault membership and file placeholders belong to one in-memory profile.
+// XauXat 141caa446 (368), adapted 2026-12-21. See Vault.md and LICENSE.reference.
+struct DemoVault {
+    enum Membership { case local, owner, member }
+    struct File: Identifiable {
+        let id = UUID()
+        let name: String
+        var opened = false
+    }
+
+    var tint: String?
+    var membership: Membership = .local
+    var members: [String] = []
+    var fileAlerts = false
+    var files: [File] = []
+    var freePreview = false
+    var shared: Bool { membership != .local }
+
+    func allowsFiles(existingMedia: Int, adding: Int) -> Bool {
+        guard adding > 0 else { return true }
+        return !freePreview || shared || existingMedia + files.count + adding <= 5
+    }
+}
+
 struct DemoThread: Identifiable {
     enum Kind { case direct, group, vault }
 
@@ -25,6 +49,7 @@ struct DemoThread: Identifiable {
     var name: String
     let kind: Kind
     var bio: String
+    var vault = DemoVault()
     var unread: Int
     var messages: [DemoMessage]
     var isLocked = false
@@ -45,6 +70,7 @@ struct DemoThread: Identifiable {
 // Only synthetic, in-memory presentation data. No delivery state, storage or transport.
 struct DemoInbox {
     var access = DemoAccess()
+    var vaultInvitationPending = true
     var threads = [
         DemoThread(id: "ines", name: "Inês Lopes", kind: .direct, bio: "Sempre a caminho.", unread: 1, messages: [
             DemoMessage(text: "Ainda vamos à praia ao fim da tarde?", outgoing: true, time: "15:31"),
