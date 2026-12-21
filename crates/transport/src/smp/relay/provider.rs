@@ -11,10 +11,7 @@ use crate::{
     },
     tls::{pinned, signed_key},
 };
-use crypto_secretbox::{
-    Nonce, XSalsa20Poly1305,
-    aead::{Aead, KeyInit},
-};
+use crypto_secretbox::{Nonce, aead::Aead};
 use openssl::{
     pkey::PKey,
     stack::Stack,
@@ -149,7 +146,7 @@ fn seal(peer: &PublicKeyDer, nonce: &Correlation, plaintext: &[u8]) -> Option<Se
     }
     let local = PKey::generate_x25519().ok()?;
     let secret = dh(&local, peer).ok()?;
-    let ciphertext = XSalsa20Poly1305::new((&*secret).into())
+    let ciphertext = crate::block_cipher::smp_box(&secret)
         .encrypt(Nonce::from_slice(nonce), plaintext)
         .ok()?;
     Some(Sealed {
@@ -165,7 +162,7 @@ fn open(key: ReplyKey, nonce: &Correlation, ciphertext: &[u8]) -> Option<Vec<u8>
     if ciphertext.len() != SEALED || *nonce == key.request_nonce {
         return None;
     }
-    XSalsa20Poly1305::new((&*key.secret).into())
+    crate::block_cipher::smp_box(&key.secret)
         .decrypt(Nonce::from_slice(nonce), ciphertext)
         .ok()
 }

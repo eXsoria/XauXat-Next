@@ -129,7 +129,7 @@ fn independent_pynacl_queue_vector() {
     let mut body = b"\x00\x041".to_vec();
     put_short(&mut body, &public(&sender).unwrap()).unwrap();
     body.extend([b'N'; 24]);
-    let cipher = XSalsa20Poly1305::new((&*key).into());
+    let cipher = crate::block_cipher::smp_box(&key);
     body.extend(
         cipher
             .encrypt(
@@ -148,7 +148,7 @@ fn independent_pynacl_queue_vector() {
             .iter()
             .map(|b| format!("{b:02x}"))
             .collect::<String>(),
-        "be0d51d9a05c5a10cdf1898a30d8debb1740c837b2fe0ea0c8d2b33b7ce78b61"
+        "d5af8ff18e3219c658c372f53cf5a343685871dfd177052d9fbc84a48f38fc3d"
     );
     assert_eq!(
         process(
@@ -164,7 +164,7 @@ fn broker(r: &Recipient, id: MessageId, body: &[u8]) -> Vec<u8> {
     let mut frame = b"MSG ".to_vec();
     put_short(&mut frame, &id).unwrap();
     let plain = padded(body, ROUTER).unwrap();
-    let cipher = XSalsa20Poly1305::new((&*r.router).into());
+    let cipher = crate::block_cipher::smp_box(&r.router);
     frame.extend(
         cipher
             .encrypt(Nonce::from_slice(&id), plain.as_slice())

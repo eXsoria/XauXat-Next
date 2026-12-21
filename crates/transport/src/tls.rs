@@ -116,11 +116,14 @@ fn authenticated_chain(tls: &SslStream<Stream>, pin: &[u8; 32]) -> Option<Vec<Ve
 // OpenSSL handles public key decoding, EdDSA verification and key agreement.
 pub(crate) fn signed_key(leaf: &PKey<Public>, raw: &[u8]) -> Option<PKey<Public>> {
     let (body, oid, signature_len) = match leaf.id() {
-        Id::ED25519 => (raw.strip_prefix(&[0x30, 118])?, 0x70, 64usize),
-        Id::ED448 => (raw.strip_prefix(&[0x30, 0x81, 168])?, 0x71, 114usize),
+        Id::ED25519 => (raw.strip_prefix(&[0x30, 120])?, 0x70, 64usize),
+        Id::ED448 => (raw.strip_prefix(&[0x30, 0x81, 170])?, 0x71, 114usize),
         _ => return None,
     };
-    let (spki, rest) = body.split_at_checked(44)?;
+    // crypton-x509 objectToSignedExactF signs a SEQUENCE containing the
+    // complete 44-byte SubjectPublicKeyInfo, including the outer tag/length.
+    let (signed, rest) = body.split_at_checked(46)?;
+    let spki = signed.strip_prefix(&[0x30, 44])?;
     let signature = rest.strip_prefix(&[
         0x30,
         5,
@@ -136,7 +139,7 @@ pub(crate) fn signed_key(leaf: &PKey<Public>, raw: &[u8]) -> Option<PKey<Public>
     if signature.len() != signature_len
         || !Verifier::new_without_digest(leaf)
             .ok()?
-            .verify_oneshot(signature, spki)
+            .verify_oneshot(signature, signed)
             .ok()?
     {
         return None;

@@ -881,6 +881,7 @@ dependencies = [
  "crypto_secretbox",
  "hkdf",
  "openssl",
+ "salsa20",
  "sha2",
  "xauxat-domain",
  "zeroize",

@@ -45,6 +45,10 @@ jobs:
           python3 -B ci/check_core.py --linux-release
       - name: Testar duas instalações pelo contrato móvel
         run: |
+          if ! dpkg-query -W -f='${Status}' libsodium23 2>/dev/null | grep -q 'install ok installed'; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends libsodium23
+          fi
           python3 -m venv "$RUNNER_TEMP/duplex"
           "$RUNNER_TEMP/duplex/bin/python" -m pip install --only-binary=:all: pyOpenSSL==26.5.1 cryptography==51.0.1 PyNaCl==1.6.2
           "$RUNNER_TEMP/duplex/bin/python" -B lab/mobile/test_direct.py target/release/libxauxat_api.so
