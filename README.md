@@ -24,6 +24,7 @@ Num perfil novo, aceitar as condições dos operadores, estabelecer uma ligaçã
 | [Arquitetura e decisões](docs/ARQUITETURA.md) | Fronteiras entre motor, UI, Tor, dados e serviços |
 | [Mapa das issues](docs/ISSUES.md) | Ordem de trabalho, prioridades e dependências |
 | [Paridade](docs/PARIDADE.md) | 17 áreas de aceitação e respetivas issues |
+| [Auditoria de cobertura](docs/COBERTURA.md) | Lacunas, decisões pendentes e 128 referências de teste |
 | [Reutilização](docs/REUTILIZACAO.md) | O que extrair, adaptar ou reimplementar |
 | [Inventário dos 696 ficheiros](docs/inventario.csv) | Comparação entre SimpleX 7.0.2 e a base XauXat 368, com ligações por ficheiro |
 | [Referências técnicas](docs/REFERENCIAS.md) | Índice dos 54 documentos de origem e especificações externas |

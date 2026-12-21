@@ -41,7 +41,7 @@ Desenvolver um motor próprio que implemente as [especificações de transporte]
 
 ### D02 · Rede, Tor e chamadas
 
-Um único ponto de decisão permite tráfego de mensagens depois de validar o Tor. O gestor nativo fornece a porta local ativa e anuncia invalidações. A seleção de relay SMP não desliga o Tor. Retomar sessões saudáveis, coalescer alterações de rede e repetir com espera limitada. Renovar subscrições quando necessário e reconciliar a fila antes de repetir envios. Nunca reenviar cegamente por ausência de recibo.
+Um único ponto de decisão permite tráfego de mensagens depois de validar o Tor. O gestor nativo fornece a porta local ativa e anuncia invalidações. Preservar a configuração gerida com SOCKS local por processo, onion obrigatório e relay intermédio SMP em modo sempre. Validar o comportamento de allowProtected separadamente. Esta opção não autoriza desligar o Tor. Ver [#55](https://github.com/eXsoria/XauXat-Next/issues/55). Retomar sessões saudáveis, coalescer alterações de rede e repetir com espera limitada. Renovar subscrições quando necessário e reconciliar a fila antes de repetir envios. Nunca reenviar cegamente por ausência de recibo.
 
 Preservar chamadas de áudio com relay WebRTC, seleção de dispositivos, máscaras e CallKit. Tratar qualquer modo de diagnóstico do cliente antigo isoladamente. Verificar no laboratório que a rota de áudio não é reutilizada para mensagens ou anexos.
 
