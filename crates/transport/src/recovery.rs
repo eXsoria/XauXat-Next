@@ -1,5 +1,5 @@
-//! Serial event loop for one process. No timer thread, socket or message dispatch.
-use super::{Blocked, Path, PendingRequest, TorGate, Validation};
+//! Serial event loop for one process. Workers handle network operations.
+use super::{Blocked, Dial, DialResult, Path, PendingRequest, TorGate, Tunnel, Validation};
 use std::io::{self, Read, Write};
 use std::net::SocketAddrV4;
 use std::sync::Arc;
@@ -86,6 +86,9 @@ impl Recovery {
 
     /// Every returned action is issued once, even with an empty outbox.
     pub fn poll(&mut self, now: Instant) -> Option<Work> {
+        if self.gate.revoked() {
+            self.retry(now);
+        }
         self.expire(now);
         match self.phase {
             Phase::Waiting(at) if now < at => None,
@@ -127,7 +130,10 @@ impl Recovery {
     /// Call only after all desired subscriptions have been acknowledged.
     pub fn subscribed(&mut self, now: Instant, session: &Session) -> bool {
         self.expire(now);
-        if !matches!(self.phase, Phase::Restoring(..)) || !self.current(session) {
+        if !matches!(self.phase, Phase::Restoring(..))
+            || !self.current(session)
+            || self.gate.revoked()
+        {
             return false;
         }
         self.phase = Phase::Online(session.clone());
@@ -136,13 +142,44 @@ impl Recovery {
     }
 
     pub fn online(&self, session: &Session) -> bool {
-        matches!(self.phase, Phase::Online(_)) && self.current(session)
+        matches!(self.phase, Phase::Online(_)) && self.current(session) && !self.gate.revoked()
     }
 
     pub fn session_failed(&mut self, now: Instant, session: &Session) {
         if self.current(session) {
             self.retry(now);
         }
+    }
+
+    /// Run the returned dial on a worker. Completion is bound to this route.
+    pub fn prepare_tunnel(
+        &mut self,
+        session: &Session,
+        onion: &str,
+        port: u16,
+        timeout: Duration,
+    ) -> Result<Dial, Blocked> {
+        let now = Instant::now();
+        self.expire(now);
+        if !self.current(session) {
+            return Err(Blocked::Unavailable);
+        }
+        let mut dial = self.gate.prepare_tunnel(onion, port, timeout)?;
+        if let Phase::Restoring(_, until) = self.phase {
+            dial.limit(until);
+        }
+        Ok(dial)
+    }
+
+    /// Only the current session can receive a tunnel or schedule a retry.
+    pub fn finish_tunnel(&mut self, result: DialResult) -> Result<Tunnel, Blocked> {
+        let now = Instant::now();
+        self.expire(now);
+        let tunnel = self.gate.finish_tunnel(result);
+        if matches!(tunnel, Err(Blocked::ProxyFailed)) {
+            self.retry(now);
+        }
+        tunnel
     }
 
     /// Same bounded laboratory probe as TorGate, scoped to this round.
