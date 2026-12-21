@@ -19,6 +19,8 @@ func event(_ id: Int64) throws -> Event {
     static func main() async throws {
         try await Task.detached {
             let id = try call(.open)
+            var closed = false
+            defer { if !closed { _ = try? call(.close, id) } }
             _ = try call(.ping, id, 11)
             _ = try call(.cancel, id, 11)
             _ = try call(.ping, id, 12)
@@ -26,6 +28,7 @@ func event(_ id: Int64) throws -> Event {
             let last = try event(id)
             precondition(first == .pong(12) && last == .idle)
             _ = try call(.close, id)
+            closed = true
             do { _ = try event(id); fatalError("stale handle") }
             catch Failure.closed { }
         }.value

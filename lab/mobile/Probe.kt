@@ -1,6 +1,6 @@
 package lab.nextm0
 
-import java.util.concurrent.Executors
+import java.util.concurrent.CompletableFuture
 
 private object Bridge {
     external fun invoke(op: Long, session: Long, ticket: Long): Long
@@ -19,22 +19,22 @@ private fun call(op: Command, id: Long = 0, ticket: Long = 0): Long {
 
 private fun event(id: Long) = call(Command.POLL, id).takeIf { it > 0 }?.let(::Pong)
 
+fun probe() = CompletableFuture.runAsync {
+    val id = call(Command.OPEN)
+    try {
+        call(Command.PING, id, 11)
+        call(Command.CANCEL, id, 11)
+        call(Command.PING, id, 12)
+        check(event(id) == Pong(12) && event(id) == null)
+    } finally { call(Command.CLOSE, id) }
+    try {
+        event(id)
+        error("stale handle")
+    } catch (e: Rejected) { check(e.code == Failure.CLOSED) }
+}
+
 fun main(args: Array<String>) {
     System.load(args.single())
-    val executor = Executors.newSingleThreadExecutor()
-    try {
-        executor.submit {
-            val id = call(Command.OPEN)
-            call(Command.PING, id, 11)
-            call(Command.CANCEL, id, 11)
-            call(Command.PING, id, 12)
-            check(event(id) == Pong(12) && event(id) == null)
-            call(Command.CLOSE, id)
-            try {
-                event(id)
-                error("stale handle")
-            } catch (e: Rejected) { check(e.code == Failure.CLOSED) }
-        }.get()
-    } finally { executor.shutdown() }
+    probe().get() // CLI only. UI integrations observe the future asynchronously.
     println("kotlin-session-ok")
 }

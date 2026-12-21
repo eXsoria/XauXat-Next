@@ -10,11 +10,18 @@ cargo +1.100.1 build --release --frozen -p xauxat-api --target x86_64-linux-andr
 kotlinc lab/mobile/Probe.kt -include-runtime -d "$RUNNER_TEMP/probe.jar"
 "$build/d8" --min-api 28 --output "$RUNNER_TEMP" "$RUNNER_TEMP/probe.jar"
 img="system-images;android-34;default;x86_64"
-sdkmanager "$img" >/dev/null
+sdkmanager "emulator" "$img" >/dev/null
+emulator -accel-check
 echo no | avdmanager create avd --name nextm0 --package "$img"
-emulator -avd nextm0 -no-audio -no-window -no-snapshot -no-boot-anim -gpu swiftshader_indirect >"$RUNNER_TEMP/emulator.log" 2>&1 &
+adb start-server
+emulator -avd nextm0 -no-audio -no-window -no-snapshot -no-boot-anim -gpu software -no-metrics -no-skin -memory 2048 >"$RUNNER_TEMP/emulator.log" 2>&1 &
 emu=$!
-trap 'kill "$emu" || true' EXIT
+trap 'kill "$emu" 2>/dev/null || true' EXIT
+for _ in {1..60}; do
+  if ! kill -0 "$emu" 2>/dev/null; then tail -60 "$RUNNER_TEMP/emulator.log"; exit 1; fi
+  if adb devices | grep -q '^emulator-'; then break; fi
+  sleep 1
+done
 timeout 160 adb wait-for-device
 timeout 180 bash -c 'until adb shell getprop sys.boot_completed | grep -q 1; do sleep 2; done'
 adb push "$RUNNER_TEMP/classes.dex" target/x86_64-linux-android/release/libxauxat_api.so /data/local/tmp/
