@@ -6,8 +6,8 @@ No Mac, usar um checkout limpo da revisão pública aprovada, o Xcode com a equi
 2. Definir no terminal `TEAM_ID`, `APP_ID`, `SHARE_ID` e `BUILD` com os valores aprovados. O identificador da extensão começa com o da app seguido de um ponto. A partir da raiz executar
 
 ```bash
-out=$(mktemp -d)
-bash ios/verify-device.sh "$out" --candidate "${TEAM_ID:?}" "${APP_ID:?}" "${SHARE_ID:?}" "${BUILD:?}"
+out=$(mktemp -d) &&
+bash ios/verify-device.sh "$out" --candidate "${TEAM_ID:?}" "${APP_ID:?}" "${SHARE_ID:?}" "${BUILD:?}" &&
 open "$out/XauXatNext.xcarchive"
 ```
 

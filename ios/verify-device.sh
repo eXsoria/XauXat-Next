@@ -32,6 +32,13 @@ require_clean() {
         echo "Use a clean checkout of the reviewed revision" >&2
         exit 1
     fi
+    # Xcode's synchronized groups also copy files ignored by Git.
+    changes=$(git ls-files --others --ignored --exclude-standard -- XauXatNext Share \
+        ':(exclude)XauXatNext/XauAccess.json' ':(exclude)XauXatNext/XauOperators.json')
+    if [[ -n "$changes" ]]; then
+        echo "Unexpected ignored build inputs in app or extension" >&2
+        exit 1
+    fi
 }
 if [[ $# == 6 ]]; then
     revision=$(git rev-parse HEAD)
