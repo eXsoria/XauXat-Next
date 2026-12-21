@@ -61,7 +61,7 @@ struct XauXatWelcomeView: View {
                 if step > 0 {
                     Button {
                         focusedField = nil
-                        if step == 2 { pin = "" }
+                        if step >= 2 { pin = "" }
                         step -= 1
                     } label: {
                         HStack(spacing: 5) {
@@ -321,7 +321,6 @@ struct XauXatWelcomeView: View {
     private func advanceToNotifications() {
         guard validName, validPIN else { return }
         focusedField = nil
-        pin = ""
         step = 3
     }
 
@@ -349,7 +348,8 @@ struct XauXatWelcomeView: View {
                 .foregroundStyle(palette.muted)
             XauXatPrimaryButton(label: "Concluir", enabled: notificationMode != nil) {
                 guard let mode = notificationMode, validName else { return }
-                AccountSession.shared.finish(name: compactName, mode: mode)
+                AccountSession.shared.finish(name: compactName, mode: mode, pin: pin)
+                pin = ""
                 enter()
             }
             .accessibilityIdentifier("onboarding.finish")

@@ -15,7 +15,59 @@ final class AccountSession: ObservableObject {
     static let shared = AccountSession()
     @Published private(set) var profiles: [AccountProfile]
     @Published private(set) var currentID: UUID
-    private var appLock = DemoAccess()
+    @Published var appLock = DemoAccess()
+    @Published private(set) var locked = false
+    @Published private(set) var alternate = false
+
+    // Snapshots hold only synthetic state. Never merge histories across environments.
+    private struct Snapshot {
+        var profiles: [AccountProfile]
+        var currentID: UUID
+        var inboxes: [UUID: DemoInbox]
+        var hidden: [UUID: String]
+
+        static func empty() -> Self {
+            let profile = AccountProfile(name: "XauXat")
+            let inbox = DemoInbox(vaultInvitationPending: false, threads: [])
+            return Snapshot(profiles: [profile], currentID: profile.id, inboxes: [profile.id: inbox], hidden: [:])
+        }
+    }
+
+    private var inactive: Snapshot?
+    private var activeLock: DemoAccess { alternate ? appLock.forAlternateProfile() : appLock }
+
+    func suspend() {
+        locked = appLock.has(.app)
+        leaveProtectedProfile()
+    }
+
+    func unlock(_ result: DemoAccess.Result) {
+        guard locked else { return }
+        let switching: Bool
+        switch result {
+        case .ok: switching = alternate
+        case .decoy: switching = !alternate
+        case .duress:
+            guard appLock.promoteAlternate() else { return }
+            switching = !alternate
+        default: return
+        }
+        if switching {
+            let next = inactive ?? Snapshot.empty()
+            inactive = Snapshot(profiles: profiles, currentID: currentID, inboxes: inboxes, hidden: hidden)
+            profiles = next.profiles
+            inboxes = next.inboxes
+            hidden = next.hidden
+            currentID = next.currentID
+        }
+        alternate = result == .decoy
+        if result == .duress { inactive = nil }
+        notice = nil
+        let gate = activeLock
+        inboxes[currentID]?.access.adoptAppLock(from: gate)
+        locked = false
+    }
+
     var linkedArchiveExists: Bool { inboxes.values.contains { $0.access.linkedArchive } }
 
     @Published private var inboxes: [UUID: DemoInbox]
@@ -66,8 +118,11 @@ final class AccountSession: ObservableObject {
         return true
     }
 
-    func finish(name: String, mode: AccountDelivery) {
+    func finish(name: String, mode: AccountDelivery, pin: String) {
         guard Self.validName(name), profiles.count == 1 else { return }
+        guard appLock.set(pin, for: .app) else { return }
+        let gate = appLock
+        inboxes[currentID]?.access.adoptAppLock(from: gate)
         profiles[0].name = name
         profiles[0].delivery = mode
     }
@@ -123,7 +178,8 @@ final class AccountSession: ObservableObject {
         guard profiles.contains(where: { $0.id == id }), inboxes[id] != nil else { return }
         guard hidden[id] == nil || hidden[id] == example else { return }
         guard id != currentID, var destination = inboxes[id] else { return }
-        destination.access.adoptAppLock(from: appLock)
+        locked = appLock.has(.app)
+        destination.access.adoptAppLock(from: activeLock)
         inboxes[id] = destination
         notice = nil
         currentID = id
@@ -137,9 +193,12 @@ final class AccountSession: ObservableObject {
     func inbox(for id: UUID) -> Binding<DemoInbox> {
         // Capture the original owner. Late updates from a dismissed screen cannot
         // overwrite another identity's history after a switch.
-        Binding(get: { self.inboxes[id]! }, set: { value in
-            guard self.currentID == id else { return }
-            self.appLock.adoptAppLock(from: value.access)
+        Binding(get: { self.inboxes[id] ?? DemoInbox(vaultInvitationPending: false, threads: []) }, set: { value in
+            guard !self.locked, self.currentID == id else { return }
+            if !self.alternate {
+                self.appLock.adoptAppLock(from: value.access)
+                if !value.access.has(.decoy) { self.inactive = nil }
+            }
             self.inboxes[id] = value
         })
     }

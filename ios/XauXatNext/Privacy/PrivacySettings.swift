@@ -33,14 +33,17 @@ struct XauXatPrivacyView: View {
         XauXatSettingsPage(spacing: 0) {
             XauXatSectionTitle("DISPOSITIVO", palette: palette)
             XauXatSettingsCard(palette: palette) {
-                row(.app, "lock", inbox.access.has(.app) ? "Alterar PIN da aplicação" : "Bloqueio da aplicação")
+                if !account.alternate {
+                    row(.app, "lock", inbox.access.has(.app) ? "Alterar PIN da aplicação" : "Bloqueio da aplicação")
+                }
                 row(.archived, "archivebox", "Conversas arquivadas")
                     .disabled(!inbox.access.has(.archive))
                 row(.archivePIN, "number", "PIN dos grupos arquivados")
                     .accessibilityIdentifier("xauxat.settings.archivePIN")
-                if inbox.access.has(.app) {
+                if inbox.access.has(.app) && !account.alternate {
                     row(.decoy, "person.crop.circle", "PIN alternativo")
                     row(.duress, "exclamationmark.triangle", "PIN de coação")
+                        .disabled(!inbox.access.has(.decoy))
                     row(.disable, "lock.open", "Desativar bloqueio")
                         .disabled(account.linkedArchiveExists)
                 }
@@ -51,7 +54,10 @@ struct XauXatPrivacyView: View {
                     .disabled(true)
             }
             XauXatSettingsFooter {
-                Text("Demonstração em memória. Não uses um PIN real. O PIN alternativo abre um perfil vazio. O PIN de coação repõe apenas os exemplos desta sessão.")
+                Text("Demonstração em memória. Não uses um PIN real.")
+                if !account.alternate {
+                    Text("O PIN alternativo abre um ambiente separado. O PIN de coação substitui todos os perfis principais pelos desse ambiente e passa a ser o novo PIN da aplicação.")
+                }
                 Text("Para ver os grupos arquivados, introduz o PIN dos grupos na pesquisa. Se usares o PIN da aplicação, toca no arquivo junto à pesquisa.")
             }
             if account.linkedArchiveExists {

@@ -27,6 +27,22 @@ struct DemoAccess {
         approvedRequest = nil
     }
 
+    // Only the application's lock screen can choose an environment.
+    func forAlternateProfile() -> DemoAccess {
+        var access = DemoAccess()
+        access.examples[.app] = examples[.decoy]
+        access.appPINVersion = appPINVersion
+        return access
+    }
+
+    mutating func promoteAlternate() -> Bool {
+        guard let pin = examples[.duress], let alternate = examples[.decoy] else { return false }
+        self = DemoAccess()
+        examples[.app] = pin
+        examples[.decoy] = alternate
+        return true
+    }
+
     mutating func consumeApproval(for request: UUID) -> Bool {
         guard request == approvedRequest else { return false }
         approvedRequest = nil
@@ -49,6 +65,8 @@ struct DemoAccess {
     }
 
     mutating func set(_ value: String, for scope: Scope) -> Bool {
+        if scope == .duress && !has(.decoy) { return false }
+        if scope == .decoy && !has(.app) { return false }
         guard Self.valid(value), !examples.contains(where: { $0.key != scope && $0.value == value }) else {
             return false
         }
@@ -102,7 +120,7 @@ struct DemoAccess {
                 return .ok
             }
             if scope == .app && atLockScreen {
-                if examples[.decoy] == input { return .decoy }
+                if examples[.decoy] == input { reset(target); return .decoy }
                 if examples[.duress] == input { return .duress }
             }
         }

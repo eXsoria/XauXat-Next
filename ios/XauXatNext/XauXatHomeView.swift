@@ -14,7 +14,10 @@ struct XauXatNextApp: App {
     var body: some Scene {
         WindowGroup {
             Group {
-                if entered {
+                if entered && account.locked {
+                    DemoPIN(access: $account.appLock, scope: .app, title: "XauXat", lockScreen: true,
+                            special: { account.unlock($0) }) { account.unlock(.ok) }
+                } else if entered {
                     XauXatHomeView(theme: $theme, inbox: account.inbox(for: account.currentID))
                         .id(account.currentID)
                 } else {
@@ -23,7 +26,7 @@ struct XauXatNextApp: App {
             }
             .background(SwitcherCover().allowsHitTesting(false))
             .preferredColorScheme(theme.scheme)
-            .onChange(of: appPhase) { if $0 == .background { account.leaveProtectedProfile() } }
+            .onChange(of: appPhase) { if $0 == .background { account.suspend() } }
         }
     }
 }
@@ -32,51 +35,21 @@ struct XauXatHomeView: View {
     @Binding var theme: XauXatThemeMode
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.scenePhase) private var phase
-    @State private var locked = false
-    @State private var decoy = false
     @State private var generation = UUID()
     @State private var tab: XauXatTab = .chats
     @Binding var inbox: DemoInbox
     @State private var showNewChat = false
     @State private var showQRNotice = false
 
-    init(theme: Binding<XauXatThemeMode>, inbox: Binding<DemoInbox>) {
-        _theme = theme
-        _inbox = inbox
-        _locked = State(initialValue: inbox.wrappedValue.access.has(.app))
-    }
-
     private var palette: XauXatPalette { XauXatPalette(colorScheme) }
 
     var body: some View {
-        Group {
-            if locked {
-                DemoPIN(access: $inbox.access, scope: .app, title: "XauXat", lockScreen: true, special: { result in
-                    if result == .duress { inbox = DemoInbox() }
-                    decoy = result == .decoy
-                    locked = false
-                }) {
-                    locked = false
-                }
-            } else if decoy {
-                VStack(spacing: 24) {
-                    XauXatMask(accent: palette.ivory, eyeColor: palette.ink)
-                    Text("Sem conversas").font(.title2)
-                    Button("Trancar") { decoy = false; locked = true }
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(palette.background.ignoresSafeArea())
-            } else {
-                navigation.id(generation)
-            }
-        }
+        navigation.id(generation)
         .onChange(of: phase) { phase in
             if phase == .background {
                 generation = UUID()
                 showNewChat = false
                 showQRNotice = false
-                decoy = false
-                locked = inbox.access.has(.app)
             }
         }
     }

@@ -367,3 +367,25 @@ func testOneUseMedia() {
 }
 testOneUseMedia()
 print("demo-one-use-ok")
+
+func testAlternatePINs() {
+    var access = DemoAccess()
+    precondition(!access.set("222222", for: .decoy))
+    precondition(access.set("111111", for: .app))
+    precondition(!access.set("333333", for: .duress))
+    precondition(!access.promoteAlternate())
+    precondition(access.set("222222", for: .decoy))
+    precondition(access.set("333333", for: .duress))
+    var alternate = access.forAlternateProfile()
+    precondition(!alternate.has(.duress) && !alternate.has(.decoy))
+    precondition(alternate.check("111111", for: .app) == .retry(2))
+    precondition(alternate.check("222222", for: .app) == .ok)
+    precondition(access.check("333333", for: .app) == .retry(2))
+    precondition(access.check("333333", for: .app, atLockScreen: true) == .duress)
+    precondition(access.promoteAlternate() && !access.has(.duress))
+    precondition(access.check("111111", for: .app, atLockScreen: true) == .retry(2))
+    precondition(access.check("333333", for: .app, atLockScreen: true) == .ok)
+    precondition(access.check("222222", for: .app, atLockScreen: true) == .decoy)
+}
+testAlternatePINs()
+print("demo-alternate-ok")

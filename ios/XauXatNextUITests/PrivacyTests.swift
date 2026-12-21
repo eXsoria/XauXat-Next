@@ -27,4 +27,55 @@ final class PrivacyTests: XCTestCase {
         more.tap()
         XCTAssertTrue(app.buttons["Reativar som"].waitForExistence(timeout: 5))
     }
+
+    @MainActor
+    func testAlternateAndReplacement() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launch()
+        func tap(_ id: String) {
+            let item = app.buttons[id].firstMatch
+            XCTAssertTrue(item.waitForExistence(timeout: 12), id)
+            item.tap()
+        }
+        func enter(_ digits: String) {
+            for digit in digits { tap("pin.\(digit)") }
+        }
+        func setup(_ title: String, _ digits: String) {
+            tap(title)
+            enter(digits)
+            XCTAssertTrue(app.staticTexts["Confirma o PIN"].waitForExistence(timeout: 8))
+            enter(digits)
+            XCTAssertTrue(app.buttons["Alterar PIN da aplicação"].waitForExistence(timeout: 8))
+        }
+        func returnToApp(_ digits: String) {
+            XCUIDevice.shared.press(.home)
+            XCTAssertTrue(app.wait(for: .runningBackground, timeout: 10))
+            app.activate()
+            XCTAssertTrue(app.staticTexts["Introduz o PIN"].waitForExistence(timeout: 10))
+            enter(digits)
+        }
+        tap("enterDemo")
+        let reference = app.buttons["thread.ines"]
+        XCTAssertTrue(reference.waitForExistence(timeout: 12))
+        let settings = app.tabBars.buttons["Definições"]
+        if settings.exists { settings.tap() } else { tap("xauxat.tab.settings") }
+        tap("Privacidade e segurança")
+        setup("Bloqueio da aplicação", "123456")
+        setup("PIN alternativo", "234567")
+        setup("PIN de coação", "345678")
+        returnToApp("234567")
+        XCTAssertTrue(app.staticTexts["Sem resultados"].waitForExistence(timeout: 10))
+        XCTAssertFalse(reference.exists)
+        returnToApp("123456")
+        XCTAssertTrue(reference.waitForExistence(timeout: 10))
+        returnToApp("345678")
+        XCTAssertTrue(app.staticTexts["Sem resultados"].waitForExistence(timeout: 10))
+        XCTAssertFalse(reference.exists)
+        returnToApp("123456")
+        XCTAssertTrue(app.staticTexts["PIN incorreto. Tentativas restantes: 2."].waitForExistence(timeout: 10))
+        enter("345678")
+        XCTAssertTrue(app.staticTexts["Sem resultados"].waitForExistence(timeout: 10))
+        XCTAssertFalse(reference.exists)
+    }
 }
