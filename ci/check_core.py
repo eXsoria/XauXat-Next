@@ -7,14 +7,18 @@ import re
 import subprocess
 
 ROOT = Path(__file__).resolve().parents[1]
-LOCK_DIGEST = "29c62ac5f7c2f6092eb3cb3324d8f4a32abd6966d3762310c55b8b14a021c165"
+LOCK_DIGEST = "f075402ccf7e1579d81350f8be8fe0028f8288ae48e7b46722788484aefdd6b2"
 REGISTRY = "registry+https://github.com/rust-lang/crates.io-index"
 REGISTRY_PACKAGES = {
+    "aead", "aes", "aes-gcm", "block-buffer", "cipher", "cmov", "cpubits", "cpufeatures",
+    "crypto-common", "ctr", "ctutils", "ghash", "hybrid-array", "inout", "polyval",
+    "typenum", "universal-hash", "zeroize",
     "base64", "cfg-if", "getrandom", "itoa", "libc", "memchr", "proc-macro2",
     "quote", "r-efi", "serde", "serde_core", "serde_derive", "serde_json", "syn",
     "unicode-ident", "zmij",
 }
 BUILD_SCRIPTS = {
+    "cpufeatures",
     "getrandom", "libc", "proc-macro2", "quote", "serde", "serde_core", "serde_json", "zmij",
 }
 PACKAGES = {"xauxat-" + name: ROOT / "crates" / name
