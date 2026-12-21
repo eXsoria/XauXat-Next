@@ -1,0 +1,192 @@
+use super::{
+    Correlation, Error, INNER, MessageId, PublicKeyDer, Result, Session, check_queue, padded,
+    put_short,
+};
+
+/// Supported queue credentials. Never expose a private key to the codec.
+pub enum Authorization {
+    Ed25519([u8; 64]),
+    Authenticator([u8; 80]),
+}
+
+pub enum Command<'a> {
+    Ping,
+    /// Messaging queue, subscribe on creation, no notifications or short link.
+    New {
+        recipient_auth: &'a PublicKeyDer,
+        recipient_dh: &'a PublicKeyDer,
+        password: Option<&'a [u8]>,
+    },
+    Subscribe,
+    /// Acknowledge only after the recipient has durably saved the message.
+    Acknowledge(&'a MessageId),
+}
+
+pub enum SenderCommand<'a> {
+    SecureSender(&'a PublicKeyDer),
+    /// Already encrypted by the session layer. This is the inner sender
+    /// command, not the proxy envelope required to send to a remote router.
+    Send {
+        encrypted: &'a [u8],
+        notify: bool,
+    },
+}
+
+pub struct Request {
+    pub(super) session: std::sync::Arc<()>,
+    pub(super) correlation: Correlation,
+    pub(super) queue: Vec<u8>,
+    pub(super) kind: Kind,
+    encoded: Vec<u8>,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum Kind {
+    Ping,
+    New,
+    Subscribe,
+    Acknowledge,
+}
+
+impl Session {
+    /// Use a fresh random correlation ID per transmission. The callback
+    /// authorizes the bytes including the implied session binding.
+    pub fn request(
+        &self,
+        correlation: Correlation,
+        queue: &[u8],
+        command: Command<'_>,
+        authorize: impl FnOnce(&[u8]) -> Option<Authorization>,
+    ) -> Result<Request> {
+        if matches!(command, Command::New { .. } | Command::Ping) {
+            if !queue.is_empty() {
+                return Err(Error::InvalidCommand);
+            }
+        } else {
+            check_queue(queue)?;
+        }
+        let mut signed = Vec::new();
+        put_short(&mut signed, &self.binding)?;
+        let offset = signed.len();
+        put_short(&mut signed, &correlation)?;
+        put_short(&mut signed, queue)?;
+        let kind = match command {
+            Command::Ping => {
+                signed.extend(b"PING");
+                Kind::Ping
+            }
+            Command::New {
+                recipient_auth,
+                recipient_dh,
+                password,
+            } => {
+                signed.extend(b"NEW ");
+                put_short(&mut signed, recipient_auth)?;
+                put_short(&mut signed, recipient_dh)?;
+                if let Some(password) = password {
+                    if password.is_empty() {
+                        return Err(Error::InvalidCommand);
+                    }
+                    signed.push(b'1');
+                    put_short(&mut signed, password)?;
+                } else {
+                    signed.push(b'0');
+                }
+                signed.extend(b"S1M00");
+                Kind::New
+            }
+            Command::Subscribe => {
+                signed.extend(b"SUB");
+                Kind::Subscribe
+            }
+            Command::Acknowledge(id) => {
+                signed.extend(b"ACK ");
+                put_short(&mut signed, id)?;
+                Kind::Acknowledge
+            }
+        };
+        let encoded = authorization(&signed, offset, matches!(kind, Kind::Ping), authorize)?;
+        Ok(Request {
+            session: self.id.clone(),
+            correlation,
+            queue: queue.to_vec(),
+            kind,
+            encoded,
+        })
+    }
+}
+
+fn authorization(
+    signed: &[u8],
+    offset: usize,
+    ping: bool,
+    authorize: impl FnOnce(&[u8]) -> Option<Authorization>,
+) -> Result<Vec<u8>> {
+    let mut encoded = Vec::new();
+    if ping {
+        encoded.push(0);
+    } else {
+        match authorize(signed).ok_or(Error::Authentication)? {
+            Authorization::Ed25519(sig) => put_short(&mut encoded, &sig)?,
+            Authorization::Authenticator(auth) => put_short(&mut encoded, &auth)?,
+        }
+        // Absent optional service signature on authenticated v16+ commands.
+        encoded.push(b'0');
+    }
+    encoded.extend(&signed[offset..]);
+
+    Ok(encoded)
+}
+
+fn single(encoded: &[u8], size: usize) -> Result<Vec<u8>> {
+    let mut batch = vec![1];
+    batch.extend((encoded.len() as u16).to_be_bytes());
+    batch.extend(encoded);
+    padded(&batch, size)
+}
+
+impl Request {
+    /// Plaintext batch for authenticated transport encryption.
+    /// Never write these bytes directly to a socket.
+    pub fn inner_block(&self) -> Result<Vec<u8>> {
+        single(&self.encoded, INNER)
+    }
+}
+
+/// Payload to encrypt for PFWD with a fresh per-command key. Only use the
+/// destination session ID from a verified PKEY, never the local TLS binding.
+/// No sender command can become a regular transport block via Request.
+pub fn proxy_payload(
+    destination_session: &[u8],
+    correlation: Correlation,
+    queue: &[u8],
+    command: SenderCommand<'_>,
+    authorize: impl FnOnce(&[u8]) -> Option<Authorization>,
+) -> Result<Vec<u8>> {
+    check_queue(queue)?;
+    if destination_session.is_empty() {
+        return Err(Error::BindingMismatch);
+    }
+    let mut signed = Vec::new();
+    put_short(&mut signed, destination_session)?;
+    let offset = signed.len();
+    put_short(&mut signed, &correlation)?;
+    put_short(&mut signed, queue)?;
+    match command {
+        SenderCommand::SecureSender(key) => {
+            signed.extend(b"SKEY ");
+            put_short(&mut signed, key)?;
+        }
+        SenderCommand::Send { encrypted, notify } => {
+            if encrypted.is_empty() {
+                return Err(Error::InvalidCommand);
+            }
+            if encrypted.len() > 16048 {
+                return Err(Error::TooLarge);
+            }
+            signed.extend(if notify { b"SEND T " } else { b"SEND F " });
+            signed.extend(encrypted);
+        }
+    }
+    single(&authorization(&signed, offset, false, authorize)?, 16226)
+}
