@@ -7,6 +7,7 @@ use crate::{
     private_session::{Body, Offer, Proposal, Session},
 };
 use base64::{Engine, engine::general_purpose::URL_SAFE};
+pub mod durable;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use xauxat_domain::invitation::{self, Invitation};

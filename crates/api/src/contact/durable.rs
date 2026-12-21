@@ -1,0 +1,389 @@
+//! Single-writer contact checkpoints. Every change reloads the committed
+//! image into a disposable stage. No network bytes escape a failed change.
+use super::{Contact, Reference, agent, checked_name};
+use crate::{
+    chat,
+    delivery::{
+        self, Checkpoint, Ledger, MessageId, Outcome, ReadFailure, Receipt, State, WriteFailure,
+        files::{FileCheckpoint, Protection, ProtectionFailure, Scope},
+    },
+    history::HistoryCipher,
+    private_session::Session,
+};
+use sha2::{Digest, Sha256};
+use std::{cell::RefCell, path::Path, rc::Rc};
+use zeroize::Zeroizing;
+type Secret = Zeroizing<Vec<u8>>;
+type Buffer = Rc<RefCell<Secret>>;
+const MAGIC: &[u8] = b"XDC1";
+const SIZE: usize = 15985;
+const MAX_PENDING: usize = 8;
+const MAX_SEEN: usize = delivery::LIMIT * 2;
+#[derive(Debug, PartialEq, Eq)]
+pub enum Failure {
+    Unavailable,
+    /// The current file may contain the operation. Reopen and inspect before retry.
+    Indeterminate,
+    Invalid,
+    Full,
+    Rejected,
+    Stale,
+}
+type Result<T> = std::result::Result<T, Failure>;
+impl From<delivery::Error> for Failure {
+    fn from(e: delivery::Error) -> Self {
+        match e {
+            delivery::Error::Full => Self::Full,
+            _ => Self::Invalid,
+        }
+    }
+}
+pub struct Row {
+    pub id: MessageId,
+    pub state: Option<State>,
+    pub text: String,
+}
+struct Packet {
+    id: Option<MessageId>,
+    bytes: Vec<u8>,
+}
+struct StateData {
+    peer: Contact,
+    pending: Vec<Packet>,
+    sent: Vec<(MessageId, Reference)>,
+    seen: Vec<[u8; 32]>,
+}
+fn take<const N: usize>(data: &mut &[u8]) -> Result<[u8; N]> {
+    data.split_off(..N)
+        .ok_or(Failure::Invalid)?
+        .try_into()
+        .map_err(|_| Failure::Invalid)
+}
+fn reference(data: &mut &[u8]) -> Result<Reference> {
+    Reference::from_stored(i64::from_be_bytes(take(data)?), take(data)?)
+        .map_err(|_| Failure::Invalid)
+}
+fn put_ref(buf: &mut Vec<u8>, r: Reference) {
+    buf.extend(r.sequence().to_be_bytes());
+    buf.extend(r.digest());
+}
+fn count(data: &mut &[u8], max: usize) -> Result<usize> {
+    let n = usize::from(u16::from_be_bytes(take(data)?));
+    if n > max {
+        Err(Failure::Invalid)
+    } else {
+        Ok(n)
+    }
+}
+impl StateData {
+    fn save(&self) -> Result<Secret> {
+        if self.pending.len() > MAX_PENDING
+            || self.sent.len() > delivery::LIMIT
+            || self.seen.len() > MAX_SEEN
+        {
+            return Err(Failure::Full);
+        }
+        let mut out = Zeroizing::new(Vec::with_capacity(
+            6000 + self.pending.len() * (SIZE + 17) + self.sent.len() * 56 + self.seen.len() * 32,
+        ));
+        out.extend(MAGIC);
+        self.peer
+            .session
+            .checkpoint(&mut out)
+            .map_err(|_| Failure::Invalid)?;
+        put_ref(&mut out, self.peer.sent);
+        put_ref(&mut out, self.peer.received);
+        out.extend((self.peer.name.len() as u16).to_be_bytes());
+        out.extend(self.peer.name.as_bytes());
+        out.extend((self.sent.len() as u16).to_be_bytes());
+        for (id, r) in &self.sent {
+            out.extend(id.0);
+            put_ref(&mut out, *r)
+        }
+        out.extend((self.seen.len() as u16).to_be_bytes());
+        for hash in &self.seen {
+            out.extend(hash)
+        }
+        out.extend((self.pending.len() as u16).to_be_bytes());
+        for p in &self.pending {
+            if p.bytes.len() != SIZE {
+                return Err(Failure::Invalid);
+            }
+            out.push(p.id.is_some() as u8);
+            if let Some(id) = p.id {
+                out.extend(id.0)
+            }
+            out.extend(&p.bytes)
+        }
+        Ok(out)
+    }
+    fn read(bytes: &[u8]) -> Result<Self> {
+        let mut d = bytes.strip_prefix(MAGIC).ok_or(Failure::Invalid)?;
+        let session = Session::restore(&mut d).map_err(|_| Failure::Invalid)?;
+        let sent = reference(&mut d)?;
+        let received = reference(&mut d)?;
+        let len = count(&mut d, 128)?;
+        let name = std::str::from_utf8(d.split_off(..len).ok_or(Failure::Invalid)?)
+            .map_err(|_| Failure::Invalid)?
+            .to_string();
+        checked_name(&name).map_err(|_| Failure::Invalid)?;
+        let peer = Contact {
+            session,
+            sent,
+            received,
+            name,
+        };
+        let mut sent = vec![];
+        for _ in 0..count(&mut d, delivery::LIMIT)? {
+            sent.push((MessageId(take(&mut d)?), reference(&mut d)?))
+        }
+        let mut seen = vec![];
+        for _ in 0..count(&mut d, MAX_SEEN)? {
+            seen.push(take(&mut d)?)
+        }
+        let mut pending = vec![];
+        for _ in 0..count(&mut d, MAX_PENDING)? {
+            let id = match take::<1>(&mut d)? {
+                [0] => None,
+                [1] => Some(MessageId(take(&mut d)?)),
+                _ => return Err(Failure::Invalid),
+            };
+            let bytes = d.split_off(..SIZE).ok_or(Failure::Invalid)?.to_vec();
+            pending.push(Packet { id, bytes })
+        }
+        if !d.is_empty() {
+            return Err(Failure::Invalid);
+        }
+        Ok(Self {
+            peer,
+            sent,
+            seen,
+            pending,
+        })
+    }
+}
+
+// FileCheckpoint validates the ledger independently on both load and save.
+// Bind an extra domain label so a standalone history cannot become a session.
+struct Combined {
+    cipher: HistoryCipher,
+    state: Buffer,
+}
+fn context(scope: &[u8]) -> Vec<u8> {
+    [b"contact/v1/".as_slice(), scope].concat()
+}
+impl Protection for Combined {
+    fn seal(
+        &mut self,
+        scope: &[u8],
+        ledger: &[u8],
+    ) -> std::result::Result<Vec<u8>, ProtectionFailure> {
+        let state = self.state.borrow();
+        let mut plain = Zeroizing::new(Vec::with_capacity(4 + state.len() + ledger.len()));
+        plain.extend((state.len() as u32).to_be_bytes());
+        plain.extend_from_slice(&state);
+        plain.extend(ledger);
+        self.cipher.seal(&context(scope), &plain)
+    }
+    fn open(
+        &mut self,
+        scope: &[u8],
+        bytes: &[u8],
+    ) -> std::result::Result<Vec<u8>, ProtectionFailure> {
+        let plain = Zeroizing::new(self.cipher.open(&context(scope), bytes)?);
+        let mut d = plain.as_slice();
+        let n = u32::from_be_bytes(take(&mut d).map_err(|_| ProtectionFailure)?) as usize;
+        let stage = d.split_off(..n).ok_or(ProtectionFailure)?;
+        *self.state.borrow_mut() = Zeroizing::new(stage.to_vec());
+        Ok(d.to_vec())
+    }
+}
+struct Scratch(Buffer);
+impl Checkpoint for Scratch {
+    fn load(&mut self) -> std::result::Result<Option<Vec<u8>>, ReadFailure> {
+        Ok(Some(self.0.borrow().to_vec()))
+    }
+    fn replace(&mut self, b: &[u8]) -> std::result::Result<(), WriteFailure> {
+        *self.0.borrow_mut() = Zeroizing::new(b.to_vec());
+        Ok(())
+    }
+}
+pub struct Thread {
+    file: FileCheckpoint<Combined>,
+    state: Buffer,
+}
+impl Thread {
+    pub fn create(
+        path: &Path,
+        scope: Scope,
+        cipher: HistoryCipher,
+        slot: &mut Option<Contact>,
+    ) -> Result<Self> {
+        let data = StateData {
+            peer: slot.take().ok_or(Failure::Stale)?,
+            sent: vec![],
+            pending: vec![],
+            seen: vec![],
+        };
+        let saved = data.save();
+        *slot = Some(data.peer);
+        let state = Rc::new(RefCell::new(saved?));
+        let file = match FileCheckpoint::create(
+            path,
+            scope,
+            Combined {
+                cipher,
+                state: state.clone(),
+            },
+        ) {
+            Ok(file) => file,
+            Err(delivery::files::FileError::Indeterminate) => {
+                *slot = None;
+                return Err(Failure::Indeterminate);
+            }
+            Err(_) => return Err(Failure::Unavailable),
+        };
+        *slot = None;
+        Ok(Self { file, state })
+    }
+    pub fn reopen(path: &Path, scope: Scope, cipher: HistoryCipher) -> Result<Self> {
+        let state = Rc::new(RefCell::new(Zeroizing::new(vec![])));
+        let file = FileCheckpoint::existing(
+            path,
+            scope,
+            Combined {
+                cipher,
+                state: state.clone(),
+            },
+        )
+        .map_err(|_| Failure::Unavailable)?;
+        let mut thread = Self { file, state };
+        thread.run(false, |_, _| Ok(()))?;
+        Ok(thread)
+    }
+    fn run<T>(
+        &mut self,
+        write: bool,
+        op: impl FnOnce(&mut StateData, &mut Ledger<Scratch>) -> Result<T>,
+    ) -> Result<T> {
+        let bytes = self
+            .file
+            .load()
+            .map_err(|_| Failure::Unavailable)?
+            .ok_or(Failure::Unavailable)?;
+        let buffer = Rc::new(RefCell::new(Zeroizing::new(bytes)));
+        let mut ledger = Ledger::open(Scratch(buffer.clone()))?;
+        let mut state = StateData::read(&self.state.borrow())?;
+        let result = op(&mut state, &mut ledger)?;
+        if write {
+            // Reserve enough room for both full reference tables and all
+            // pending packets, even if the user fills the ledger offline.
+            if buffer.borrow().len() > delivery::MAX_SNAPSHOT_BYTES - 180_000 {
+                return Err(Failure::Full);
+            }
+            *self.state.borrow_mut() = state.save()?;
+            self.file.replace(&buffer.borrow()).map_err(|e| match e {
+                WriteFailure::Indeterminate => Failure::Indeterminate,
+                WriteFailure::Unchanged => Failure::Unavailable,
+            })?;
+        }
+        Ok(result)
+    }
+    pub fn history(&mut self) -> Result<Vec<Row>> {
+        self.run(false, |_, l| {
+            Ok(l.history()?
+                .map(|m| Row {
+                    id: m.id,
+                    state: m.state,
+                    text: m.text.to_owned(),
+                })
+                .collect())
+        })
+    }
+    pub fn enqueue(&mut self, text: &str) -> Result<MessageId> {
+        self.run(true, |_, l| {
+            chat::enqueue(l, text).map_err(|e| match e {
+                chat::ChatError::Storage(delivery::Error::Full) => Failure::Full,
+                _ => Failure::Invalid,
+            })
+        })
+    }
+    /// Stop-and-wait in each direction. Re-read identical ciphertext after
+    /// timeout or restart until the destination actually accepts this frame.
+    pub fn next_packet(&mut self) -> Result<Option<Vec<u8>>> {
+        let existing = self.run(false, |s, _| Ok(s.pending.first().map(|p| p.bytes.clone())))?;
+        if existing.is_some() {
+            return Ok(existing);
+        }
+        let id = self.run(false, |_, l| {
+            Ok(l.outgoing()?
+                .find(|(_, s)| *s == State::Queued)
+                .map(|p| p.0))
+        })?;
+        let Some(id) = id else { return Ok(None) };
+        self.run(true, |s, l| {
+            let d = chat::prepare(l, id).map_err(|_| Failure::Invalid)?;
+            let (r, bytes) = s.peer.text(&d).map_err(|_| Failure::Rejected)?;
+            s.sent.push((id, r));
+            s.pending.push(Packet {
+                id: Some(id),
+                bytes: bytes.clone(),
+            });
+            Ok(Some(bytes))
+        })
+    }
+    /// Call only after a correlated, authenticated destination OK via relay.
+    pub fn accepted(&mut self, packet: &[u8]) -> Result<()> {
+        self.run(true, |s, l| {
+            let p = s
+                .pending
+                .first()
+                .filter(|p| p.bytes == packet)
+                .ok_or(Failure::Stale)?;
+            if let Some(id) = p.id {
+                let attempt = l.pending_confirmation(id)?;
+                l.finish(&attempt, Outcome::Accepted)?;
+            }
+            s.pending.remove(0);
+            Ok(())
+        })
+    }
+    /// Only an Ok result permits an SMP ACK. False is durable redelivery.
+    pub fn receive(&mut self, packet: &[u8]) -> Result<bool> {
+        if packet.len() != SIZE {
+            return Err(Failure::Rejected);
+        }
+        let hash: [u8; 32] = Sha256::digest(packet).into();
+        self.run(true, |s, l| {
+            if s.seen.contains(&hash) {
+                return Ok(false);
+            }
+            let incoming = s.peer.receive(packet).map_err(|_| Failure::Rejected)?;
+            match incoming.content {
+                agent::Content::Text(t) => {
+                    l.receive_text(t.id(), t.text())?;
+                    let bytes = s
+                        .peer
+                        .receipt(incoming.reference)
+                        .map_err(|_| Failure::Rejected)?;
+                    s.pending.push(Packet { id: None, bytes });
+                }
+                agent::Content::Receipts(list) => {
+                    for r in list {
+                        let id = s
+                            .sent
+                            .iter()
+                            .find(|(_, reference)| *reference == r)
+                            .ok_or(Failure::Rejected)?
+                            .0;
+                        l.receipt(id, Receipt::Delivered)?;
+                        s.pending.retain(|p| p.id != Some(id));
+                    }
+                }
+                agent::Content::Hello => return Err(Failure::Rejected),
+            }
+            s.seen.push(hash);
+            Ok(true)
+        })
+    }
+}

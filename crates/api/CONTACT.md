@@ -10,3 +10,13 @@ P04 e P05. O motor suporta um convite completo com uma fila de mensagens SMP v4,
 Os envelopes devolvidos ainda precisam da camada ClientMsg, do transporte e da política Tor. Os testes cobrem dois motores no mesmo processo, em memória. Faltam persistência da sessão, integração com o iOS e interoperabilidade externa.
 
 Referência fixada em [SimpleX Agent](https://github.com/simplex-chat/simplexmq/blob/30d3edf0e272c2da0af64f83dce9b7d53a5f1eb2/src/Simplex/Messaging/Agent.hs#L4420-L4484) e [representação dos envelopes](https://github.com/simplex-chat/simplexmq/blob/30d3edf0e272c2da0af64f83dce9b7d53a5f1eb2/src/Simplex/Messaging/Agent/Protocol.hs#L896-L966). Implementação em Rust sem incorporar código do cliente oficial.
+
+## Retoma após o emparelhamento
+
+`contact::durable::Thread` guarda uma conversa estabelecida numa pasta exclusiva com uma chave própria do Keychain. O estado da sessão, as referências, o histórico, os identificadores de pacotes processados e os envelopes cifrados pendentes são autenticados e publicados na mesma substituição atómica. O limite do ficheiro reserva 180 000 bytes para os metadados e até oito pacotes pendentes. Se a fila de recibos encher, escoar a saída antes de retomar a receção.
+
+- `enqueue` guarda texto local. `next_packet` prepara uma vez e volta a fornecer os mesmos bytes após reinício. O adaptador SMP aplica a caixa exterior com nonce novo a cada tentativa.
+- `accepted` exige o pacote original e o OK correlacionado do destino. Apenas um recibo autenticado para a referência completa indica entrega.
+- `receive` permite ACK do servidor apenas em caso de sucesso. Um duplicado já gravado devolve falso. Uma falha de escrita obriga a manter a mensagem no servidor e a reabrir em caso de resultado incerto.
+
+Este formato interno ainda não inclui credenciais das filas nem convites pendentes. Nunca restaurar uma cópia antiga da sessão. Excluir a pasta de backups. Faltam o acesso móvel e os ensaios em rede.
