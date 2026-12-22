@@ -50,7 +50,7 @@ struct XauNewChat: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var scheme
     @Environment(\.scenePhase) private var scene
-    private enum Section: Hashable { case menu, scan, create }
+    private enum Section: Hashable { case menu, connect, scan, create }
     @State private var section: Section
     @State private var unavailable = false
     @State private var candidate: String?
@@ -144,7 +144,7 @@ struct XauNewChat: View {
     private var menu: some View {
         ScrollView {
             XauXatSettingsCard(palette: palette) {
-                Button { section = .scan } label: {
+                Button { section = .connect } label: {
                     XauXatSettingsRow(palette: palette, symbol: "bubble.left", title: "Nova conversa",
                                       value: "Conversa privada")
                 }
@@ -173,15 +173,18 @@ struct XauNewChat: View {
 
     private var invitation: some View {
         VStack(alignment: .leading) {
-            Picker("Nova conversa", selection: $section) {
+            Picker("Nova conversa", selection: Binding(
+                get: { section == .connect ? Section.scan : section },
+                set: { section = $0 }
+            )) {
                 Label("Criar código QR", systemImage: "qrcode").tag(Section.create)
                 Label("Ler código QR", systemImage: "qrcode.viewfinder").tag(Section.scan)
             }
             .pickerStyle(.segmented)
             .disabled(chat.busy)
             .padding()
-            if section == .scan {
-                XauInviteReader { raw in
+            if section != .create {
+                XauInviteReader(startsCamera: section == .scan) { raw in
                     if checked(raw) != nil { candidate = raw }
                 }
             } else {
