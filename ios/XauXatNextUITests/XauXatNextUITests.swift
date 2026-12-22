@@ -90,36 +90,5 @@ final class XauXatNextUITests: XCTestCase {
         app.launch()
         unlock()
         XCTAssertTrue(app.staticTexts["Sem conversas"].waitForExistence(timeout: 10))
-        #if targetEnvironment(simulator) && XAU_QR_TEST
-        // Only CI's disposable simulator has a known first photo. Use the
-        // actual system picker and stop before sending a contact request.
-        tap("Ler código QR")
-        tap("invite.photo")
-        let photo = app.images.matching(NSPredicate(
-            format: "label BEGINSWITH[c] 'Photo,' OR label BEGINSWITH[c] 'Foto,' OR label BEGINSWITH[c] 'Fotografia,'"
-        )).firstMatch
-        XCTAssertTrue(photo.waitForExistence(timeout: 40))
-        // PHPicker exposes its remote grid thumbnails as AX images, but
-        // the containing grid handles touches. Tap the visible thumbnail's
-        // centre using the app, without hard-coding a device or grid layout.
-        let frame = photo.frame
-        let viewport = app.frame
-        XCTAssertGreaterThan(frame.width, 0)
-        XCTAssertGreaterThan(frame.height, 0)
-        XCTAssertTrue(viewport.contains(frame))
-        app.coordinate(withNormalizedOffset: .zero)
-            .withOffset(CGVector(dx: frame.midX - viewport.minX, dy: frame.midY - viewport.minY))
-            .tap()
-        XCTAssertTrue(app.buttons["contact.confirm"].waitForExistence(timeout: 40))
-        XCTAssertEqual(app.state, .runningForeground)
-        let confirmation = XCTAttachment(screenshot: app.screenshot())
-        confirmation.name = "QR-import-confirmation"
-        confirmation.lifetime = .keepAlways
-        add(confirmation)
-        tap("Ler outro código QR")
-        XCTAssertTrue(app.buttons["invite.photo"].waitForExistence(timeout: 10))
-        tap("Fechar")
-        XCTAssertTrue(app.staticTexts["Sem conversas"].waitForExistence(timeout: 10))
-        #endif
     }
 }

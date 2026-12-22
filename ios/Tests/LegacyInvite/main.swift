@@ -42,22 +42,6 @@ for link in [short, direct, full] {
 let next = try XauLegacyInvite.unwrap(raw)
 precondition(next == raw)
 #if canImport(CoreImage)
-import ImageIO
-
-// Only the disposable simulator is seeded. This signed fixture uses an
-// unreachable .invalid destination and must never be submitted to a relay.
-if let output = ProcessInfo.processInfo.environment["XAU_SIMULATOR_QR"] {
-    let url = URL(fileURLWithPath: output)
-    guard let qr = XauInviteQR.render(signed([short])),
-          let sink = CGImageDestinationCreateWithURL(url as CFURL, "public.png" as CFString, 1, nil) else {
-        fatalError("Cannot create synthetic invitation")
-    }
-    CGImageDestinationAddImage(sink, qr, nil)
-    precondition(CGImageDestinationFinalize(sink))
-    let selected = try XauLegacyInvite.unwrap(XauInviteQR.readImage(at: url))
-    precondition(selected == short)
-}
-
 let publicShape = short.replacingOccurrences(of: "smp8.invalid", with: "smp8.simplex.im") + "?p=5223&c=1"
 let code = signed([publicShape])
 guard let image = XauInviteQR.render(code) else { fatalError("signed QR rendering failed") }

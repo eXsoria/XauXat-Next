@@ -1,7 +1,46 @@
+import UIKit
+import UniformTypeIdentifiers
 import XCTest
 @testable import XauXatNext
 
 final class QRPhotoSelectionTests: XCTestCase {
+
+    // Use the original test sender and a real file provider. No library
+    // permission, network access or synthetic selection in the app.
+    @MainActor
+    func testImportSignedLegacyQRFromImageProvider() async throws {
+        let link = "https://smp8.invalid/i#AAECAwQFBgcICQoLDA0ODxAREhMUFRYX/AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8"
+        let signed = try XCTUnwrap(xauXatSignedContactInviteLink(links: [link], expiresAt: nil))
+        let image = try XCTUnwrap(XauInviteQR.render(signed))
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".png")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try XCTUnwrap(UIImage(cgImage: image).pngData()).write(to: url)
+
+        var photo = XauQRPhotoSelection()
+        let ticket = try XCTUnwrap(photo.begin())
+        let provider = NSItemProvider()
+        provider.registerFileRepresentation(forTypeIdentifier: UTType.png.identifier,
+                                            fileOptions: [], visibility: .all) { completion in
+            DispatchQueue.global().async { completion(url, false, nil) }
+            return nil
+        }
+        photo.pick(provider, for: ticket)
+        XCTAssertNil(photo.takeProvider())
+        photo.dismissed()
+        let selected = try XCTUnwrap(photo.takeProvider())
+        let loaded = expectation(description: "Signed invite decoded on iOS")
+        loaded.assertForOverFulfill = true
+        let progress = XauInviteReader.load(selected) { result in
+            XCTAssertTrue(Thread.isMainThread)
+            XCTAssertEqual(result, .success(signed))
+            XCTAssertEqual(try? XauLegacyInvite.unwrap(result.get()), link)
+            loaded.fulfill()
+        }
+        await fulfillment(of: [loaded], timeout: 20)
+        withExtendedLifetime(progress) {}
+        XCTAssertNil(photo.takeProvider())
+    }
+
     func testOneSelectionDeliveredOnceAfterDismissal() throws {
         var photo = XauQRPhotoSelection()
         let ticket = try XCTUnwrap(photo.begin())
