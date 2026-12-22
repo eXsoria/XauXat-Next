@@ -13,7 +13,18 @@ final class PairedConversation: NSObject, ObservableObject {
     @Published private(set) var sendingIssue = false
     @Published private(set) var receivingIssue = false
     @Published private(set) var notice: String?
-    @Published var draft = ""
+    @Published private var input = ConversationInput()
+    var draft: String {
+        get { input.text }
+        set { input.text = newValue }
+    }
+    var hasRejectedDraft: Bool { input.rejected != nil }
+
+    func resolveRejectedDraft(keep: Bool) {
+        guard stage == .ready, foreground else { return }
+        input.resolveRejection(keep: keep)
+        notice = nil
+    }
     @Published var name = ""
     @Published var invitation = ""
     @Published var ageConfirmed = false
@@ -67,8 +78,7 @@ final class PairedConversation: NSObject, ObservableObject {
     }
 
     var canSend: Bool {
-        stage == .ready && snapshot?.phase == .active && !busy &&
-        !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        stage == .ready && snapshot?.phase == .active && !busy && input.canSubmit
     }
 
     var validName: Bool {
@@ -98,7 +108,7 @@ final class PairedConversation: NSObject, ObservableObject {
         sendingIssue = false
         receivingIssue = false
         snapshot = nil
-        draft = ""
+        input = ConversationInput()
         invitation = ""
         ageConfirmed = false
         name = ""
@@ -218,30 +228,38 @@ final class PairedConversation: NSObject, ObservableObject {
         await mutate(["op": "confirm", "name": name])
     }
 
-    func enqueue() async {
-        guard canSend else { return }
-        await mutate(["op": "enqueue", "text": draft])
+    func enqueue() {
+        guard canSend, foreground, let submitted = input.submit() else { return }
+        let generation = token
+        Task { @MainActor in
+            guard token == generation else { return }
+            let saved = await mutate(["op": "enqueue", "text": submitted])
+            // A lock or uncertain write rotates the token and clears all text.
+            guard token == generation else { return }
+            input.complete(rejecting: saved ? nil : submitted)
+        }
     }
 
-    private func mutate(_ command: [String: String]) async {
-        guard let engine = engine, stage == .ready, !busy, foreground else { return }
+    @discardableResult
+    private func mutate(_ command: [String: String]) async -> Bool {
+        guard let engine = engine, stage == .ready, !busy, foreground else { return false }
         busy = true
+        defer { if self.engine === engine { busy = false } }
         notice = nil
         let lane = command["op"] == "enqueue" ? local : outbox
         do {
             _ = try await lane.run { try engine.perform(command) }
-            guard self.engine === engine, foreground else { return }
-            draft = ""
+            guard self.engine === engine, foreground else { return true }
             invitation = ""
             name = ""
             requestFlush = true
             do { try await refresh(engine) }
             catch {
                 if self.engine === engine { fail(.uncertain) }
-                return
             }
+            return true
         } catch {
-            guard self.engine === engine else { return }
+            guard self.engine === engine else { return false }
             switch error as? PairedFailure {
             case .invalid:
                 notice = command["op"] == "enqueue" ? "Verifica o tamanho da mensagem." :
@@ -256,7 +274,7 @@ final class PairedConversation: NSObject, ObservableObject {
                 fail(.uncertain)
             }
         }
-        if self.engine === engine { busy = false }
+        return false
     }
 
     private func refresh(_ engine: PairedEngine) async throws {
