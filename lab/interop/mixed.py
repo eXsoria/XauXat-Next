@@ -110,6 +110,29 @@ async def exercise_edit(peer, device, target, item_id):
     print("Edit retained original row after restart, next message and receipt OK")
 
 
+async def exercise_compressed_text(peer, device, target):
+    """Chat v8 peers can also compress a long message after the handshake."""
+    incoming = "Lima-08 " + "Olá! " * 2330
+    assert 13_380 < len(incoming.encode()) < 15_000
+    assert (await peer.command("@Porto " + incoming))["type"] == "newChatItems"
+    for _ in range(8):
+        device.call("poll")
+        if (incoming, 0) in device.rows():
+            break
+    device.close()
+    device.open()
+    assert device.rows().count((incoming, 0)) == 1
+    assert device.call("flush") == 1
+    await reference_status(peer, target, incoming, "directSnd", {"sndRcvd"})
+    assert (await peer.command("@Porto Lima-09"))["type"] == "newChatItems"
+    for _ in range(8):
+        device.call("poll")
+        if ("Lima-09", 0) in device.rows():
+            break
+    assert device.rows()[-2:] == [(incoming, 0), ("Lima-09", 0)]
+    print("Compressed direct text, restart, delivery receipt and next message OK")
+
+
 async def exercise_offline(peer, device, target):
     # Keep well below the uncompressed limit, exercise exact UTF-8 bytes.
     sample = "Ação, avó, coração, São João 👋🏽 🇵🇹 " * 120
@@ -272,6 +295,8 @@ async def run(root, library, invitation, reference):
             assert isinstance(target, int) and target > 0
             await exercise_offline(a, b, target)
             await exercise_edit(a, b, target, reply["chatItems"][0]["chatItem"]["meta"]["itemId"])
+            if invitation == "short-avatar":
+                await exercise_compressed_text(a, b, target)
             for listener in [client, *forward]:
                 listener.check()
             assert client.used.is_set() and all(s.used.is_set() for s in forward)

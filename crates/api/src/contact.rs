@@ -110,6 +110,8 @@ pub(crate) fn checked_name(s: &str) -> Result<&str> {
 }
 fn profile(name: &str) -> Result<Vec<u8>> {
     let name = checked_name(name)?;
+    // Chat v8 lets the inviter compress a photo that exceeds the hybrid
+    // confirmation budget. Chat v9 would also negotiate direct batches.
     serde_json::to_vec(&serde_json::json!({"v":"1-8","event":"x.info","params":{"profile":{"displayName":name,"fullName":""}}})).map_err(|_|Error::Invalid)
 }
 fn read_profile(data: &[u8]) -> Result<String> {
@@ -128,7 +130,10 @@ fn read_profile(data: &[u8]) -> Result<String> {
         #[serde(rename = "displayName")]
         name: String,
     }
-    let info: Info = serde_json::from_slice(data).map_err(|_| Error::Invalid)?;
+    let json = crate::compressed::Body::Info
+        .decode(data)
+        .map_err(|_| Error::Invalid)?;
+    let info: Info = serde_json::from_slice(&json).map_err(|_| Error::Invalid)?;
     if info.event != "x.info" || crate::chat::version(&info.v).is_err() {
         return Err(Error::Unsupported);
     }

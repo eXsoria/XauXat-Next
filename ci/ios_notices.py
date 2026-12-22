@@ -10,9 +10,9 @@ from check_core import ROOT, check_lock, check_packages
 
 
 TOOLCHAIN = "+1.100.1"
-GRAPH_DIGEST = "a599979f19dff0d61e3e3f057a9d034ba1dcd38fde372d7b14eef4b883cd65ff"
+GRAPH_DIGEST = "dfcc74ea8b7b00a97e241af11a4f7fd47f9837f3a80e0ae3ea5ca9a61bed056b"
 LICENSES = ("LICENSE", "LICENSE-APACHE", "LICENSE-BSD", "LICENSE-MIT", "LICENSE-UNICODE",
-            "COPYRIGHT", "COPYING", "UNLICENSE", "NOTICE")
+            "COPYRIGHT", "COPYING", "UNLICENSE", "NOTICE", "LICENSE.txt")
 
 
 def read(path):

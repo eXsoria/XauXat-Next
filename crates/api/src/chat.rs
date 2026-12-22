@@ -146,7 +146,7 @@ pub(crate) fn version(v: &str) -> Result<(), TextError> {
     }
     // The pinned 7.1.10 peer advertises 9-22 even for single JSON
     // profile and direct text events. Recognise that exact envelope on
-    // receive only. Never advertise batch or compression capabilities.
+    // receive only. Chat v8 supports single compressed envelopes, not batches.
     if min != 1 && (min, max) != (9, 22) {
         return Err(TextError::Unsupported);
     }
@@ -187,7 +187,7 @@ fn encode_id(id: MessageId) -> Result<String, TextError> {
 }
 
 fn validate(text: &str) -> Result<(), TextError> {
-    if text.len() > MAX_BODY {
+    if text.len() > crate::compressed::MAX_MESSAGE {
         return Err(TextError::TooLarge);
     }
     if text.trim().is_empty() {
@@ -230,7 +230,7 @@ pub(crate) fn is_control(bytes: &[u8]) -> bool {
         #[serde(rename = "displayName")]
         name: String,
     }
-    if bytes.len() > MAX_BODY {
+    if bytes.len() > crate::compressed::MAX_MESSAGE {
         return false;
     }
     let Ok(env) = object::<Envelope<Box<RawValue>>>(bytes) else {
@@ -349,7 +349,8 @@ impl DirectText {
     }
 
     pub fn decode_authenticated(bytes: &[u8]) -> Result<Self, TextError> {
-        match TextEvent::decode_authenticated(bytes)? {
+        let json = crate::compressed::Body::Message.decode(bytes)?;
+        match TextEvent::from_json(&json)? {
             TextEvent::New(message) => Ok(message),
             TextEvent::Edit { .. } => Err(TextError::Unsupported),
         }
@@ -357,8 +358,8 @@ impl DirectText {
 }
 
 impl TextEvent {
-    pub(crate) fn decode_authenticated(bytes: &[u8]) -> Result<Self, TextError> {
-        if bytes.len() > MAX_BODY {
+    pub(crate) fn from_json(bytes: &[u8]) -> Result<Self, TextError> {
+        if bytes.len() > crate::compressed::MAX_MESSAGE {
             return Err(TextError::TooLarge);
         }
         let env: Envelope<Box<RawValue>> = object(bytes)?;

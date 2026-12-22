@@ -203,11 +203,19 @@ pub fn decode_authenticated(bytes: &[u8], last: Option<Reference>) -> Result<Inc
     let order = classify(last, reference, previous);
     let content = match take::<1>(&mut input)?[0] {
         b'H' if input.is_empty() => Content::Hello,
-        b'M' if crate::chat::is_control(input) => Content::Control,
-        b'M' => match TextEvent::decode_authenticated(input).map_err(Error::InvalidText)? {
-            TextEvent::New(t) => Content::Text(t),
-            TextEvent::Edit { event, replacement } => Content::Edit { event, replacement },
-        },
+        b'M' => {
+            let json = crate::compressed::Body::Message
+                .decode(input)
+                .map_err(Error::InvalidText)?;
+            if crate::chat::is_control(&json) {
+                Content::Control
+            } else {
+                match TextEvent::from_json(&json).map_err(Error::InvalidText)? {
+                    TextEvent::New(t) => Content::Text(t),
+                    TextEvent::Edit { event, replacement } => Content::Edit { event, replacement },
+                }
+            }
+        }
         b'V' => Content::Receipts(read_receipts(input)?),
         _ => return Err(Error::Unsupported),
     };
