@@ -353,20 +353,7 @@ struct XauXatWelcomeView: View {
                             .foregroundStyle(palette.muted)
                     }
                     .fixedSize(horizontal: false, vertical: true)
-                    XauXatSettingsCard(palette: palette) {
-                        NotificationRow(palette: palette, title: "Imediatas", subtitle: "Ao receber cada mensagem", selected: false)
-                            .opacity(0.5)
-                        NotificationRow(palette: palette, title: "Periódicas", subtitle: "A intervalos regulares", selected: false)
-                            .opacity(0.5)
-                        Button { notificationsOff = true } label: {
-                            NotificationRow(palette: palette, title: "Desativado",
-                                            subtitle: "Abre o XauXat para receber mensagens",
-                                            selected: notificationsOff, showSeparator: false)
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityIdentifier("onboarding.off")
-                        .accessibilityAddTraits(notificationsOff ? .isSelected : [])
-                    }
+                    XauNotificationChoices(off: notificationsOff) { notificationsOff = true }
                     Text("As notificações push estão indisponíveis nesta versão. Escolhe «Desativado» para continuar.")
                         .font(.system(size: 13))
                         .foregroundStyle(palette.muted)
@@ -441,6 +428,42 @@ struct XauXatWelcomeView: View {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
             focusedField = .pin
         }
+    }
+}
+
+struct XauNotificationChoices: View {
+    @Environment(\.colorScheme) private var scheme
+    @State private var unavailable = false
+    let off: Bool
+    var chooseOff: (() -> Void)?
+
+    var body: some View {
+        let palette = XauXatPalette(scheme)
+        XauXatSettingsCard(palette: palette) {
+            if chooseOff == nil { offRow(palette, last: false) }
+            Button { unavailable = true } label: {
+                NotificationRow(palette: palette, title: "Imediatas", subtitle: "Ao receber cada mensagem", selected: false)
+            }
+            .accessibilityIdentifier("notifications.instant")
+            Button { unavailable = true } label: {
+                NotificationRow(palette: palette, title: "Periódicas", subtitle: "A intervalos regulares",
+                                selected: false, showSeparator: chooseOff != nil)
+            }
+            .accessibilityIdentifier("notifications.periodic")
+            if chooseOff != nil { offRow(palette, last: true) }
+        }
+        .buttonStyle(.plain)
+        .xauUnavailable($unavailable)
+    }
+
+    private func offRow(_ palette: XauXatPalette, last: Bool) -> some View {
+        Button { chooseOff?() } label: {
+            NotificationRow(palette: palette, title: "Desativado",
+                            subtitle: "Abre o XauXat para receber mensagens",
+                            selected: off, showSeparator: !last)
+        }
+        .accessibilityIdentifier(chooseOff == nil ? "notifications.off" : "onboarding.off")
+        .accessibilityAddTraits(off ? .isSelected : [])
     }
 }
 
