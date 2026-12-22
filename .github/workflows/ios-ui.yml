@@ -88,6 +88,18 @@ jobs:
           if [ -d "$RUNNER_TEMP/UI.xcresult" ]; then
             xcrun xcresulttool export attachments --path "$RUNNER_TEMP/UI.xcresult" --output-path "$RUNNER_TEMP/screens"
           fi
+      - name: Exigir prova da importação pelo seletor do iOS
+        run: |
+          python3 - "$RUNNER_TEMP/screens" <<'PY'
+          import json, sys
+          from pathlib import Path
+          root = Path(sys.argv[1])
+          tests = json.loads((root / "manifest.json").read_text())
+          if not any(a.get("suggestedHumanReadableName", "").startswith("QR-import-confirmation")
+                     and (root / a["exportedFileName"]).is_file()
+                     for test in tests for a in test.get("attachments", [])):
+              raise SystemExit("Missing photo picker confirmation screenshot")
+          PY
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         if: always()
         with:

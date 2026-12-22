@@ -99,7 +99,7 @@ final class XauXatNextUITests: XCTestCase {
         XCTAssertTrue(app.buttons["contact.confirm"].waitForExistence(timeout: 20))
         XCTAssertEqual(app.state, .runningForeground)
         let confirmation = XCTAttachment(screenshot: app.screenshot())
-        confirmation.name = "Convite de teste da fototeca"
+        confirmation.name = "QR-import-confirmation"
         confirmation.lifetime = .keepAlways
         add(confirmation)
         tap("Ler outro código QR")
