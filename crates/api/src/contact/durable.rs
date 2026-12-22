@@ -1,5 +1,7 @@
 //! Single-writer contact checkpoints. Every change reloads the committed
 //! image into a disposable stage. No network bytes escape a failed change.
+#[cfg(test)]
+mod edit_tests;
 mod pairing;
 use super::{Contact, Reference, agent, checked_name};
 use crate::{
@@ -401,6 +403,23 @@ impl Thread {
                         .receipt(incoming.reference)
                         .map_err(|_| Failure::Rejected)?;
                     s.pending.push(Packet { id: None, bytes });
+                }
+                agent::Content::Edit { event, replacement } => {
+                    // Track the chat event as well as the exact packet. A peer
+                    // retry in a new agent frame must not undo a later edit.
+                    let marker: [u8; 32] = Sha256::new()
+                        .chain_update(b"x.msg.update/v1/")
+                        .chain_update(event.0)
+                        .finalize()
+                        .into();
+                    if !s.seen.contains(&marker) {
+                        if !l.incoming()?.contains(&event) {
+                            l.edit_received_text(replacement.id(), replacement.text())?;
+                        }
+                        s.seen.push(marker);
+                    }
+                    // No delivery receipt for edits. Advance the authenticated
+                    // chain even for an unknown or outgoing-only target.
                 }
                 agent::Content::Receipts(list) => {
                     for r in list {

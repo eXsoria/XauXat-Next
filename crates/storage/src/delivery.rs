@@ -115,17 +115,24 @@ fn validate_text(text: &str) -> Result<(), Error> {
 }
 
 impl Snapshot {
-    fn append_body(&mut self, slot: Slot, text: &str) -> Result<(), Error> {
+    fn check_capacity(&self, slot: Slot, text: &str) -> Result<(), Error> {
         // A peer filling the inbox must not consume the local outbox allowance.
         let used: usize = self
             .history
             .iter()
-            .filter(|b| matches!(b.slot, Slot::Outgoing(_)) == matches!(slot, Slot::Outgoing(_)))
+            .filter(|b| {
+                b.slot != slot
+                    && matches!(b.slot, Slot::Outgoing(_)) == matches!(slot, Slot::Outgoing(_))
+            })
             .map(|b| b.text.len())
             .sum();
         if used + text.len() > MAX_DIRECTION_BYTES {
             return Err(Error::Full);
         }
+        Ok(())
+    }
+    fn append_body(&mut self, slot: Slot, text: &str) -> Result<(), Error> {
+        self.check_capacity(slot, text)?;
         self.history.push(Body {
             slot,
             text: Arc::from(text),
@@ -346,6 +353,28 @@ impl<C: Checkpoint> Ledger<C> {
     pub fn receive_text(&mut self, id: MessageId, text: &str) -> Result<bool, Error> {
         validate_text(text)?;
         self.accept(id, Some(text))
+    }
+
+    /// Apply only an authenticated, in-order sender edit. Never synthesize a
+    /// missing original or select a local message with a matching identifier.
+    pub fn edit_received_text(&mut self, id: MessageId, text: &str) -> Result<bool, Error> {
+        validate_text(text)?;
+        let snapshot = self.current()?;
+        let Some(index) = snapshot.incoming.iter().position(|key| *key == id) else {
+            return Ok(false);
+        };
+        let slot = Slot::Incoming(index);
+        let Some(row) = snapshot.history.iter().position(|body| body.slot == slot) else {
+            return Ok(false);
+        };
+        if snapshot.history[row].text.as_ref() == text {
+            return Ok(false);
+        }
+        self.update(|s| {
+            s.check_capacity(slot, text)?;
+            s.history[row].text = Arc::from(text);
+            Ok(true)
+        })
     }
 
     fn accept(&mut self, id: MessageId, text: Option<&str>) -> Result<bool, Error> {
