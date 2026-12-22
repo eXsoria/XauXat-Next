@@ -1,7 +1,7 @@
 name: Convite do cliente de referência para o Next
 on:
   pull_request:
-    paths: ['crates/**', 'Cargo.*', 'lab/mobile/**', 'lab/interop/reference.py', 'lab/interop/mixed*.py', 'lab/interop/next_smp.*', '.github/workflows/mixed.yml']
+    paths: ['crates/**', 'Cargo.*', 'lab/mobile/**', 'lab/interop/reference.py', 'lab/interop/mixed.py', 'lab/interop/next_smp.*', '.github/workflows/mixed.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -24,10 +24,3 @@ jobs:
           cargo +1.100.1 build --locked --offline -p xauxat-api --features direct
       - name: Testar convite e mensagens nas duas direções
         run: bash lab/interop/next_smp.sh target/debug/libxauxat_api.so --mixed short
-      - name: Identify the failed stage in an isolated copy
-        if: failure()
-        run: |
-          copy=$(mktemp -d)
-          python3 -B lab/interop/mixed_trace.py "$copy"
-          cargo +1.100.1 build --manifest-path "$copy/Cargo.toml" --target-dir "$PWD/target" --frozen -p xauxat-api --features direct
-          bash lab/interop/next_smp.sh target/debug/libxauxat_api.so --mixed short
