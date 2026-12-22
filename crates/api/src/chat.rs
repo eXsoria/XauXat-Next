@@ -177,6 +177,34 @@ fn validate(text: &str) -> Result<(), TextError> {
     Ok(())
 }
 
+// The reference client sends this authenticated event on connection. We
+// never match contacts, retain the probe or disclose a matching identity.
+pub(crate) fn is_contact_probe(bytes: &[u8]) -> bool {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Probe {
+        probe: String,
+    }
+    if bytes.len() > MAX_BODY {
+        return false;
+    }
+    let Ok(env) = object::<Envelope<Box<RawValue>>>(bytes) else {
+        return false;
+    };
+    if env.event != "x.info.probe"
+        || decode_id(&env.id).is_err()
+        || version(env.v.as_deref().unwrap_or("1")).is_err()
+    {
+        return false;
+    }
+    let Ok(p) = object::<Probe>(env.params.get().as_bytes()) else {
+        return false;
+    };
+    URL_SAFE
+        .decode(p.probe)
+        .is_ok_and(|v| matches!(v.len(), 32 | 44))
+}
+
 impl DirectText {
     /// Generate a fresh ID from the OS. Never call this for a retry.
     pub fn compose(text: &str) -> Result<Self, TextError> {

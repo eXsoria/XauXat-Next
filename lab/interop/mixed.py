@@ -55,6 +55,8 @@ async def run(root, library, short):
                   [(k,len(v[0]))for k,v in parse_qs(parsed.fragment.partition("?")[2]).items() if k in ("c","h","p")])
             print("Join", "short" if short else "full")
             b.call("join", link=link, name="Porto")
+            b.close()
+            b.open()
             print("Forward confirmation")
             assert b.call("flush") == 1
             print("Await reply")
@@ -66,6 +68,8 @@ async def run(root, library, short):
             print("Next active, waiting for reference")
             await asyncio.wait_for(expect(a, "contactConnected"), timeout=12)
             print("Reference connected")
+            b.close()
+            b.open()
             b.call("enqueue", text="Porto-01")
             assert b.call("flush") == 1
             await asyncio.wait_for(expect(a, "newChatItems", "Porto-01"), timeout=12)
@@ -76,6 +80,10 @@ async def run(root, library, short):
                 b.call("poll")
                 if ("Lima-02", 0) in b.rows():
                     break
+            assert b.rows().count(("Lima-02", 0)) == 1
+            assert len(b.rows()) == 2
+            b.close()
+            b.open()
             assert b.rows().count(("Lima-02", 0)) == 1
             for listener in [client, *forward]:
                 listener.check()

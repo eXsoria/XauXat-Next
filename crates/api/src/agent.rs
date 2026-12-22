@@ -48,6 +48,7 @@ pub enum Order {
 
 pub enum Content {
     Hello,
+    ContactProbe,
     Text(DirectText),
     Receipts(Vec<Reference>),
 }
@@ -197,6 +198,7 @@ pub fn decode_authenticated(bytes: &[u8], last: Option<Reference>) -> Result<Inc
     let order = classify(last, reference, previous);
     let content = match take::<1>(&mut input)?[0] {
         b'H' if input.is_empty() => Content::Hello,
+        b'M' if crate::chat::is_contact_probe(input) => Content::ContactProbe,
         b'M' => Content::Text(DirectText::decode_authenticated(input).map_err(Error::InvalidText)?),
         b'V' => Content::Receipts(read_receipts(input)?),
         _ => return Err(Error::Unsupported),
