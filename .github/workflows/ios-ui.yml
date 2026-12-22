@@ -7,7 +7,7 @@ permissions:
   contents: read
 
 jobs:
-  demo:
+  offline:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -17,9 +17,9 @@ jobs:
       - run: |
           swiftc --version
           find ios/XauXatNext ios/XauXatNextUITests -name '*.swift' -print0 | xargs -0 swiftc -parse
-          swiftc ios/XauXatNext/DemoInbox.swift ios/XauXatNext/DemoAccess.swift ios/Tests/main.swift -o "$RUNNER_TEMP/demo"
+          swiftc ios/Fixtures/Prototype/DemoInbox.swift ios/Fixtures/Prototype/DemoAccess.swift ios/Tests/main.swift -o "$RUNNER_TEMP/demo"
           swiftc -parse ios/Share/*.swift
-          swiftc ios/Share/ShareSelection.swift ios/ShareTests/main.swift -o "$RUNNER_TEMP/share"
+          swiftc ios/Fixtures/Share/ShareSelection.swift ios/ShareTests/main.swift -o "$RUNNER_TEMP/share"
           swiftc ios/XauXatNext/Engine/TorWorker.swift ios/Tests/TorRace/main.swift -o "$RUNNER_TEMP/tor-race"
           "$RUNNER_TEMP/tor-race"
           "$RUNNER_TEMP/share"
@@ -32,6 +32,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+      - name: Validar a assinatura original e imagens QR
+        run: |
+          bash ios/Tests/LegacyInvite/run.sh
+          bash ios/Tests/QR/run.sh
       - name: Preparar o motor Rust para iOS
         run: |
           rustup toolchain install 1.100.1 --profile minimal --target aarch64-apple-ios,aarch64-apple-ios-sim,x86_64-apple-ios

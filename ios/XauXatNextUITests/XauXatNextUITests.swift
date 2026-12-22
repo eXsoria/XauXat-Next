@@ -2,82 +2,68 @@ import XCTest
 
 final class XauXatNextUITests: XCTestCase {
     @MainActor
-    func testDemo() {
+    func testNativeEntryAndLock() {
         continueAfterFailure = false
         let app = XCUIApplication()
-        app.launch()
-
-        func capture(_ name: String) {
-            let attachment = XCTAttachment(screenshot: app.screenshot())
-            attachment.name = name
-            attachment.lifetime = .keepAlways
-            add(attachment)
-        }
+        let pin = "826471"
         func tap(_ id: String) {
-            let element = app.descendants(matching: .any).matching(identifier: id).firstMatch
-            XCTAssertTrue(element.waitForExistence(timeout: 8), id)
-            element.tap()
+            let item = app.buttons[id].firstMatch
+            XCTAssertTrue(item.waitForExistence(timeout: 12), id)
+            item.tap()
         }
-        func tab(_ id: String, _ label: String) {
-            let item = app.tabBars.buttons[label]
-            guard item.exists else { tap("xauxat.tab.\(id)"); return }
-            // On a busy simulator the glass tab bar can still be settling after
-            // the previous transition. Verify the destination before proceeding.
-            let selected = NSPredicate(format: "selected == true")
-            for attempt in 1...2 {
-                item.tap()
-                let ready = XCTNSPredicateExpectation(predicate: selected, object: item)
-                if XCTWaiter.wait(for: [ready], timeout: 10) == .completed { return }
-                if attempt == 2 { XCTFail("Não foi possível abrir o separador \(label)") }
-            }
+        func tab(_ id: String, _ label: String, destination: XCUIElement) {
+            let item = app.tabBars.buttons[label].firstMatch
+            if item.exists { item.tap() }
+            else { tap("xauxat.tab.\(id)") }
+            // Verify the visible destination instead of relying on the glass
+            // tab bar's transient selected trait or sending a second tap.
+            XCTAssertTrue(destination.waitForExistence(timeout: 25), label)
         }
-        func bubble(_ text: String) -> XCUIElement {
-            app.descendants(matching: .any)
-                .matching(NSPredicate(format: "identifier == %@ AND label CONTAINS %@", "message.bubble", text))
-                .firstMatch
+        func enterPIN(_ id: String) {
+            let field = app.secureTextFields[id].firstMatch
+            XCTAssertTrue(field.waitForExistence(timeout: 10), id)
+            field.tap()
+            field.typeText(pin)
         }
-        func back() {
-            app.navigationBars.buttons.firstMatch.tap()
+        func unlock() {
+            enterPIN("profile.pin")
+            tap("profile.unlock")
         }
-
-        XCTAssertTrue(app.buttons["enterDemo"].waitForExistence(timeout: 12))
-        capture("Boas-vindas")
-        tap("enterDemo")
-        XCTAssertTrue(app.staticTexts["Conversas"].waitForExistence(timeout: 8))
-        capture("Conversas")
-        tap("thread.ines")
-        let editor = app.textFields["composer"]
-        XCTAssertTrue(editor.waitForExistence(timeout: 8))
-        capture("Conversa")
-        editor.tap()
-        editor.typeText("Teste local")
-        tap("composer.send")
-        XCTAssertTrue(bubble("Teste local").waitForExistence(timeout: 5))
-        back()
-        tap("thread.tiago")
-        XCTAssertTrue(bubble("Combinado, às dez.").waitForExistence(timeout: 5))
-        XCTAssertFalse(bubble("Teste local").exists)
-        back()
-        tab("groups", "Grupos")
-        XCTAssertTrue(app.staticTexts["Grupos"].waitForExistence(timeout: 5))
-        tab("contacts", "Contactos")
-        XCTAssertTrue(app.staticTexts["Contactos"].waitForExistence(timeout: 5))
-        tap("thread.ines")
-        XCTAssertTrue(bubble("Teste local").waitForExistence(timeout: 5))
-        XCTAssertFalse(bubble("Combinado, às dez.").exists)
-        back()
-        tab("notes", "Cofre")
-        XCTAssertTrue(app.staticTexts["Cofre"].waitForExistence(timeout: 5))
-        capture("Cofre")
-        tab("settings", "Definições")
-        tap("xauxat.settings.appearance")
-        for mode in ["dark", "light"] {
-            let id = "xauxat.settings.theme.\(mode)"
-            tap(id)
-            let button = app.buttons[id]
-            let selected = XCTNSPredicateExpectation(predicate: NSPredicate(format: "selected == true"), object: button)
-            XCTAssertEqual(XCTWaiter.wait(for: [selected], timeout: 5), .completed)
-            capture("Aspeto-\(mode)")
+        app.launch()
+        if app.buttons["onboarding.start"].waitForExistence(timeout: 6) {
+            tap("onboarding.start")
+            let field = app.textFields["onboarding.name"]
+            XCTAssertTrue(field.waitForExistence(timeout: 8))
+            field.tap()
+            field.typeText("Lima")
+            tap("onboarding.continue")
+            enterPIN("onboarding.pin")
+            tap("onboarding.pinContinue")
+            tap("onboarding.off")
+            tap("onboarding.finish")
+        } else {
+            unlock()
         }
+        XCTAssertTrue(app.staticTexts["Sem conversas"].waitForExistence(timeout: 12))
+        XCTAssertFalse(app.staticTexts["Demonstração local"].exists)
+        XCTAssertTrue(app.buttons["Ler código QR"].exists)
+        let shot = XCTAttachment(screenshot: app.screenshot())
+        shot.name = "Conversas"
+        shot.lifetime = .keepAlways
+        add(shot)
+        tap("Nova conversa")
+        XCTAssertTrue(app.buttons["contact.scan"].waitForExistence(timeout: 8))
+        tap("contact.scan")
+        XCTAssertTrue(app.buttons["invite.paste"].waitForExistence(timeout: 8))
+        tap("Fechar")
+        tab("contacts", "Contactos", destination: app.staticTexts["Sem contactos"])
+        tab("settings", "Definições", destination: app.buttons["settings.lock"])
+        tap("settings.lock")
+        unlock()
+        XCTAssertTrue(app.staticTexts["Sem conversas"].waitForExistence(timeout: 10))
+        app.terminate()
+        app.launch()
+        unlock()
+        XCTAssertTrue(app.staticTexts["Sem conversas"].waitForExistence(timeout: 10))
     }
 }

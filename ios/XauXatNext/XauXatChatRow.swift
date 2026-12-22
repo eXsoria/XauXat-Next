@@ -1,9 +1,9 @@
 // Adaptado do XauXat 141caa446 (build 368), apps/ios/Shared.
-// 2026-12-21 · UI isolada para iOS. Ver ios/README.md e LICENSE.reference.
+// 2026-12-22 · Lista ligada ao histórico do contacto. Ver ios/NOTICE.md.
 
 import SwiftUI
 
-// XauXatHomeView.swift · o modelo local fornece pré-visualizações e iniciais.
+// XauXatHomeView.swift · iniciais do contacto.
 struct XauXatAvatar: View {
     @Environment(\.colorScheme) private var colorScheme
     let name: String
@@ -21,72 +21,46 @@ struct XauXatAvatar: View {
 }
 
 struct XauXatChatRow: View {
-    let thread: DemoThread
-    let palette: XauXatPalette
-    let contactStyle: Bool
-
-    private var detail: String {
-        if thread.isLocked { return "Conversa trancada" }
-        return contactStyle ? thread.bio : thread.messages.last?.previewText ?? "Ainda sem mensagens"
-    }
+    let snapshot: PairedSnapshot
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.scenePhase) private var phase
 
     var body: some View {
-        HStack(spacing: 14) {
-            XauXatAvatar(name: thread.name, size: 50)
-
-            VStack(alignment: .leading, spacing: 6) {
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Text(thread.name)
-                        .font(.system(size: 16, weight: .semibold))
-                        .foregroundStyle(palette.ink)
-                        .lineLimit(1)
-
-                    Spacer(minLength: 10)
-
-                    if !contactStyle {
-                        Text(thread.messages.last?.time ?? "")
-                            .font(.system(size: 11, weight: .regular))
-                            .foregroundStyle(palette.faint)
+        let palette = XauXatPalette(scheme)
+        if phase == .active, snapshot.phase == .active {
+            HStack(spacing: 14) {
+                XauXatAvatar(name: snapshot.name, size: 50)
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Text(verbatim: snapshot.name)
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundStyle(palette.ink)
+                            .lineLimit(1)
+                        Spacer(minLength: 10)
+                        if let last = snapshot.rows.last, last.state != .received {
+                            Text(verbatim: last.status)
+                                .font(.system(size: 11))
+                                .foregroundStyle(palette.muted)
+                                .lineLimit(1)
+                        }
                     }
-                }
-
-                HStack(spacing: 7) {
-                    if thread.isLocked || thread.isMuted || thread.isFavorite {
-                        Image(systemName: thread.isLocked ? "lock.fill" : thread.isMuted ? "bell.slash.fill" : "star.fill")
-                            .font(.system(size: 10, weight: .semibold)).foregroundStyle(palette.faint)
-                    }
-                    Text(detail)
-                        .font(.system(size: 13.5, weight: .regular))
+                    Text(verbatim: snapshot.rows.last?.text ?? "Ainda sem mensagens")
+                        .font(.system(size: 13.5))
                         .foregroundStyle(palette.muted)
                         .lineLimit(1)
-                        .privacySensitive(!contactStyle)
-
-                    Spacer(minLength: 8)
-
-                    if contactStyle {
-                        Image(systemName: "chevron.right")
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(palette.faint)
-                    } else if !thread.isLocked && thread.unread > 0 {
-                        Text(verbatim: "\(thread.unread)")
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(palette.ivoryInk)
-                            .frame(minWidth: 21, minHeight: 21)
-                            .background(palette.ivory, in: Circle())
-                    }
                 }
+                .offset(y: 1)
             }
-            .offset(y: 1)
+            .padding(.vertical, 12)
+            .contentShape(Rectangle())
+            .overlay(alignment: .bottom) {
+                Rectangle().fill(palette.line.opacity(0.40)).frame(height: 0.5).padding(.leading, 64)
+            }
+            .accessibilityElement(children: .combine)
+            .accessibilityHint("Abre esta conversa")
+            .accessibilityIdentifier("chat.row")
+            .privacySensitive()
         }
-        .padding(.vertical, 12)
-        .contentShape(Rectangle())
-        .overlay(alignment: .bottom) {
-            Rectangle()
-                .fill(palette.line.opacity(0.40))
-                .frame(height: 0.5)
-                .padding(.leading, 64)
-        }
-        .accessibilityElement(children: .combine)
-        .accessibilityHint("Abre esta conversa")
     }
 }
+

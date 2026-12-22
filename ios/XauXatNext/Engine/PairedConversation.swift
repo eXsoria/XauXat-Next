@@ -20,6 +20,17 @@ final class PairedConversation: NSObject, ObservableObject {
     let access: PairedAccess?
     private var engine: PairedEngine?
     private var token = UUID()
+    private var slot: LocalThreadSlot?
+    private var profileID: UUID?
+
+    // Never inherit the shared, pre-profile slot from build 369.
+    func bind(to id: UUID) {
+        guard id != profileID else { return }
+        closeSheet()
+        profileID = id
+        slot = LocalThreadSlot(account: "profile-\(id.uuidString)", paired: true)
+    }
+
     private var currentIdentity: DirectIdentity?
     private var inboxTask: Task<Void, Never>?
     private var outboxTask: Task<Void, Never>?
@@ -110,7 +121,7 @@ final class PairedConversation: NSObject, ObservableObject {
     }
 
     func abandon() async {
-        guard canAbandon, foreground, let identity = currentIdentity, let access = access else { return }
+        guard let slot, canAbandon, foreground, let identity = currentIdentity, let access = access else { return }
         lock()
         stage = .opening
         let generation = token
@@ -121,7 +132,7 @@ final class PairedConversation: NSObject, ObservableObject {
                 return try reader.snapshot().phase != .active
             }
             guard token == generation, foreground else { return }
-            if pending { _ = try await LocalThreadSlot.paired.abandonInvitation(identity) }
+            if pending { _ = try await slot.abandonInvitation(identity) }
             guard token == generation, foreground else { return }
             await open()
         } catch {
@@ -130,12 +141,11 @@ final class PairedConversation: NSObject, ObservableObject {
     }
 
     private func open(replacing previous: DirectIdentity? = nil) async {
-        guard let access = access, foreground, !Task.isCancelled else { return }
+        guard let slot, let access = access, foreground, !Task.isCancelled else { return }
         stage = .opening
         let generation = UUID()
         token = generation
         do {
-            let slot = LocalThreadSlot.paired
             let identity: DirectIdentity
             if let previous = previous {
                 identity = try await slot.startAnother(afterConfirmationFor: previous)

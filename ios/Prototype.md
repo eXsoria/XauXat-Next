@@ -1,6 +1,6 @@
 # XauXat 2.0 para duas pessoas
 
-O protótipo suporta uma conversa de texto individual por instalação. Inclui convites completos, aceitação explícita, retoma, envio por relay, receção em primeiro plano e recibos de entrega. O caminho de rede exige Tor. Não inclui notificações em segundo plano, chamadas, grupos ou anexos. A demonstração e a fila local das boas-vindas ficam separadas. A versão de marketing é 2.0 e o número de compilação local continua em 1. Os identificadores de desenvolvimento mantêm-se separados da aplicação anterior.
+O protótipo suporta uma conversa de texto individual por instalação. Inclui convites completos, aceitação explícita, retoma, envio por relay, receção em primeiro plano e recibos de entrega. O caminho de rede exige Tor. Não inclui notificações em segundo plano, chamadas, grupos ou anexos. A entrada abre diretamente o perfil e as conversas. Os exemplos anteriores ficam fora da aplicação. A versão de marketing é 2.0 e o número de compilação local continua em 1. Os identificadores de desenvolvimento mantêm-se separados da aplicação anterior.
 
 ## Validação sem operadores externos
 
@@ -10,7 +10,7 @@ O protótipo suporta uma conversa de texto individual por instalação. Inclui c
 
 ## Fontes da build e ativação da rede
 
-O código está público sob a [GNU AGPLv3](../LICENSE) (`AGPL-3.0-only`). A app aponta para a revisão exata do repositório. O fluxo [Conversa por convite](Paired.md) mantém o Tor desligado quando faltam os recursos de acesso.
+O código está público sob a [GNU AGPLv3](../LICENSE) (`AGPL-3.0-only`). A app aponta para a revisão exata do repositório. O fluxo [de convite](Paired.md) mantém o Tor desligado quando faltam os recursos de acesso.
 
 1. Rever a [origem e os avisos dos componentes](NOTICE.md), incluindo todas as dependências da build. Preparar e testar o [pacote de fontes correspondente](../docs/LICENCAS.md#3-fontes-públicas-por-build).
 2. Em `ios/XauXatNext/XauAccess.json`, usar a versão e o número de build da aplicação, os termos e o campo `source` com `https://github.com/eXsoria/XauXat-Next/tree/<SHA completo da revisão>`. Substituir o marcador pelos 40 caracteres de `git rev-parse HEAD` num checkout limpo da revisão publicada. No iPhone, sem sessão GitHub, verificar o acesso à mesma revisão antes da aceitação dos termos e no menu da conversa.

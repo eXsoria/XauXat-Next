@@ -1,26 +1,134 @@
-// Adaptado do XauXat 141caa446 (build 368), apps/ios/Shared.
-// 2026-12-21 · UI isolada para iOS. Ver ios/README.md e LICENSE.reference.
-
+// Adaptado do onboarding em apps/ios/Shared/Views/XauXatHomeView.swift,
+// eXsoria/XauXat 141caa446 (build 368). Ver ios/NOTICE.md e LICENSE.reference.
+// 2026-12-22 · Perfil, PIN e aceitação por versão ligados ao motor do Next.
+import SafariServices
 import SwiftUI
 
-// XauXatHomeView.swift · a demonstração dispensa conta, PIN e notificações.
+@MainActor
 struct XauXatWelcomeView: View {
+    @ObservedObject var profile: XauProfile
+    let access: PairedAccess?
+    private enum Field { case displayName, pin }
     @Environment(\.colorScheme) private var colorScheme
-    @State private var showLocalThread = false
-    @State private var showPairedThread = false
-    let enter: () -> Void
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var step = 0
+    @State private var displayName = ""
+    @State private var pin = ""
+    @State private var document: AgreementDocument?
+    @State private var notificationsOff = false
+    @State private var ageConfirmed = false
+    @FocusState private var focusedField: Field?
     private var palette: XauXatPalette { XauXatPalette(colorScheme) }
+    private var compactName: String { displayName.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var validName: Bool {
+        PairedConversation.validName(compactName)
+            && !compactName.unicodeScalars.contains { (0x202a...0x202e).contains($0.value) || (0x2066...0x2069).contains($0.value) }
+    }
+    private var validPIN: Bool { pin.count == 6 }
+    private var unlocking: Bool { profile.stage == .unlock }
 
     var body: some View {
         GeometryReader { geometry in
-            ScrollView {
-                welcomeStep(geometry)
-                    .frame(minHeight: geometry.size.height)
+            VStack(spacing: 0) {
+                if profile.stage == .create { onboardingHeader }
+                switch profile.stage {
+                case .checking:
+                    ProgressView()
+                case .unavailable:
+                    Text("Não foi possível aceder ao perfil.").padding()
+                    Button("Tentar novamente") { Task { await profile.load() } }
+                case .approve:
+                    notificationsStep(geometry)
+                case .unlock:
+                    ScrollView {
+                        pinStep(geometry).frame(minHeight: geometry.size.height)
+                    }
+                case .create:
+                    if step == 3 {
+                        notificationsStep(geometry)
+                    } else {
+                        ScrollView {
+                            Group {
+                                switch step {
+                                case 0: welcomeStep(geometry)
+                                case 1: nameStep(geometry)
+                                default: pinStep(geometry)
+                                }
+                            }
+                            .frame(minHeight: max(0, geometry.size.height - 58))
+                        }
+                        .id(step)
+                    }
+                }
             }
+            .disabled(profile.busy)
+            .frame(maxWidth: 440, maxHeight: .infinity)
+            .frame(maxWidth: .infinity)
         }
         .background(palette.background.ignoresSafeArea())
-        .sheet(isPresented: $showLocalThread) { LocalThreadSheet() }
-        .sheet(isPresented: $showPairedThread) { PairedThreadSheet() }
+        .toolbar {
+            ToolbarItemGroup(placement: .keyboard) {
+                Spacer()
+                Button("Concluído") { focusedField = nil }
+            }
+        }
+        .sheet(item: $document) { AgreementPage(url: $0.url) }
+        .task { await profile.load() }
+        .onChange(of: scenePhase) { phase in
+            if phase == .background {
+                focusedField = nil
+                pin = ""
+                ageConfirmed = false
+                if step == 3 { step = 2 }
+                profile.lock()
+            }
+        }
+        .alert("XauXat", isPresented: Binding(
+            get: { profile.warning != nil }, set: { if !$0 { profile.warning = nil } }
+        )) {
+            Button("OK", role: .cancel) { profile.warning = nil }
+        } message: { Text(profile.warning ?? "") }
+    }
+
+    private var onboardingHeader: some View {
+        ZStack {
+            HStack {
+                if step > 0 && !profile.busy {
+                    Button {
+                        focusedField = nil
+                        if step == 2 { pin = "" }
+                        step -= 1
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: "arrow.left")
+                                .font(.system(size: 14, weight: .medium))
+                            Text("Voltar")
+                                .font(.system(size: 12, weight: .regular, design: .default))
+                        }
+                        .foregroundStyle(palette.muted)
+                        .frame(minWidth: 82, minHeight: 44, alignment: .leading)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Voltar")
+                } else {
+                    Color.clear.frame(width: 82, height: 44)
+                }
+
+                Spacer()
+            }
+
+            HStack(spacing: 6) {
+                ForEach(0..<4, id: \.self) { index in
+                    Capsule(style: .continuous)
+                        .fill(index == step ? palette.ink : palette.line)
+                        .frame(width: index == step ? 18 : 5, height: 5)
+                }
+            }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("Passo \(step + 1) de 4")
+        }
+        .frame(height: 58)
+        .padding(.horizontal, 22)
     }
 
     private func welcomeStep(_ geometry: GeometryProxy) -> some View {
@@ -64,34 +172,320 @@ struct XauXatWelcomeView: View {
             Spacer(minLength: 26)
 
             VStack(spacing: compact ? 14 : 16) {
-                XauXatPrimaryButton(label: "CONVERSA POR CONVITE", enabled: true, compactLabel: true) {
-                    showPairedThread = true
-                }
-                .accessibilityIdentifier("paired.open")
-                Divider()
-
-                Text("DEMONSTRAÇÃO LOCAL")
+                Text("PRIVACIDADE POR PREDEFINIÇÃO")
                     .font(.system(size: 10, weight: .semibold, design: .default))
                     .tracking(1.2)
                     .foregroundStyle(palette.muted)
 
-                XauXatPrimaryButton(label: "EXPLORAR O XAUXAT", enabled: true, compactLabel: true) {
-                    enter()
+                XauXatPrimaryButton(label: "CONTINUAR EM PRIVADO", enabled: true, compactLabel: true) {
+                    step = 1
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+                        focusedField = .displayName
+                    }
                 }
-                .accessibilityIdentifier("enterDemo")
-
-                Button {
-                    showLocalThread = true
-                } label: {
-                    Label("Abrir ou criar conversa local", systemImage: "lock.bubble")
-                        .font(.subheadline.weight(.semibold))
-                        .frame(minHeight: 44)
-                }
-                .foregroundStyle(palette.ink)
-                .accessibilityIdentifier("direct.open")
+                .accessibilityIdentifier("onboarding.start")
             }
         }
         .padding(.horizontal, 22)
         .padding(.bottom, 71)
     }
+
+    private func nameStep(_ geometry: GeometryProxy) -> some View {
+        let compact = geometry.size.height < 700
+
+        return VStack(spacing: 0) {
+            Spacer()
+                .frame(height: compact ? 48 : 78)
+
+            Text("Como queres que\n***te*** chamem?")
+                .font(.system(size: compact ? 24 : 27, weight: .medium))
+                .foregroundStyle(palette.ink)
+                .multilineTextAlignment(.center)
+
+            TextField("Nome a apresentar", text: $displayName)
+                .textInputAutocapitalization(.words)
+                .autocorrectionDisabled()
+                .focused($focusedField, equals: .displayName)
+                .font(.system(size: 16, weight: .regular))
+                .foregroundStyle(palette.ink)
+                .tint(palette.ink)
+                .padding(.horizontal, 18)
+                .frame(height: compact ? 54 : 58)
+                .background(
+                    palette.surface.opacity(0.55),
+                    in: RoundedRectangle(cornerRadius: 18, style: .continuous)
+                )
+                .overlay {
+                    RoundedRectangle(cornerRadius: 18, style: .continuous)
+                        .stroke(
+                            validName || displayName.isEmpty
+                                ? palette.line
+                                : palette.danger,
+                            lineWidth: 1
+                        )
+                }
+                .padding(.top, compact ? 30 : 38)
+                .submitLabel(.continue)
+                .onSubmit {
+                    if validName {
+                        advanceToPIN()
+                    }
+                }
+                .accessibilityLabel("Nome a apresentar")
+                .accessibilityIdentifier("onboarding.name")
+
+            Text(
+                validName || displayName.isEmpty
+                    ? String(localized: "Este nome não te identifica.")
+                    : String(localized: "Escolhe um nome apenas com carateres válidos.")
+            )
+                .font(.system(size: compact ? 12 : 13, weight: .regular))
+                .lineSpacing(4)
+                .multilineTextAlignment(.center)
+                .foregroundStyle(
+                    validName || displayName.isEmpty
+                        ? palette.muted
+                        : palette.danger
+                )
+                .padding(.top, compact ? 20 : 24)
+
+            Spacer(minLength: 24)
+
+            XauXatPrimaryButton(
+                label: "Continuar",
+                enabled: validName,
+                action: advanceToPIN
+            )
+            .accessibilityIdentifier("onboarding.continue")
+        }
+        .padding(.horizontal, 22)
+        .padding(.bottom, focusedField == nil ? 71 : 14)
+    }
+
+    private func pinStep(_ geometry: GeometryProxy) -> some View {
+        let compact = geometry.size.height < 700
+
+        return VStack(spacing: 0) {
+            Text(unlocking ? "Introduz o teu PIN" : "Cria o ***teu*** PIN")
+                .font(.system(size: compact ? 24 : 27, weight: .medium))
+                .foregroundStyle(palette.ink)
+                .padding(.top, compact ? 48 : 78)
+
+            Text("Este PIN protege o teu **xauxat**\nneste dispositivo.")
+                .font(.system(size: compact ? 13 : 14, weight: .regular))
+                .multilineTextAlignment(.center)
+                .foregroundStyle(palette.muted)
+                .padding(.top, compact ? 24 : 44)
+
+            ZStack {
+                HStack(spacing: compact ? 16 : 20) {
+                    ForEach(0..<6, id: \.self) { index in
+                        Circle()
+                            .fill(index < pin.count ? palette.ivory : Color.clear)
+                            .overlay {
+                                Circle().stroke(palette.ivory, lineWidth: 1)
+                            }
+                            .frame(width: 21, height: 21)
+                    }
+                }
+                .accessibilityHidden(true)
+
+                SecureField("", text: Binding(get: { pin }, set: { pin = Self.onboardingPIN($0) }))
+                    .keyboardType(.numberPad)
+                    .focused($focusedField, equals: .pin)
+                    .foregroundColor(.clear)
+                    .tint(.clear)
+                    .frame(height: 44)
+                    .accessibilityLabel("PIN de seis dígitos")
+                    .accessibilityIdentifier(unlocking ? "profile.pin" : "onboarding.pin")
+            }
+            .contentShape(Rectangle())
+            .onTapGesture { focusedField = .pin }
+            .padding(.top, compact ? 29 : 61)
+
+            VStack(spacing: 0) {
+                Image(systemName: "lock")
+                    .font(.system(size: 22, weight: .light))
+                    .foregroundStyle(palette.ink)
+
+                VStack(spacing: 5) {
+                    Text("O teu PIN é da tua responsabilidade.")
+                        .font(.system(size: compact ? 12 : 13, weight: .semibold))
+
+                    Text("Nunca sai do teu dispositivo.")
+                        .font(.system(size: compact ? 12 : 13, weight: .regular))
+
+                    Text("Não o podemos recuperar.")
+                        .font(.system(size: compact ? 12 : 13, weight: .regular))
+                }
+                .multilineTextAlignment(.center)
+                .foregroundStyle(palette.muted)
+                .padding(.top, compact ? 10 : 14)
+            }
+            .padding(.top, compact ? 31 : 48)
+
+            Spacer(minLength: 18)
+
+            XauXatPrimaryButton(
+                label: unlocking ? "Desbloquear" : "Continuar",
+                enabled: validPIN,
+                action: unlocking ? submit : advanceToNotifications
+            )
+            .accessibilityIdentifier(unlocking ? "profile.unlock" : "onboarding.pinContinue")
+
+        }
+        .padding(.horizontal, 22)
+        .padding(.bottom, focusedField == nil ? 71 : 14)
+        .onAppear { if unlocking { focusedField = .pin } }
+    }
+
+    private func notificationsStep(_ geometry: GeometryProxy) -> some View {
+        let renewal = profile.stage == .approve
+        return ScrollView {
+            VStack(alignment: .leading, spacing: 24) {
+                if !renewal {
+                    VStack(alignment: .leading, spacing: 12) {
+                        Text("Escolhe as notificações")
+                            .font(.system(size: 27, weight: .bold))
+                            .foregroundStyle(palette.ink)
+                        Text("Decide quando o XauXat te deve avisar de novas mensagens.")
+                            .font(.system(size: 15))
+                            .foregroundStyle(palette.muted)
+                    }
+                    .fixedSize(horizontal: false, vertical: true)
+                    XauXatSettingsCard(palette: palette) {
+                        NotificationRow(palette: palette, title: "Imediatas", subtitle: "Ao receber cada mensagem", selected: false)
+                            .opacity(0.5)
+                        NotificationRow(palette: palette, title: "Periódicas", subtitle: "A intervalos regulares", selected: false)
+                            .opacity(0.5)
+                        Button { notificationsOff = true } label: {
+                            NotificationRow(palette: palette, title: "Desativado",
+                                            subtitle: "Abre o XauXat para receber mensagens",
+                                            selected: notificationsOff, showSeparator: false)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("onboarding.off")
+                        .accessibilityAddTraits(notificationsOff ? .isSelected : [])
+                    }
+                    Text("As notificações push estão indisponíveis nesta versão. Escolhe «Desativado» para continuar.")
+                        .font(.system(size: 13))
+                        .foregroundStyle(palette.muted)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                if let access {
+                    agreement(access)
+                }
+                XauXatPrimaryButton(
+                    label: access == nil ? "Concluir" : "Aceitar os termos e concluir",
+                    enabled: (renewal || notificationsOff) && (access == nil || ageConfirmed) && !profile.busy,
+                    action: submit
+                )
+                .accessibilityIdentifier("onboarding.finish")
+            }
+            .padding(.horizontal, 22)
+            .padding(.top, geometry.size.height < 700 ? 24 : 48)
+            .padding(.bottom, 32)
+        }
+    }
+
+    private func agreement(_ access: PairedAccess) -> some View {
+        return VStack(alignment: .leading, spacing: 12) {
+            Text("Rede SimpleX").font(.headline)
+            Text("O XauXat é uma aplicação independente para utilizar a rede SimpleX através do Tor.")
+            if access.operatorName != nil {
+                Text("Servidores geridos por SimpleX Chat Ltd")
+            } else {
+                ForEach(access.destinations, id: \.self) { Text(verbatim: $0).font(.caption.monospaced()) }
+            }
+            Button("Condições de utilização") { document = AgreementDocument(url: access.terms) }
+            Button("Código desta versão") { document = AgreementDocument(url: access.source) }
+            Toggle("Tenho 13 anos ou mais e autorização parental quando exigida.", isOn: $ageConfirmed)
+                .accessibilityIdentifier("onboarding.age")
+        }
+        .font(.subheadline)
+        .foregroundStyle(palette.ink)
+        .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func submit() {
+        guard scenePhase == .active, !profile.busy else { return }
+        let credential = pin
+        let accepted = ageConfirmed && (profile.stage == .approve || step == 3)
+        pin = ""
+        focusedField = nil
+        Task { @MainActor in
+            guard scenePhase == .active else { return }
+            await profile.submit(displayName: compactName, pin: credential, access: access, agreed: accepted)
+            if profile.stage == .create, profile.name == nil { step = 2 }
+        }
+    }
+
+    private static func onboardingPIN(_ input: String) -> String {
+        // The unlock keypad emits ASCII even when the setup keyboard uses local digits.
+        input.unicodeScalars.lazy.compactMap { scalar -> String? in
+            guard scalar.properties.numericType == .decimal,
+                  let digit = scalar.properties.numericValue else { return nil }
+            return String(Int(digit))
+        }.prefix(6).joined()
+    }
+
+    private func advanceToNotifications() {
+        guard validName, validPIN else { return }
+        focusedField = nil
+        step = 3
+    }
+
+    private func advanceToPIN() {
+        focusedField = nil
+        step = 2
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+            focusedField = .pin
+        }
+    }
+}
+
+private struct NotificationRow: View {
+    let palette: XauXatPalette
+    let title: LocalizedStringKey
+    let subtitle: LocalizedStringKey
+    let selected: Bool
+    var showSeparator: Bool = true
+
+    var body: some View {
+        HStack(spacing: 14) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(title)
+                    .font(.system(size: 14, weight: .regular, design: .default))
+                    .foregroundStyle(palette.ink)
+                Text(subtitle)
+                    .font(.system(size: 10, weight: .regular, design: .default))
+                    .foregroundStyle(palette.muted)
+            }
+            Spacer(minLength: 12)
+            Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+                .font(.system(size: 19, weight: .regular))
+                .foregroundStyle(selected ? palette.success : palette.faint)
+        }
+        .padding(.horizontal, 16)
+        .frame(minHeight: 66)
+        .contentShape(Rectangle())
+        .overlay(alignment: .bottom) {
+            if showSeparator {
+                Rectangle().fill(palette.line).frame(height: 1).padding(.leading, 16)
+            }
+        }
+    }
+}
+
+private struct AgreementDocument: Identifiable {
+    let url: URL
+    var id: URL { url }
+}
+
+private struct AgreementPage: UIViewControllerRepresentable {
+    let url: URL
+    func makeUIViewController(context: Context) -> SFSafariViewController {
+        SFSafariViewController(url: url)
+    }
+    func updateUIViewController(_ controller: SFSafariViewController, context: Context) {}
 }

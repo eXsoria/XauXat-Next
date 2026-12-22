@@ -4,6 +4,8 @@ import CryptoKit
 
 /// Config and access documents are build inputs, never user or link inputs.
 struct PairedAccess: Sendable {
+    let version: String
+    let build: String
     let terms: URL
     let source: URL
     let config: Data
@@ -66,11 +68,13 @@ struct PairedAccess: Sendable {
                   pin.base64EncodedString() == b64,
                   hosts.insert(router.onion).inserted, pins.insert(pin).inserted else { return nil }
         }
+        self.version = version
+        self.build = build
         self.terms = terms
         self.source = source
         self.config = config
         let digest = SHA256.hash(data: config).map { String(format: "%02x", $0) }.joined()
-        self.operatorName = digest == Self.simplexPreset ? "SimpleX Chat Ltd" : nil
+        self.operatorName = [Self.simplexPreset, "dfa43d9f8819d15d14bba8d1dc1210fa8eb272349ac1cb9b2ec8a9e1ec0a5e8b"].contains(digest) ? "SimpleX Chat Ltd" : nil
         self.destinations = parsed.routers.map { "\($0.onion):\($0.port)" }
     }
 }
