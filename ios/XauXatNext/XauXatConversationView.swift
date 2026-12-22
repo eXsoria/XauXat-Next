@@ -43,9 +43,19 @@ struct XauXatConversationView: View {
                         }
                         .font(.footnote).padding(10).background(.regularMaterial)
                     }
-                    ConversationTimeline(rows: snapshot.rows, query: query, composing: composing) {
-                        composing = false
-                        finding = false
+                    // Keep the original ScrollView alive underneath search so
+                    // iOS preserves even an offset inside a long message. Never
+                    // cache a snapshot or a message ID outside the live branch.
+                    ZStack {
+                        ConversationTimeline(rows: snapshot.rows, query: "", composing: composing,
+                                             covered: !query.isEmpty, dismissKeyboard: dismissKeyboard)
+                            .opacity(query.isEmpty ? 1 : 0)
+                            .allowsHitTesting(query.isEmpty)
+                            .accessibilityHidden(!query.isEmpty)
+                        if !query.isEmpty {
+                            ConversationTimeline(rows: snapshot.rows, query: query, composing: composing,
+                                                 covered: false, dismissKeyboard: dismissKeyboard)
+                        }
                     }
                     .id(ObjectIdentifier(chat))
                     composer
@@ -119,9 +129,13 @@ struct XauXatConversationView: View {
         return "Tor ligado"
     }
 
-    private func clearSearch() {
+    private func dismissKeyboard() {
         composing = false
         finding = false
+    }
+
+    private func clearSearch() {
+        dismissKeyboard()
         searching = false
         query = ""
     }
@@ -178,24 +192,27 @@ struct XauXatConversationView: View {
 }
 
 private struct ConversationTimeline: View {
-    let rows: [XauHistory.Message]
+    let matches: [XauHistory.Message]
     let query: String
     let composing: Bool
+    let covered: Bool
     let dismissKeyboard: () -> Void
     @Namespace private var viewport
     @State private var window: ConversationWindow
     @State private var restoreTop: XauHistory.Message.RowID?
 
-    init(rows: [XauHistory.Message], query: String, composing: Bool, dismissKeyboard: @escaping () -> Void) {
-        self.rows = rows
+    init(rows: [XauHistory.Message], query: String, composing: Bool, covered: Bool,
+         dismissKeyboard: @escaping () -> Void) {
+        let matches = ConversationWindow.matches(rows, query: query, text: \.text)
+        self.matches = matches
         self.query = query
         self.composing = composing
+        self.covered = covered
         self.dismissKeyboard = dismissKeyboard
-        _window = State(initialValue: ConversationWindow(count: rows.count))
+        _window = State(initialValue: ConversationWindow(count: matches.count))
     }
 
     var body: some View {
-        let matches = ConversationWindow.matches(rows, query: query, text: \.text)
         let visible = window.rows(in: matches)
         return GeometryReader { area in
             ScrollViewReader { reader in
@@ -231,8 +248,11 @@ private struct ConversationTimeline: View {
                     })
                 }
                 .coordinateSpace(name: viewport)
-                .onPreferenceChange(AtEnd.self) { atEnd in window.setAtEnd(atEnd) }
+                .onPreferenceChange(AtEnd.self) { atEnd in window.setAtEnd(atEnd, covered: covered) }
                 .onAppear { reader.scrollTo("end", anchor: .bottom) }
+                .onChange(of: covered) { hidden in
+                    if window.followsTail(covered: hidden) { reader.scrollTo("end", anchor: .bottom) }
+                }
                 .onChange(of: query) { _ in
                     restoreTop = nil
                     window.jumpToLatest(count: matches.count)
@@ -242,15 +262,15 @@ private struct ConversationTimeline: View {
                     if let anchor = restoreTop {
                         reader.scrollTo(anchor, anchor: .top)
                         restoreTop = nil
-                    } else if window.following {
+                    } else if window.followsTail(covered: covered) {
                         reader.scrollTo("end", anchor: .bottom)
                     }
                 }
                 .onChange(of: matches.last?.rowID) { _ in
-                    if window.following { reader.scrollTo("end", anchor: .bottom) }
+                    if window.followsTail(covered: covered) { reader.scrollTo("end", anchor: .bottom) }
                 }
                 .onChange(of: area.size.height) { _ in
-                    if composing && window.following { reader.scrollTo("end", anchor: .bottom) }
+                    if composing && window.followsTail(covered: covered) { reader.scrollTo("end", anchor: .bottom) }
                 }
                 .overlay(alignment: .bottomTrailing) {
                     if !window.following {

@@ -53,9 +53,14 @@ struct ConversationWindow {
         following = false
     }
 
-    mutating func setAtEnd(_ atEnd: Bool) {
+    // The search overlay has its own scroll position. Changes in keyboard
+    // height or the received row count beneath it cannot change the bookmark.
+    mutating func setAtEnd(_ atEnd: Bool, covered: Bool) {
+        guard !covered else { return }
         following = atEnd
     }
+
+    func followsTail(covered: Bool) -> Bool { !covered && following }
 
     mutating func jumpToLatest(count: Int) {
         self = Self(count: count)
