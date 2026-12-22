@@ -13,6 +13,9 @@ jobs:
       matrix:
         reference: ['7.0.2', '7.1.10']
         invitation: [short, full]
+        include:
+          - reference: '7.0.2'
+            invitation: short-avatar
     runs-on: ubuntu-24.04
     timeout-minutes: 18
     env:
