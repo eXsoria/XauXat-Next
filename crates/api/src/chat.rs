@@ -99,6 +99,22 @@ struct Params<C> {
     content: C,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EditParams {
+    #[serde(rename = "msgId")]
+    target: String,
+    content: Box<RawValue>,
+}
+
+pub(crate) enum TextEvent {
+    New(DirectText),
+    Edit {
+        event: MessageId,
+        replacement: DirectText,
+    },
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Content {
@@ -333,27 +349,57 @@ impl DirectText {
     }
 
     pub fn decode_authenticated(bytes: &[u8]) -> Result<Self, TextError> {
+        match TextEvent::decode_authenticated(bytes)? {
+            TextEvent::New(message) => Ok(message),
+            TextEvent::Edit { .. } => Err(TextError::Unsupported),
+        }
+    }
+}
+
+impl TextEvent {
+    pub(crate) fn decode_authenticated(bytes: &[u8]) -> Result<Self, TextError> {
         if bytes.len() > MAX_BODY {
             return Err(TextError::TooLarge);
         }
         let env: Envelope<Box<RawValue>> = object(bytes)?;
-        if env.event != "x.msg.new" {
-            return Err(TextError::Unsupported);
-        }
         version(env.v.as_deref().unwrap_or("1"))?;
+        let event = decode_id(&env.id)?;
         let raw = env.params.get().as_bytes();
-        let body = match object::<Params<Box<RawValue>>>(raw) {
-            Ok(p) => p.content,
-            Err(_) => reply_content(raw)?,
+        let (target, body) = match env.event.as_str() {
+            "x.msg.new" => (
+                None,
+                match object::<Params<Box<RawValue>>>(raw) {
+                    Ok(p) => p.content,
+                    Err(_) => reply_content(raw)?,
+                },
+            ),
+            "x.msg.update" => {
+                let p: EditParams = object(raw)?;
+                let target = decode_id(&p.target)?;
+                if target == event {
+                    return Err(TextError::Invalid);
+                }
+                (Some(target), p.content)
+            }
+            _ => return Err(TextError::Unsupported),
         };
         let content: Content = object(body.get().as_bytes())?;
         if content.kind != "text" {
             return Err(TextError::Unsupported);
         }
         validate(&content.text)?;
-        Ok(Self {
-            id: decode_id(&env.id)?,
-            text: content.text,
+        Ok(match target {
+            None => Self::New(DirectText {
+                id: event,
+                text: content.text,
+            }),
+            Some(id) => Self::Edit {
+                event,
+                replacement: DirectText {
+                    id,
+                    text: content.text,
+                },
+            },
         })
     }
 }

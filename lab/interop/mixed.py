@@ -38,6 +38,40 @@ async def reference_status(peer, target, text, direction, expected):
     raise TimeoutError
 
 
+async def exercise_edit(peer, device, target, item_id):
+    """Edit a non-last item on the real reference sender, then send another text."""
+    assert isinstance(item_id, int) and item_id > 0
+    before = device.call("snapshot")["rows"]
+    edited, following = "Lima-02 corrigida 📝", "Lima-07"
+    expected = [dict(row, text=edited) if row["text"] == "Lima-02" and row["state"] == 0 else row
+                for row in before]
+    assert expected != before
+    device.close()
+    update = await peer.command(f"/_update item @{target} {item_id} live=off text {edited}")
+    assert update["type"] == "chatItemUpdated"
+    device.open()
+    for _ in range(6):
+        device.call("poll")
+        if (edited, 0) in device.rows():
+            break
+    assert device.call("snapshot")["rows"] == expected
+    device.close()
+    device.open()
+    assert device.call("snapshot")["rows"] == expected
+    assert device.call("flush") == 0
+    assert (await peer.command("@Porto " + following))["type"] == "newChatItems"
+    for _ in range(6):
+        device.call("poll")
+        if (following, 0) in device.rows():
+            break
+    assert device.call("snapshot")["rows"][:-1] == expected
+    assert device.rows()[-1] == (following, 0)
+    assert device.call("flush") == 1
+    assert device.call("flush") == 0
+    await reference_status(peer, target, following, "directSnd", {"sndRcvd"})
+    print("Edit retained original row after restart, next message and receipt OK")
+
+
 async def exercise_offline(peer, device, target):
     # Keep well below the uncompressed limit, exercise exact UTF-8 bytes.
     sample = "Ação, avó, coração, São João 👋🏽 🇵🇹 " * 120
@@ -189,6 +223,7 @@ async def run(root, library, short, reference):
             target = reply["chatItems"][0]["chatInfo"]["contact"]["contactId"]
             assert isinstance(target, int) and target > 0
             await exercise_offline(a, b, target)
+            await exercise_edit(a, b, target, reply["chatItems"][0]["chatItem"]["meta"]["itemId"])
             for listener in [client, *forward]:
                 listener.check()
             assert client.used.is_set() and all(s.used.is_set() for s in forward)

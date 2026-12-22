@@ -30,3 +30,13 @@ Usar `contact::durable::Thread` para persistir o convite, a sessão e até 2048 
 - `receive` permite ACK do servidor apenas em caso de sucesso. Um duplicado já gravado devolve falso. Uma falha de escrita obriga a manter a mensagem no servidor e a reabrir em caso de resultado incerto.
 
 Nunca restaurar uma cópia antiga da sessão. Excluir a pasta de backups. Faltam o acesso móvel e os ensaios em rede.
+
+## Edições de texto recebidas · P04 e P05
+
+O motor interpreta `x.msg.update` em conversa direta segundo o formato de `Protocol.hs` e `Library/Commands.hs` da referência XauXat 141caa446. O identificador exterior identifica a edição. O `params.msgId` identifica a mensagem recebida do contacto nesta conversa. Apenas texto simples é elegível. Um alvo desconhecido ou exclusivamente local é ignorado, sem criar mensagens. Uma edição válida preserva posição, direção e identificador. A próxima captura da ABI v3 e a pesquisa sobre essa captura usam o texto atualizado.
+
+A atualização, a sessão e a proteção contra repetição são gravadas juntas antes de autorizar o ACK. Não há recibo de entrega para edições. Uma edição nova utiliza duas das 512 entradas de deduplicação da conversa, uma para o pacote e outra para o identificador do evento. A primeira alteração de cada texto reserva mais duas entradas cifradas para identificar a linha editada e verificar o conteúdo original pelo seu resumo. Uma retransmissão do original num novo pacote recebe o recibo sem desfazer a edição. Conteúdo diferente sob o mesmo identificador continua a ser recusado. Um reenvio no mesmo pacote não consome espaço adicional. A tabela cheia suspende a receção, tal como o limite de histórico. Os formatos de ficheiro e da ABI mantêm-se.
+
+O [ensaio misto](../../lab/interop/mixed.py) edita uma mensagem anterior na CLI, compara todas as linhas após a reabertura e verifica a mensagem e o recibo seguintes. Os [testes do motor](src/contact/durable/edit_tests.rs) cobrem também falha de escrita, pacote adulterado e repetição depois de uma segunda edição.
+
+Ficam de fora o envio de edições, versões anteriores e indicador de edição na interface, grupos, multimédia, mensagens temporárias e em direto. Pedidos fora do formato suportado e lacunas na sequência do agente continuam a bloquear a confirmação e podem impedir a leitura de mensagens posteriores nestes casos. Ver #19 e #15.
