@@ -95,6 +95,63 @@ final class PairedConversationTests: XCTestCase {
         XCTAssertFalse(PairedConversation.validName(String(repeating: "🇵🇹", count: 17)))
     }
 
+    private func pendingSnapshot(_ phase: String, pending: Bool?) throws -> PairedSnapshot {
+        var wire: [String: Any] = [
+            "phase": phase, "rows": [], "name": "",
+            "link": phase == "inviting" ? "simplex:/invitation#/fixture" : ""
+        ]
+        if let pending { wire["confirmation_pending"] = pending }
+        return try PairedSnapshot(data: JSONSerialization.data(withJSONObject: wire))
+    }
+
+    func testInvitationWaitsOnlyAfterServerAcceptance() throws {
+        let sending = try pendingSnapshot("joining", pending: true)
+        let waiting = try pendingSnapshot("joining", pending: false)
+        let unknown = try pendingSnapshot("joining", pending: nil)
+
+        XCTAssertEqual(sending.joiningTitle, "A enviar pedido…")
+        XCTAssertEqual(waiting.joiningTitle, "A aguardar confirmação")
+        XCTAssertEqual(unknown.joiningTitle, "A estabelecer ligação…")
+        XCTAssertTrue(sending.acceptsFlush)
+        XCTAssertTrue(unknown.acceptsFlush)
+        XCTAssertFalse(waiting.acceptsFlush)
+        XCTAssertTrue(try pendingSnapshot("active", pending: true).acceptsFlush)
+        XCTAssertTrue(try pendingSnapshot("active", pending: false).acceptsFlush)
+        var check = InvitationCheck()
+        XCTAssertFalse(check.begin(nil))
+        XCTAssertFalse(check.begin(sending))
+        XCTAssertFalse(check.begin(unknown))
+        for phase in ["active", "consent", "invalidated"] {
+            XCTAssertFalse(check.begin(try pendingSnapshot(phase, pending: false)))
+        }
+        XCTAssertTrue(check.begin(try pendingSnapshot("inviting", pending: false)))
+    }
+
+    func testManualInvitationCheckOnlyRenewsTheSecondSubscriptionOnce() throws {
+        let subscribers = TorSubscribers()
+        let first = UUID(), second = UUID()
+        let route = TorRoute(path: .wifi, port: 49000)
+        var firstRoutes: [TorRoute?] = [], secondRoutes: [TorRoute?] = []
+        subscribers.subscribe(first) { firstRoutes.append($0) }
+        subscribers.subscribe(second) { secondRoutes.append($0) }
+        subscribers.publish(route)
+        let waiting = try pendingSnapshot("joining", pending: false)
+        var check = InvitationCheck()
+        for _ in 0..<3 where check.begin(waiting) {
+            subscribers.replay(second)
+        }
+        XCTAssertEqual(firstRoutes, [nil, route])
+        XCTAssertEqual(secondRoutes, [nil, route, route])
+        XCTAssertFalse(check.finishPoll(startedAfterRequest: false))
+        XCTAssertTrue(check.inProgress)
+        XCTAssertFalse(check.begin(waiting))
+        XCTAssertTrue(check.finishPoll(startedAfterRequest: true))
+        XCTAssertFalse(check.inProgress)
+        subscribers.publish(nil)
+        subscribers.replay(second)
+        XCTAssertEqual(secondRoutes, [nil, route, route, nil])
+    }
+
     @MainActor
     func testUnconfiguredCannotConnectAndLockClearsSensitiveInput() async {
         let model = PairedConversation(access: nil)

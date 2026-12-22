@@ -192,6 +192,7 @@ struct XauXatConversationView: View {
     private var connectionStatus: String {
         if !chat.connected { return "A ligar ao Tor…" }
         if chat.receivingIssue || chat.sendingIssue { return "A recuperar ligação…" }
+        if chat.snapshot?.confirmationPending == true { return "A enviar confirmação…" }
         return "Tor ligado"
     }
 

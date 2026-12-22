@@ -34,6 +34,8 @@ struct XauConnectionStatus: View {
                     Button("Voltar a ligar") { chat.startTor() }
                 } else if let notice = chat.notice {
                     Text(verbatim: notice)
+                } else if chat.invitationCheck.inProgress {
+                    ProgressView("A restabelecer a ligação…")
                 } else if chat.receivingIssue || chat.sendingIssue {
                     Text("A restabelecer a ligação…")
                 }
@@ -236,7 +238,7 @@ struct XauNewChat: View {
                     options: [.localOnly: true, .expirationDate: Date().addingTimeInterval(300)])
             }
         case .joining:
-            Text("A aguardar confirmação")
+            Text(verbatim: thread.joiningTitle)
         case .consent:
             Text(verbatim: thread.name).font(.title2.bold())
             Text("Ao aceitar, partilhas o teu nome, \(name).")
@@ -247,6 +249,14 @@ struct XauNewChat: View {
             Text("Este convite já não é válido.")
         case .active:
             Text("Contacto adicionado.")
+        }
+        if thread.awaitingPeer && chat.connected {
+            XauXatPrimaryButton(label: "Voltar a ligar", enabled: available && !chat.invitationCheck.inProgress) {
+                guard scene == .active, available else { return }
+                chat.checkInvitation()
+            }
+            .accessibilityIdentifier("invite.reconnect")
+            .accessibilityHint("Mantém o mesmo convite e volta a verificar se chegou uma resposta.")
         }
         if chat.canAbandon {
             Button("Cancelar convite", role: .destructive) { abandon = true }
