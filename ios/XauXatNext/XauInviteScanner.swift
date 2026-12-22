@@ -86,11 +86,12 @@ struct XauInviteReader: View {
     // "New conversation" opens the reader without starting the camera,
     // even if the user previously granted permission for an explicit scan.
     var startsCamera = true
+    var suspended = false
     let onRead: (String) -> Void
 
     private var palette: XauXatPalette { XauXatPalette(scheme) }
     private var ready: Bool {
-        visible && scene == .active && !delivered && loading == nil
+        visible && !suspended && scene == .active && !delivered && loading == nil
     }
     private var active: Bool { ready && !photo.pending && photo.decoded == nil }
 
@@ -162,6 +163,9 @@ struct XauInviteReader: View {
             } else if phase == .background {
                 cancelRead()
             }
+        }
+        .onChange(of: suspended) { paused in
+            if !paused { deliverImage(); readSelectedImage() }
         }
         .onChange(of: photo.decoded != nil) { hasResult in
             if hasResult { deliverImage() }
@@ -248,7 +252,7 @@ struct XauInviteReader: View {
 
     // NSItemProvider may call back on a worker queue. Keep decoding out
     // of the view's actor and only hand the result back to the main actor.
-    private nonisolated static func load(
+    nonisolated static func load(
         _ provider: NSItemProvider,
         completion: @escaping @MainActor @Sendable (Result<String, XauInviteQR.Failure>) -> Void
     ) -> Progress {

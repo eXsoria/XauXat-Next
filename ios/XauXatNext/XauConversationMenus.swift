@@ -1,0 +1,173 @@
+// Adapted from eXsoria/XauXat 141caa446 (368), ChatView and ChatInfoView.
+// See ios/NOTICE.md. Menu actions never capture message text or identifiers.
+import SwiftUI
+
+struct XauMessageActions: View {
+    let outgoing: Bool
+    let unavailable: () -> Void
+
+    private let emoji = ["👍", "👎", "😀", "😂", "😢", "❤️", "🚀", "✅"]
+
+    var body: some View {
+        reactions
+        Button(action: unavailable) { Label("Responder", systemImage: "arrowshape.turn.up.left") }
+        Button(action: unavailable) { Label("Partilhar", systemImage: "square.and.arrow.up") }
+        Button(action: unavailable) { Label("Copiar", systemImage: "doc.on.doc") }
+        if outgoing {
+            Button(action: unavailable) { Label("Editar", systemImage: "square.and.pencil") }
+        }
+        Button(action: unavailable) { Label("Reencaminhar", systemImage: "arrowshape.turn.up.forward") }
+        Button(action: unavailable) { Label("Informação", systemImage: "info.circle") }
+        Button(role: .destructive, action: unavailable) { Label("Apagar", systemImage: "trash") }
+        if !outgoing {
+            Button(action: unavailable) { Label("Denunciar", systemImage: "flag") }
+        }
+        Button(action: unavailable) { Label("Selecionar", systemImage: "checkmark.circle") }
+    }
+
+    @ViewBuilder private var reactions: some View {
+        if #available(iOS 16.4, *) {
+            ControlGroup {
+                ForEach(emoji.prefix(3), id: \.self) { icon in
+                    Button(icon, action: unavailable)
+                }
+                Menu {
+                    ForEach(emoji.dropFirst(3), id: \.self) { icon in
+                        Button(icon, action: unavailable)
+                    }
+                } label: { Image(systemName: "ellipsis") }
+            }
+            .controlGroupStyle(.compactMenu)
+        } else {
+            Menu {
+                ForEach(emoji, id: \.self) { icon in
+                    Button(icon, action: unavailable)
+                }
+            } label: { Label("Reagir…", systemImage: "face.smiling") }
+        }
+    }
+}
+
+struct XauConversationDetails: View {
+    @ObservedObject var chat: PairedConversation
+    let search: () -> Void
+    @Environment(\.scenePhase) private var scene
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.dismiss) private var dismiss
+    @State private var unavailable = false
+    private var palette: XauXatPalette { XauXatPalette(scheme) }
+
+    var body: some View {
+        Group {
+            if scene == .active, chat.stage == .ready, let snapshot = chat.snapshot, snapshot.phase == .active {
+                details(name: snapshot.name)
+                    .privacySensitive()
+                    .xauUnavailable($unavailable)
+            } else {
+                palette.background.ignoresSafeArea()
+            }
+        }
+    }
+
+    private func details(name: String) -> some View {
+        XauXatSettingsList {
+            header(name)
+                .listRowBackground(Color.clear)
+                .listRowSeparator(.hidden)
+            HStack(spacing: 8) {
+                quickAction("Pesquisar", icon: "magnifyingglass") {
+                    dismiss()
+                    search()
+                }
+                quickAction("Áudio", icon: "phone.fill") { unavailable = true }
+                quickAction("Silenciar", icon: "bell.slash.fill") { unavailable = true }
+            }
+            .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 8))
+            .listRowBackground(Color.clear)
+            .listRowSeparator(.hidden)
+            settings
+            controls
+        }
+        .accessibilityIdentifier("people.info")
+    }
+
+    private func header(_ name: String) -> some View {
+        VStack(spacing: 8) {
+            XauXatAvatar(size: 192).padding(.vertical, 12)
+            Text(verbatim: name)
+                .font(.largeTitle).multilineTextAlignment(.center).lineLimit(2)
+                .padding(.bottom, 2)
+            XauContactNumber(number: chat.localNumber)
+            Button("Definir nome do contacto…") { unavailable = true }
+                .foregroundColor(palette.muted)
+                .frame(minHeight: 44)
+                .padding(.bottom, 18)
+        }
+        .frame(maxWidth: .infinity)
+    }
+
+    private func quickAction(_ label: LocalizedStringKey, icon: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            VStack(spacing: 4) {
+                Image(systemName: icon).resizable().scaledToFit().frame(width: 20, height: 20)
+                Text(label).font(.caption)
+            }
+            .frame(maxWidth: .infinity, minHeight: 60)
+            .foregroundColor(palette.ivory)
+            .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 10))
+        }
+        .buttonStyle(.plain)
+    }
+
+    @ViewBuilder private var settings: some View {
+        Section {
+            row("Verificar código de segurança", "shield")
+            row("Preferências de contacto", "switch.2")
+            row("Enviar confirmações", "checkmark.message")
+            row("Tema da conversa", "photo")
+        }
+        Section {
+            row("Trancar conversa", "lock")
+        } footer: {
+            Text("As conversas trancadas ocultam as pré-visualizações das mensagens.")
+        }
+        Section {
+            row("Arquivar conversa", "archivebox")
+        } footer: {
+            Text("Encontras as conversas arquivadas em Privacidade e segurança → Conversas arquivadas.")
+        }
+        Section {
+            row("Apagar automaticamente", "timer")
+        } footer: {
+            Text("Apagar mensagens da conversa deste dispositivo.")
+        }
+    }
+
+    @ViewBuilder private var controls: some View {
+        // The current snapshot exposes no negotiated mode or queue addresses.
+        // Keep the labels without inferring route details from Tor's status.
+        Section {
+            row("Cifragem ponta a ponta", "lock.shield")
+        }
+        Section {
+            row("Alterar endereço de receção", "arrow.triangle.2.circlepath")
+            row("Receção via", "arrow.down.circle")
+            row("Envio via", "arrow.up.circle")
+        } header: {
+            Text("Servidores")
+        }
+        Section {
+            row("Denunciar contacto", "flag", destructive: true)
+            row("Bloquear contacto", "hand.raised", destructive: true)
+            row("Limpar conversa", "gobackward", destructive: true)
+            row("Apagar contacto", "person.badge.minus", destructive: true)
+        }
+    }
+
+    private func row(_ title: LocalizedStringKey, _ symbol: String, destructive: Bool = false) -> some View {
+        Button(role: destructive ? .destructive : nil) { unavailable = true } label: {
+            Label(title, systemImage: symbol)
+                .foregroundColor(destructive ? palette.danger : palette.ink)
+        }
+    }
+}

@@ -87,3 +87,41 @@ struct XauInviteOptions: View {
             .padding(.top, 7)
     }
 }
+
+// Adaptado de AddContactLearnMore.swift, © 2023 SimpleX Chat.
+struct XauInviteHelp: View {
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        XauXatSettingsList {
+            Text("Código QR de convite")
+                .font(.largeTitle.bold())
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.vertical)
+                .padding(.trailing, 44)
+                .listRowBackground(Color.clear)
+                .listRowSeparator(.hidden)
+                .listRowInsets(EdgeInsets())
+            VStack(alignment: .leading, spacing: 18) {
+                Text("Para se ligar a ti, o teu contacto pode ler o teu código QR com o XauXat.")
+                Text("Podes partilhar a imagem do QR em privado ou mostrá-la numa videochamada. Para ler uma imagem guardada, escolhe-a na fototeca no ecrã do leitor de QR.")
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .listRowBackground(Color.clear)
+            .listRowInsets(EdgeInsets())
+        }
+        .overlay(alignment: .topTrailing) {
+            Button { dismiss() } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 15, weight: .semibold))
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .padding(.top, 12)
+            .padding(.trailing, 16)
+            .accessibilityLabel("Fechar")
+            .accessibilityIdentifier("invite.info.close")
+        }
+    }
+}

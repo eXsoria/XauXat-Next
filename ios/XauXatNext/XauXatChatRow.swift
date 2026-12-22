@@ -3,19 +3,17 @@
 
 import SwiftUI
 
-// XauXatHomeView.swift · iniciais do contacto.
+// XauXatHomeView.swift · imagem predefinida para contactos sem fotografia.
 struct XauXatAvatar: View {
     @Environment(\.colorScheme) private var colorScheme
-    let name: String
     let size: CGFloat
 
     var body: some View {
         let palette = XauXatPalette(colorScheme)
-        Text(name.split(separator: " ").prefix(2).compactMap { $0.first }.map { String($0) }.joined())
-            .font(.system(size: size * 0.36, weight: .semibold))
-            .foregroundStyle(palette.ink)
+        Image(systemName: "person.crop.circle.fill")
+            .resizable().scaledToFit()
+            .foregroundStyle(palette.raised)
             .frame(width: size, height: size)
-            .background(palette.raised, in: Circle())
             .accessibilityHidden(true)
     }
 }
@@ -48,7 +46,7 @@ struct XauXatChatRow: View {
         let palette = XauXatPalette(scheme)
         if phase == .active, snapshot.phase == .active {
             HStack(spacing: 14) {
-                XauXatAvatar(name: snapshot.name, size: 50)
+                XauXatAvatar(size: 50)
                 VStack(alignment: .leading, spacing: 6) {
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
                         Text(verbatim: snapshot.name)

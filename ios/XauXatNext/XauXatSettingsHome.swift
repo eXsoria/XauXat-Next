@@ -11,82 +11,137 @@ struct XauXatSettingsHome: View {
     @Environment(\.colorScheme) private var colorScheme
     private var palette: XauXatPalette { XauXatPalette(colorScheme) }
 
+    @State private var showProfile = false
+    @State private var unavailable = false
+
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
-                HStack(spacing: 14) {
-                    XauXatAvatar(name: name, size: 64)
-                    VStack(alignment: .leading, spacing: 5) {
-                        Text(verbatim: name)
-                            .font(.system(size: 18, weight: .bold))
-                            .foregroundStyle(palette.ink)
-                            .lineLimit(2)
-                        Text("O meu perfil")
-                            .font(.system(size: 13))
-                            .foregroundStyle(palette.muted)
-                    }
-                    Spacer()
-                }
-                .padding(16)
-                .background(palette.surface)
-                .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
-                .accessibilityElement(children: .combine)
-                .privacySensitive()
-
-                XauXatSectionTitle("APLICAÇÃO", palette: palette)
-                    .padding(.top, 26)
-                XauXatSettingsCard(palette: palette) {
-                    Button(action: lock) {
-                        XauXatSettingsRow(palette: palette, symbol: "lock", title: "Trancar o XauXat")
-                    }
-                    .accessibilityIdentifier("settings.lock")
-                    NavigationLink {
-                        XauXatAppearanceView(selection: $theme)
-                    } label: {
-                        XauXatSettingsRow(palette: palette, symbol: "paintpalette",
-                                          title: "Aspeto", value: theme.label, showSeparator: false)
-                    }
-                    .accessibilityIdentifier("xauxat.settings.appearance")
-                }
-
-                XauXatSectionTitle("LIGAÇÃO", palette: palette)
-                    .padding(.top, 26)
-                XauXatSettingsCard(palette: palette) {
-                    HStack(spacing: 14) {
-                        Image(systemName: "network").frame(width: 24).accessibilityHidden(true)
-                        Text("Tor").font(.system(size: 14))
-                        Spacer()
-                        Text(directory.connected ? "Ligado" : "Sem ligação")
-                            .font(.caption)
-                            .foregroundStyle(directory.connected ? palette.success : palette.muted)
-                    }
-                    .foregroundStyle(palette.ink)
-                    .padding(.horizontal, 16)
-                    .frame(minHeight: 59)
-                    .accessibilityElement(children: .combine)
-                    .accessibilityIdentifier("settings.tor")
-                }
-
-                if let access = directory.access {
-                    XauXatSectionTitle("ACERCA DO XAUXAT", palette: palette)
-                        .padding(.top, 26)
-                    XauXatSettingsCard(palette: palette) {
-                        Link(destination: access.source) {
-                            XauXatSettingsRow(palette: palette, symbol: "chevron.left.forwardslash.chevron.right",
-                                              title: "Código desta versão", value: "\(access.version) (\(access.build))")
-                        }
-                        Link(destination: access.terms) {
-                            XauXatSettingsRow(palette: palette, symbol: "doc.text", title: "Condições de utilização",
-                                              showSeparator: false)
-                        }
-                    }
-                }
+                profile
+                plan
+                application
+                connection
+                support
+                localControls
             }
             .padding(.horizontal, 22)
             .padding(.top, 8)
             .padding(.bottom, 32)
         }
         .buttonStyle(.plain)
+        .xauUnavailable($unavailable)
+        .sheet(isPresented: $showProfile) {
+            XauSettingsProfile(name: name)
+        }
+    }
+
+    private var profile: some View {
+        Button { showProfile = true } label: {
+            HStack(spacing: 14) {
+                Image(systemName: "person.crop.circle.fill")
+                    .resizable().scaledToFit().frame(width: 64, height: 64)
+                    .foregroundStyle(palette.raised)
+                VStack(alignment: .leading, spacing: 5) {
+                    Text(verbatim: name)
+                        .font(.system(size: 18, weight: .bold))
+                        .foregroundStyle(palette.ink)
+                        .lineLimit(1)
+                    Text("A tua identidade privada")
+                        .font(.system(size: 13))
+                        .foregroundStyle(palette.muted)
+                        .lineLimit(1)
+                }
+                Spacer()
+                Image(systemName: "arrow.right").foregroundStyle(palette.faint)
+            }
+            .padding(16)
+            .background(palette.surface)
+            .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+        }
+        .accessibilityLabel("Abrir o teu perfil")
+        .accessibilityIdentifier("account.profile")
+        .privacySensitive()
+    }
+
+    @ViewBuilder private var plan: some View {
+        XauXatSectionTitle("PLANO", palette: palette).padding(.top, 26)
+        XauXatSettingsCard(palette: palette) {
+            Button { unavailable = true } label: {
+                XauXatSettingsRow(palette: palette, symbol: "plus.circle",
+                                  title: "XauXat Plus", showSeparator: false)
+            }
+            .accessibilityIdentifier("account.plus")
+        }
+    }
+
+    @ViewBuilder private var application: some View {
+        XauXatSectionTitle("APLICAÇÃO", palette: palette).padding(.top, 26)
+        XauXatSettingsCard(palette: palette) {
+            NavigationLink { XauSettingsIdentities(name: name) } label: {
+                XauXatSettingsRow(palette: palette, symbol: "person.2", title: "Identidades", value: "1")
+            }
+            .accessibilityIdentifier("account.identities")
+            NavigationLink { XauSettingsPrivacy(name: name) } label: {
+                XauXatSettingsRow(palette: palette, symbol: "lock", title: "Privacidade e segurança")
+            }
+            .accessibilityIdentifier("account.privacy")
+            NavigationLink { XauSettingsNotifications() } label: {
+                XauXatSettingsRow(palette: palette, symbol: "bell", title: "Notificações")
+            }
+            .accessibilityIdentifier("account.notifications")
+            NavigationLink { XauXatAppearanceView(selection: $theme) } label: {
+                XauXatSettingsRow(palette: palette, symbol: "paintpalette",
+                                  title: "Aspeto", showSeparator: false)
+            }
+            .accessibilityIdentifier("xauxat.settings.appearance")
+        }
+    }
+
+    @ViewBuilder private var connection: some View {
+        XauXatSectionTitle("LIGAÇÃO", palette: palette).padding(.top, 26)
+        XauXatSettingsCard(palette: palette) {
+            NavigationLink { XauSettingsConnection(directory: directory) } label: {
+                XauXatSettingsRow(palette: palette, symbol: "network", title: "Ligação privada",
+                                  value: directory.connected ? "Tor ativo" : "Sem ligação", showSeparator: false)
+            }
+            .accessibilityIdentifier("settings.tor")
+        }
+    }
+
+    @ViewBuilder private var support: some View {
+        XauXatSectionTitle("APOIO", palette: palette).padding(.top, 26)
+        XauXatSettingsCard(palette: palette) {
+            NavigationLink { XauSettingsHelp() } label: {
+                XauXatSettingsRow(palette: palette, symbol: "questionmark.circle", title: "Ajuda e apoio")
+            }
+            .accessibilityIdentifier("account.help")
+            NavigationLink { XauSettingsAbout() } label: {
+                XauXatSettingsRow(palette: palette, symbol: "info.circle", title: "Acerca do XauXat",
+                                  value: XauSettingsAbout.version, showSeparator: false)
+            }
+            .accessibilityIdentifier("account.about")
+        }
+    }
+
+    @ViewBuilder private var localControls: some View {
+        XauXatSettingsCard(palette: palette) {
+            Button(action: lock) {
+                XauXatSettingsRow(palette: palette, symbol: "lock", title: "Trancar o XauXat",
+                                  showSeparator: directory.access != nil)
+            }
+            .accessibilityIdentifier("settings.lock")
+            if let access = directory.access {
+                Link(destination: access.source) {
+                    XauXatSettingsRow(palette: palette, symbol: "chevron.left.forwardslash.chevron.right",
+                                      title: "Código desta versão", value: "\(access.version) (\(access.build))")
+                }
+                Link(destination: access.terms) {
+                    XauXatSettingsRow(palette: palette, symbol: "doc.text", title: "Condições de utilização",
+                                      showSeparator: false)
+                }
+            }
+        }
+        .padding(.top, 26)
     }
 }
 
@@ -115,6 +170,7 @@ enum XauXatThemeMode: String, CaseIterable, Identifiable {
 struct XauXatAppearanceView: View {
     @Environment(\.colorScheme) private var colorScheme
     @Binding var selection: XauXatThemeMode
+    @State private var unavailable = false
 
     private var palette: XauXatPalette { XauXatPalette(colorScheme) }
 
@@ -132,7 +188,22 @@ struct XauXatAppearanceView: View {
                 }
             }
 
+            XauXatSettingsFooter {
+                Text("O XauXat mantém a mesma paleta discreta e de baixo contraste nos modos claro e escuro.")
+            }
+            XauXatSectionTitle("ÍCONE DA APLICAÇÃO", palette: palette).padding(.top, 34)
+            HStack(spacing: 8) {
+                ForEach(XauXatThemeMode.allCases) { mode in
+                    Button { unavailable = true } label: { iconCard(mode) }
+                        .accessibilityLabel("Ícone \(mode.label)")
+                        .accessibilityIdentifier("account.icon.\(mode.rawValue)")
+                }
+            }
+            XauXatSettingsFooter {
+                Text("Ícones escuro, claro e automático, conforme o aspeto do sistema.")
+            }
         }
+        .xauUnavailable($unavailable)
         .navigationBarHidden(false)
         .navigationTitle("Aspeto")
         .buttonStyle(.plain)
@@ -174,6 +245,62 @@ struct XauXatAppearanceView: View {
                 )
         }
         .clipShape(RoundedRectangle(cornerRadius: 15, style: .continuous))
+    }
+
+    private func iconCard(_ mode: XauXatThemeMode) -> some View {
+        VStack(spacing: 8) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .fill(palette.surface)
+
+                if mode == .system {
+                    HStack(spacing: 0) {
+                        iconPreview(light: true)
+                            .frame(maxWidth: .infinity)
+
+                        iconPreview(light: false)
+                            .frame(maxWidth: .infinity)
+                    }
+                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                } else {
+                    iconPreview(light: mode == .light)
+                }
+            }
+            .frame(maxWidth: .infinity, minHeight: 90, maxHeight: 90)
+
+            Text(mode.label)
+                .font(.system(size: 10, weight: .regular))
+                .foregroundStyle(palette.ink)
+        }
+        .padding(7)
+        .background(palette.surface)
+        .overlay {
+            RoundedRectangle(cornerRadius: 15, style: .continuous)
+                .stroke(palette.line, lineWidth: 1)
+        }
+        .clipShape(RoundedRectangle(cornerRadius: 15, style: .continuous))
+    }
+
+    private func iconPreview(light: Bool) -> some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(
+                    light
+                    ? Color(red: 244 / 255, green: 240 / 255, blue: 232 / 255)
+                    : Color.black
+                )
+
+            Image("xauxat-mask")
+                .renderingMode(.template)
+                .resizable()
+                .scaledToFit()
+                .foregroundStyle(
+                    light
+                    ? Color.black
+                    : Color(red: 222 / 255, green: 206 / 255, blue: 175 / 255)
+                )
+                .frame(width: 46, height: 46)
+        }
     }
 
 }

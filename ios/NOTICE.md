@@ -10,8 +10,8 @@ A referência de 21 de dezembro de 2026 é a [build 368 do XauXat](https://githu
 |---|---|
 | `XauXatHomeView.swift`, `XauXatNavigation.swift`, `XauXatChatRow.swift`, `XauXatWelcomeView.swift`, `XauXatSettingsHome.swift` e `XauXatSettingsStyle.swift` | [XauXatHomeView.swift](https://github.com/eXsoria/XauXat/blob/141caa446145ad76b45135fc78409b5c1901362a/apps/ios/Shared/Views/XauXatHomeView.swift) e [XauXatSettingsStyle.swift](https://github.com/eXsoria/XauXat/blob/141caa446145ad76b45135fc78409b5c1901362a/apps/ios/Shared/Views/XauXatSettingsStyle.swift), acrescentados no XauXat. Separação dos controlos, navegação, temas e definições. |
 | [XauXatMask.swift](XauXatNext/XauXatMask.swift) | Vista acrescentada no XauXat e extraída de [ContentView.swift](https://github.com/eXsoria/XauXat/blob/141caa446145ad76b45135fc78409b5c1901362a/apps/ios/Shared/ContentView.swift). Aviso do ficheiro original «Created by Evgeny Poberezkin on 17/01/2022.» |
-| [People](XauXatNext/People/) | Percursos de [NewChatView](https://github.com/eXsoria/XauXat/blob/141caa446145ad76b45135fc78409b5c1901362a/apps/ios/Shared/Views/NewChat/NewChatView.swift), ChatInfoView, ContactPreferencesView e [vistas de grupo](https://github.com/eXsoria/XauXat/tree/141caa446145ad76b45135fc78409b5c1901362a/apps/ios/Shared/Views/Chat/Group) adaptados a contactos sintéticos. Ver [detalhes](People.md). |
-| [Privacy](XauXatNext/Privacy/) e [DemoAccess.swift](XauXatNext/DemoAccess.swift) | Gestos da lista, teclado dos cofres e percursos de [ConversationAccess.swift](https://github.com/eXsoria/XauXat/blob/141caa446145ad76b45135fc78409b5c1901362a/apps/ios/Shared/Views/LocalAuth/ConversationAccess.swift) simulados no perfil de demonstração. |
+| [People](Fixtures/Prototype/People/) | Percursos de [NewChatView](https://github.com/eXsoria/XauXat/blob/141caa446145ad76b45135fc78409b5c1901362a/apps/ios/Shared/Views/NewChat/NewChatView.swift), ChatInfoView, ContactPreferencesView e [vistas de grupo](https://github.com/eXsoria/XauXat/tree/141caa446145ad76b45135fc78409b5c1901362a/apps/ios/Shared/Views/Chat/Group) adaptados a contactos sintéticos. Ver [detalhes](People.md). |
+| [Privacy](Fixtures/Prototype/Privacy/) e [DemoAccess.swift](Fixtures/Prototype/DemoAccess.swift) | Gestos da lista, teclado dos cofres e percursos de [ConversationAccess.swift](https://github.com/eXsoria/XauXat/blob/141caa446145ad76b45135fc78409b5c1901362a/apps/ios/Shared/Views/LocalAuth/ConversationAccess.swift) simulados no perfil de demonstração. |
 | [Share/ShareViewController.swift](Share/ShareViewController.swift) | Interface de [SimpleX SE/ShareView.swift](https://github.com/eXsoria/XauXat/blob/141caa446145ad76b45135fc78409b5c1901362a/apps/ios/SimpleX%20SE/ShareView.swift) isolada na extensão. Created by Levitating Pineapple on 09/07/2024. Copyright © 2024 SimpleX Chat. All rights reserved. |
 
 A [demonstração de mensagens](Messages.md) usa as [vistas de conversa](https://github.com/eXsoria/XauXat/tree/141caa446145ad76b45135fc78409b5c1901362a/apps/ios/Shared/Views/Chat) como referência de aspeto e comportamento. Os cabeçalhos das vistas de referência identificam os seguintes autores e avisos.
@@ -19,6 +19,15 @@ A [demonstração de mensagens](Messages.md) usa as [vistas de conversa](https:/
 - ChatInfoView (Evgeny Poberezkin), ContactPreferencesView (Evgeny), GroupChatInfoView, AddGroupMembersView, GroupMemberInfoView e GroupLinkView (JRoberts). Copyright © 2022 SimpleX Chat. All rights reserved.
 - NewChatView e ChatItemInfoView (spaced4ndy). Copyright © 2023 SimpleX Chat. All rights reserved.
 - ChatItemForwardingView (spaced4ndy). Copyright © 2024 SimpleX Chat. All rights reserved.
+
+## Ecrãs da aplicação iOS
+
+As adaptações de 22 de dezembro de 2026 usam a mesma referência 141caa446 e os textos portugueses da build 368. Os ficheiros em Fixtures são auxiliares de teste e ficam fora da aplicação.
+
+- XauThreadActions, Vault/XauXatVaultView, os componentes de notificações e a navegação de definições adaptam XauXatHomeView. Perfil, identidades e privacidade seguem UserProfile, UserProfilesView, PrivacySettings e VaultPINView.
+- XauNewChat e XauInviteOptions usam NewChatView e AddContactLearnMore (spaced4ndy, copyright © 2023 SimpleX Chat). XauInviteScanner e XauInviteCode mantêm o processamento de imagens do Next.
+- XauConversationComposer e XauConversationMenus adaptam os controlos de ChatView, ComposeView, SendMessageView, NativeTextEditor, VoiceRecordingControls e ChatInfoView. O envio de texto e a persistência de rascunhos usam o motor Next.
+- A extensão usa a composição visual de ShareView e não lê dados da aplicação de origem.
 
 ## Outras revisões da interface
 

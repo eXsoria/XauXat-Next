@@ -7,7 +7,7 @@ O [manifesto da aplicação](XauXatNext/PrivacyInfo.xcprivacy) declara os motivo
 | `lstat` · `C617.1` | [DirectIdentity](XauXatNext/Engine/DirectIdentity.swift) distingue uma pasta ausente de um erro de acesso. [PairedEngine](XauXatNext/Engine/PairedEngine.swift) verifica se o ficheiro atual é regular antes de escolher entre criar e reabrir. [HistoryKeychain](XauXatNext/Engine/HistoryKeychain.swift) delimita estas operações à pasta Application Support da app. |
 | `systemUptime` · `35F9.1` | [TorControl](XauXatNext/Engine/TorControl.swift) limita a espera pelas respostas no canal de controlo local. [DemoAccess](XauXatNext/DemoAccess.swift) calcula o período de bloqueio após tentativas de PIN na demonstração. Os valores ficam no dispositivo. |
 
-A [extensão de partilha](Share/ShareViewController.swift) consulta os tipos declarados pelo fornecedor de itens e apresenta uma seleção local. A revisão do código Swift da extensão não identificou chamadas que justifiquem declarar estas categorias nesse alvo. Reavaliar quando a extensão passar a ler ou guardar anexos.
+A [extensão de partilha](Share/ShareViewController.swift) não consulta o conteúdo nem os tipos dos itens da aplicação de origem. A pesquisa, o comentário e o envio mostram «not implemented» sem recolher texto. Cancelar devolve o controlo à aplicação de origem sem enviar dados. A revisão do código Swift da extensão não identificou chamadas que justifiquem declarar estas categorias nesse alvo. Reavaliar quando a extensão passar a ler ou guardar anexos.
 
 ## Antes de distribuir
 
