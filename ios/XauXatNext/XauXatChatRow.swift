@@ -40,6 +40,7 @@ struct XauXatChatRow: View {
     let localNumber: Int
     let snapshot: PairedSnapshot
     let unread: Int
+    var contactStyle = false
     @Environment(\.colorScheme) private var scheme
     @Environment(\.scenePhase) private var phase
 
@@ -56,7 +57,7 @@ struct XauXatChatRow: View {
                             .lineLimit(1)
                         XauContactNumber(number: localNumber)
                         Spacer(minLength: 10)
-                        if let last = snapshot.rows.last, last.state != .received {
+                        if !contactStyle, let last = snapshot.rows.last, last.state != .received {
                             Text(verbatim: last.status)
                                 .font(.system(size: 11))
                                 .foregroundStyle(palette.muted)
@@ -64,7 +65,7 @@ struct XauXatChatRow: View {
                         }
                     }
                     HStack(spacing: 7) {
-                        Text(verbatim: snapshot.rows.last?.text ?? "Ainda sem mensagens")
+                        Text(verbatim: contactStyle ? "Sem biografia" : snapshot.rows.last?.text ?? "Ainda sem mensagens")
                             .font(.system(size: 13.5))
                             .foregroundStyle(palette.muted)
                             .lineLimit(1)
@@ -95,4 +96,3 @@ struct XauXatChatRow: View {
         }
     }
 }
-
