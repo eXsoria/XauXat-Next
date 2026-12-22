@@ -146,7 +146,7 @@ private struct XauThreadList: View {
             if searching {
                 searchBar.transition(.move(edge: .top).combined(with: .opacity))
             }
-            if visible.isEmpty && query.isEmpty {
+            if visible.isEmpty && term.isEmpty {
                 if directory.restoring && page != .groups {
                     ProgressView().padding()
                 } else {
@@ -261,8 +261,11 @@ private struct XauThreadList: View {
         .padding(.bottom, 12)
     }
 
+    private var term: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
+
     private func entries(_ page: XauXatTab) -> [PairedConversation] {
         guard page != .groups else { return [] }
+        let query = term
         let matches = directory.sessions.filter { chat in
             guard let item = chat.snapshot else {
                 return query.isEmpty && [.missing, .unavailable, .uncertain].contains(chat.stage)

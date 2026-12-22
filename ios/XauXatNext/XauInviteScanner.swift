@@ -82,6 +82,10 @@ struct XauInviteReader: View {
     @State private var generation = UUID()
     @State private var delivered = false
     @State private var visible = false
+    @State private var cameraRequested = false
+    // "New conversation" opens the reader without starting the camera,
+    // even if the user previously granted permission for an explicit scan.
+    var startsCamera = true
     let onRead: (String) -> Void
 
     private var palette: XauXatPalette { XauXatPalette(scheme) }
@@ -171,7 +175,7 @@ struct XauInviteReader: View {
     @ViewBuilder private var camera: some View {
         if loading != nil {
             ProgressView("A ler código QR…")
-        } else if active, permission == .authorized, problem == nil {
+        } else if active, startsCamera || cameraRequested, permission == .authorized, problem == nil {
             let ticket = generation
             XauInviteCamera { result in
                 guard ticket == generation, active else { return }
@@ -197,6 +201,7 @@ struct XauInviteReader: View {
     }
 
     private func enableCamera() {
+        cameraRequested = true
         problem = nil
         switch AVCaptureDevice.authorizationStatus(for: .video) {
         case .notDetermined:
