@@ -56,6 +56,7 @@ final class XauConversations: ObservableObject {
         self.access = access
     }
 
+    var unreadCount: Int { sessions.reduce(0) { $0 + $1.unreadCount } }
     var connected: Bool { sessions.contains { $0.connected } }
 
     func owns(_ link: String) -> Bool {
@@ -128,6 +129,8 @@ final class XauConversations: ObservableObject {
     private func observe(_ session: PairedConversation) {
         // Draft text updates belong to the composer, not the entire tab view.
         session.$snapshot.dropFirst().sink { [weak self] _ in self?.objectWillChange.send() }
+            .store(in: &observations)
+        session.$unreadCount.removeDuplicates().dropFirst().sink { [weak self] _ in self?.objectWillChange.send() }
             .store(in: &observations)
         session.$stage.removeDuplicates().dropFirst().sink { [weak self] _ in self?.objectWillChange.send() }
             .store(in: &observations)

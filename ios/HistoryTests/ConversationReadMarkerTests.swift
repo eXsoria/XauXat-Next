@@ -1,0 +1,79 @@
+import XCTest
+import Security
+@testable import XauXatNext
+
+final class ConversationReadMarkerTests: XCTestCase {
+    private let identity = DirectIdentity(environment: UUID(), profile: UUID(), conversation: UUID())
+
+    private func row(_ number: UInt8, _ state: XauHistory.State = .received) -> XauHistory.Message {
+        XauHistory.Message(id: Data(repeating: number, count: 16), text: "Olá", state: state)
+    }
+
+    func testCountsOnlyIncomingAndPersistsAcrossImmediateReopen() async throws {
+        var marker = await ConversationReadMarker.load(identity)
+        defer { SecItemDelete(marker.query as CFDictionary) }
+        let first = [row(1), row(2), row(2, .queued)]
+        XCTAssertEqual(marker.unread(in: first), 2)
+        XCTAssertEqual(marker.unread(in: [row(3, .read), row(4, .accepted)]), 0)
+        XCTAssertNil(marker.tail(in: []))
+        let seen = try XCTUnwrap(marker.tail(in: first))
+        XCTAssertTrue(marker.mark(seen, in: first))
+        XCTAssertFalse(marker.mark(seen, in: first))
+        var reopened = await ConversationReadMarker.load(identity)
+        XCTAssertEqual(reopened.unread(in: first), 0)
+        XCTAssertNil(reopened.tail(in: first))
+
+        // Receipt churn and a repeated ID from the other direction must not
+        // move the marker. Only the new received message is unread.
+        let second = [row(1), row(2), row(4, .delivered), row(3), row(2, .read)]
+        XCTAssertEqual(reopened.unread(in: second), 1)
+        let latest = try XCTUnwrap(reopened.tail(in: second))
+        XCTAssertTrue(reopened.mark(latest, in: second))
+        let restored = await ConversationReadMarker.load(identity)
+        XCTAssertEqual(restored.unread(in: second), 0)
+        XCTAssertEqual(restored.unread(in: [row(6), row(7)]), 2)
+    }
+
+    func testNeverConsumeUnseenRowsOrReuseAnOldSession() async throws {
+        var marker = await ConversationReadMarker.load(identity)
+        let rows = [row(1)]
+        let tail = try XCTUnwrap(marker.tail(in: rows))
+        XCTAssertNil(tail.visible(end: 410, height: 400))
+        XCTAssertNil(tail.visible(end: 0, height: 400))
+        XCTAssertNil(tail.visible(end: 0.1, height: 0))
+        XCTAssertEqual(tail.visible(end: 400, height: 400), tail)
+        XCTAssertFalse(marker.mark(tail, in: rows + [row(2)]))
+        XCTAssertEqual(marker.unread(in: rows + [row(2)]), 2)
+        var reopened = await ConversationReadMarker.load(identity)
+        XCTAssertFalse(reopened.mark(tail, in: rows))
+        XCTAssertEqual(reopened.unread(in: rows), 1)
+    }
+
+    func testSamePeerMessageIDCannotCrossIdentityBoundaries() async throws {
+        var marker = await ConversationReadMarker.load(identity)
+        defer { SecItemDelete(marker.query as CFDictionary) }
+        let rows = [row(1)]
+        let tail = try XCTUnwrap(marker.tail(in: rows))
+        XCTAssertTrue(marker.mark(tail, in: rows))
+        for other in [
+            DirectIdentity(environment: UUID(), profile: identity.profile, conversation: identity.conversation),
+            DirectIdentity(environment: identity.environment, profile: UUID(), conversation: identity.conversation),
+            DirectIdentity(environment: identity.environment, profile: identity.profile, conversation: UUID())
+        ] {
+            var isolated = await ConversationReadMarker.load(other)
+            XCTAssertFalse(isolated.mark(tail, in: rows))
+            XCTAssertEqual(isolated.unread(in: rows), 1)
+        }
+    }
+
+    func testMalformedMarkerIsNotEvidenceOfReading() async {
+        let marker = await ConversationReadMarker.load(identity)
+        defer { SecItemDelete(marker.query as CFDictionary) }
+        var entry = marker.query
+        entry[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+        entry[kSecValueData as String] = Data([1])
+        XCTAssertEqual(SecItemAdd(entry as CFDictionary, nil), errSecSuccess)
+        let restored = await ConversationReadMarker.load(identity)
+        XCTAssertEqual(restored.unread(in: [row(1)]), 1)
+    }
+}
