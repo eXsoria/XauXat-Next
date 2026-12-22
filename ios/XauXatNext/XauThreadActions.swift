@@ -1,0 +1,358 @@
+// Adaptado do XauXat 141caa446, XauXatHomeView.swift. Ver ios/NOTICE.md.
+// Os gestos e a seleção usam apenas as conversas presentes no motor Next.
+import SwiftUI
+
+// Reject the other axis before recognition. Filtering in DragGesture.onChanged
+// alone can leave a row holding a vertical pan that belongs to the scroll view.
+struct XauXatListPan: ViewModifier {
+    let horizontal: Bool
+    let changed: (CGFloat) -> Void
+    let ended: (CGFloat) -> Void
+
+    func body(content: Content) -> some View {
+        if #available(iOS 18.0, *) {
+            content.gesture(DirectionalPan(horizontal: horizontal, changed: changed, ended: ended))
+        } else {
+            content.simultaneousGesture(
+                DragGesture(minimumDistance: horizontal ? 24 : 8)
+                    .onChanged { value in
+                        let delta = value.translation
+                        guard horizontal == (abs(delta.width) > abs(delta.height) * 1.15) else { return }
+                        changed(horizontal ? delta.width : delta.height)
+                    }
+                    .onEnded { value in ended(horizontal ? value.predictedEndTranslation.width : 0) }
+            )
+        }
+    }
+
+    @available(iOS 18.0, *)
+    private struct DirectionalPan: UIGestureRecognizerRepresentable {
+        let horizontal: Bool
+        let changed: (CGFloat) -> Void
+        let ended: (CGFloat) -> Void
+
+        func makeCoordinator(converter: CoordinateSpaceConverter) -> Coordinator {
+            Coordinator(horizontal: horizontal)
+        }
+
+        func makeUIGestureRecognizer(context: Context) -> UIPanGestureRecognizer {
+            let pan = UIPanGestureRecognizer()
+            pan.maximumNumberOfTouches = 1
+            pan.delegate = context.coordinator
+            return pan
+        }
+
+        func handleUIGestureRecognizerAction(_ pan: UIPanGestureRecognizer, context: Context) {
+            let delta = pan.translation(in: nil)
+            switch pan.state {
+            case .began, .changed:
+                changed(horizontal ? delta.x : delta.y)
+            case .ended:
+                ended(horizontal ? delta.x + pan.velocity(in: nil).x * 0.2 : 0)
+            case .cancelled, .failed:
+                ended(0)
+            default: break
+            }
+        }
+
+        final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+            let horizontal: Bool
+            init(horizontal: Bool) { self.horizontal = horizontal }
+
+            func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+                guard let pan = gestureRecognizer as? UIPanGestureRecognizer else { return false }
+                let delta = pan.translation(in: nil)
+                let direction = delta == .zero ? pan.velocity(in: nil) : delta
+                return horizontal == (abs(direction.x) > abs(direction.y) * 1.15)
+            }
+
+            func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                                   shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
+                // Search observes vertical movement without consuming scrolling or refresh.
+                !horizontal && other is UIPanGestureRecognizer
+            }
+        }
+    }
+}
+
+struct XauThreadDestination: View {
+    @ObservedObject var chat: PairedConversation
+    let name: String
+    let palette: XauXatPalette
+    let contactStyle: Bool
+    let label: XauXatChatRow
+    @State private var showMoreActions = false
+    @State private var unavailable = false
+    @State private var opened = false
+    @State private var swipeOffset: CGFloat = 0
+    @State private var swipeStartOffset: CGFloat = 0
+    @State private var isSwiping = false
+    @State private var suppressNextOpen = false
+    private let actionWidth: CGFloat = 68
+    private var actionsWidth: CGFloat { actionWidth * 4 }
+
+    var body: some View {
+        Group {
+            if contactStyle {
+                NavigationLink { XauXatConversationView(chat: chat) } label: { label }
+                    .buttonStyle(.plain)
+            } else {
+                swipeableRow
+                    .background {
+                        NavigationLink(isActive: $opened) {
+                            XauXatConversationView(chat: chat)
+                        } label: { EmptyView() }
+                        .hidden()
+                    }
+                    .sheet(isPresented: $showMoreActions) {
+                        XauThreadMore(name: name, palette: palette)
+                    }
+                    .xauUnavailable($unavailable)
+            }
+        }
+        .onDisappear { closeSwipe() }
+    }
+
+    private var rowButton: some View {
+        Button {
+            guard !isSwiping && !suppressNextOpen else { return }
+            if swipeOffset < -1 { closeSwipe() }
+            else { opened = true }
+        } label: { label }
+        .buttonStyle(.plain)
+    }
+
+    private var swipeableRow: some View {
+        rowButton
+            .background(palette.background)
+            .offset(x: swipeOffset)
+            .contentShape(Rectangle())
+            .modifier(XauXatListPan(horizontal: true, changed: trackSwipe, ended: finishSwipe))
+            .accessibilityAction(named: Text("Mais")) { showMoreActions = true }
+            .overlay(alignment: .trailing) {
+                if swipeOffset < -1 {
+                    swipeActions
+                        .frame(width: min(actionsWidth, abs(swipeOffset)))
+                        .clipped()
+                        .allowsHitTesting(swipeOffset <= -(actionsWidth * 0.85))
+                }
+            }
+            .clipped()
+    }
+
+    private var swipeActions: some View {
+        HStack(spacing: 0) {
+            swipeAction(title: "Mais", systemImage: "ellipsis", foreground: palette.ink, background: palette.raised) {
+                closeSwipe()
+                showMoreActions = true
+            }
+            swipeAction(title: "Arquivar", systemImage: "archivebox.fill", foreground: palette.ink,
+                        background: palette.surface, action: pending)
+            swipeAction(title: "Trancar", systemImage: "lock.fill", foreground: palette.ivoryInk,
+                        background: palette.ivory, action: pending)
+            swipeAction(title: "Apagar", systemImage: "trash.fill", foreground: .white,
+                        background: .red, action: pending)
+        }
+        .frame(width: actionsWidth)
+        .frame(maxHeight: .infinity)
+    }
+
+    private func pending() {
+        closeSwipe()
+        unavailable = true
+    }
+
+    private func swipeAction(
+        title: LocalizedStringKey,
+        systemImage: String,
+        foreground: Color,
+        background: Color,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            VStack(spacing: 6) {
+                Image(systemName: systemImage)
+                    .font(.system(size: 17, weight: .semibold))
+
+                Text(title)
+                    .font(.system(size: 11, weight: .semibold))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.75)
+            }
+            .foregroundStyle(foreground)
+            .frame(width: actionWidth)
+            .frame(maxHeight: .infinity)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .background(background)
+    }
+
+    private func trackSwipe(_ horizontal: CGFloat) {
+        if !isSwiping {
+            isSwiping = true
+        }
+        swipeOffset = min(0, max(-actionsWidth, swipeStartOffset + horizontal))
+    }
+
+    private func finishSwipe(_ projected: CGFloat) {
+        guard isSwiping else { return }
+        let predicted = swipeStartOffset + projected
+        let shouldOpen: Bool
+        if swipeStartOffset < 0 {
+            shouldOpen = predicted < -(actionsWidth * 0.65)
+        } else {
+            shouldOpen =
+                swipeOffset < -(actionsWidth * 0.30) ||
+                predicted < -(actionsWidth * 0.45)
+        }
+
+        let target: CGFloat = shouldOpen ? -actionsWidth : 0
+
+        swipeStartOffset = target
+        suppressNextOpen = isSwiping
+
+        withAnimation(.easeOut(duration: 0.18)) {
+            swipeOffset = target
+        }
+
+        DispatchQueue.main.async {
+            isSwiping = false
+        }
+
+        if suppressNextOpen {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.20) {
+                suppressNextOpen = false
+            }
+        }
+    }
+
+    private func closeSwipe() {
+        swipeStartOffset = 0
+
+        withAnimation(.easeOut(duration: 0.16)) {
+            swipeOffset = 0
+        }
+    }
+
+}
+
+private struct XauThreadMore: View {
+    @Environment(\.dismiss) private var dismiss
+    let name: String
+    let palette: XauXatPalette
+    @State private var unavailable = false
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 13) {
+                XauXatAvatar(name: name, size: 48)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(verbatim: name)
+                        .font(.system(size: 17, weight: .semibold))
+                        .foregroundStyle(palette.ink)
+                        .lineLimit(1)
+
+                    Text("Opções da conversa")
+                        .font(.system(size: 13))
+                        .foregroundStyle(palette.muted)
+                }
+
+                Spacer()
+            }
+            .padding(.horizontal, 22)
+            .padding(.top, 18)
+            .padding(.bottom, 16)
+
+            divider
+
+            ScrollView {
+                VStack(spacing: 0) {
+                    action("Silenciar", "bell.slash")
+                    insetDivider
+                    action("Arquivar conversa", "archivebox")
+                    insetDivider
+                    action("Trancar conversa", "lock")
+                    insetDivider
+                    action("Apagar conversa", "bubble.left", destructive: true)
+                    insetDivider
+                    action("Apagar contacto", "person.crop.circle.badge.xmark", destructive: true)
+                }
+            }
+
+            Spacer(minLength: 8)
+
+            Button {
+                dismiss()
+            } label: {
+                Text("Cancelar")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(palette.ink)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 48)
+                    .background(
+                        palette.raised,
+                        in: RoundedRectangle(
+                            cornerRadius: 15,
+                            style: .continuous
+                        )
+                    )
+            }
+            .buttonStyle(.plain)
+            .padding(.horizontal, 22)
+            .padding(.bottom, 12)
+        }
+        .background(palette.background.ignoresSafeArea())
+        .xauUnavailable($unavailable)
+        .privacySensitive()
+    }
+
+    private func action(_ title: String, _ symbol: String, destructive: Bool = false) -> some View {
+        Button { unavailable = true } label: {
+            moreRow(title: title, systemImage: symbol, destructive: destructive)
+        }
+        .buttonStyle(.plain)
+    }
+
+    private var divider: some View {
+        Rectangle()
+            .fill(palette.line.opacity(0.45))
+            .frame(height: 0.5)
+    }
+
+    private var insetDivider: some View {
+        Rectangle()
+            .fill(palette.line.opacity(0.45))
+            .frame(height: 0.5)
+            .padding(.leading, 58)
+    }
+
+    private func moreRow(
+        title: String,
+        systemImage: String,
+        destructive: Bool = false
+    ) -> some View {
+        HStack(spacing: 15) {
+            Image(systemName: systemImage)
+                .font(.system(size: 17, weight: .medium))
+                .frame(width: 22)
+
+            Text(title)
+                .font(.system(size: 15, weight: .medium))
+
+            Spacer()
+
+            if !destructive {
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 11, weight: .semibold))
+                    .opacity(0.45)
+            }
+        }
+        .foregroundStyle(
+            destructive ? Color.red : palette.ink
+        )
+        .padding(.horizontal, 22)
+        .frame(height: 58)
+        .contentShape(Rectangle())
+    }
+}

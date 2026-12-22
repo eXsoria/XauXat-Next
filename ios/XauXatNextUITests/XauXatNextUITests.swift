@@ -44,7 +44,7 @@ final class XauXatNextUITests: XCTestCase {
         } else {
             unlock()
         }
-        XCTAssertTrue(app.staticTexts["Sem conversas"].waitForExistence(timeout: 12))
+        XCTAssertTrue(app.staticTexts["Ainda não tens conversas."].waitForExistence(timeout: 12))
         XCTAssertFalse(app.staticTexts["Demonstração local"].exists)
         XCTAssertTrue(app.buttons["Ler código QR"].exists)
         let shot = XCTAttachment(screenshot: app.screenshot())
@@ -81,14 +81,14 @@ final class XauXatNextUITests: XCTestCase {
             XCTAssertEqual(app.state, .runningForeground)
         }
         tap("Fechar")
-        tab("contacts", "Contactos", destination: app.staticTexts["Sem contactos"])
+        tab("contacts", "Contactos", destination: app.staticTexts["Ainda não tens contactos."])
         tab("settings", "Definições", destination: app.buttons["settings.lock"])
         tap("settings.lock")
         unlock()
-        XCTAssertTrue(app.staticTexts["Sem conversas"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["Ainda não tens conversas."].waitForExistence(timeout: 10))
         app.terminate()
         app.launch()
         unlock()
-        XCTAssertTrue(app.staticTexts["Sem conversas"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["Ainda não tens conversas."].waitForExistence(timeout: 10))
     }
 }

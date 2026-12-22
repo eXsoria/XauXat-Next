@@ -47,7 +47,6 @@ private struct XauXatHomeView: View {
     @State private var tab: XauXatTab = .chats
     @State private var atCapacity = false
     @State private var route: NewChatRoute?
-    @State private var query = ""
     private var palette: XauXatPalette { XauXatPalette(colorScheme) }
 
     var body: some View {
@@ -60,14 +59,7 @@ private struct XauXatHomeView: View {
                         qrAction: page == .settings ? nil : { add(scan: true) }
                     )
                     .disabled(directory.restoring)
-                    Text(page.title)
-                        .accessibilityAddTraits(.isHeader)
-                        .font(.system(size: 32, weight: .bold))
-                        .foregroundStyle(palette.ink)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.horizontal, 22)
-                        .padding(.top, 4)
-                        .padding(.bottom, 18)
+                    if page == .notes { title(page) }
                     content(page)
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                 }
@@ -88,7 +80,6 @@ private struct XauXatHomeView: View {
         } message: {
             Text("Esta versão permite até oito conversas ou convites em simultâneo. Podes cancelar um convite pendente para libertar espaço.")
         }
-        .onChange(of: tab) { _ in query = "" }
         .task(id: phase) {
             if phase == .active { await directory.activate(profile) }
         }
@@ -107,43 +98,171 @@ private struct XauXatHomeView: View {
                 directory.lock()
                 profile.lock()
             }
-        case .groups, .notes:
-            Text(page == .groups ? "Sem grupos" : "Cofre vazio")
-                .foregroundStyle(palette.muted).padding(.top, 30)
-        case .chats, .contacts:
-            VStack(spacing: 0) {
-                HStack {
-                    Image(systemName: "magnifyingglass").foregroundStyle(palette.muted)
-                    TextField("Pesquisar", text: $query).autocorrectionDisabled()
-                    if !query.isEmpty {
-                        Button { query = "" } label: { Image(systemName: "xmark.circle.fill") }
-                            .accessibilityLabel("Limpar")
-                    }
-                }
-                .padding(12).background(palette.surface, in: Capsule())
+        case .notes:
+            Text("Cofre vazio").foregroundStyle(palette.muted).padding(.top, 30)
+        case .groups, .chats, .contacts:
+            XauThreadList(page: page, directory: directory, palette: palette,
+                          create: { add(scan: false) }, resume: { route = NewChatRoute(chat: $0, scan: false) })
+        }
+    }
+
+    private func title(_ page: XauXatTab) -> some View {
+        Text(page.title)
+            .accessibilityAddTraits(.isHeader)
+            .font(.system(size: 32, weight: .bold))
+            .foregroundStyle(palette.ink)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 22)
+            .padding(.top, 4)
+            .padding(.bottom, 18)
+    }
+}
+
+private struct XauThreadList: View {
+    let page: XauXatTab
+    @ObservedObject var directory: XauConversations
+    let palette: XauXatPalette
+    let create: () -> Void
+    let resume: (PairedConversation) -> Void
+    @State private var query = ""
+    @State private var searching = false
+    @State private var selection: Set<UUID>?
+    @State private var unavailable = false
+
+    var body: some View {
+        let visible = entries(page)
+        let eligible = visible.filter { $0.snapshot?.phase == .active }.map(\.subscriptionID)
+        VStack(spacing: 0) {
+            if page == .contacts { selectionBar(eligible) }
+            Text(page.title)
+                .accessibilityAddTraits(.isHeader)
+                .font(.system(size: 32, weight: .bold))
+                .foregroundStyle(palette.ink)
+                .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, 22)
+                .padding(.top, 4)
+                .padding(.bottom, searching ? 18 : 6)
+            if page == .chats { selectionBar(eligible) }
+            if searching {
+                searchBar.transition(.move(edge: .top).combined(with: .opacity))
+            }
+            if visible.isEmpty && query.isEmpty {
+                if directory.restoring && page != .groups {
+                    ProgressView().padding()
+                } else {
+                    emptyState
+                        .offset(y: page == .contacts ? -5 : 0)
+                        .contentShape(Rectangle())
+                        .modifier(searchPull)
+                }
+            } else {
                 ScrollView {
                     LazyVStack(spacing: 0) {
-                        let visible = entries(page)
+                        if visible.isEmpty {
+                            noResults
+                        }
                         ForEach(visible, id: \.subscriptionID) { chat in
                             row(chat, in: page)
-                        }
-                        if visible.isEmpty {
-                            if directory.restoring {
-                                ProgressView().padding()
-                            } else {
-                                Text(query.isEmpty ? (page == .contacts ? "Sem contactos" : "Sem conversas") : "Sem resultados")
-                                    .foregroundStyle(palette.muted).padding(.top, 30)
-                            }
                         }
                     }
                     .padding(.horizontal, 22)
                 }
+                .modifier(searchPull)
             }
+        }
+        .onChange(of: eligible) { ids in selection?.formIntersection(ids) }
+        .onChange(of: page) { _ in reset() }
+        .onDisappear { reset() }
+        .xauUnavailable($unavailable)
+    }
+
+    private func reset() {
+        query = ""
+        searching = false
+        selection = nil
+    }
+
+    @ViewBuilder private func selectionBar(_ ids: [UUID]) -> some View {
+        if let selected = selection {
+            HStack {
+                Button("Cancelar") { selection = nil }
+                Spacer()
+                Button("Selecionar tudo") { selection = Set(ids) }
+                Spacer()
+                Button(role: .destructive) { unavailable = true } label: {
+                    Label("Apagar (\(selected.count))", systemImage: "trash")
+                }
+                .disabled(selected.isEmpty)
+            }
+            .font(.subheadline)
+            .padding(.horizontal, 22)
+            .frame(minHeight: 44)
         }
     }
 
+    @ViewBuilder private var emptyState: some View {
+        switch page {
+        case .groups:
+            XauXatEmptyState(palette: palette, title: "Ainda não tens grupos.",
+                             subtitle: "Usa o + para criar um grupo ou lê o código QR de um grupo para entrar.",
+                             actionTitle: "Novo grupo ou convite", action: create)
+        case .contacts:
+            XauXatEmptyState(palette: palette, title: "Ainda não tens contactos.",
+                             subtitle: "Cria um código QR privado para te ligares a alguém.", action: create)
+        default:
+            XauXatEmptyState(palette: palette, title: "Ainda não tens conversas.",
+                             subtitle: "O teu espaço privado começa aqui.", action: create)
+        }
+    }
+
+    private var noResults: some View {
+        VStack(spacing: 8) {
+            Text(page == .contacts ? "Nenhum contacto encontrado." : "Sem resultados")
+                .font(.system(size: 16, weight: .semibold)).foregroundStyle(palette.ink)
+            Text(page == .contacts ? "Tenta outro nome." : page == .groups
+                 ? "Não há grupos que correspondam à pesquisa." : "Nenhuma conversa corresponde à pesquisa.")
+                .font(.system(size: 14)).foregroundStyle(palette.muted)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.top, 30)
+    }
+
+    private var searchPull: XauXatListPan {
+        XauXatListPan(horizontal: false) { distance in
+            guard query.isEmpty else { return }
+            if !searching && distance >= 38 || searching && distance <= -28 {
+                withAnimation(.easeOut(duration: 0.20)) { searching = distance > 0 }
+            }
+        } ended: { _ in }
+    }
+
+    private var searchBar: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "magnifyingglass").foregroundStyle(palette.muted)
+            TextField(page == .contacts ? "Pesquisar contactos" : page == .groups
+                      ? "Pesquisar grupos" : "Pesquisar conversas", text: $query)
+                .font(.system(size: 15))
+                .foregroundStyle(palette.ink)
+                .autocorrectionDisabled()
+                .privacySensitive()
+                .submitLabel(.search)
+                .accessibilityIdentifier("xauxat.search")
+            if !query.isEmpty {
+                Button { query = "" } label: {
+                    Image(systemName: "xmark.circle.fill").foregroundStyle(palette.muted)
+                }
+                .accessibilityLabel("Limpar pesquisa")
+            }
+        }
+        .padding(.horizontal, 14)
+        .frame(height: 40)
+        .background(palette.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .padding(.horizontal, 22)
+        .padding(.bottom, 12)
+    }
+
     private func entries(_ page: XauXatTab) -> [PairedConversation] {
+        guard page != .groups else { return [] }
         let matches = directory.sessions.filter { chat in
             guard let item = chat.snapshot else {
                 return query.isEmpty && [.missing, .unavailable, .uncertain].contains(chat.stage)
@@ -160,13 +279,33 @@ private struct XauXatHomeView: View {
     @ViewBuilder private func row(_ chat: PairedConversation, in page: XauXatTab) -> some View {
         if let thread = chat.snapshot {
             if thread.phase == .active {
-                NavigationLink { XauXatConversationView(chat: chat) } label: {
-                    XauXatChatRow(localNumber: chat.localNumber, snapshot: thread,
-                                  unread: page == .chats ? chat.unreadCount : 0)
+                let id = chat.subscriptionID
+                let label = XauXatChatRow(localNumber: chat.localNumber, snapshot: thread,
+                                          unread: page == .chats ? chat.unreadCount : 0,
+                                          contactStyle: page == .contacts)
+                if let selected = selection {
+                    Button {
+                        if selected.contains(id) { selection?.remove(id) }
+                        else { selection?.insert(id) }
+                    } label: {
+                        HStack(spacing: 8) {
+                            Image(systemName: selected.contains(id) ? "checkmark.circle.fill" : "circle")
+                            label
+                        }
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityAddTraits(selected.contains(id) ? .isSelected : [])
+                } else {
+                    XauThreadDestination(chat: chat, name: thread.name, palette: palette,
+                                         contactStyle: page == .contacts, label: label)
+                        .contextMenu {
+                            Button { selection = [id] } label: {
+                                Label("Selecionar mais", systemImage: "checkmark.circle")
+                            }
+                        }
                 }
-                .buttonStyle(.plain)
             } else {
-                Button { route = NewChatRoute(chat: chat, scan: false) } label: {
+                Button { resume(chat) } label: {
                     HStack(spacing: 0) {
                         XauContactNumber(number: chat.localNumber)
                         XauXatSettingsRow(palette: palette, symbol: "qrcode", title: pendingTitle(thread.phase),
@@ -190,5 +329,38 @@ private struct XauXatHomeView: View {
         case .invalidated: "Convite inválido"
         default: "Código QR privado"
         }
+    }
+}
+
+private struct XauXatEmptyState: View {
+    let palette: XauXatPalette
+    let title: LocalizedStringKey
+    let subtitle: LocalizedStringKey
+    var actionTitle: LocalizedStringKey = "Iniciar conversa"
+    let action: (() -> Void)?
+
+    var body: some View {
+        VStack(spacing: 9) {
+            Text(title)
+                .font(.system(size: 18, weight: .bold, design: .default))
+                .foregroundStyle(palette.ink)
+            Text(subtitle)
+                .font(.system(size: 14, weight: .regular, design: .default))
+                .foregroundStyle(palette.muted)
+                .multilineTextAlignment(.center)
+            if let action {
+                Button(action: action) {
+                    Text(actionTitle)
+                        .font(.system(size: 14, weight: .bold, design: .default))
+                        .foregroundStyle(palette.ivoryInk)
+                        .frame(maxWidth: 250, minHeight: 52)
+                        .background(palette.ivory)
+                        .clipShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
+                }
+                .padding(.top, 18)
+            }
+        }
+        .padding(.horizontal, 28)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }

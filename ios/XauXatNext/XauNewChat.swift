@@ -50,7 +50,9 @@ struct XauNewChat: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var scheme
     @Environment(\.scenePhase) private var scene
-    @State private var reading: Bool
+    private enum Section: Hashable { case menu, scan, create }
+    @State private var section: Section
+    @State private var unavailable = false
     @State private var candidate: String?
     @State private var issue: String?
     @State private var abandon = false
@@ -61,15 +63,17 @@ struct XauNewChat: View {
         self.name = name
         self.chat = chat
         self.directory = directory
-        _reading = State(initialValue: scan)
+        _section = State(initialValue: scan ? .scan : .menu)
     }
 
     var body: some View {
         NavigationView {
             Group {
-                if chat.snapshot == nil && reading && candidate == nil && issue == nil {
-                    XauInviteReader { raw in
-                        if checked(raw) != nil { candidate = raw }
+                if chat.snapshot == nil && candidate == nil && issue == nil {
+                    if section == .menu {
+                        menu
+                    } else {
+                        invitation
                     }
                 } else {
                     ScrollView {
@@ -95,8 +99,6 @@ struct XauNewChat: View {
                                 }
                                 .accessibilityIdentifier("contact.confirm")
                                 retry
-                            } else {
-                                menu
                             }
                             if chat.snapshot?.phase != .active { XauConnectionStatus(chat: chat) }
                         }
@@ -105,7 +107,7 @@ struct XauNewChat: View {
                 }
             }
             .background(palette.background.ignoresSafeArea())
-            .navigationTitle(reading && candidate == nil && chat.snapshot == nil ? "Ler código QR" : "Nova conversa")
+            .navigationTitle(section == .scan && candidate == nil && chat.snapshot == nil ? "Ler código QR" : "Nova conversa")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .navigationBarTrailing) {
@@ -117,10 +119,11 @@ struct XauNewChat: View {
         .navigationViewStyle(.stack)
         .tint(palette.ink)
         .interactiveDismissDisabled(chat.busy)
+        .xauUnavailable($unavailable)
         .overlay { if scene != .active { palette.background.ignoresSafeArea() } }
         .onChange(of: chat.snapshot?.phase) { phase in
             if phase == .active { dismiss() }
-            if phase != nil { candidate = nil; reading = false }
+            if phase != nil { candidate = nil; section = .menu }
         }
         .onDisappear {
             candidate = nil
@@ -134,25 +137,66 @@ struct XauNewChat: View {
             candidate = nil
             issue = nil
             chat.invitation = ""
-            reading = true
+            section = .scan
         }.disabled(chat.busy)
     }
 
     private var menu: some View {
-        XauXatSettingsCard(palette: palette) {
-            Button { Task { await chat.invite() } } label: {
-                XauXatSettingsRow(palette: palette, symbol: "qrcode", title: "Criar código QR privado",
-                                  value: "Partilhar para ligar")
+        ScrollView {
+            XauXatSettingsCard(palette: palette) {
+                Button { section = .scan } label: {
+                    XauXatSettingsRow(palette: palette, symbol: "bubble.left", title: "Nova conversa",
+                                      value: "Conversa privada")
+                }
+                .accessibilityIdentifier("people.conversation")
+                Button { unavailable = true } label: {
+                    XauXatSettingsRow(palette: palette, symbol: "person.3", title: "Criar grupo",
+                                      value: "Convidar membros")
+                }
+                .accessibilityIdentifier("xauxat.newGroup")
+                Button { section = .create } label: {
+                    XauXatSettingsRow(palette: palette, symbol: "qrcode", title: "Criar código QR privado",
+                                      value: "Partilhar para estabelecer ligação")
+                }
+                .accessibilityIdentifier("people.privateQR")
+                Button { section = .scan } label: {
+                    XauXatSettingsRow(palette: palette, symbol: "qrcode.viewfinder", title: "Ler código QR",
+                                      value: "Ligar de imediato", showSeparator: false)
+                }
+                .accessibilityIdentifier("contact.scan")
             }
-            .disabled(!available)
-            .accessibilityIdentifier("people.privateQR")
-            Button { reading = true } label: {
-                XauXatSettingsRow(palette: palette, symbol: "qrcode.viewfinder",
-                                  title: "Ler código QR", showSeparator: false)
-            }
-            .accessibilityIdentifier("contact.scan")
+            .buttonStyle(.plain)
+            .padding(.top, 88)
+            .padding(.horizontal, 22)
         }
-        .buttonStyle(.plain)
+    }
+
+    private var invitation: some View {
+        VStack(alignment: .leading) {
+            Picker("Nova conversa", selection: $section) {
+                Label("Criar código QR", systemImage: "qrcode").tag(Section.create)
+                Label("Ler código QR", systemImage: "qrcode.viewfinder").tag(Section.scan)
+            }
+            .pickerStyle(.segmented)
+            .disabled(chat.busy)
+            .padding()
+            if section == .scan {
+                XauInviteReader { raw in
+                    if checked(raw) != nil { candidate = raw }
+                }
+            } else {
+                ScrollView {
+                    XauInviteOptions(available: available) {
+                        Task { @MainActor in
+                            guard scene == .active, section == .create, available, chat.snapshot == nil else { return }
+                            await chat.invite()
+                        }
+                    }
+                    XauConnectionStatus(chat: chat).padding()
+                }
+            }
+        }
+        .background((scheme == .dark ? Color(white: 29 / 255) : palette.background).ignoresSafeArea())
     }
 
     @ViewBuilder private func pending(_ thread: PairedSnapshot) -> some View {
