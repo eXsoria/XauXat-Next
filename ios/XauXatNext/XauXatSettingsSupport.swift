@@ -78,6 +78,10 @@ struct XauSettingsHelp: View {
             XauXatSettingsCard(palette: palette) {
                 Button { unavailable = true } label: {
                     VStack(alignment: .leading, spacing: 8) {
+                        Text("A formatação ainda não está disponível. Todas as mensagens ficam em texto simples, incluindo o texto entre sinais #.")
+                            .font(.subheadline.weight(.semibold))
+                            .fixedSize(horizontal: false, vertical: true)
+                            .padding(.bottom, 8)
                         format("*negrito*", Text("negrito").bold())
                         format("_itálico_", Text("itálico").italic())
                         format("~rasurado~", Text("rasurado").strikethrough())
