@@ -32,7 +32,7 @@ async def run(root, library, short):
         print("Start reference peer with a private test directory")
         proc = subprocess.Popen([root/"old", "-d", str(root/"peer"), "--user-display-name", "Lima",
                                  "-p", "8525", "-s", uri, "--socks-proxy", "127.0.0.1:" + str(client.server_address[1]),
-                                 "--host-mode", "onion", "--required-host-mode", "--smp-proxy", "never"],
+                                 "--host-mode", "onion", "--required-host-mode", "--smp-proxy", "always"],
                                 cwd=root, **QUIET)
         stack.callback(stop, proc)
         await wait_ready(proc, 8525)
@@ -87,7 +87,7 @@ async def run(root, library, short):
             assert b.rows().count(("Lima-02", 0)) == 1
             for listener in [client, *forward]:
                 listener.check()
-            assert client.used.is_set() and forward[1].used.is_set()
+            assert client.used.is_set() and all(s.used.is_set() for s in forward)
             print("Reference to Next OK")
 
 
