@@ -212,6 +212,11 @@ pub(crate) struct Stream {
 }
 
 impl Stream {
+    #[cfg(feature = "smp-tls")]
+    pub(crate) fn route_revoked(&self) -> bool {
+        self.registry.closed()
+    }
+
     /// Idle subscription only. Never consume a partial record to detect a timeout.
     #[cfg(feature = "smp-tls")]
     pub(crate) fn ready(&self, timeout: Duration) -> io::Result<bool> {

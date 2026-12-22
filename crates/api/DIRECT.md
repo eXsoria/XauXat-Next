@@ -21,6 +21,10 @@ A opção Cargo `direct` liga a ABI v3 ao ficheiro de conversa, às filas SMP v4
 
 As operações restantes devolvem zero em caso de sucesso. A captura contém `phase` (inviting, joining, consent, active ou invalidated), `link` (só durante o convite), `name` (nome declarado pelo contacto) e `rows`. Cada linha contém `text`, `id` em base64 e `state` com os valores da ABI v2. A direção faz parte do identificador.
 
+O campo booleano `confirmation_pending` indica se ainda existe uma confirmação local por enviar ou repetir. Em `joining`, passa a falso quando o servidor de destino aceita o envio. A aceitação da outra pessoa só é conhecida quando chega a resposta e a fase muda para `active`. Do lado de quem criou o convite, a fase já pode ser `active` enquanto a resposta ainda aguarda envio. Estes estados sobrevivem à reabertura. Nunca repetir `join` para recuperar uma ligação pendente.
+
+Após substituir uma rota Tor, o primeiro `poll` descarta a subscrição revogada e volta a subscrever a mesma fila, mesmo quando a porta SOCKS se mantém. Uma operação que estava em curso durante a revogação ainda pode devolver um erro de rede.
+
 Executar uma tarefa de receção e outra de envio. Escoar após join, confirm, enqueue, receção ou retoma. Respeitar o recuo após erros. O OK do destino não implica entrega. A aplicação não liga diretamente ao servidor de destino se o relay falhar. O limite do protótipo é uma conversa por handle e receção em primeiro plano.
 
 Se houver desconexão ou recusa durante a abertura da rota, o motor pode tentar o intermediário seguinte com a credencial desse servidor. A revogação ou substituição da rota Tor cancela a seleção. A passagem a outro intermediário termina antes de SKEY e SEND. Não há repetição automática desses comandos durante a seleção.

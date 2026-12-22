@@ -249,6 +249,12 @@ impl<C: BlockCipher> SmpConnection<C> {
         Ok(())
     }
 
+    pub(crate) fn route_revoked(&self) -> bool {
+        self.tls
+            .as_ref()
+            .is_none_or(|tls| tls.get_ref().route_revoked())
+    }
+
     /// Wait without advancing either TLS or the cipher. Only for an idle
     /// subscription with no outstanding requests, before reading a block.
     pub fn wait_incoming(&self, timeout: Duration) -> Result<bool, Error> {

@@ -235,7 +235,12 @@ class Broker(socketserver.BaseRequestHandler):
         req.verify(mailbox.auth, ch.binding)
         corr = req.corr
         if not mailbox.pending:
+            renewing, self.server.renewing = self.server.renewing, None
             ch.send(corr, mailbox.rx, b"SOK 0")
+            if renewing is not None:
+                # Keep the old subscription open until the client revokes it.
+                assert renewing.wait(10)
+                return
             corr = b""
             assert mailbox.ready.wait(10)
         msg_id, packet = mailbox.pending[0]
@@ -314,6 +319,7 @@ class Network(socketserver.ThreadingTCPServer):
         self.attempts = []
         self.reject = 0
         self.replace_route = None
+        self.renewing = None
         self.errors = queue.Queue()
         self.acked = queue.Queue()
         self.drop_ack = False
@@ -391,32 +397,45 @@ def exercise(a, b, network):
     a.call("invite")
     invite = a.call("snapshot")
     assert invite["phase"] == "inviting"
+    assert invite["confirmation_pending"] is False
     a.close()
     b.call("join", link=invite["link"], name="Bruno\u202e", expect=-1)
     assert sum(len(op.queues) for op in network.operators.values()) == 2
     b.call("join", link=invite["link"], name="Bruno")
+    assert b.call("snapshot")["confirmation_pending"] is True
     network.replace_route = b
     b.call("flush", expect=-9)
     assert network.attempts == [b"b"]
     network.attempts.clear()
     network.reject = 3
     b.call("flush", expect=-10)
+    assert b.call("snapshot")["confirmation_pending"] is True
     assert network.attempts == [b"b", b"c", b"d"]
     network.attempts.clear()
     network.reject = 1
     assert b.call("flush") == 1
     assert network.attempts == [b"b", b"c"]
     print("OK cancelled stale PRXY, capped attempts and alternate proxy with its own credential")
-    assert b.call("snapshot")["phase"] == "joining"
+    joining = b.call("snapshot")
+    assert joining["phase"] == "joining" and joining["confirmation_pending"] is False
+    # A verified circuit can be replaced without changing its local SOCKS port.
+    # The next poll must subscribe using the replacement circuit.
+    renewing = network.renewing = threading.Event()
+    b.call("poll")
+    assert b.dll.xau_v3_route(b.handle, 1, network.server_address[1]) == 0
+    renewing.set()
     a.open()
     a.receive()
     assert a.call("snapshot")["phase"] == "consent"
     a.call("confirm", name="Ana")
+    assert a.call("snapshot")["confirmation_pending"] is True
     assert a.call("flush") == 1
     b.receive()
+    print("OK first poll after Tor route replacement received the reply on the same queue")
     for dev, name in ((a, "Bruno"), (b, "Ana")):
         snapshot = dev.call("snapshot")
         assert snapshot["phase"] == "active" and snapshot["name"] == name
+        assert snapshot["confirmation_pending"] is False
     print("OK duplex invitation, consent and paired restart")
     # An authenticated QUOTA notification must not permanently block SUB.
     for op in network.storage:

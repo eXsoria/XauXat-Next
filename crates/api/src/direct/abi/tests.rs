@@ -82,6 +82,72 @@ fn queue(n: u8) -> Queue {
         sender_can_secure: true,
     }
 }
+fn snapshot(handle: i64) -> serde_json::Value {
+    let mut buffer = vec![0; 8192];
+    let n = call(handle, json!({"op":"snapshot"}), &mut buffer);
+    assert!(n > 0);
+    serde_json::from_slice(&buffer[..n as usize]).unwrap()
+}
+
+#[test]
+fn joining_reports_durable_confirmation_progress_across_reopens() {
+    let f = Folder::new();
+    let h = f.open(2, &config());
+    let c = client(h).unwrap();
+    let known = c.known();
+    let (mut invite, link) = crate::contact::Invite::create(&queue(5), &known).unwrap();
+    let mut t = Thread::join(
+        &f.0,
+        c.scope(),
+        c.cipher(),
+        JoinRequest {
+            link: &link,
+            reply: &queue(6),
+            name: "Ana",
+            known: &known,
+        },
+        b"abc",
+    )
+    .unwrap();
+    let packet = t.pending_confirmation().unwrap().unwrap();
+    let mut peer = invite.receive(&packet, &known).unwrap();
+    assert_eq!(t.confirmation_accepted(b"other"), Err(Failure::Stale));
+    drop(t);
+    drop(c);
+    assert_eq!(xau_v3_close(h), 0);
+
+    let h = f.open(2, &config());
+    let waiting = snapshot(h);
+    assert_eq!(waiting["phase"], "joining");
+    assert_eq!(waiting["confirmation_pending"], true);
+    client(h)
+        .unwrap()
+        .db(|t| {
+            assert!(t.pending_confirmation().unwrap().as_ref() == Some(&packet));
+            t.confirmation_accepted(&packet).map_err(store)
+        })
+        .unwrap();
+    assert_eq!(xau_v3_close(h), 0);
+
+    let h = f.open(2, &config());
+    let waiting = snapshot(h);
+    assert_eq!(waiting["phase"], "joining");
+    assert_eq!(waiting["confirmation_pending"], false);
+    let (_, reply) = peer.confirm("Bia").unwrap();
+    let c = client(h).unwrap();
+    assert!(
+        c.db(|t| t
+            .receive_confirmation(&reply, &c.known(), b"def")
+            .map_err(store))
+            .unwrap()
+    );
+    drop(c);
+    let active = snapshot(h);
+    assert_eq!(active["phase"], "active");
+    assert_eq!(active["confirmation_pending"], false);
+    assert_eq!(xau_v3_close(h), 0);
+}
+
 #[test]
 fn reopen_paired_abi_and_enqueue_offline_without_touching_local_history() {
     let f = Folder::new();
@@ -103,11 +169,9 @@ fn reopen_paired_abi_and_enqueue_offline_without_touching_local_history() {
     let mut short = [42; 2];
     assert_eq!(call(h, json!({"op":"snapshot"}), &mut short), INVALID);
     assert_eq!(short, [42; 2]);
-    let mut buf = vec![0; 8192];
-    let n = call(h, json!({"op":"snapshot"}), &mut buf);
-    assert!(n > 0);
-    let v: serde_json::Value = serde_json::from_slice(&buf[..n as usize]).unwrap();
+    let v = snapshot(h);
     assert_eq!(v["phase"], "active");
+    assert_eq!(v["confirmation_pending"], true);
     assert_eq!(v["name"], "Ana");
     assert_eq!(v["rows"][0]["text"], "Olá");
     assert_eq!(v["rows"][0]["state"], 1);

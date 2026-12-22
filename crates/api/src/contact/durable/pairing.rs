@@ -87,9 +87,15 @@ impl Thread {
     }
 
     pub fn phase(&mut self) -> Result<Phase> {
+        self.phase_and_confirmation_pending()
+            .map(|(phase, _)| phase)
+    }
+
+    /// Read both fields from one checkpoint without exporting the envelope.
+    pub(crate) fn phase_and_confirmation_pending(&mut self) -> Result<(Phase, bool)> {
         self.transaction(false, |s, _| {
             // Read-only stages are disposable. Move the public fields out.
-            Ok(match std::mem::replace(&mut s.stage, Stage::Invalidated) {
+            let phase = match std::mem::replace(&mut s.stage, Stage::Invalidated) {
                 Stage::Inviting(_, link) => Phase::Inviting { link },
                 Stage::Joining(_, target) => Phase::Joining { target },
                 Stage::Consent(p) => Phase::Consent {
@@ -98,7 +104,8 @@ impl Thread {
                 },
                 Stage::Active(p) => Phase::Active { name: p.peer.name },
                 Stage::Invalidated => Phase::Invalidated,
-            })
+            };
+            Ok((phase, s.confirmation.is_some()))
         })
     }
 
