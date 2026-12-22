@@ -83,4 +83,34 @@ final class ConversationInputTests: XCTestCase {
         XCTAssertTrue(ConversationWindow.matches(rows, query: "Açores", text: \.self).isEmpty)
         XCTAssertEqual(ConversationWindow.matches(rows, query: "", text: \.self), rows)
     }
+
+    func testCancellingSearchPreservesOlderPageAndVisibleMessageAcrossArrivals() {
+        var rows = Array(0..<300)
+        var history = ConversationWindow(count: rows.count)
+        history.showEarlier()
+        history.showEarlier()
+        history.setAtEnd(false, covered: false)
+        let visibleIndex = history.lowerBound + 17
+        let anchor = rows[visibleIndex]
+        let first = history.rows(in: rows).first
+
+        var results = ConversationWindow(count: 80)
+        results.showEarlier()
+        results.jumpToLatest(count: 1)
+        rows.append(contentsOf: 300..<320)
+        history.setAtEnd(true, covered: true)
+
+        XCTAssertFalse(history.followsTail(covered: false))
+        XCTAssertEqual(history.rows(in: rows).first, first)
+        XCTAssertEqual(history.rows(in: rows)[visibleIndex], anchor)
+        XCTAssertEqual(history.rows(in: rows).last, 319)
+    }
+
+    func testCancellingSearchFollowsNewArrivalsOnlyWhenPreviouslyAtEnd() {
+        var history = ConversationWindow(count: 300)
+        history.setAtEnd(true, covered: false)
+        history.setAtEnd(false, covered: true)
+        XCTAssertFalse(history.followsTail(covered: true))
+        XCTAssertTrue(history.followsTail(covered: false))
+    }
 }
