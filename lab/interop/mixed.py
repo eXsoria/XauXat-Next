@@ -18,6 +18,84 @@ from reference import Peer, QUIET, stop, wait_ready, expect
 from test_direct import load, Device
 
 
+async def reference_status(peer, target, text, direction, expected):
+    """Read persisted items by contact. Never log the body or the API reply."""
+    for _ in range(60):
+        response = await peer.command(f"/_get chat @{target} count=40")
+        assert response["type"] == "apiChat"
+        matches = [item for item in response["chat"]["chatItems"]
+                   if item["chatDir"]["type"] == direction and item["meta"]["itemText"] == text]
+        assert len(matches) <= 1
+        if matches:
+            status = matches[0]["meta"]["itemStatus"]
+            if status["type"] in expected:
+                if direction == "directSnd":
+                    assert status["sndProgress"] == "complete"
+                if status["type"] == "sndRcvd":
+                    assert status["msgRcptStatus"] == "ok"
+                return
+        await asyncio.sleep(.15)
+    raise TimeoutError
+
+
+async def exercise_offline(peer, device, target):
+    # Keep well below the uncompressed limit, exercise exact UTF-8 bytes.
+    sample = "Ação, avó, coração, São João 👋🏽 🇵🇹 " * 120
+    incoming, outgoing = "Lima-05 " + sample + "fim", "Porto-06 " + sample + "fim"
+    assert 5000 < len(incoming.encode()) < 9000
+    # Clear the three receipts for the previous texts before isolating this pair.
+    for _ in range(3):
+        assert device.call("flush") == 1
+    assert device.call("flush") == 0
+    before = device.rows()
+    device.close()
+    print("Next closed, reference sending long Unicode text")
+    assert (await peer.command("@Porto " + incoming))["type"] == "newChatItems"
+    await reference_status(peer, target, incoming, "directSnd", {"sndSent"})
+    print("Reference records relay acceptance before Next reopens")
+    device.open()
+    # Deliberately do not enqueue or flush anything until receipt is durable.
+    for _ in range(8):
+        device.call("poll")
+        if (incoming, 0) in device.rows():
+            break
+    received = device.rows()
+    # A previous outbound receipt may arrive while polling. Compare its text
+    # separately from its status, which may have legitimately advanced.
+    assert [t for t, _ in received] == [t for t, _ in before] + [incoming]
+    assert received[-1] == (incoming, 0)
+    device.close()
+    device.open()
+    assert device.rows() == received
+    assert device.call("flush") == 1
+    assert device.call("flush") == 0
+    await reference_status(peer, target, incoming, "directSnd", {"sndRcvd"})
+    print("Offline receive without typing, durable notification of delivery OK")
+
+    # Enable delivery receipts for this disposable contact only.
+    assert (await peer.command("/receipts @Porto on"))["type"] == "cmdOk"
+    device.call("enqueue", text=outgoing)
+    device.close()
+    device.open()
+    assert device.rows() == received + [(outgoing, 1)]
+    assert device.call("flush") == 1
+    assert device.rows() == received + [(outgoing, 5)]
+    device.close()
+    await asyncio.wait_for(expect(peer, "newChatItems", outgoing), timeout=12)
+    device.open()
+    for _ in range(8):
+        device.call("poll")
+        if (outgoing, 6) in device.rows():
+            break
+    assert device.rows() == received + [(outgoing, 6)]
+    device.close()
+    device.open()
+    assert device.rows() == received + [(outgoing, 6)]
+    assert device.call("flush") == 0
+    await reference_status(peer, target, outgoing, "directRcv", {"rcvNew", "rcvRead"})
+    print("Queued, accepted and delivered across restarts, one Unicode item on each side OK")
+
+
 async def run(root, library, short):
     if not __debug__ or os.getuid() == 0 or {n for _, n in socket.if_nameindex()} != {"lo"}:
         raise RuntimeError
@@ -95,6 +173,9 @@ async def run(root, library, short):
             assert b.rows().count(("Lima-03", 0)) == 1
             assert b.rows().count(("Lima-04", 0)) == 1
             print("Quoted reply followed by plain text OK")
+            target = reply["chatItems"][0]["chatInfo"]["contact"]["contactId"]
+            assert isinstance(target, int) and target > 0
+            await exercise_offline(a, b, target)
             for listener in [client, *forward]:
                 listener.check()
             assert client.used.is_set() and all(s.used.is_set() for s in forward)
