@@ -66,6 +66,7 @@ struct XauXatConversationView: View {
                     ToolbarItem(placement: .principal) {
                         HStack(spacing: 8) {
                             XauXatAvatar(name: snapshot.name, size: 32)
+                            XauContactNumber(number: chat.localNumber)
                             VStack(alignment: .leading, spacing: 0) {
                                 Text(verbatim: snapshot.name).font(.headline)
                                 Text(verbatim: connectionStatus)
@@ -83,9 +84,9 @@ struct XauXatConversationView: View {
                                 searching = true
                             } label: { Label("Pesquisar", systemImage: "magnifyingglass") }
                             Button { chat.startTor() } label: {
-                                Label("Reiniciar ligação Tor", systemImage: "arrow.clockwise")
+                                Label("Voltar a ligar ao Tor", systemImage: "arrow.clockwise")
                             }
-                            .disabled(chat.busy)
+                            .disabled(chat.busy || chat.connected)
                             if let access = chat.access {
                                 Link(destination: access.source) {
                                     Label("Código desta versão", systemImage: "chevron.left.forwardslash.chevron.right")

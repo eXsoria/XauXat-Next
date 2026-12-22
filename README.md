@@ -1,6 +1,6 @@
 # XauXat Next
 
-Cliente independente para a rede SimpleX, com motor Rust e interface nativa iOS. O [protótipo 2.0](ios/Prototype.md) permite uma conversa de texto por convite, com Tor e relay SMP. A interface segue o XauXat original e permite ler convites privados da 0.0.1. A compilação normal não inclui configuração de rede.
+Cliente independente para a rede SimpleX, com motor Rust e interface nativa iOS. O [protótipo 2.0](ios/Prototype.md) permite até oito conversas de texto ou convites em simultâneo, com Tor e relay SMP. A interface segue o XauXat original e permite ler convites privados da 0.0.1. A compilação normal não inclui configuração de rede.
 
 **[Acompanhamento geral](https://github.com/eXsoria/XauXat-Next/issues/1) · [Começar pelas primeiras quatro semanas](https://github.com/eXsoria/XauXat-Next/labels/arranque) · [Marcos](https://github.com/eXsoria/XauXat-Next/milestones)**
 

@@ -135,6 +135,76 @@ final class PairedConversationTests: XCTestCase {
         XCTAssertEqual(localEntries, [other])
     }
 
+    func testProfileContactSlotsReopenSeparatelyAndPreservePrimary() async throws {
+        let id = UUID()
+        let slots = (0..<XauContactSlots.count).map { XauContactSlots.slot(profile: id, position: $0) }
+        let otherProfile = XauContactSlots.slot(profile: UUID(), position: 0)
+        defer { slots.forEach { SecItemDelete($0.query as CFDictionary) } }
+        let legacy = LocalThreadSlot(account: "profile-\(id.uuidString)", paired: true)
+        let primary = try await legacy.resolve()
+        let restored = try await slots[0].resolve()
+        XCTAssertEqual(primary, restored)
+        var identities = Set<DirectIdentity>()
+        for (index, slot) in slots.enumerated() {
+            let exists = try await slot.hasStoredIdentity()
+            XCTAssertEqual(exists, index == 0)
+            let identity = try await slot.resolve()
+            XCTAssertTrue(identities.insert(identity).inserted)
+            let reopened = try await XauContactSlots.slot(profile: id, position: index).resolve()
+            XCTAssertEqual(identity, reopened)
+        }
+        let absent = try await otherProfile.hasStoredIdentity()
+        XCTAssertFalse(absent)
+        let second = try await slots[1].resolve()
+        _ = try await slots[1].abandonInvitation(second)
+        let unchanged = try await slots[0].resolve()
+        XCTAssertEqual(unchanged, primary)
+    }
+
+    @MainActor
+    func testClosingOneComposerKeepsOtherDraftPrivate() {
+        let profile = UUID()
+        let a = PairedConversation(access: nil)
+        let b = PairedConversation(access: nil)
+        a.bind(to: profile, position: 0)
+        b.bind(to: profile, position: 1)
+        XCTAssertNotEqual(a.subscriptionID, b.subscriptionID)
+        a.draft = "A"
+        b.draft = "B"
+        a.lock()
+        XCTAssertTrue(a.draft.isEmpty)
+        XCTAssertEqual(b.draft, "B")
+        b.lock()
+        XCTAssertTrue(b.draft.isEmpty)
+    }
+
+    func testSelfInviteIsNotAnotherContact() throws {
+        let own = "simplex:/invitation#/?v=8&smp=smp%3A%2F%2Fpin%3D%40server.invalid%3A5223%2Fa%23%2F%3Fv%3D4&e2e=test"
+        let alias = "https://simplex.chat/invitation#/?smp=smp%3A%2F%2Fpin%40SERVER.invalid%2Fa%2F%23%2F%3Fv%3D4&v=8"
+        let other = own.replacingOccurrences(of: "%2Fa%", with: "%2Fb%")
+        XCTAssertTrue(XauContactSlots.owns(own, pending: [other, own]))
+        XCTAssertTrue(XauContactSlots.owns(alias, pending: [own]))
+        XCTAssertFalse(XauContactSlots.owns(other, pending: [own]))
+        XCTAssertFalse(XauContactSlots.owns(own.replacingOccurrences(of: "pin%", with: "other%"), pending: [own]))
+        XCTAssertFalse(XauContactSlots.owns(own, pending: []))
+    }
+
+    @MainActor
+    func testLocalNumbersSurviveReorderingAndRelaunch() {
+        let profile = UUID()
+        func contact(_ index: Int) -> PairedConversation {
+            let chat = PairedConversation(access: nil)
+            chat.bind(to: profile, position: index)
+            chat.name = "Alex"
+            return chat
+        }
+        let first = contact(0)
+        let second = contact(1)
+        XCTAssertEqual([second, first].map { $0.localNumber }, [2, 1])
+        XCTAssertEqual(contact(0).localNumber, first.localNumber)
+        XCTAssertEqual(contact(1).localNumber, second.localNumber)
+    }
+
     func testRealBridgeCannotCreateQueueWithoutVerifiedRoute() throws {
         let identity = DirectIdentity(environment: UUID(), profile: UUID(), conversation: UUID())
         let scope = HistoryScope(environment: identity.environment, profile: identity.profile,

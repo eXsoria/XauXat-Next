@@ -45,6 +45,7 @@ struct XauConnectionStatus: View {
 
 struct XauNewChat: View {
     let name: String
+    @ObservedObject var directory: XauConversations
     @ObservedObject var chat: PairedConversation
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var scheme
@@ -54,11 +55,12 @@ struct XauNewChat: View {
     @State private var issue: String?
     @State private var abandon = false
     private var palette: XauXatPalette { XauXatPalette(scheme) }
-    private var available: Bool { chat.stage == .ready && chat.connected && !chat.busy }
+    private var available: Bool { !directory.restoring && chat.stage == .ready && chat.connected && !chat.busy }
 
-    init(name: String, chat: PairedConversation, scan: Bool) {
+    init(name: String, chat: PairedConversation, directory: XauConversations, scan: Bool) {
         self.name = name
         self.chat = chat
+        self.directory = directory
         _reading = State(initialValue: scan)
     }
 
@@ -73,17 +75,19 @@ struct XauNewChat: View {
                     ScrollView {
                         VStack(spacing: 24) {
                             if let thread = chat.snapshot {
+                                XauContactNumber(number: chat.localNumber)
                                 pending(thread)
                             } else if let issue {
                                 Text(verbatim: issue)
                                 retry
                             } else if let candidate {
+                                XauContactNumber(number: chat.localNumber)
                                 Text("Adicionar contacto").font(.title2.bold())
                                 Text("O contacto vai ver o teu nome, \(name).")
                                 XauXatPrimaryButton(label: "Adicionar contacto", enabled: available) {
-                                    guard let link = checked(candidate) else { self.candidate = nil; return }
                                     Task { @MainActor in
                                         guard scene == .active, available, chat.snapshot == nil else { return }
+                                        guard let link = checked(candidate) else { self.candidate = nil; return }
                                         chat.name = name
                                         chat.invitation = link
                                         await chat.join()
@@ -170,7 +174,7 @@ struct XauNewChat: View {
         case .invalidated:
             Text("Este convite já não é válido.")
         case .active:
-            Text("Esta versão só permite uma conversa de cada vez.")
+            Text("Contacto adicionado.")
         }
         if chat.canAbandon {
             Button("Cancelar convite", role: .destructive) { abandon = true }
@@ -184,7 +188,14 @@ struct XauNewChat: View {
     }
 
     private func checked(_ raw: String) -> String? {
-        do { return try XauLegacyInvite.unwrap(raw) }
+        do {
+            let link = try XauLegacyInvite.unwrap(raw)
+            guard !directory.owns(link) else {
+                issue = "Este convite é teu. Lê o código de outra pessoa."
+                return nil
+            }
+            return link
+        }
         catch XauLegacyInvite.Failure.expired { issue = "O convite expirou." }
         catch XauLegacyInvite.Failure.unsupported { issue = "Pede um convite privado sem restrições ou prazo." }
         catch { issue = "Este código QR não é um convite válido." }
