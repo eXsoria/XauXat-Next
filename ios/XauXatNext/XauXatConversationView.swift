@@ -35,7 +35,29 @@ struct XauXatConversationView: View {
                             .font(.footnote).padding(10)
                             .frame(maxWidth: .infinity).background(.regularMaterial)
                     }
-                    history(snapshot.rows)
+                    if chat.hasRejectedDraft {
+                        HStack {
+                            Button("Juntar texto recusado ao rascunho") { chat.resolveRejectedDraft(keep: true) }
+                            Spacer()
+                            Button("Descartar", role: .destructive) { chat.resolveRejectedDraft(keep: false) }
+                        }
+                        .font(.footnote).padding(10).background(.regularMaterial)
+                    }
+                    // Keep the original ScrollView alive underneath search so
+                    // iOS preserves even an offset inside a long message. Never
+                    // cache a snapshot or a message ID outside the live branch.
+                    ZStack {
+                        ConversationTimeline(rows: snapshot.rows, query: "", composing: composing,
+                                             covered: !query.isEmpty, dismissKeyboard: dismissKeyboard)
+                            .opacity(query.isEmpty ? 1 : 0)
+                            .allowsHitTesting(query.isEmpty)
+                            .accessibilityHidden(!query.isEmpty)
+                        if !query.isEmpty {
+                            ConversationTimeline(rows: snapshot.rows, query: query, composing: composing,
+                                                 covered: false, dismissKeyboard: dismissKeyboard)
+                        }
+                    }
+                    .id(ObjectIdentifier(chat))
                     composer
                 }
                 .background(ConversationWallpaper(scheme: scheme))
@@ -98,6 +120,7 @@ struct XauXatConversationView: View {
         .navigationBarTitleDisplayMode(.inline)
         .onChange(of: scene) { if $0 != .active { clearSearch() } }
         .onChange(of: chat.stage) { if $0 != .ready { clearSearch() } }
+        .onChange(of: ObjectIdentifier(chat)) { _ in clearSearch() }
     }
 
     private var connectionStatus: String {
@@ -106,9 +129,13 @@ struct XauXatConversationView: View {
         return "Tor ligado"
     }
 
-    private func clearSearch() {
+    private func dismissKeyboard() {
         composing = false
         finding = false
+    }
+
+    private func clearSearch() {
+        dismissKeyboard()
         searching = false
         query = ""
     }
@@ -126,60 +153,15 @@ struct XauXatConversationView: View {
         .background(.regularMaterial)
     }
 
-    private func history(_ rows: [XauHistory.Message]) -> some View {
-        let visible = searching && !query.isEmpty ? rows.filter { $0.text.localizedStandardContains(query) } : rows
-        return GeometryReader { area in
-            ScrollViewReader { reader in
-                ScrollView {
-                    LazyVStack(spacing: 8) {
-                        if visible.isEmpty {
-                            Text(searching ? "Sem resultados" : "Sem mensagens")
-                                .font(.callout)
-                                .padding(.horizontal, 12).padding(.vertical, 6)
-                                .background(.thinMaterial, in: Capsule())
-                        }
-                        ForEach(visible, id: \.rowID) { message in
-                            VStack(alignment: .trailing, spacing: 3) {
-                                Text(verbatim: message.text)
-                                    .fixedSize(horizontal: false, vertical: true)
-                                if message.state != .received {
-                                    Text(verbatim: message.status)
-                                        .font(.caption2)
-                                        .foregroundColor(.secondary)
-                                }
-                            }
-                            .modifier(ChatBubbleStyle(outgoing: message.state != .received))
-                            .accessibilityIdentifier("message.bubble")
-                        }
-                        Color.clear.frame(height: 1).id("end")
-                    }
-                    .padding(.horizontal, 16)
-                    .padding(.top, 12)
-                    .frame(maxWidth: .infinity, minHeight: area.size.height, alignment: .bottom)
-                    .contentShape(Rectangle())
-                    .onTapGesture { composing = false; finding = false }
-                }
-                .onAppear { reader.scrollTo("end", anchor: .bottom) }
-                .onChange(of: visible.last?.rowID) { _ in
-                    if !searching { reader.scrollTo("end", anchor: .bottom) }
-                }
-                .onChange(of: area.size.height) { _ in
-                    if composing { reader.scrollTo("end", anchor: .bottom) }
-                }
-            }
-        }
-    }
-
     private var composer: some View {
         let outline = RoundedRectangle(cornerRadius: 21)
         let draft = Binding<String>(get: { chat.draft }, set: { value in
-            guard live != nil, !chat.busy else { return }
+            guard live != nil else { return }
             chat.draft = value
         })
         return HStack(alignment: .bottom, spacing: 4) {
             TextField("Mensagem", text: draft)
                 .focused($composing)
-                .disabled(chat.busy)
                 .submitLabel(.send)
                 .onSubmit(submit)
                 .accessibilityIdentifier("composer")
@@ -205,7 +187,124 @@ struct XauXatConversationView: View {
     private func submit() {
         guard live != nil, chat.canSend else { return }
         if searching { clearSearch() }
-        Task { await chat.enqueue() }
+        chat.enqueue()
+    }
+}
+
+private struct ConversationTimeline: View {
+    let matches: [XauHistory.Message]
+    let query: String
+    let composing: Bool
+    let covered: Bool
+    let dismissKeyboard: () -> Void
+    @Namespace private var viewport
+    @State private var window: ConversationWindow
+    @State private var restoreTop: XauHistory.Message.RowID?
+
+    init(rows: [XauHistory.Message], query: String, composing: Bool, covered: Bool,
+         dismissKeyboard: @escaping () -> Void) {
+        let matches = ConversationWindow.matches(rows, query: query, text: \.text)
+        self.matches = matches
+        self.query = query
+        self.composing = composing
+        self.covered = covered
+        self.dismissKeyboard = dismissKeyboard
+        _window = State(initialValue: ConversationWindow(count: matches.count))
+    }
+
+    var body: some View {
+        let visible = window.rows(in: matches)
+        return GeometryReader { area in
+            ScrollViewReader { reader in
+                ScrollView {
+                    LazyVStack(spacing: 8) {
+                        if let first = visible.first, window.lowerBound > 0 {
+                            Button("Mensagens anteriores") {
+                                restoreTop = first.rowID
+                                window.showEarlier()
+                            }
+                            .font(.callout).padding(10).background(.thinMaterial, in: Capsule())
+                            .accessibilityIdentifier("message.earlier")
+                        }
+                        if matches.isEmpty {
+                            Text(query.isEmpty ? "Sem mensagens" : "Sem resultados")
+                                .font(.callout)
+                                .padding(.horizontal, 12).padding(.vertical, 6)
+                                .background(.thinMaterial, in: Capsule())
+                        }
+                        ForEach(visible, id: \.rowID) { message in
+                            bubble(message)
+                        }
+                        Color.clear.frame(height: 1).id("end")
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.top, 12)
+                    .frame(maxWidth: .infinity, minHeight: area.size.height, alignment: .bottom)
+                    .contentShape(Rectangle())
+                    .onTapGesture(perform: dismissKeyboard)
+                    .background(GeometryReader { content in
+                        let end = content.frame(in: .named(viewport)).maxY
+                        Color.clear.preference(key: AtEnd.self, value: end <= area.size.height + 16)
+                    })
+                }
+                .coordinateSpace(name: viewport)
+                .onPreferenceChange(AtEnd.self) { atEnd in window.setAtEnd(atEnd, covered: covered) }
+                .onAppear { reader.scrollTo("end", anchor: .bottom) }
+                .onChange(of: covered) { hidden in
+                    if window.followsTail(covered: hidden) { reader.scrollTo("end", anchor: .bottom) }
+                }
+                .onChange(of: query) { _ in
+                    restoreTop = nil
+                    window.jumpToLatest(count: matches.count)
+                    reader.scrollTo("end", anchor: .bottom)
+                }
+                .onChange(of: window.lowerBound) { _ in
+                    if let anchor = restoreTop {
+                        reader.scrollTo(anchor, anchor: .top)
+                        restoreTop = nil
+                    } else if window.followsTail(covered: covered) {
+                        reader.scrollTo("end", anchor: .bottom)
+                    }
+                }
+                .onChange(of: matches.last?.rowID) { _ in
+                    if window.followsTail(covered: covered) { reader.scrollTo("end", anchor: .bottom) }
+                }
+                .onChange(of: area.size.height) { _ in
+                    if composing && window.followsTail(covered: covered) { reader.scrollTo("end", anchor: .bottom) }
+                }
+                .overlay(alignment: .bottomTrailing) {
+                    if !window.following {
+                        Button {
+                            restoreTop = nil
+                            window.jumpToLatest(count: matches.count)
+                            reader.scrollTo("end", anchor: .bottom)
+                        } label: {
+                            Image(systemName: "arrow.down")
+                                .frame(width: 44, height: 44).background(.regularMaterial, in: Circle())
+                        }
+                        .accessibilityLabel("Ir para a última mensagem")
+                        .accessibilityIdentifier("message.latest")
+                        .padding(12)
+                    }
+                }
+            }
+        }
+    }
+
+    private struct AtEnd: PreferenceKey {
+        static let defaultValue = true
+        static func reduce(value: inout Bool, nextValue: () -> Bool) { value = nextValue() }
+    }
+
+    private func bubble(_ message: XauHistory.Message) -> some View {
+        VStack(alignment: .trailing, spacing: 3) {
+            Text(verbatim: message.text).fixedSize(horizontal: false, vertical: true)
+            if message.state != .received {
+                Text(verbatim: message.status).font(.caption2).foregroundColor(.secondary)
+            }
+        }
+        .modifier(ChatBubbleStyle(outgoing: message.state != .received))
+        .accessibilityIdentifier("message.bubble")
     }
 }
 
