@@ -115,8 +115,26 @@ final class XauXatNextUITests: XCTestCase {
         checkUnavailable("xauxat.vault.createShared")
         tap("xauxat.vault.options")
         checkUnavailable("Editar cofre")
-        tab("settings", "Definições", destination: app.buttons["settings.lock"])
+        tab("settings", "Definições", destination: app.buttons["account.profile"])
         capture("Definições")
+        checkUnavailable("account.plus")
+        tap("account.profile")
+        XCTAssertTrue(app.textFields["account.name"].waitForExistence(timeout: 10))
+        capture("Perfil")
+        tap("Fechar")
+        XCTAssertTrue(app.buttons["account.privacy"].waitForExistence(timeout: 10))
+        tap("account.privacy")
+        XCTAssertTrue(app.buttons["account.appLock"].waitForExistence(timeout: 10))
+        capture("Privacidade")
+        checkUnavailable("xauxat.settings.archivePIN")
+        app.navigationBars.buttons.firstMatch.tap()
+        XCTAssertTrue(app.buttons["account.profile"].waitForExistence(timeout: 10))
+        let lock = app.buttons["settings.lock"]
+        for _ in 0..<3 {
+            if lock.isHittable { break }
+            app.swipeUp()
+        }
+        capture("Apoio")
         tap("settings.lock")
         unlock()
         XCTAssertTrue(app.staticTexts["Ainda não tens conversas."].waitForExistence(timeout: 10))
