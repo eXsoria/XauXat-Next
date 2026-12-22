@@ -99,6 +99,14 @@ fn edits_commit_with_session_once_and_never_rewrite_local_rows() {
     assert!(!db.receive(&original).unwrap());
     db.receive(&packet(&mut peer, 2, target(), "edição anterior"))
         .unwrap();
+    // A real re-send arrives in a different packet after the edit, with
+    // the same chat ID and body as the initial message. Receipt it normally.
+    let replay = packet(&mut peer, 1, None, "antes");
+    assert!(db.receive(&replay).unwrap());
+    assert!(!db.receive(&replay).unwrap());
+    let receipt = db.next_packet().unwrap().unwrap();
+    db.accepted(&receipt).unwrap();
+    peer.receive(&receipt).unwrap();
     db.receive(&packet(
         &mut peer,
         4,
@@ -121,6 +129,13 @@ fn edits_commit_with_session_once_and_never_rewrite_local_rows() {
     assert!(rows[0].state.is_none() && rows[0].text == latest);
     assert!(rows[1].state == Some(State::Queued) && rows[1].text == "local");
     assert!(rows[2].state.is_none() && rows[2].text == "seguinte");
+    // Reusing the original ID with a different body remains a conflict,
+    // even if the body happens to match a later edit.
+    assert_eq!(
+        db.receive(&packet(&mut peer, 1, None, "edição anterior")),
+        Err(Failure::Rejected)
+    );
+    assert_eq!(db.history().unwrap()[0].text, latest);
     drop(db);
     for file in ["writer.lock", "current"] {
         let _ = fs::remove_file(path.join(file));

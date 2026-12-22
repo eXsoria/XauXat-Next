@@ -59,6 +59,22 @@ struct StateData {
     sent: Vec<(MessageId, Reference)>,
     seen: Vec<[u8; 32]>,
 }
+// Keep the build 371 checkpoint format. Markers are scoped to this contact
+// and stored inside the encrypted checkpoint alongside packet digests.
+fn marker(domain: &[u8], id: MessageId, body: &str) -> [u8; 32] {
+    Sha256::new()
+        .chain_update(domain)
+        .chain_update(id.0)
+        .chain_update(body.as_bytes())
+        .finalize()
+        .into()
+}
+fn edited(id: MessageId) -> [u8; 32] {
+    marker(b"edited/v1/", id, "")
+}
+fn original(id: MessageId, body: &str) -> [u8; 32] {
+    marker(b"original/v1/", id, body)
+}
 fn take<const N: usize>(data: &mut &[u8]) -> Result<[u8; N]> {
     data.split_off(..N)
         .ok_or(Failure::Invalid)?
@@ -397,7 +413,15 @@ impl Thread {
             let incoming = s.peer.receive(packet).map_err(|_| Failure::Rejected)?;
             match incoming.content {
                 agent::Content::Text(t) => {
-                    l.receive_text(t.id(), t.text())?;
+                    if s.seen.contains(&edited(t.id())) {
+                        // A retry can carry the original chat event in a new
+                        // authenticated frame. Never roll the edited row back.
+                        if !s.seen.contains(&original(t.id(), t.text())) {
+                            return Err(Failure::Rejected);
+                        }
+                    } else {
+                        l.receive_text(t.id(), t.text())?;
+                    }
                     let bytes = s
                         .peer
                         .receipt(incoming.reference)
@@ -407,16 +431,19 @@ impl Thread {
                 agent::Content::Edit { event, replacement } => {
                     // Track the chat event as well as the exact packet. A peer
                     // retry in a new agent frame must not undo a later edit.
-                    let marker: [u8; 32] = Sha256::new()
-                        .chain_update(b"x.msg.update/v1/")
-                        .chain_update(event.0)
-                        .finalize()
-                        .into();
-                    if !s.seen.contains(&marker) {
-                        if !l.incoming()?.contains(&event) {
-                            l.edit_received_text(replacement.id(), replacement.text())?;
+                    let event_marker = marker(b"x.msg.update/v1/", event, "");
+                    if !s.seen.contains(&event_marker) && !l.incoming()?.contains(&event) {
+                        let target = replacement.id();
+                        let flag = edited(target);
+                        if !s.seen.contains(&flag)
+                            && let Some(row) =
+                                l.history()?.find(|r| r.state.is_none() && r.id == target)
+                            && row.text != replacement.text()
+                        {
+                            s.seen.extend([flag, original(target, row.text)]);
                         }
-                        s.seen.push(marker);
+                        l.edit_received_text(target, replacement.text())?;
+                        s.seen.push(event_marker);
                     }
                     // No delivery receipt for edits. Advance the authenticated
                     // chain even for an unknown or outgoing-only target.
