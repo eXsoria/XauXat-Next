@@ -110,7 +110,7 @@ pub(crate) fn checked_name(s: &str) -> Result<&str> {
 }
 fn profile(name: &str) -> Result<Vec<u8>> {
     let name = checked_name(name)?;
-    serde_json::to_vec(&serde_json::json!({"v":"1","event":"x.info","params":{"profile":{"displayName":name,"fullName":""}}})).map_err(|_|Error::Invalid)
+    serde_json::to_vec(&serde_json::json!({"v":"1-8","event":"x.info","params":{"profile":{"displayName":name,"fullName":""}}})).map_err(|_|Error::Invalid)
 }
 fn read_profile(data: &[u8]) -> Result<String> {
     #[derive(Deserialize)]
