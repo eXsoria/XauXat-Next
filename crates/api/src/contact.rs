@@ -362,7 +362,13 @@ impl Accepted {
 
 #[test]
 fn profile_version_ranges() {
-    for (v, valid) in [("1-19", true), ("2-19", false), ("1-0", false)] {
+    for (v, valid) in [
+        ("1-19", true),
+        ("9-22", true),
+        ("9-23", false),
+        ("2-19", false),
+        ("1-0", false),
+    ] {
         let data =
             serde_json::json!({"v":v,"event":"x.info","params":{"profile":{"displayName":"A"}}});
         assert_eq!(read_profile(data.to_string().as_bytes()).is_ok(), valid);

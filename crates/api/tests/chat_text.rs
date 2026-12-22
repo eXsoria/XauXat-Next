@@ -53,6 +53,25 @@ fn two_offline_histories_exchange_synthetic_bodies_and_do_not_resend_on_restart(
 const SAMPLE: &str = r#"{"v":"1-19","event":"x.msg.new","msgId":"QUFFQ0F3UUZCZ2NJQ1FvTA==","params":{"content":{"type":"text","text":"Ol\u00e1, \ud83c\uddf5\ud83c\uddf9!"}}}"#;
 
 #[test]
+fn accepts_reference_single_text_without_claiming_batch_support() {
+    let body = SAMPLE.replace("1-19", "9-22");
+    let decoded = DirectText::decode_authenticated(body.as_bytes()).unwrap();
+    assert_eq!(decoded.text(), "Olá, 🇵🇹!");
+    let sent: serde_json::Value = serde_json::from_slice(&decoded.encode().unwrap()).unwrap();
+    assert_eq!(sent["v"], "1");
+    for invalid in [
+        format!("[{body}]"),
+        body.replace("9-22", "9-23"),
+        body.replace("9-22", "9"),
+        body.replace("9-22", "09-22"),
+        body.replace("x.msg.new", "x.msg.delete"),
+        body.replace(r#""content":"#, r#""ttl":42,"content":"#),
+    ] {
+        assert!(DirectText::decode_authenticated(invalid.as_bytes()).is_err());
+    }
+}
+
+#[test]
 fn reads_reference_id_and_short_form_as_different_messages() {
     let a = DirectText::decode_authenticated(SAMPLE.as_bytes()).unwrap();
     assert!(a.id().0 == *b"AAECAwQFBgcICQoL");

@@ -13,7 +13,9 @@ Implementação Rust independente do evento de chat `x.msg.new`. Referências us
 2. `chat::prepare` reconstrói o corpo de uma linha de saída em espera e regista a tentativa antes de o devolver ao futuro agente de sessão. O JSON é texto em claro, nunca pode ir diretamente para SMP. A falha de ligação sem confirmação deixa o resultado incerto.
 3. `chat::receive_authenticated` deve ser chamado apenas com conteúdo já autenticado e decifrado na conversa correta. Grava uma só vez e recusa identificadores repetidos com conteúdo divergente. A confirmação de receção tem de aguardar a transação da sessão e do histórico.
 
-O emissor anuncia apenas a versão 1 de chat. O leitor exige compatibilidade com essa versão. Só aceita um objeto JSON de texto simples por corpo, até 13 380 bytes após codificação. Recusa eventos desconhecidos, anexos, TTL, citações, mensagens ao vivo e outros campos adicionais para evitar perder a sua semântica. A negociação entre clientes, os lotes, a compressão e a cifra de sessão estão pendentes.
+O emissor anuncia apenas a versão 1 de chat. O leitor aceita intervalos que começam em 1 e o intervalo exato `9-22` da CLI SimpleX 7.1.10, definido pelo [mínimo](https://github.com/simplex-chat/simplex-chat/blob/v7.1.10/src/Simplex/Chat/Types.hs) e pelo [máximo](https://github.com/simplex-chat/simplex-chat/blob/v7.1.10/src/Simplex/Chat/Protocol.hs) dessa versão. Esta exceção aplica-se aos mesmos eventos individuais já suportados e mantém as verificações de estrutura. A prova de compatibilidade está no [ensaio misto](../../lab/interop/README.md).
+
+O leitor de texto aceita um objeto JSON por corpo, até 13 380 bytes após codificação. Numa resposta citada valida a referência e a citação de texto, mas guarda apenas o texto da resposta. Continua a recusar lotes, compressão, anexos, TTL, mensagens ao vivo e eventos desconhecidos.
 
 ## Dependências e prova
 

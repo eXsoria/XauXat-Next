@@ -71,8 +71,8 @@ struct ConversationWindow {
         lowerBound = max(0, count - Self.batch)
     }
 
-    mutating func showEarlier() {
-        lowerBound = max(0, lowerBound - Self.batch)
+    mutating func showEarlier(before start: Int? = nil) {
+        lowerBound = max(0, (start ?? lowerBound) - Self.batch)
         following = false
     }
 
@@ -90,7 +90,9 @@ struct ConversationWindow {
     }
 
     func rows<Row>(in matches: [Row]) -> ArraySlice<Row> {
-        matches.dropFirst(lowerBound)
+        // An edit can remove search hits without changing the query. Keep
+        // at least the last page visible without moving the history bookmark.
+        matches.dropFirst(min(lowerBound, max(0, matches.count - Self.batch)))
     }
 
     static func matches<Row>(_ rows: [Row], query: String, text: KeyPath<Row, String>) -> [Row] {

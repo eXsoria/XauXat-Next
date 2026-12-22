@@ -236,10 +236,10 @@ private struct ConversationTimeline: View {
             ScrollViewReader { reader in
                 ScrollView {
                     LazyVStack(spacing: 8) {
-                        if let first = visible.first, window.lowerBound > 0 {
+                        if let first = visible.first, visible.startIndex > 0 {
                             Button("Mensagens anteriores") {
                                 restoreTop = first.rowID
-                                window.showEarlier()
+                                window.showEarlier(before: visible.startIndex)
                             }
                             .font(.callout).padding(10).background(.thinMaterial, in: Capsule())
                             .accessibilityIdentifier("message.earlier")

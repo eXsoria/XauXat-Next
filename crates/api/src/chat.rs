@@ -144,7 +144,10 @@ pub(crate) fn version(v: &str) -> Result<(), TextError> {
     if min > max {
         return Err(TextError::Invalid);
     }
-    if min != 1 {
+    // The pinned 7.1.10 peer advertises 9-22 even for single JSON
+    // profile and direct text events. Recognise that exact envelope on
+    // receive only. Never advertise batch or compression capabilities.
+    if min != 1 && (min, max) != (9, 22) {
         return Err(TextError::Unsupported);
     }
     Ok(())
