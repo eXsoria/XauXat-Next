@@ -119,7 +119,7 @@ final class XauXatNextUITests: XCTestCase {
         capture("Definições")
         checkUnavailable("account.plus")
         tap("account.profile")
-        XCTAssertTrue(app.textFields["account.name"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["account.name"].waitForExistence(timeout: 10))
         capture("Perfil")
         tap("Fechar")
         XCTAssertTrue(app.buttons["account.privacy"].waitForExistence(timeout: 10))
