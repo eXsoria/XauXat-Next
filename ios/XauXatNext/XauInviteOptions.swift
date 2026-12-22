@@ -107,6 +107,8 @@ struct XauInviteHelp: View {
                 Text("Podes partilhar a imagem do QR em privado ou mostrá-la numa videochamada. Para ler uma imagem guardada, escolhe-a na fototeca no ecrã do leitor de QR.")
             }
             .frame(maxWidth: .infinity, alignment: .leading)
+            // A clear grouped row still clips its bottom corners on iOS 26.
+            .padding(.bottom, 28)
             .listRowBackground(Color.clear)
             .listRowInsets(EdgeInsets())
         }
