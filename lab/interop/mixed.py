@@ -49,6 +49,10 @@ async def run(root, library, short):
             print("Short available", bool(links.get("connShortLink")), "KEM", "kem_key" in flags,
                   "client data", "data" in params, "queues", len(params["smp"][0].split(";")))
             link = links["connShortLink"] if short else full
+            parsed = urlsplit(link)
+            print("shape", parsed.hostname == server.host, parsed.port, len(parsed.path),
+                  [len(x) for x in parsed.fragment.partition("?")[0].split("/")],
+                  [(k,len(v[0]))for k,v in parse_qs(parsed.fragment.partition("?")[2]).items() if k in ("c","h","p")])
             print("Join", "short" if short else "full")
             b.call("join", link=link, name="Porto")
             print("Forward confirmation")
