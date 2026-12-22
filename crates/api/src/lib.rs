@@ -2,6 +2,7 @@
 mod abi_history;
 pub mod agent;
 pub mod chat;
+mod compressed;
 pub mod contact;
 #[cfg(feature = "direct")]
 mod direct;

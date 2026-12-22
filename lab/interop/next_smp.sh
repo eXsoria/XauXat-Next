@@ -12,7 +12,7 @@ case "$#" in
     1) script=next_smp.py; duration=180 ;;
     3|4)
         test "$2" = --mixed
-        [[ "$3" == full || "$3" == short ]]
+        [[ "$3" == full || "$3" == short || "$3" == short-avatar ]]
         reference=${4-7.0.2}
         case "$reference" in
             7.0.2) digest=895fb14cfaa662d1c0947f2f871141fc89680fe3e70bff64c366cbe9e59aa4f0 ;;

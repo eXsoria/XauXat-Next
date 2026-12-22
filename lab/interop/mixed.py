@@ -1,13 +1,18 @@
 """A pinned SimpleX reference client invites Next. Isolated only."""
 import asyncio
+import base64
 from contextlib import ExitStack
+import hashlib
+import json
 import os
 from pathlib import Path
 import socket
+import struct
 import subprocess
 import sys
 import traceback
 from urllib.parse import urlsplit, parse_qs
+import zlib
 
 import websockets
 
@@ -16,6 +21,39 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "mobile"))
 from next_smp import Socks, Relay, onion
 from reference import Peer, QUIET, stop, wait_ready, expect
 from test_direct import load, Device
+
+
+async def set_large_profile(peer):
+    """A synthetic 54x54 PNG below the original iOS avatar limit of 12,500."""
+    def chunk(tag, data):
+        return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data))
+
+    header = struct.pack(">IIBBBBB", 54, 54, 8, 2, 0, 0, 0)
+    rows = b"".join(b"\0" + hashlib.shake_256(bytes([y])).digest(54 * 3) for y in range(54))
+    png = (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) + chunk(b"IDAT", zlib.compress(rows))
+           + chunk(b"IEND", b""))
+    image = "data:image/png;base64," + base64.b64encode(png).decode("ascii")
+    assert 11_106 < len(image) <= 12_500
+    active = await peer.command("/user")
+    uid = active["user"]["userId"]
+    profile = dict(displayName="Lima", fullName="", image=image)
+    result = await peer.command(f"/_profile {uid} " + json.dumps(profile))
+    assert result["type"] == "userProfileUpdated" and result["toProfile"]["image"] == image
+    print("Large reference profile accepted", len(image))
+
+
+async def wait_for_large_reply(peer):
+    while True:
+        event = await peer.receive()
+        if event.get("type") == "contactConnected":
+            return
+        if event.get("type") == "contactConnecting":
+            print("Reference received the request")
+        if event.get("type") in ("chatError", "chatCmdError"):
+            details = json.dumps(event).lower()
+            if "large" in details or "too big" in details:
+                raise RuntimeError("Reference rejected oversized connection information")
+            print("Reference reported an error while replying")
 
 
 async def reference_status(peer, target, text, direction, expected):
@@ -70,6 +108,33 @@ async def exercise_edit(peer, device, target, item_id):
     assert device.call("flush") == 0
     await reference_status(peer, target, following, "directSnd", {"sndRcvd"})
     print("Edit retained original row after restart, next message and receipt OK")
+
+
+async def exercise_compressed_text(peer, device, target):
+    """Chat v8 peers can also compress a long message after the handshake."""
+    incoming = "Lima-08 " + "Olá! " * 2330 + "fim"
+    assert 13_380 < len(incoming.encode()) < 15_000
+    sent = await peer.command("@Porto " + incoming)
+    assert sent["type"] == "newChatItems"
+    assert sent["chatItems"][0]["chatItem"]["meta"]["itemText"] == incoming
+    await reference_status(peer, target, incoming, "directSnd", {"sndSent"})
+    print("Compressed message accepted by relay")
+    for _ in range(8):
+        device.call("poll")
+        if (incoming, 0) in device.rows():
+            break
+    device.close()
+    device.open()
+    assert device.rows().count((incoming, 0)) == 1
+    assert device.call("flush") == 1
+    await reference_status(peer, target, incoming, "directSnd", {"sndRcvd"})
+    assert (await peer.command("@Porto Lima-09"))["type"] == "newChatItems"
+    for _ in range(8):
+        device.call("poll")
+        if ("Lima-09", 0) in device.rows():
+            break
+    assert device.rows()[-2:] == [(incoming, 0), ("Lima-09", 0)]
+    print("Compressed direct text, restart, delivery receipt and next message OK")
 
 
 async def exercise_offline(peer, device, target):
@@ -130,7 +195,7 @@ async def exercise_offline(peer, device, target):
     print("Queued, accepted and delivered across restarts, one Unicode item on each side OK")
 
 
-async def run(root, library, short, reference):
+async def run(root, library, invitation, reference):
     if not __debug__ or os.getuid() == 0 or {n for _, n in socket.if_nameindex()} != {"lo"}:
         raise RuntimeError
     with ExitStack() as stack:
@@ -152,6 +217,10 @@ async def run(root, library, short, reference):
         stack.callback(b.close)
         async with websockets.connect("ws://127.0.0.1:8525", ping_interval=None) as ws:
             a = Peer(ws)
+            assert invitation in ("short", "full", "short-avatar")
+            short = invitation != "full"
+            if invitation == "short-avatar":
+                await set_large_profile(a)
             print("Create one-time invitation")
             result = await a.command("/connect")
             links = result["connLinkInvitation"]
@@ -185,13 +254,19 @@ async def run(root, library, short, reference):
             print("Forward confirmation")
             assert b.call("flush") == 1
             print("Await reply")
+            if invitation == "short-avatar":
+                # The sender-secured reply queue lets the reference report
+                # its own delivery before the joining side reopens the inbox.
+                await asyncio.wait_for(wait_for_large_reply(a), timeout=15)
+                print("Reference accepted the reply with a large profile")
             for _ in range(5):
                 b.call("poll")
                 if b.call("snapshot")["phase"] == "active":
                     break
             assert b.call("snapshot")["name"] == "Lima"
-            print("Next active, waiting for reference")
-            await asyncio.wait_for(expect(a, "contactConnected"), timeout=12)
+            if invitation != "short-avatar":
+                print("Next active, waiting for reference")
+                await asyncio.wait_for(expect(a, "contactConnected"), timeout=12)
             print("Reference connected")
             b.close()
             b.open()
@@ -224,6 +299,8 @@ async def run(root, library, short, reference):
             assert isinstance(target, int) and target > 0
             await exercise_offline(a, b, target)
             await exercise_edit(a, b, target, reply["chatItems"][0]["chatItem"]["meta"]["itemId"])
+            if invitation == "short-avatar":
+                await exercise_compressed_text(a, b, target)
             for listener in [client, *forward]:
                 listener.check()
             assert client.used.is_set() and all(s.used.is_set() for s in forward)
@@ -232,7 +309,7 @@ async def run(root, library, short, reference):
 
 if __name__ == "__main__":
     try:
-        asyncio.run(asyncio.wait_for(run(Path(sys.argv[1]), sys.argv[2], sys.argv[3] == "short", sys.argv[4]), 135))
+        asyncio.run(asyncio.wait_for(run(Path(sys.argv[1]), sys.argv[2], sys.argv[3], sys.argv[4]), 135))
     except Exception as e:
         print("Stopped", type(e).__name__, [(f.name, f.lineno) for f in traceback.extract_tb(e.__traceback__)[-5:]])
         if isinstance(e, AssertionError) and e.args and isinstance(e.args[0], tuple):
