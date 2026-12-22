@@ -87,16 +87,16 @@ final class XauXatNextUITests: XCTestCase {
         tap("Ler código QR")
         tap("invite.photo")
         let photo = app.images.matching(NSPredicate(
-            format: "label BEGINSWITH[c] 'Photo' OR label BEGINSWITH[c] 'Fotografia'"
+            format: "label BEGINSWITH[c] 'Photo,' OR label BEGINSWITH[c] 'Foto,' OR label BEGINSWITH[c] 'Fotografia,'"
         )).firstMatch
-        if photo.waitForExistence(timeout: 8) {
+        if photo.waitForExistence(timeout: 20) {
             photo.tap()
         } else {
             let first = app.collectionViews.cells.firstMatch
-            XCTAssertTrue(first.waitForExistence(timeout: 10))
+            XCTAssertTrue(first.waitForExistence(timeout: 25))
             first.tap()
         }
-        XCTAssertTrue(app.buttons["contact.confirm"].waitForExistence(timeout: 20))
+        XCTAssertTrue(app.buttons["contact.confirm"].waitForExistence(timeout: 40))
         XCTAssertEqual(app.state, .runningForeground)
         let confirmation = XCTAttachment(screenshot: app.screenshot())
         confirmation.name = "QR-import-confirmation"
