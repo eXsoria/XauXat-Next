@@ -6,7 +6,6 @@ import SwiftUI
 // XauXatHomeView.swift · imagem predefinida para contactos sem fotografia.
 struct XauXatAvatar: View {
     @Environment(\.colorScheme) private var colorScheme
-    let name: String
     let size: CGFloat
 
     var body: some View {
@@ -47,7 +46,7 @@ struct XauXatChatRow: View {
         let palette = XauXatPalette(scheme)
         if phase == .active, snapshot.phase == .active {
             HStack(spacing: 14) {
-                XauXatAvatar(name: snapshot.name, size: 50)
+                XauXatAvatar(size: 50)
                 VStack(alignment: .leading, spacing: 6) {
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
                         Text(verbatim: snapshot.name)

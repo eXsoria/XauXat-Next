@@ -118,7 +118,7 @@ struct XauXatConversationView: View {
             details = true
         } label: {
             HStack(spacing: 8) {
-                XauXatAvatar(name: name, size: 32)
+                XauXatAvatar(size: 32)
                 XauContactNumber(number: chat.localNumber)
                 VStack(alignment: .leading, spacing: 0) {
                     Text(verbatim: name).font(.headline)

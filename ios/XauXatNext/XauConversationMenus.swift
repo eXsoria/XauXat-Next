@@ -93,7 +93,7 @@ struct XauConversationDetails: View {
 
     private func header(_ name: String) -> some View {
         VStack(spacing: 8) {
-            XauXatAvatar(name: name, size: 192).padding(.vertical, 12)
+            XauXatAvatar(size: 192).padding(.vertical, 12)
             Text(verbatim: name)
                 .font(.largeTitle).multilineTextAlignment(.center).lineLimit(2)
                 .padding(.bottom, 2)

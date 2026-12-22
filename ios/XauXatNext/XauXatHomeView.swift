@@ -352,7 +352,7 @@ private struct XauThreadList: View {
                     .buttonStyle(.plain)
                     .accessibilityAddTraits(selected.contains(id) ? .isSelected : [])
                 } else {
-                    XauThreadDestination(chat: chat, name: thread.name, palette: palette,
+                    XauThreadDestination(chat: chat, palette: palette,
                                          contactStyle: page == .contacts, label: label)
                         .contextMenu {
                             Button { selection = [id] } label: {

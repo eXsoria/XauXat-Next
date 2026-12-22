@@ -77,7 +77,6 @@ struct XauXatListPan: ViewModifier {
 
 struct XauThreadDestination: View {
     @ObservedObject var chat: PairedConversation
-    let name: String
     let palette: XauXatPalette
     let contactStyle: Bool
     let label: XauXatChatRow
@@ -105,7 +104,7 @@ struct XauThreadDestination: View {
                         .hidden()
                     }
                     .sheet(isPresented: $showMoreActions) {
-                        XauThreadMore(name: name, palette: palette)
+                        XauThreadMore(chat: chat, palette: palette)
                     }
                     .xauUnavailable($unavailable)
             }
@@ -239,14 +238,23 @@ struct XauThreadDestination: View {
 
 private struct XauThreadMore: View {
     @Environment(\.dismiss) private var dismiss
-    let name: String
+    @Environment(\.scenePhase) private var scene
+    @ObservedObject var chat: PairedConversation
     let palette: XauXatPalette
     @State private var unavailable = false
 
     var body: some View {
+        if scene == .active, chat.stage == .ready, let snapshot = chat.snapshot, snapshot.phase == .active {
+            menu(snapshot.name)
+        } else {
+            palette.background.ignoresSafeArea()
+        }
+    }
+
+    private func menu(_ name: String) -> some View {
         VStack(spacing: 0) {
             HStack(spacing: 13) {
-                XauXatAvatar(name: name, size: 48)
+                XauXatAvatar(size: 48)
                 VStack(alignment: .leading, spacing: 4) {
                     Text(verbatim: name)
                         .font(.system(size: 17, weight: .semibold))
