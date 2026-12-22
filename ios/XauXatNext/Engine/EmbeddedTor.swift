@@ -9,7 +9,9 @@ final class EmbeddedTor: NSObject {
     private let control = TorWorker(channel: TorControl())
     private var monitor: NWPathMonitor?
     private var permission = TorPermission()
-    private var handler: ((TorRoute?) -> Void)?
+    private let subscribers = TorSubscribers()
+    private let legacyID = UUID()
+    private var scheduled: UUID?
 
     private override init() {
         super.init()
@@ -25,18 +27,41 @@ final class EmbeddedTor: NSObject {
         }
     }
 
-    // Only the engine owner may call this, after the network policy gate.
-    // The local composer and demo do not start a Tor process.
+    // Compatibility for the single-conversation owner.
     func start(onRoute: @escaping (TorRoute?) -> Void) {
-        stop()
-        handler = onRoute
-        onRoute(nil)
-        resumeRoute()
+        subscribe(legacyID, onRoute: onRoute)
     }
 
     func stop() {
-        suspendRoute()
-        handler = nil
+        unsubscribe(legacyID)
+    }
+
+    // One stable, local subscription per authorized engine. All conversations
+    // share one provider, NWPathMonitor and validation loop.
+    func subscribe(_ id: UUID, onRoute: @escaping (TorRoute?) -> Void) {
+        if !foreground { suspendRoute() }
+        subscribers.subscribe(id, onRoute: onRoute)
+        resumeRoute()
+    }
+
+    func unsubscribe(_ id: UUID) {
+        subscribers.unsubscribe(id)
+        if subscribers.isEmpty { suspendRoute() }
+    }
+
+    func retry(_ id: UUID) {
+        guard foreground else { suspendRoute(); return }
+        if permission.route != nil { subscribers.replay(id) }
+        else { retry() }
+    }
+
+    func retry() {
+        guard foreground else { suspendRoute(); return }
+        resumeRoute()
+        // Never interrupt a running check or restart a healthy listener.
+        if permission.route == nil, permission.path != nil, scheduled != nil {
+            validate(permission.token)
+        }
     }
 
     private var foreground: Bool {
@@ -50,36 +75,44 @@ final class EmbeddedTor: NSObject {
     }
 
     @objc private func resumeRoute() {
-        guard handler != nil, monitor == nil, foreground else { return }
+        guard !subscribers.isEmpty, monitor == nil, foreground else { return }
         let observer = NWPathMonitor()
         monitor = observer
         observer.pathUpdateHandler = { [weak self, weak observer] path in
-            DispatchQueue.main.async {
+            // The monitor is started on DispatchQueue.main below. Revoke a
+            // changed path before the next queued validation can be delivered.
+            MainActor.assumeIsolated {
                 guard let self, let observer, self.monitor === observer else { return }
-                guard self.foreground, path.status == .satisfied, path.supportsIPv4 || path.supportsIPv6 else {
+                guard self.foreground else { self.suspendRoute(); return }
+                guard path.status == .satisfied, path.supportsIPv4 || path.supportsIPv6 else {
                     self.reset(nil)
                     return
                 }
                 let kind: TorRoute.Path = path.usesInterfaceType(.wifi) ? .wifi :
                     path.usesInterfaceType(.cellular) ? .cellular : .otherOnline
-                self.reset(TorPath(kind: kind, ipv4: path.supportsIPv4, ipv6: path.supportsIPv6))
+                let interfaces = path.availableInterfaces.filter { path.usesInterfaceType($0.type) }
+                self.reset(TorPath(kind: kind, ipv4: path.supportsIPv4, ipv6: path.supportsIPv6,
+                                   interfaces: Set(interfaces.map { $0.index }),
+                                   gateways: Set(path.gateways.map { String(describing: $0).hashValue })))
             }
         }
         observer.start(queue: .main)
     }
 
     private func reset(_ path: TorPath?) {
-        let revoke = permission.route != nil
-        permission.reset(path)
-        if revoke { handler?(nil) }
-        validate(permission.token)
+        guard permission.transition(to: path) else { return }
+        let token = permission.token
+        scheduled = nil
+        subscribers.publish(nil)
+        validate(token)
     }
 
     private func validate(_ token: TorPermit) {
         guard token === permission.token else { return }
+        scheduled = nil
         let path = permission.path
         worker.async { [control, weak self] in
-            let port = try? control.check(path, token: token)
+            let result = Result { try control.check(path, token: token) }
             guard path != nil else { return }
             DispatchQueue.main.async {
                 guard let self, token === self.permission.token else { return }
@@ -87,12 +120,19 @@ final class EmbeddedTor: NSObject {
                     self.suspendRoute()
                     return
                 }
-                if self.permission.complete(token, port: port) {
-                    if self.permission.route != nil { self.handler?(nil) }
-                    if token === self.permission.token { self.handler?(self.permission.route) }
+                if self.permission.complete(token, port: try? result.get()) {
+                    // Revoke for every engine before announcing a changed port.
+                    self.subscribers.publish(nil)
+                    if token === self.permission.token { self.subscribers.publish(self.permission.route) }
                 }
+                // A failed control stream is terminal for this process. A
+                // missing circuit is not: continue checking even when idle.
+                guard token === self.permission.token, case .success = result else { return }
+                let next = UUID()
+                self.scheduled = next
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
-                    self?.validate(token)
+                    guard let self, self.scheduled == next else { return }
+                    self.validate(token)
                 }
             }
         }

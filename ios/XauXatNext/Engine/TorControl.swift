@@ -40,7 +40,7 @@ final class TorControl: TorChannel {
         socket = -1
     }
 
-    func launch(_ token: TorPermit) throws {
+    private func prepareDirectory() throws -> URL {
         let fm = FileManager.default
         var root = try fm.url(for: .applicationSupportDirectory, in: .userDomainMask,
                               appropriateFor: nil, create: true)
@@ -51,6 +51,13 @@ final class TorControl: TorChannel {
         var values = URLResourceValues()
         values.isExcludedFromBackup = true
         try root.setResourceValues(values)
+        return root
+    }
+
+    func launch(_ token: TorPermit) throws {
+        let root: URL
+        do { root = try prepareDirectory() }
+        catch { throw TorFailure.preparing }
         socket = try root.path.withCString { path in try token.perform { xau_tor_start(path) } }
         guard socket >= 0 else { throw TorFailure.unavailable }
         var yes: Int32 = 1
@@ -73,9 +80,14 @@ final class TorControl: TorChannel {
         let end = ProcessInfo.processInfo.systemUptime + 5
         func wait(_ events: Int16) throws {
             var fd = pollfd(fd: socket, events: events, revents: 0)
-            let ms = (end - ProcessInfo.processInfo.systemUptime) * 1000
-            guard ms > 0, Darwin.poll(&fd, 1, Int32(ms.rounded(.up))) == 1,
-                  fd.revents == events else { throw TorFailure.unavailable }
+            while true {
+                let ms = (end - ProcessInfo.processInfo.systemUptime) * 1000
+                guard ms > 0 else { throw TorFailure.unavailable }
+                let count = Darwin.poll(&fd, 1, Int32(ms.rounded(.up)))
+                if count < 0 && errno == EINTR { continue }
+                guard count == 1, fd.revents == events else { throw TorFailure.unavailable }
+                return
+            }
         }
         let request = Array((text + "\r\n").utf8)
         try wait(Int16(POLLOUT))
