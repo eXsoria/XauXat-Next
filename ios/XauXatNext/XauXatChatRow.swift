@@ -39,6 +39,7 @@ struct XauContactNumber: View {
 struct XauXatChatRow: View {
     let localNumber: Int
     let snapshot: PairedSnapshot
+    let unread: Int
     @Environment(\.colorScheme) private var scheme
     @Environment(\.scenePhase) private var phase
 
@@ -62,10 +63,23 @@ struct XauXatChatRow: View {
                                 .lineLimit(1)
                         }
                     }
-                    Text(verbatim: snapshot.rows.last?.text ?? "Ainda sem mensagens")
-                        .font(.system(size: 13.5))
-                        .foregroundStyle(palette.muted)
-                        .lineLimit(1)
+                    HStack(spacing: 7) {
+                        Text(verbatim: snapshot.rows.last?.text ?? "Ainda sem mensagens")
+                            .font(.system(size: 13.5))
+                            .foregroundStyle(palette.muted)
+                            .lineLimit(1)
+                        if unread > 0 {
+                            Spacer(minLength: 8)
+                            Text(verbatim: "\(unread)")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(palette.ivoryInk)
+                                .padding(.horizontal, 4)
+                                .frame(minWidth: 21, minHeight: 21)
+                                .background(palette.ivory, in: Capsule())
+                                .fixedSize()
+                                .accessibilityLabel(unread == 1 ? Text("1 mensagem não lida") : Text("\(unread) mensagens não lidas"))
+                        }
+                    }
                 }
                 .offset(y: 1)
             }

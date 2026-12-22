@@ -52,7 +52,7 @@ private struct XauXatHomeView: View {
 
     var body: some View {
         NavigationView {
-            XauXatBottomNavigation(palette: palette, selection: $tab, unreadCounts: (0, 0)) { page in
+            XauXatBottomNavigation(palette: palette, selection: $tab, unreadCounts: (phase == .active ? directory.unreadCount : 0, 0)) { page in
                 VStack(spacing: 0) {
                     XauXatHeader(
                         showsMask: page != .settings, palette: palette,
@@ -126,7 +126,7 @@ private struct XauXatHomeView: View {
                     LazyVStack(spacing: 0) {
                         let visible = entries(page)
                         ForEach(visible, id: \.subscriptionID) { chat in
-                            row(chat)
+                            row(chat, in: page)
                         }
                         if visible.isEmpty {
                             if directory.restoring {
@@ -157,11 +157,12 @@ private struct XauXatHomeView: View {
         }
     }
 
-    @ViewBuilder private func row(_ chat: PairedConversation) -> some View {
+    @ViewBuilder private func row(_ chat: PairedConversation, in page: XauXatTab) -> some View {
         if let thread = chat.snapshot {
             if thread.phase == .active {
                 NavigationLink { XauXatConversationView(chat: chat) } label: {
-                    XauXatChatRow(localNumber: chat.localNumber, snapshot: thread)
+                    XauXatChatRow(localNumber: chat.localNumber, snapshot: thread,
+                                  unread: page == .chats ? chat.unreadCount : 0)
                 }
                 .buttonStyle(.plain)
             } else {
