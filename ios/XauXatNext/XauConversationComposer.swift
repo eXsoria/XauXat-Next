@@ -113,6 +113,10 @@ struct XauConversationComposer: View {
             .fixedSize(horizontal: false, vertical: true)
             .hidden()
             .accessibilityHidden(true)
+            // Only the hidden label requests its ideal height. This outer
+            // frame accepts smaller keyboard/layout proposals before the
+            // editor is overlaid, so scrolling stays inside the visible area.
+            .frame(minHeight: 44)
             .overlay(alignment: .topLeading) {
                 textEditor
                     .font(.body)
