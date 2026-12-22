@@ -47,14 +47,34 @@ final class XauXatNextUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Ainda não tens conversas."].waitForExistence(timeout: 12))
         XCTAssertFalse(app.staticTexts["Demonstração local"].exists)
         XCTAssertTrue(app.buttons["Ler código QR"].exists)
-        let shot = XCTAttachment(screenshot: app.screenshot())
-        shot.name = "Conversas"
-        shot.lifetime = .keepAlways
-        add(shot)
+        func capture(_ name: String) {
+            let shot = XCTAttachment(screenshot: app.screenshot())
+            shot.name = name
+            shot.lifetime = .keepAlways
+            add(shot)
+        }
+        func checkUnavailable(_ id: String) {
+            tap(id)
+            let alert = app.alerts["not implemented"]
+            XCTAssertTrue(alert.waitForExistence(timeout: 10), id)
+            alert.buttons["OK"].tap()
+        }
+        capture("Conversas")
         tap("Nova conversa")
         XCTAssertTrue(app.buttons["contact.scan"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.buttons["people.conversation"].exists)
+        XCTAssertTrue(app.buttons["people.privateQR"].exists)
+        capture("Nova conversa")
+        checkUnavailable("xauxat.newGroup")
+        tap("people.privateQR")
+        XCTAssertTrue(app.buttons["invite.expiry"].waitForExistence(timeout: 8))
+        capture("Convite")
+        checkUnavailable("invite.expiry")
+        tap("Fechar")
+        tap("Iniciar conversa")
         tap("contact.scan")
         XCTAssertTrue(app.buttons["invite.paste"].waitForExistence(timeout: 8))
+        capture("Leitor")
         // Present the real system photo picker twice, without granting
         // library access or depending on any images in the simulator.
         for _ in 0..<2 {
@@ -81,8 +101,22 @@ final class XauXatNextUITests: XCTestCase {
             XCTAssertEqual(app.state, .runningForeground)
         }
         tap("Fechar")
+        tab("groups", "Grupos", destination: app.staticTexts["Ainda não tens grupos."])
+        capture("Grupos")
+        tap("Novo grupo ou convite")
+        checkUnavailable("xauxat.newGroup")
+        tap("Fechar")
         tab("contacts", "Contactos", destination: app.staticTexts["Ainda não tens contactos."])
+        capture("Contactos")
+        tab("notes", "Cofre", destination: app.buttons["xauxat.vault.primary"])
+        capture("Cofre")
+        checkUnavailable("xauxat.vault.primary")
+        checkUnavailable("xauxat.vault.add")
+        checkUnavailable("xauxat.vault.createShared")
+        tap("xauxat.vault.options")
+        checkUnavailable("Editar cofre")
         tab("settings", "Definições", destination: app.buttons["settings.lock"])
+        capture("Definições")
         tap("settings.lock")
         unlock()
         XCTAssertTrue(app.staticTexts["Ainda não tens conversas."].waitForExistence(timeout: 10))

@@ -34,7 +34,7 @@ struct XauInviteOptions: View {
                 Divider()
                 option("Chamadas de áudio", enabled: false)
             }
-            note("Estas restrições são apresentadas antes de o contacto aceitar o convite.")
+            note("Este convite permite trocar mensagens. As chamadas de áudio ainda não estão disponíveis.")
             card { option("Exigir código de convite", enabled: false) }
                 .padding(.top, 17)
             heading("LIMITE DE USO")
