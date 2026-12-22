@@ -3,7 +3,7 @@
 
 import SwiftUI
 
-// XauXatHomeView.swift · o modelo local fornece pré-visualizações e iniciais.
+// XauXatHomeView.swift · iniciais do contacto.
 struct XauXatAvatar: View {
     @Environment(\.colorScheme) private var colorScheme
     let name: String
@@ -20,73 +20,3 @@ struct XauXatAvatar: View {
     }
 }
 
-struct XauXatChatRow: View {
-    let thread: DemoThread
-    let palette: XauXatPalette
-    let contactStyle: Bool
-
-    private var detail: String {
-        if thread.isLocked { return "Conversa trancada" }
-        return contactStyle ? thread.bio : thread.messages.last?.previewText ?? "Ainda sem mensagens"
-    }
-
-    var body: some View {
-        HStack(spacing: 14) {
-            XauXatAvatar(name: thread.name, size: 50)
-
-            VStack(alignment: .leading, spacing: 6) {
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Text(thread.name)
-                        .font(.system(size: 16, weight: .semibold))
-                        .foregroundStyle(palette.ink)
-                        .lineLimit(1)
-
-                    Spacer(minLength: 10)
-
-                    if !contactStyle {
-                        Text(thread.messages.last?.time ?? "")
-                            .font(.system(size: 11, weight: .regular))
-                            .foregroundStyle(palette.faint)
-                    }
-                }
-
-                HStack(spacing: 7) {
-                    if thread.isLocked || thread.isMuted || thread.isFavorite {
-                        Image(systemName: thread.isLocked ? "lock.fill" : thread.isMuted ? "bell.slash.fill" : "star.fill")
-                            .font(.system(size: 10, weight: .semibold)).foregroundStyle(palette.faint)
-                    }
-                    Text(detail)
-                        .font(.system(size: 13.5, weight: .regular))
-                        .foregroundStyle(palette.muted)
-                        .lineLimit(1)
-                        .privacySensitive(!contactStyle)
-
-                    Spacer(minLength: 8)
-
-                    if contactStyle {
-                        Image(systemName: "chevron.right")
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(palette.faint)
-                    } else if !thread.isLocked && thread.unread > 0 {
-                        Text(verbatim: "\(thread.unread)")
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(palette.ivoryInk)
-                            .frame(minWidth: 21, minHeight: 21)
-                            .background(palette.ivory, in: Circle())
-                    }
-                }
-            }
-            .offset(y: 1)
-        }
-        .padding(.vertical, 12)
-        .contentShape(Rectangle())
-        .overlay(alignment: .bottom) {
-            Rectangle()
-                .fill(palette.line.opacity(0.40))
-                .frame(height: 0.5)
-                .padding(.leading, 64)
-        }
-        .accessibilityElement(children: .combine)
-        .accessibilityHint("Abre esta conversa")
-    }
-}
