@@ -107,8 +107,10 @@ private struct XauXatHomeView: View {
                 directory.lock()
                 profile.lock()
             }
-        case .groups, .notes:
-            Text(page == .groups ? "Sem grupos" : "Cofre vazio")
+        case .notes:
+            XauXatVaultView()
+        case .groups:
+            Text("Sem grupos")
                 .foregroundStyle(palette.muted).padding(.top, 30)
         case .chats, .contacts:
             VStack(spacing: 0) {
