@@ -120,6 +120,35 @@ func removalWhilePublishing() {
     ids.forEach { subscribers.unsubscribe($0) }
 }
 
+func revokeWhileRemovingPeer(replace: Bool) {
+    let subscribers = TorSubscribers()
+    let ids = [UUID(), UUID()]
+    let granted = TorRoute(path: .wifi, port: 49000)
+    var events = [[TorRoute?](), [TorRoute?]()]
+    var replacements = [[TorRoute?](), [TorRoute?]()]
+    for (n, id) in ids.enumerated() {
+        subscribers.subscribe(id) { value in
+            events[n].append(value)
+            guard value == nil, events[n].count > 1 else { return }
+            let peer = 1 - n
+            if replace {
+                subscribers.subscribe(ids[peer]) { replacements[peer].append($0) }
+            } else {
+                subscribers.unsubscribe(ids[peer])
+            }
+        }
+    }
+    subscribers.publish(granted)
+    subscribers.publish(nil)
+    precondition(events.allSatisfy { $0 == [nil, granted, nil] })
+    if replace {
+        subscribers.publish(granted)
+        ids.forEach { subscribers.unsubscribe($0) }
+        precondition(replacements.allSatisfy { $0 == [nil, granted, nil] })
+    }
+    precondition(subscribers.isEmpty)
+}
+
 func recoverOnIdle() throws {
     let channel = RecordingChannel()
     let worker = TorWorker(channel: channel)
@@ -164,5 +193,7 @@ revokeBeforeSystemCall(launch: true)
 revokeBeforeSystemCall(launch: false)
 independentSubscriptions()
 removalWhilePublishing()
+revokeWhileRemovingPeer(replace: false)
+revokeWhileRemovingPeer(replace: true)
 try recoverOnIdle()
 print("Tor revocation OK")
