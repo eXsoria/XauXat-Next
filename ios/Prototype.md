@@ -1,6 +1,6 @@
 # XauXat 2.0 para duas pessoas
 
-O protótipo suporta uma conversa de texto individual por instalação. Inclui convites completos, aceitação explícita, retoma, envio por relay, receção em primeiro plano e recibos de entrega. O caminho de rede exige Tor. Não inclui notificações em segundo plano, chamadas, grupos ou anexos. A entrada abre diretamente o perfil e as conversas. Os exemplos anteriores ficam fora da aplicação. A versão de marketing é 2.0 e o número de compilação local continua em 1. Os identificadores de desenvolvimento mantêm-se separados da aplicação anterior.
+O protótipo suporta até oito conversas individuais ou convites por perfil, com receção simultânea em primeiro plano. Inclui convites completos, aceitação explícita, retoma, envio por relay, receção em primeiro plano e recibos de entrega. O caminho de rede exige Tor. Não inclui notificações em segundo plano, chamadas, grupos ou anexos. A entrada abre diretamente o perfil e as conversas. Os exemplos anteriores ficam fora da aplicação. A versão de marketing é 2.0 e o número de compilação local continua em 1. Os identificadores de desenvolvimento mantêm-se separados da aplicação anterior.
 
 ## Validação sem operadores externos
 

@@ -21,14 +21,27 @@ final class PairedConversation: NSObject, ObservableObject {
     private var engine: PairedEngine?
     private var token = UUID()
     private var slot: LocalThreadSlot?
-    private var profileID: UUID?
+    let subscriptionID = UUID()
 
-    // Never inherit the shared, pre-profile slot from build 369.
-    func bind(to id: UUID) {
-        guard id != profileID else { return }
-        closeSheet()
-        profileID = id
-        slot = LocalThreadSlot(account: "profile-\(id.uuidString)", paired: true)
+    func bind(to id: UUID, position: Int) {
+        precondition(slot == nil)
+        slot = XauContactSlots.slot(profile: id, position: position)
+    }
+
+    func restore(required: Bool) async {
+        guard stage == .permission, access != nil, let slot, foreground else { return }
+        let current = token
+        if !required {
+            do {
+                guard try await slot.hasStoredIdentity() else { return }
+            } catch {
+                if token == current { fail(.unavailable) }
+                return
+            }
+        }
+        guard current == token, foreground, !Task.isCancelled, stage == .permission else { return }
+        ageConfirmed = true
+        await agree()
     }
 
     private var currentIdentity: DirectIdentity?
@@ -78,7 +91,7 @@ final class PairedConversation: NSObject, ObservableObject {
         if let engine = engine {
             engine.close()
             self.engine = nil
-            EmbeddedTor.shared.stop()
+            EmbeddedTor.shared.unsubscribe(subscriptionID)
         }
         connected = false
         busy = false
@@ -163,7 +176,7 @@ final class PairedConversation: NSObject, ObservableObject {
             if opened.existing { try await refresh(opened) }
             guard engine === opened, foreground else { return }
             stage = .ready
-            if snapshot?.phase != .invalidated { startTor() }
+            if snapshot?.phase != .invalidated { subscribeToTor() }
             startWorkers(opened)
         } catch {
             if token == generation { fail(.unavailable) }
@@ -171,8 +184,14 @@ final class PairedConversation: NSObject, ObservableObject {
     }
 
     func startTor() {
-        guard let engine = engine, stage == .ready, foreground else { return }
-        EmbeddedTor.shared.start { [weak self, weak engine] route in
+        guard engine != nil, stage == .ready, foreground else { return }
+        guard !connected else { return }
+        EmbeddedTor.shared.retry(subscriptionID)
+    }
+
+    private func subscribeToTor() {
+        guard let engine else { return }
+        EmbeddedTor.shared.subscribe(subscriptionID) { [weak self, weak engine] route in
             guard let self = self, let engine = engine, self.engine === engine else { return }
             self.connected = engine.route(self.foreground ? route : nil)
             if self.connected { self.requestFlush = true }
@@ -249,7 +268,7 @@ final class PairedConversation: NSObject, ObservableObject {
         if result.phase == .invalidated {
             _ = engine.route(nil)
             connected = false
-            EmbeddedTor.shared.stop()
+            EmbeddedTor.shared.unsubscribe(subscriptionID)
         }
     }
 

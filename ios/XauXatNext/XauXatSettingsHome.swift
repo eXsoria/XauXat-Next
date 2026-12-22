@@ -5,7 +5,7 @@ import SwiftUI
 @MainActor
 struct XauXatSettingsHome: View {
     let name: String
-    @ObservedObject var chat: PairedConversation
+    @ObservedObject var directory: XauConversations
     @Binding var theme: XauXatThemeMode
     let lock: () -> Void
     @Environment(\.colorScheme) private var colorScheme
@@ -56,9 +56,9 @@ struct XauXatSettingsHome: View {
                         Image(systemName: "network").frame(width: 24).accessibilityHidden(true)
                         Text("Tor").font(.system(size: 14))
                         Spacer()
-                        Text(chat.connected ? "Ligado" : "Sem ligação")
+                        Text(directory.connected ? "Ligado" : "Sem ligação")
                             .font(.caption)
-                            .foregroundStyle(chat.connected ? palette.success : palette.muted)
+                            .foregroundStyle(directory.connected ? palette.success : palette.muted)
                     }
                     .foregroundStyle(palette.ink)
                     .padding(.horizontal, 16)
@@ -67,7 +67,7 @@ struct XauXatSettingsHome: View {
                     .accessibilityIdentifier("settings.tor")
                 }
 
-                if let access = chat.access {
+                if let access = directory.access {
                     XauXatSectionTitle("ACERCA DO XAUXAT", palette: palette)
                         .padding(.top, 26)
                     XauXatSettingsCard(palette: palette) {

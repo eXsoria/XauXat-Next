@@ -198,6 +198,39 @@ def same_directory(stack, root, dll, client):
     print("OK identical directories, offline receipt, durable outboxes and exact history")
 
 
+def concurrent_contacts(stack, root, dll, client, first, peer):
+    """Two Next handles behind one local SOCKS endpoint, independent peers."""
+    from test_direct import Device
+    second = Device(dll, client, root / "second-contact", False)
+    other = Device(dll, client, root / "other-peer", True)
+    stack.callback(second.close)
+    stack.callback(other.close)
+    previous = first.rows()
+    exercise(second, other)
+    assert first.rows() == previous
+    second_previous = second.rows()
+    peer.call("enqueue", text="First only")
+    other.call("enqueue", text="Second only")
+    assert peer.call("flush") == 1
+    assert other.call("flush") == 1
+    # A close/reopen of the first must not invalidate the second route.
+    first.close()
+    receive(second, lambda s: len(s["rows"]) == len(second_previous) + 1)
+    assert second.call("flush") == 1
+    receive(other, lambda s: s["rows"][-1]["state"] == 6)
+    assert peer.rows()[-1] == ("First only", 5)
+    first.open()
+    receive(first, lambda s: len(s["rows"]) == len(previous) + 1)
+    assert first.call("flush") == 1
+    receive(peer, lambda s: s["rows"][-1]["state"] == 6)
+    for device, rows, body in [(first, previous, "First only"),
+                               (second, second_previous, "Second only")]:
+        device.close()
+        device.open()
+        assert device.rows() == rows + [(body, 0)]
+    print("OK independent histories, routes and receipts for concurrent contacts")
+
+
 def main(root, library):
     if not __debug__ or os.getuid() == 0 or {n for _, n in socket.if_nameindex()} != {"lo"}:
         raise RuntimeError
@@ -219,6 +252,7 @@ def main(root, library):
         stack.callback(b.close)
         try:
             exercise(a, b)
+            concurrent_contacts(stack, root, dll, client, a, b)
             a.close()
             b.close()
             same_directory(stack, root, dll, client)

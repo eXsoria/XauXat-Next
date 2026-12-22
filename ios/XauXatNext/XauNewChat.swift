@@ -170,7 +170,7 @@ struct XauNewChat: View {
         case .invalidated:
             Text("Este convite já não é válido.")
         case .active:
-            Text("Esta versão só permite uma conversa de cada vez.")
+            Text("Contacto adicionado.")
         }
         if chat.canAbandon {
             Button("Cancelar convite", role: .destructive) { abandon = true }

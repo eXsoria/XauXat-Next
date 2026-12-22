@@ -31,6 +31,8 @@ actor LocalThreadSlot {
         ]
     }
 
+    func hasStoredIdentity() throws -> Bool { try read() != nil }
+
     func resolve() throws -> DirectIdentity {
         if let stored = try read()?.first { return stored }
         let identity = DirectIdentity(environment: UUID(), profile: UUID(), conversation: UUID())

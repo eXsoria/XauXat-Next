@@ -135,6 +135,49 @@ final class PairedConversationTests: XCTestCase {
         XCTAssertEqual(localEntries, [other])
     }
 
+    func testProfileContactSlotsReopenSeparatelyAndPreservePrimary() async throws {
+        let id = UUID()
+        let slots = (0..<XauContactSlots.count).map { XauContactSlots.slot(profile: id, position: $0) }
+        let otherProfile = XauContactSlots.slot(profile: UUID(), position: 0)
+        defer { slots.forEach { SecItemDelete($0.query as CFDictionary) } }
+        let legacy = LocalThreadSlot(account: "profile-\(id.uuidString)", paired: true)
+        let primary = try await legacy.resolve()
+        let restored = try await slots[0].resolve()
+        XCTAssertEqual(primary, restored)
+        var identities = Set<DirectIdentity>()
+        for (index, slot) in slots.enumerated() {
+            let exists = try await slot.hasStoredIdentity()
+            XCTAssertEqual(exists, index == 0)
+            let identity = try await slot.resolve()
+            XCTAssertTrue(identities.insert(identity).inserted)
+            let reopened = try await XauContactSlots.slot(profile: id, position: index).resolve()
+            XCTAssertEqual(identity, reopened)
+        }
+        let absent = try await otherProfile.hasStoredIdentity()
+        XCTAssertFalse(absent)
+        let second = try await slots[1].resolve()
+        _ = try await slots[1].abandonInvitation(second)
+        let unchanged = try await slots[0].resolve()
+        XCTAssertEqual(unchanged, primary)
+    }
+
+    @MainActor
+    func testClosingOneComposerKeepsOtherDraftPrivate() {
+        let profile = UUID()
+        let a = PairedConversation(access: nil)
+        let b = PairedConversation(access: nil)
+        a.bind(to: profile, position: 0)
+        b.bind(to: profile, position: 1)
+        XCTAssertNotEqual(a.subscriptionID, b.subscriptionID)
+        a.draft = "A"
+        b.draft = "B"
+        a.lock()
+        XCTAssertTrue(a.draft.isEmpty)
+        XCTAssertEqual(b.draft, "B")
+        b.lock()
+        XCTAssertTrue(b.draft.isEmpty)
+    }
+
     func testRealBridgeCannotCreateQueueWithoutVerifiedRoute() throws {
         let identity = DirectIdentity(environment: UUID(), profile: UUID(), conversation: UUID())
         let scope = HistoryScope(environment: identity.environment, profile: identity.profile,
