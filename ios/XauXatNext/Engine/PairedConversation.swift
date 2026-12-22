@@ -8,6 +8,20 @@ final class PairedConversation: NSObject, ObservableObject {
 
     @Published private(set) var stage: Stage = .permission
     @Published private(set) var snapshot: PairedSnapshot?
+    @Published private(set) var unreadCount = 0
+    private var readMarker: ConversationReadMarker?
+
+    var unreadTail: ConversationReadMarker.Tail? {
+        guard stage == .ready, let snapshot, snapshot.phase == .active else { return nil }
+        return readMarker?.tail(in: snapshot.rows)
+    }
+
+    func markVisible(_ tail: ConversationReadMarker.Tail) {
+        guard foreground, stage == .ready, let snapshot, snapshot.phase == .active,
+              readMarker?.mark(tail, in: snapshot.rows) == true else { return }
+        unreadCount = 0
+    }
+
     @Published private(set) var connected = false
     @Published private(set) var busy = false
     @Published private(set) var sendingIssue = false
@@ -110,6 +124,8 @@ final class PairedConversation: NSObject, ObservableObject {
         sendingIssue = false
         receivingIssue = false
         snapshot = nil
+        readMarker = nil
+        unreadCount = 0
         input = ConversationInput()
         invitation = ""
         ageConfirmed = false
@@ -284,7 +300,13 @@ final class PairedConversation: NSObject, ObservableObject {
         let sequence = reading
         let result = try await local.run { try engine.snapshot() }
         guard self.engine === engine, foreground, reading == sequence else { return }
+        if result.phase == .active, readMarker == nil, let identity = currentIdentity {
+            let marker = await ConversationReadMarker.load(identity)
+            guard self.engine === engine, foreground, reading == sequence else { return }
+            readMarker = marker
+        }
         snapshot = result
+        unreadCount = readMarker?.unread(in: result.rows) ?? 0
         if result.phase == .invalidated {
             _ = engine.route(nil)
             connected = false

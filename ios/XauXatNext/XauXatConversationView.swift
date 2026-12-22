@@ -11,6 +11,7 @@ struct XauXatConversationView: View {
     @FocusState private var composing: Bool
     @FocusState private var finding: Bool
     @State private var searching = false
+    @State private var presented = false
     @State private var query = ""
 
     private var palette: XauXatPalette { XauXatPalette(scheme) }
@@ -48,7 +49,12 @@ struct XauXatConversationView: View {
                     // cache a snapshot or a message ID outside the live branch.
                     ZStack {
                         ConversationTimeline(rows: snapshot.rows, query: "", composing: composing,
-                                             covered: !query.isEmpty, dismissKeyboard: dismissKeyboard)
+                                             covered: !query.isEmpty, dismissKeyboard: dismissKeyboard,
+                                             tail: presented && !searching ? chat.unreadTail : nil)
+                            .onPreferenceChange(VisibleReadTail.self) { tail in
+                                guard presented, !searching, live != nil, let tail else { return }
+                                chat.markVisible(tail)
+                            }
                             .opacity(query.isEmpty ? 1 : 0)
                             .allowsHitTesting(query.isEmpty)
                             .accessibilityHidden(!query.isEmpty)
@@ -118,6 +124,8 @@ struct XauXatConversationView: View {
             }
         }
         .navigationBarHidden(false)
+        .onAppear { presented = true }
+        .onDisappear { presented = false }
         .navigationBarTitleDisplayMode(.inline)
         .onChange(of: scene) { if $0 != .active { clearSearch() } }
         .onChange(of: chat.stage) { if $0 != .ready { clearSearch() } }
@@ -192,7 +200,15 @@ struct XauXatConversationView: View {
     }
 }
 
+private struct VisibleReadTail: PreferenceKey {
+    static let defaultValue: ConversationReadMarker.Tail? = nil
+    static func reduce(value: inout ConversationReadMarker.Tail?, nextValue: () -> ConversationReadMarker.Tail?) {
+        value = nextValue() ?? value
+    }
+}
+
 private struct ConversationTimeline: View {
+    let tail: ConversationReadMarker.Tail?
     let matches: [XauHistory.Message]
     let query: String
     let composing: Bool
@@ -203,7 +219,8 @@ private struct ConversationTimeline: View {
     @State private var restoreTop: XauHistory.Message.RowID?
 
     init(rows: [XauHistory.Message], query: String, composing: Bool, covered: Bool,
-         dismissKeyboard: @escaping () -> Void) {
+         dismissKeyboard: @escaping () -> Void, tail: ConversationReadMarker.Tail? = nil) {
+        self.tail = tail
         let matches = ConversationWindow.matches(rows, query: query, text: \.text)
         self.matches = matches
         self.query = query
@@ -236,7 +253,14 @@ private struct ConversationTimeline: View {
                         ForEach(visible, id: \.rowID) { message in
                             bubble(message)
                         }
+                        // Use the laid-out end of the last row, not the
+                        // auto-scroll flag or the search result list.
                         Color.clear.frame(height: 1).id("end")
+                            .background(GeometryReader { marker in
+                                let end = marker.frame(in: .named(viewport)).maxY
+                                Color.clear.preference(key: VisibleReadTail.self,
+                                                       value: tail?.visible(end: end, height: area.size.height))
+                            })
                     }
                     .padding(.horizontal, 16)
                     .padding(.top, 12)

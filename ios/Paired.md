@@ -21,6 +21,12 @@ Estes ficheiros não são fornecidos por convites, utilizadores ou respostas de 
 
 O ciclo de receção usa uma fila de execução independente do envio e do histórico. A perda de Tor revoga a rota. A app descarta chaves em uso, textos em memória da vista e o handle ao bloquear. Reabrir exige primeiro plano e dados protegidos disponíveis. Não há receção em segundo plano nem notificações neste percurso. Uma operação de resultado incerto exige reabrir e conferir o histórico antes de repetir. Para abandonar um convite pendente usar o menu e confirmar a mudança de identidade. Esta ação local não elimina filas no servidor.
 
+## Não lidas em Conversas
+
+A lista soma as mensagens recebidas após a última leitura local de cada conversa. Ao chegar ao fim da conversa em primeiro plano, fora da pesquisa, a app guarda no Keychain o identificador da última mensagem recebida. O marcador é exclusivo dessa identidade e desse dispositivo. Não altera recibos nem envia eventos à outra pessoa. Ao trancar, a app limpa o marcador em memória. Sem marcador válido, por exemplo na primeira atualização ou após falha do Keychain, as mensagens recebidas sem prova de leitura voltam a contar.
+
+Para validar P04 e P05 (#18, #15), receber duas mensagens numa conversa e outra numa segunda. Confirmar três no separador e os totais de cada linha. Abrir a primeira, chegar ao fim e voltar. Confirmar que resta uma após trancar e desbloquear. Na segunda, procurar uma mensagem antiga, receber outra e sair durante a pesquisa. Repetir com a conversa deslocada para cima. Confirmar que o contador só desaparece ao ver o fim da conversa fora da pesquisa. O teste automático [ConversationReadMarkerTests](HistoryTests/ConversationReadMarkerTests.swift) cobre o marcador, as direções, a reabertura e o isolamento.
+
 ## Vários contactos
 
 1. Com uma conversa ativa, ler um segundo convite privado. Verificar os dois contactos em Conversas e Contactos. A pesquisa por nome deve abrir a conversa escolhida.
