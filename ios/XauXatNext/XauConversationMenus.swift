@@ -54,7 +54,6 @@ struct XauConversationDetails: View {
     @Environment(\.scenePhase) private var scene
     @Environment(\.colorScheme) private var scheme
     @Environment(\.dismiss) private var dismiss
-    @ScaledMetric(relativeTo: .subheadline) private var labelSize: CGFloat = 14
     @State private var unavailable = false
     private var palette: XauXatPalette { XauXatPalette(scheme) }
 
@@ -71,7 +70,7 @@ struct XauConversationDetails: View {
     }
 
     private func details(name: String) -> some View {
-        List {
+        XauXatSettingsList {
             header(name)
                 .listRowBackground(Color.clear)
                 .listRowSeparator(.hidden)
@@ -89,13 +88,6 @@ struct XauConversationDetails: View {
             settings
             controls
         }
-        .listStyle(.insetGrouped)
-        .modifier(ConversationListBackground())
-        .font(.system(size: labelSize))
-        .environment(\.defaultMinListRowHeight, 59)
-        .padding(.horizontal, 4)
-        .background(palette.background.ignoresSafeArea())
-        .tint(palette.ivory)
         .accessibilityIdentifier("people.info")
     }
 
@@ -141,6 +133,8 @@ struct XauConversationDetails: View {
         }
         Section {
             row("Arquivar conversa", "archivebox")
+        } footer: {
+            Text("Encontras as conversas arquivadas em Privacidade e segurança → Conversas arquivadas.")
         }
         Section {
             row("Apagar automaticamente", "timer")
@@ -150,8 +144,15 @@ struct XauConversationDetails: View {
     }
 
     @ViewBuilder private var controls: some View {
+        // The current snapshot exposes no negotiated mode or queue addresses.
+        // Keep the labels without inferring route details from Tor's status.
+        Section {
+            row("Cifragem ponta a ponta", "lock.shield")
+        }
         Section {
             row("Alterar endereço de receção", "arrow.triangle.2.circlepath")
+            row("Receção via", "arrow.down.circle")
+            row("Envio via", "arrow.up.circle")
         } header: {
             Text("Servidores")
         }
@@ -168,14 +169,5 @@ struct XauConversationDetails: View {
             Label(title, systemImage: symbol)
                 .foregroundColor(destructive ? palette.danger : palette.ink)
         }
-        .listRowBackground(palette.surface)
-        .listRowSeparatorTint(palette.line)
-    }
-}
-
-private struct ConversationListBackground: ViewModifier {
-    @ViewBuilder func body(content: Content) -> some View {
-        if #available(iOS 16.0, *) { content.scrollContentBackground(.hidden) }
-        else { content }
     }
 }
