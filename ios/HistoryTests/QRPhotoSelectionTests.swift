@@ -49,4 +49,17 @@ final class QRPhotoSelectionTests: XCTestCase {
         XCTAssertNil(photo.takeProvider())
         XCTAssertFalse(photo.pending)
     }
+
+    func testTemporaryInactivityDefersDeliveryButBackgroundDiscardsIt() throws {
+        var photo = XauQRPhotoSelection()
+        photo.decoded = .success("https://example.invalid/i")
+        XCTAssertNil(photo.takeResult(whenActive: false))
+        XCTAssertNil(photo.begin())
+        let value = try XCTUnwrap(photo.takeResult(whenActive: true))
+        XCTAssertEqual(try value.get(), "https://example.invalid/i")
+        XCTAssertNil(photo.takeResult(whenActive: true))
+        photo.decoded = .failure(.noCode)
+        photo = XauQRPhotoSelection()
+        XCTAssertNil(photo.takeResult(whenActive: true))
+    }
 }

@@ -39,9 +39,16 @@ struct XauQRPhotoSelection {
     private var selected: NSItemProvider?
     private var presenting = false
     var pending: Bool { presenting || selected != nil }
+    var decoded: Result<String, XauInviteQR.Failure>?
+
+    mutating func takeResult(whenActive active: Bool) -> Result<String, XauInviteQR.Failure>? {
+        guard active, let result = decoded else { return nil }
+        decoded = nil
+        return result
+    }
 
     mutating func begin() -> UUID? {
-        guard !pending else { return nil }
+        guard !pending, decoded == nil else { return nil }
         let next = Ticket()
         presenting = true
         picker = next
@@ -81,7 +88,7 @@ struct XauInviteReader: View {
     private var ready: Bool {
         visible && scene == .active && !delivered && loading == nil
     }
-    private var active: Bool { ready && !photo.pending }
+    private var active: Bool { ready && !photo.pending && photo.decoded == nil }
 
     var body: some View {
         ScrollView {
@@ -146,10 +153,14 @@ struct XauInviteReader: View {
         .onChange(of: scene) { phase in
             if phase == .active {
                 refreshPermission()
+                deliverImage()
                 readSelectedImage()
             } else if phase == .background {
                 cancelRead()
             }
+        }
+        .onChange(of: photo.decoded != nil) { hasResult in
+            if hasResult { deliverImage() }
         }
         .onDisappear {
             visible = false
@@ -218,8 +229,16 @@ struct XauInviteReader: View {
         loading = Self.load(provider) { result in
             guard ticket == generation, loading != nil else { return }
             loading = nil
-            finish(result)
+            photo.decoded = result
         }
+    }
+
+    // Read the current scene phase from the view, not the one captured
+    // when the provider started. Backgrounding discards this result.
+    private func deliverImage() {
+        let foreground = ready && UIApplication.shared.applicationState == .active &&
+            UIApplication.shared.isProtectedDataAvailable
+        if let result = photo.takeResult(whenActive: foreground) { finish(result) }
     }
 
     // NSItemProvider may call back on a worker queue. Keep decoding out
