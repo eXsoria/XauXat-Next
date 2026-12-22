@@ -1,5 +1,5 @@
 // Adapted from eXsoria/XauXat 141caa446 (368), ComposeView,
-// SendMessageView and VoiceRecordingControls. See ios/NOTICE.md.
+// SendMessageView, NativeTextEditor and VoiceRecordingControls. See ios/NOTICE.md.
 import SwiftUI
 
 struct XauConversationComposer: View {
@@ -16,7 +16,7 @@ struct XauConversationComposer: View {
     }
 
     var body: some View {
-        HStack {
+        HStack(alignment: .bottom) {
             Button { attaching = true } label: {
                 Image(systemName: "plus").font(.title2.weight(.medium))
                     .frame(width: 32, height: 44)
@@ -65,15 +65,7 @@ struct XauConversationComposer: View {
     private var editor: some View {
         let outline = RoundedRectangle(cornerRadius: 21)
         return HStack(alignment: .bottom, spacing: 0) {
-            TextField("Mensagem", text: $draft)
-                .focused(focus)
-                .submitLabel(.send)
-                .onSubmit(submit)
-                .accessibilityIdentifier("composer")
-                .foregroundColor(.primary)
-                .tint(champagne)
-                .padding(.leading, 12)
-                .frame(maxWidth: .infinity, minHeight: 44)
+            messageInput
             Button(action: unavailable) {
                 Image(systemName: "waveform").font(.body).frame(width: 36, height: 44)
                     .contentShape(Rectangle())
@@ -90,7 +82,65 @@ struct XauConversationComposer: View {
         .frame(maxWidth: .infinity, minHeight: 44)
         .background(scheme == .dark ? XauXatPalette(scheme).background : Color.white, in: outline)
         .overlay(outline.strokeBorder(Color.secondary.opacity(0.35), lineWidth: 0.5).allowsHitTesting(false))
+        .overlay {
+            GeometryReader { area in
+                if area.size.height > 100 && !draft.isEmpty {
+                    Button { draft = "" } label: {
+                        Image(systemName: "multiply.circle.fill")
+                            .foregroundColor(Color(uiColor: .tertiaryLabel))
+                            .padding(4)
+                            .frame(width: 44, height: 44, alignment: .topTrailing)
+                            .contentShape(Rectangle())
+                    }
+                    .accessibilityLabel("Limpar mensagem")
+                    .accessibilityIdentifier("composer.clear")
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+                }
+            }
+        }
         .layoutPriority(1)
+    }
+
+    // TextEditor scrolls internally. Only its sizing label is line-limited.
+    // The invisible character gives a final empty paragraph its own line.
+    private var messageInput: some View {
+        Text(verbatim: draft + "\u{200B}")
+            .font(.body)
+            .lineLimit(12)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
+            .frame(maxWidth: .infinity, minHeight: 44, maxHeight: 360)
+            .fixedSize(horizontal: false, vertical: true)
+            .hidden()
+            .accessibilityHidden(true)
+            .overlay(alignment: .topLeading) {
+                textEditor
+                    .font(.body)
+                    .focused(focus)
+                    .accessibilityLabel("Mensagem")
+                    .accessibilityIdentifier("composer")
+                    .foregroundColor(.primary)
+                    .tint(champagne)
+                    .padding(.horizontal, 5)
+                if draft.isEmpty {
+                    Text("Mensagem")
+                        .font(.body)
+                        .foregroundColor(Color(uiColor: .placeholderText))
+                        .lineLimit(1)
+                        .padding(.leading, 10)
+                        .padding(.top, 8)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                }
+            }
+    }
+
+    @ViewBuilder private var textEditor: some View {
+        if #available(iOS 16, *) {
+            TextEditor(text: $draft).scrollContentBackground(.hidden)
+        } else {
+            TextEditor(text: $draft)
+        }
     }
 
     @ViewBuilder private var idleControls: some View {
@@ -111,7 +161,15 @@ struct XauConversationComposer: View {
         .accessibilityIdentifier("composer.voice")
     }
 
-    private var send: some View {
+    @ViewBuilder private var send: some View {
+        if focus.wrappedValue {
+            sendButton.keyboardShortcut(.return, modifiers: .command)
+        } else {
+            sendButton
+        }
+    }
+
+    private var sendButton: some View {
         Button(action: submit) {
             Image(systemName: "arrow.up.circle.fill")
                 .resizable().frame(width: 29, height: 29)

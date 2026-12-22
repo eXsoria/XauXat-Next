@@ -4,8 +4,18 @@ import XCTest
 
 // Only test fixtures, rendered off the main app's navigation. These views
 // have no PairedConversation, contact, device permissions or network access.
-private struct ComposerSample: View {
+private struct EditorSample: View {
     @FocusState private var focused: Bool
+    let draft: String
+
+    var body: some View {
+        XauConversationComposer(draft: .constant(draft), focus: $focused, canSend: !draft.isEmpty,
+                                submit: { XCTFail("Unexpected submit") },
+                                unavailable: { XCTFail("Unexpected menu action") })
+    }
+}
+
+private struct ComposerSample: View {
     let draft: String
     let scheme: ColorScheme
 
@@ -19,9 +29,7 @@ private struct ComposerSample: View {
                 .modifier(ChatBubbleStyle(outgoing: true, unavailable: {}))
                 .padding(.horizontal, 16)
                 .padding(.vertical, 12)
-            XauConversationComposer(draft: .constant(draft), focus: $focused, canSend: !draft.isEmpty,
-                                    submit: { XCTFail("Unexpected submit") },
-                                    unavailable: { XCTFail("Unexpected menu action") })
+            EditorSample(draft: draft)
         }
         .background(ConversationWallpaper(scheme: scheme))
         .environment(\.colorScheme, scheme)
@@ -30,14 +38,30 @@ private struct ComposerSample: View {
 }
 
 final class ConversationComposerTests: XCTestCase {
+    private let paragraphs = String(repeating: "Olá 👋\nLinha seguinte\n\n", count: 15)
+
+    @MainActor
+    func testCompactMultilineEditorGrowsWithinCap() async {
+        if #available(iOS 16, *) {
+            let size = CGSize(width: 320, height: 640)
+            let short = UIHostingController(rootView: EditorSample(draft: "Olá")).sizeThatFits(in: size)
+            let long = UIHostingController(rootView: EditorSample(draft: paragraphs)).sizeThatFits(in: size)
+            XCTAssertLessThanOrEqual(long.width, size.width + 1)
+            XCTAssertGreaterThan(long.height, short.height)
+            XCTAssertGreaterThan(long.height, 100)
+            XCTAssertLessThanOrEqual(long.height, 360 + 8 + 1)
+        }
+    }
+
     @MainActor
     func testCompactEmptyAndFilledComposer() async throws {
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         let window = UIWindow(windowScene: scene)
         defer { window.isHidden = true }
-        for (scheme, draft, width) in [(ColorScheme.light, "", CGFloat(375)), (.dark, "Bom dia", CGFloat(320))] {
+        for (scheme, draft, width) in [(ColorScheme.light, "", CGFloat(375)), (.dark, "Bom dia", CGFloat(320)),
+                                       (.light, paragraphs, CGFloat(320))] {
             let host = UIHostingController(rootView: ComposerSample(draft: draft, scheme: scheme))
-            let size = CGSize(width: width, height: 236)
+            let size = CGSize(width: width, height: draft == paragraphs ? 500 : 236)
             if #available(iOS 16, *) {
                 let fit = host.sizeThatFits(in: size)
                 XCTAssertLessThanOrEqual(fit.width, width + 1)
@@ -53,6 +77,7 @@ final class ConversationComposerTests: XCTestCase {
             }
             let shot = XCTAttachment(image: image)
             shot.name = draft.isEmpty ? "Conversation-empty" : "Conversation-typing"
+            if draft == paragraphs { shot.name = "Conversation-multiline" }
             shot.lifetime = .keepAlways
             add(shot)
         }
