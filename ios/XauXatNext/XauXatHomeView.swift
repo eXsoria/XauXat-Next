@@ -129,15 +129,20 @@ private struct XauThreadList: View {
     @State private var selection: Set<UUID>?
     @State private var unavailable = false
 
+    private func needsRelay(_ chat: PairedConversation) -> Bool {
+        guard chat.stage == .ready, let snapshot = chat.snapshot else { return false }
+        return snapshot.phase != .invalidated
+    }
+
     private var relayIssue: Bool {
         page != .contacts && directory.sessions.contains {
-            $0.stage == .ready && $0.snapshot != nil && ($0.receivingIssue || $0.sendingIssue)
+            needsRelay($0) && ($0.receivingIssue || $0.sendingIssue)
         }
     }
 
     private var connecting: Bool {
         page != .contacts && directory.sessions.contains {
-            $0.stage == .ready && $0.snapshot != nil && !$0.connected
+            needsRelay($0) && !$0.connected
         }
     }
 
