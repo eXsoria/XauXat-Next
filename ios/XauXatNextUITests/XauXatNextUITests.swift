@@ -65,5 +65,31 @@ final class XauXatNextUITests: XCTestCase {
         app.launch()
         unlock()
         XCTAssertTrue(app.staticTexts["Sem conversas"].waitForExistence(timeout: 10))
+        #if targetEnvironment(simulator) && XAU_QR_TEST
+        // Only CI's disposable simulator has a known first photo. Use the
+        // actual system picker and stop before sending a contact request.
+        tap("Ler código QR")
+        tap("invite.photo")
+        let photo = app.images.matching(NSPredicate(
+            format: "label BEGINSWITH[c] 'Photo' OR label BEGINSWITH[c] 'Fotografia'"
+        )).firstMatch
+        if photo.waitForExistence(timeout: 8) {
+            photo.tap()
+        } else {
+            let first = app.collectionViews.cells.firstMatch
+            XCTAssertTrue(first.waitForExistence(timeout: 10))
+            first.tap()
+        }
+        XCTAssertTrue(app.buttons["contact.confirm"].waitForExistence(timeout: 20))
+        XCTAssertEqual(app.state, .runningForeground)
+        let confirmation = XCTAttachment(screenshot: app.screenshot())
+        confirmation.name = "Convite de teste da fototeca"
+        confirmation.lifetime = .keepAlways
+        add(confirmation)
+        tap("Ler outro código QR")
+        XCTAssertTrue(app.buttons["invite.photo"].waitForExistence(timeout: 10))
+        tap("Fechar")
+        XCTAssertTrue(app.staticTexts["Sem conversas"].waitForExistence(timeout: 10))
+        #endif
     }
 }
