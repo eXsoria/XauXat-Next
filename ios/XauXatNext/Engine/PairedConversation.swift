@@ -292,7 +292,11 @@ final class PairedConversation: NSObject, ObservableObject {
     }
 
     func enqueue() {
-        guard canSend, foreground, input.submit() != nil else { return }
+        guard canSend, foreground else { return }
+        guard input.submit() != nil else {
+            notice = "Verifica o tamanho da mensagem."
+            return
+        }
         let generation = token
         Task { @MainActor in
             guard token == generation, let submitted = input.takeSubmission() else { return }

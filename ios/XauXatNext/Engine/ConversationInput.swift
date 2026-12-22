@@ -18,7 +18,9 @@ struct ConversationInput {
     }
 
     mutating func submit() -> String? {
-        guard canSubmit else { return nil }
+        // Same UTF-8 upper bound as chat::MAX_BODY. Refuse before removing
+        // the recoverable draft. Rust also checks the encoded envelope.
+        guard canSubmit, text.utf8.count <= 13_380 else { return nil }
         let submitted = text
         text = ""
         saving = true

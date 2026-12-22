@@ -119,8 +119,15 @@ final class ConversationDraftTests: XCTestCase {
         let root = try folder()
         let store = try open(root)
         try store.checkpoint(ConversationInput(text: "guardado"))
-        let oversized = ConversationInput(text: String(repeating: "a", count: 512 * 1024))
+        var oversized = ConversationInput(text: String(repeating: "a", count: 512 * 1024))
+        XCTAssertNil(oversized.submit())
+        XCTAssertNil(oversized.takeSubmission())
+        XCTAssertEqual(oversized.text.utf8.count, 512 * 1024)
         XCTAssertThrowsError(try store.checkpoint(oversized))
         XCTAssertEqual(try open(root).restore().text, "guardado")
+        var multibyte = ConversationInput(text: String(repeating: "á", count: 6691))
+        XCTAssertNil(multibyte.submit())
+        multibyte.text.removeLast()
+        XCTAssertNotNil(multibyte.submit())
     }
 }
