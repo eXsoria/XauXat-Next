@@ -20,7 +20,24 @@ struct XauXatAvatar: View {
     }
 }
 
+// Keep the local number separate from the peer-controlled display name.
+// It never enters a message, the share sheet or a QR payload.
+struct XauContactNumber: View {
+    let number: Int
+
+    var body: some View {
+        Text(verbatim: "#\(number)")
+            .font(.caption.monospacedDigit().weight(.medium))
+            .foregroundStyle(.secondary)
+            .padding(.horizontal, 6).padding(.vertical, 3)
+            .background(Color.secondary.opacity(0.10), in: Capsule())
+            .fixedSize()
+            .accessibilityLabel("Conversa local \(number)")
+    }
+}
+
 struct XauXatChatRow: View {
+    let localNumber: Int
     let snapshot: PairedSnapshot
     @Environment(\.colorScheme) private var scheme
     @Environment(\.scenePhase) private var phase
@@ -36,6 +53,7 @@ struct XauXatChatRow: View {
                             .font(.system(size: 16, weight: .semibold))
                             .foregroundStyle(palette.ink)
                             .lineLimit(1)
+                        XauContactNumber(number: localNumber)
                         Spacer(minLength: 10)
                         if let last = snapshot.rows.last, last.state != .received {
                             Text(verbatim: last.status)

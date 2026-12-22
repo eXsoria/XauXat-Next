@@ -66,6 +66,7 @@ struct XauXatConversationView: View {
                     ToolbarItem(placement: .principal) {
                         HStack(spacing: 8) {
                             XauXatAvatar(name: snapshot.name, size: 32)
+                            XauContactNumber(number: chat.localNumber)
                             VStack(alignment: .leading, spacing: 0) {
                                 Text(verbatim: snapshot.name).font(.headline)
                                 Text(verbatim: connectionStatus)

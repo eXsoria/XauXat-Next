@@ -33,9 +33,11 @@ final class PairedConversation: NSObject, ObservableObject {
     private var token = UUID()
     private var slot: LocalThreadSlot?
     let subscriptionID = UUID()
+    private(set) var localNumber = 1
 
     func bind(to id: UUID, position: Int) {
         precondition(slot == nil)
+        localNumber = position + 1
         slot = XauContactSlots.slot(profile: id, position: position)
     }
 

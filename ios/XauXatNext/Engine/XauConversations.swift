@@ -7,6 +7,26 @@ import UIKit
 enum XauContactSlots {
     static let count = 8
 
+    // A Next invitation is always a full link. Compare its queue as well
+    // as the link, so the HTTPS spelling and query order do not matter.
+    // The Rust parser still validates every external invitation.
+    static func owns(_ link: String, pending: [String]) -> Bool {
+        if pending.contains(link) { return true }
+        func queue(_ raw: String) -> String? {
+            guard let query = raw.range(of: "#/?") else { return nil }
+            for field in raw[query.upperBound...].split(separator: "&") {
+                let pair = field.split(separator: "=", maxSplits: 1)
+                guard pair.count == 2, pair[0].removingPercentEncoding == "smp",
+                      let address = pair[1].removingPercentEncoding,
+                      address.hasPrefix("smp://") else { continue }
+                return String(address.prefix { $0 != "#" })
+            }
+            return nil
+        }
+        guard let target = queue(link) else { return false }
+        return pending.contains { queue($0) == target }
+    }
+
     static func slot(profile: UUID, position: Int) -> LocalThreadSlot {
         precondition((0..<count).contains(position))
         // Preserve the profile-scoped address from the first single-chat build.
@@ -29,6 +49,13 @@ final class XauConversations: ObservableObject {
     }
 
     var connected: Bool { sessions.contains { $0.connected } }
+
+    func owns(_ link: String) -> Bool {
+        XauContactSlots.owns(link, pending: sessions.compactMap {
+            guard let item = $0.snapshot, item.phase == .inviting else { return nil }
+            return item.link
+        })
+    }
 
     func lock() {
         epoch = UUID()

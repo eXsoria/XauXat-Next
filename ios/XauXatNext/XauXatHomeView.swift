@@ -78,7 +78,7 @@ private struct XauXatHomeView: View {
         .navigationViewStyle(.stack)
         .tint(palette.ink)
         .sheet(item: $route) { target in
-            XauNewChat(name: name, chat: target.chat, scan: target.scan)
+            XauNewChat(name: name, chat: target.chat, directory: directory, scan: target.scan)
                 .task(id: phase) {
                     if phase == .active { await directory.prepare(target.chat, profile: profile) }
                 }
@@ -161,18 +161,24 @@ private struct XauXatHomeView: View {
         if let thread = chat.snapshot {
             if thread.phase == .active {
                 NavigationLink { XauXatConversationView(chat: chat) } label: {
-                    XauXatChatRow(snapshot: thread)
+                    XauXatChatRow(localNumber: chat.localNumber, snapshot: thread)
                 }
                 .buttonStyle(.plain)
             } else {
                 Button { route = NewChatRoute(chat: chat, scan: false) } label: {
-                    XauXatSettingsRow(palette: palette, symbol: "qrcode", title: pendingTitle(thread.phase),
+                    HStack(spacing: 0) {
+                        XauContactNumber(number: chat.localNumber)
+                        XauXatSettingsRow(palette: palette, symbol: "qrcode", title: pendingTitle(thread.phase),
                                       value: thread.name.isEmpty ? nil : thread.name, showSeparator: false)
+                    }
                 }
                 .buttonStyle(.plain)
             }
         } else {
-            XauConnectionStatus(chat: chat).padding()
+            VStack {
+                XauContactNumber(number: chat.localNumber)
+                XauConnectionStatus(chat: chat)
+            }.padding()
         }
     }
 

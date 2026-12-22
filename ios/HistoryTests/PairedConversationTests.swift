@@ -178,6 +178,32 @@ final class PairedConversationTests: XCTestCase {
         XCTAssertTrue(b.draft.isEmpty)
     }
 
+    func testSelfInviteIsNotAnotherContact() throws {
+        let own = "simplex:/invitation#/?v=8&smp=smp%3A%2F%2Fserver.invalid%2Fa%23%2F%3Fv%3D4&e2e=test"
+        let alias = "https://simplex.chat/invitation#/?smp=smp%3A%2F%2Fserver.invalid%2Fa%23%2F%3Fv%3D4&v=8"
+        let other = own.replacingOccurrences(of: "%2Fa%", with: "%2Fb%")
+        XCTAssertTrue(XauContactSlots.owns(own, pending: [other, own]))
+        XCTAssertTrue(XauContactSlots.owns(alias, pending: [own]))
+        XCTAssertFalse(XauContactSlots.owns(other, pending: [own]))
+        XCTAssertFalse(XauContactSlots.owns(own, pending: []))
+    }
+
+    @MainActor
+    func testLocalNumbersSurviveReorderingAndRelaunch() {
+        let profile = UUID()
+        func contact(_ index: Int) -> PairedConversation {
+            let chat = PairedConversation(access: nil)
+            chat.bind(to: profile, position: index)
+            chat.name = "Alex"
+            return chat
+        }
+        let first = contact(0)
+        let second = contact(1)
+        XCTAssertEqual([second, first].map { $0.localNumber }, [2, 1])
+        XCTAssertEqual(contact(0).localNumber, first.localNumber)
+        XCTAssertEqual(contact(1).localNumber, second.localNumber)
+    }
+
     func testRealBridgeCannotCreateQueueWithoutVerifiedRoute() throws {
         let identity = DirectIdentity(environment: UUID(), profile: UUID(), conversation: UUID())
         let scope = HistoryScope(environment: identity.environment, profile: identity.profile,
