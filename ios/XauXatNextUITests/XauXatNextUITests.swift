@@ -62,13 +62,22 @@ final class XauXatNextUITests: XCTestCase {
             let cancel = app.buttons.matching(NSPredicate(
                 format: "label IN %@", ["Cancel", "Cancelar", "Close"]
             )).firstMatch
-            XCTAssertTrue(cancel.waitForExistence(timeout: 15))
+            XCTAssertTrue(cancel.waitForExistence(timeout: 35))
             cancel.tap()
-            let ready = XCTNSPredicateExpectation(
-                predicate: NSPredicate(format: "exists == true AND enabled == true AND hittable == true"),
-                object: app.buttons["invite.photo"].firstMatch
-            )
-            wait(for: [ready], timeout: 12)
+            // The picker is a remote view. Wait for it to leave the
+            // accessibility hierarchy before querying the presenting sheet.
+            if #available(iOS 18.0, *) {
+                XCTAssertTrue(cancel.waitForNonExistence(timeout: 35))
+            } else {
+                let closed = XCTNSPredicateExpectation(
+                    predicate: NSPredicate(format: "exists == false"), object: cancel
+                )
+                wait(for: [closed], timeout: 35)
+            }
+            let reader = app.buttons["invite.photo"].firstMatch
+            XCTAssertTrue(reader.waitForExistence(timeout: 35))
+            XCTAssertTrue(reader.isEnabled)
+            XCTAssertTrue(reader.isHittable)
             XCTAssertEqual(app.state, .runningForeground)
         }
         tap("Fechar")
