@@ -24,8 +24,17 @@ enum TorFailure: Error {
 // receive a stale publication through the previous subscriber's UUID.
 final class TorSubscribers {
     private final class Listener {
-        let notify: (TorRoute?) -> Void
+        private let notify: (TorRoute?) -> Void
+        private var granted: TorRoute?
         init(_ notify: @escaping (TorRoute?) -> Void) { self.notify = notify }
+
+        func deliver(_ route: TorRoute?, force: Bool = false) {
+            // current may already be nil when another listener removes us
+            // mid-broadcast. Revoke our own grant before calling user code.
+            guard force || granted != route else { return }
+            granted = route
+            notify(route)
+        }
     }
 
     private var listeners: [UUID: Listener] = [:]
@@ -35,17 +44,16 @@ final class TorSubscribers {
     func subscribe(_ id: UUID, onRoute: @escaping (TorRoute?) -> Void) {
         let listener = Listener(onRoute)
         let old = listeners.updateValue(listener, forKey: id)
-        if current != nil { old?.notify(nil) }
-        if listeners[id] === listener { onRoute(current) }
+        old?.deliver(nil)
+        if listeners[id] === listener { listener.deliver(current, force: current == nil) }
     }
 
     func unsubscribe(_ id: UUID) {
-        let removed = listeners.removeValue(forKey: id)
-        if current != nil { removed?.notify(nil) }
+        listeners.removeValue(forKey: id)?.deliver(nil)
     }
 
     func replay(_ id: UUID) {
-        if let current { listeners[id]?.notify(current) }
+        if let current { listeners[id]?.deliver(current, force: true) }
     }
 
     func publish(_ route: TorRoute?) {
@@ -53,7 +61,7 @@ final class TorSubscribers {
         current = route
         for (id, listener) in listeners {
             guard current == route else { return }
-            if listeners[id] === listener { listener.notify(route) }
+            if listeners[id] === listener { listener.deliver(route) }
         }
     }
 }
