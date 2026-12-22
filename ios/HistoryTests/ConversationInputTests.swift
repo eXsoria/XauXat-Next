@@ -84,6 +84,28 @@ final class ConversationInputTests: XCTestCase {
         XCTAssertEqual(ConversationWindow.matches(rows, query: "", text: \.self), rows)
     }
 
+    func testIncomingEditsCanShrinkSearchWithoutChangingQuery() {
+        var rows = Array(repeating: "Porto", count: 145)
+        let history = ConversationWindow(count: rows.count)
+        var results = ConversationWindow(count: rows.count)
+        func hits() -> [String] {
+            ConversationWindow.matches(rows, query: "Porto", text: \.self)
+        }
+        for i in 0..<96 { rows[i] = "Lisboa" }
+        let page = results.rows(in: hits())
+        XCTAssertEqual(page.startIndex, 1)
+        XCTAssertEqual(page.count, 48)
+        results.showEarlier(before: page.startIndex)
+        XCTAssertEqual(results.rows(in: hits()).count, 49)
+        results.jumpToLatest(count: 49)
+        for i in 96..<144 { rows[i] = "Lisboa" }
+        XCTAssertEqual(Array(results.rows(in: hits())), ["Porto"])
+        XCTAssertEqual(results.rows(in: hits()).startIndex, 0)
+        rows[144] = "Lisboa"
+        XCTAssertTrue(results.rows(in: hits()).isEmpty)
+        XCTAssertEqual(history.rows(in: rows).startIndex, 97)
+    }
+
     func testCancellingSearchPreservesOlderPageAndVisibleMessageAcrossArrivals() {
         var rows = Array(0..<300)
         var history = ConversationWindow(count: rows.count)
