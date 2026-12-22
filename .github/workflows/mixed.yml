@@ -1,7 +1,7 @@
 name: Convite do cliente de referência para o Next
 on:
   pull_request:
-    paths: ['lab/interop/mixed.py', 'lab/interop/next_smp.*', '.github/workflows/mixed.yml']
+    paths: ['crates/**', 'Cargo.*', 'lab/mobile/**', 'lab/interop/reference.py', 'lab/interop/mixed*.py', 'lab/interop/next_smp.*', '.github/workflows/mixed.yml']
   workflow_dispatch:
 permissions:
   contents: read
