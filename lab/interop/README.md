@@ -4,7 +4,7 @@
 
 O [ensaio misto](../../.github/workflows/mixed.yml) testa convites curtos e completos de cada CLI SimpleX com a biblioteca Rust de Next e dois servidores SMP 7.1.0 com proxy obrigatório em ambos os sentidos. Cada combinação usa perfis novos num ambiente isolado. O [programa](mixed.py) corre apenas em loopback, com dados sintéticos e SOCKS limitado às rotas locais. Cobre parte de [#14](https://github.com/eXsoria/XauXat-Next/issues/14) e [#15](https://github.com/eXsoria/XauXat-Next/issues/15).
 
-1. Verificar a ligação, o texto nos dois sentidos e a resposta citada seguida de outro texto.
+1. Verificar a ligação, o texto nos dois sentidos e a resposta citada seguida de outro texto. A 7.1.10 permite testar diretamente os dois formatos. Na 7.0.2, o convite completo omite a chave híbrida. Nesse caso o ensaio exige que o Next recuse o convite, reabre o motor, confirma que nenhum contacto foi guardado e usa explicitamente a forma curta do mesmo convite para os passos seguintes. Esta escolha é feita pelo laboratório. A app nunca reduz os requisitos de cifragem para estabelecer a ligação.
 2. Fechar o handle do Next antes de enviar uma mensagem de mais de 5 000 bytes com acentos e emoji. Confirmar no histórico da referência que o servidor a aceitou. Reabrir o Next, receber sem enviar primeiro e verificar o texto exato após outra reabertura. Só depois transmitir o recibo e exigir o estado de entrega confirmado pela referência.
 3. Na direção inversa, reabrir o Next com a resposta longa em fila e fechar após a aceitação pelo servidor. Reabrir para receber o recibo, repetir a abertura e verificar que o estado se mantém. Conferir a unicidade dos textos nos históricos e a ausência de envios pendentes.
 
