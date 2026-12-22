@@ -2,6 +2,24 @@ import Foundation
 import Combine
 import UIKit
 
+// A manual check is serviced by the existing inbox worker. The poll that
+// was already running on a revoked socket cannot complete the new check.
+struct InvitationCheck {
+    private(set) var inProgress = false
+
+    mutating func begin(_ snapshot: PairedSnapshot?) -> Bool {
+        guard !inProgress, snapshot?.awaitingPeer == true else { return false }
+        inProgress = true
+        return true
+    }
+
+    mutating func finishPoll(startedAfterRequest: Bool) -> Bool {
+        guard startedAfterRequest else { return false }
+        inProgress = false
+        return true
+    }
+}
+
 @MainActor
 final class PairedConversation: NSObject, ObservableObject {
     enum Stage: Equatable { case permission, opening, ready, locked, uncertain, unavailable, missing }
@@ -26,6 +44,7 @@ final class PairedConversation: NSObject, ObservableObject {
     @Published private(set) var busy = false
     @Published private(set) var sendingIssue = false
     @Published private(set) var receivingIssue = false
+    @Published private(set) var invitationCheck = InvitationCheck()
     @Published private(set) var notice: String?
     @Published private var input = ConversationInput()
     private var draftStore: ConversationDraft?
@@ -120,6 +139,7 @@ final class PairedConversation: NSObject, ObservableObject {
 
     private var currentIdentity: DirectIdentity?
     private var inboxTask: Task<Void, Never>?
+    private var inboxBackoff: Task<Void, Never>?
     private var outboxTask: Task<Void, Never>?
     private var requestFlush = false
     private var reading: UInt64 = 0
@@ -158,6 +178,9 @@ final class PairedConversation: NSObject, ObservableObject {
         let stay = stage == .permission || stage == .uncertain
         token = UUID()
         inboxTask?.cancel()
+        inboxBackoff?.cancel()
+        inboxBackoff = nil
+        invitationCheck = InvitationCheck()
         outboxTask?.cancel()
         inboxTask = nil
         outboxTask = nil
@@ -278,6 +301,15 @@ final class PairedConversation: NSObject, ObservableObject {
         EmbeddedTor.shared.retry(subscriptionID)
     }
 
+    func checkInvitation() {
+        guard foreground, stage == .ready, connected, !busy, engine != nil,
+              invitationCheck.begin(snapshot) else { return }
+        // Replaying the verified route closes this handle's old sockets.
+        // Keep the durable queue, identity and both workers. Never join again.
+        EmbeddedTor.shared.retry(subscriptionID)
+        inboxBackoff?.cancel()
+    }
+
     private func subscribeToTor() {
         guard let engine else { return }
         EmbeddedTor.shared.subscribe(subscriptionID) { [weak self, weak engine] route in
@@ -391,7 +423,19 @@ final class PairedConversation: NSObject, ObservableObject {
             var failures = 0
             while !Task.isCancelled {
                 guard let self = self, let current = current, self.engine === current else { return }
+                let checking = self.invitationCheck.inProgress
                 let delay = await self.pump(current, receive: true, failures: &failures)
+                guard !Task.isCancelled, self.engine === current else { return }
+                if self.invitationCheck.inProgress,
+                   !self.invitationCheck.finishPoll(startedAfterRequest: checking) { continue }
+                if failures > 0, self.snapshot?.awaitingPeer == true {
+                    let backoff = Task<Void, Never> { try? await Task.sleep(nanoseconds: delay) }
+                    self.inboxBackoff = backoff
+                    await backoff.value
+                    guard self.engine === current else { return }
+                    self.inboxBackoff = nil
+                    continue
+                }
                 try? await Task.sleep(nanoseconds: delay)
             }
         }
@@ -411,7 +455,7 @@ final class PairedConversation: NSObject, ObservableObject {
         if receive {
             guard phase != .consent else { return idle }
         } else {
-            guard requestFlush && (phase == .active || phase == .joining) && !busy else { return idle }
+            guard requestFlush, !busy, snapshot?.acceptsFlush == true else { return idle }
             requestFlush = false
         }
         let lane = receive ? inbox : outbox

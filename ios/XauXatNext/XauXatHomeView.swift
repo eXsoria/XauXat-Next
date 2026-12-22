@@ -364,7 +364,7 @@ private struct XauThreadList: View {
                 Button { resume(chat) } label: {
                     HStack(spacing: 0) {
                         XauContactNumber(number: chat.localNumber)
-                        XauXatSettingsRow(palette: palette, symbol: "qrcode", title: pendingTitle(thread.phase),
+                        XauXatSettingsRow(palette: palette, symbol: "qrcode", title: pendingTitle(thread),
                                       value: thread.name.isEmpty ? nil : thread.name, showSeparator: false)
                     }
                 }
@@ -378,10 +378,10 @@ private struct XauThreadList: View {
         }
     }
 
-    private func pendingTitle(_ phase: PairedSnapshot.Phase) -> LocalizedStringKey {
-        switch phase {
+    private func pendingTitle(_ thread: PairedSnapshot) -> LocalizedStringKey {
+        switch thread.phase {
         case .consent: "Pedido de contacto"
-        case .joining: "A aguardar confirmação"
+        case .joining: LocalizedStringKey(thread.joiningTitle)
         case .invalidated: "Convite inválido"
         default: "Código QR privado"
         }

@@ -21,6 +21,12 @@ Estes ficheiros não são fornecidos por convites, utilizadores ou respostas de 
 
 O ciclo de receção usa uma fila de execução independente do envio e do histórico. A perda de Tor revoga a rota. A app descarta chaves em uso, textos em memória da vista e o handle ao bloquear. Reabrir exige primeiro plano e dados protegidos disponíveis. Não há receção em segundo plano nem notificações neste percurso. Uma operação de resultado incerto exige reabrir e conferir o histórico antes de repetir. Para abandonar um convite pendente usar o menu e confirmar a mudança de identidade. Esta ação local não elimina filas no servidor.
 
+## Convite pendente
+
+Após ler o QR, **A enviar pedido…** significa que o motor ainda tem a primeira confirmação por enviar ou por confirmar no servidor. **A aguardar confirmação** significa que o servidor já aceitou o pedido e falta receber a resposta do outro dispositivo. A ligação ao Tor, por si só, não prova que a outra pessoa já respondeu.
+
+Com o convite aberto e o Tor ligado, **Voltar a ligar** renova a receção apenas desse convite. Não é preciso cancelar nem voltar a ler o QR. Para testar, manter uma conversa ativa, ler um convite num segundo lugar e aguardar a aceitação pelo servidor. Tocar em **Voltar a ligar** e aceitar o pedido do outro lado. Confirmar que não aparece um segundo pedido e que ambas as conversas funcionam. Repetir depois de trancar e desbloquear.
+
 ## Não lidas em Conversas
 
 A lista soma as mensagens recebidas após a última leitura local de cada conversa. Ao chegar ao fim da conversa em primeiro plano, fora da pesquisa, a app guarda no Keychain o identificador da última mensagem recebida. O marcador é exclusivo dessa identidade e desse dispositivo. Não altera recibos nem envia eventos à outra pessoa. Ao trancar, a app limpa o marcador em memória. Sem marcador válido, por exemplo na primeira atualização ou após falha do Keychain, as mensagens recebidas sem prova de leitura voltam a contar.

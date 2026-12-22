@@ -82,9 +82,27 @@ struct PairedAccess: Sendable {
 struct PairedSnapshot: Sendable {
     enum Phase: String, Decodable, Sendable { case inviting, joining, consent, active, invalidated }
     let phase: Phase
+    // Missing on earlier engines. Only an explicit false while joining proves
+    // that the outgoing confirmation is no longer waiting for the server.
+    let confirmationPending: Bool?
     let name: String
     let link: String
     let rows: [XauHistory.Message]
+
+    var awaitingPeer: Bool {
+        (phase == .inviting && confirmationPending != true) ||
+        (phase == .joining && confirmationPending == false)
+    }
+
+    var acceptsFlush: Bool {
+        phase == .active || (phase == .joining && confirmationPending != false)
+    }
+
+    var joiningTitle: String {
+        if confirmationPending == true { return "A enviar pedido…" }
+        if confirmationPending == false { return "A aguardar confirmação" }
+        return "A estabelecer ligação…"
+    }
 
     private struct Wire: Decodable {
         struct Row: Decodable {
@@ -93,6 +111,7 @@ struct PairedSnapshot: Sendable {
             let text: String
         }
         let phase: Phase
+        let confirmation_pending: Bool?
         let name: String
         let link: String
         let rows: [Row]
@@ -106,6 +125,7 @@ struct PairedSnapshot: Sendable {
             throw PairedFailure.invalid
         }
         phase = raw.phase
+        confirmationPending = raw.confirmation_pending
         name = raw.name
         link = raw.link
         var ids = Set<XauHistory.Message.RowID>()
