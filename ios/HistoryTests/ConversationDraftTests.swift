@@ -39,6 +39,19 @@ final class ConversationDraftTests: XCTestCase {
         #endif
     }
 
+    func testParagraphsSurviveReopenAndHandoffWithoutTrimming() throws {
+        let root = try folder()
+        let text = "  início\n" + String(repeating: "Olá 👋\n\n", count: 20) + "fim  \n"
+        try open(root).checkpoint(ConversationInput(text: text))
+        var restored = try open(root).restore()
+        XCTAssertEqual(restored.text, text)
+        XCTAssertEqual(restored.submit(), text)
+        XCTAssertEqual(restored.takeSubmission(), text)
+        XCTAssertEqual(restored.text, "")
+        restored.complete(rejecting: text)
+        XCTAssertEqual(restored.text, text)
+    }
+
     func testDifferentConversationKeyAndCorruptionAreRejected() throws {
         let root = try folder()
         let store = try open(root)
