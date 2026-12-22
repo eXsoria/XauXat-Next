@@ -10,10 +10,52 @@ struct TorPath: Equatable {
     let kind: TorRoute.Path
     let ipv4: Bool
     let ipv6: Bool
+    // In-memory path identity. Ignore ordering and changes in Wi-Fi cost
+    // estimates. Never persist or log interfaces or gateway addresses.
+    var interfaces: Set<Int> = []
+    var gateways: Set<Int> = []
 }
 
 enum TorFailure: Error {
-    case unavailable, revoked
+    case unavailable, revoked, preparing
+}
+
+// Confined to EmbeddedTor's main-actor callbacks. A replacement must not
+// receive a stale publication through the previous subscriber's UUID.
+final class TorSubscribers {
+    private final class Listener {
+        let notify: (TorRoute?) -> Void
+        init(_ notify: @escaping (TorRoute?) -> Void) { self.notify = notify }
+    }
+
+    private var listeners: [UUID: Listener] = [:]
+    private var current: TorRoute?
+    var isEmpty: Bool { listeners.isEmpty }
+
+    func subscribe(_ id: UUID, onRoute: @escaping (TorRoute?) -> Void) {
+        let listener = Listener(onRoute)
+        let old = listeners.updateValue(listener, forKey: id)
+        if current != nil { old?.notify(nil) }
+        if listeners[id] === listener { onRoute(current) }
+    }
+
+    func unsubscribe(_ id: UUID) {
+        let removed = listeners.removeValue(forKey: id)
+        if current != nil { removed?.notify(nil) }
+    }
+
+    func replay(_ id: UUID) {
+        if let current { listeners[id]?.notify(current) }
+    }
+
+    func publish(_ route: TorRoute?) {
+        guard current != route else { return }
+        current = route
+        for (id, listener) in listeners {
+            guard current == route else { return }
+            if listeners[id] === listener { listener.notify(route) }
+        }
+    }
 }
 
 // Shared by the owner and worker. Revocation is synchronous. Only the
@@ -43,6 +85,12 @@ struct TorPermission {
     private(set) var path: TorPath?
     private(set) var token = TorPermit()
     private(set) var route: TorRoute?
+
+    mutating func transition(to next: TorPath?) -> Bool {
+        guard next != path else { return false }
+        reset(next)
+        return true
+    }
 
     mutating func reset(_ next: TorPath?) {
         token.revoke()
@@ -93,11 +141,20 @@ final class TorWorker {
             }
             try token.perform {}
             if !launched {
-                try channel.launch(token)
+                // Retry a transient failure preparing protected storage only
+                // before entering the single-use native launch function.
+                do { try channel.launch(token) }
+                catch TorFailure.preparing { return nil }
                 launched = true
             }
             if activePath != path {
                 try token.perform {}
+                if activePath != nil {
+                    // A change can arrive without a preceding offline event.
+                    // Do not validate the previous network's circuit as new.
+                    try channel.configure("DisableNetwork=1", token: nil)
+                    activePath = nil
+                }
                 try channel.configure("ClientUseIPv4=\(path.ipv4 ? 1 : 0) ClientUseIPv6=\(path.ipv6 ? 1 : 0) DisableNetwork=0", token: token)
                 activePath = path
             }
