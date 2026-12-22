@@ -156,10 +156,10 @@ final class PairedConversation: NSObject, ObservableObject {
         busy = false
         sendingIssue = false
         receivingIssue = false
-        snapshot = nil
         if input.cancelUndispatched() || edit != nil { _ = checkpoint(input) }
         edit = nil
         draftStore = nil
+        snapshot = nil
         input = ConversationInput()
         invitation = ""
         ageConfirmed = false
