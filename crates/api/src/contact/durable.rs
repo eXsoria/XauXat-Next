@@ -18,6 +18,7 @@ use std::{cell::RefCell, path::Path, rc::Rc};
 use zeroize::Zeroizing;
 type Secret = Zeroizing<Vec<u8>>;
 type Buffer = Rc<RefCell<Secret>>;
+const LEGACY: &[u8] = b"XDC7";
 const MAGIC: &[u8] = b"XDC1";
 const SIZE: usize = 15985;
 const MAX_PENDING: usize = 8;
@@ -89,7 +90,10 @@ impl StateData {
         let mut out = Zeroizing::new(Vec::with_capacity(
             6000 + self.pending.len() * (SIZE + 17) + self.sent.len() * 56 + self.seen.len() * 32,
         ));
-        out.extend(MAGIC);
+        out.extend(match self.peer.wire {
+            super::Wire::V8 => MAGIC,
+            super::Wire::V7 => LEGACY,
+        });
         self.peer
             .session
             .checkpoint(&mut out)
@@ -121,7 +125,14 @@ impl StateData {
         Ok(out)
     }
     fn read(bytes: &[u8]) -> Result<Self> {
-        let mut d = bytes.strip_prefix(MAGIC).ok_or(Failure::Invalid)?;
+        let (wire, mut d) = if let Some(d) = bytes.strip_prefix(LEGACY) {
+            (super::Wire::V7, d)
+        } else {
+            (
+                super::Wire::V8,
+                bytes.strip_prefix(MAGIC).ok_or(Failure::Invalid)?,
+            )
+        };
         let session = Session::restore(&mut d).map_err(|_| Failure::Invalid)?;
         let sent = reference(&mut d)?;
         let received = reference(&mut d)?;
@@ -131,6 +142,7 @@ impl StateData {
             .to_string();
         checked_name(&name).map_err(|_| Failure::Invalid)?;
         let peer = Contact {
+            wire,
             session,
             sent,
             received,
