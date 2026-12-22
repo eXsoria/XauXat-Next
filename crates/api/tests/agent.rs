@@ -100,6 +100,38 @@ fn receipt_batch_is_bounded_and_parsed_in_full() {
 }
 
 #[test]
+fn ordinary_direct_edit_is_not_new_text_and_rejects_ambiguous_fields() {
+    let update = r#"{"v":"1-19","event":"x.msg.update","msgId":"QUFFQ0F3UUZCZ2NJQ1FvTA==","params":{"msgId":"AAECAwQFBgcICQoL","content":{"type":"text","text":"Olá"}}}"#;
+    let decode = |body: &str| {
+        let mut frame = agent::hello(None).unwrap().plaintext;
+        frame.pop();
+        frame.push(b'M');
+        frame.extend(body.as_bytes());
+        agent::decode_authenticated(&frame, None)
+    };
+    assert!(xauxat_api::chat::DirectText::decode_authenticated(update.as_bytes()).is_err());
+    let Content::Edit { event, replacement } = decode(update).unwrap().content else {
+        panic!()
+    };
+    assert!(event != replacement.id());
+    assert_eq!(replacement.text(), "Olá");
+    for invalid in [
+        update.replace("AAECAwQFBgcICQoL", "bad"),
+        update.replace("AAECAwQFBgcICQoL", "QUFFQ0F3UUZCZ2NJQ1FvTA=="),
+        update.replace("1-19", "2-19"),
+        update.replace("Olá", "  "),
+        update.replace(r#""type":"text""#, r#""type":"image""#),
+        update.replace(r#""content":"#, r#""msgId":"AAECAwQFBgcICQoL","content":"#),
+        update.replace(r#""content":"#, r#""ttl":42,"content":"#),
+        update.replace(r#""content":"#, r#""live":true,"content":"#),
+        update.replace(r#""content":"#, r#""asGroup":true,"content":"#),
+        update.replace(r#"{"type":"text","text":"Olá"}"#, r#"["text","Olá"]"#),
+    ] {
+        assert!(decode(&invalid).is_err());
+    }
+}
+
+#[test]
 fn authenticated_controls_do_not_become_messages_or_receipts() {
     fn decode(event: &str, params: &str) -> Result<agent::Incoming, agent::Error> {
         let mut frame = agent::hello(None).unwrap().plaintext;

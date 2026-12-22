@@ -30,6 +30,41 @@ impl Checkpoint for &mut Fixture {
 }
 
 #[test]
+fn edits_preserve_direction_order_and_quota_after_reopen() {
+    let mut disk = Fixture::default();
+    {
+        let mut l = Ledger::open(&mut disk).unwrap();
+        l.enqueue_text(A, "local").unwrap();
+        assert_eq!(l.edit_received_text(A, "spoof"), Ok(false));
+        l.receive_text(A, "a").unwrap();
+        l.receive_text(B, "b").unwrap();
+        for i in 0..(MAX_DIRECTION_BYTES / MAX_TEXT_BYTES - 1) {
+            l.receive_text(MessageId([i as u8 + 3; 16]), &"x".repeat(MAX_TEXT_BYTES))
+                .unwrap();
+        }
+        assert_eq!(
+            l.edit_received_text(A, &"x".repeat(MAX_TEXT_BYTES)),
+            Err(Error::Full)
+        );
+        assert_eq!(
+            l.edit_received_text(A, &"x".repeat(MAX_TEXT_BYTES - 1)),
+            Ok(true)
+        );
+        assert_eq!(l.edit_received_text(A, "revisto"), Ok(true));
+        assert_eq!(l.edit_received_text(A, "revisto"), Ok(false));
+        assert_eq!(l.receive_text(A, "a"), Err(Error::Duplicate));
+    }
+    let l = Ledger::open(&mut disk).unwrap();
+    let mut rows = l.history().unwrap();
+    let r = rows.next().unwrap();
+    assert!(r.id == A && r.state == Some(State::Queued) && r.text == "local");
+    let r = rows.next().unwrap();
+    assert!(r.id == A && r.state.is_none() && r.text == "revisto");
+    let r = rows.next().unwrap();
+    assert!(r.id == B && r.state.is_none() && r.text == "b");
+}
+
+#[test]
 fn restart_either_side_of_ack_preserves_fifo_and_never_blindly_retries() {
     for ack in [false, true] {
         let mut disk = Fixture::default();
