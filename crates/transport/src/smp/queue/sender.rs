@@ -27,10 +27,13 @@ pub struct Sender {
 }
 impl Sender {
     pub fn new(queue: &Queue) -> Result<Self> {
+        let sign = PKey::generate_ed25519().map_err(|_| Error::Authentication)?;
+        Self::with_sign(queue, sign)
+    }
+    pub(super) fn with_sign(queue: &Queue, sign: Key) -> Result<Self> {
         if queue.client_version != 4 || !queue.sender_can_secure {
             return Err(Error::Unsupported);
         }
-        let sign = PKey::generate_ed25519().map_err(|_| Error::Authentication)?;
         let invitation = PKey::generate_x25519().map_err(|_| Error::Authentication)?;
         Ok(Self {
             fingerprint: queue.router.fingerprint,

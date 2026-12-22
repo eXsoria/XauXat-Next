@@ -6,6 +6,11 @@ use std::sync::Arc;
 
 pub enum Event<'a> {
     Pong,
+    Link {
+        sender: &'a [u8; 24],
+        fixed: &'a [u8],
+        user: &'a [u8],
+    },
     ProxyKey(super::relay::ProxyKey<'a>),
     ProxyResponse(super::relay::ProxyResponse<'a>),
     Created {
@@ -152,6 +157,21 @@ fn event<'a>(raw: &'a [u8], queue: &[u8], correlated: bool) -> Result<Event<'a>>
         return Ok(Event::ProxyResponse(super::relay::ProxyResponse::parse(
             data,
         )?));
+    }
+    if correlated && let Some(mut data) = raw.strip_prefix(b"LNK ") {
+        let sender = short(&mut data)?
+            .try_into()
+            .map_err(|_| Error::InvalidBlock)?;
+        let fixed = large(&mut data)?;
+        let user = large(&mut data)?;
+        if !data.is_empty() || fixed.len() != 2048 || user.len() != 13824 {
+            return Err(Error::InvalidBlock);
+        }
+        return Ok(Event::Link {
+            sender,
+            fixed,
+            user,
+        });
     }
     match raw {
         b"SOK 0" if correlated => Ok(Event::Subscribed),

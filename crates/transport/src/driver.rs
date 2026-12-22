@@ -208,6 +208,20 @@ pub struct Outbox {
     route: Route,
 }
 impl Outbox {
+    /// LKEY is a stateful sender claim. Never retry under a different sender key.
+    /// Consume the route so no queued send can precede local persistence.
+    pub fn claim_link(
+        mut self,
+        link: &xauxat_domain::invitation::Short,
+        host: &str,
+        seed: &[u8; 32],
+    ) -> Result<(xauxat_domain::invitation::Full, Sender)> {
+        let mut c = self.connection.take().ok_or(Failure::Disconnected)?;
+        let claim = smp::queue::link::Claim::new(link, host, seed)?;
+        let transfer = self.route.resolve(c.session(), &claim)?;
+        let bytes = exchange(&mut c, transfer.request())?;
+        Ok(transfer.finish_link(c.session(), &one(&c, &bytes)?, claim)?)
+    }
     fn transmit(
         &mut self,
         prepare: impl FnOnce(&Route, &smp::Session) -> std::result::Result<Transfer, smp::Error>,
