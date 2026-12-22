@@ -171,6 +171,14 @@ pub struct Inbox {
     queue: Recipient,
 }
 impl Inbox {
+    /// An idle subscription belongs to its original Tor listener, even if a
+    /// replacement listener uses the same port. Checks revocation locally.
+    pub fn route_revoked(&self) -> bool {
+        self.connection
+            .as_ref()
+            .is_none_or(Connection::route_revoked)
+    }
+
     /// One block, in wire order. On any failure reopen from durable state.
     /// The commit closure must authenticate the agent and save state before
     /// returning true, including the updated queue on the first confirmation.

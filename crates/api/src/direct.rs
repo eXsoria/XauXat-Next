@@ -512,7 +512,7 @@ impl Client {
     }
     fn poll(&self) -> Result<()> {
         let mut slot = self.inbox.try_lock().map_err(|_| FULL)?;
-        let mut inbox = if let Some(i) = slot.take() {
+        let mut inbox = if let Some(i) = slot.take().filter(|i| !i.route_revoked()) {
             i
         } else {
             let data = self.db(Credentials::load)?;
@@ -557,24 +557,44 @@ impl Client {
         Ok(())
     }
     fn snapshot(&self) -> Result<Vec<u8>> {
-        self.db(|t|{
-            let (phase,name,link)=match t.phase().map_err(store)?{
-                Phase::Active{name}=>("active",name,String::new()),
-                Phase::Inviting{link}=>("inviting",String::new(),link),
-                Phase::Joining{..}=>("joining",String::new(),String::new()),
-                Phase::Consent{name,..}=>("consent",name,String::new()),
-                Phase::Invalidated=>("invalidated",String::new(),String::new())
+        self.db(|t| {
+            let (phase, confirmation_pending) =
+                t.phase_and_confirmation_pending().map_err(store)?;
+            let (phase, name, link) = match phase {
+                Phase::Active { name } => ("active", name, String::new()),
+                Phase::Inviting { link } => ("inviting", String::new(), link),
+                Phase::Joining { .. } => ("joining", String::new(), String::new()),
+                Phase::Consent { name, .. } => ("consent", name, String::new()),
+                Phase::Invalidated => ("invalidated", String::new(), String::new()),
             };
-            let mut rows=vec![];
-            if phase=="active"{
-                for r in t.history().map_err(store)?{
-                    let state=match r.state{
-                        None=>0,Some(State::Queued)=>1,Some(State::Sending)=>2,Some(State::Uncertain)=>3,Some(State::Rejected)=>4,Some(State::Accepted)=>5,Some(State::Delivered)=>6,Some(State::Read)=>7
+            let mut rows = vec![];
+            if phase == "active" {
+                for r in t.history().map_err(store)? {
+                    let state = match r.state {
+                        None => 0,
+                        Some(State::Queued) => 1,
+                        Some(State::Sending) => 2,
+                        Some(State::Uncertain) => 3,
+                        Some(State::Rejected) => 4,
+                        Some(State::Accepted) => 5,
+                        Some(State::Delivered) => 6,
+                        Some(State::Read) => 7,
                     };
-                    rows.push(serde_json::json!({"state":state,"id":STANDARD.encode(r.id.0),"text":r.text}));
+                    rows.push(serde_json::json!({
+                        "state": state,
+                        "id": STANDARD.encode(r.id.0),
+                        "text": r.text,
+                    }));
                 }
             }
-            serde_json::to_vec(&serde_json::json!({"phase":phase,"name":name,"link":link,"rows":rows})).map_err(|_|INVALID)
+            serde_json::to_vec(&serde_json::json!({
+                "phase": phase,
+                "name": name,
+                "link": link,
+                "rows": rows,
+                "confirmation_pending": confirmation_pending,
+            }))
+            .map_err(|_| INVALID)
         })
     }
 }
