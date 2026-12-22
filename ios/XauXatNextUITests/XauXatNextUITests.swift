@@ -55,6 +55,22 @@ final class XauXatNextUITests: XCTestCase {
         XCTAssertTrue(app.buttons["contact.scan"].waitForExistence(timeout: 8))
         tap("contact.scan")
         XCTAssertTrue(app.buttons["invite.paste"].waitForExistence(timeout: 8))
+        // Present the real system photo picker twice, without granting
+        // library access or depending on any images in the simulator.
+        for _ in 0..<2 {
+            tap("invite.photo")
+            let cancel = app.buttons.matching(NSPredicate(
+                format: "label IN %@", ["Cancel", "Cancelar", "Close"]
+            )).firstMatch
+            XCTAssertTrue(cancel.waitForExistence(timeout: 15))
+            cancel.tap()
+            let ready = XCTNSPredicateExpectation(
+                predicate: NSPredicate(format: "exists == true AND enabled == true AND hittable == true"),
+                object: app.buttons["invite.photo"].firstMatch
+            )
+            wait(for: [ready], timeout: 12)
+            XCTAssertEqual(app.state, .runningForeground)
+        }
         tap("Fechar")
         tab("contacts", "Contactos", destination: app.staticTexts["Sem contactos"])
         tab("settings", "Definições", destination: app.buttons["settings.lock"])
