@@ -1,4 +1,94 @@
+// Adaptado do XauXat 141caa446 (build 368), apps/ios/Shared/Views/XauXatHomeView.swift.
+// 2026-12-22 · Perfil local, proteção e ligação do Next. Ver ios/NOTICE.md e LICENSE.reference.
 import SwiftUI
+
+@MainActor
+struct XauXatSettingsHome: View {
+    let name: String
+    @ObservedObject var chat: PairedConversation
+    @Binding var theme: XauXatThemeMode
+    let lock: () -> Void
+    @Environment(\.colorScheme) private var colorScheme
+    private var palette: XauXatPalette { XauXatPalette(colorScheme) }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 0) {
+                HStack(spacing: 14) {
+                    XauXatAvatar(name: name, size: 64)
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text(verbatim: name)
+                            .font(.system(size: 18, weight: .bold))
+                            .foregroundStyle(palette.ink)
+                            .lineLimit(2)
+                        Text("O meu perfil")
+                            .font(.system(size: 13))
+                            .foregroundStyle(palette.muted)
+                    }
+                    Spacer()
+                }
+                .padding(16)
+                .background(palette.surface)
+                .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+                .accessibilityElement(children: .combine)
+                .privacySensitive()
+
+                XauXatSectionTitle("APLICAÇÃO", palette: palette)
+                    .padding(.top, 26)
+                XauXatSettingsCard(palette: palette) {
+                    Button(action: lock) {
+                        XauXatSettingsRow(palette: palette, symbol: "lock", title: "Trancar o XauXat")
+                    }
+                    .accessibilityIdentifier("settings.lock")
+                    NavigationLink {
+                        XauXatAppearanceView(selection: $theme)
+                    } label: {
+                        XauXatSettingsRow(palette: palette, symbol: "paintpalette",
+                                          title: "Aspeto", value: theme.label, showSeparator: false)
+                    }
+                    .accessibilityIdentifier("xauxat.settings.appearance")
+                }
+
+                XauXatSectionTitle("LIGAÇÃO", palette: palette)
+                    .padding(.top, 26)
+                XauXatSettingsCard(palette: palette) {
+                    HStack(spacing: 14) {
+                        Image(systemName: "network").frame(width: 24).accessibilityHidden(true)
+                        Text("Tor").font(.system(size: 14))
+                        Spacer()
+                        Text(chat.connected ? "Ligado" : "Sem ligação")
+                            .font(.caption)
+                            .foregroundStyle(chat.connected ? palette.success : palette.muted)
+                    }
+                    .foregroundStyle(palette.ink)
+                    .padding(.horizontal, 16)
+                    .frame(minHeight: 59)
+                    .accessibilityElement(children: .combine)
+                    .accessibilityIdentifier("settings.tor")
+                }
+
+                if let access = chat.access {
+                    XauXatSectionTitle("ACERCA DO XAUXAT", palette: palette)
+                        .padding(.top, 26)
+                    XauXatSettingsCard(palette: palette) {
+                        Link(destination: access.source) {
+                            XauXatSettingsRow(palette: palette, symbol: "chevron.left.forwardslash.chevron.right",
+                                              title: "Código desta versão", value: "\(access.version) (\(access.build))")
+                        }
+                        Link(destination: access.terms) {
+                            XauXatSettingsRow(palette: palette, symbol: "doc.text", title: "Condições de utilização",
+                                              showSeparator: false)
+                        }
+                    }
+                }
+            }
+            .padding(.horizontal, 22)
+            .padding(.top, 8)
+            .padding(.bottom, 32)
+        }
+        .buttonStyle(.plain)
+    }
+}
 
 enum XauXatThemeMode: String, CaseIterable, Identifiable {
     case dark, light, system
