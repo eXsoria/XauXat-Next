@@ -11,6 +11,8 @@ struct XauXatConversationView: View {
     @FocusState private var composing: Bool
     @FocusState private var finding: Bool
     @State private var searching = false
+    @State private var details = false
+    @State private var unavailable = false
     @State private var presented = false
     @State private var query = ""
 
@@ -24,6 +26,10 @@ struct XauXatConversationView: View {
     private var live: PairedSnapshot? {
         guard scene == .active, chat.stage == .ready, chat.snapshot?.phase == .active else { return nil }
         return chat.snapshot
+    }
+
+    private var reading: Bool {
+        presented && !searching && !details && !unavailable && live != nil
     }
 
     var body: some View {
@@ -50,9 +56,9 @@ struct XauXatConversationView: View {
                     ZStack {
                         ConversationTimeline(rows: snapshot.rows, query: "", composing: composing,
                                              covered: !query.isEmpty, dismissKeyboard: dismissKeyboard,
-                                             tail: presented && !searching ? chat.unreadTail : nil)
+                                             tail: reading ? chat.unreadTail : nil, unavailable: notImplemented)
                             .onPreferenceChange(VisibleReadTail.self) { tail in
-                                guard presented, !searching, live != nil, let tail else { return }
+                                guard reading, let tail else { return }
                                 chat.markVisible(tail)
                             }
                             .opacity(query.isEmpty ? 1 : 0)
@@ -60,7 +66,8 @@ struct XauXatConversationView: View {
                             .accessibilityHidden(!query.isEmpty)
                         if !query.isEmpty {
                             ConversationTimeline(rows: snapshot.rows, query: query, composing: composing,
-                                                 covered: false, dismissKeyboard: dismissKeyboard)
+                                                 covered: false, dismissKeyboard: dismissKeyboard,
+                                                 unavailable: notImplemented)
                         }
                     }
                     .id(ObjectIdentifier(chat))
@@ -69,40 +76,13 @@ struct XauXatConversationView: View {
                 .background(ConversationWallpaper(scheme: scheme))
                 .privacySensitive()
                 .toolbar {
-                    ToolbarItem(placement: .principal) {
-                        HStack(spacing: 8) {
-                            XauXatAvatar(name: snapshot.name, size: 32)
-                            XauContactNumber(number: chat.localNumber)
-                            VStack(alignment: .leading, spacing: 0) {
-                                Text(verbatim: snapshot.name).font(.headline)
-                                Text(verbatim: connectionStatus)
-                                    .font(.caption2).foregroundColor(.secondary)
-                            }
-                            .lineLimit(1)
-                        }
-                        .accessibilityElement(children: .combine)
-                        .privacySensitive()
-                    }
-                    ToolbarItem(placement: .navigationBarTrailing) {
-                        Menu {
-                            Button {
-                                composing = false
-                                searching = true
-                            } label: { Label("Pesquisar", systemImage: "magnifyingglass") }
-                            Button { chat.startTor() } label: {
-                                Label("Voltar a ligar ao Tor", systemImage: "arrow.clockwise")
-                            }
-                            .disabled(chat.busy || chat.connected)
-                            if let access = chat.access {
-                                Link(destination: access.source) {
-                                    Label("Código desta versão", systemImage: "chevron.left.forwardslash.chevron.right")
-                                }
-                            }
-                        } label: { Image(systemName: "ellipsis").foregroundColor(champagne) }
-                        .accessibilityLabel("Mais opções")
-                        .accessibilityIdentifier("message.options")
-                    }
+                    ToolbarItem(placement: .principal) { title(snapshot.name) }
+                    ToolbarItem(placement: .navigationBarTrailing) { options }
                 }
+                .sheet(isPresented: $details) {
+                    XauConversationDetails(chat: chat, search: startSearch)
+                }
+                .xauUnavailable($unavailable)
             } else {
                 ZStack {
                     palette.background.ignoresSafeArea()
@@ -127,9 +107,86 @@ struct XauXatConversationView: View {
         .onAppear { presented = true }
         .onDisappear { presented = false }
         .navigationBarTitleDisplayMode(.inline)
-        .onChange(of: scene) { if $0 != .active { clearSearch() } }
-        .onChange(of: chat.stage) { if $0 != .ready { clearSearch() } }
-        .onChange(of: ObjectIdentifier(chat)) { _ in clearSearch() }
+        .onChange(of: scene) { if $0 != .active { clearPresentation() } }
+        .onChange(of: chat.stage) { if $0 != .ready { clearPresentation() } }
+        .onChange(of: ObjectIdentifier(chat)) { _ in clearPresentation() }
+    }
+
+    private func title(_ name: String) -> some View {
+        Button {
+            dismissKeyboard()
+            details = true
+        } label: {
+            HStack(spacing: 8) {
+                XauXatAvatar(name: name, size: 32)
+                XauContactNumber(number: chat.localNumber)
+                VStack(alignment: .leading, spacing: 0) {
+                    Text(verbatim: name).font(.headline)
+                    Text(verbatim: connectionStatus)
+                        .font(.caption2).foregroundColor(.secondary)
+                }
+                .lineLimit(1)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("people.details")
+        .privacySensitive()
+    }
+
+    private var options: some View {
+        HStack {
+            Button(action: notImplemented) { Image(systemName: "phone") }
+                .accessibilityLabel("Chamada de áudio")
+                .accessibilityIdentifier("call.start")
+            Menu {
+                Button(action: startSearch) { Label("Pesquisar", systemImage: "magnifyingglass") }
+                Button(action: notImplemented) { Label("Apagar automaticamente", systemImage: "clock.arrow.circlepath") }
+                Button(action: notImplemented) { Label("Silenciar", systemImage: "bell.slash") }
+                Divider()
+                filters
+                Divider()
+                Button { chat.startTor() } label: {
+                    Label("Voltar a ligar ao Tor", systemImage: "arrow.clockwise")
+                }
+                .disabled(chat.busy || chat.connected)
+                if let access = chat.access {
+                    Link(destination: access.source) {
+                        Label("Código desta versão", systemImage: "chevron.left.forwardslash.chevron.right")
+                    }
+                }
+            } label: { Image(systemName: "ellipsis") }
+            .accessibilityLabel("Mais opções")
+            .accessibilityIdentifier("message.options")
+        }
+        .tint(champagne)
+    }
+
+    @ViewBuilder private var filters: some View {
+        Button(action: notImplemented) { Label("Imagens", systemImage: "photo") }
+        Button(action: notImplemented) { Label("Vídeos", systemImage: "video") }
+        Button(action: notImplemented) { Label("Mensagens de voz", systemImage: "mic") }
+        Button(action: notImplemented) { Label("Ficheiros", systemImage: "doc") }
+        Button(action: notImplemented) { Label("Ligações", systemImage: "link") }
+    }
+
+    private func notImplemented() {
+        guard live != nil else { return }
+        unavailable = true
+    }
+
+    private func startSearch() {
+        guard live != nil else { return }
+        composing = false
+        searching = true
+        finding = true
+    }
+
+    private func clearPresentation() {
+        details = false
+        unavailable = false
+        clearSearch()
     }
 
     private var connectionStatus: String {
@@ -163,34 +220,12 @@ struct XauXatConversationView: View {
     }
 
     private var composer: some View {
-        let outline = RoundedRectangle(cornerRadius: 21)
         let draft = Binding<String>(get: { chat.draft }, set: { value in
             guard live != nil else { return }
             chat.draft = value
         })
-        return HStack(alignment: .bottom, spacing: 4) {
-            TextField("Mensagem", text: draft)
-                .focused($composing)
-                .submitLabel(.send)
-                .onSubmit(submit)
-                .accessibilityIdentifier("composer")
-                .padding(.horizontal, 12)
-                .frame(maxWidth: .infinity, minHeight: 44)
-                .background(scheme == .dark ? palette.background : Color.white, in: outline)
-                .overlay(outline.strokeBorder(Color.secondary.opacity(0.35), lineWidth: 0.5).allowsHitTesting(false))
-            Button(action: submit) {
-                Image(systemName: "arrow.up.circle.fill")
-                    .font(.system(size: 35))
-                    .frame(width: 44, height: 44)
-            }
-            .tint(champagne)
-            .disabled(!chat.canSend)
-            .accessibilityLabel("Enviar mensagem")
-            .accessibilityIdentifier("composer.send")
-        }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 4)
-        .background(.regularMaterial)
+        return XauConversationComposer(draft: draft, focus: $composing, canSend: chat.canSend,
+                                       submit: submit, unavailable: notImplemented)
     }
 
     private func submit() {
@@ -214,12 +249,14 @@ private struct ConversationTimeline: View {
     let composing: Bool
     let covered: Bool
     let dismissKeyboard: () -> Void
+    let unavailable: () -> Void
     @Namespace private var viewport
     @State private var window: ConversationWindow
     @State private var restoreTop: XauHistory.Message.RowID?
 
     init(rows: [XauHistory.Message], query: String, composing: Bool, covered: Bool,
-         dismissKeyboard: @escaping () -> Void, tail: ConversationReadMarker.Tail? = nil) {
+         dismissKeyboard: @escaping () -> Void, tail: ConversationReadMarker.Tail? = nil,
+         unavailable: @escaping () -> Void) {
         self.tail = tail
         let matches = ConversationWindow.matches(rows, query: query, text: \.text)
         self.matches = matches
@@ -227,6 +264,7 @@ private struct ConversationTimeline: View {
         self.composing = composing
         self.covered = covered
         self.dismissKeyboard = dismissKeyboard
+        self.unavailable = unavailable
         _window = State(initialValue: ConversationWindow(count: matches.count))
     }
 
@@ -328,7 +366,7 @@ private struct ConversationTimeline: View {
                 Text(verbatim: message.status).font(.caption2).foregroundColor(.secondary)
             }
         }
-        .modifier(ChatBubbleStyle(outgoing: message.state != .received))
+        .modifier(ChatBubbleStyle(outgoing: message.state != .received, unavailable: unavailable))
         .accessibilityIdentifier("message.bubble")
     }
 }
@@ -365,6 +403,7 @@ struct ConversationWallpaper: View {
 struct ChatBubbleStyle: ViewModifier {
     @Environment(\.colorScheme) private var scheme
     let outgoing: Bool
+    let unavailable: () -> Void
 
     func body(content: Content) -> some View {
         let fill = bubbleColor(outgoing: outgoing)
@@ -380,6 +419,7 @@ struct ChatBubbleStyle: ViewModifier {
                     .scaleEffect(x: outgoing ? 1 : -1, y: 1)
                     .offset(x: outgoing ? 5 : -5)
             }
+            .contextMenu { XauMessageActions(outgoing: outgoing, unavailable: unavailable) }
             .padding(outgoing ? .leading : .trailing, 46)
             .frame(maxWidth: .infinity, alignment: outgoing ? .trailing : .leading)
             .accessibilityElement(children: .combine)
