@@ -177,13 +177,39 @@ fn validate(text: &str) -> Result<(), TextError> {
     Ok(())
 }
 
-// The reference client sends this authenticated event on connection. We
-// never match contacts, retain the probe or disclose a matching identity.
-pub(crate) fn is_contact_probe(bytes: &[u8]) -> bool {
+// These authenticated controls advance the agent chain, without a text
+// delivery receipt, contact matching, remote profile mutation or new row.
+pub(crate) fn is_control(bytes: &[u8]) -> bool {
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
     struct Probe {
         probe: String,
+    }
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Reaction {
+        #[serde(rename = "msgId")]
+        id: String,
+        reaction: Box<RawValue>,
+        #[serde(rename = "add")]
+        _add: bool,
+    }
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Emoji {
+        #[serde(rename = "type")]
+        kind: String,
+        emoji: String,
+    }
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Info {
+        profile: Box<RawValue>,
+    }
+    #[derive(Deserialize)]
+    struct Profile {
+        #[serde(rename = "displayName")]
+        name: String,
     }
     if bytes.len() > MAX_BODY {
         return false;
@@ -191,18 +217,65 @@ pub(crate) fn is_contact_probe(bytes: &[u8]) -> bool {
     let Ok(env) = object::<Envelope<Box<RawValue>>>(bytes) else {
         return false;
     };
-    if env.event != "x.info.probe"
-        || decode_id(&env.id).is_err()
-        || version(env.v.as_deref().unwrap_or("1")).is_err()
-    {
+    if decode_id(&env.id).is_err() || version(env.v.as_deref().unwrap_or("1")).is_err() {
         return false;
     }
-    let Ok(p) = object::<Probe>(env.params.get().as_bytes()) else {
-        return false;
-    };
-    URL_SAFE
-        .decode(p.probe)
-        .is_ok_and(|v| matches!(v.len(), 32 | 44))
+    let params = env.params.get().as_bytes();
+    match env.event.as_str() {
+        "x.info.probe" => object::<Probe>(params).is_ok_and(|p| {
+            URL_SAFE
+                .decode(p.probe)
+                .is_ok_and(|v| matches!(v.len(), 32 | 44))
+        }),
+        "x.msg.react" => object::<Reaction>(params).is_ok_and(|r| {
+            decode_id(&r.id).is_ok()
+                && object::<Emoji>(r.reaction.get().as_bytes())
+                    .is_ok_and(|e| e.kind == "emoji" && !e.emoji.is_empty() && e.emoji.len() <= 64)
+        }),
+        "x.info" => object::<Info>(params).is_ok_and(|i| {
+            object::<Profile>(i.profile.get().as_bytes())
+                .is_ok_and(|p| !p.name.trim().is_empty() && p.name.len() <= 128)
+        }),
+        _ => false,
+    }
+}
+
+// A text reply can contain a peer-provided copy of an earlier message.
+// Validate its shape but render only the new text. Never trust a peer to
+// provide the local history or change its author. No TTL or live fallback.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReplyParams {
+    content: Box<RawValue>,
+    quote: Box<RawValue>,
+}
+fn reply_content(params: &[u8]) -> Result<Box<RawValue>, TextError> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Quote {
+        #[serde(rename = "msgRef")]
+        reference: Box<RawValue>,
+        content: Box<RawValue>,
+    }
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Ref {
+        #[serde(rename = "msgId")]
+        id: String,
+        #[serde(rename = "sentAt")]
+        at: String,
+        #[serde(rename = "sent")]
+        _sent: bool,
+    }
+    let reply: ReplyParams = object(params)?;
+    let quote: Quote = object(reply.quote.get().as_bytes())?;
+    let reference: Ref = object(quote.reference.get().as_bytes())?;
+    let content: Content = object(quote.content.get().as_bytes())?;
+    decode_id(&reference.id)?;
+    if reference.at.is_empty() || content.kind != "text" {
+        return Err(TextError::Unsupported);
+    }
+    Ok(reply.content)
 }
 
 impl DirectText {
@@ -265,8 +338,12 @@ impl DirectText {
             return Err(TextError::Unsupported);
         }
         version(env.v.as_deref().unwrap_or("1"))?;
-        let params: Params<Box<RawValue>> = object(env.params.get().as_bytes())?;
-        let content: Content = object(params.content.get().as_bytes())?;
+        let raw = env.params.get().as_bytes();
+        let body = match object::<Params<Box<RawValue>>>(raw) {
+            Ok(p) => p.content,
+            Err(_) => reply_content(raw)?,
+        };
+        let content: Content = object(body.get().as_bytes())?;
         if content.kind != "text" {
             return Err(TextError::Unsupported);
         }

@@ -414,7 +414,7 @@ impl Thread {
                         s.pending.retain(|p| p.id != Some(id));
                     }
                 }
-                agent::Content::ContactProbe => {}
+                agent::Content::Control => {}
                 agent::Content::Hello => return Err(Failure::Rejected),
             }
             s.seen.push(hash);

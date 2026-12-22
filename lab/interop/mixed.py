@@ -85,6 +85,16 @@ async def run(root, library, short):
             b.close()
             b.open()
             assert b.rows().count(("Lima-02", 0)) == 1
+            quoted = await a.command("> @Porto (Porto-01) Lima-03")
+            assert quoted["type"] == "newChatItems"
+            assert (await a.command("@Porto Lima-04"))["type"] == "newChatItems"
+            for _ in range(6):
+                b.call("poll")
+                if ("Lima-04", 0) in b.rows():
+                    break
+            assert b.rows().count(("Lima-03", 0)) == 1
+            assert b.rows().count(("Lima-04", 0)) == 1
+            print("Quoted reply followed by plain text OK")
             for listener in [client, *forward]:
                 listener.check()
             assert client.used.is_set() and all(s.used.is_set() for s in forward)
