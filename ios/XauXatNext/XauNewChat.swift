@@ -1,0 +1,193 @@
+// Adaptado de NewChatView.swift, eXsoria/XauXat 141caa446 (368).
+// 2026-12-22 · Convites reais do Next. Ver ios/NOTICE.md.
+import SwiftUI
+
+struct XauConnectionStatus: View {
+    @ObservedObject var chat: PairedConversation
+    @State private var replacing = false
+
+    var body: some View {
+        VStack(spacing: 12) {
+            switch chat.stage {
+            case .unavailable, .uncertain, .missing:
+                Text(chat.stage == .missing ? "O histórico desta conversa não está neste dispositivo." :
+                     "Não foi possível abrir a conversa.")
+                Button("Tentar novamente") { Task { await chat.reopen() } }
+                if chat.stage == .missing {
+                    Button("Iniciar outra conversa", role: .destructive) { replacing = true }
+                        .alert("Substituir a conversa em falta?", isPresented: $replacing) {
+                            Button("Substituir", role: .destructive) {
+                                Task { await chat.reopen(replacingMissing: true) }
+                            }
+                            Button("Cancelar", role: .cancel) {}
+                        } message: { Text("Não poderás voltar a abrir a conversa anterior.") }
+                }
+            case .permission:
+                Text("A ligação aos servidores está indisponível nesta versão.")
+            case .opening, .locked:
+                ProgressView()
+            case .ready:
+                if chat.busy {
+                    ProgressView()
+                } else if !chat.connected && chat.snapshot?.phase != .invalidated {
+                    Text("A ligar ao Tor…")
+                    Button("Voltar a ligar") { chat.startTor() }
+                } else if let notice = chat.notice {
+                    Text(verbatim: notice)
+                } else if chat.receivingIssue || chat.sendingIssue {
+                    Text("A restabelecer a ligação…")
+                }
+            }
+        }
+        .font(.footnote).multilineTextAlignment(.center)
+    }
+}
+
+struct XauNewChat: View {
+    let name: String
+    @ObservedObject var chat: PairedConversation
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.scenePhase) private var scene
+    @State private var reading: Bool
+    @State private var candidate: String?
+    @State private var issue: String?
+    @State private var abandon = false
+    private var palette: XauXatPalette { XauXatPalette(scheme) }
+    private var available: Bool { chat.stage == .ready && chat.connected && !chat.busy }
+
+    init(name: String, chat: PairedConversation, scan: Bool) {
+        self.name = name
+        self.chat = chat
+        _reading = State(initialValue: scan)
+    }
+
+    var body: some View {
+        NavigationView {
+            Group {
+                if chat.snapshot == nil && reading && candidate == nil && issue == nil {
+                    XauInviteReader { raw in
+                        if checked(raw) != nil { candidate = raw }
+                    }
+                } else {
+                    ScrollView {
+                        VStack(spacing: 24) {
+                            if let thread = chat.snapshot {
+                                pending(thread)
+                            } else if let issue {
+                                Text(verbatim: issue)
+                                retry
+                            } else if let candidate {
+                                Text("Adicionar contacto").font(.title2.bold())
+                                Text("O contacto vai ver o teu nome, \(name).")
+                                XauXatPrimaryButton(label: "Adicionar contacto", enabled: available) {
+                                    guard let link = checked(candidate) else { self.candidate = nil; return }
+                                    Task { @MainActor in
+                                        guard scene == .active, available, chat.snapshot == nil else { return }
+                                        chat.name = name
+                                        chat.invitation = link
+                                        await chat.join()
+                                    }
+                                }
+                                .accessibilityIdentifier("contact.confirm")
+                                retry
+                            } else {
+                                menu
+                            }
+                            if chat.snapshot?.phase != .active { XauConnectionStatus(chat: chat) }
+                        }
+                        .padding(.horizontal, 22).padding(.top, 48)
+                    }
+                }
+            }
+            .background(palette.background.ignoresSafeArea())
+            .navigationTitle(reading && candidate == nil && chat.snapshot == nil ? "Ler código QR" : "Nova conversa")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    Button { dismiss() } label: { Image(systemName: "xmark") }
+                        .accessibilityLabel("Fechar")
+                }
+            }
+        }
+        .navigationViewStyle(.stack)
+        .tint(palette.ink)
+        .interactiveDismissDisabled(chat.busy)
+        .overlay { if scene != .active { palette.background.ignoresSafeArea() } }
+        .onChange(of: chat.snapshot?.phase) { phase in
+            if phase == .active { dismiss() }
+            if phase != nil { candidate = nil; reading = false }
+        }
+        .onDisappear {
+            candidate = nil
+            chat.invitation = ""
+            chat.name = ""
+        }
+    }
+
+    private var retry: some View {
+        Button("Ler outro código QR") {
+            candidate = nil
+            issue = nil
+            chat.invitation = ""
+            reading = true
+        }.disabled(chat.busy)
+    }
+
+    private var menu: some View {
+        XauXatSettingsCard(palette: palette) {
+            Button { Task { await chat.invite() } } label: {
+                XauXatSettingsRow(palette: palette, symbol: "qrcode", title: "Criar código QR privado",
+                                  value: "Partilhar para ligar")
+            }
+            .disabled(!available)
+            .accessibilityIdentifier("people.privateQR")
+            Button { reading = true } label: {
+                XauXatSettingsRow(palette: palette, symbol: "qrcode.viewfinder",
+                                  title: "Ler código QR", showSeparator: false)
+            }
+            .accessibilityIdentifier("contact.scan")
+        }
+        .buttonStyle(.plain)
+    }
+
+    @ViewBuilder private func pending(_ thread: PairedSnapshot) -> some View {
+        switch thread.phase {
+        case .inviting:
+            XauInviteCode(link: thread.link)
+            Button("Copiar link") {
+                UIPasteboard.general.setItems([["public.utf8-plain-text": thread.link]],
+                    options: [.localOnly: true, .expirationDate: Date().addingTimeInterval(300)])
+            }
+        case .joining:
+            Text("A aguardar confirmação")
+        case .consent:
+            Text(verbatim: thread.name).font(.title2.bold())
+            Text("Ao aceitar, partilhas o teu nome, \(name).")
+            XauXatPrimaryButton(label: "Aceitar contacto", enabled: available) {
+                Task { chat.name = name; await chat.confirm() }
+            }
+        case .invalidated:
+            Text("Este convite já não é válido.")
+        case .active:
+            Text("Esta versão só permite uma conversa de cada vez.")
+        }
+        if chat.canAbandon {
+            Button("Cancelar convite", role: .destructive) { abandon = true }
+                .alert("Cancelar este convite?", isPresented: $abandon) {
+                    Button("Cancelar convite", role: .destructive) {
+                        Task { await chat.abandon(); dismiss() }
+                    }
+                    Button("Voltar", role: .cancel) {}
+                } message: { Text("O convite deixará de funcionar neste dispositivo.") }
+        }
+    }
+
+    private func checked(_ raw: String) -> String? {
+        do { return try XauLegacyInvite.unwrap(raw) }
+        catch XauLegacyInvite.Failure.expired { issue = "O convite expirou." }
+        catch XauLegacyInvite.Failure.unsupported { issue = "Pede um convite privado sem restrições ou prazo." }
+        catch { issue = "Este código QR não é um convite válido." }
+        return nil
+    }
+}
