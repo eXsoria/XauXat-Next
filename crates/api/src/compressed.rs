@@ -75,3 +75,73 @@ fn expand(frame: &[u8], limit: usize) -> Result<Vec<u8>, TextError> {
     }
     Ok(output)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::agent::{self, Content, Order};
+    use sha2::{Digest, Sha256};
+
+    fn wrap(frame: &[u8]) -> Vec<u8> {
+        let mut bytes = vec![b'X', 1, b'1'];
+        bytes.extend(u16::try_from(frame.len()).unwrap().to_be_bytes());
+        bytes.extend(frame);
+        bytes
+    }
+
+    // A standard single-segment Zstd frame with one raw block. The mixed
+    // harness separately exercises the reference client's actual compressor.
+    fn frame(json: &[u8]) -> Vec<u8> {
+        let n = u8::try_from(json.len()).unwrap();
+        let mut bytes = vec![0x28, 0xb5, 0x2f, 0xfd, 0x20, n];
+        bytes.extend(&((u32::from(n) << 3) | 1).to_le_bytes()[..3]);
+        bytes.extend(json);
+        bytes
+    }
+
+    #[test]
+    fn a_single_message_keeps_the_wire_reference() {
+        let json = br#"{"v":"1-19","event":"x.msg.new","msgId":"QUFFQ0F3UUZCZ2NJQ1FvTA==","params":{"content":{"type":"text","text":"Lima"}}}"#;
+        let mut packet = agent::hello(None).unwrap().plaintext;
+        packet.pop();
+        packet.push(b'M');
+        packet.extend(wrap(&frame(json)));
+        let message = agent::decode_authenticated(&packet, None).unwrap();
+        assert!(matches!(message.content, Content::Text(t) if t.text() == "Lima"));
+        assert_eq!(message.reference.digest()[..], Sha256::digest(&packet)[..]);
+        let next = agent::hello(Some(message.reference)).unwrap();
+        let received =
+            agent::decode_authenticated(&next.plaintext, Some(message.reference)).unwrap();
+        assert_eq!(received.order, Order::Next);
+    }
+
+    #[test]
+    fn only_one_complete_object_within_the_declared_limits() {
+        let raw = b"{}";
+        let one = frame(raw);
+        assert_eq!(&*Body::Info.decode(&wrap(&one)).unwrap(), raw);
+        assert_eq!(&*Body::Info.decode(b"X\x010\x02{}").unwrap(), raw);
+        let mut mismatch = one.clone();
+        mismatch[5] += 1;
+        let mut wrong_checksum = one.clone();
+        wrong_checksum[4] |= 4;
+        wrong_checksum.extend([0; 4]);
+        for invalid in [
+            b"X\x000\x02{}".to_vec(),
+            b"X\x020\x02{}0\x02{}".to_vec(),
+            b"X\x010\x02{} ".to_vec(),
+            b"X\x011\x00\x02{}".to_vec(),
+            wrap(&one[..one.len() - 1]),
+            wrap(&[one.as_slice(), &one].concat()),
+            wrap(&mismatch),
+            wrap(&wrong_checksum),
+            wrap(&frame(b"X\x010\x02{}")),
+            wrap(&frame(b"[{}]")),
+            wrap(&vec![0; MAX_COMPRESSED_INFO]),
+        ] {
+            assert!(Body::Info.decode(&invalid).is_err());
+        }
+        assert!(expand(&one, 1).is_err());
+        assert!(Body::Message.decode(&vec![b' '; MAX_BODY + 1]).is_err());
+    }
+}

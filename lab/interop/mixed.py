@@ -112,9 +112,13 @@ async def exercise_edit(peer, device, target, item_id):
 
 async def exercise_compressed_text(peer, device, target):
     """Chat v8 peers can also compress a long message after the handshake."""
-    incoming = "Lima-08 " + "Olá! " * 2330
+    incoming = "Lima-08 " + "Olá! " * 2330 + "fim"
     assert 13_380 < len(incoming.encode()) < 15_000
-    assert (await peer.command("@Porto " + incoming))["type"] == "newChatItems"
+    sent = await peer.command("@Porto " + incoming)
+    assert sent["type"] == "newChatItems"
+    assert sent["chatItems"][0]["chatItem"]["meta"]["itemText"] == incoming
+    await reference_status(peer, target, incoming, "directSnd", {"sndSent"})
+    print("Compressed message accepted by relay")
     for _ in range(8):
         device.call("poll")
         if (incoming, 0) in device.rows():

@@ -108,6 +108,9 @@ pub fn hello(previous: Option<Reference>) -> Result<Outgoing, Error> {
 }
 
 pub fn text(previous: Option<Reference>, dispatch: &Dispatch) -> Result<Outgoing, Error> {
+    if dispatch.plaintext.starts_with(b"X") {
+        return Err(Error::Unsupported);
+    }
     DirectText::decode_authenticated(&dispatch.plaintext).map_err(Error::InvalidText)?;
     let (sequence, mut bytes) = header(previous, b'M')?;
     bytes.extend(&dispatch.plaintext);

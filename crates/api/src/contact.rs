@@ -367,6 +367,16 @@ impl Accepted {
 
 #[test]
 fn profile_version_ranges() {
+    let outgoing = profile("Porto").unwrap();
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&outgoing).unwrap()["v"],
+        "1-8"
+    );
+    let mut wrapped = vec![b'X', 1, b'0', u8::try_from(outgoing.len()).unwrap()];
+    wrapped.extend(&outgoing);
+    assert_eq!(read_profile(&wrapped).unwrap(), "Porto");
+    wrapped.push(0);
+    assert!(read_profile(&wrapped).is_err());
     for (v, valid) in [
         ("1-19", true),
         ("9-22", true),
