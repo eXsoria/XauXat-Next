@@ -8,6 +8,11 @@ permissions:
 
 jobs:
   mixed-invitation:
+    strategy:
+      fail-fast: false
+      matrix:
+        reference: ['7.0.2', '7.1.10']
+        invitation: [short, full]
     runs-on: ubuntu-24.04
     timeout-minutes: 18
     env:
@@ -23,4 +28,7 @@ jobs:
           cargo +1.100.1 fetch --locked
           cargo +1.100.1 build --locked --offline -p xauxat-api --features direct
       - name: Testar convite e mensagens nas duas direções
-        run: bash lab/interop/next_smp.sh target/debug/libxauxat_api.so --mixed short
+        env:
+          INVITATION: ${{ matrix.invitation }}
+          REFERENCE: ${{ matrix.reference }}
+        run: bash lab/interop/next_smp.sh target/debug/libxauxat_api.so --mixed "$INVITATION" "$REFERENCE"

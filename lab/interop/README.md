@@ -1,14 +1,14 @@
 # Laboratório de interoperabilidade · P02, P03, P05–P07
 
-## Cliente 7.0.2 com Next e retoma offline
+## Clientes 7.0.2 e 7.1.10 com Next e retoma offline
 
-O [ensaio misto](../../.github/workflows/mixed.yml) usa o convite curto da CLI SimpleX 7.0.2, a biblioteca Rust de Next e dois servidores SMP 7.1.0 com proxy obrigatório em ambos os sentidos. O [programa](mixed.py) corre apenas em loopback isolado, com dados sintéticos e SOCKS limitado às rotas locais. Cobre parte de [#14](https://github.com/eXsoria/XauXat-Next/issues/14) e [#15](https://github.com/eXsoria/XauXat-Next/issues/15).
+O [ensaio misto](../../.github/workflows/mixed.yml) testa convites curtos e completos de cada CLI SimpleX com a biblioteca Rust de Next e dois servidores SMP 7.1.0 com proxy obrigatório em ambos os sentidos. Cada combinação usa perfis novos num ambiente isolado. O [programa](mixed.py) corre apenas em loopback, com dados sintéticos e SOCKS limitado às rotas locais. Cobre parte de [#14](https://github.com/eXsoria/XauXat-Next/issues/14) e [#15](https://github.com/eXsoria/XauXat-Next/issues/15).
 
 1. Verificar a ligação, o texto nos dois sentidos e a resposta citada seguida de outro texto.
 2. Fechar o handle do Next antes de enviar uma mensagem de mais de 5 000 bytes com acentos e emoji. Confirmar no histórico da referência que o servidor a aceitou. Reabrir o Next, receber sem enviar primeiro e verificar o texto exato após outra reabertura. Só depois transmitir o recibo e exigir o estado de entrega confirmado pela referência.
 3. Na direção inversa, reabrir o Next com a resposta longa em fila e fechar após a aceitação pelo servidor. Reabrir para receber o recibo, repetir a abertura e verificar que o estado se mantém. Conferir a unicidade dos textos nos históricos e a ausência de envios pendentes.
 
-A CLI representa a base do XauXat 0.0.1. Este teste não mede a leitura de QR em iPhone, a reativação do Tor incorporado, a receção em segundo plano ou as notificações. A perda artificial de ACK e a duplicação no servidor são ensaiadas à parte em [test_direct.py](../mobile/test_direct.py).
+Para repetir um caso no ambiente Ubuntu do workflow, executar `bash lab/interop/next_smp.sh target/debug/libxauxat_api.so --mixed short 7.1.10`. Escolher `short` ou `full` e uma das duas versões fixadas. Omitir a versão seleciona 7.0.2, a base do XauXat 0.0.1. Este teste não mede a leitura de QR em iPhone, a reativação do Tor incorporado, a receção em segundo plano ou as notificações. A perda artificial de ACK e a duplicação no servidor são ensaiadas à parte em [test_direct.py](../mobile/test_direct.py).
 
 ## Next com dois servidores SMP oficiais
 

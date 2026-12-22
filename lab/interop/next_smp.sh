@@ -10,11 +10,18 @@ echo "a121a139e7a5b36c9132e9b74fa0730eb23b1661e811066db5a26cd7e6e3063b  $tmp/rel
 chmod 700 "$tmp/relay"
 case "$#" in
     1) script=next_smp.py; duration=180 ;;
-    3)
+    3|4)
         test "$2" = --mixed
         [[ "$3" == full || "$3" == short ]]
-        curl -fsSL --retry 3 https://github.com/simplex-chat/simplex-chat/releases/download/v7.0.2/simplex-chat-ubuntu-24_04-x86_64 -o "$tmp/old"
-        echo "895fb14cfaa662d1c0947f2f871141fc89680fe3e70bff64c366cbe9e59aa4f0  $tmp/old" | sha256sum -c -
+        reference=${4-7.0.2}
+        case "$reference" in
+            7.0.2) digest=895fb14cfaa662d1c0947f2f871141fc89680fe3e70bff64c366cbe9e59aa4f0 ;;
+            7.1.10) digest=bbfb8b691ecc2ccbe08fa262a70490634635816f1183aaa19ad44a8450e7b9ee ;;
+            *) exit 2 ;;
+        esac
+        echo "Reference CLI $reference, $3 invitation"
+        curl -fsSL --retry 3 "https://github.com/simplex-chat/simplex-chat/releases/download/v$reference/simplex-chat-ubuntu-24_04-x86_64" -o "$tmp/old"
+        echo "$digest  $tmp/old" | sha256sum -c -
         chmod 700 "$tmp/old"
         script=mixed.py
         duration=160

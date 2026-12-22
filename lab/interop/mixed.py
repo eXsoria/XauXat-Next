@@ -1,4 +1,4 @@
-"""Reference chat 7.0.2 (base for XauXat 0.0.1) invites Next. Isolated only."""
+"""A pinned SimpleX reference client invites Next. Isolated only."""
 import asyncio
 from contextlib import ExitStack
 import os
