@@ -14,16 +14,63 @@ final class PairedConversation: NSObject, ObservableObject {
     @Published private(set) var receivingIssue = false
     @Published private(set) var notice: String?
     @Published private var input = ConversationInput()
+    private var draftStore: ConversationDraft?
+    private var draftTask: Task<Void, Never>?
+    private var edit: UUID?
+    private static let draftError = "Não foi possível guardar o rascunho. Tenta novamente antes de sair."
+
     var draft: String {
         get { input.text }
-        set { input.text = newValue }
+        set {
+            guard stage == .permission || (stage == .ready && snapshot?.phase == .active) else { return }
+            input.text = newValue
+            scheduleDraftSave()
+        }
     }
     var hasRejectedDraft: Bool { input.rejected != nil }
 
     func resolveRejectedDraft(keep: Bool) {
         guard stage == .ready, foreground else { return }
-        input.resolveRejection(keep: keep)
+        var resolved = input
+        resolved.resolveRejection(keep: keep)
+        guard checkpoint(resolved) else { return }
+        input = resolved
         notice = nil
+    }
+
+    private func scheduleDraftSave() {
+        guard draftStore != nil else { return }
+        draftTask?.cancel()
+        let revision = UUID()
+        edit = revision
+        draftTask = Task { @MainActor [weak self] in
+            do { try await Task.sleep(nanoseconds: 300_000_000) } catch { return }
+            guard let self, self.edit == revision, let store = self.draftStore else { return }
+            do {
+                try store.autosave(self.input) { [weak self] saved in
+                    guard let self, self.edit == revision else { return }
+                    if saved {
+                        self.edit = nil
+                        if self.notice == Self.draftError { self.notice = nil }
+                    } else { self.notice = Self.draftError }
+                }
+            } catch { self.notice = Self.draftError }
+        }
+    }
+
+    private func checkpoint(_ value: ConversationInput) -> Bool {
+        draftTask?.cancel()
+        draftTask = nil
+        edit = UUID()
+        do {
+            guard let draftStore else { throw PairedFailure.unavailable }
+            try draftStore.checkpoint(value)
+            edit = nil
+            return true
+        } catch {
+            notice = Self.draftError
+            return false
+        }
     }
     @Published var name = ""
     @Published var invitation = ""
@@ -110,6 +157,9 @@ final class PairedConversation: NSObject, ObservableObject {
         sendingIssue = false
         receivingIssue = false
         snapshot = nil
+        if input.cancelUndispatched() || edit != nil { _ = checkpoint(input) }
+        edit = nil
+        draftStore = nil
         input = ConversationInput()
         invitation = ""
         ageConfirmed = false
@@ -187,6 +237,17 @@ final class PairedConversation: NSObject, ObservableObject {
             engine = opened
             if opened.existing { try await refresh(opened) }
             guard engine === opened, foreground else { return }
+            let restore = snapshot?.phase == .active
+            let (store, restored) = try await local.run { () -> (ConversationDraft, ConversationInput?) in
+                let store = try ConversationDraft(identity: identity)
+                return (store, restore ? (try? store.restore()) : nil)
+            }
+            guard engine === opened, foreground else { return }
+            draftStore = store
+            if restore {
+                input = restored ?? ConversationInput()
+                if restored == nil { notice = "Não foi possível ler o rascunho. Se escreveres, vais substituí-lo." }
+            }
             stage = .ready
             if snapshot?.phase != .invalidated { subscribeToTor() }
             startWorkers(opened)
@@ -231,14 +292,21 @@ final class PairedConversation: NSObject, ObservableObject {
     }
 
     func enqueue() {
-        guard canSend, foreground, let submitted = input.submit() else { return }
+        guard canSend, foreground, input.submit() != nil else { return }
         let generation = token
         Task { @MainActor in
-            guard token == generation else { return }
+            guard token == generation, let submitted = input.takeSubmission() else { return }
+            // Before Rust can accept this text, durably replace its draft
+            // with anything typed since submit(), even if byte-identical.
+            guard checkpoint(input) else {
+                input.complete(rejecting: submitted)
+                return
+            }
             let saved = await mutate(["op": "enqueue", "text": submitted])
             // A lock or uncertain write rotates the token and clears all text.
             guard token == generation else { return }
             input.complete(rejecting: saved ? nil : submitted)
+            if !saved { _ = checkpoint(input) }
         }
     }
 

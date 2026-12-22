@@ -6,6 +6,12 @@ struct ConversationInput {
     var text = ""
     private(set) var saving = false
     private(set) var rejected: String?
+    private var awaitingDispatch: String?
+
+    init(text: String = "", rejected: String? = nil) {
+        self.text = text
+        self.rejected = rejected
+    }
 
     var canSubmit: Bool {
         !saving && rejected == nil && !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -16,7 +22,21 @@ struct ConversationInput {
         let submitted = text
         text = ""
         saving = true
+        awaitingDispatch = submitted
         return submitted
+    }
+
+    // Before the handoff the engine cannot have saved this submission. After
+    // it, a lock must preserve only the next draft, even for an identical text.
+    mutating func takeSubmission() -> String? {
+        defer { awaitingDispatch = nil }
+        return awaitingDispatch
+    }
+
+    mutating func cancelUndispatched() -> Bool {
+        guard let awaitingDispatch else { return false }
+        complete(rejecting: awaitingDispatch)
+        return true
     }
 
     // Called only for a matching session. Uncertain writes must be reconciled
@@ -24,6 +44,7 @@ struct ConversationInput {
     mutating func complete(rejecting original: String? = nil) {
         guard saving else { return }
         saving = false
+        awaitingDispatch = nil
         if let original {
             if text.isEmpty { text = original }
             else { rejected = original }
