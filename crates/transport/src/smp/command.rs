@@ -24,6 +24,7 @@ pub enum Command<'a> {
 
 pub enum SenderCommand<'a> {
     SecureSender(&'a PublicKeyDer),
+    SecureLink(&'a PublicKeyDer),
     /// Already encrypted by the session layer. This is the inner sender
     /// command, not the proxy envelope required to send to a remote router.
     Send {
@@ -169,6 +170,10 @@ pub fn proxy_payload(
     match command {
         SenderCommand::SecureSender(key) => {
             signed.extend(b"SKEY ");
+            put_short(&mut signed, key)?;
+        }
+        SenderCommand::SecureLink(key) => {
+            signed.extend(b"LKEY ");
             put_short(&mut signed, key)?;
         }
         SenderCommand::Send { encrypted, notify } => {

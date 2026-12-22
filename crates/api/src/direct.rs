@@ -118,6 +118,60 @@ fn operators(config: &[u8]) -> Result<Vec<Operator>> {
     Ok(list)
 }
 
+// Short links can omit a preset's onion and fingerprint. The alias is
+// metadata only. Require BOTH the reviewed onion and pin from the local
+// directory (ci/simplex_presets.py), independent of the relay preference.
+fn alias(r: &Router) -> &str {
+    use sha2::{Digest, Sha256};
+    if r.port != 5223 {
+        return &r.onion;
+    }
+    let digest = Sha256::new()
+        .chain_update(r.onion.as_bytes())
+        .chain_update(r.fingerprint)
+        .finalize();
+    match URL_SAFE.encode(digest).as_str() {
+        "Q7osFmT_Om4YYaAnp-32DO8peMjRlqr2CPSs6WeN6OY=" => "smp8.simplex.im",
+        "X_0Q1uBYbJ1ftI6H9mdkQKAv0XqrBRBtFjrH4O5INvo=" => "smp9.simplex.im",
+        "14P0wNOjdFQh4mpwvFuIM8w6kxu_hGD_tyShwb4r0Gs=" => "smp10.simplex.im",
+        "POYPRF2djJTbR09FLEhJHAXXiCOg_oNTdZuL6sPLj6E=" => "smp11.simplex.im",
+        "0pWazqf5ux1B0iETzgiURmRbpox0ts_5-IHiH65TmjU=" => "smp12.simplex.im",
+        "Igw43n8D6KpktuE-9Gd4PqpGofDn9HLSAn-EfTUNwlI=" => "smp14.simplex.im",
+        "O056LP5ow_pDHZx-Ay6aSCLf62J29aDu0l2a2iwIr0U=" => "smp15.simplex.im",
+        "o2E4Aq-2RLm5PWSXIwyD_7NwdQG21rkDN6ya2zXJ5p8=" => "smp16.simplex.im",
+        "4cZBppWgjQ5ORAIh6xqBxJ8Zj99O4XNFXCTlfg1HlWI=" => "smp17.simplex.im",
+        "zI35KnI1xI0wqtufU2JcxAJd5naMcIpukpSFmVYrADc=" => "smp18.simplex.im",
+        "tnLJ9VK5ksMwMoYvAhXWZvZeKjU9i5Oc6WoVMgCsV7E=" => "smp19.simplex.im",
+        _ => &r.onion,
+    }
+}
+
+// Reuse the full-link parser and durable handshake. No private link key
+// or signed preview is needed in the reconstructed invitation.
+fn canonical(f: &invitation::Full) -> Result<Zeroizing<String>> {
+    use base64::engine::general_purpose::URL_SAFE_NO_PAD as b64;
+    let [q] = f.queues.as_slice() else {
+        return Err(INVALID);
+    };
+    let r = &q.router;
+    let k = f.kem_key.as_ref().ok_or(INVALID)?;
+    Ok(Zeroizing::new(format!(
+        concat!(
+            "simplex:/invitation#/?v={}&smp=smp%3A%2F%2F{}%40{}%3A{}%2F{}%23%2F%3Fv%3D4%26dh%3D{}%26q%3Dm",
+            "&e2e=v%3D3%26x3dh%3D{}%2C{}%26kem_key%3D{}"
+        ),
+        f.agent_version,
+        b64.encode(r.fingerprint),
+        r.onion,
+        r.port,
+        b64.encode(q.sender_id),
+        b64.encode(q.recipient_spki),
+        b64.encode(f.x448_spki[0]),
+        b64.encode(f.x448_spki[1]),
+        b64.encode(k.as_ref())
+    )))
+}
+
 struct Credentials {
     local: [u8; 32],
     quota: Option<[u8; 24]>,
@@ -243,7 +297,7 @@ impl Client {
         self.ops
             .iter()
             .map(|o| KnownRouter {
-                host: &o.r.onion,
+                host: alias(&o.r),
                 onion: &o.r.onion,
                 port: o.r.port,
                 fingerprint: o.r.fingerprint,
@@ -273,6 +327,32 @@ impl Client {
         let mut t = Thread::reopen(&self.folder, self.scope(), self.cipher()).map_err(store)?;
         f(&mut t)
     }
+    fn resolve(&self, mut link: invitation::Short) -> Result<(invitation::Full, Sender)> {
+        use zeroize::Zeroize;
+        let op = self.operator(link.router.fingerprint)?;
+        if op.r.onion != link.router.onion || op.r.port != link.router.port {
+            return Err(REJECTED);
+        }
+        // LKEY reserves the invitation before replying. Recover the exact
+        // same Ed25519 credential on retry, even after a process restart,
+        // without ever sending the QR secret or the profile secret.
+        let mut seed = Zeroizing::new([0u8; 32]);
+        let mut info = b"XauXat/short-invitation/sender/v1".to_vec();
+        info.extend(self.scope);
+        info.extend(op.r.fingerprint);
+        info.extend(link.link_id);
+        hkdf::Hkdf::<sha2::Sha512>::new(Some(&link.link_key), self.key.as_ref())
+            .expand(&info, seed.as_mut())
+            .map_err(|_| INVALID)?;
+        let relays = self.ops.iter().map(|p| (&p.r, p.auth()));
+        let result = self
+            .worker()
+            .relay_candidates(relays, &op.r)
+            .and_then(|route| route.claim_link(&link, alias(&op.r), &seed))
+            .map_err(network);
+        link.link_key.zeroize();
+        result
+    }
     fn create(&self, join: Option<(&str, &str)>) -> Result<()> {
         let _send = self.send.lock().map_err(|_| REOPEN)?;
         self.live()?;
@@ -285,12 +365,18 @@ impl Client {
             return Err(EXISTS);
         }
         let known = self.known();
+        let mut resolved = None;
         let sender = if let Some((link, name)) = join {
             crate::contact::checked_name(name).map_err(|_| INVALID)?;
-            let Invitation::Full(f) = invitation::parse(link, &known).map_err(|_| INVALID)? else {
-                return Err(INVALID);
+            let (f, claimed) = match invitation::parse(link, &known).map_err(|_| INVALID)? {
+                Invitation::Full(f) => (f, None),
+                Invitation::Short(short) => {
+                    let (f, sender) = self.resolve(short)?;
+                    resolved = Some(canonical(&f)?);
+                    (f, Some(sender))
+                }
             };
-            if f.agent_version != 8
+            if !matches!(f.agent_version, 7 | 8)
                 || f.queues.len() != 1
                 || f.kem_key.is_none()
                 || f.client_data.is_some()
@@ -304,8 +390,11 @@ impl Client {
             }
             Some(Destination {
                 pin: q.router.fingerprint,
-                secured: false,
-                keys: Sender::new(q).map_err(|_| REJECTED)?,
+                secured: claimed.is_some(),
+                keys: match claimed {
+                    Some(sender) => sender,
+                    None => Sender::new(q).map_err(|_| REJECTED)?,
+                },
             })
         } else {
             None
@@ -333,7 +422,7 @@ impl Client {
                 self.scope(),
                 self.cipher(),
                 JoinRequest {
-                    link,
+                    link: resolved.as_ref().map_or(link, |s| s.as_str()),
                     name,
                     reply: &q,
                     known: &known,
@@ -488,4 +577,55 @@ impl Client {
             serde_json::to_vec(&serde_json::json!({"phase":phase,"name":name,"link":link,"rows":rows})).map_err(|_|INVALID)
         })
     }
+}
+
+#[cfg(test)]
+#[test]
+fn legacy_short_alias_requires_the_reviewed_onion_pin_and_port() {
+    // One public preset from Presets.hs 3d1abbb, test-only. Never dial it.
+    const HOST: &str = "smp8.simplex.im";
+    const ONION: &str = "beccx4yfxxbvyhqypaavemqurytl6hozr47wfc7uuecacjqdvwpw2xid.onion";
+    const PIN: &str = "0YuTwO05YJWS8rkjn9eLJDjQhFKvIYd8d4xG8X1blIU=";
+    let pin: [u8; 32] = URL_SAFE.decode(PIN).unwrap().try_into().unwrap();
+    let config = serde_json::json!({"enabled":true, "routers":[
+        {"onion":"a".repeat(56)+".onion","pin":URL_SAFE.encode([9;32]),"port":5223},
+        {"onion":ONION,"pin":PIN,"port":5223}
+    ]})
+    .to_string();
+    let reopen = || Client {
+        folder: PathBuf::new(),
+        key: Zeroizing::new([1; 32]),
+        scope: [2; 48],
+        ops: operators(config.as_bytes()).unwrap(),
+        gate: Default::default(),
+        io: Mutex::new(()),
+        send: Mutex::new(()),
+        inbox: Mutex::new(None),
+        closed: AtomicBool::new(false),
+    };
+    let id = URL_SAFE.encode([3; 24]);
+    let key = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode([4; 32]);
+    let uri = format!("https://{HOST}/i#{id}/{key}");
+    for link in [&uri, &format!("simplex:/i#{id}/{key}?h={HOST}")] {
+        let client = reopen();
+        let Invitation::Short(short) = invitation::parse(link, &client.known()).unwrap() else {
+            panic!()
+        };
+        assert_eq!(short.router.onion, ONION);
+        assert_eq!(short.router.fingerprint, pin);
+        assert_eq!(short.router.port, 5223);
+        assert_eq!(short.link_id, [3; 24]);
+        assert_eq!(short.link_key, [4; 32]);
+    }
+    assert!(invitation::parse(&uri, &[]).is_err());
+    let mut client = reopen();
+    assert!(invitation::parse(&format!("{uri}?c={key}"), &client.known()).is_err());
+    client.ops[1].r.fingerprint[0] ^= 1;
+    assert!(invitation::parse(&uri, &client.known()).is_err());
+    client.ops[1].r.fingerprint = pin;
+    client.ops[1].r.port = 443;
+    assert!(invitation::parse(&uri, &client.known()).is_err());
+    client.ops[1].r.port = 5223;
+    client.ops[1].r.onion = "b".repeat(56) + ".onion";
+    assert!(invitation::parse(&uri, &client.known()).is_err());
 }

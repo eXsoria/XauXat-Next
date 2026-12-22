@@ -1,5 +1,6 @@
 //! Single-owner messaging queues. Transport must authenticate the pinned
 //! router before supplying a Session or its responses. Never log queue state.
+pub(crate) mod link;
 mod sender;
 #[cfg(test)]
 mod tests;

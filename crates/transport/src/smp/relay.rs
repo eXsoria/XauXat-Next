@@ -227,6 +227,19 @@ impl<T> Forward<T> {
         response: &Response<'_>,
         open: impl FnOnce(T, &Correlation, &[u8]) -> Option<Vec<u8>>,
     ) -> Result<()> {
+        self.finish_with(session, response, open, |event| match event {
+            Event::Ok => Ok(()),
+            _ => Err(Error::InvalidBlock),
+        })
+    }
+
+    fn finish_with<R>(
+        self,
+        session: &Session,
+        response: &Response<'_>,
+        open: impl FnOnce(T, &Correlation, &[u8]) -> Option<Vec<u8>>,
+        read: impl FnOnce(&Event<'_>) -> Result<R>,
+    ) -> Result<R> {
         if !Arc::ptr_eq(&self.request.session, &session.id) || !response.matches(&self.request) {
             return Err(Error::BindingMismatch);
         }
@@ -242,9 +255,8 @@ impl<T> Forward<T> {
             return Err(Error::BindingMismatch);
         }
         match reply.event() {
-            Event::Ok => Ok(()),
             Event::Rejected => Err(Error::DestinationRejected),
-            _ => Err(Error::InvalidBlock),
+            event => read(event),
         }
     }
 }
