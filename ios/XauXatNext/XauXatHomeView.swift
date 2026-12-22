@@ -99,7 +99,7 @@ private struct XauXatHomeView: View {
                 profile.lock()
             }
         case .notes:
-            Text("Cofre vazio").foregroundStyle(palette.muted).padding(.top, 30)
+            XauXatVaultView()
         case .groups, .chats, .contacts:
             XauThreadList(page: page, directory: directory, palette: palette,
                           create: { add(scan: false) }, resume: { route = NewChatRoute(chat: $0, scan: false) })
