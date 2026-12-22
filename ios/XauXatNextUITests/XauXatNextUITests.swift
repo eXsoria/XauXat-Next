@@ -11,18 +11,13 @@ final class XauXatNextUITests: XCTestCase {
             XCTAssertTrue(item.waitForExistence(timeout: 12), id)
             item.tap()
         }
-        func tab(_ id: String, _ label: String) {
-            let item = app.tabBars.buttons[label]
-            guard item.exists else { tap("xauxat.tab.\(id)"); return }
-            // On a busy simulator the glass tab bar can still be settling after
-            // the previous transition. Verify the destination before proceeding.
-            let selected = NSPredicate(format: "selected == true")
-            for attempt in 1...2 {
-                item.tap()
-                let ready = XCTNSPredicateExpectation(predicate: selected, object: item)
-                if XCTWaiter.wait(for: [ready], timeout: 10) == .completed { return }
-                if attempt == 2 { XCTFail("Não foi possível abrir o separador \(label)") }
-            }
+        func tab(_ id: String, _ label: String, destination: XCUIElement) {
+            let item = app.tabBars.buttons[label].firstMatch
+            if item.exists { item.tap() }
+            else { tap("xauxat.tab.\(id)") }
+            // Verify the visible destination instead of relying on the glass
+            // tab bar's transient selected trait or sending a second tap.
+            XCTAssertTrue(destination.waitForExistence(timeout: 25), label)
         }
         func enterPIN(_ id: String) {
             let field = app.secureTextFields[id].firstMatch
@@ -61,9 +56,8 @@ final class XauXatNextUITests: XCTestCase {
         tap("contact.scan")
         XCTAssertTrue(app.buttons["invite.paste"].waitForExistence(timeout: 8))
         tap("Fechar")
-        tab("contacts", "Contactos")
-        XCTAssertTrue(app.staticTexts["Sem contactos"].waitForExistence(timeout: 6))
-        tab("settings", "Definições")
+        tab("contacts", "Contactos", destination: app.staticTexts["Sem contactos"])
+        tab("settings", "Definições", destination: app.buttons["settings.lock"])
         tap("settings.lock")
         unlock()
         XCTAssertTrue(app.staticTexts["Sem conversas"].waitForExistence(timeout: 10))
