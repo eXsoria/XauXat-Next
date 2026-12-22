@@ -31,13 +31,52 @@ struct XauInviteScanner: View {
     }
 }
 
+/// Keep the camera suspended until the picker has actually dismissed.
+/// A delegate may finish after a cancellation or a different presentation.
+struct XauQRPhotoSelection {
+    struct Ticket: Identifiable { let id = UUID() }
+    var picker: Ticket?
+    private var selected: NSItemProvider?
+    private var presenting = false
+    var pending: Bool { presenting || selected != nil }
+    var decoded: Result<String, XauInviteQR.Failure>?
+
+    mutating func takeResult(whenActive active: Bool) -> Result<String, XauInviteQR.Failure>? {
+        guard active, let result = decoded else { return nil }
+        decoded = nil
+        return result
+    }
+
+    mutating func begin() -> UUID? {
+        guard !pending, decoded == nil else { return nil }
+        let next = Ticket()
+        presenting = true
+        picker = next
+        return next.id
+    }
+
+    mutating func pick(_ provider: NSItemProvider?, for ticket: UUID) {
+        guard picker?.id == ticket else { return }
+        selected = provider
+        picker = nil
+    }
+
+    mutating func dismissed() {
+        if picker == nil { presenting = false }
+    }
+
+    mutating func takeProvider() -> NSItemProvider? {
+        guard !presenting, let provider = selected else { return nil }
+        selected = nil
+        return provider
+    }
+}
+
 struct XauInviteReader: View {
     @Environment(\.colorScheme) private var scheme
     @Environment(\.scenePhase) private var scene
     @State private var permission = AVCaptureDevice.authorizationStatus(for: .video)
-    @State private var showingPicker = false
-    @State private var selecting = false
-    @State private var selected: NSItemProvider?
+    @State private var photo = XauQRPhotoSelection()
     @State private var loading: Progress?
     @State private var problem: XauInviteQR.Failure?
     @State private var generation = UUID()
@@ -46,9 +85,10 @@ struct XauInviteReader: View {
     let onRead: (String) -> Void
 
     private var palette: XauXatPalette { XauXatPalette(scheme) }
-    private var active: Bool {
-        visible && scene == .active && !delivered && !selecting && loading == nil
+    private var ready: Bool {
+        visible && scene == .active && !delivered && loading == nil
     }
+    private var active: Bool { ready && !photo.pending && photo.decoded == nil }
 
     var body: some View {
         ScrollView {
@@ -64,11 +104,9 @@ struct XauInviteReader: View {
                     .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                 VStack(spacing: 4) {
                     Button {
-                        generation = UUID()
+                        guard active, let ticket = photo.begin() else { return }
+                        generation = ticket
                         problem = nil
-                        selected = nil
-                        selecting = true
-                        showingPicker = true
                     } label: {
                         Label("Escolher imagem QR da fototeca", systemImage: "photo.on.rectangle")
                             .frame(maxWidth: .infinity, minHeight: 44)
@@ -99,24 +137,34 @@ struct XauInviteReader: View {
         .foregroundStyle(palette.ivory)
         .tint(palette.ivory)
         .background((scheme == .dark ? Color(white: 0.115) : palette.background).ignoresSafeArea())
-        .sheet(isPresented: $showingPicker, onDismiss: readSelectedImage) {
+        .sheet(item: $photo.picker, onDismiss: {
+            photo.dismissed()
+            readSelectedImage()
+        }) { ticket in
             XauQRPhotoPicker { provider in
-                selected = provider
-                showingPicker = false
+                photo.pick(provider, for: ticket.id)
             }
         }
         .onAppear {
             visible = true
-            delivered = false
             refreshPermission()
+            readSelectedImage()
         }
         .onChange(of: scene) { phase in
-            if phase == .active { refreshPermission() }
-            else if phase == .background { cancelRead() }
+            if phase == .active {
+                refreshPermission()
+                deliverImage()
+                readSelectedImage()
+            } else if phase == .background {
+                cancelRead()
+            }
+        }
+        .onChange(of: photo.decoded != nil) { hasResult in
+            if hasResult { deliverImage() }
         }
         .onDisappear {
             visible = false
-            if !selecting { cancelRead() }
+            if !photo.pending { cancelRead() }
         }
     }
 
@@ -171,15 +219,35 @@ struct XauInviteReader: View {
         generation = UUID()
         loading?.cancel()
         loading = nil
-        selected = nil
+        photo = XauQRPhotoSelection()
     }
 
     private func readSelectedImage() {
-        selecting = false
-        defer { selected = nil }
-        guard let provider = selected, active else { return }
+        // A full-screen picker can dismiss before the reader reappears.
+        guard ready, let provider = photo.takeProvider() else { return }
         let ticket = generation
-        loading = provider.loadFileRepresentation(forTypeIdentifier: UTType.image.identifier) { url, _ in
+        loading = Self.load(provider) { result in
+            guard ticket == generation, loading != nil else { return }
+            loading = nil
+            photo.decoded = result
+        }
+    }
+
+    // Read the current scene phase from the view, not the one captured
+    // when the provider started. Backgrounding discards this result.
+    private func deliverImage() {
+        let foreground = ready && UIApplication.shared.applicationState == .active &&
+            UIApplication.shared.isProtectedDataAvailable
+        if let result = photo.takeResult(whenActive: foreground) { finish(result) }
+    }
+
+    // NSItemProvider may call back on a worker queue. Keep decoding out
+    // of the view's actor and only hand the result back to the main actor.
+    private nonisolated static func load(
+        _ provider: NSItemProvider,
+        completion: @escaping @MainActor @Sendable (Result<String, XauInviteQR.Failure>) -> Void
+    ) -> Progress {
+        provider.loadFileRepresentation(forTypeIdentifier: UTType.image.identifier) { url, _ in
             // The provider owns the file and deletes it when this callback returns.
             let result: Result<String, XauInviteQR.Failure>
             do {
@@ -188,11 +256,7 @@ struct XauInviteReader: View {
             } catch {
                 result = .failure(error as? XauInviteQR.Failure ?? .noCode)
             }
-            DispatchQueue.main.async {
-                guard ticket == generation else { return }
-                loading = nil
-                finish(result)
-            }
+            DispatchQueue.main.async { completion(result) }
         }
     }
 
@@ -250,4 +314,8 @@ private struct XauQRPhotoPicker: UIViewControllerRepresentable {
     }
 
     func updateUIViewController(_ controller: PHPickerViewController, context: Context) {}
+
+    static func dismantleUIViewController(_ controller: PHPickerViewController, coordinator: Coordinator) {
+        controller.delegate = nil
+    }
 }

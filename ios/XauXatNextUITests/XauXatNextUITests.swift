@@ -55,6 +55,31 @@ final class XauXatNextUITests: XCTestCase {
         XCTAssertTrue(app.buttons["contact.scan"].waitForExistence(timeout: 8))
         tap("contact.scan")
         XCTAssertTrue(app.buttons["invite.paste"].waitForExistence(timeout: 8))
+        // Present the real system photo picker twice, without granting
+        // library access or depending on any images in the simulator.
+        for _ in 0..<2 {
+            tap("invite.photo")
+            let cancel = app.buttons.matching(NSPredicate(
+                format: "label IN %@", ["Cancel", "Cancelar", "Close"]
+            )).firstMatch
+            XCTAssertTrue(cancel.waitForExistence(timeout: 35))
+            cancel.tap()
+            // The picker is a remote view. Wait for it to leave the
+            // accessibility hierarchy before querying the presenting sheet.
+            if #available(iOS 18.0, *) {
+                XCTAssertTrue(cancel.waitForNonExistence(timeout: 35))
+            } else {
+                let closed = XCTNSPredicateExpectation(
+                    predicate: NSPredicate(format: "exists == false"), object: cancel
+                )
+                wait(for: [closed], timeout: 35)
+            }
+            let reader = app.buttons["invite.photo"].firstMatch
+            XCTAssertTrue(reader.waitForExistence(timeout: 35))
+            XCTAssertTrue(reader.isEnabled)
+            XCTAssertTrue(reader.isHittable)
+            XCTAssertEqual(app.state, .runningForeground)
+        }
         tap("Fechar")
         tab("contacts", "Contactos", destination: app.staticTexts["Sem contactos"])
         tab("settings", "Definições", destination: app.buttons["settings.lock"])
