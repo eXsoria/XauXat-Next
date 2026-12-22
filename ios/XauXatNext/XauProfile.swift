@@ -11,6 +11,7 @@ final class XauProfile: ObservableObject {
     @Published private(set) var name: String?
     @Published private(set) var busy = false
     @Published var warning: String?
+    private(set) var slotID: UUID?
     private var generation = UUID()
     private var approval: Approval?
     private var pending: Session?
@@ -20,6 +21,7 @@ final class XauProfile: ObservableObject {
         generation = UUID()
         pending = nil
         approval = nil
+        slotID = nil
         if name != nil || stage == .approve { stage = .unlock }
         name = nil
         warning = nil
@@ -66,6 +68,7 @@ final class XauProfile: ObservableObject {
             }
             pending = nil
             approval = session.user.approval
+            slotID = session.user.slotID
             name = session.user.name
         } catch {
             guard generation == current else { return }
@@ -102,6 +105,7 @@ private enum ProfileIssue: Error {
 }
 
 private struct UserProfile: Codable, Sendable {
+    let slotID: UUID
     let name: String
     var approval: Approval?
 }
@@ -183,7 +187,7 @@ private actor ProfileStore {
         var bytes = [UInt8](repeating: 0, count: 16)
         guard SecRandomCopyBytes(kSecRandomDefault, 16, &bytes) == errSecSuccess else { throw ProfileIssue.storage }
         let salt = Data(bytes)
-        let session = Session(user: UserProfile(name: name, approval: approval),
+        let session = Session(user: UserProfile(slotID: UUID(), name: name, approval: approval),
                               key: try derive(pin, salt: salt), salt: salt)
         try save(record(session), create: true)
         return session

@@ -1,10 +1,10 @@
 # XauXat 2.0 para duas pessoas
 
-O percurso **Conversa por convite** depende da ABI v3 do motor Rust e do gestor Tor embebido. Usa uma pasta própria em `Application Support/XauPaired`, uma identidade aleatória e um serviço Keychain separados da demonstração e do histórico local. O nome visível vem do contacto e não prova a sua identidade. Usar apenas texto de ensaio. Há uma conversa ativa por instalação.
+O percurso **Conversas → Nova conversa** depende da ABI v3 do motor Rust e do gestor Tor embebido. Usa uma pasta própria em `Application Support/XauPaired`, uma identidade aleatória e um serviço Keychain separados da demonstração e do histórico local. O nome visível vem do contacto e não prova a sua identidade. Usar apenas texto de ensaio. Há uma conversa ativa por instalação.
 
 ## Antes de ligar
 
-O acesso exige os dois recursos de distribuição revistos no bundle da app. A ausência ou incompatibilidade dos documentos impede o arranque do Tor. O ecrã apresenta links antes da aceitação dos termos e no menu da conversa.
+O acesso exige os dois recursos de distribuição revistos no bundle da app. A ausência ou incompatibilidade dos documentos impede o arranque do Tor. O ecrã apresenta links antes da aceitação dos termos e em Definições.
 
 - `XauOperators.json` segue o formato da [ABI v3](../crates/api/DIRECT.md) e inclui `enabled` e `routers`. São necessários dois ou mais servidores onion distintos com impressões digitais diferentes. O motor valida a configuração e escolhe o relay.
 - `XauAccess.json` contém quatro strings. `terms` aponta para [os termos da rede](https://simplex.chat/privacy/). `source` é o endereço HTTPS das fontes correspondentes à build, acessível aos testers. `version` e `build` correspondem exatamente a `CFBundleShortVersionString` e `CFBundleVersion`. A validação local de formato e versão não verifica a licença, a disponibilidade das fontes, os operadores ou os termos em vigor. Ver [critérios de entrega](../docs/ENTREGA.md).
@@ -13,10 +13,10 @@ Estes ficheiros não são fornecidos por convites, utilizadores ou respostas de 
 
 ## Ensaio autorizado
 
-1. Abrir **Conversa por convite** em dois iPhones com a mesma build, consultar termos e código e aceitar a ligação. Aguardar o Tor. Manter a conversa aberta em ambos.
-2. Criar um convite num dos iPhones. Copiar o link e partilhá-lo por um canal privado. A cópia no iPhone expira ao fim de cinco minutos. O link não é automaticamente invalidado por essa expiração.
-3. No segundo iPhone, colar o link, escrever o nome e pedir para entrar. No primeiro, confirmar a pessoa por outro canal antes de aceitar o pedido e escolher o nome.
+1. Na 2.0 criar o perfil e o PIN, consultar os termos e confirmar o acesso. Aguardar o Tor. O perfil usa uma nova entrada no Keychain. O conteúdo da 369 não é importado nem apagado.
+2. Na 0.0.1 gerar um QR privado normal de uma utilização, sem código de proteção, prazo ou permissões especiais. Manter a app aberta. Na 2.0 tocar no leitor no topo de Conversas. Apontar a câmara, escolher uma imagem ou colar o convite. O leitor verifica a assinatura, que por si só não identifica a pessoa.
+3. Confirmar o destinatário por um canal de confiança. Na 2.0 tocar em **Adicionar contacto** para partilhar o nome. Aguardar a ligação e abrir a conversa. Para ensaios 2.0 com 2.0 usar **Nova conversa → Criar código QR privado** e aceitar o pedido no dispositivo que criou o QR. A cópia do link expira após cinco minutos, o convite continua válido.
 4. Trocar textos distintivos nos dois sentidos. Conferir os recibos. A aceitação pelo servidor é diferente de entrega ao contacto.
-5. Colocar um iPhone em segundo plano, enviar uma mensagem no outro e reabrir a conversa. Confirmar a recuperação sem duplicação e o recibo no remetente. Repetir com troca de Wi-Fi para dados móveis. Confirmar que a demonstração e o histórico local permanecem isolados.
+5. Colocar um iPhone em segundo plano, enviar uma mensagem no outro e reabrir a conversa. Confirmar a recuperação sem duplicação e o recibo no remetente. Repetir com troca de Wi-Fi para dados móveis. Confirmar que a lista apresenta apenas o contacto real.
 
 O ciclo de receção usa uma fila de execução independente do envio e do histórico. A perda de Tor revoga a rota. A app descarta chaves em uso, textos em memória da vista e o handle ao bloquear. Reabrir exige primeiro plano e dados protegidos disponíveis. Não há receção em segundo plano nem notificações neste percurso. Uma operação de resultado incerto exige reabrir e conferir o histórico antes de repetir. Para abandonar um convite pendente usar o menu e confirmar a mudança de identidade. Esta ação local não elimina filas no servidor.

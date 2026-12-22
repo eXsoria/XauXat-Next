@@ -4,7 +4,7 @@ Primeira migração da interface do XauXat 368, [#75](https://github.com/eXsoria
 
 ## Executar
 
-O Xcode resolve o [pacote TorRuntime](Tor.md) na primeira compilação e verifica o SHA-256 do artefacto. O ecrã local e a demonstração mantêm o Tor desligado.
+O Xcode resolve o [pacote TorRuntime](Tor.md) na primeira compilação e verifica o SHA-256 do artefacto. A ligação exige perfil desbloqueado, configuração de distribuição e aceitação dos termos.
 
 Preparar primeiro o [motor Rust para iOS](History.md#compilação). Abrir [XauXatNext.xcodeproj](XauXatNext.xcodeproj) em Xcode 26, selecionar o esquema partilhado XauXatNext e um simulador de iPhone. Usar ⌘R para explorar ou ⌘U para testar. O projeto tem como alvo iOS 15 ou superior. A navegação em iOS 26 usa as abas nativas. Os sistemas anteriores usam a barra flutuante da referência.
 
@@ -15,18 +15,13 @@ xcodebuild -project ios/XauXatNext.xcodeproj -scheme XauXatNext -configuration D
   -destination 'generic/platform=iOS Simulator' build
 ```
 
-O [workflow](../.github/workflows/ios-ui.yml) compila a aplicação e os testes, abre a demonstração num simulador e recolhe capturas do XCTest. O teste Linux analisa a sintaxe Swift e executa as verificações de DemoInbox. Só o Xcode valida a compilação com SwiftUI.
+O [workflow](../.github/workflows/ios-ui.yml) testa o emissor de QR da 0.0.1, a leitura de imagens e o percurso de criação e bloqueio no simulador. As experiências antigas estão em Fixtures, fora dos alvos da aplicação. Não representam funcionalidades disponíveis.
 
 ## O que experimentar
 
-- Entrar pela máscara e abrir Conversas, Grupos, Contactos, Cofre e Definições.
-- Puxar a lista para pesquisar. Abrir uma conversa, escrever uma mensagem de exemplo e voltar. Confirmar a pré-visualização e o contador de leitura. Abrir o mesmo contacto pelo separador Contactos.
-- Alterar o tema em Definições → Aspeto. Comparar ambos os temas e o comportamento com movimento reduzido com a referência.
-- Fechar o processo e reabrir para repor os exemplos.
-
-Usar apenas dados fictícios. «Explorar o XauXat» mantém os exemplos em memória, incluindo a simulação dos PINs. A localização é pt-PT.
-
-Nas boas-vindas, «Abrir ou criar conversa local» usa o [histórico persistente do motor](History.md#conversa-local) e o Keychain do iPhone. O texto fica na fila local, sem destinatário ou transmissão. Esta fila está separada dos exemplos, não é protegida pelos PINs simulados e não será enviada quando existirem contactos reais. Ainda falta validar o fluxo completo de #26.
+- Criar nome e PIN, concluir a configuração e abrir Conversas, Contactos e Definições. Grupos e Cofre ainda não têm funcionalidades ligadas ao motor.
+- Seguir o [ensaio de convite e mensagens](Paired.md) numa build configurada.
+- Alterar o tema em Definições → Aspeto. Trancar e voltar a abrir com o PIN. O perfil e a conversa persistem.
 
 ## Proveniência
 

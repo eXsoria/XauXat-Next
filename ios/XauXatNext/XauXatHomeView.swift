@@ -80,6 +80,8 @@ private struct XauXatHomeView: View {
         .onChange(of: tab) { _ in query = "" }
         .task(id: phase) {
             guard phase == .active, let access = chat.access, profile.isApproved(access) else { return }
+            guard let slotID = profile.slotID else { return }
+            chat.bind(to: slotID)
             if chat.stage == .permission {
                 chat.ageConfirmed = true
                 await chat.agree()

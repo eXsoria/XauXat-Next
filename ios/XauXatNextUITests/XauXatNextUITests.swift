@@ -11,6 +11,19 @@ final class XauXatNextUITests: XCTestCase {
             XCTAssertTrue(item.waitForExistence(timeout: 12), id)
             item.tap()
         }
+        func tab(_ id: String, _ label: String) {
+            let item = app.tabBars.buttons[label]
+            guard item.exists else { tap("xauxat.tab.\(id)"); return }
+            // On a busy simulator the glass tab bar can still be settling after
+            // the previous transition. Verify the destination before proceeding.
+            let selected = NSPredicate(format: "selected == true")
+            for attempt in 1...2 {
+                item.tap()
+                let ready = XCTNSPredicateExpectation(predicate: selected, object: item)
+                if XCTWaiter.wait(for: [ready], timeout: 10) == .completed { return }
+                if attempt == 2 { XCTFail("Não foi possível abrir o separador \(label)") }
+            }
+        }
         func enterPIN(_ id: String) {
             let field = app.secureTextFields[id].firstMatch
             XCTAssertTrue(field.waitForExistence(timeout: 10), id)
@@ -45,10 +58,12 @@ final class XauXatNextUITests: XCTestCase {
         add(shot)
         tap("Nova conversa")
         XCTAssertTrue(app.buttons["contact.scan"].waitForExistence(timeout: 8))
+        tap("contact.scan")
+        XCTAssertTrue(app.buttons["invite.paste"].waitForExistence(timeout: 8))
         tap("Fechar")
-        tap("xauxat.tab.contacts")
+        tab("contacts", "Contactos")
         XCTAssertTrue(app.staticTexts["Sem contactos"].waitForExistence(timeout: 6))
-        tap("xauxat.tab.settings")
+        tab("settings", "Definições")
         tap("settings.lock")
         unlock()
         XCTAssertTrue(app.staticTexts["Sem conversas"].waitForExistence(timeout: 10))

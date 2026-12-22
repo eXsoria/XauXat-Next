@@ -41,6 +41,13 @@ for link in [short, direct, full] {
 }
 let next = try XauLegacyInvite.unwrap(raw)
 precondition(next == raw)
+#if canImport(CoreImage)
+let publicShape = short.replacingOccurrences(of: "smp8.invalid", with: "smp8.simplex.im") + "?p=5223&c=1"
+let code = signed([publicShape])
+guard let image = XauInviteQR.render(code) else { fatalError("signed QR rendering failed") }
+let recovered = try XauLegacyInvite.unwrap(XauInviteQR.read(image))
+precondition(recovered == publicShape)
+#endif
 let invite = signed([short])
 expect(try modified(invite, field: "link", value: full), .invalid)
 expect(try modified(invite, field: "links", value: [full]), .invalid)

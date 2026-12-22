@@ -1,7 +1,7 @@
 // Adaptado do onboarding em apps/ios/Shared/Views/XauXatHomeView.swift,
 // eXsoria/XauXat 141caa446 (build 368). Ver ios/NOTICE.md e LICENSE.reference.
 // 2026-12-22 · Perfil, PIN e aceitação por versão ligados ao motor do Next.
-import CryptoKit
+import SafariServices
 import SwiftUI
 
 @MainActor
@@ -14,6 +14,7 @@ struct XauXatWelcomeView: View {
     @State private var step = 0
     @State private var displayName = ""
     @State private var pin = ""
+    @State private var document: AgreementDocument?
     @State private var notificationsOff = false
     @State private var ageConfirmed = false
     @FocusState private var focusedField: Field?
@@ -71,6 +72,7 @@ struct XauXatWelcomeView: View {
                 Button("Concluído") { focusedField = nil }
             }
         }
+        .sheet(item: $document) { AgreementPage(url: $0.url) }
         .task { await profile.load() }
         .onChange(of: scenePhase) { phase in
             if phase == .background {
@@ -387,17 +389,16 @@ struct XauXatWelcomeView: View {
     }
 
     private func agreement(_ access: PairedAccess) -> some View {
-        let digest = SHA256.hash(data: access.config).map { String(format: "%02x", $0) }.joined()
         return VStack(alignment: .leading, spacing: 12) {
             Text("Rede SimpleX").font(.headline)
             Text("O XauXat é uma aplicação independente para utilizar a rede SimpleX através do Tor.")
-            if access.operatorName != nil || digest == "dfa43d9f8819d15d14bba8d1dc1210fa8eb272349ac1cb9b2ec8a9e1ec0a5e8b" {
+            if access.operatorName != nil {
                 Text("Servidores geridos por SimpleX Chat Ltd")
             } else {
                 ForEach(access.destinations, id: \.self) { Text(verbatim: $0).font(.caption.monospaced()) }
             }
-            Link("Condições de utilização", destination: access.terms)
-            Link("Código desta versão", destination: access.source)
+            Button("Condições de utilização") { document = AgreementDocument(url: access.terms) }
+            Button("Código desta versão") { document = AgreementDocument(url: access.source) }
             Toggle("Tenho 13 anos ou mais e autorização parental quando exigida.", isOn: $ageConfirmed)
                 .accessibilityIdentifier("onboarding.age")
         }
@@ -474,4 +475,17 @@ private struct NotificationRow: View {
             }
         }
     }
+}
+
+private struct AgreementDocument: Identifiable {
+    let url: URL
+    var id: URL { url }
+}
+
+private struct AgreementPage: UIViewControllerRepresentable {
+    let url: URL
+    func makeUIViewController(context: Context) -> SFSafariViewController {
+        SFSafariViewController(url: url)
+    }
+    func updateUIViewController(_ controller: SFSafariViewController, context: Context) {}
 }
