@@ -1,0 +1,217 @@
+import Combine
+import CommonCrypto
+import CryptoKit
+import Foundation
+import Security
+
+@MainActor
+final class XauProfile: ObservableObject {
+    enum Stage { case checking, create, unlock, approve, unavailable }
+    @Published private(set) var stage: Stage = .checking
+    @Published private(set) var name: String?
+    @Published private(set) var busy = false
+    @Published var warning: String?
+    private var generation = UUID()
+    private var approval: Approval?
+    private var pending: Session?
+    private let store = ProfileStore()
+
+    func lock() {
+        generation = UUID()
+        pending = nil
+        approval = nil
+        if name != nil || stage == .approve { stage = .unlock }
+        name = nil
+        warning = nil
+    }
+
+    func isApproved(_ access: PairedAccess) -> Bool {
+        name != nil && approval == Approval(access)
+    }
+
+    func load() async {
+        guard stage == .checking || stage == .unavailable else { return }
+        do { stage = try await store.exists() ? .unlock : .create }
+        catch { stage = .unavailable }
+    }
+
+    func submit(displayName: String, pin: String, access: PairedAccess?, agreed: Bool) async {
+        guard !busy else { return }
+        busy = true
+        defer { busy = false }
+        let current = generation
+        let requested = access.map(Approval.init)
+        do {
+            let session: Session
+            switch stage {
+            case .create:
+                guard PairedConversation.validName(displayName), access == nil || agreed else { return }
+                session = try await store.create(name: displayName, pin: pin, approval: requested)
+            case .unlock:
+                session = try await store.unlock(pin)
+            case .approve:
+                guard let pending, agreed, let requested else { return }
+                session = try await store.approve(pending, approval: requested)
+            default:
+                return
+            }
+            guard generation == current, !Task.isCancelled else {
+                stage = .unlock
+                return
+            }
+            if let requested, session.user.approval != requested {
+                pending = session
+                stage = .approve
+                return
+            }
+            pending = nil
+            approval = session.user.approval
+            name = session.user.name
+        } catch {
+            guard generation == current else { return }
+            warning = (error as? ProfileIssue)?.message ?? ProfileIssue.storage.message
+        }
+    }
+}
+
+private struct Approval: Codable, Equatable, Sendable {
+    let version: String
+    let build: String
+    let source: String
+    let terms: String
+    let directory: Data
+
+    init(_ access: PairedAccess) {
+        version = access.version
+        build = access.build
+        source = access.source.absoluteString
+        terms = access.terms.absoluteString
+        directory = Data(SHA256.hash(data: access.config))
+    }
+}
+
+private enum ProfileIssue: Error {
+    case storage, wrong, wait(Int)
+    var message: String {
+        switch self {
+        case .storage: return "Não foi possível aceder ao perfil neste dispositivo. Tenta novamente."
+        case .wrong: return "PIN incorreto."
+        case let .wait(seconds): return "Aguarda \(seconds) segundos antes de voltares a tentar."
+        }
+    }
+}
+
+private struct UserProfile: Codable, Sendable {
+    let name: String
+    var approval: Approval?
+}
+
+private struct Session: Sendable {
+    var user: UserProfile
+    let key: SymmetricKey
+    let salt: Data
+}
+
+// Serialize access and keep Keychain I/O and passcode derivation off the main actor.
+private actor ProfileStore {
+    struct Record: Codable {
+        let salt: Data
+        let sealed: Data
+        var attempts = 0
+        var nextAttempt = Date.distantPast
+    }
+
+    private var query: [String: Any] {
+        [kSecClass as String: kSecClassGenericPassword,
+         kSecAttrAccount as String: "primary",
+         kSecAttrService as String: "pt.exsoria.xauxat.next.profile.v1",
+         kSecAttrSynchronizable as String: false]
+    }
+
+    private func read() throws -> Record? {
+        var request = query
+        request[kSecReturnData as String] = true
+        var value: CFTypeRef?
+        let status = SecItemCopyMatching(request as CFDictionary, &value)
+        if status == errSecItemNotFound { return nil }
+        guard status == errSecSuccess, let bytes = value as? Data else { throw ProfileIssue.storage }
+        let record = try JSONDecoder().decode(Record.self, from: bytes)
+        guard record.salt.count == 16, (0...12).contains(record.attempts) else { throw ProfileIssue.storage }
+        return record
+    }
+
+    func exists() throws -> Bool { try read() != nil }
+
+    private func save(_ record: Record, create: Bool = false) throws {
+        let bytes = try JSONEncoder().encode(record)
+        let status: OSStatus
+        if create {
+            var entry = query
+            entry[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+            entry[kSecValueData as String] = bytes
+            status = SecItemAdd(entry as CFDictionary, nil)
+        } else {
+            status = SecItemUpdate(query as CFDictionary, [kSecValueData as String: bytes] as CFDictionary)
+        }
+        guard status == errSecSuccess else { throw ProfileIssue.storage }
+    }
+
+    private func derive(_ pin: String, salt: Data) throws -> SymmetricKey {
+        guard pin.utf8.count == 6, pin.utf8.allSatisfy({ (48...57).contains($0) }) else {
+            throw ProfileIssue.wrong
+        }
+        var result = [UInt8](repeating: 0, count: 32)
+        defer { _ = result.withUnsafeMutableBytes { $0.initializeMemory(as: UInt8.self, repeating: 0) } }
+        let status = salt.withUnsafeBytes { bytes in
+            pin.withCString { chars in
+                CCKeyDerivationPBKDF(CCPBKDFAlgorithm(kCCPBKDF2), chars, 6,
+                                      bytes.bindMemory(to: UInt8.self).baseAddress, salt.count,
+                                      CCPseudoRandomAlgorithm(kCCPRFHmacAlgSHA256), 600_000, &result, 32)
+            }
+        }
+        guard status == kCCSuccess else { throw ProfileIssue.storage }
+        return SymmetricKey(data: result)
+    }
+
+    private func record(_ session: Session) throws -> Record {
+        let bytes = try JSONEncoder().encode(session.user)
+        guard let sealed = try AES.GCM.seal(bytes, using: session.key).combined else { throw ProfileIssue.storage }
+        return Record(salt: session.salt, sealed: sealed)
+    }
+
+    func create(name: String, pin: String, approval: Approval?) throws -> Session {
+        var bytes = [UInt8](repeating: 0, count: 16)
+        guard SecRandomCopyBytes(kSecRandomDefault, 16, &bytes) == errSecSuccess else { throw ProfileIssue.storage }
+        let salt = Data(bytes)
+        let session = Session(user: UserProfile(name: name, approval: approval),
+                              key: try derive(pin, salt: salt), salt: salt)
+        try save(record(session), create: true)
+        return session
+    }
+
+    func unlock(_ pin: String) throws -> Session {
+        guard var stored = try read() else { throw ProfileIssue.storage }
+        let delay = stored.nextAttempt.timeIntervalSinceNow
+        if delay > 0 { throw ProfileIssue.wait(Int(min(3600, ceil(delay)))) }
+        // Persist before trying the PIN. Terminating the app cannot reset the counter.
+        stored.attempts = min(12, stored.attempts + 1)
+        if stored.attempts >= 3 {
+            stored.nextAttempt = Date(timeIntervalSinceNow: min(3600, 5 * pow(2, Double(stored.attempts - 3))))
+        }
+        try save(stored)
+        let key = try derive(pin, salt: stored.salt)
+        let box = try AES.GCM.SealedBox(combined: stored.sealed)
+        guard let bytes = try? AES.GCM.open(box, using: key) else { throw ProfileIssue.wrong }
+        let user = try JSONDecoder().decode(UserProfile.self, from: bytes)
+        try save(Record(salt: stored.salt, sealed: stored.sealed))
+        return Session(user: user, key: key, salt: stored.salt)
+    }
+
+    func approve(_ authenticated: Session, approval: Approval) throws -> Session {
+        guard try read()?.salt == authenticated.salt else { throw ProfileIssue.storage }
+        var session = authenticated
+        session.user.approval = approval
+        try save(record(session))
+        return session
+    }
+}
