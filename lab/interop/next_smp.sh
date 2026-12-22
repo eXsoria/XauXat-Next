@@ -44,5 +44,5 @@ python3 -m venv "$tmp/env"
 sudo unshare --net --pid --fork --kill-child -- bash -ec '
   ip link set lo up
   exec setpriv --reuid "$1" --regid "$2" --clear-groups --no-new-privs env -i PATH=/usr/bin:/bin LANG=C.UTF-8 HOME="$3" \
-      timeout "$6" "$3/env/bin/python" -I -B -u "$5" "$3" "$4" "$7"
-' run "$(id -u)" "$(id -g)" "$tmp" "$library" "$script" "$duration" "${3:-}"
+      timeout "$6" "$3/env/bin/python" -I -B -u "$5" "$3" "$4" "$7" "$8"
+' run "$(id -u)" "$(id -g)" "$tmp" "$library" "$script" "$duration" "${3:-}" "${reference:-}"

@@ -96,7 +96,7 @@ async def exercise_offline(peer, device, target):
     print("Queued, accepted and delivered across restarts, one Unicode item on each side OK")
 
 
-async def run(root, library, short):
+async def run(root, library, short, reference):
     if not __debug__ or os.getuid() == 0 or {n for _, n in socket.if_nameindex()} != {"lo"}:
         raise RuntimeError
     with ExitStack() as stack:
@@ -126,6 +126,19 @@ async def run(root, library, short):
             flags = parse_qs(params["e2e"][0])
             print("Short available", bool(links.get("connShortLink")), "KEM", "kem_key" in flags,
                   "client data", "data" in params, "queues", len(params["smp"][0].split(";")))
+            if not short and reference == "7.0.2":
+                # The legacy full link omits the hybrid offer. Require refusal
+                # before pairing, then explicitly use the short form of the
+                # same one-time invitation. Never downgrade a session.
+                assert "kem_key" not in flags
+                b.call("join", link=full, name="Porto", expect=-1)
+                b.close()
+                b.open()
+                b.call("snapshot", expect=-4)
+                print("Legacy full invitation without KEM refused, no contact persisted")
+                short = True
+            elif not short:
+                assert "kem_key" in flags
             link = links["connShortLink"] if short else full
             parsed = urlsplit(link)
             print("shape", parsed.hostname == server.host, parsed.port, len(parsed.path),
@@ -184,7 +197,7 @@ async def run(root, library, short):
 
 if __name__ == "__main__":
     try:
-        asyncio.run(asyncio.wait_for(run(Path(sys.argv[1]), sys.argv[2], sys.argv[3] == "short"), 135))
+        asyncio.run(asyncio.wait_for(run(Path(sys.argv[1]), sys.argv[2], sys.argv[3] == "short", sys.argv[4]), 135))
     except Exception as e:
         print("Stopped", type(e).__name__, [(f.name, f.lineno) for f in traceback.extract_tb(e.__traceback__)[-5:]])
         if isinstance(e, AssertionError) and e.args and isinstance(e.args[0], tuple):
