@@ -578,3 +578,54 @@ impl Client {
         })
     }
 }
+
+#[cfg(test)]
+#[test]
+fn legacy_short_alias_requires_the_reviewed_onion_pin_and_port() {
+    // One public preset from Presets.hs 3d1abbb, test-only. Never dial it.
+    const HOST: &str = "smp8.simplex.im";
+    const ONION: &str = "beccx4yfxxbvyhqypaavemqurytl6hozr47wfc7uuecacjqdvwpw2xid.onion";
+    const PIN: &str = "0YuTwO05YJWS8rkjn9eLJDjQhFKvIYd8d4xG8X1blIU=";
+    let pin: [u8; 32] = URL_SAFE.decode(PIN).unwrap().try_into().unwrap();
+    let config = serde_json::json!({"enabled":true, "routers":[
+        {"onion":"a".repeat(56)+".onion","pin":URL_SAFE.encode([9;32]),"port":5223},
+        {"onion":ONION,"pin":PIN,"port":5223}
+    ]})
+    .to_string();
+    let reopen = || Client {
+        folder: PathBuf::new(),
+        key: Zeroizing::new([1; 32]),
+        scope: [2; 48],
+        ops: operators(config.as_bytes()).unwrap(),
+        gate: Default::default(),
+        io: Mutex::new(()),
+        send: Mutex::new(()),
+        inbox: Mutex::new(None),
+        closed: AtomicBool::new(false),
+    };
+    let id = URL_SAFE.encode([3; 24]);
+    let key = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode([4; 32]);
+    let uri = format!("https://{HOST}/i#{id}/{key}");
+    for link in [&uri, &format!("simplex:/i#{id}/{key}?h={HOST}")] {
+        let client = reopen();
+        let Invitation::Short(short) = invitation::parse(link, &client.known()).unwrap() else {
+            panic!()
+        };
+        assert_eq!(short.router.onion, ONION);
+        assert_eq!(short.router.fingerprint, pin);
+        assert_eq!(short.router.port, 5223);
+        assert_eq!(short.link_id, [3; 24]);
+        assert_eq!(short.link_key, [4; 32]);
+    }
+    assert!(invitation::parse(&uri, &[]).is_err());
+    let mut client = reopen();
+    assert!(invitation::parse(&format!("{uri}?c={key}"), &client.known()).is_err());
+    client.ops[1].r.fingerprint[0] ^= 1;
+    assert!(invitation::parse(&uri, &client.known()).is_err());
+    client.ops[1].r.fingerprint = pin;
+    client.ops[1].r.port = 443;
+    assert!(invitation::parse(&uri, &client.known()).is_err());
+    client.ops[1].r.port = 5223;
+    client.ops[1].r.onion = "b".repeat(56) + ".onion";
+    assert!(invitation::parse(&uri, &client.known()).is_err());
+}
