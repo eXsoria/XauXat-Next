@@ -98,3 +98,31 @@ fn receipt_batch_is_bounded_and_parsed_in_full() {
     extra.push(0);
     assert!(agent::decode_authenticated(&extra, None).is_err());
 }
+
+#[test]
+fn authenticated_controls_do_not_become_messages_or_receipts() {
+    fn decode(event: &str, params: &str) -> Result<agent::Incoming, agent::Error> {
+        let mut frame = agent::hello(None).unwrap().plaintext;
+        frame.pop();
+        frame.push(b'M');
+        frame.extend(format!(r#"{{"v":"1-19","event":"{event}","msgId":"QUFFQ0F3UUZCZ2NJQ1FvTA==","params":{params}}}"#).as_bytes());
+        agent::decode_authenticated(&frame, None)
+    }
+    let reaction = r#"{"msgId":"QUFFQ0F3UUZCZ2NJQ1FvTA==","reaction":{"type":"emoji","emoji":"👍"},"add":true}"#;
+    let profile = r#"{"profile":{"displayName":"Porto","fullName":""}}"#;
+    let probe = r#"{"probe":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="}"#;
+    for (event, params) in [
+        ("x.msg.react", reaction),
+        ("x.info", profile),
+        ("x.info.probe", probe),
+    ] {
+        assert!(matches!(
+            decode(event, params).unwrap().content,
+            Content::Control
+        ));
+        assert!(decode(event, "{}").is_err());
+    }
+    assert!(decode("x.info.probe", r#"{"probe":"AA=="}"#).is_err());
+    assert!(decode("x.msg.react", profile).is_err());
+    assert!(decode("x.msg.new", reaction).is_err());
+}

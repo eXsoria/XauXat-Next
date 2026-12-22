@@ -275,7 +275,10 @@ impl Stored {
                 put(&mut out, link.as_bytes())?;
             }
             Stage::Joining(joining, target) => {
-                out.push(b'J');
+                out.push(match joining.wire {
+                    crate::contact::Wire::V7 => b'7',
+                    crate::contact::Wire::V8 => b'J',
+                });
                 joining
                     .session
                     .as_ref()
@@ -330,17 +333,23 @@ impl Stored {
                 let link = string(&mut d, LINK_BOUND)?;
                 Stage::Inviting(Box::new(Invite(Some(offer))), link)
             }
-            [b'J']
-                if received.is_none()
-                    && (packet.is_empty()
-                        || (packet.len() == JOIN_SIZE
-                            && packet.starts_with(crate::contact::JOIN))) =>
-            {
+            [tag @ (b'J' | b'7')] if received.is_none() => {
+                let wire = if tag == b'7' {
+                    crate::contact::Wire::V7
+                } else {
+                    crate::contact::Wire::V8
+                };
+                if !packet.is_empty()
+                    && (packet.len() != JOIN_SIZE || !packet.starts_with(wire.join()))
+                {
+                    return Err(Failure::Invalid);
+                }
                 let session = Session::restore_joining(&mut d).map_err(|_| Failure::Invalid)?;
                 let sent = reference(&mut d)?;
                 let target = read_queue(&mut d)?;
                 Stage::Joining(
                     Box::new(Joining {
+                        wire,
                         session: Some(session),
                         sent,
                     }),

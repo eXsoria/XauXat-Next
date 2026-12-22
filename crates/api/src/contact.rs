@@ -24,7 +24,33 @@ pub enum Error {
 type Result<T> = std::result::Result<T, Error>;
 const JOIN: &[u8] = b"\0\x08C1";
 const CONFIRM: &[u8] = b"\0\x08C0";
-const MESSAGE: &[u8] = b"\0\x08M";
+// Bind the outbound version to the invitation. Do not retry a rejected
+// packet with a different version. The 0.0.1 peer negotiates agent v7.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Wire {
+    V7,
+    V8,
+}
+impl Wire {
+    fn join(self) -> &'static [u8] {
+        match self {
+            Self::V7 => b"\0\x07C1",
+            Self::V8 => JOIN,
+        }
+    }
+    fn confirm(self) -> &'static [u8] {
+        match self {
+            Self::V7 => b"\0\x07C0",
+            Self::V8 => CONFIRM,
+        }
+    }
+    fn message(self) -> &'static [u8] {
+        match self {
+            Self::V7 => b"\0\x07M",
+            Self::V8 => b"\0\x08M",
+        }
+    }
+}
 const DER: &[u8] = &[0x30, 0x2a, 0x30, 5, 6, 3, 0x2b, 0x65, 0x6e, 3, 0x21, 0];
 
 fn check_shape(q: &Queue) -> Result<()> {
@@ -165,6 +191,7 @@ fn read_duplex(data: &[u8], known: &[KnownRouter<'_>]) -> Result<(Queue, String)
 
 pub struct Invite(Option<Offer>);
 pub struct Joining {
+    wire: Wire,
     session: Option<Session>,
     sent: Reference,
 }
@@ -175,6 +202,7 @@ pub struct Accepted {
     name: String,
 }
 pub struct Contact {
+    wire: Wire,
     session: Session,
     sent: Reference,
     received: Reference,
@@ -238,7 +266,12 @@ impl Joining {
         else {
             return Err(Error::Unsupported);
         };
-        if full.agent_version != 8 || full.queues.len() != 1 || full.client_data.is_some() {
+        let wire = match full.agent_version {
+            7 => Wire::V7,
+            8 => Wire::V8,
+            _ => return Err(Error::Unsupported),
+        };
+        if full.queues.len() != 1 || full.client_data.is_some() {
             return Err(Error::Unsupported);
         }
         let target = full.queues.pop().ok_or(Error::Invalid)?;
@@ -252,7 +285,7 @@ impl Joining {
         let (parameters, mut session) = Proposal::from_invitation(&full)
             .and_then(|p| p.join())
             .map_err(|_| Error::Encryption)?;
-        let mut bytes = JOIN.to_vec();
+        let mut bytes = wire.join().to_vec();
         bytes.extend(parameters);
         bytes.extend(
             session
@@ -261,6 +294,7 @@ impl Joining {
         );
         Ok((
             Self {
+                wire,
                 session: Some(session),
                 sent: first(&info)?,
             },
@@ -273,7 +307,9 @@ impl Joining {
         let (name, received) = session
             .open_checked(
                 Body::Confirmation,
-                bytes.strip_prefix(CONFIRM).ok_or(Error::Invalid)?,
+                bytes
+                    .strip_prefix(self.wire.confirm())
+                    .ok_or(Error::Invalid)?,
                 None,
                 |plain| {
                     let invalid = || crate::private_session::Error::Invalid;
@@ -284,6 +320,7 @@ impl Joining {
             )
             .map_err(|_| Error::Encryption)?;
         Ok(Contact {
+            wire: self.wire,
             session: self.session.take().ok_or(Error::Sequence)?,
             sent: self.sent,
             received,
@@ -312,6 +349,7 @@ impl Accepted {
         );
         Ok((
             Contact {
+                wire: Wire::V8,
                 session: self.session.take().ok_or(Error::Sequence)?,
                 sent: first(&info)?,
                 received: self.received,
@@ -335,7 +373,7 @@ impl Contact {
         &self.name
     }
     fn seal(&mut self, out: agent::Outgoing) -> Result<(Reference, Vec<u8>)> {
-        let mut bytes = MESSAGE.to_vec();
+        let mut bytes = self.wire.message().to_vec();
         bytes.extend(
             self.session
                 .seal(Body::Message, &out.plaintext)
@@ -354,7 +392,9 @@ impl Contact {
     /// Use a staged state. Discard the stage on errors and commit the new
     /// session with its history before sending an ACK or a delivery receipt.
     pub fn receive(&mut self, bytes: &[u8]) -> Result<agent::Incoming> {
-        let sealed = bytes.strip_prefix(MESSAGE).ok_or(Error::Invalid)?;
+        let sealed = bytes
+            .strip_prefix(self.wire.message())
+            .ok_or(Error::Invalid)?;
         let plain = self
             .session
             .open(Body::Message, sealed)

@@ -56,6 +56,13 @@ impl Pending {
     }
 }
 impl Route {
+    pub(crate) fn resolve(
+        &self,
+        session: &Session,
+        link: &crate::smp::queue::link::Claim<'_>,
+    ) -> Result<Transfer> {
+        link.forward(&self.0, session, seal).map(Transfer)
+    }
     pub fn secure(&self, session: &Session, sender: &Sender) -> Result<Transfer> {
         sender.secure(&self.0, session, seal).map(Transfer)
     }
@@ -74,6 +81,15 @@ impl Route {
     }
 }
 impl Transfer {
+    pub(crate) fn finish_link(
+        self,
+        session: &Session,
+        response: &Response<'_>,
+        claim: crate::smp::queue::link::Claim<'_>,
+    ) -> Result<(xauxat_domain::invitation::Full, Sender)> {
+        self.0
+            .finish_with(session, response, open, |event| claim.accept(event))
+    }
     pub fn request(&self) -> &Request {
         self.0.request()
     }
