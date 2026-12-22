@@ -62,10 +62,20 @@
       defaultConfigurationIsVisible = 0;
       defaultConfigurationName = Release;
     };
+    B00000000000000000000014 = {
+      isa = PBXFileReference;
+      lastKnownFileType = sourcecode.swift;
+      path = Tests/LegacyInvite/Sender.swift;
+      sourceTree = "<group>";
+    };
+    B00000000000000000000015 = {
+      isa = PBXBuildFile;
+      fileRef = B00000000000000000000014;
+    };
     B0000000000000000000000E = {
       isa = PBXSourcesBuildPhase;
       buildActionMask = 2147483647;
-      files = ();
+      files = (B00000000000000000000015, );
       runOnlyForDeploymentPostprocessing = 0;
     };
     B0000000000000000000000F = {
@@ -131,7 +141,7 @@
     };
     A00000000000000000000002 = {
       isa = PBXGroup;
-      children = (B0000000000000000000000B, A0000000000000000000000B, A00000000000000000000015, A00000000000000000000003, A0000000000000000000001F, );
+      children = (B0000000000000000000000B, B00000000000000000000014, A0000000000000000000000B, A00000000000000000000015, A00000000000000000000003, A0000000000000000000001F, );
       sourceTree = "<group>";
     };
     A00000000000000000000003 = {

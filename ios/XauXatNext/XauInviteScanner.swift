@@ -243,7 +243,7 @@ struct XauInviteReader: View {
 
     // NSItemProvider may call back on a worker queue. Keep decoding out
     // of the view's actor and only hand the result back to the main actor.
-    private nonisolated static func load(
+    nonisolated static func load(
         _ provider: NSItemProvider,
         completion: @escaping @MainActor @Sendable (Result<String, XauInviteQR.Failure>) -> Void
     ) -> Progress {
