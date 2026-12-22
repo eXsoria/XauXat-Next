@@ -354,6 +354,10 @@ struct XauXatWelcomeView: View {
                     }
                     .fixedSize(horizontal: false, vertical: true)
                     XauNotificationChoices(off: notificationsOff) { notificationsOff = true }
+                    Text("As notificações imediatas e periódicas requerem a aceitação do aviso de privacidade e a permissão do iOS. Com as notificações desativadas, abre o XauXat para ver as mensagens.")
+                        .font(.system(size: 13))
+                        .foregroundStyle(palette.muted)
+                        .fixedSize(horizontal: false, vertical: true)
                     Text("As notificações push estão indisponíveis nesta versão. Escolhe «Desativado» para continuar.")
                         .font(.system(size: 13))
                         .foregroundStyle(palette.muted)

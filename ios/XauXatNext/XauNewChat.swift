@@ -53,6 +53,7 @@ struct XauNewChat: View {
     private enum Section: Hashable { case menu, connect, scan, create }
     @State private var section: Section
     @State private var unavailable = false
+    @State private var help = false
     @State private var candidate: String?
     @State private var issue: String?
     @State private var abandon = false
@@ -110,6 +111,13 @@ struct XauNewChat: View {
             .navigationTitle(section == .scan && candidate == nil && chat.snapshot == nil ? "Ler código QR" : "Nova conversa")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
+                ToolbarItem(placement: .navigationBarLeading) {
+                    if section != .menu || chat.snapshot?.phase == .inviting {
+                        Button { help = true } label: { Image(systemName: "info.circle") }
+                            .accessibilityLabel("Sobre os convites")
+                            .accessibilityIdentifier("invite.info")
+                    }
+                }
                 ToolbarItem(placement: .navigationBarTrailing) {
                     Button { dismiss() } label: { Image(systemName: "xmark") }
                         .accessibilityLabel("Fechar")
@@ -119,6 +127,7 @@ struct XauNewChat: View {
         .navigationViewStyle(.stack)
         .tint(palette.ink)
         .interactiveDismissDisabled(chat.busy)
+        .sheet(isPresented: $help) { XauInviteHelp() }
         .xauUnavailable($unavailable)
         .overlay { if scene != .active { palette.background.ignoresSafeArea() } }
         .onChange(of: chat.snapshot?.phase) { phase in
@@ -184,7 +193,7 @@ struct XauNewChat: View {
             .disabled(chat.busy)
             .padding()
             if section != .create {
-                XauInviteReader(startsCamera: section == .scan) { raw in
+                XauInviteReader(startsCamera: section == .scan, suspended: help) { raw in
                     if checked(raw) != nil { candidate = raw }
                 }
             } else {
@@ -199,13 +208,29 @@ struct XauNewChat: View {
                 }
             }
         }
+        .simultaneousGesture(
+            DragGesture(minimumDistance: 20).onEnded { value in
+                guard !help, !chat.busy, abs(value.translation.height) <= 30 else { return }
+                if value.translation.width < -20 && section == .create { section = .scan }
+                if value.translation.width > 20 && section != .create { section = .create }
+            }
+        )
         .background((scheme == .dark ? Color(white: 29 / 255) : palette.background).ignoresSafeArea())
     }
 
     @ViewBuilder private func pending(_ thread: PairedSnapshot) -> some View {
         switch thread.phase {
         case .inviting:
-            XauInviteCode(link: thread.link)
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Partilha este código QR de utilização única")
+                    .font(.footnote).foregroundStyle(palette.muted).textCase(.uppercase)
+                XauInviteCode(link: thread.link)
+                    .padding()
+                    .background(Color(uiColor: .secondarySystemGroupedBackground),
+                                in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                Text("Toca no código QR para partilhar a imagem em privado. Também podes mostrá-lo pessoalmente ou numa videochamada.")
+                    .font(.footnote).foregroundStyle(palette.muted)
+            }
             Button("Copiar link") {
                 UIPasteboard.general.setItems([["public.utf8-plain-text": thread.link]],
                     options: [.localOnly: true, .expirationDate: Date().addingTimeInterval(300)])

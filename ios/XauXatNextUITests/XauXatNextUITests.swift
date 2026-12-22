@@ -29,24 +29,6 @@ final class XauXatNextUITests: XCTestCase {
             enterPIN("profile.pin")
             tap("profile.unlock")
         }
-        app.launch()
-        if app.buttons["onboarding.start"].waitForExistence(timeout: 6) {
-            tap("onboarding.start")
-            let field = app.textFields["onboarding.name"]
-            XCTAssertTrue(field.waitForExistence(timeout: 8))
-            field.tap()
-            field.typeText("Lima")
-            tap("onboarding.continue")
-            enterPIN("onboarding.pin")
-            tap("onboarding.pinContinue")
-            tap("onboarding.off")
-            tap("onboarding.finish")
-        } else {
-            unlock()
-        }
-        XCTAssertTrue(app.staticTexts["Ainda não tens conversas."].waitForExistence(timeout: 12))
-        XCTAssertFalse(app.staticTexts["Demonstração local"].exists)
-        XCTAssertTrue(app.buttons["Ler código QR"].exists)
         func capture(_ name: String) {
             let shot = XCTAttachment(screenshot: app.screenshot())
             shot.name = name
@@ -59,6 +41,27 @@ final class XauXatNextUITests: XCTestCase {
             XCTAssertTrue(alert.waitForExistence(timeout: 10), id)
             alert.buttons["OK"].tap()
         }
+        app.launch()
+        if app.buttons["onboarding.start"].waitForExistence(timeout: 6) {
+            capture("Boas-vindas")
+            tap("onboarding.start")
+            let field = app.textFields["onboarding.name"]
+            XCTAssertTrue(field.waitForExistence(timeout: 8))
+            field.tap()
+            field.typeText("Lima")
+            tap("onboarding.continue")
+            enterPIN("onboarding.pin")
+            tap("onboarding.pinContinue")
+            checkUnavailable("notifications.instant")
+            capture("Notificações")
+            tap("onboarding.off")
+            tap("onboarding.finish")
+        } else {
+            unlock()
+        }
+        XCTAssertTrue(app.staticTexts["Ainda não tens conversas."].waitForExistence(timeout: 12))
+        XCTAssertFalse(app.staticTexts["Demonstração local"].exists)
+        XCTAssertTrue(app.buttons["Ler código QR"].exists)
         capture("Conversas")
         tap("Nova conversa")
         XCTAssertTrue(app.buttons["contact.scan"].waitForExistence(timeout: 8))
@@ -74,6 +77,10 @@ final class XauXatNextUITests: XCTestCase {
         tap("people.privateQR")
         XCTAssertTrue(app.buttons["invite.expiry"].waitForExistence(timeout: 8))
         capture("Convite")
+        tap("invite.info")
+        XCTAssertTrue(app.buttons["invite.info.close"].waitForExistence(timeout: 10))
+        capture("Ajuda QR")
+        tap("invite.info.close")
         checkUnavailable("invite.expiry")
         tap("Fechar")
         tap("Iniciar conversa")

@@ -3,7 +3,7 @@
 
 import SwiftUI
 
-// XauXatHomeView.swift · iniciais do contacto.
+// XauXatHomeView.swift · imagem predefinida para contactos sem fotografia.
 struct XauXatAvatar: View {
     @Environment(\.colorScheme) private var colorScheme
     let name: String
@@ -11,11 +11,10 @@ struct XauXatAvatar: View {
 
     var body: some View {
         let palette = XauXatPalette(colorScheme)
-        Text(name.split(separator: " ").prefix(2).compactMap { $0.first }.map { String($0) }.joined())
-            .font(.system(size: size * 0.36, weight: .semibold))
-            .foregroundStyle(palette.ink)
+        Image(systemName: "person.crop.circle.fill")
+            .resizable().scaledToFit()
+            .foregroundStyle(palette.raised)
             .frame(width: size, height: size)
-            .background(palette.raised, in: Circle())
             .accessibilityHidden(true)
     }
 }

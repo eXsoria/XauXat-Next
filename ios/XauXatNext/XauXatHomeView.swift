@@ -129,6 +129,18 @@ private struct XauThreadList: View {
     @State private var selection: Set<UUID>?
     @State private var unavailable = false
 
+    private var relayIssue: Bool {
+        page != .contacts && directory.sessions.contains {
+            $0.stage == .ready && $0.snapshot != nil && ($0.receivingIssue || $0.sendingIssue)
+        }
+    }
+
+    private var connecting: Bool {
+        page != .contacts && directory.sessions.contains {
+            $0.stage == .ready && $0.snapshot != nil && !$0.connected
+        }
+    }
+
     var body: some View {
         let visible = entries(page)
         let eligible = visible.filter { $0.snapshot?.phase == .active }.map(\.subscriptionID)
@@ -141,8 +153,11 @@ private struct XauThreadList: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, 22)
                 .padding(.top, 4)
-                .padding(.bottom, searching ? 18 : 6)
+                .padding(.bottom, searching || relayIssue || connecting ? 18 : 6)
             if page == .chats { selectionBar(eligible) }
+            if relayIssue || connecting {
+                relayNotice.padding(.horizontal, 22).padding(.bottom, 12)
+            }
             if searching {
                 searchBar.transition(.move(edge: .top).combined(with: .opacity))
             }
@@ -212,6 +227,39 @@ private struct XauThreadList: View {
         default:
             XauXatEmptyState(palette: palette, title: "Ainda não tens conversas.",
                              subtitle: "O teu espaço privado começa aqui.", action: create)
+        }
+    }
+
+    @ViewBuilder private var relayNotice: some View {
+        if relayIssue {
+            HStack(alignment: .top, spacing: 10) {
+                Image(systemName: "exclamationmark.triangle")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(palette.ink)
+                    .padding(.top, 1)
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("A restabelecer a ligação aos servidores")
+                        .font(.system(size: 14, weight: .semibold)).foregroundStyle(palette.ink)
+                    Text("As mensagens podem chegar com atraso. Mantém o XauXat aberto durante a ligação.")
+                        .font(.system(size: 13)).foregroundStyle(palette.muted)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 12)
+            .background(palette.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier("xauxat.relayNotice.unstable")
+        } else {
+            HStack(spacing: 8) {
+                ProgressView().controlSize(.small).tint(palette.muted)
+                Text("A ligar ao Tor…").font(.system(size: 13)).foregroundStyle(palette.muted)
+                Spacer(minLength: 0)
+            }
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier("xauxat.relayNotice.connecting")
         }
     }
 

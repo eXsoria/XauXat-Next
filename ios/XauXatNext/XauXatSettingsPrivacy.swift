@@ -122,9 +122,16 @@ struct XauSettingsNotifications: View {
         XauXatSettingsPage(spacing: 0) {
             XauXatSectionTitle("ENTREGA", palette: XauXatPalette(scheme))
             XauNotificationChoices(off: true)
-            XauXatSettingsFooter {
-                Text("As notificações estão desativadas por predefinição. Abre o XauXat para receber mensagens.")
+            VStack(alignment: .leading, spacing: 10) {
+                Text("As notificações estão desativadas por predefinição. A ativação utiliza o serviço de notificações push da Apple, mesmo com o conteúdo das mensagens cifrado.")
+                Text("As notificações estão desativadas. Abre o XauXat para receber mensagens.")
             }
+            .font(.system(size: 11))
+            .foregroundStyle(XauXatPalette(scheme).muted)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 5)
+            .padding(.top, 18)
         }
         .navigationBarHidden(false)
         .navigationTitle("Notificações")
