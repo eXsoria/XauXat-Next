@@ -42,6 +42,20 @@ async def set_large_profile(peer):
     print("Large reference profile accepted", len(image))
 
 
+async def wait_for_large_reply(peer):
+    while True:
+        event = await peer.receive()
+        if event.get("type") == "contactConnected":
+            return
+        if event.get("type") == "contactConnecting":
+            print("Reference received the request")
+        if event.get("type") in ("chatError", "chatCmdError"):
+            details = json.dumps(event).lower()
+            if "large" in details or "too big" in details:
+                raise RuntimeError("Reference rejected oversized connection information")
+            print("Reference reported an error while replying")
+
+
 async def reference_status(peer, target, text, direction, expected):
     """Read persisted items by contact. Never log the body or the API reply."""
     for _ in range(60):
@@ -216,7 +230,7 @@ async def run(root, library, invitation, reference):
             if invitation == "short-avatar":
                 # The sender-secured reply queue lets the reference report
                 # its own delivery before the joining side reopens the inbox.
-                await asyncio.wait_for(expect(a, "contactConnected"), timeout=15)
+                await asyncio.wait_for(wait_for_large_reply(a), timeout=15)
                 print("Reference accepted the reply with a large profile")
             for _ in range(5):
                 b.call("poll")
