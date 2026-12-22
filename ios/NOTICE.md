@@ -52,7 +52,7 @@ Antes da assinatura, [a fase de compilação](build-engine.sh) instala na raiz d
 
 | Ficheiro | Conteúdo |
 |---|---|
-| `RustNotices.txt` | 91 pacotes externos do grafo iOS de `xauxat-api/direct`, incluindo ferramentas de compilação. Referências numeradas para os textos completos de cada pacote, a licença do OpenSSL 4.1.0 fornecido pelo pacote `openssl-src` e as licenças MIT e Apache da biblioteca padrão |
+| `RustNotices.txt` | 93 pacotes externos do grafo iOS de `xauxat-api/direct`, incluindo ferramentas de compilação. Referências numeradas para os textos completos de cada pacote, a licença do OpenSSL 4.1.0 fornecido pelo pacote `openssl-src` e as licenças MIT e Apache da biblioteca padrão |
 | `RustLibraryNotices.html` | Avisos da biblioteca padrão fornecidos com o compilador Rust 1.100.1 |
 | `XauXatLicense.txt` | Cópia da licença do código da aplicação |
 
