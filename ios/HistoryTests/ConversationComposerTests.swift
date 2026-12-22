@@ -6,10 +6,10 @@ import XCTest
 // have no PairedConversation, contact, device permissions or network access.
 private struct EditorSample: View {
     @FocusState private var focused: Bool
-    let draft: String
+    @State var draft: String
 
     var body: some View {
-        XauConversationComposer(draft: .constant(draft), focus: $focused, canSend: !draft.isEmpty,
+        XauConversationComposer(draft: $draft, focus: $focused, canSend: !draft.isEmpty,
                                 submit: { XCTFail("Unexpected submit") },
                                 unavailable: { XCTFail("Unexpected menu action") })
     }
@@ -51,6 +51,35 @@ final class ConversationComposerTests: XCTestCase {
             XCTAssertGreaterThan(long.height, 100)
             XCTAssertLessThanOrEqual(long.height, 360 + 8 + 1)
         }
+    }
+
+    @MainActor
+    func testMultilineEditorFitsAboveKeyboardWithLargeType() async throws {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        defer { window.isHidden = true }
+        let size = CGSize(width: 320, height: 220)
+        let host = UIHostingController(rootView: EditorSample(draft: paragraphs)
+            .environment(\.sizeCategory, .accessibilityLarge)
+            .ignoresSafeArea())
+        if #available(iOS 16, *) {
+            let fit = host.sizeThatFits(in: size)
+            XCTAssertLessThanOrEqual(fit.width, size.width + 1)
+            XCTAssertGreaterThan(fit.height, 100)
+            XCTAssertLessThanOrEqual(fit.height, size.height + 1)
+        }
+        window.rootViewController = host
+        window.isHidden = false
+        window.frame = CGRect(origin: .zero, size: size)
+        window.layoutIfNeeded()
+        await Task.yield()
+        let image = UIGraphicsImageRenderer(size: size).image { _ in
+            window.drawHierarchy(in: CGRect(origin: .zero, size: size), afterScreenUpdates: true)
+        }
+        let shot = XCTAttachment(image: image)
+        shot.name = "Conversation-keyboard-large-text"
+        shot.lifetime = .keepAlways
+        add(shot)
     }
 
     @MainActor
