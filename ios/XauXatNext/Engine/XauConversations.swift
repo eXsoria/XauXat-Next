@@ -19,7 +19,15 @@ enum XauContactSlots {
                 guard pair.count == 2, pair[0].removingPercentEncoding == "smp",
                       let address = pair[1].removingPercentEncoding,
                       address.hasPrefix("smp://") else { continue }
-                return String(address.prefix { $0 != "#" })
+                // All full queues carry the operator pin and sender ID.
+                // Host aliases, default port and trailing slash are not identity.
+                let components = address.dropFirst(6).prefix { $0 != "#" }
+                    .split(separator: "/", omittingEmptySubsequences: true)
+                guard components.count == 2, let separator = components[0].firstIndex(of: "@") else { continue }
+                let pin = components[0][..<separator].prefix { $0 != "=" }
+                let sender = components[1].prefix { $0 != "=" }
+                guard !pin.isEmpty, !sender.isEmpty else { continue }
+                return String(pin) + "/" + String(sender)
             }
             return nil
         }

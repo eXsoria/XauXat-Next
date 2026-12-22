@@ -179,12 +179,13 @@ final class PairedConversationTests: XCTestCase {
     }
 
     func testSelfInviteIsNotAnotherContact() throws {
-        let own = "simplex:/invitation#/?v=8&smp=smp%3A%2F%2Fserver.invalid%2Fa%23%2F%3Fv%3D4&e2e=test"
-        let alias = "https://simplex.chat/invitation#/?smp=smp%3A%2F%2Fserver.invalid%2Fa%23%2F%3Fv%3D4&v=8"
+        let own = "simplex:/invitation#/?v=8&smp=smp%3A%2F%2Fpin%3D%40server.invalid%3A5223%2Fa%23%2F%3Fv%3D4&e2e=test"
+        let alias = "https://simplex.chat/invitation#/?smp=smp%3A%2F%2Fpin%40SERVER.invalid%2Fa%2F%23%2F%3Fv%3D4&v=8"
         let other = own.replacingOccurrences(of: "%2Fa%", with: "%2Fb%")
         XCTAssertTrue(XauContactSlots.owns(own, pending: [other, own]))
         XCTAssertTrue(XauContactSlots.owns(alias, pending: [own]))
         XCTAssertFalse(XauContactSlots.owns(other, pending: [own]))
+        XCTAssertFalse(XauContactSlots.owns(own.replacingOccurrences(of: "pin%", with: "other%"), pending: [own]))
         XCTAssertFalse(XauContactSlots.owns(own, pending: []))
     }
 
