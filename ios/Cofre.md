@@ -28,4 +28,6 @@ O percurso de [#30](https://github.com/eXsoria/XauXat-Next/issues/30) usa o mesm
 3. Abrir o cofre em cada dispositivo e trocar notas. Fechar, reabrir e confirmar o pedido do PIN. A lista de grupos e as conversas diretas ficam sem prévias destas notas.
 4. No dispositivo do proprietário, remover um membro ou encerrar o cofre. Um membro pode sair. A remoção interrompe a partilha futura e preserva as cópias que os participantes já receberam.
 
-Este percurso inclui notas de texto de até 12 000 bytes. Os anexos partilhados, a edição e a eliminação de notas partilhadas ficam para uma fase posterior. O [teste do modelo](HistoryTests/SharedVaultTests.swift) cobre separação das filas, consentimento e limites das notas.
+Este percurso inclui notas de texto de até 12 000 bytes e anexos comuns até 8 MiB em instalações com XFTP configurado. Depois do PIN, tocar em **+**, selecionar uma fotografia, vídeo ou documento e confirmar o cofre e a legenda antes do envio. O destinatário toca no anexo para o obter. Fechar o cofre interrompe a transferência em curso. Ao reabrir, a apresentação pede uma nova autorização.
+
+A edição e a eliminação de notas partilhadas continuam desativadas. O [teste do modelo](HistoryTests/SharedVaultTests.swift) cobre separação das filas, consentimento e limites das notas.

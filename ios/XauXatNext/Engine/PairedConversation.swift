@@ -315,6 +315,7 @@ final class PairedConversation: NSObject, ObservableObject {
     private var currentIdentity: DirectIdentity?
     private var aliasPermit: ContactAlias.Permit?
     private var verificationPermit: ContactAlias.Permit?
+    private var preferencesPermit: ProfilePermit?
     private var forwardPermit: ForwardPermit?
     private var sharePermit: ProfilePermit?
     private var codeWrite: (route: UUID, permit: ProfilePermit)?
@@ -334,6 +335,7 @@ final class PairedConversation: NSObject, ObservableObject {
         if value.hides(number: localNumber, identity: currentIdentity) {
             aliasPermit?.revoke()
             verificationPermit?.revoke()
+            preferencesPermit?.revoke()
             forwardPermit?.revoke()
             sharePermit?.revoke()
             codeWrite?.permit.revoke()
@@ -426,6 +428,7 @@ final class PairedConversation: NSObject, ObservableObject {
         if liveWriting?.route == route { pauseLive() }
         if codeWrite?.route == route { codeWrite?.permit.revoke() }
         cancelTimedReads(for: route)
+        preferencesPermit?.revoke()
         forwardPermit?.revoke()
         guard protection.route == route else { return }
         verificationPermit?.revoke()
@@ -594,7 +597,8 @@ final class PairedConversation: NSObject, ObservableObject {
                 in session: ConversationBookmark, replyingTo selection: UUID?) async throws {
         guard !Task.isCancelled, bookmark === session, canAttach, let engine,
               let current = messages(for: route), current.phase == .active else { throw PairedFailure.closed }
-        guard replySession == selection else { throw PairedFailure.refused }
+        guard replySession == selection, file.kind != "voice" || current.preferences?.voice?.forUser != false
+        else { throw PairedFailure.refused }
         let reply = context.reply?.attachmentReference(in: current.rows)
         guard selection == nil || (reply != nil && file.single == nil) else { throw PairedFailure.refused }
         guard connected else { throw PairedFailure.network }
@@ -636,6 +640,8 @@ final class PairedConversation: NSObject, ObservableObject {
         try permit.check()
         guard !Task.isCancelled, envelope.kind != .text, let engine, canAttach, replySession == nil,
               codeFileOwner(for: route, in: session) == owner else { throw PairedFailure.closed }
+        guard envelope.kind != .audio || messages(for: route)?.preferences?.voice?.forUser != false
+        else { throw PairedFailure.refused }
         guard connected else { throw PairedFailure.network }
         busy = true
         notice = nil
@@ -1063,6 +1069,61 @@ final class PairedConversation: NSObject, ObservableObject {
         return view
     }
 
+    /// x.info carries the profile as well. A pending profile change must
+    /// finish on its own path before preferences can use the published bytes.
+    func preferenceProfile(in session: ConversationBookmark) -> [String: String]? {
+        guard let view = verificationView(in: session), view.preferences?.editable == true,
+              view.readyForProfileUpdate, !view.nameConfirmationRequired, !incognitoIssue, incognito == nil,
+              let account, let source = profileSource, let name = source.name,
+              let identity = currentIdentity, engine?.identity == identity,
+              let published = source.publication, ProfileName.same(published.name, name),
+              !published.destinations.contains(identity), !published.awaitingPreviousName.contains(identity)
+        else { return nil }
+        return published.command(for: account)
+    }
+
+    func savePreferences(_ edit: ContactPreferences.Edit, approved: [String: String],
+                         in session: ConversationBookmark) async throws {
+        guard !Task.isCancelled, canSelectMessage, let engine, let current = preferenceProfile(in: session),
+              ProfilePublication.authorized(current, approved: approved) else { throw PairedFailure.closed }
+        let request = try edit.command(current: verificationView(in: session)?.preferences, profile: current)
+        try await applyPreference(request, on: engine, publish: true)
+    }
+
+    func saveRetention(_ choice: ContactRetention.Choice, approved: ContactRetention,
+                       in session: ConversationBookmark) async throws {
+        guard !Task.isCancelled, canEraseMessage, !isArchived, let engine,
+              let scope = lockScope, scope.owner == profileSource?.slotID, account == scope.owner,
+              let view = messages(in: session), !view.chatDeleted, !view.contactDeleted
+        else { throw PairedFailure.closed }
+        let request = try approved.command(choice, current: view.localRetention)
+        try await applyPreference(request, on: engine, publish: false)
+    }
+
+    private func applyPreference(_ request: [String: String], on engine: PairedEngine, publish: Bool) async throws {
+        let permit = ProfilePermit()
+        preferencesPermit = permit
+        busy = true
+        defer {
+            if self.engine === engine, preferencesPermit === permit { preferencesPermit = nil; busy = false }
+        }
+        do {
+            try await withTaskCancellationHandler(operation: {
+                try await local.run {
+                    try permit.check()
+                    guard try engine.perform(request) == 0 else { throw PairedFailure.uncertain }
+                }
+            }, onCancel: { permit.revoke() })
+        } catch {
+            if self.engine === engine, (error as? PairedFailure) == .uncertain { fail(.uncertain) }
+            throw error
+        }
+        guard self.engine === engine, foreground else { return }
+        if publish { requestFlush = true }
+        do { try await refresh(engine) }
+        catch { if self.engine === engine { fail(.uncertain) } }
+    }
+
     func readVerification(in session: ConversationBookmark) async throws -> ContactVerification {
         guard !Task.isCancelled, let engine, verificationView(in: session) != nil else {
             throw ContactVerification.Issue.closed
@@ -1226,10 +1287,11 @@ final class PairedConversation: NSObject, ObservableObject {
         if !committed, session === bookmark { erasing = nil }
     }
 
-    func retract(_ selection: ConversationErasure, in session: ConversationBookmark) async {
+    func retract(_ selection: ConversationErasure, fullDelete: Bool, in session: ConversationBookmark) async {
         guard session === bookmark, foreground, canSelectMessage, !Task.isCancelled else { return }
-        guard let command = selection.retract(in: content?.rows ?? []) else {
-            notice = "Já não é possível marcar esta mensagem como eliminada."
+        guard fullDelete == (content?.preferences?.fullDelete?.forUser == true),
+              let command = selection.retract(in: content?.rows ?? [], fullDelete: fullDelete) else {
+            notice = "Confirma novamente a mensagem e a permissão de eliminação."
             return
         }
         erasing = .mark(selection.target)
@@ -1387,6 +1449,8 @@ final class PairedConversation: NSObject, ObservableObject {
         aliasPermit = nil
         verificationPermit?.revoke()
         verificationPermit = nil
+        preferencesPermit?.revoke()
+        preferencesPermit = nil
         forwardPermit?.revoke()
         forwardPermit = nil
         stopWorkers()
@@ -1868,13 +1932,17 @@ final class PairedConversation: NSObject, ObservableObject {
         liveWriting = nil
     }
 
-    func dispatchLive(_ action: ConversationLive.Action, session: UUID) async {
+    func dispatchLive(_ action: ConversationLive.Action, session: UUID, fullDelete: Bool = false) async {
         guard !Task.isCancelled, !busy, erasing == nil, var writing = liveWriting,
               writing.session == session, writing.bookmark === bookmark, !writing.finalising,
               let current = messages(for: writing.route), current.phase == .active else { return }
         let command: [String: String]
         do {
-            guard let next = try writing.command(action, rows: current.rows) else {
+            if action == .cancel && fullDelete != (current.preferences?.fullDelete?.forUser == true) {
+                notice = "A permissão de eliminação mudou. Volta a confirmar o cancelamento."
+                return
+            }
+            guard let next = try writing.command(action, rows: current.rows, fullDelete: fullDelete) else {
                 if action == .cancel { pauseLive() }
                 else { liveWriting = writing }
                 return
@@ -2020,7 +2088,7 @@ final class PairedConversation: NSObject, ObservableObject {
                 case "react": notice = "Já não é possível reagir a esta mensagem."
                 case "erase", "erase_marked": notice = "A mensagem mudou ou já não está disponível."
                 case "clear_history", "delete_chat": notice = ConversationClear.changed
-                case "retract": notice = "Já não é possível marcar esta mensagem como eliminada."
+                case "retract": notice = "Confirma novamente a mensagem e a permissão de eliminação."
                 case "enqueue": notice = "Verifica o tamanho da mensagem."
                 case "timed": notice = "Não foi possível enviar a mensagem temporária. Verifica o tamanho e a duração."
                 default: notice = "Confirma o nome e o convite."
@@ -2039,7 +2107,7 @@ final class PairedConversation: NSObject, ObservableObject {
                 case "react": notice = "Não foi possível guardar a reação."
                 case "erase", "erase_marked": notice = "Não foi possível eliminar a mensagem."
                 case "clear_history", "delete_chat": notice = ConversationClear.unavailable
-                case "retract": notice = "Não foi possível guardar a marcação."
+                case "retract": notice = "Não foi possível registar o pedido de eliminação."
                 default: notice = "O pedido foi recusado. Confirma o convite e o operador."
                 }
             default:

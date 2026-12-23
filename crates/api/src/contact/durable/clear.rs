@@ -28,6 +28,8 @@ pub struct DeleteSelection([u8; 32]);
 pub(crate) struct ContactSelection([u8; 32]);
 
 pub struct HistorySnapshot {
+    #[cfg(feature = "direct")]
+    pub(crate) retention: super::retention::View,
     pub rows: Vec<Row>,
     /// Local display preference, never passed to the chat protocol.
     pub local_alias: String,
@@ -117,6 +119,8 @@ impl Thread {
             let clear =
                 (ready && (!rows.is_empty() || !name_changes.is_empty())).then_some(selection);
             Ok(HistorySnapshot {
+                #[cfg(feature = "direct")]
+                retention: local.retention_view(l)?,
                 rows,
                 local_alias: std::mem::take(&mut s.local_alias),
                 name_changes,

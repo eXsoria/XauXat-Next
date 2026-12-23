@@ -53,11 +53,13 @@ struct ConversationErasure {
                 "direction": target.outgoing ? "sent" : "received", "expected": row.text]
     }
 
-    func retract(in rows: [Row], at now: Date = Date()) -> [String: String]? {
+    func retract(in rows: [Row], fullDelete: Bool = false, at now: Date = Date()) -> [String: String]? {
         guard target.outgoing, canMarkForEveryone(at: now),
               let row = rows.first(where: { $0.rowID == target }),
               Self.markDeadline(row) == deadline, let expected = command(in: rows)?["expected"] else { return nil }
-        return ["op": "retract", "id": target.bytes.base64EncodedString(), "expected": expected]
+        var request = ["op": "retract", "id": target.bytes.base64EncodedString(), "expected": expected]
+        if fullDelete { request["full_delete"] = "yes" }
+        return request
     }
 
     enum Pending: Equatable {

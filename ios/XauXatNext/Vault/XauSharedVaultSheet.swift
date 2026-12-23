@@ -56,7 +56,9 @@ private struct SharedVaultNotes: View {
     @State private var showingMembers = false
     @State private var confirmation: GroupResponse.Departure?
     @State private var visibleID: String?
-    @State private var unavailable = false
+    @State private var choosing = false
+    @State private var picker: XauAttachmentPicker.Request?
+    @State private var fileSheet: XauRoomFileSelection?
     @Namespace private var viewport
 
     private var room: SharedVault.Room? { vaults.room(gate.room) }
@@ -64,7 +66,8 @@ private struct SharedVaultNotes: View {
     private var active: Bool { gate.granted && gate.current(gate.request) && vaults.ready }
     private var waiting: Bool { saving || vaults.busy || !active }
     private var readTarget: String? {
-        guard !showingMembers, !waiting, confirmation == nil, !unavailable, (room?.unreadCount ?? 0) > 0 else { return nil }
+        guard !showingMembers, !waiting, confirmation == nil, !choosing, picker == nil, fileSheet == nil,
+              (room?.unreadCount ?? 0) > 0 else { return nil }
         return visibleID
     }
 
@@ -128,8 +131,67 @@ private struct SharedVaultNotes: View {
                 Text("Encerrar este cofre para todos os membros? As cópias que já receberam podem continuar nos seus dispositivos.")
             } else { Text("Deixar de receber novas notas deste cofre? Os outros membros mantêm as suas cópias.") }
         }
-        .xauUnavailable($unavailable)
-        .onDisappear { draft = ""; confirmation = nil; issue = nil }
+        .disabled(picker != nil)
+        .overlay {
+            if let picker {
+                XauAttachmentPicker(source: picker.source, multiple: true) { files in
+                    guard self.picker?.id == picker.id else { return }
+                    self.picker = nil
+                    guard !files.isEmpty, !waiting, room?.writable == true, groups.filesEnabled else { return }
+                    showFile(.send(files))
+                }
+                .id(picker.id)
+            }
+        }
+        .sheet(item: $fileSheet) { item in
+            XauRoomFileSheet(store: vaults, selection: item, recipient: room?.title ?? "Cofre partilhado",
+                             transfers: groups.files.transfers, current: { current(item) },
+                             upload: { file, caption in
+                guard current(item), case .send = item.action else { throw PairedFailure.closed }
+                do {
+                    try await vaults.sendFile(file, caption: caption, gate: gate, profile: profile)
+                } catch {
+                    if active, (error as? PairedFailure) == .uncertain {
+                        issue = attachmentIssue(error, sending: true)
+                    }
+                    throw error
+                }
+            }, download: { row in
+                guard current(item), case let .open(source) = item.action,
+                      source.sameRevision(as: row), let target = vaults.source(source, gate: gate)
+                else { throw PairedFailure.closed }
+                return try await vaults.openFile(target, gate: gate)
+            })
+        }
+        .onDisappear {
+            draft = ""
+            confirmation = nil
+            issue = nil
+            picker = nil
+            fileSheet = nil
+        }
+    }
+
+    private func showFile(_ action: XauRoomFileSelection.Action) {
+        guard !waiting, !vaults.failed, fileSheet == nil else { return }
+        guard groups.filesEnabled else {
+            issue = "As transferências de ficheiros estão indisponíveis nesta versão."
+            return
+        }
+        issue = nil
+        fileSheet = XauRoomFileSelection(owner: gate.scope.owner, room: .vault(gate.room),
+                                         session: gate.id, action: action)
+    }
+
+    private func current(_ item: XauRoomFileSelection) -> Bool {
+        guard active, !vaults.failed, fileSheet?.id == item.id, item.owner == profile.slotID,
+              item.session == gate.id, item.room == .vault(gate.room), groups.filesEnabled else { return false }
+        switch item.action {
+        case .send: return room?.writable == true
+        case .open(let row):
+            let source = SharedVault.FileSource(account: item.owner, room: gate.room, session: item.session, row: row)
+            return vaults.fileRow(source, gate: gate) != nil
+        }
     }
 
     private var notes: some View {
@@ -144,6 +206,11 @@ private struct SharedVaultNotes: View {
                                         .foregroundStyle(palette.selectedTab).lineLimit(1)
                                 }
                                 if row.hidden { Text("Nota indisponível").italic() }
+                                else if row.attachment != nil {
+                                    XauRoomFileBubble(row: row, enabled: groups.filesEnabled &&
+                                                      room?.phase.canReadFiles == true) { showFile(.open(row)) }
+                                        .disabled(waiting)
+                                }
                                 else if let value = row.normalText { Text(verbatim: value) }
                                 else { Text("Conteúdo protegido").italic() }
                                 HStack(spacing: 4) {
@@ -182,10 +249,23 @@ private struct SharedVaultNotes: View {
 
     private var composer: some View {
         HStack(spacing: 6) {
-            Button { unavailable = true } label: {
+            Button {
+                if groups.filesEnabled { choosing = true }
+                else { issue = "As transferências de ficheiros estão indisponíveis nesta versão." }
+            } label: {
                 Image(systemName: "plus").font(.title2).frame(width: 40, height: 44)
             }
             .accessibilityLabel("Adicionar ficheiro")
+            .accessibilityIdentifier("vault.shared.addFile")
+            .disabled(waiting)
+            .confirmationDialog("Adicionar ao cofre", isPresented: $choosing, titleVisibility: .visible) {
+                Button("Tirar fotografia") { picker = .init(source: .camera) }
+                Button("Escolher da fototeca") { picker = .init(source: .library) }
+                Button("Escolher vídeo") { picker = .init(source: .video) }
+                Button("Colar imagem") { picker = .init(source: .paste) }
+                Button("Escolher ficheiro") { picker = .init(source: .document) }
+                Button("Cancelar", role: .cancel) {}
+            }
             Group {
                 if #available(iOS 16, *) {
                     TextField("Nota", text: $draft, axis: .vertical).lineLimit(1...7)

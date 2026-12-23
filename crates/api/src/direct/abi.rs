@@ -184,6 +184,13 @@ struct CallExtra {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct RetentionRequest {
+    expected: String,
+    choice: RetentionChoice,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct HistoryRequest {
     expected: String,
 }
@@ -463,6 +470,8 @@ impl Profile {
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "lowercase")]
 enum Operation {
+    #[serde(rename = "smp_check")]
+    CheckSmp(LocalQueue),
     #[serde(rename = "group_invitations")]
     GroupInvitations(LocalQueue),
     #[serde(rename = "group_decline")]
@@ -481,6 +490,8 @@ enum Operation {
     Revoke(LocalQueue),
     #[serde(rename = "clear_history")]
     ClearHistory(HistoryRequest),
+    #[serde(rename = "local_retention")]
+    LocalRetention(RetentionRequest),
     #[serde(rename = "delete_chat")]
     DeleteChat(HistoryRequest),
     #[serde(rename = "delete_contact")]
@@ -617,7 +628,7 @@ pub unsafe extern "C" fn xau_v3_call(
         if c.group_root
             && !matches!(
                 tag.op,
-                "transfer_begin" | "transfer_progress" | "transfer_cancel"
+                "transfer_begin" | "transfer_progress" | "transfer_cancel" | "smp_check"
             )
         {
             if matches!(
@@ -779,6 +790,9 @@ pub unsafe extern "C" fn xau_v3_call(
             Operation::Block(_) => c.disconnect(Disconnect::BlockContact)?,
             Operation::Revoke(_) => c.revoke()?,
             Operation::ForgetContact(_) => c.forget_contact()?,
+            Operation::LocalRetention(request) => {
+                c.change_history(HistoryAction::Retention(request.choice), &request.expected)?
+            }
             Operation::ClearHistory(request) => {
                 c.change_history(HistoryAction::Clear, &request.expected)?
             }
@@ -910,6 +924,11 @@ pub unsafe extern "C" fn xau_v3_call(
                 c.live()?;
                 unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), output, bytes.len()) };
                 return Ok(bytes.len() as i64);
+            }
+            Operation::CheckSmp(_) => {
+                let router = &c.ops.first().ok_or(OFFLINE)?.r;
+                c.worker().check_smp(router).map_err(network)?;
+                c.live()?;
             }
             Operation::Flush => return c.transmit(None),
             Operation::Poll => c.poll()?,

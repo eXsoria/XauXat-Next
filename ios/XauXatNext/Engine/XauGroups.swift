@@ -27,6 +27,7 @@ final class XauGroups: ObservableObject {
 
     private let local = PairedLane("group.local")
     private let outgoing = PairedLane("group.outgoing")
+    private let checks = PairedLane("account.check")
     private let subscription = UUID()
     private var generation = UUID()
     private var openTicket = UUID()
@@ -83,6 +84,27 @@ final class XauGroups: ObservableObject {
             self.access = access
         }
         if catalogue == nil && !opening { try? await open(create: false) }
+    }
+
+    /// Use the account handle even on a fresh install with no contacts.
+    /// Only the local catalogue may be created. No messaging queue is needed.
+    func checkMessagingServer(for account: UUID) async throws {
+        guard !Task.isCancelled, foreground, account == owner, access != nil else { throw PairedFailure.closed }
+        let version = generation
+        if catalogue == nil { try await open(create: true) }
+        guard !Task.isCancelled, foreground, version == generation, let engine = catalogue
+        else { throw PairedFailure.closed }
+        if !connected {
+            EmbeddedTor.shared.retry()
+            for _ in 0..<120 {
+                if connected || version != generation || !foreground { break }
+                try await Task.sleep(nanoseconds: 250_000_000)
+            }
+        }
+        try Task.checkCancellation()
+        guard foreground, version == generation, catalogue === engine, connected else { throw PairedFailure.blocked }
+        try await checks.run { try engine.checkMessagingServer() }
+        guard foreground, version == generation, catalogue === engine, connected else { throw PairedFailure.closed }
     }
 
     func retry() async {

@@ -9,6 +9,7 @@ mod delete_contact;
 mod files;
 mod groups;
 mod preferences;
+mod retention;
 mod verification;
 struct Folder(PathBuf);
 impl Folder {

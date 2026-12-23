@@ -232,7 +232,12 @@ class Broker(socketserver.BaseRequestHandler):
         sock.sendall(b"\x05\x00\x00\x01" + bytes(6))
         ch = Channel(sock, op)
         req = ch.receive()
-        if req.body.startswith(b"NEW "):
+        if req.body == b"PING":
+            assert not req.entity and not req.signature and len(req.corr) == 24
+            self.server.checks += 1
+            corr = bytes(24) if self.server.foreign_reply else req.corr
+            ch.send(corr, b"", b"PONG")
+        elif req.body.startswith(b"NEW "):
             mailbox = Mailbox(req, ch.binding)
             op.queues[mailbox.rx] = op.queues[mailbox.tx] = mailbox
             ch.send(req.corr, b"", mailbox.ids)
@@ -390,6 +395,8 @@ class Network(socketserver.ThreadingTCPServer):
         self.drop_ack = False
         self.drop_pres = False
         self.deletions = 0
+        self.checks = 0
+        self.foreign_reply = False
         self.delete_mode = "ok"
 
     def handle_error(self, request, client_address):
@@ -476,6 +483,27 @@ def invitation_race(a, b, root, receive, *, accept):
             stack.callback(device.close)
             others.append(device)
         compete(a, b, *others, receive, profile_picture, accept=accept)
+
+
+def exercise_connection_check(a, b, network):
+    a.call("smp_check", expect=0)
+    a.call("smp_check", server="other.invalid", expect=-1)
+    b.close()
+    cfg = json.loads(b.args[-1])
+    cfg.update(group_root=True, local_owner=base64.b64encode(bytes([3]) * 16).decode())
+    b.args = (*b.args[:3], json.dumps(cfg).encode())
+    b.open()
+    b.call("group_init", expect=0)
+    b.call("smp_check", expect=0)
+    assert b.call("group_list")["groups"] == []
+    assert b.dll.xau_v3_route(b.handle, 0, 0) == 0
+    b.call("smp_check", expect=-9)
+    network.foreign_reply = True
+    a.call("smp_check", expect=-10)
+    assert network.checks == 3 and not network.deletions
+    assert all(not op.queues for op in network.storage)
+    a.call("snapshot", expect=-4)
+    print("OK SMP PING through the local SOCKS fixture, no queues or contact state")
 
 
 def exercise_race(a, b, network, *, accept):
@@ -1888,7 +1916,11 @@ def exercise_three_members(a, b, network, *, add_fourth=False):
             assert me["phase"] == "local" and me["is_creator"] == (root is owner)
             for member in snapshot["members"]:
                 assert set(member) == {"id", "name", "role", "phase", "is_me", "is_creator",
-                                       "assignable_roles", "can_remove", "action_token", "removing"}
+                                       "assignable_roles", "can_remove", "action_token", "removing",
+                                       "can_revoke", "invite_expires_at"}
+                # The guest is already a member. No invitation may be
+                # revoked or reported as expiring after a cold restart.
+                assert member["can_revoke"] is False and member["invite_expires_at"] is None
                 allowed = root is owner and not member["is_me"]
                 assert member["can_remove"] == allowed and not member["removing"]
                 assert bool(member["action_token"]) == allowed
@@ -2017,6 +2049,7 @@ def main():
             dll = load(args.library)
     else:
         dll = load(args.library)
+    run_scenario(dll, exercise_connection_check)
     run_scenario(dll, exercise_group_abi)
     run_scenario(dll, functools.partial(exercise_three_members, add_fourth=True))
     for scenario in (exercise, exercise_unicode_profiles, exercise_local_alias, exercise_peer_rename, exercise_publish_name, exercise_legacy_name_update, exercise_clear, exercise_delete_chat, exercise_delete_contact,

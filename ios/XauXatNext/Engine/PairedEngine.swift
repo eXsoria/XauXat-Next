@@ -11,6 +11,7 @@ struct PairedAccess: Sendable {
     let config: Data
     let operatorName: String?
     let destinations: [String]
+    let messagingServerCount: Int
     let fileTransfersEnabled: Bool
     let notifications: XauPushConfiguration?
 
@@ -91,6 +92,7 @@ struct PairedAccess: Sendable {
         let digest = SHA256.hash(data: config).map { String(format: "%02x", $0) }.joined()
         self.operatorName = Self.simplexPresets.contains(digest) ? "SimpleX Chat Ltd" : nil
         self.destinations = destinations.map { "\($0.onion):\($0.port)" }
+        self.messagingServerCount = parsed.routers.count
         self.fileTransfersEnabled = !files.isEmpty
         self.notifications = config.count <= 65_536 - 256 ? notifications : nil
     }
@@ -158,6 +160,8 @@ struct PairedSnapshot: Sendable {
     let chatDeleted: Bool
     let contactDeleted: Bool
     let timedMessages: ConversationTimed.Policy?
+    private(set) var preferences: ContactPreferences?
+    private(set) var localRetention: ContactRetention?
 
     func listedInChats(locked: Bool) -> Bool {
         // A locked contact is absent from Contacts. Keep its only unlock
@@ -170,6 +174,8 @@ struct PairedSnapshot: Sendable {
         result.rows = []
         result.nameChanges = []
         result.verified = false
+        result.preferences = nil
+        result.localRetention = nil
         result.clearToken = nil
         result.deleteToken = nil
         result.contactToken = nil
@@ -234,6 +240,8 @@ struct PairedSnapshot: Sendable {
         let contact_token: String?
         let contact_deleted: Bool?
         let timed_messages: ConversationTimed.Policy?
+        let preferences: ContactPreferences?
+        let local_retention: ContactRetention?
         let name: String
         let local_alias: String?
         let profile_private: Bool?
@@ -291,6 +299,8 @@ struct PairedSnapshot: Sendable {
               raw.rows.count - received <= XauHistory.rowsPerDirection else { throw PairedFailure.invalid }
         phase = raw.phase
         timedMessages = raw.phase == .active ? raw.timed_messages : nil
+        preferences = raw.phase == .active ? raw.preferences : nil
+        localRetention = raw.phase.hasHistory ? raw.local_retention : nil
         confirmationPending = raw.confirmation_pending
         revocationPending = raw.revocation_pending
         inviteExpired = raw.invite_expired == true
@@ -597,6 +607,12 @@ final class PairedEngine: Sendable {
         let result = try invoke(operation, output: &bytes)
         try contact?.protectCurrent()
         return result
+    }
+
+    func checkMessagingServer() throws {
+        var empty = Data(count: 1)
+        guard try invoke(["op": "smp_check"], output: &empty, memoryOnly: true) == 0
+        else { throw PairedFailure.network }
     }
 
     func perform(_ request: [String: String]) throws -> Int64 {

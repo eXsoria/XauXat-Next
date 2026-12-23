@@ -53,6 +53,15 @@ fn direct_audio_signals_bind_consent_order_deadlines_and_app_session() {
     assert!(matches!(wire(&invitation), Some(Control::Other)));
 
     let (_handles, a, b, h, k) = pair();
+    // Both optional records can be present in the same encrypted checkpoint.
+    let local = snapshot(k)["local_retention"]["expected"].clone();
+    assert_eq!(
+        action(
+            k,
+            json!({"op":"local_retention","choice":"900","expected":local})
+        ),
+        0
+    );
     let start = || json!({"op":"call_invite"});
     let end = |id: &Value| json!({"op":"call_end","id":id});
     assert_eq!(action(h, start()), 0);
@@ -82,6 +91,7 @@ fn direct_audio_signals_bind_consent_order_deadlines_and_app_session() {
     assert_eq!(xau_v3_close(k), 0);
     let k = b.open(2, &config());
     assert_eq!(snapshot(k)["call"]["id"], id);
+    assert_eq!(snapshot(k)["local_retention"]["choice"], "900");
     assert_eq!(action(k, answer.clone()), INVALID);
     let mut bad = offer.clone();
     bad["rtc_session"] = "not valid".into();
@@ -160,6 +170,7 @@ fn direct_audio_signals_bind_consent_order_deadlines_and_app_session() {
     let _deletion = delete_contact::install(k, 1);
     assert_eq!(action(k, json!({"op":"block"})), 0);
     assert!(snapshot(k).get("call").is_none());
+    assert_eq!(snapshot(k)["local_retention"]["choice"], "900");
     assert!(action(k, start()) < 0);
     assert_eq!(xau_v3_close(h), 0);
     assert_eq!(xau_v3_close(k), 0);

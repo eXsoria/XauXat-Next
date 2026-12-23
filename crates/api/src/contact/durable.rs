@@ -38,6 +38,9 @@ pub(crate) use preferences::PreferenceUpdate;
 #[cfg(test)]
 mod reaction_tests;
 mod reactions;
+mod retention;
+#[cfg(feature = "direct")]
+pub(crate) use retention::{Choice as RetentionChoice, Selection as RetentionSelection};
 mod replies;
 mod timed;
 pub use timed::{Opened, Timed};
@@ -99,6 +102,7 @@ const ROW_METADATA: usize = changes::MAX_BYTES
     + groups::MAX_BYTES
     + attachments::MAX_BYTES
     + calls::MAX_BYTES
+    + retention::MAX_BYTES
     + preferences::MAX_BYTES
     + preferences::PEER_BYTES
     + 2
@@ -167,6 +171,7 @@ struct StateData<P = Contact> {
     peer: P,
     call: Option<calls::Active>,
     preferences: preferences::Preferences,
+    retention: retention::Choice,
     pending: Vec<Packet>,
     sent: Vec<(MessageId, Reference)>,
     seen: Vec<[u8; 32]>,
@@ -315,6 +320,7 @@ impl StateData {
         if let Some(call) = &self.call {
             call.save(&mut out)?;
         }
+        self.retention.save(&mut out);
         self.preferences.save(&mut out)?;
         pairing::put_profile(&mut out, &self.peer.profile, &self.profiles)?;
         Ok(out)
@@ -375,6 +381,7 @@ impl StateData {
             return Err(Failure::Invalid);
         }
         let call = calls::Active::read(&mut d)?;
+        let retention = retention::Choice::read(&mut d)?;
         let preferences = preferences::Preferences::read(&mut d)?;
         let (profile, profiles) = pairing::read_profile(&mut d, seen.len(), name)?;
         if !d.is_empty() || !names.recorded_in(&profiles) {
@@ -394,6 +401,7 @@ impl StateData {
             groups,
             call,
             preferences,
+            retention,
             attachments,
             names,
             pending,
@@ -482,6 +490,7 @@ impl Checkpoint for Scratch {
     }
 }
 pub struct Thread {
+    pub(crate) expired_history: bool,
     scope: Scope,
     call_owner: Option<[u8; 16]>,
     file: FileCheckpoint<Combined>,
@@ -510,6 +519,7 @@ impl Thread {
             peer: slot.take().ok_or(Failure::Stale)?,
             call: None,
             preferences: Default::default(),
+            retention: Default::default(),
             sent: vec![],
             pending: vec![],
             seen: vec![],
@@ -551,6 +561,7 @@ impl Thread {
             Err(_) => return Err(Failure::Unavailable),
         };
         Ok(Self {
+            expired_history: false,
             scope,
             call_owner: None,
             file,
@@ -581,6 +592,7 @@ impl Thread {
         )
         .map_err(|_| Failure::Unavailable)?;
         let mut thread = Self {
+            expired_history: false,
             scope,
             call_owner,
             file,
@@ -622,8 +634,10 @@ impl Thread {
         };
         if let Ok(local) = state.local() {
             local.validate_references(&ledger)?;
-            if local.expire(&mut ledger, now)? || retired {
+            let expired = local.expire(&mut ledger, now)?;
+            if expired || retired {
                 self.commit(state, &buffer)?;
+                self.expired_history |= expired;
                 state = Stored::read(&self.state.borrow())?;
             }
         }
@@ -634,8 +648,16 @@ impl Thread {
             if let Ok(active) = state.active() {
                 active.retire_call(changes::now(), self.call_owner)?;
             }
-            // Reappearance is part of the very first commit with a new
-            // body, even if it is erased before the UI reads another view.
+            // Apply a newly selected policy, newly received old messages
+            // and sends that just settled before publishing this checkpoint.
+            if let Ok(local) = state.local()
+                && local.retention().seconds().is_some()
+                && local.expire(&mut ledger, changes::now())?
+            {
+                self.expired_history = true;
+            }
+            // Only a new body kept in this commit makes a hidden chat
+            // reappear. A late arrival already past local retention cannot.
             if let Ok(active) = state.active()
                 && active.cleared.chat_deleted
                 && ledger.history()?.next().is_some()

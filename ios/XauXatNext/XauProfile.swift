@@ -39,6 +39,8 @@ final class XauProfile: ObservableObject {
     private var photoFile: ProfilePhotoFile?
     private(set) var expressions: XauExpressionScope?
     private var profilePermit = ProfilePermit()
+    private var credentialPermit = ProfilePermit()
+    private var pinChange: (id: UUID, verified: Session)?
     private let store: ProfileStore
 
     init() { store = ProfileStore() }
@@ -62,6 +64,9 @@ final class XauProfile: ObservableObject {
         request = nil
         profilePermit.revoke()
         profilePermit = ProfilePermit()
+        credentialPermit.revoke()
+        credentialPermit = ProfilePermit()
+        pinChange = nil
         profileNeedsAttention = false
         archiveManager = nil
         pending = nil
@@ -319,6 +324,56 @@ extension XauProfile {
         throw AppBiometricError.cancelled
     }
 
+    func beginPINChange(_ pin: String, owner: UUID) async throws -> UUID {
+        guard foreground(), !busy, settingsSession != nil else { throw ConversationLock.Issue.unavailable }
+        pinChange = nil
+        let session = try await authenticateOwner(pin, owner: owner)
+        guard !Task.isCancelled, foreground(), session.user.slotID == slotID, session.biometric?.id == biometricID,
+              session.login.salt == settingsSession?.login.salt else { throw ConversationLock.Issue.unavailable }
+        let id = UUID()
+        pinChange = (id, session)
+        return id
+    }
+
+    func cancelPINChange(_ id: UUID) {
+        if pinChange?.id == id { pinChange = nil }
+    }
+
+    func changePIN(_ next: String, grant: UUID) async -> String? {
+        guard let change = pinChange, change.id == grant, change.verified.user.slotID == slotID,
+              name != nil, !busy, foreground(), !Task.isCancelled else { return ProfileIssue.storage.message }
+        pinChange = nil
+        let current = generation
+        let permit = credentialPermit
+        busy = true
+        defer { finishRequest() }
+        do {
+            if change.verified.biometric != nil {
+                let prompt = newRequest()
+                request = prompt
+                try await verify(prompt, reason: "Confirmar a alteração do PIN do XauXat", generation: current)
+            }
+            guard current == generation, foreground(), !Task.isCancelled else { throw CancellationError() }
+            let updated = try await store.changePIN(change.verified, to: next, using: request, permit: permit)
+            guard current == generation else { return nil }
+            credentialPermit.revoke()
+            credentialPermit = ProfilePermit()
+            archiveManager = nil
+            settingsSession = updated
+            biometricID = updated.biometric?.id
+            pinStatus = .ready
+            return nil
+        } catch ProfileIssue.samePIN {
+            return ProfileIssue.samePIN.message
+        } catch AppBiometricError.cancelled {
+            return "Autenticação cancelada. O PIN não foi alterado."
+        } catch is AppBiometricError {
+            return "Não foi possível confirmar a biometria. Podes escolher o modo PIN e voltar a tentar."
+        } catch {
+            return "Não foi possível alterar o PIN. Tenta novamente."
+        }
+    }
+
     // Both changes require a fresh app PIN, including when biometrics have
     // become unavailable. Never grant management of the archive this way.
     func changeBiometrics(enabled: Bool, pin: String) async -> String? {
@@ -372,11 +427,12 @@ private struct Approval: Codable, Equatable, Sendable {
 }
 
 private enum ProfileIssue: Error {
-    case storage, wrong, denied(PINStatus)
+    case storage, wrong, samePIN, denied(PINStatus)
     var message: String {
         switch self {
         case .storage: return "Não foi possível aceder ao perfil neste dispositivo. Tenta novamente."
         case .wrong: return "PIN incorreto."
+        case .samePIN: return "Escolhe um PIN diferente do atual."
         case let .denied(status): return status.message ?? "PIN incorreto."
         }
     }
@@ -394,10 +450,25 @@ private struct UserProfile: Codable, Sendable {
 }
 
 private struct Session: Sendable {
+    struct Login: Sendable {
+        let key: SymmetricKey
+        let salt: Data
+    }
+
     var user: UserProfile
+    // Photos, expressions, personal vaults and the share inbox must keep the
+    // original data material. Only the Keychain account credential rotates.
     let key: SymmetricKey
     let salt: Data
     var biometric: ProfileBiometricBinding?
+    var changedLogin: Login?
+    var login: Login { changedLogin ?? Login(key: key, salt: salt) }
+}
+
+private struct RotatedProfile: Codable {
+    let user: UserProfile
+    var dataKey: Data
+    let dataSalt: Data
 }
 
 // Serialize access and keep Keychain I/O and passcode derivation off the main actor.
@@ -447,7 +518,7 @@ private actor ProfileStore {
         }
     }
 
-    private typealias Record = ProfilePINRecord
+    private typealias Record = ProfilePINStorage
 
     private var query: [String: Any] {
         [kSecClass as String: kSecClassGenericPassword,
@@ -464,19 +535,20 @@ private actor ProfileStore {
         if status == errSecItemNotFound { return nil }
         guard status == errSecSuccess, let bytes = value as? Data else { throw ProfileIssue.storage }
         let record = try JSONDecoder().decode(Record.self, from: bytes)
-        guard record.valid else { throw ProfileIssue.storage }
+        guard record.lock.valid else { throw ProfileIssue.storage }
         return record
     }
 
     func pinStatus() throws -> (status: PINStatus, delay: ProfilePINRecord.Delay?, biometricID: UUID?)? {
         guard let original = try read() else { return nil }
         var stored = original
-        let status = stored.status(at: .now)
+        let status = stored.lock.status(at: .now)
         if stored != original { try save(stored) }
-        return (status, stored.delay, stored.biometric?.id)
+        return (status, stored.lock.delay, stored.lock.biometric?.id)
     }
 
     private func save(_ record: Record, create: Bool = false) throws {
+        guard record.lock.valid else { throw ProfileIssue.storage }
         let bytes = try JSONEncoder().encode(record)
         let status: OSStatus
         if create {
@@ -507,10 +579,51 @@ private actor ProfileStore {
         return SymmetricKey(data: result)
     }
 
+    private func context(_ rotated: Bool) -> Data {
+        rotated ? Data("XauXat-Next/account/v2".utf8) : Data()
+    }
+
     private func record(_ session: Session) throws -> Record {
-        let bytes = try JSONEncoder().encode(session.user)
-        guard let sealed = try AES.GCM.seal(bytes, using: session.key).combined else { throw ProfileIssue.storage }
-        return Record(salt: session.salt, sealed: sealed, biometric: session.biometric)
+        let rotated = session.changedLogin != nil
+        var bytes: Data
+        if rotated {
+            var payload = RotatedProfile(user: session.user, dataKey: session.key.withUnsafeBytes { Data($0) },
+                                         dataSalt: session.salt)
+            defer { payload.dataKey.resetBytes(in: 0..<payload.dataKey.count) }
+            bytes = try JSONEncoder().encode(payload)
+        } else {
+            bytes = try JSONEncoder().encode(session.user)
+        }
+        defer { bytes.resetBytes(in: 0..<bytes.count) }
+        guard let sealed = try AES.GCM.seal(bytes, using: session.login.key,
+                                            authenticating: context(rotated)).combined else {
+            throw ProfileIssue.storage
+        }
+        let lock = ProfilePINRecord(salt: session.login.salt, sealed: sealed, biometric: session.biometric)
+        return Record(lock: lock, rotated: rotated)
+    }
+
+    private func open(_ stored: Record, key: SymmetricKey, denied: PINStatus? = nil) throws -> Session {
+        let lock = stored.lock
+        let box = try AES.GCM.SealedBox(combined: lock.sealed)
+        guard var bytes = try? AES.GCM.open(box, using: key, authenticating: context(stored.rotated)) else {
+            if let denied { throw ProfileIssue.denied(denied) }
+            throw ProfileIssue.storage
+        }
+        defer { bytes.resetBytes(in: 0..<bytes.count) }
+        let session: Session
+        if stored.rotated {
+            var payload = try JSONDecoder().decode(RotatedProfile.self, from: bytes)
+            defer { payload.dataKey.resetBytes(in: 0..<payload.dataKey.count) }
+            guard payload.dataKey.count == 32, payload.dataSalt.count == 16 else { throw ProfileIssue.storage }
+            session = Session(user: payload.user, key: SymmetricKey(data: payload.dataKey), salt: payload.dataSalt,
+                              biometric: lock.biometric, changedLogin: .init(key: key, salt: lock.salt))
+        } else {
+            let user = try JSONDecoder().decode(UserProfile.self, from: bytes)
+            session = Session(user: user, key: key, salt: lock.salt, biometric: lock.biometric)
+        }
+        guard session.user.archive?.valid != false else { throw ProfileIssue.storage }
+        return session
     }
 
     func create(name: String, pin: String, approval: Approval?, notifications: XauPushIntent?) throws -> Session {
@@ -528,45 +641,80 @@ private actor ProfileStore {
         guard let original = try read() else { throw ProfileIssue.storage }
         var stored = original
         let now = PINClock.now
-        guard let failure = stored.reserve(at: now) else {
+        guard let failure = stored.lock.reserve(at: now) else {
             if stored != original { try save(stored) }
-            throw ProfileIssue.denied(stored.status(at: now))
+            throw ProfileIssue.denied(stored.lock.status(at: now))
         }
         // Persist before trying the PIN. Terminating the app cannot reset the counter.
         try save(stored)
-        let key = try Self.derive(pin, salt: stored.salt)
-        let box = try AES.GCM.SealedBox(combined: stored.sealed)
-        guard let bytes = try? AES.GCM.open(box, using: key) else { throw ProfileIssue.denied(failure) }
-        let user = try JSONDecoder().decode(UserProfile.self, from: bytes)
-        guard user.archive?.valid != false else { throw ProfileIssue.storage }
-        try save(Record(salt: stored.salt, sealed: stored.sealed, biometric: stored.biometric))
-        return Session(user: user, key: key, salt: stored.salt, biometric: stored.biometric)
+        let key = try Self.derive(pin, salt: stored.lock.salt)
+        let verified = try open(stored, key: key, denied: failure)
+        guard try read() == stored else { throw ProfileIssue.storage }
+        stored.lock = ProfilePINRecord(salt: stored.lock.salt, sealed: stored.lock.sealed,
+                                       biometric: stored.lock.biometric)
+        try save(stored)
+        return verified
     }
 
     func biometricUnlock(_ id: UUID, using prompt: any AppBiometricRequest) throws -> Session {
-        guard let stored = try read(), stored.biometricAvailable,
-              let binding = stored.biometric, binding.id == id else { throw AppBiometricError.unavailable }
+        guard let stored = try read(), stored.lock.biometricAvailable,
+              let binding = stored.lock.biometric, binding.id == id else { throw AppBiometricError.unavailable }
         try Task.checkCancellation()
-        let key = try binding.recover(salt: stored.salt, request: prompt)
-        let box = try AES.GCM.SealedBox(combined: stored.sealed)
-        let bytes = try AES.GCM.open(box, using: key)
-        let user = try JSONDecoder().decode(UserProfile.self, from: bytes)
-        guard user.archive?.valid != false, try read() == stored else { throw ProfileIssue.storage }
+        let key = try binding.recover(salt: stored.lock.salt, request: prompt)
+        let verified = try open(stored, key: key)
+        guard try read() == stored else { throw ProfileIssue.storage }
         guard !prompt.cancelled else { throw AppBiometricError.cancelled }
-        return Session(user: user, key: key, salt: stored.salt, biometric: binding)
+        return verified
+    }
+
+    func changePIN(_ verified: Session, to pin: String, using prompt: (any AppBiometricRequest)?,
+                   permit: ProfilePermit) throws -> Session {
+        try permit.check()
+        guard let current = try read(), current.lock.biometric == verified.biometric else {
+            throw ProfileIssue.storage
+        }
+        var next = try latest(verified)
+        let previous = verified.login
+        guard try Self.derive(pin, salt: previous.salt) != previous.key else { throw ProfileIssue.samePIN }
+        var random = [UInt8](repeating: 0, count: 16)
+        guard SecRandomCopyBytes(kSecRandomDefault, random.count, &random) == errSecSuccess else {
+            throw ProfileIssue.storage
+        }
+        let salt = Data(random)
+        let key = try Self.derive(pin, salt: salt)
+        try permit.check()
+        try Task.checkCancellation()
+        if let binding = verified.biometric {
+            guard let prompt, !prompt.cancelled else { throw AppBiometricError.cancelled }
+            next.biometric = try binding.replacing(previous.key, salt: previous.salt,
+                                                   with: key, newSalt: salt, request: prompt)
+        }
+        next.changedLogin = .init(key: key, salt: salt)
+        let item = try record(next)
+        let check = try open(item, key: key)
+        guard check.user.slotID == verified.user.slotID, check.key == verified.key,
+              check.salt == verified.salt, try read() == current else { throw ProfileIssue.storage }
+        try permit.check()
+        try Task.checkCancellation()
+        guard prompt?.cancelled != true else { throw AppBiometricError.cancelled }
+        // A single SecItemUpdate publishes both ways to unlock the account.
+        // Until then the previous PIN and biometric grant remain valid.
+        try save(item)
+        return next
     }
 
     func changeBiometrics(_ verified: Session, enabled: Bool, using prompt: any AppBiometricRequest) throws -> UUID? {
-        guard let current = try read(), current.salt == verified.salt, current.attempts == 0,
-              current.biometric == verified.biometric, enabled == (current.biometric == nil) else {
+        guard let current = try read(), current.lock.salt == verified.login.salt, current.lock.attempts == 0,
+              current.lock.biometric == verified.biometric, enabled == (current.lock.biometric == nil) else {
             throw ProfileIssue.storage
         }
         try Task.checkCancellation()
         var next = current
         if enabled {
-            next.biometric = try ProfileBiometricBinding(profile: verified.key, salt: current.salt, request: prompt)
+            next.lock.biometric = try ProfileBiometricBinding(profile: verified.login.key, salt: current.lock.salt,
+                                                             request: prompt)
         } else {
-            next.biometric = nil
+            next.lock.biometric = nil
         }
         do {
             guard try read() == current else { throw ProfileIssue.storage }
@@ -574,30 +722,27 @@ private actor ProfileStore {
             guard !prompt.cancelled else { throw AppBiometricError.cancelled }
             try save(next)
         } catch {
-            if let added = next.biometric { try? prompt.remove(added.id) }
+            if let added = next.lock.biometric { try? prompt.remove(added.id) }
             throw error
         }
         // Removing the binding durably destroys the wrapped profile key.
         // A failed cleanup can leave only an unrelated random wrapping key.
-        if let prior = current.biometric { try? prompt.remove(prior.id) }
-        return next.biometric?.id
+        if let prior = current.lock.biometric { try? prompt.remove(prior.id) }
+        return next.lock.biometric?.id
     }
 
     // Both updates must preserve the latest sealed values and must never
     // clear a failure recorded after this authentication.
     private func latest(_ authenticated: Session) throws -> Session {
-        guard let current = try read(), current.salt == authenticated.salt, current.attempts == 0 else {
+        guard let current = try read(), current.lock.salt == authenticated.login.salt,
+              current.lock.attempts == 0 else {
             throw ProfileIssue.storage
         }
-        let box = try AES.GCM.SealedBox(combined: current.sealed)
-        let bytes = try AES.GCM.open(box, using: authenticated.key)
-        let user = try JSONDecoder().decode(UserProfile.self, from: bytes)
-        guard user.slotID == authenticated.user.slotID, user.archive?.valid != false else {
+        let session = try open(current, key: authenticated.login.key)
+        guard session.user.slotID == authenticated.user.slotID,
+              session.salt == authenticated.salt, session.key == authenticated.key else {
             throw ProfileIssue.storage
         }
-        var session = authenticated
-        session.user = user
-        session.biometric = current.biometric
         return session
     }
 
@@ -668,9 +813,13 @@ extension XauProfile {
         let request: ConversationLock.Request
         fileprivate let key: SymmetricKey
         fileprivate let salt: Data
+        fileprivate let permit: ProfilePermit
+
+        func check() throws { try permit.check() }
 
         func accepts(_ pin: String) throws -> Bool {
-            try ProfileStore.derive(pin, salt: salt) != key
+            try check()
+            return try ProfileStore.derive(pin, salt: salt) != key
         }
     }
 
@@ -680,7 +829,8 @@ extension XauProfile {
 
     func verifyOwner(_ pin: String, for request: ConversationLock.Request) async throws -> ConversationOwner {
         let session = try await authenticateOwner(pin, owner: request.scope.owner)
-        return ConversationOwner(request: request, key: session.key, salt: session.salt)
+        return ConversationOwner(request: request, key: session.login.key, salt: session.login.salt,
+                                 permit: credentialPermit)
     }
 
     func verifyDeletionPIN(_ pin: String, owner: UUID) async throws {
@@ -693,6 +843,7 @@ extension XauProfile {
         fileprivate let owner: UUID
         fileprivate let vault: UUID
         fileprivate let key: SymmetricKey
+        fileprivate let loginKey: SymmetricKey
         fileprivate let salt: Data
         fileprivate let permit: ProfilePermit
 
@@ -700,7 +851,7 @@ extension XauProfile {
             try permit.check()
             guard self.owner == owner, self.vault == vault else { throw PersonalVault.Failure.stale }
             if let separate {
-                guard try ProfileStore.derive(separate, salt: self.salt) != key else {
+                guard try ProfileStore.derive(separate, salt: self.salt) != loginKey else {
                     throw PersonalVault.Failure.samePIN
                 }
                 return try ProfileStore.derive(separate, salt: salt)
@@ -713,7 +864,8 @@ extension XauProfile {
     func vaultAuthority(_ pin: String, owner: UUID, vault: UUID) async throws -> VaultAuthority {
         let session = try await authenticateOwner(pin, owner: owner)
         guard foreground(), slotID == owner else { throw PersonalVault.Failure.stale }
-        return VaultAuthority(owner: owner, vault: vault, key: session.key, salt: session.salt, permit: profilePermit)
+        return VaultAuthority(owner: owner, vault: vault, key: session.key, loginKey: session.login.key,
+                              salt: session.login.salt, permit: credentialPermit)
     }
 
     func vaultPermit(for owner: UUID) throws -> ProfilePermit {

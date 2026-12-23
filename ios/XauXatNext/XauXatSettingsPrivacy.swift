@@ -53,6 +53,7 @@ struct XauSettingsPrivacy: View {
 private struct XauSettingsLock: View {
     @State private var unavailable = false
     @State private var modeChange: XauBiometricChange.Mode?
+    @State private var changingPIN = false
     @EnvironmentObject private var profile: XauProfile
     @Environment(\.colorScheme) private var scheme
     private var palette: XauXatPalette { XauXatPalette(scheme) }
@@ -84,6 +85,11 @@ private struct XauSettingsLock: View {
         .navigationTitle("Bloqueio da aplicação")
         .sheet(item: $modeChange) { mode in
             XauBiometricChange(profile: profile, mode: mode)
+        }
+        .sheet(isPresented: $changingPIN) {
+            if let owner = profile.slotID {
+                XauChangePIN(profile: profile, owner: owner)
+            }
         }
         .xauUnavailable($unavailable)
     }
@@ -119,8 +125,9 @@ private struct XauSettingsLock: View {
             XauXatSettingsDivider()
             lockChoice("Bloquear após", value: "Imediatamente")
             XauXatSettingsDivider()
-            Button("Alterar PIN") { unavailable = true }
+            Button("Alterar PIN") { changingPIN = true }
                 .buttonStyle(XauXatSettingsActionStyle())
+                .disabled(profile.busy || profile.slotID == nil)
                 .accessibilityIdentifier("xauxat.settings.changeAppPIN")
         } footer: {
             if profile.biometricsEnabled {

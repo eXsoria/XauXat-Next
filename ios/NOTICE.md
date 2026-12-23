@@ -4,6 +4,8 @@ O código do XauXat Next está sob a [GNU Affero General Public License, versão
 
 ## Interface e extensão de partilha
 
+A [alteração do PIN](Privacy.md#alterar-pin) adapta em 23 de dezembro de 2026 a confirmação do PIN atual de [PrivacySettings](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/apps/ios/Shared/Views/UserSettings/PrivacySettings.swift#L988-L997) e a escolha e confirmação de [SetAppPasscodeView](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/apps/ios/Shared/Views/LocalAuth/SetAppPasscodeView.swift) da 370. Evgeny, copyright © 2023 SimpleX Chat e direitos dos autores do XauXat, [AGPLv3](LICENSE.reference). O formato do perfil e a autorização biométrica são do Next.
+
 O percurso de cofres partilhados de 23 de dezembro de 2026 adapta [SharedVaultRow e XauXatNotesView](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/apps/ios/Shared/Views/XauXatHomeView.swift#L1408-L1567) e [AddGroupView](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/apps/ios/Shared/Views/NewChat/AddGroupView.swift) da 370. Direitos dos autores do XauXat e do SimpleX Chat, [AGPLv3](LICENSE.reference). O Next mantém o histórico separado, com uma autorização de acesso local para cada cofre.
 
 O formato v1 de conteúdos protegidos por código adapta em 23 de dezembro de 2026 [XauXatCodeLockedContent](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/apps/ios/Shared/Model/XauXatCodeLockedContent.swift) da 0.0.1. Direitos dos autores do XauXat, [AGPLv3](LICENSE.reference). O Next usa as bibliotecas do iOS, reserva tentativas antes da autenticação e separa os registos do Keychain por perfil.
@@ -91,7 +93,11 @@ Em 23 de dezembro de 2026, a [comparação do código de segurança](XauXatNext/
 
 Em 23 de dezembro de 2026 a resposta a mensagens de grupo passou a reutilizar o gesto e a prévia das conversas diretas, adaptados de [ChatView da 0.0.1](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/apps/ios/Shared/Views/Chat/ChatView.swift) e FramedItemView. Direitos dos autores do XauXat e do SimpleX Chat, [AGPLv3](LICENSE.reference). O nome e o salto para a mensagem citada dependem do histórico local do grupo.
 
+O ecrã de preferências por contacto de 23 de dezembro de 2026 adapta a ordem, a apresentação das permissões e a confirmação de [ContactPreferencesView da 0.0.1](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/apps/ios/Shared/Views/Chat/ContactPreferencesView.swift). Direitos dos autores do XauXat e do SimpleX Chat, [AGPLv3](LICENSE.reference).
+
 ## Ecrãs da aplicação iOS
+
+A opção «Apagar automaticamente» de 23 de dezembro de 2026 adapta a [folha e confirmação da 370](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/apps/ios/Shared/Views/Chat/ChatInfoView.swift#L813-L969). Direitos dos autores do XauXat e do SimpleX Chat, [AGPLv3](LICENSE.reference). A comparação do histórico e o prazo local são implementados pelo Next.
 
 As adaptações de 22 de dezembro de 2026 usam a mesma referência 141caa446 e os textos portugueses da build 368. Os ficheiros em Fixtures são auxiliares de teste e ficam fora da aplicação.
 
@@ -153,6 +159,10 @@ Os ícones claro e escuro, a máscara e os dois fundos em [Assets.xcassets](XauX
 A licença do código não concede direitos sobre marcas, logótipos ou recursos gráficos. Confirmar os direitos de utilização e distribuição de cada recurso. Os [termos dos recursos SimpleX](https://github.com/simplex-chat/simplex-chat/blob/4df04bdb3ff94059734ad2da7d2766de6dba2cc7/assets/ASSETS_LICENSE.md) são separados da licença do código. O XauXat Next é um cliente independente para a rede SimpleX.
 
 A apresentação de ficheiros com código de 23 de dezembro de 2026 adapta [CIFileView, CIImageView, CIVideoView e FramedCIVoiceView da 0.0.1](https://github.com/eXsoria/XauXat/tree/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/apps/ios/Shared/Views/Chat/ChatItem). Direitos dos autores do XauXat e do SimpleX Chat, [AGPLv3](LICENSE.reference). O Next apresenta os formatos suportados em memória após autorização.
+
+A partilha de ficheiros no cofre de 23 de dezembro de 2026 adapta a seleção de anexos da [interface do XauXat 370](https://github.com/eXsoria/XauXat/tree/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/apps/ios/Shared/Views/Chat/ComposeMessage). Direitos dos autores do XauXat e do SimpleX Chat, [AGPLv3](LICENSE.reference). O Next associa a abertura do ficheiro à sessão de PIN do cofre.
+
+A verificação da ligação de 23 de dezembro de 2026 segue a página de [ligação privada da versão 370](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/apps/ios/Shared/Views/XauXatHomeView.swift#L4192). Direitos dos autores do XauXat e do SimpleX Chat, [AGPLv3](LICENSE.reference). O teste do Next pede uma resposta SMP sem criar uma fila ou alterar uma subscrição.
 
 ## Dependências e distribuição
 
