@@ -12,7 +12,7 @@ use crate::{
     contact::{self, Queue, Wire},
     private_session::{Body as Frame, Offer, classic_group},
 };
-pub(super) use session::Ratchet;
+pub(super) use session::{OfferState, Ratchet};
 use std::collections::BTreeMap;
 use storage::Update;
 
@@ -63,7 +63,7 @@ pub(super) struct Sealed {
 pub(super) enum Stage {
     Offering {
         direct: Option<admission::Binding>,
-        secret: Box<Offer>,
+        secret: OfferState,
         link: Zeroizing<String>,
         response: Secret,
     },
@@ -281,7 +281,10 @@ impl Link {
                 || group.rules().shared_vault
                 || group
                     .member(group.local_id())
-                    .is_none_or(|m| m.invited_by != Some(peer)))
+                    .and_then(|m| m.invited_by)
+                    .is_none_or(|host| {
+                        peer != host && group.member(peer).and_then(|m| m.invited_by) != Some(host)
+                    }))
         {
             return false;
         }
@@ -291,7 +294,9 @@ impl Link {
             {
                 return false;
             }
-            Stage::Offering { .. } if self.classic => return false,
+            Stage::Offering {
+                direct: Some(_), ..
+            } if self.classic => return false,
             _ => {}
         }
         if self.route.as_ref().is_some_and(|keys| !keys.valid(self)) {
@@ -337,7 +342,9 @@ impl Link {
             let (len, prefix) = match packet.kind {
                 Kind::Join if self.classic => (classic_group::JOIN_BYTES, self.wire.join()),
                 Kind::Join => (JOIN_BYTES, self.wire.join()),
-                Kind::Confirm if self.classic => return false,
+                Kind::Confirm if self.classic => {
+                    (classic_group::CONFIRM_BYTES, self.wire.confirm())
+                }
                 Kind::Confirm => (CONFIRM_BYTES, self.wire.confirm()),
                 Kind::Message(_, _) => (PACKET_BYTES, self.wire.message()),
             };
@@ -353,7 +360,12 @@ impl Link {
             return false;
         }
         match &self.stage {
-            Stage::Offering { link, response, .. } => {
+            Stage::Offering {
+                link,
+                response,
+                secret,
+                ..
+            } => {
                 use xauxat_domain::invitation::{self, Invitation};
                 let q = &self.local;
                 let known = KnownRouter {
@@ -368,11 +380,10 @@ impl Link {
                 let Ok(mode) = handshake::mode(group, peer, true) else {
                     return false;
                 };
-                self.wire == Wire::V8
+                secret.matches(&f, self.wire, self.classic)
+                    && (!self.classic || mode == handshake::Mode::Introduction)
                     && self.target.is_none()
                     && kind.is_none()
-                    && f.agent_version == 8
-                    && f.kem_key.is_some()
                     && f.queues.len() == 1
                     && same_queue(q, &f.queues[0])
                     && q.recipient_spki == f.queues[0].recipient_spki

@@ -1,5 +1,5 @@
-//! XauXat 370's group-only v3 profile. The only production constructor
-//! accepts a fresh, explicitly approved personal group invitation. There is
+//! XauXat 370's group-only v3 profile. One explicitly approved group
+//! invitation authorizes that membership's own introductions. There is
 //! no retry here for a failed hybrid handshake, nor a conversion to Session.
 use super::frame::{decrypt, encrypt};
 use super::storage::{key, take};
@@ -197,26 +197,40 @@ struct Header {
     dh: PublicKey,
 }
 
-#[cfg(all(test, feature = "direct"))]
-pub(crate) struct TestHost(StaticSecret, StaticSecret);
+/// Fresh recipient for an explicitly authorized introduction. Only the
+/// encrypted checkpoint keeps this one-use offer until first confirmation.
+pub(crate) struct Offer(StaticSecret, StaticSecret);
 
-#[cfg(all(test, feature = "direct"))]
-impl TestHost {
-    pub(crate) fn new() -> (Self, [[u8; 68]; 2]) {
-        let host = Self(fresh().unwrap(), fresh().unwrap());
-        let keys = [encode_key(&host.0), encode_key(&host.1)];
-        (host, keys)
+impl Offer {
+    pub(crate) fn new() -> Result<Self> {
+        Ok(Self(fresh()?, fresh()?))
     }
 
-    pub(crate) fn accept(self, packet: &[u8]) -> (Member, Vec<u8>) {
-        let (params, ciphertext) = packet.split_at(PARAMS);
-        assert_eq!(&params[..3], &[0, 3, 68]);
-        assert_eq!(params[71], 68);
-        assert_eq!(params[140], b'0');
-        let x = decode_key(&params[3..71]).unwrap();
-        let y = decode_key(&params[72..140]).unwrap();
+    pub(crate) fn keys(&self) -> [[u8; 68]; 2] {
+        [encode_key(&self.0), encode_key(&self.1)]
+    }
+
+    pub(crate) fn save(&self, out: &mut Zeroizing<Vec<u8>>) {
+        out.extend_from_slice(self.0.as_bytes());
+        out.extend_from_slice(self.1.as_bytes());
+    }
+
+    pub(crate) fn restore(data: &mut &[u8]) -> Result<Self> {
+        Ok(Self(
+            StaticSecret::from(take::<56>(data)?),
+            StaticSecret::from(take::<56>(data)?),
+        ))
+    }
+
+    pub(crate) fn accept(self, packet: &[u8]) -> Result<(Member, Vec<u8>)> {
+        let (params, ciphertext) = packet.split_at_checked(PARAMS).ok_or(Error::Invalid)?;
+        if params[..3] != [0, 3, 68] || params[71] != 68 || params[140] != b'0' {
+            return Err(Error::Unsupported);
+        }
+        let x = decode_key(&params[3..71])?;
+        let y = decode_key(&params[72..140])?;
         let (dh, ad) = handshake_context(&self.0, &self.1, &x, &y, false);
-        let (hk, nhk, root) = kdf(&[0; 64], &dh[..], b"SimpleXX3DH").unwrap();
+        let (hk, nhk, root) = kdf(&[0; 64], &dh[..], b"SimpleXX3DH")?;
         let mut member = Member {
             ad,
             root,
@@ -226,8 +240,8 @@ impl TestHost {
             next_send: nhk,
             next_receive: hk,
         };
-        let plain = member.open(Body::Confirmation, ciphertext).unwrap();
-        (member, plain)
+        let plain = member.open(Body::Confirmation, ciphertext)?;
+        Ok((member, plain))
     }
 }
 

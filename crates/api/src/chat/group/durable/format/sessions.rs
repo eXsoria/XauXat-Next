@@ -4,10 +4,10 @@ use super::*;
 use crate::{
     agent::Reference,
     contact::{self, Queue, Router, Wire},
-    private_session::Offer,
 };
 use peers::{
-    CLOSED_BYTES, Kind, Link, MAX_ACTIVE_LINKS, MAX_RECORDS, PACKET_BYTES, Ratchet, Sealed, Stage,
+    CLOSED_BYTES, Kind, Link, MAX_ACTIVE_LINKS, MAX_RECORDS, OfferState, PACKET_BYTES, Ratchet,
+    Sealed, Stage,
 };
 
 const LINK_BYTES: usize = 4096;
@@ -200,7 +200,7 @@ impl Reader<'_> {
                 } else {
                     None
                 },
-                secret: Box::new(Offer::restore(&mut self.0).map_err(|_| Failure::Invalid)?),
+                secret: OfferState::restore(&mut self.0, classic)?,
                 link: Zeroizing::new(
                     std::str::from_utf8(self.bytes(LINK_BYTES)?)
                         .map_err(|_| Failure::Invalid)?
