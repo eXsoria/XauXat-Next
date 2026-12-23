@@ -98,7 +98,7 @@ fn authenticated_but_invalid_format_does_not_replace_the_committed_file() {
     let (mut state, mut ledger, _) = group.load().unwrap();
     let event = MessageId([b'C'; 16]);
     state.session.seen.insert((HOST, EventId::Message(event.0)));
-    state.incoming.push(Record::new(HOST, event, None));
+    state.rows.push(Record::new(HOST, event, None));
     assert_eq!(state.check_ledger(&ledger), Err(Failure::Invalid));
     ledger
         .receive_text(row_key(LOCAL, event), "outro autor")
@@ -150,13 +150,13 @@ fn checkpoint_validates_structure_membership_and_replay_keys() {
         .insert((LOCAL, EventId::Message(event.0)));
     invalid(&state.save().unwrap());
     state.session.seen.clear();
-    state.incoming.push(Record::new(HOST, event, None));
+    state.rows.push(Record::new(HOST, event, None));
     invalid(&state.save().unwrap());
     state.session.seen.insert((HOST, EventId::Message(event.0)));
     State::read(&state.save().unwrap(), LOCAL).unwrap();
-    state.incoming.push(Record::new(HOST, event, None));
+    state.rows.push(Record::new(HOST, event, None));
     invalid(&state.save().unwrap());
-    state.incoming.pop();
+    state.rows.pop();
 }
 
 #[test]
@@ -229,7 +229,7 @@ fn xgr2_ledger_and_deferred_edit_upgrade_then_full_moderation_erases_all_copies(
     let mut group = Thread::reopen(&path, scope(), cipher(), LOCAL).unwrap();
     let ledger = group.file.load().ok().flatten().unwrap();
     let data = group.state.borrow();
-    assert!(data.starts_with(b"XGR3"));
+    assert!(data.starts_with(b"XGR4"));
     for part in [ledger.as_slice(), data.as_slice()] {
         for secret in [original, replacement] {
             assert!(!part.windows(secret.len()).any(|w| w == secret.as_bytes()));
@@ -253,17 +253,17 @@ fn group_format_accepts_the_ledger_capacity_and_bounds_previous_text_separately(
         bytes[8..].copy_from_slice(&(i as u64).to_be_bytes());
         state.session.seen.insert((HOST, EventId::Message(bytes)));
         state
-            .incoming
+            .rows
             .push(Record::new(HOST, MessageId(bytes), Some(i as u64)));
     }
     // Exactly 256 KiB of previous versions and every ledger key present.
-    for row in &mut state.incoming[..32] {
+    for row in &mut state.rows[..32] {
         row.previous.push("p".repeat(8190));
     }
     let saved = state.save().unwrap();
     let restored = State::read(&saved, LOCAL).unwrap();
-    assert_eq!(restored.incoming.len(), delivery::LIMIT);
-    state.incoming[0].previous[0].push('x');
+    assert_eq!(restored.rows.len(), delivery::LIMIT);
+    state.rows[0].previous[0].push('x');
     assert!(matches!(state.save(), Err(Failure::Full)));
 }
 
@@ -318,4 +318,79 @@ fn inviter_references_must_reach_the_same_root_even_after_departure() {
     m.invited_by = Some(HOST);
     members.insert(other, m);
     assert!(restore(members).is_some());
+}
+
+#[test]
+fn xgr3_upgrade_and_corrupt_outgoing_bindings() {
+    let path = std::env::temp_dir().join(format!("xau-outbox-{:x}", getrandom::u64().unwrap()));
+    fs::create_dir(&path).unwrap();
+    let mut group = Thread::create(&path, scope(), cipher(), joined()).unwrap();
+    let ledger = group.file.load().ok().flatten().unwrap();
+    {
+        let mut saved = group.state.borrow_mut();
+        saved[..4].copy_from_slice(b"XGR3");
+        let end = saved.len() - 2;
+        saved.truncate(end);
+    }
+    assert!(group.file.replace(&ledger).is_ok());
+    drop(group);
+    let mut group = Thread::reopen(&path, scope(), cipher(), LOCAL).unwrap();
+    let id = group.enqueue_at("texto local", 42).unwrap();
+    let (mut state, _, _) = group.load().unwrap();
+    let invalid = |s: &State| {
+        assert!(matches!(
+            State::read(&s.save().unwrap(), LOCAL),
+            Err(Failure::Invalid)
+        ))
+    };
+    let event = state.outbox.0.remove(0);
+    invalid(&state);
+    state.outbox.0.push(event);
+    state.outbox.0[0].peers.insert(LOCAL, outbox::Slot::Queued);
+    invalid(&state);
+    state.outbox.0[0].peers.remove(&LOCAL);
+    state.outbox.0[0]
+        .peers
+        .insert(HOST, outbox::Slot::Cancelled);
+    invalid(&state);
+    state.outbox.0[0].peers.insert(HOST, outbox::Slot::Queued);
+    state.outbox.0[0].body = state.session.compose("outro").unwrap().body;
+    invalid(&state);
+    let attempt = group.next_for(HOST).unwrap().unwrap();
+    assert!(attempt.id() == id);
+    group.accepted(&attempt).unwrap();
+    let (state, _, _) = group.load().unwrap();
+    assert!(state.outbox.0[0].body.is_empty());
+    assert_eq!(group.history().unwrap()[0].text, "texto local");
+    drop(group);
+    fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn interrupted_confirmation_reopens_as_the_same_pending_or_accepted_attempt() {
+    for published in [true, false] {
+        let path = std::env::temp_dir().join(format!("xau-accept-{:x}", getrandom::u64().unwrap()));
+        fs::create_dir(&path).unwrap();
+        let mut group = Thread::create(&path, scope(), cipher(), joined()).unwrap();
+        let id = group.enqueue_at("persistir", 10).unwrap();
+        let attempt = group.next_for(HOST).unwrap().unwrap();
+        group.file = Box::new(Interrupted {
+            file: group.file,
+            published,
+        });
+        assert_eq!(group.accepted(&attempt), Err(Failure::Indeterminate));
+        assert!(matches!(group.next_for(HOST), Err(Failure::Indeterminate)));
+        drop(group);
+        let mut group = Thread::reopen(&path, scope(), cipher(), LOCAL).unwrap();
+        let expected = if published {
+            Delivery::Accepted
+        } else {
+            Delivery::InFlight
+        };
+        assert_eq!(group.deliveries(id).unwrap()[0].1, expected);
+        group.accepted(&attempt).unwrap();
+        assert!(group.next_for(HOST).unwrap().is_none());
+        drop(group);
+        fs::remove_dir_all(path).unwrap();
+    }
 }

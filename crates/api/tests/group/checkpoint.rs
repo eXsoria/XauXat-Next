@@ -14,6 +14,9 @@ use zeroize::Zeroizing;
 #[path = "changes.rs"]
 mod changes;
 
+#[path = "outbox.rs"]
+mod outbox;
+
 fn scope() -> Scope {
     Scope {
         environment: [11; 16],

@@ -1,0 +1,318 @@
+//! The direct ledger has one delivery state per text. In a group the same
+//! inner event can be pending for one peer and accepted for another. Keep
+//! that distinction in the group checkpoint, including across restarts.
+use super::super::Status;
+use super::*;
+use changes::LocalText;
+use std::collections::BTreeMap;
+
+pub(super) const MAX_EVENTS: usize = 4096;
+pub(super) const MAX_SLOTS: usize = 16_384;
+type Token = [u8; 16];
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Delivery {
+    Queued,
+    InFlight,
+    /// The transport confirmed acceptance for this member. No read receipt.
+    Accepted,
+    /// No attempt was outstanding when this recipient became ineligible.
+    Cancelled,
+    /// An outstanding attempt may have arrived. Never retry this slot.
+    Uncertain,
+}
+
+pub(super) enum Slot {
+    Queued,
+    InFlight(Token),
+    Accepted(Token),
+    Cancelled,
+    Uncertain,
+}
+
+impl Slot {
+    fn status(&self) -> Delivery {
+        match self {
+            Self::Queued => Delivery::Queued,
+            Self::InFlight(_) => Delivery::InFlight,
+            Self::Accepted(_) => Delivery::Accepted,
+            Self::Cancelled => Delivery::Cancelled,
+            Self::Uncertain => Delivery::Uncertain,
+        }
+    }
+
+    pub(super) fn live(&self) -> bool {
+        matches!(self, Self::Queued | Self::InFlight(_))
+    }
+
+    fn cancel(&mut self) {
+        match self {
+            Self::Queued => *self = Self::Cancelled,
+            Self::InFlight(_) => *self = Self::Uncertain,
+            _ => {}
+        }
+    }
+}
+
+/// A local handoff for a single peer. No Debug, Clone or public constructor.
+/// Use only with a verified connection for this group and recipient.
+pub struct Dispatch {
+    to: MemberId,
+    id: MessageId,
+    token: Token,
+    body: Secret,
+}
+
+impl Dispatch {
+    pub fn to(&self) -> MemberId {
+        self.to
+    }
+
+    pub fn id(&self) -> MessageId {
+        self.id
+    }
+
+    /// Plaintext inner event. Never send these bytes to a relay. The
+    /// transport must durably seal it once per peer and reuse that frame.
+    pub fn body(&self) -> &[u8] {
+        &self.body
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum Kind {
+    Post,
+    Role {
+        target: MemberId,
+        previous: Role,
+        assigned: Role,
+    },
+}
+
+impl Kind {
+    pub(super) fn valid_grant(&self, group: &Group) -> bool {
+        let Self::Role {
+            target,
+            previous,
+            assigned,
+        } = *self
+        else {
+            return true;
+        };
+        group.check_local_role(target, assigned) == Ok(assigned)
+            && group
+                .member(group.local_id())
+                .is_some_and(|actor| actor.role >= previous)
+    }
+
+    fn authorize(&self, group: &Group) -> Result<()> {
+        match self {
+            Self::Post => {
+                group.post(Source::Local).map_err(Error::Denied)?;
+            }
+            Self::Role { .. } if !self.valid_grant(group) => return Err(Failure::Stale),
+            Self::Role { .. } => {}
+        }
+        Ok(())
+    }
+}
+
+pub(super) struct Event {
+    pub id: MessageId,
+    pub kind: Kind,
+    pub body: Secret,
+    pub peers: BTreeMap<MemberId, Slot>,
+}
+
+impl Event {
+    fn release(&mut self) {
+        if !self.peers.values().any(Slot::live) {
+            self.body = Zeroizing::new(Vec::new());
+        }
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Outbox(pub Vec<Event>);
+
+pub(super) fn current(group: &Group, to: MemberId) -> bool {
+    to != group.local_id()
+        && group.author(Source::Local).is_ok()
+        && group
+            .member(to)
+            .is_some_and(|m| matches!(m.status, Status::Connected | Status::Announced))
+}
+
+fn audience(group: &Group) -> BTreeMap<MemberId, Slot> {
+    group
+        .members()
+        .keys()
+        .copied()
+        .filter(|id| current(group, *id))
+        .map(|id| (id, Slot::Queued))
+        .collect()
+}
+
+impl Outbox {
+    fn append(
+        &mut self,
+        peers: BTreeMap<MemberId, Slot>,
+        kind: Kind,
+        body: Secret,
+    ) -> Result<MessageId> {
+        if peers.is_empty() {
+            return Err(Failure::NoRecipients);
+        }
+        let env = wire::envelope(&body)?;
+        let id = decode_id(env.id.as_deref().ok_or(Failure::Invalid)?).map_err(Error::from)?;
+        if self.0.iter().any(|entry| entry.id == id) {
+            return Err(Failure::Invalid);
+        }
+        self.0.push(Event {
+            id,
+            kind,
+            body,
+            peers,
+        });
+        Ok(id)
+    }
+
+    pub(super) fn stage_role(&mut self, group: &Group, role: PendingRole) -> Result<()> {
+        self.append(
+            audience(group),
+            Kind::Role {
+                target: role.target,
+                previous: role.previous,
+                assigned: role.assigned,
+            },
+            role.body,
+        )?;
+        Ok(())
+    }
+
+    pub(super) fn cancel_text(&mut self, id: MessageId) {
+        for event in &mut self.0 {
+            if event.id == id {
+                for peer in event.peers.values_mut() {
+                    peer.cancel();
+                }
+                event.release();
+            }
+        }
+    }
+
+    pub(super) fn reconcile(&mut self, group: &Group, changed: Option<MemberId>) {
+        for event in &mut self.0 {
+            if event.body.is_empty() {
+                continue;
+            }
+            let superseded =
+                matches!(event.kind, Kind::Role {target,..} if changed == Some(target));
+            let stale = superseded || !event.kind.valid_grant(group);
+            for (to, slot) in &mut event.peers {
+                if stale || !current(group, *to) {
+                    slot.cancel();
+                }
+            }
+            event.release();
+        }
+    }
+
+    fn finish(&mut self, attempt: &Dispatch, accepted: bool) -> Result<()> {
+        let entry = self
+            .0
+            .iter_mut()
+            .find(|e| e.id == attempt.id)
+            .ok_or(Failure::Stale)?;
+        let slot = entry.peers.get_mut(&attempt.to).ok_or(Failure::Stale)?;
+        match slot {
+            Slot::Accepted(token) if accepted && *token == attempt.token => return Ok(()),
+            Slot::InFlight(token) if *token == attempt.token && entry.body == attempt.body => {}
+            _ => return Err(Failure::Stale),
+        }
+        *slot = if accepted {
+            Slot::Accepted(attempt.token)
+        } else {
+            Slot::Queued
+        };
+        entry.release();
+        Ok(())
+    }
+}
+
+impl Thread {
+    /// Snapshot current members once. A later join never gains a queued post.
+    pub fn enqueue_at(&mut self, text: &str, created_ms: u64) -> Result<MessageId> {
+        self.write(|s, _| {
+            let post = s.session.compose(text)?;
+            let (author, id) = post.item.key();
+            let peers = audience(&s.session.roster);
+            s.outbox.append(peers, Kind::Post, post.body)?;
+            let mut row = Record::new(author, id, None);
+            row.local = Some(LocalText {
+                created_ms,
+                current: Zeroizing::new(text.to_owned()),
+            });
+            s.rows.push(row);
+            Ok(id)
+        })
+    }
+
+    pub fn deliveries(&mut self, id: MessageId) -> Result<Vec<(MemberId, Delivery)>> {
+        self.read(|s, _| {
+            let entry = s
+                .outbox
+                .0
+                .iter()
+                .find(|e| e.id == id)
+                .ok_or(Failure::Stale)?;
+            Ok(entry
+                .peers
+                .iter()
+                .map(|(to, slot)| (*to, slot.status()))
+                .collect())
+        })
+    }
+
+    /// One outstanding handoff per member. Request again immediately before
+    /// transmission, also after a reconnect, to recheck the current policy.
+    pub fn next_for(&mut self, to: MemberId) -> Result<Option<Dispatch>> {
+        self.write(|s, _| {
+            let group = &s.session.roster;
+            group.author(Source::Peer(to)).map_err(Error::Denied)?;
+            for event in &mut s.outbox.0 {
+                let Some(slot) = event.peers.get_mut(&to).filter(|p| p.live()) else {
+                    continue;
+                };
+                event.kind.authorize(group)?;
+                let token = if let Slot::InFlight(key) = slot {
+                    *key
+                } else {
+                    let mut key = [0; 16];
+                    getrandom::fill(&mut key).map_err(|_| Failure::Unavailable)?;
+                    *slot = Slot::InFlight(key);
+                    key
+                };
+                return Ok(Some(Dispatch {
+                    to,
+                    id: event.id,
+                    token,
+                    body: event.body.clone(),
+                }));
+            }
+            Ok(None)
+        })
+    }
+
+    /// Call only after authenticating the transport response for this
+    /// attempt. This does not imply a recipient-side delivery or read.
+    pub fn accepted(&mut self, attempt: &Dispatch) -> Result<()> {
+        self.write(|s, _| s.outbox.finish(attempt, true))
+    }
+
+    /// Only for a known failed handoff. Timeouts keep the existing attempt
+    /// in flight. Its identity survives a restart and late confirmations.
+    pub fn definitely_not_sent(&mut self, attempt: &Dispatch) -> Result<()> {
+        self.write(|s, _| s.outbox.finish(attempt, false))
+    }
+}
