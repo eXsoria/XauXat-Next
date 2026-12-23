@@ -6,7 +6,7 @@ static NEXT: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(1 
 fn guard(f: impl FnOnce() -> Result<i64> + std::panic::UnwindSafe) -> i64 {
     catch_unwind(f).unwrap_or(Err(REOPEN)).unwrap_or_else(|e| e)
 }
-fn client(handle: i64) -> Result<Arc<Client>> {
+pub(super) fn client(handle: i64) -> Result<Arc<Client>> {
     CLIENTS
         .lock()
         .map_err(|_| CLOSED)?
@@ -52,6 +52,7 @@ pub unsafe extern "C" fn xau_v3_new(
         let directory = operators(unsafe { read(config, config_len, 65536)? })?;
         let candidate = Client {
             folder,
+            group_root: directory.group_root,
             key,
             scope,
             local_owner: directory.local_owner,
@@ -72,7 +73,13 @@ pub unsafe extern "C" fn xau_v3_new(
             }
             return Err(FULL);
         }
-        if map.len() >= 8 {
+        // A group catalogue never consumes a direct conversation slot.
+        if map
+            .values()
+            .filter(|c| c.group_root == candidate.group_root)
+            .count()
+            >= 8
+        {
             return Err(FULL);
         }
         let handle = NEXT
@@ -151,6 +158,12 @@ impl Drop for Verification {
 struct AliasRequest {
     expected: String,
     alias: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GroupDecline {
+    token: String,
 }
 
 // Keep disappearing messages a distinct operation, including on earlier
@@ -277,6 +290,10 @@ impl Profile {
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "lowercase")]
 enum Operation {
+    #[serde(rename = "group_invitations")]
+    GroupInvitations(LocalQueue),
+    #[serde(rename = "group_decline")]
+    GroupDecline(GroupDecline),
     Invite,
     #[serde(rename = "security_code")]
     SecurityCode(LocalQueue),
@@ -355,10 +372,25 @@ pub unsafe extern "C" fn xau_v3_call(
 ) -> i64 {
     guard(|| {
         let c = client(handle)?;
-        let op = serde_json::from_slice(unsafe { read(input, input_len, 131072)? })
-            .map_err(|_| INVALID)?;
+        let bytes = unsafe { read(input, input_len, 131072)? };
         c.live()?;
+        let view = |bytes: Secret| {
+            c.live()?;
+            if capacity >= bytes.len() {
+                if output.is_null() || output.addr().checked_add(bytes.len()).is_none() {
+                    return Err(INVALID);
+                }
+                unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), output, bytes.len()) };
+            }
+            Ok(bytes.len() as i64)
+        };
+        if c.group_root {
+            return c.call_group(bytes)?.map_or(Ok(0), view);
+        }
+        let op = serde_json::from_slice(bytes).map_err(|_| INVALID)?;
         match op {
+            Operation::GroupInvitations(_) => return view(c.group_invitations()?),
+            Operation::GroupDecline(request) => c.decline_group(&request.token)?,
             Operation::Invite => c.create(None)?,
             Operation::Verify(request) => {
                 c.db(|t| t.set_verified(&request.code, true).map_err(store))?

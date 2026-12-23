@@ -106,8 +106,12 @@ impl Ticket {
         }
     }
 
+    pub(crate) fn path(&self, root: &Path) -> PathBuf {
+        root.join(format!("group-{:032x}", u128::from_be_bytes(self.queue)))
+    }
+
     fn folder(&self, root: &Path, create: bool) -> Result<PathBuf> {
-        let dir = root.join(format!("group-{:032x}", u128::from_be_bytes(self.queue)));
+        let dir = self.path(root);
         if create
             && let Err(error) = fs::create_dir(&dir)
             && error.kind() != std::io::ErrorKind::AlreadyExists
