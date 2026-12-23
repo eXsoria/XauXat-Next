@@ -2,7 +2,7 @@ import Foundation
 
 extension XauHistory.Message {
     var canReply: Bool {
-        attachment == nil && timed == nil && (state == .received || acceptedOriginal)
+        (attachment?.available ?? true) && timed == nil && (state == .received || acceptedOriginal)
             && !markedDeleted && !editPending && !Self.protectedContent(text)
     }
 
@@ -29,7 +29,8 @@ struct ConversationQuote: Sendable {
         guard let bytes = Data(base64Encoded: reference.id), bytes.count == 16,
               let version = reference.version, (0...16).contains(version),
               let row = earlier[Row.RowID(outgoing: reference.outgoing, bytes: bytes)],
-              !row.markedDeleted, row.attachment == nil, row.timed == nil, version <= row.previous.count else {
+              !row.markedDeleted, row.attachment?.available ?? true, row.timed == nil,
+              version <= row.previous.count, row.attachment == nil || version == 0 else {
             target = nil
             displayText = "Mensagem indisponível"
             return
@@ -67,6 +68,15 @@ struct ConversationContext {
             guard let current = rows.first(where: { $0.rowID == target }) else { return false }
             return current.canReply && current.text.utf8.elementsEqual(expected.utf8)
         }
+
+        /// A file may quote ordinary text. Replying to a file uses text.
+        func attachmentReference(in rows: [Row]) -> [String: String]? {
+            guard target.bytes.count == 16,
+                  let row = rows.first(where: { $0.rowID == target }), row.attachment == nil,
+                  row.canReply, row.text.utf8.elementsEqual(expected.utf8) else { return nil }
+            return ["id": target.bytes.base64EncodedString(),
+                    "direction": target.outgoing ? "sent" : "received", "expected": expected]
+        }
     }
 
     private(set) var reply: Reply?
@@ -89,7 +99,9 @@ struct ConversationContext {
 
     // Drop references to erased messages, keeping the separate draft intact.
     mutating func reconcile(in rows: [Row]) {
-        if let reply, !rows.contains(where: { $0.rowID == reply.target && !$0.markedDeleted && $0.timed == nil }) { self.reply = nil }
+        if let reply, !rows.contains(where: {
+            $0.rowID == reply.target && !$0.markedDeleted && $0.timed == nil && ($0.attachment?.available ?? true)
+        }) { self.reply = nil }
         if let edit, !rows.contains(where: { $0.rowID == edit.target && !$0.markedDeleted && $0.timed == nil }) { self.edit = nil }
     }
 

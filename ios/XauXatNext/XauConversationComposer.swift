@@ -13,6 +13,7 @@ struct XauConversationComposer: View {
     var original: String?
     var cancelEdit: () -> Void = {}
     var reply: String?
+    var replySession: UUID?
     var cancelReply: () -> Void = {}
     var timed: (() -> Void)?
     var expressions: XauExpressionScope?
@@ -28,12 +29,14 @@ struct XauConversationComposer: View {
     @State private var voiceSettings = false
     @State private var attaching = false
     @State private var selection: XauAttachmentPicker.Request?
+    @State private var pickerReply: UUID?
+    @State private var voiceReply: UUID?
     @State private var collection: XauXatExpressionLibrary?
     @State private var expressionKind = XauXatExpressionKind.sticker
     @State private var expressionProblem = false
     @State private var chosenSound: XauExpressionSound?
 
-    private var canPick: Bool { original == nil && reply == nil && pickAttachment != nil }
+    private var canPick: Bool { original == nil && (reply == nil || replySession != nil) && pickAttachment != nil }
 
     private var covered: Bool {
         attaching || selection != nil || voice.visible || voiceSettings || collection != nil || chosenSound != nil
@@ -71,6 +74,7 @@ struct XauConversationComposer: View {
         guard canPick else { unavailable(); return }
         guard selection == nil else { return }
         focus.wrappedValue = false
+        pickerReply = replySession
         selection = .init(source: source)
     }
 
@@ -90,6 +94,7 @@ struct XauConversationComposer: View {
                     }
                     .accessibilityLabel(original == nil ? "Cancelar resposta" : "Cancelar edição")
                     .accessibilityIdentifier(original == nil ? "composer.cancelReply" : "composer.cancelEdit")
+                    .disabled(voice.visible || chosenSound != nil || attaching)
                 }
                 .padding(.leading, 14)
                 .padding(.trailing, 4)
@@ -116,6 +121,8 @@ struct XauConversationComposer: View {
                         begin: { locked in
                             guard canRecord, scene == .active else { return }
                             focus.wrappedValue = false
+                            voiceReply = replySession
+                            if voiceReply != nil { voice.listenOnce = false }
                             voice.begin(locked: locked)
                         },
                         move: { voice.move(x: $0, y: $1) }, release: voice.release,
@@ -133,7 +140,7 @@ struct XauConversationComposer: View {
                 XauAttachmentPicker(source: request.source) { attachment in
                     guard selection?.id == request.id else { return }
                     selection = nil
-                    if let attachment, canPick { pickAttachment?(attachment) }
+                    if let attachment, canPick, pickerReply == replySession { pickAttachment?(attachment) }
                 }
                 .id(request.id)
             }
@@ -145,6 +152,12 @@ struct XauConversationComposer: View {
             Button("OK") {}
         }
         .onChange(of: expressions?.session) { _ in collection = nil; chosenSound = nil }
+        .onChange(of: replySession) { _ in
+            selection = nil
+            attaching = false
+            collection = nil
+            chosenSound = nil
+        }
         .onChange(of: covered) { covering($0) }
         .onChange(of: scene) {
             if $0 != .active { voice.discard(); collection = nil; chosenSound = nil }
@@ -163,6 +176,11 @@ struct XauConversationComposer: View {
         }
         .onChange(of: voice.submission) { ticket in
             guard let ticket, let clip = voice.clip else { return }
+            guard voiceReply == replySession else {
+                voice.complete(ticket, error: PairedFailure.refused)
+                voice.problem = "A mensagem mudou. Escolhe a resposta e volta a gravar."
+                return
+            }
             guard let sendVoice else { voice.complete(ticket, error: PairedFailure.unavailable); return }
             Task { @MainActor in
                 guard voice.submission == ticket else { return }
@@ -179,7 +197,8 @@ struct XauConversationComposer: View {
     }
 
     private var canRecord: Bool {
-        draft.isEmpty && original == nil && reply == nil && sendVoice != nil && selection == nil && !attaching &&
+        draft.isEmpty && original == nil && (reply == nil || (replySession != nil && canPick)) &&
+        sendVoice != nil && selection == nil && !attaching &&
         collection == nil && chosenSound == nil
     }
 
@@ -187,7 +206,7 @@ struct XauConversationComposer: View {
         if voice.gesture.active {
             VoiceRecordingStatus(interaction: voice.gesture, time: voice.elapsed, levels: voice.levels,
                                  color: champagne, deleteRecording: voice.discard,
-                                 listenOnce: $voice.listenOnce)
+                                 listenOnce: voiceReply == nil ? $voice.listenOnce : nil)
                 .padding(.leading, 14).padding(.trailing, 64)
         } else if voice.hasRecording {
             HStack(spacing: 2) {
@@ -205,7 +224,9 @@ struct XauConversationComposer: View {
                         Text("Efeito indisponível").font(.caption).frame(maxWidth: .infinity)
                     }
                     effectsButton
-                    XauListenOnceButton(enabled: $voice.listenOnce).disabled(voice.processing)
+                    if voiceReply == nil {
+                        XauListenOnceButton(enabled: $voice.listenOnce).disabled(voice.processing)
+                    }
                     if !voice.processing && voice.elapsed + 0.3 < XauVoiceCapture.maximum {
                         Button {
                             // Let the preview release its player before activating the input.

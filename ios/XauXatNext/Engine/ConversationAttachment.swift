@@ -102,6 +102,7 @@ struct ConversationAttachment: Decodable, Equatable, Sendable {
     struct Upload: Encodable, Sendable {
         let op = "attach"
         var transfer: UUID? = nil
+        var reply: [String: String]? = nil
         let kind: String
         let name: String
         let caption: String

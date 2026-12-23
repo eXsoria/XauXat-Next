@@ -518,23 +518,28 @@ final class PairedConversation: NSObject, ObservableObject {
     var canReadTimed: Bool { erasing == nil }
 
     var canAttach: Bool {
-        access?.fileTransfersEnabled == true && canSelectMessage && replySession == nil &&
-        content?.confirmationPending == false
+        guard access?.fileTransfersEnabled == true, canSelectMessage, let content,
+              content.confirmationPending == false else { return false }
+        guard let reply = context.reply else { return true }
+        return reply.attachmentReference(in: content.rows) != nil
     }
 
     // Sharing a file has a separate, explicit caption. The open text draft
     // belongs to the composer and is never consumed by a file transfer.
     func upload(_ file: XauPickedAttachment, caption: String, for route: UUID,
-                in session: ConversationBookmark) async throws {
+                in session: ConversationBookmark, replyingTo selection: UUID?) async throws {
         guard !Task.isCancelled, bookmark === session, canAttach, let engine,
-              messages(for: route)?.phase == .active else { throw PairedFailure.closed }
+              let current = messages(for: route), current.phase == .active else { throw PairedFailure.closed }
+        guard replySession == selection else { throw PairedFailure.refused }
+        let reply = context.reply?.attachmentReference(in: current.rows)
+        guard selection == nil || (reply != nil && file.single == nil) else { throw PairedFailure.refused }
         guard connected else { throw PairedFailure.network }
         busy = true
         notice = nil
         defer { if self.engine === engine { busy = false } }
         do {
             try await transfers.run(engine: engine, lane: files, upload: true) { id in
-                try engine.upload(file, caption: caption, transfer: id)
+                try engine.upload(file, caption: caption, transfer: id, reply: reply)
             }
         } catch {
             if self.engine === engine, (error as? PairedFailure) == .uncertain { fail(.uncertain) }
@@ -543,6 +548,7 @@ final class PairedConversation: NSObject, ObservableObject {
         // After the commit the file is in the outbox. Never invite the user
         // to send it twice just because a refresh or a dismissal raced it.
         guard self.engine === engine, foreground else { return }
+        if let selection { context.cancel(selection) }
         requestFlush = true
         do { try await refresh(engine) }
         catch { if self.engine === engine { fail(.uncertain) } }

@@ -563,9 +563,11 @@ final class PairedEngine: Sendable {
         return try JSONDecoder().decode(AttachmentProgress.Report.self, from: buffer.prefix(Int(n)))
     }
 
-    func upload(_ file: XauPickedAttachment, caption: String, transfer: UUID) throws {
+    func upload(_ file: XauPickedAttachment, caption: String, transfer: UUID, reply: [String: String]?) throws {
         var request = try ConversationAttachment.upload(file, caption: caption)
+        guard reply == nil || request.mode == nil else { throw PairedFailure.invalid }
         request.transfer = transfer
+        request.reply = reply
         var buffer = Data(count: 1)
         guard try invoke(request, output: &buffer) == 0 else { throw PairedFailure.uncertain }
     }
