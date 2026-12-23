@@ -16,7 +16,7 @@ use crate::{
 use catalogue::Catalogue;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use xauxat_domain::group::{MemberId, Role, Source};
+use xauxat_domain::group::{MemberId, Role};
 
 type Id = [u8; 16];
 
@@ -62,7 +62,11 @@ enum Request {
         role: String,
     },
     #[serde(rename = "group_join")]
-    Join { contact: i64, token: String },
+    Join {
+        contact: i64,
+        token: String,
+        name: Option<String>,
+    },
     #[serde(rename = "group_snapshot")]
     Snapshot { id: String },
     #[serde(rename = "group_post")]
@@ -115,7 +119,7 @@ impl Client {
                 let profile = invitation.group();
                 rows.push(json!({
                     "token":token,
-                    "available":profile.is_some(),
+                    "available":invitation.supports_named_join(true),
                     "approved":invitation.approved(),
                     "name":profile.map(|p| p.display_name()),
                     "role":invitation.role().and_then(|r| role_name(r).ok()),
@@ -230,9 +234,13 @@ impl Client {
                 let mut group = index.get(identifier(&id)?)?.open(self)?;
                 self.group_invite(&contact, &mut group, role, queue)?;
             }
-            Request::Join { contact, token } => {
+            Request::Join {
+                contact,
+                token,
+                name,
+            } => {
                 let contact = self.contact_for_group(contact)?;
-                self.group_join(&contact, &mut index, &token, queue)?;
+                self.group_join(&contact, &mut index, &token, name.as_deref(), queue)?;
             }
             Request::Snapshot { id } => {
                 let mut thread = index.get(identifier(&id)?)?.open(self)?;
@@ -249,7 +257,10 @@ impl Client {
             }
             Request::Flush { id } => {
                 let mut thread = index.get(identifier(&id)?)?.open(self)?;
-                return Ok((self.group_flush(identifier(&id)?, &mut thread)?, None));
+                return Ok((
+                    self.group_flush(identifier(&id)?, &mut thread, queue)?,
+                    None,
+                ));
             }
             Request::Poll { .. } => unreachable!(),
         }
@@ -265,7 +276,7 @@ impl Client {
     ) -> Result<()> {
         let binding = self.binding(contact);
         let roster = group.roster().map_err(failure)?;
-        if roster.members().len() != 1 {
+        if !group.can_add(Some(binding.conversation)).map_err(failure)? {
             let pending = group.pending_invitation(&binding).map_err(failure)?;
             if roster
                 .member(pending.member())
@@ -295,12 +306,19 @@ impl Client {
         contact: &Client,
         index: &mut Catalogue<'_>,
         token: &str,
+        name: Option<&str>,
         queue: impl FnOnce() -> Result<LocalQueue>,
     ) -> Result<()> {
+        if name.is_some_and(|n| !Group::valid_owned_name(n)) {
+            return Err(INVALID);
+        }
         let known = self.known();
         let consent = contact.with_selection(|t, slot| {
             self.live()?;
             let choice = selection(t, slot, token, &known)?;
+            if !choice.supports_named_join(name.is_some()) {
+                return Err(REJECTED);
+            }
             if choice.approved() {
                 choice.consent().ok_or(REJECTED)
             } else {
@@ -321,7 +339,7 @@ impl Client {
         let queue = queue()?;
         contact.db(|t| {
             self.live()?;
-            t.start_group_join(&consent, &self.folder, self.cipher(), queue, &known)
+            t.start_named_group_join(&consent, &self.folder, self.cipher(), queue, &known, name)
                 .map(|_| ())
                 .map_err(store)
         })?;
@@ -354,7 +372,7 @@ fn summary(group: &mut Group, id: &str) -> Result<Value> {
     Ok(json!({
         "id":id, "name":name, "role":role_name(role).unwrap_or("unknown"), "phase":phase,
         "member_count":roster.members().len(),
-        "can_post":phase=="connected" && roster.members().len()==2 && roster.post(Source::Local).is_ok(),
-        "can_invite":phase=="ready" && role==Role::Owner && roster.author(Source::Local).is_ok()
+        "can_post":group.can_publish().map_err(failure)?,
+        "can_invite":group.can_add(None).map_err(failure)?
     }))
 }

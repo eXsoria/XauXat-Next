@@ -216,6 +216,18 @@ struct Update {
     profile: Box<RawValue>,
 }
 
+pub(super) fn announced(raw: &RawValue) -> Result<(MemberId, Role, Option<super::Profile>), Error> {
+    let member: MemberInfo = read(raw)?;
+    if let Some(v) = member.v {
+        version(&v)?;
+    }
+    Ok((
+        member_id(&member.member_id)?,
+        role(&member.member_role)?,
+        super::Profile::read(&member.profile)?,
+    ))
+}
+
 pub(super) fn identity(env: &Packet) -> Result<Input, Error> {
     let raw = &env.params;
     match env.event.as_str() {
@@ -235,15 +247,8 @@ pub(super) fn identity(env: &Packet) -> Result<Input, Error> {
             ))
         }
         "x.grp.mem.new" => {
-            let member: MemberInfo = read(&read::<Announcement>(raw)?.member_info)?;
-            if let Some(v) = member.v {
-                version(&v)?;
-            }
-            Ok(Input::Announcement(
-                member_id(&member.member_id)?,
-                role(&member.member_role)?,
-                super::Profile::read(&member.profile)?,
-            ))
+            let (id, role, profile) = announced(&read::<Announcement>(raw)?.member_info)?;
+            Ok(Input::Announcement(id, role, profile))
         }
         _ => Err(Error::Unsupported),
     }

@@ -193,11 +193,33 @@ impl Group {
     /// First contact invitation only. A reserved identity is deliberately
     /// not an announced member, even if a transport connection is pending.
     pub fn invite_first(&mut self, peer: MemberId, role: Role) -> Result<(), Denied> {
+        if self.members.len() != 1 {
+            return Err(Denied::AlreadyKnown);
+        }
+        self.reserve_member(peer, role)
+    }
+
+    /// Adding a second guest must not reserve an already known identity or
+    /// activate any outstanding invitation. The owner introduces the two
+    /// guests after both direct admissions have separately completed.
+    pub fn invite_next(&mut self, peer: MemberId, role: Role) -> Result<(), Denied> {
+        if self.members.len() != 2
+            || self.members.iter().any(|(id, m)| {
+                m.status != Status::Connected
+                    || (*id != self.local && m.invited_by != Some(self.local))
+            })
+        {
+            return Err(Denied::Inactive);
+        }
+        self.reserve_member(peer, role)
+    }
+
+    fn reserve_member(&mut self, peer: MemberId, role: Role) -> Result<(), Denied> {
         let host = self.author(Source::Local)?;
         let actor = self.connected(host)?.role;
         Self::require(actor, Role::Owner)?;
         Self::check_inviter(actor, role, self.rules)?;
-        if self.members.len() != 1 || self.members.contains_key(&peer) {
+        if self.members.contains_key(&peer) {
             return Err(Denied::AlreadyKnown);
         }
         self.members.insert(
@@ -228,7 +250,7 @@ impl Group {
     }
 
     pub fn pending_invitation(&self, peer: MemberId) -> bool {
-        if self.deleted || self.members.len() != 2 || peer == self.local {
+        if self.deleted || !(2..=3).contains(&self.members.len()) || peer == self.local {
             return false;
         }
         let (Some(me), Some(other)) = (self.member(self.local), self.member(peer)) else {
@@ -242,10 +264,16 @@ impl Group {
                 me.invited_by.is_none()
                     && me.role == Role::Owner
                     && other.invited_by == Some(self.local)
+                    && self.members.iter().all(|(id, m)| {
+                        *id == self.local
+                            || *id == peer
+                            || (m.invited_by == Some(self.local) && m.status != Status::Invited)
+                    })
                     && Self::check_inviter(me.role, other.role, self.rules).is_ok()
             }
             Status::Invited => {
-                me.invited_by == Some(peer)
+                self.members.len() == 2
+                    && me.invited_by == Some(peer)
                     && other.invited_by.is_none()
                     && Self::check_inviter(other.role, me.role, self.rules).is_ok()
             }
@@ -337,9 +365,11 @@ impl Group {
     /// verified connection. Losing the network does not revoke membership.
     pub fn connected_peer(&mut self, id: MemberId) -> Result<(), Denied> {
         if self.pending_invitation(id) {
-            for member in self.members.values_mut() {
-                member.status = Status::Connected;
-            }
+            self.members.get_mut(&id).ok_or(Denied::Inactive)?.status = Status::Connected;
+            self.members
+                .get_mut(&self.local)
+                .ok_or(Denied::Inactive)?
+                .status = Status::Connected;
             return Ok(());
         }
         self.author(Source::Local)?;

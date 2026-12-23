@@ -95,12 +95,7 @@ pub(super) fn snapshot(group: &mut Group, id: &str) -> Result<Secret> {
 pub(super) fn post(group: &mut Group, text: &str, name: &str, image: Option<&str>) -> Result<()> {
     // Additional members require their own authenticated introductions.
     // Avoid claiming delivery to an announced but unreachable recipient.
-    if group.roster().map_err(failure)?.members().len() != 2
-        || !matches!(
-            group.managed_peers().map_err(failure)?.as_slice(),
-            [(_, MemberPhase::Connected)]
-        )
-    {
+    if !group.can_publish().map_err(failure)? {
         return Err(REJECTED);
     }
     let ms = u64::try_from(UNIX_EPOCH.elapsed().map_err(|_| STORAGE)?.as_millis())
@@ -117,7 +112,15 @@ pub(super) fn post(group: &mut Group, text: &str, name: &str, image: Option<&str
 }
 
 impl Client {
-    pub(super) fn group_flush(&self, id: Id, group: &mut Group) -> Result<i64> {
+    pub(super) fn group_flush(
+        &self,
+        id: Id,
+        group: &mut Group,
+        queue: impl FnOnce() -> Result<LocalQueue>,
+    ) -> Result<i64> {
+        if group.needs_queue().map_err(failure)? {
+            group.provision(queue()?, &self.known()).map_err(failure)?;
+        }
         let previous = self
             .group_inboxes
             .lock()

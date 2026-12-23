@@ -147,6 +147,7 @@ pub(crate) struct Description {
     pub(crate) profile: Profile,
     stamp: profiles::Comparison,
     request: Zeroizing<String>,
+    pub(crate) group_size: Option<u32>,
 }
 
 pub(crate) fn describe(
@@ -225,6 +226,7 @@ pub(crate) fn describe(
         profile,
         stamp,
         request,
+        group_size: invitation.group_size,
     })
 }
 
@@ -354,6 +356,9 @@ impl Description {
         state.publication = Some(Publication::default());
         state.session.profiles.group = Some(d.profile);
         state.session.profiles.comparison = Some(d.stamp);
+        if d.group_size == Some(2) {
+            state.introductions.plan = introductions::Plan::Waiting;
+        }
         state.join_member(d.host, &d.request, queue, known, None)?;
         Ok(state)
     }
@@ -368,9 +373,18 @@ impl Description {
         cipher: HistoryCipher,
         queue: LocalQueue,
         known: &[KnownRouter<'_>],
+        name: Option<&str>,
     ) -> Result<Thread> {
         let key = self.ticket;
-        let saved = self.join(queue, known)?.save()?;
+        let mut state = self.join(queue, known)?;
+        if let Some(name) = name {
+            if !Thread::valid_owned_name(name) {
+                return Err(Failure::Invalid);
+            }
+            let profile = Profile::checked(name.to_owned(), String::new(), None, false)?;
+            state.session.profiles.replace(key.local, Some(profile));
+        }
+        let saved = state.save()?;
         State::read(&saved, key.local)?;
         Thread::open_file(
             &key.folder(root, true)?,
