@@ -280,29 +280,21 @@ impl Outbox {
         Ok(())
     }
 
-    pub(super) fn dispatch(
-        &mut self,
-        group: &Group,
-        to: MemberId,
-    ) -> Result<storage::Update<Option<Dispatch>>> {
-        use storage::Update;
+    /// Also used before opening a Tor relay. Inspection must not consume
+    /// a handoff token or advance the private session for an offline queue.
+    pub(super) fn select(&self, group: &Group, to: MemberId) -> Result<Option<usize>> {
         group.author(Source::Peer(to)).map_err(Error::Denied)?;
         // Resume the same attempt first. Never overtake an ambiguous
         // handoff, even if its authorization is temporarily suspended.
-        for event in &self.0 {
-            if let Some(Slot::InFlight(token)) = event.peers.get(&to) {
+        for (index, event) in self.0.iter().enumerate() {
+            if let Some(Slot::InFlight(_)) = event.peers.get(&to) {
                 event.kind.authorize(group)?;
-                return Ok(Update::Unchanged(Some(Dispatch {
-                    to,
-                    id: event.id,
-                    token: *token,
-                    body: event.body.clone(),
-                })));
+                return Ok(Some(index));
             }
         }
         let mut denied = None;
-        for event in &mut self.0 {
-            let Some(slot @ Slot::Queued) = event.peers.get_mut(&to) else {
+        for (index, event) in self.0.iter().enumerate() {
+            let Some(Slot::Queued) = event.peers.get(&to) else {
                 continue;
             };
             // A suspended post cannot block an independently permitted
@@ -311,17 +303,43 @@ impl Outbox {
                 denied.get_or_insert(error);
                 continue;
             }
-            let mut token = [0; 16];
-            getrandom::fill(&mut token).map_err(|_| Failure::Unavailable)?;
-            *slot = Slot::InFlight(token);
-            return Ok(Update::Commit(Some(Dispatch {
-                to,
-                id: event.id,
-                token,
-                body: event.body.clone(),
-            })));
+            return Ok(Some(index));
         }
-        denied.map_or(Ok(Update::Unchanged(None)), Err)
+        denied.map_or(Ok(None), Err)
+    }
+
+    pub(super) fn dispatch(
+        &mut self,
+        group: &Group,
+        to: MemberId,
+    ) -> Result<storage::Update<Option<Dispatch>>> {
+        use storage::Update;
+        let Some(index) = self.select(group, to)? else {
+            return Ok(Update::Unchanged(None));
+        };
+        let event = &mut self.0[index];
+        let slot = event.peers.get_mut(&to).ok_or(Failure::Invalid)?;
+        let (token, changed) = match slot {
+            Slot::InFlight(token) => (*token, false),
+            Slot::Queued => {
+                let mut token = [0; 16];
+                getrandom::fill(&mut token).map_err(|_| Failure::Unavailable)?;
+                *slot = Slot::InFlight(token);
+                (token, true)
+            }
+            _ => return Err(Failure::Invalid),
+        };
+        let dispatch = Some(Dispatch {
+            to,
+            id: event.id,
+            token,
+            body: event.body.clone(),
+        });
+        Ok(if changed {
+            Update::Commit(dispatch)
+        } else {
+            Update::Unchanged(dispatch)
+        })
     }
 
     fn finish(

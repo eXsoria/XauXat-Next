@@ -1,6 +1,8 @@
 //! One duplex agent connection per member. The authenticated group file is
 //! the only owner of the ratchet, in-flight packet and replay markers.
 mod handshake;
+#[cfg(feature = "direct")]
+pub mod network;
 mod receive;
 
 use super::*;
@@ -12,7 +14,11 @@ use crate::{
 use std::collections::BTreeMap;
 use storage::Update;
 
-pub(super) const MAX_LINKS: usize = 64;
+pub(super) const MAX_ACTIVE_LINKS: usize = 64;
+// Retired queues retain only their receiving credentials so a repeated
+// terminal delivery can still be acknowledged. One per former member.
+pub(super) const MAX_RECORDS: usize = MAX_MEMBERS - 1;
+pub(super) const CLOSED_BYTES: usize = 512;
 pub(super) const PACKET_BYTES: usize = 15_985;
 pub(super) const JOIN_BYTES: usize = 15_817;
 pub(super) const CONFIRM_BYTES: usize = JOIN_BYTES - 2343;
@@ -25,6 +31,7 @@ pub enum MemberPhase {
     Connected,
     Rejected,
     RequiresRecovery,
+    Closed,
 }
 
 pub enum PacketResult {
@@ -68,6 +75,34 @@ pub(super) enum Stage {
         blocked: bool,
     },
     Rejected,
+    Closed,
+}
+
+/// A dedicated queue. A plain Queue leaves transport ownership with the
+/// caller. from_recipient attaches the queue keys to this group checkpoint.
+pub struct LocalQueue {
+    queue: Queue,
+    route: Option<Credentials>,
+}
+
+impl From<Queue> for LocalQueue {
+    fn from(queue: Queue) -> Self {
+        Self { queue, route: None }
+    }
+}
+
+pub(super) struct Credentials {
+    pub recipient: Secret,
+    pub sender: Option<Secret>,
+    pub secured: bool,
+    pub quota: Option<[u8; 24]>,
+}
+
+#[cfg(not(feature = "direct"))]
+impl Credentials {
+    fn valid(&self, _: &Link) -> bool {
+        false
+    }
 }
 
 pub(super) struct Link {
@@ -76,6 +111,7 @@ pub(super) struct Link {
     pub target: Option<Queue>,
     pub stage: Stage,
     pub pending: Option<Sealed>,
+    pub route: Option<Credentials>,
 }
 
 #[derive(Default)]
@@ -148,6 +184,13 @@ pub(super) fn same_queue(a: &Queue, b: &Queue) -> bool {
 }
 
 impl Peers {
+    pub(super) fn active_count(&self) -> usize {
+        self.links
+            .values()
+            .filter(|l| !matches!(l.stage, Stage::Closed))
+            .count()
+    }
+
     pub(super) fn unbound(&self, to: MemberId) -> Result<()> {
         if self.links.contains_key(&to) {
             return Err(Failure::RequiresSession);
@@ -166,9 +209,26 @@ impl Peers {
         }
     }
 
+    fn external_transport(&self, to: MemberId) -> Result<()> {
+        if self.links.get(&to).is_some_and(|link| link.route.is_some()) {
+            return Err(Failure::RequiresTransport);
+        }
+        Ok(())
+    }
+
     pub(super) fn reconcile(&mut self, group: &Group, outbox: &Outbox) {
         self.links.retain(|to, link| {
             if !outbox::current(group, *to) {
+                if let Some(keys) = &mut link.route {
+                    // Retain only the receiving credential for a possible
+                    // repeated terminal MSG after a crash before the ACK.
+                    keys.sender = None;
+                    keys.secured = false;
+                    link.target = None;
+                    link.pending = None;
+                    link.stage = Stage::Closed;
+                    return true;
+                }
                 return false;
             }
             if let Some(Sealed {
@@ -191,8 +251,17 @@ impl Peers {
 
 impl Link {
     pub(super) fn valid(&self, group: &Group, peer: MemberId, outbox: &Outbox) -> bool {
-        if !outbox::current(group, peer) {
+        if self.route.as_ref().is_some_and(|keys| !keys.valid(self)) {
             return false;
+        }
+        if !outbox::current(group, peer) {
+            return group.member(peer).is_some()
+                && group.local_id() != peer
+                && matches!(self.stage, Stage::Closed)
+                && self.route.is_some()
+                && self.target.is_none()
+                && self.pending.is_none()
+                && outbox.attempt(peer).is_none();
         }
         let attempt = outbox.attempt(peer);
         let kind = self.pending.as_ref().map(|p| p.kind);
@@ -266,6 +335,7 @@ impl Link {
                     }
             }
             Stage::Rejected => self.target.is_none() && kind.is_none(),
+            Stage::Closed => false,
         }
     }
 
@@ -274,6 +344,7 @@ impl Link {
             Stage::Offering { .. } => MemberPhase::Offering,
             Stage::Joining { .. } => MemberPhase::Joining,
             Stage::Rejected => MemberPhase::Rejected,
+            Stage::Closed => MemberPhase::Closed,
             Stage::Active { blocked: true, .. } => MemberPhase::RequiresRecovery,
             Stage::Active { .. }
                 if matches!(self.pending.as_ref().map(|p| p.kind), Some(Kind::Confirm)) =>
@@ -304,7 +375,7 @@ impl Link {
     ) -> Result<Update<Option<MemberPacket>>> {
         match self.phase() {
             MemberPhase::RequiresRecovery => return Err(Failure::RequiresRecovery),
-            MemberPhase::Rejected => return Err(Failure::RejectedPacket),
+            MemberPhase::Rejected | MemberPhase::Closed => return Err(Failure::RejectedPacket),
             MemberPhase::Offering => return Ok(Update::Unchanged(None)),
             MemberPhase::Joining | MemberPhase::Confirming => {
                 if self.pending.is_none() {
@@ -361,6 +432,7 @@ impl Thread {
         known: &[KnownRouter<'_>],
     ) -> Result<Option<MemberPacket>> {
         self.update(|s, _| {
+            s.peers.external_transport(to)?;
             let link = s.peers.links.get_mut(&to).ok_or(Failure::Stale)?;
             if let Some(target) = &link.target {
                 contact::check(target, known).map_err(|_| Failure::RejectedPacket)?;
@@ -380,18 +452,25 @@ impl Thread {
     /// permit resealing an uncertain send with a new ratchet step.
     pub fn resolve_packet(&mut self, to: MemberId, acceptance: [u8; 32]) -> Result<()> {
         self.write(|s, _| {
-            let link = s.peers.links.get_mut(&to).ok_or(Failure::Stale)?;
-            let sealed = link
-                .pending
-                .take()
-                .filter(|p| acceptance_id(to, &p.bytes) == acceptance)
-                .ok_or(Failure::Stale)?;
-            match sealed.kind {
-                Kind::Join => {}
-                Kind::Confirm => s.session.connected_peer(to)?,
-                Kind::Message(id, token) => s.outbox.accepted_packet(to, id, token)?,
-            }
-            Ok(())
+            s.peers.external_transport(to)?;
+            s.confirm_packet(to, acceptance)
         })
+    }
+}
+
+impl State {
+    fn confirm_packet(&mut self, to: MemberId, acceptance: [u8; 32]) -> Result<()> {
+        let link = self.peers.links.get_mut(&to).ok_or(Failure::Stale)?;
+        let sealed = link
+            .pending
+            .take()
+            .filter(|p| acceptance_id(to, &p.bytes) == acceptance)
+            .ok_or(Failure::Stale)?;
+        match sealed.kind {
+            Kind::Join => {}
+            Kind::Confirm => self.session.connected_peer(to)?,
+            Kind::Message(id, token) => self.outbox.accepted_packet(to, id, token)?,
+        }
+        Ok(())
     }
 }
