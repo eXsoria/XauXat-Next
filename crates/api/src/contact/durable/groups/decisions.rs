@@ -19,6 +19,7 @@ pub struct GroupInvitation {
 
 struct Preview {
     expires_at: Option<u64>,
+    vault: bool,
     #[cfg(feature = "direct")]
     group_size: Option<u32>,
     group: Profile,
@@ -74,6 +75,7 @@ impl GroupInvitation {
         Some(GroupConsent {
             selection: self.selection,
             ticket: self.preview.as_ref()?.ticket,
+            vault: self.preview.as_ref()?.vault,
         })
     }
 }
@@ -84,6 +86,7 @@ impl GroupInvitation {
 pub struct GroupConsent {
     selection: [u8; 32],
     ticket: Ticket,
+    vault: bool,
 }
 impl GroupConsent {
     pub fn ticket(&self) -> Ticket {
@@ -112,6 +115,7 @@ impl Inbox {
         }
         Some(Preview {
             expires_at: d.expires_at,
+            vault: d.rules.shared_vault,
             #[cfg(feature = "direct")]
             group_size: d.group_size,
             group: d.profile,
@@ -144,6 +148,14 @@ impl Thread {
     /// Returns only invitations still awaiting a local decision or a
     /// durable joining session. No link or connection request leaves Rust.
     pub fn group_invitations(&mut self, known: &[KnownRouter<'_>]) -> Result<Vec<GroupInvitation>> {
+        self.invitations_for(known, false)
+    }
+
+    pub(crate) fn invitations_for(
+        &mut self,
+        known: &[KnownRouter<'_>],
+        vault: bool,
+    ) -> Result<Vec<GroupInvitation>> {
         let scope = self.identity();
         self.transaction(false, |stored, _| {
             let state = stored.group_contact()?;
@@ -152,10 +164,19 @@ impl Thread {
                 .received
                 .iter()
                 .filter_map(|r| {
+                    let waiting = r.waiting.as_ref()?;
+                    let preview = r.preview(&scope, known);
+                    let kind = match &preview {
+                        Some(p) => p.vault,
+                        None => admission::invitation_vault(&waiting.body).ok()?,
+                    };
+                    if kind != vault {
+                        return None;
+                    }
                     Some(GroupInvitation {
                         selection: r.selection(&scope)?,
-                        approved: r.waiting.as_ref()?.approved,
-                        preview: r.preview(&scope, known),
+                        approved: waiting.approved,
+                        preview,
                     })
                 })
                 .collect())
@@ -198,12 +219,16 @@ impl Thread {
             if admission::expired(preview.expires_at) {
                 return Err(Failure::Stale);
             }
-            let ticket = preview.ticket;
-            if invitation.preview.as_ref().map(|p| p.ticket) != Some(ticket) {
+            let (ticket, vault) = (preview.ticket, preview.vault);
+            if invitation.preview.as_ref().map(|p| (p.ticket, p.vault)) != Some((ticket, vault)) {
                 return Err(Failure::Stale);
             }
             item.waiting.as_mut().ok_or(Failure::Stale)?.approved = true;
-            Ok(GroupConsent { selection, ticket })
+            Ok(GroupConsent {
+                selection,
+                ticket,
+                vault,
+            })
         })
     }
 
@@ -239,6 +264,7 @@ impl Thread {
             let waiting = item.waiting.as_ref().ok_or(Failure::Stale)?;
             let d = admission::describe(&scope, &waiting.body, known).map_err(failure)?;
             if d.ticket != consent.ticket
+                || d.rules.shared_vault != consent.vault
                 || d.ticket.parts().0 != item.queue
                 || d.message != item.event
             {
@@ -273,7 +299,7 @@ impl Thread {
             }
             let thread = consent
                 .ticket
-                .open_group(root, &scope, cipher)
+                .open_as(root, &scope, cipher, consent.vault)
                 .map_err(failure)?;
             item.waiting = None;
             Ok(thread)

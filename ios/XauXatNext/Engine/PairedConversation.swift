@@ -855,7 +855,7 @@ final class PairedConversation: NSObject, ObservableObject {
 
     // Both chats own this permit. Closing either can also interrupt a file
     // operation already running on the other chat's transfer lane.
-    private final class ForwardPermit: @unchecked Sendable {
+    final class ForwardPermit: @unchecked Sendable {
         private let lock = NSLock()
         private var revoked = false
         private var transfer: (PairedEngine, UUID)?
@@ -877,6 +877,21 @@ final class PairedConversation: NSObject, ObservableObject {
             guard !revoked else { throw CancellationError() }
             transfer = attempt
         }
+    }
+
+    func reserveGroupForward(owner: UUID, session: ConversationBookmark,
+                             permit: ForwardPermit) throws -> PairedEngine {
+        guard canSelectMessage, bookmark === session, forwardPermit == nil,
+              forwardCandidate(owner: owner) != nil, let engine else { throw PairedFailure.refused }
+        forwardPermit = permit
+        busy = true
+        return engine
+    }
+
+    func releaseGroupForward(_ permit: ForwardPermit) {
+        guard forwardPermit === permit else { return }
+        forwardPermit = nil
+        busy = false
     }
 
     // Resolve both live sessions again after any explicit download. Neither

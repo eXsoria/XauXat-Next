@@ -74,7 +74,7 @@ pub(super) fn members(view: &Overview, id: &str, tokens: &mut GroupTokens) -> Re
         if let Some(slot) = token {
             tokens.members.insert(key, slot);
         }
-        rows.push(json!({
+        let mut row = json!({
             "id":STANDARD.encode(key),
             "name":view.profiles.member(who).map(|p|p.display_name()),
             "role":role_name(member.role).unwrap_or("unknown"),
@@ -83,11 +83,15 @@ pub(super) fn members(view: &Overview, id: &str, tokens: &mut GroupTokens) -> Re
             "is_creator":member.invited_by.is_none(),
             "assignable_roles":roles,
             "can_remove":choice.is_some(),
-            "can_revoke":view.reservation.is_some_and(|(guest,_)| guest==who),
-            "invite_expires_at":view.reservation.filter(|(guest,_)| *guest==who).and_then(|(_,end)| end),
             "removing":view.removing == Some(who),
             "action_token":confirmation
-        }));
+        });
+        if !view.roster.rules().shared_vault {
+            let reservation = view.reservation.filter(|(guest, _)| *guest == who);
+            row["can_revoke"] = json!(reservation.is_some());
+            row["invite_expires_at"] = json!(reservation.and_then(|(_, end)| end));
+        }
+        rows.push(row);
     }
     Ok(Value::Array(rows))
 }
@@ -149,18 +153,24 @@ pub(super) fn summary(view: &Overview, id: &str) -> Result<Value> {
             )
         })
         .count();
-    let last = view.last.as_ref();
-    Ok(json!({
+    let mut value = json!({
         "id":id, "name":name, "role":role_name(role).unwrap_or("unknown"), "phase":connection,
         "member_count":roster.participant_count(),
         "pending_count":pending,
         "can_post":view.can_post, "can_invite":view.can_invite,
         "posting_restricted":restricted,
         "cleanup_pending":view.links.values().any(|v| *v == MemberPhase::Closed),
-        "unread_count":view.unread_count,
-        "last_text":last.map(|row|&row.text),
-        "last_ms":last.and_then(|row|row.time_ms),
-        "last_name":last.and_then(|row|view.profiles.member(row.author)).map(|p|p.display_name()),
-        "last_outgoing":last.map(|row|row.author==local)
-    }))
+        "unread_count":view.unread_count
+    });
+    if !roster.rules().shared_vault {
+        let last = view.last.as_ref();
+        value["last_text"] = json!(last.map(|row| &row.text));
+        value["last_ms"] = json!(last.and_then(|row| row.time_ms));
+        value["last_name"] = json!(
+            last.and_then(|row| view.profiles.member(row.author))
+                .map(|p| p.display_name())
+        );
+        value["last_outgoing"] = json!(last.map(|row| row.author == local));
+    }
+    Ok(value)
 }

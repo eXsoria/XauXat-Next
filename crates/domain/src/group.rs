@@ -53,6 +53,8 @@ impl Default for Permissions {
 pub struct Rules {
     pub permissions: Permissions,
     pub invite_role: Role,
+    /// Immutable identity of a directly invited, private shared vault.
+    pub shared_vault: bool,
 }
 
 impl Default for Rules {
@@ -60,6 +62,7 @@ impl Default for Rules {
         Self {
             permissions: Permissions::default(),
             invite_role: Role::Admin,
+            shared_vault: false,
         }
     }
 }
@@ -116,6 +119,7 @@ pub enum Change {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Denied {
+    Protected,
     Inactive,
     AlreadyKnown,
     WrongAuthor,
@@ -341,6 +345,16 @@ impl Group {
         let me = members.get(&local)?;
         let host = me.invited_by.unwrap_or(local);
         let root = members.get(&host)?;
+        if rules.shared_vault
+            && (rules.permissions != Permissions::default()
+                || rules.invite_role != Role::Admin
+                || root.role != Role::Owner
+                || members
+                    .iter()
+                    .any(|(id, member)| *id != host && member.role != Role::Member))
+        {
+            return None;
+        }
         if members.len() > MAX_MEMBERS
             || me.status == Status::Announced
             || root.status == Status::Announced
@@ -451,6 +465,9 @@ impl Group {
     }
 
     pub fn check_inviter(actor: Role, assigned: Role, rules: Rules) -> Result<(), Denied> {
+        if rules.shared_vault && (actor != Role::Owner || assigned != Role::Member) {
+            return Err(Denied::Protected);
+        }
         if rules.invite_role < Role::Member || assigned == Role::Unknown {
             return Err(Denied::UnknownRole);
         }
@@ -459,7 +476,8 @@ impl Group {
 
     /// Reactions are a separate group feature. A known observer role is enough.
     pub fn can_react(&self, source: Source) -> bool {
-        self.rules.permissions.reactions
+        !self.rules.shared_vault
+            && self.rules.permissions.reactions
             && self
                 .author(source)
                 .is_ok_and(|actor| self.member(actor).is_some_and(|m| m.role != Role::Unknown))
@@ -480,6 +498,9 @@ impl Group {
     /// XMsgDel addresses the authenticated author's own row unless it has an
     /// explicit member ID. Moderation is independent of permission to post.
     pub fn check_delete(&self, actor: MemberId, target: MemberId) -> Result<(), Denied> {
+        if self.rules.shared_vault {
+            return Err(Denied::Protected);
+        }
         self.author(Source::Local)?;
         let actor_role = self.current(actor)?.role;
         if actor_role == Role::Unknown {
@@ -562,6 +583,9 @@ impl Group {
     }
 
     fn check_role(&self, author: MemberId, id: MemberId, role: Role) -> Result<Role, Denied> {
+        if self.rules.shared_vault {
+            return Err(Denied::Protected);
+        }
         if id == author {
             return Err(Denied::WrongAuthor);
         }
@@ -585,6 +609,15 @@ impl Group {
     pub fn apply(&mut self, source: Source, change: Change) -> Result<(), Denied> {
         let author = self.author(source)?;
         let actor = self.current(author)?.role;
+        if matches!(change, Change::Profile(rules) if rules.shared_vault)
+            || (self.rules.shared_vault
+                && matches!(
+                    change,
+                    Change::Profile(_) | Change::Preferences(_) | Change::InviteRole(_)
+                ))
+        {
+            return Err(Denied::Protected);
+        }
         match change {
             Change::Preferences(permissions) => {
                 Self::require(actor, Role::Owner)?;

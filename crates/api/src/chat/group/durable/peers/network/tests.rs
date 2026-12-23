@@ -599,6 +599,27 @@ fn deliver(
     thread.write(|s, ledger| s.deliver(ledger, from, queue, delivery, &known()))
 }
 
+// Test-only adapter from the public ABI fixture to the same synthetic
+// broker queue as the end-to-end admission tests in this module.
+impl Thread {
+    pub(crate) fn relay_vault_fixture(&mut self, receiver: &mut Thread, seed: u8) {
+        let from = self.roster().unwrap().local_id();
+        let to = receiver.roster().unwrap().local_id();
+        let queue = bound(seed, seed + 40);
+        for n in 0..8 {
+            let Some(target) = self.next_pending_member(None).unwrap() else {
+                assert!(n > 0);
+                return;
+            };
+            assert!(target == to);
+            let packet = transfer(self, to);
+            ok(self, &packet);
+            deliver(receiver, from, &queue, &packet, 42 + n).unwrap();
+        }
+        panic!("vault fixture did not drain")
+    }
+}
+
 #[test]
 fn sender_keys_confirmations_and_agent_events_commit_with_the_verified_receiving_queue() {
     let (own, left) = (Folder::new(), Folder::new());

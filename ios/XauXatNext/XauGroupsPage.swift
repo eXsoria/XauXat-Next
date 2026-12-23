@@ -528,6 +528,7 @@ private struct XauGroupConversation: View {
     @State private var deleting: Target?
     @State private var moderating: Target?
     @State private var information: Target?
+    @State private var forwarding: Target?
     @State private var codeText: XauGroupCodeText?
     @State private var sharing: MessageShare?
     @State private var revealing: Target?
@@ -552,7 +553,7 @@ private struct XauGroupConversation: View {
     private var canRetry: Bool { groups.pendingInvite(in: id) != nil }
     private var readTarget: GroupResponse.ReadTarget? {
         guard scene == .active, confirmation == nil, !showingInfo, !inviting, !unavailable, !covered,
-              protection == nil,
+              protection == nil, forwarding == nil,
               deleting == nil, moderating == nil, information == nil, sharing == nil, codeText == nil,
               let owner = profile.slotID, owner == groups.owner, let session, let visibleID,
               groups.selected == id, let room, room.unread > 0 else { return nil }
@@ -781,6 +782,10 @@ private struct XauGroupConversation: View {
         .sheet(item: $information) { target in
             XauGroupMessageInfo(groups: groups, profile: profile, target: target)
         }
+        .sheet(item: $forwarding) { target in
+            XauForwardPicker(groups: groups, source: .group(target))
+                .environmentObject(profile).environmentObject(directory)
+        }
         .sheet(item: $codeText) { item in
             XauGroupCodeSheet(groups: groups, profile: profile, request: item) {
                 codeText?.id == item.id && session == item.ticket && id == item.destination
@@ -898,6 +903,10 @@ private struct XauGroupConversation: View {
 
     private func groupMessage(_ row: GroupResponse.Row, reader: ScrollViewProxy) -> some View {
         VStack(alignment: .leading, spacing: 4) {
+            if row.forwarded == true, row.normalText != nil {
+                Label("Reencaminhada", systemImage: "arrowshape.turn.up.forward")
+                    .font(.caption.italic()).foregroundColor(.secondary)
+            }
             if !row.outgoing {
                 Text(verbatim: row.name ?? "Membro").font(.subheadline.weight(.semibold))
                     .foregroundStyle(XauXatPalette(scheme).selectedTab).lineLimit(1)
@@ -966,6 +975,13 @@ private struct XauGroupConversation: View {
         case .information:
             composing = false
             information = target
+        case .forward:
+            guard groups.forwardSource(target) != nil else {
+                issue = "Não é possível reencaminhar a partir de uma conversa protegida."
+                return
+            }
+            composing = false
+            forwarding = target
         case .erase:
             composing = false
             deleting = target
@@ -1012,6 +1028,7 @@ private struct XauGroupConversation: View {
     private func cancelReply() { replying = nil; interruptedReply = false }
     private func cancelShare() { sharing?.cancel(); sharing = nil }
     private func clearActions() {
+        forwarding = nil
         codeText = nil
         cancelShare()
         cancelEdit()
@@ -1067,7 +1084,7 @@ private struct XauGroupConversation: View {
 
 // LazyVStack prefetches off-screen rows. Only the lowest visible bottom
 // edge can advance the read marker, including in a very tall message.
-private struct GroupReadEdge: PreferenceKey {
+struct GroupReadEdge: PreferenceKey {
     struct Edge: Equatable {
         let id: String
         let y: CGFloat

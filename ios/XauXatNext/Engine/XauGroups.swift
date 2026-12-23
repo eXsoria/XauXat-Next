@@ -32,9 +32,11 @@ final class XauGroups: ObservableObject {
     private var openTicket = UUID()
     private var selectionTicket = UUID()
     private var messagePermit = ProfilePermit()
-    private var readers: [String: Task<Void, Never>] = [:]
-    private var senders: [String: Task<Void, Never>] = [:]
-    private var requested = Set<String>()
+    private var forwardingPermit: PairedConversation.ForwardPermit?
+    private(set) lazy var vaults = XauSharedVaults(groups: self)
+    private var readers: [XauCatalogueQueue: Task<Void, Never>] = [:]
+    private var senders: [XauCatalogueQueue: Task<Void, Never>] = [:]
+    private var requested = Set<XauCatalogueQueue>()
     private var catalogue: PairedEngine?
     private var access: PairedAccess?
     private var reading = UUID()
@@ -44,6 +46,9 @@ final class XauGroups: ObservableObject {
     }
 
     func lock() {
+        forwardingPermit?.revoke()
+        forwardingPermit = nil
+        vaults.lock()
         generation = UUID()
         openTicket = UUID()
         reading = UUID()
@@ -80,6 +85,7 @@ final class XauGroups: ObservableObject {
         if let catalogue {
             do { try await update(catalogue) }
             catch { if catalogue === self.catalogue { failed = true } }
+            if catalogue === self.catalogue { try? await vaults.reload(catalogue) }
             EmbeddedTor.shared.retry(subscription)
         } else {
             try? await open(create: false)
@@ -136,6 +142,7 @@ final class XauGroups: ObservableObject {
                 self.connected = engine.route(self.foreground ? route : nil)
                 self.startWorkers()
             }
+            try? await vaults.reload(engine)
         } catch {
             if openTicket == ticket { failed = true }
             throw error
@@ -199,6 +206,7 @@ final class XauGroups: ObservableObject {
 
     func endProtectedAccess() {
         guard var privacy else { return }
+        forwardingPermit?.revoke()
         privacyPermit.revoke()
         privacyPermit = ProfilePermit()
         privacy.session = UUID()
@@ -208,6 +216,7 @@ final class XauGroups: ObservableObject {
 
     func didSetGroupLock(_ stamp: ConversationLock.Stamp?, room: String, owner: UUID) {
         guard var state = privacy, state.owner == owner else { return }
+        forwardingPermit?.revoke()
         state.locks[room] = stamp
         privacy = state
         publishRooms()
@@ -215,6 +224,7 @@ final class XauGroups: ObservableObject {
 
     func didSetGroupArchive(_ archive: GroupArchive, stamp: ConversationLock.Stamp, owner: UUID) {
         guard var state = privacy, state.owner == owner else { return }
+        forwardingPermit?.revoke()
         state.updateArchive(archive, stamp: stamp)
         privacy = state
         publishRooms()
@@ -227,6 +237,24 @@ final class XauGroups: ObservableObject {
         if catalogue == nil { try await open(create: create) }
         guard id == owner, foreground else { throw PairedFailure.closed }
         return catalogue
+    }
+
+    func sharedVaultEngine(owner account: UUID, create: Bool) async throws -> PairedEngine? {
+        guard owner == account, foreground, PersonalVault.Plan.current == .plus else { throw PairedFailure.closed }
+        let session = generation
+        if catalogue == nil { try await open(create: create) }
+        guard session == generation, owner == account, foreground else { throw PairedFailure.closed }
+        return catalogue
+    }
+
+    func ownsVaultEngine(_ engine: PairedEngine) -> Bool {
+        foreground && catalogue === engine && owner != nil && PersonalVault.Plan.current == .plus
+    }
+
+    func vaultsChanged(_ engine: PairedEngine, flush id: String? = nil) {
+        guard ownsVaultEngine(engine) else { return }
+        startWorkers()
+        if let id { flush(.vault(id)) }
     }
 
     func pendingInvite(in id: String) -> GroupResponse.InviteRole? {
@@ -382,7 +410,7 @@ final class XauGroups: ObservableObject {
         }
         // A subsequent snapshot failure cannot undo the committed change.
         guard engine === catalogue, foreground else { return }
-        if room.needsNetwork { flush(room.id) }
+        if room.needsNetwork { flush(.group(room.id)) }
         do { try await update(engine) }
         catch { if catalogue === engine { failed = true } }
     }
@@ -463,6 +491,95 @@ final class XauGroups: ObservableObject {
                          chat: chat, contact: contact)
     }
 
+    struct ForwardRoom: Identifiable, Equatable {
+        let id: String
+        let title: String
+        let owner: UUID
+        let session: UUID
+    }
+
+    func forwardRoom(_ id: String, owner account: UUID) -> ForwardRoom? {
+        guard account == owner, foreground, !failed, let privacy, privacy.owner == account,
+              !privacy.hidden.contains(id), privacy.locks[id] == nil,
+              let room = room(id), room.writable else { return nil }
+        return ForwardRoom(id: id, title: room.title, owner: account, session: privacy.session)
+    }
+
+    func forwardSource(_ target: GroupResponse.MessageTarget) -> GroupResponse.Row? {
+        guard let privacy, !privacy.hidden.contains(target.room), privacy.locks[target.room] == nil,
+              target.row.forwardable, let row = message(target), row.forwardable else { return nil }
+        return row
+    }
+
+    enum Forward {
+        case between(GroupResponse.MessageTarget, ForwardRoom)
+        case toContact(GroupResponse.MessageTarget, PairedConversation, ConversationBookmark)
+        case fromContact(PairedConversation, ConversationBookmark, ConversationExport, ForwardRoom)
+    }
+
+    /// Reserve both foreground sessions before writing on the catalogue lane.
+    /// A successful write is already durable, even while Tor reconnects.
+    func forward(_ copy: Forward, profile: XauProfile) async throws {
+        guard !Task.isCancelled, !busy, foreground, !failed, let account = profile.slotID,
+              owner == account, let name = profile.name, let engine = catalogue else { throw PairedFailure.closed }
+        let command: GroupCommand
+        let contact: PairedConversation?
+        let handle: PairedEngine?
+        let target: ForwardRoom?
+        let sourcePermit: ProfilePermit?
+        let permit = PairedConversation.ForwardPermit()
+        switch copy {
+        case let .between(source, room):
+            guard let row = forwardSource(source), forwardRoom(room.id, owner: account) == room
+            else { throw PairedFailure.refused }
+            command = try source.forward(live: row, toGroup: room.id, as: name)
+            contact = nil
+            handle = nil
+            sourcePermit = messagePermit
+            target = room
+        case let .toContact(source, chat, session):
+            guard let row = forwardSource(source) else { throw PairedFailure.refused }
+            command = try source.forward(live: row)
+            contact = chat
+            handle = try chat.reserveGroupForward(owner: account, session: session, permit: permit)
+            sourcePermit = messagePermit
+            target = nil
+        case let .fromContact(chat, session, source, room):
+            guard let original = chat.forwardCandidate(owner: account),
+                  let item = source.resolveForward(in: original.rows), item.file == nil,
+                  forwardRoom(room.id, owner: account) == room, let author = GroupResponse.cleanName(name)
+            else { throw PairedFailure.refused }
+            command = GroupCommand(op: "group_forward_from_contact", id: room.id, name: author,
+                                   expected: item.expected, row: item.id.bytes.base64EncodedString(),
+                                   direction: item.id.outgoing ? "sent" : "received")
+            contact = chat
+            handle = try chat.reserveGroupForward(owner: account, session: session, permit: permit)
+            sourcePermit = nil
+            target = room
+        }
+        busy = true
+        forwardingPermit = permit
+        defer {
+            contact?.releaseGroupForward(permit)
+            if forwardingPermit === permit { forwardingPermit = nil; busy = false }
+        }
+        try await withTaskCancellationHandler(operation: {
+            try await local.run {
+                try permit.check()
+                try sourcePermit?.check()
+                guard try engine.groupWrite(command, with: handle) == 0 else { throw PairedFailure.uncertain }
+            }
+        }, onCancel: { permit.revoke() })
+        if let target {
+            guard catalogue === engine, foreground else { return }
+            flush(.group(target.id))
+            do { try await update(engine) }
+            catch { if catalogue === engine { failed = true } }
+        } else if let contact, let handle {
+            await contact.groupChanged(on: handle)
+        }
+    }
+
     func acceptsCodeText(_ request: XauGroupCodeText) -> Bool {
         guard foreground, !failed, request.owner == owner, request.destination == selected,
               request.ticket == selectionTicket, let current = room(request.destination) else { return false }
@@ -536,7 +653,7 @@ final class XauGroups: ObservableObject {
         if let chat, let contact { await chat.groupChanged(on: contact) }
         if let id = request.id, request.op == "group_post" || request.op == "group_invite" ||
             confirmation != nil || policySelection != nil {
-            flush(id)
+            flush(.group(id))
         }
         // A read failure after a committed post cannot make the UI resend it.
         do { try await update(engine) }
@@ -553,8 +670,10 @@ final class XauGroups: ObservableObject {
 
     private func startWorkers() {
         guard connected, foreground, let engine = catalogue else { return }
-        let active = Set(catalogueRooms.filter(\.receivesMessages).map(\.id))
-        let draining = Set(catalogueRooms.filter(\.needsCleanup).map(\.id))
+        var active = Set(catalogueRooms.filter(\.receivesMessages).map { XauCatalogueQueue.group($0.id) })
+        var draining = Set(catalogueRooms.filter(\.needsCleanup).map { XauCatalogueQueue.group($0.id) })
+        active.formUnion(vaults.rooms.filter(\.receiving).map { .vault($0.id) })
+        draining.formUnion(vaults.rooms.filter(\.draining).map { .vault($0.id) })
         for id in Array(readers.keys) where !active.contains(id) {
             readers.removeValue(forKey: id)?.cancel()
         }
@@ -570,10 +689,10 @@ final class XauGroups: ObservableObject {
                 var delay: UInt64 = 1
                 while !Task.isCancelled {
                     do {
-                        _ = try await lane.run { try engine.groupWrite(GroupCommand(op: "group_poll", id: id)) }
+                        _ = try await lane.run { try engine.groupWrite(id.poll) }
                         guard let self, !Task.isCancelled, self.catalogue === engine else { return }
                         self.flush(id)
-                        try await self.update(engine)
+                        try await self.update(engine, queue: id)
                         delay = 1
                         try? await Task.sleep(nanoseconds: 120_000_000)
                     } catch {
@@ -586,7 +705,14 @@ final class XauGroups: ObservableObject {
         }
     }
 
-    private func flush(_ id: String) {
+    private func update(_ engine: PairedEngine, queue: XauCatalogueQueue) async throws {
+        switch queue {
+        case .group: try await update(engine)
+        case .vault: try await vaults.reload(engine)
+        }
+    }
+
+    private func flush(_ id: XauCatalogueQueue) {
         guard let engine = catalogue, connected, foreground else { return }
         requested.insert(id)
         guard senders[id] == nil else { return }
@@ -599,16 +725,16 @@ final class XauGroups: ObservableObject {
                     if refreshNeeded {
                         // The last flush may have already finished cleanup.
                         // Retry its failed catalogue read before asking for more.
-                        try await self.update(engine)
+                        try await self.update(engine, queue: id)
                         refreshNeeded = false
                         guard !Task.isCancelled, self.catalogue === engine else { return }
                     }
-                    let sent = try await lane.run { try engine.groupWrite(GroupCommand(op: "group_flush", id: id)) }
+                    let sent = try await lane.run { try engine.groupWrite(id.flush) }
                     guard !Task.isCancelled, self.catalogue === engine else { return }
                     if sent == 1 {
                         self.requested.insert(id)
                         refreshNeeded = true
-                        try await self.update(engine)
+                        try await self.update(engine, queue: id)
                         refreshNeeded = false
                     }
                     delay = 1

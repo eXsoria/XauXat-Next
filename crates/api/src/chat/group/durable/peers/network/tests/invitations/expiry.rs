@@ -42,6 +42,31 @@ fn personal_group_deadlines_revoke_one_reservation_and_never_admit_twice() {
     );
     let raw = invite.body_for(&sender()).unwrap();
     let mut event: Value = serde_json::from_slice(raw).unwrap();
+    let mut vault = event.clone();
+    let offer = &mut vault["params"]["groupInvitation"];
+    offer["groupProfile"]["groupPreferences"] = wire::vault::preferences();
+    assert!(
+        admission::describe(
+            &recipient_scope(),
+            &serde_json::to_vec(&vault).unwrap(),
+            &known()
+        )
+        .is_err()
+    );
+    vault["params"]["groupInvitation"]
+        .as_object_mut()
+        .unwrap()
+        .remove("xauxatExpiresAt");
+    assert!(
+        admission::describe(
+            &recipient_scope(),
+            &serde_json::to_vec(&vault).unwrap(),
+            &known()
+        )
+        .unwrap()
+        .rules
+        .shared_vault
+    );
     assert_eq!(
         event["params"]["groupInvitation"]["xauxatExpiresAt"],
         DEADLINE

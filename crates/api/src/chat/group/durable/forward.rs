@@ -25,8 +25,9 @@ impl Index {
             }
         }
         Self {
-            // Require ordinary group here. The catalogue admits ordinary groups only.
-            active: !outbox.sealed() && group.author(Source::Local).is_ok(),
+            active: !group.rules().shared_vault
+                && !outbox.sealed()
+                && group.author(Source::Local).is_ok(),
             local: group.local_id(),
             confirmed,
         }
@@ -62,9 +63,12 @@ impl Thread {
         name: &str,
     ) -> Result<()> {
         self.write(|s, _| {
-            // Require ordinary group here. Recheck the entire destination
-            // audience and posting rights in the publication transaction.
-            if !s.can_publish() || !message.forwarded() || replies::protected(message.text()) {
+            // Recheck the audience, kind and rights inside the destination transaction.
+            if s.session.roster.rules().shared_vault
+                || !s.can_publish()
+                || !message.forwarded()
+                || replies::protected(message.text())
+            {
                 return Err(Failure::Stale);
             }
             let profile = MemberProfileUpdate {

@@ -33,6 +33,9 @@ impl State {
     // authenticated, a pending confirmation belongs to an admitted member.
     pub(in crate::chat::group::durable) fn reservation(&self) -> Option<(MemberId, Option<u64>)> {
         let roster = &self.session.roster;
+        if roster.rules().shared_vault {
+            return None;
+        }
         self.peers.links.iter().find_map(|(&peer, link)| {
             let end = match link.stage {
                 Stage::Offering {

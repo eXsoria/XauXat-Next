@@ -4,6 +4,8 @@ O código do XauXat Next está sob a [GNU Affero General Public License, versão
 
 ## Interface e extensão de partilha
 
+O percurso de cofres partilhados de 23 de dezembro de 2026 adapta [SharedVaultRow e XauXatNotesView](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/apps/ios/Shared/Views/XauXatHomeView.swift#L1408-L1567) e [AddGroupView](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/apps/ios/Shared/Views/NewChat/AddGroupView.swift) da 370. Direitos dos autores do XauXat e do SimpleX Chat, [AGPLv3](LICENSE.reference). O Next mantém o histórico separado, com uma autorização de acesso local para cada cofre.
+
 O formato v1 de conteúdos protegidos por código adapta em 23 de dezembro de 2026 [XauXatCodeLockedContent](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/apps/ios/Shared/Model/XauXatCodeLockedContent.swift) da 0.0.1. Direitos dos autores do XauXat, [AGPLv3](LICENSE.reference). O Next usa as bibliotecas do iOS, reserva tentativas antes da autenticação e separa os registos do Keychain por perfil.
 
 As folhas de código e o controlo de revelação de 23 de dezembro de 2026 adaptam ComposeView, MsgContentView e AppSheet das [vistas da versão 370](https://github.com/eXsoria/XauXat/tree/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/apps/ios/Shared/Views), sob [AGPLv3](LICENSE.reference). O editor de texto protegido é independente do rascunho e do envio em direto.
@@ -136,11 +138,15 @@ O [trabalho de integração ecf631b](https://github.com/eXsoria/XauXat-Next/tree
 
 As reações de grupo de 23 de dezembro de 2026 reutilizam a seleção das conversas privadas e adaptam os totais de [ChatView da 0.0.1](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/apps/ios/Shared/Views/Chat/ChatView.swift). Direitos dos autores do XauXat e do SimpleX Chat, [AGPLv3](LICENSE.reference). No Next a autorização de reagir é independente da de publicar.
 
+O seletor de reencaminhamento para grupos de 23 de dezembro de 2026 prolonga a adaptação de ChatItemForwardingView da [referência 370](https://github.com/eXsoria/XauXat/tree/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/apps/ios/Shared/Views/Chat). Direitos dos autores do XauXat e do SimpleX Chat, [AGPLv3](LICENSE.reference). A cópia no Next usa o catálogo da conta.
+
 ## Recursos gráficos e marcas
 
 Os ícones claro e escuro, a máscara e os dois fundos em [Assets.xcassets](XauXatNext/Assets.xcassets/) provêm do [catálogo do XauXat](https://github.com/eXsoria/XauXat/tree/141caa446145ad76b45135fc78409b5c1901362a/apps/ios/Shared/Assets.xcassets). A revisão de integração também inclui as variantes `DarkAppIcon` e `LightAppIcon` desse catálogo.
 
 A licença do código não concede direitos sobre marcas, logótipos ou recursos gráficos. Confirmar os direitos de utilização e distribuição de cada recurso. Os [termos dos recursos SimpleX](https://github.com/simplex-chat/simplex-chat/blob/4df04bdb3ff94059734ad2da7d2766de6dba2cc7/assets/ASSETS_LICENSE.md) são separados da licença do código. O XauXat Next é um cliente independente para a rede SimpleX.
+
+A apresentação de ficheiros com código de 23 de dezembro de 2026 adapta [CIFileView, CIImageView, CIVideoView e FramedCIVoiceView da 0.0.1](https://github.com/eXsoria/XauXat/tree/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/apps/ios/Shared/Views/Chat/ChatItem). Direitos dos autores do XauXat e do SimpleX Chat, [AGPLv3](LICENSE.reference). O Next apresenta os formatos suportados em memória após autorização.
 
 ## Dependências e distribuição
 

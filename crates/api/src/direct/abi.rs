@@ -421,6 +421,10 @@ enum Operation {
     GroupInvitations(LocalQueue),
     #[serde(rename = "group_decline")]
     GroupDecline(GroupDecline),
+    #[serde(rename = "vault_invitations")]
+    VaultInvitations(LocalQueue),
+    #[serde(rename = "vault_decline")]
+    VaultDecline(GroupDecline),
     Invite(Invite),
     #[serde(rename = "security_code")]
     SecurityCode(LocalQueue),
@@ -571,8 +575,10 @@ pub unsafe extern "C" fn xau_v3_call(
         }
         let op = serde_json::from_slice(bytes).map_err(|_| INVALID)?;
         match op {
-            Operation::GroupInvitations(_) => return view(c.group_invitations()?),
-            Operation::GroupDecline(request) => c.decline_group(&request.token)?,
+            Operation::GroupInvitations(_) => return view(c.group_invitations(false)?),
+            Operation::GroupDecline(request) => c.decline_group(&request.token, false)?,
+            Operation::VaultInvitations(_) => return view(c.group_invitations(true)?),
+            Operation::VaultDecline(request) => c.decline_group(&request.token, true)?,
             Operation::Invite(request) => c.create(None, request.expires_at)?,
             Operation::Verify(request) => {
                 c.db(|t| t.set_verified(&request.code, true).map_err(store))?

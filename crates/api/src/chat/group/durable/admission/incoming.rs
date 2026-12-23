@@ -78,7 +78,11 @@ impl Ticket {
         body: &[u8],
         known: &[KnownRouter<'_>],
     ) -> Result<Self> {
-        Ok(describe(direct, body, known)?.ticket)
+        let details = describe(direct, body, known)?;
+        if details.rules.shared_vault {
+            return Err(Error::Unsupported.into());
+        }
+        Ok(details.ticket)
     }
 
     pub fn local_id(&self) -> MemberId {
@@ -130,12 +134,26 @@ impl Ticket {
     /// The same authenticated file becomes the active group after consent.
     /// Pending and declined files cannot be opened as groups.
     pub fn open_group(&self, root: &Path, direct: &Scope, cipher: HistoryCipher) -> Result<Thread> {
-        Thread::reopen(
+        self.open_as(root, direct, cipher, false)
+    }
+
+    pub(crate) fn open_as(
+        &self,
+        root: &Path,
+        direct: &Scope,
+        cipher: HistoryCipher,
+        vault: bool,
+    ) -> Result<Thread> {
+        let mut group = Thread::reopen(
             &self.folder(root, false)?,
             self.scope(direct),
             cipher,
             self.local,
-        )
+        )?;
+        if group.roster()?.rules().shared_vault != vault {
+            return Err(Failure::Stale);
+        }
+        Ok(group)
     }
 }
 
@@ -145,12 +163,27 @@ pub(crate) struct Description {
     pub(crate) host: MemberId,
     pub(crate) host_role: Role,
     pub(crate) role: Role,
-    rules: Rules,
+    pub(crate) rules: Rules,
     pub(crate) profile: Profile,
     stamp: profiles::Comparison,
     request: Zeroizing<String>,
     pub(crate) group_size: Option<u32>,
     pub(crate) expires_at: Option<u64>,
+}
+
+// A retired operator can make the route unavailable, but the original
+// authenticated profile still determines where a refusal may be shown.
+pub(crate) fn invitation_vault(body: &[u8]) -> Result<bool> {
+    let json = Body::Message.decode(body).map_err(Error::from)?;
+    let envelope = wire::envelope(&json)?;
+    if envelope.event != "x.grp.inv" {
+        return Err(Error::Unsupported.into());
+    }
+    let params: Params = read(&envelope.params)?;
+    let invitation: Offer = read(&params.group_invitation)?;
+    Ok(wire::group_profile(&invitation.group_profile)?
+        .0
+        .shared_vault)
 }
 
 pub(crate) fn describe(
@@ -192,6 +225,9 @@ pub(crate) fn describe(
         }
     }
     let (rules, profile, stamp) = wire::group_profile(&invitation.group_profile)?;
+    if rules.shared_vault && invitation.xauxat_expires_at.is_some() {
+        return Err(Error::Unsupported.into());
+    }
     let profile = profile.ok_or(Failure::Invalid)?;
     Group::check_inviter(host_role, role, rules).map_err(Error::Denied)?;
     let request = Zeroizing::new(invitation.conn_request);
@@ -254,6 +290,10 @@ impl IncomingInvitation {
         known: &[KnownRouter<'_>],
     ) -> Result<Self> {
         let details = describe(direct, body, known)?;
+        // The standalone legacy API has no explicit vault consent action.
+        if details.rules.shared_vault {
+            return Err(Error::Unsupported.into());
+        }
         let key = details.ticket;
         let image = Zeroizing::new([PENDING, body].concat());
         let file = Thread::open_file(
@@ -292,7 +332,7 @@ impl IncomingInvitation {
             .strip_prefix(PENDING)
             .ok_or(Failure::InvitationRecorded)?;
         let details = describe(direct, body, known)?;
-        if details.ticket != ticket {
+        if details.rules.shared_vault || details.ticket != ticket {
             return Err(Failure::Invalid);
         }
         Ok(Self {

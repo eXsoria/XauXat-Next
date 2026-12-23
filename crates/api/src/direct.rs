@@ -368,6 +368,7 @@ impl<T: Eq> Confirmation<T> {
 struct HistoryTokens {
     groups: std::collections::BTreeMap<[u8; 16], groups::GroupTokens>,
     invitations: Vec<Confirmation<[u8; 32]>>,
+    vault_invitations: Vec<Confirmation<[u8; 32]>>,
     clear: Option<Confirmation<HistorySelection>>,
     delete: Option<Confirmation<DeleteSelection>>,
     contact: Option<Confirmation<ContactSelection>>,

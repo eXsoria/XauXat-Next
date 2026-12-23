@@ -51,7 +51,8 @@ impl Record {
     fn quotable(&self, group: &Group, current: [u8; 32], text: &str) -> bool {
         // Older checkpoints have no participant stamp. Only a group
         // that has never had a third member has an unambiguous pair.
-        self.deletion.is_none()
+        !group.rules().shared_vault
+            && self.deletion.is_none()
             && self.original_time().is_some()
             && !protected(text)
             && group
