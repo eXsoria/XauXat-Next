@@ -24,6 +24,12 @@ Escolher `XAUXAT_PUSH_ENVIRONMENT=development` para uma assinatura de desenvolvi
 
 O arquivo inclui o endereço em Base64 no `Info.plist`. Essa codificação é legível por quem recebe a aplicação. Os ficheiros temporários são criados fora do checkout e removidos no fim da preparação. Para voltar a preparar sem notificações, executar `unset XAUXAT_NTF_SERVER XAUXAT_PUSH_ENVIRONMENT`. Os arquivos sem assinatura, o simulador e a extensão de partilha ficam sem esta configuração.
 
+### Prévia protegida no ecrã bloqueado
+
+Para incluir a extensão de serviço no arquivo local com notificações, definir `XAUXAT_NSE_ID` com o identificador registado para a extensão. Deve começar pelo identificador da app seguido de um ponto e ser diferente de `SHARE_ID`. O arquivo sem essa opção conserva os dois alvos habituais.
+
+Nos alertas que a [Apple entrega à extensão](https://developer.apple.com/documentation/usernotifications/modifying-content-in-newly-delivered-notifications), a prévia é genérica. A extensão não tem chaves de conta, código de rede ou acesso ao grupo de partilha. Só conserva o par cifrado de mensagem e nonce para a app verificar depois do desbloqueio. O texto inicial enviado pelo serviço NTF também deve ser genérico para o caso de o iOS não executar a extensão. O suporte de dispositivo e a assinatura para distribuição continuam a precisar de validação.
+
 ## Partilha a partir de outras aplicações
 
 Para disponibilizar a caixa de partilha no arquivo local, definir `XAUXAT_SHARE_APP_GROUP` com um App Group já autorizado para os dois identificadores. As assinaturas da app e da extensão Share têm de incluir esse grupo. O [preparador](../ci/prepare_ios_push.py) verifica a coincidência e mantém as permissões e o endereço das notificações apenas na aplicação principal.

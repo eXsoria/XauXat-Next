@@ -119,6 +119,8 @@ struct Profile {
     _display_name: String,
     #[serde(rename = "fullName")]
     _full_name: String,
+    short_descr: Option<String>,
+    description: Option<String>,
     public_group: Option<Box<RawValue>>,
     group_preferences: Option<Box<RawValue>>,
     member_admission: Option<Box<RawValue>>,
@@ -154,12 +156,21 @@ pub(super) fn group_profile(
         .map(role)
         .transpose()?
         .unwrap_or(Role::Admin);
+    let mut profile = super::Profile::read(raw)?;
+    if let Some(group) = &mut profile {
+        // Incoming display text must not block an authenticated policy
+        // change. The comparison below still covers any omitted fields.
+        let _ = group.set_group_text(
+            p.short_descr.unwrap_or_default(),
+            p.description.unwrap_or_default(),
+        );
+    }
     Ok((
         Rules {
             permissions,
             invite_role,
         },
-        super::Profile::read(raw)?,
+        profile,
         Comparison::new(raw)?,
     ))
 }

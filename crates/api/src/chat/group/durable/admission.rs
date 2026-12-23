@@ -93,15 +93,7 @@ impl State {
         let host_role = group.member(host).ok_or(Failure::Invalid)?.role;
         let role = group.member(guest).ok_or(Failure::Invalid)?.role;
         Group::check_inviter(host_role, role, group.rules()).map_err(Error::Denied)?;
-        let profiles = &self.session.profiles;
-        let profile = group_profile(profiles.group().ok_or(Failure::Invalid)?.display_name());
-        let raw = serde_json::value::to_raw_value(&profile).map_err(|_| Failure::Invalid)?;
-        // Do not silently drop a custom policy or share a different profile.
-        if group.rules() != Rules::default()
-            || profiles.comparison != Some(profiles::Comparison::new(&raw)?)
-        {
-            return Err(Error::Unsupported.into());
-        }
+        let profile = self.session.profiles.verified_group(group.rules())?;
         // The reservation records the previous guests plus the new one.
         // Swap in the owner when reporting size before admission. Keeping
         // this frozen also makes a retry after a restart byte-identical.

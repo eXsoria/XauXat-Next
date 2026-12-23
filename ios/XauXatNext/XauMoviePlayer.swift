@@ -29,7 +29,18 @@ struct XauMovieInput: Sendable {
             defer { try? reader.close() }
             guard let bytes = try reader.read(upToCount: XauPickedAttachment.maxBytes + 1),
                   bytes.count == size, let movie = XauVideoData(bytes) else { return .failure(.unreadable) }
-            let asset = movieAsset(url)
+            return prepare(movie, asset: movieAsset(url))
+        } catch { return .failure(.unreadable) }
+    }
+
+    static func read(bytes: Data) -> Result<Self, Failure> {
+        guard let movie = XauVideoData(bytes) else { return .failure(.unreadable) }
+        let reader = MovieReader(movie)
+        return withExtendedLifetime(reader) { prepare(movie, asset: reader.asset()) }
+    }
+
+    private static func prepare(_ movie: XauVideoData, asset: AVURLAsset) -> Result<Self, Failure> {
+        do {
             let duration = asset.duration.seconds
             guard duration.isFinite, duration > 0, duration <= 86_400, asset.isPlayable,
                   !asset.hasProtectedContent, !asset.tracks(withMediaType: .video).isEmpty else {
@@ -64,10 +75,14 @@ private final class MovieReader: NSObject, AVAssetResourceLoaderDelegate {
         super.init()
     }
 
-    func makePlayer() -> AVPlayer {
+    func asset() -> AVURLAsset {
         let asset = movieAsset(source)
         asset.resourceLoader.setDelegate(self, queue: queue)
-        let player = AVPlayer(playerItem: AVPlayerItem(asset: asset))
+        return asset
+    }
+
+    func makePlayer() -> AVPlayer {
+        let player = AVPlayer(playerItem: AVPlayerItem(asset: asset()))
         player.allowsExternalPlayback = false
         return player
     }
