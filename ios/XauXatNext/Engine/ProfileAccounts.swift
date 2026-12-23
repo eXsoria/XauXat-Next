@@ -8,10 +8,13 @@ struct ProfileAccounts: Codable, Equatable, Sendable {
     var primary: ProfilePINStorage
     var alternate: ProfilePINStorage?
     var paused = false
+    // Only the primary environment moves. Its original sealed data remains
+    // on this installation, but its PIN can only reopen the saved handoff.
+    var transfer: XauBackupReceipt?
     var paired: Bool { alternate != nil }
 
     var valid: Bool {
-        guard primary.lock.valid else { return false }
+        guard primary.lock.valid, transfer.map({ $0.digest.count == 32 && !paused }) ?? true else { return false }
         guard let alternate else { return !paused }
         return alternate.lock.valid && primary.lock.salt != alternate.lock.salt
             && primary.lock.biometric == nil && alternate.lock.biometric == nil
@@ -21,9 +24,16 @@ struct ProfileAccounts: Codable, Equatable, Sendable {
         let primary: ProfilePINStorage
         let alternate: ProfilePINStorage
     }
-    // Older builds must refuse a paused pair instead of ignoring the pause
-    // and opening the alternate account on the ordinary PIN screen.
-    private enum CodingKeys: String, CodingKey { case pausedProfilesV4, profilesV3, identitiesV5, profileV2, salt, sealed }
+    // Older builds must refuse suspended and transferred environments.
+    private struct Transferred: Codable {
+        let receipt: XauBackupReceipt
+        let primary: ProfilePINStorage
+        let alternate: ProfilePINStorage?
+    }
+
+    private enum CodingKeys: String, CodingKey, CaseIterable {
+        case transferredV6, pausedProfilesV4, profilesV3, identitiesV5, profileV2, salt, sealed
+    }
 
     init(primary: ProfilePINStorage, alternate: ProfilePINStorage? = nil) {
         self.primary = primary
@@ -33,7 +43,16 @@ struct ProfileAccounts: Codable, Equatable, Sendable {
     init(from decoder: Decoder) throws {
         let fields = try decoder.container(keyedBy: CodingKeys.self)
         paused = fields.contains(.pausedProfilesV4)
-        if paused || fields.contains(.profilesV3) {
+        if fields.contains(.transferredV6) {
+            guard fields.allKeys.count == 1 else {
+                throw DecodingError.dataCorruptedError(forKey: .transferredV6, in: fields,
+                                                       debugDescription: "Ambiguous transfer state")
+            }
+            let moved = try fields.decode(Transferred.self, forKey: .transferredV6)
+            primary = moved.primary
+            alternate = moved.alternate
+            transfer = moved.receipt
+        } else if paused || fields.contains(.profilesV3) {
             guard !(paused && fields.contains(.profilesV3)), !fields.contains(.profileV2), !fields.contains(.identitiesV5),
                   !fields.contains(.salt), !fields.contains(.sealed) else {
                 throw DecodingError.dataCorruptedError(forKey: .profilesV3, in: fields,
@@ -53,7 +72,15 @@ struct ProfileAccounts: Codable, Equatable, Sendable {
     }
 
     func encode(to encoder: Encoder) throws {
-        if let alternate {
+        guard valid else {
+            throw EncodingError.invalidValue("profile", .init(codingPath: encoder.codingPath,
+                                                         debugDescription: "Invalid account state"))
+        }
+        if let transfer {
+            var fields = encoder.container(keyedBy: CodingKeys.self)
+            try fields.encode(Transferred(receipt: transfer, primary: primary, alternate: alternate),
+                              forKey: .transferredV6)
+        } else if let alternate {
             var fields = encoder.container(keyedBy: CodingKeys.self)
             try fields.encode(Pair(primary: primary, alternate: alternate),
                               forKey: paused ? .pausedProfilesV4 : .profilesV3)

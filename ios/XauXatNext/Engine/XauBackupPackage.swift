@@ -2,6 +2,12 @@ import Foundation
 
 enum XauBackupIssue: Error {
     case invalid, tooLarge, incomplete, space, unavailable, occupied, unsupported, interrupted
+    case protected, pause, services
+}
+
+struct XauBackupReceipt: Codable, Equatable, Sendable {
+    let id: UUID
+    let digest: Data
 }
 
 /// All selectors, account data, keys and file contents live inside the
@@ -82,7 +88,11 @@ struct XauBackupPackage: Codable, Equatable, Sendable {
                 guard credential.data.count == 32, credential.marker == Data([0]) || credential.marker == Data([1]) else {
                     throw XauBackupIssue.incomplete
                 }
-            } else if credential.marker != nil { throw XauBackupIssue.invalid }
+            } else if let marker = credential.marker {
+                guard [.lock, .attempts].contains(credential.service), marker.count == 32 else {
+                    throw XauBackupIssue.invalid
+                }
+            }
             guard credential.data.count <= Self.maxBytes - count else { throw XauBackupIssue.tooLarge }
             count += credential.data.count
         }

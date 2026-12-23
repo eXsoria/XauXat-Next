@@ -108,14 +108,17 @@ actor ConversationLockStore {
 
     private func save(_ record: Record, for scope: Scope, creating: Bool = false) throws {
         let data = try JSONEncoder().encode(record)
+        let owner = XauBackupKeychain.tag(scope.owner)
         var item = query(scope)
         let status: OSStatus
         if creating {
             item[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
             item[kSecValueData as String] = data
+            item[kSecAttrGeneric as String] = owner
             status = SecItemAdd(item as CFDictionary, nil)
         } else {
-            status = SecItemUpdate(item as CFDictionary, [kSecValueData as String: data] as CFDictionary)
+            status = SecItemUpdate(item as CFDictionary, [kSecValueData as String: data,
+                                                          kSecAttrGeneric as String: owner] as CFDictionary)
         }
         guard status == errSecSuccess else { throw Issue.unavailable }
     }

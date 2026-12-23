@@ -120,7 +120,7 @@ final class XauConversations: ObservableObject {
     }
 
     private func ready(_ profile: XauProfile) -> Bool {
-        guard profile.name != nil, profile.slotID != nil, !Task.isCancelled,
+        guard profile.name != nil, profile.slotID != nil, !profile.transferring, !Task.isCancelled,
               UIApplication.shared.applicationState == .active,
               UIApplication.shared.isProtectedDataAvailable else { return false }
         return access.map { profile.isApproved($0) } ?? true
