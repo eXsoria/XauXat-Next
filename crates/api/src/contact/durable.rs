@@ -3,6 +3,8 @@
 mod changes;
 #[cfg(test)]
 mod edit_tests;
+#[cfg(test)]
+mod erase_tests;
 mod pairing;
 #[cfg(test)]
 mod reaction_tests;
@@ -444,10 +446,30 @@ impl Thread {
             let markers = s.seen.iter().collect();
             let mut rows: Vec<_> = l.history()?.map(|m| s.row(m, &markers)).collect();
             s.replies.resolve(&mut rows);
-            reactions::disable_ambiguous(&mut rows);
+            reactions::disable_ambiguous(&mut rows, l)?;
             Ok(rows)
         })
     }
+    /// Local erasure. Never ask a peer to change or remove their copy.
+    /// A sealed pending frame cannot simply be dropped from the agent chain.
+    pub fn erase(&mut self, id: MessageId, outgoing: bool, expected: &str) -> Result<()> {
+        self.run(true, |s, ledger| {
+            if (outgoing && s.edit_pending(id)) || s.reaction_pending(outgoing, id) {
+                return Err(Failure::Stale);
+            }
+            ledger
+                .erase_text(id, outgoing, expected)
+                .map_err(|e| match e {
+                    delivery::Error::InvalidTransition => Failure::Stale,
+                    _ => e.into(),
+                })?;
+            s.changes.erase(outgoing, id);
+            s.replies.erase(outgoing, id);
+            s.reactions.erase(outgoing, id);
+            Ok(())
+        })
+    }
+
     pub fn enqueue(&mut self, text: &str) -> Result<MessageId> {
         self.run(true, |s, l| {
             let id = chat::enqueue(l, text).map_err(|e| match e {
@@ -513,7 +535,12 @@ impl Thread {
             let is_reaction = matches!(incoming.content, agent::Content::Reaction(_));
             match incoming.content {
                 agent::Content::Text(t) => {
-                    if s.seen.contains(&edited(t.id())) {
+                    let erased = l.incoming()?.contains(&t.id())
+                        && !l.history()?.any(|m| m.state.is_none() && m.id == t.id());
+                    if erased {
+                        // Consume a retry in a fresh authenticated frame without
+                        // resurrecting locally erased text or stalling the chain.
+                    } else if s.seen.contains(&edited(t.id())) {
                         // A retry can carry the original chat event in a new
                         // authenticated frame. Never roll the edited row back.
                         if !s.seen.contains(&original(t.id(), t.text())) {

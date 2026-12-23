@@ -202,7 +202,11 @@ fn reopen_paired_abi_and_enqueue_offline_without_touching_local_history() {
     assert_eq!(call(h, read, &mut []), CLOSED);
 }
 
-fn pair() -> (Folder, Folder, i64, i64) {
+// Multiple two-client fixtures can exhaust the process-wide eight-handle
+// registry on parallel test hosts. Keep the production capacity unchanged.
+fn pair() -> (std::sync::MutexGuard<'static, ()>, Folder, Folder, i64, i64) {
+    static PAIRS: Mutex<()> = Mutex::new(());
+    let handles = PAIRS.lock().unwrap();
     let a = Folder::new();
     let b = Folder::new();
     let h = a.open(1, &config());
@@ -221,12 +225,52 @@ fn pair() -> (Folder, Folder, i64, i64) {
     let recipient = joining.finish(&confirmation).unwrap();
     Thread::create(&a.0, ca.scope(), ca.cipher(), &mut Some(sender)).unwrap();
     Thread::create(&b.0, cb.scope(), cb.cipher(), &mut Some(recipient)).unwrap();
-    (a, b, h, k)
+    (handles, a, b, h, k)
+}
+
+#[test]
+fn erase_is_local_and_atomic_even_with_a_failed_write_or_a_stale_request() {
+    let (_handles, a, _b, h, k) = pair();
+    assert_eq!(
+        call(h, json!({"op":"enqueue", "text":"apenas local"}), &mut []),
+        0
+    );
+    let id = snapshot(h)["rows"][0]["id"].clone();
+    let erase = |id: &serde_json::Value, dir: &str, expected: &str| {
+        call(
+            h,
+            json!({"op":"erase", "id":id, "direction":dir, "expected":expected}),
+            &mut [],
+        )
+    };
+    assert_eq!(erase(&id, "received", "apenas local"), INVALID);
+    assert_eq!(erase(&id, "sent", "errada"), INVALID);
+    assert_eq!(erase(&id, "other", "apenas local"), INVALID);
+    assert_eq!(erase(&json!("?"), "sent", "apenas local"), INVALID);
+    fs::create_dir(a.0.join("pending")).unwrap();
+    assert_eq!(erase(&id, "sent", "apenas local"), STORAGE);
+    fs::remove_dir(a.0.join("pending")).unwrap();
+    assert_eq!(snapshot(h)["rows"][0]["text"], "apenas local");
+    assert_eq!(erase(&id, "sent", "apenas local"), 0);
+    assert_eq!(xau_v3_close(h), 0);
+    let reopened = a.open(1, &config());
+    assert_eq!(snapshot(reopened)["rows"], json!([]));
+    // This fixture has no SMP credentials. The loopback test also checks
+    // the public flush operation on a fully paired client.
+    assert!(
+        client(reopened)
+            .unwrap()
+            .db(|t| t.next_packet().map_err(store))
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(xau_v3_close(reopened), 0);
+    assert_eq!(xau_v3_close(k), 0);
 }
 
 #[test]
 fn direct_reactions_commit_once_with_packets_and_recover_after_failed_writes() {
-    let (a, b, h, k) = pair();
+    let (_handles, a, b, h, k) = pair();
     let next = |h| {
         client(h)
             .unwrap()
@@ -355,7 +399,7 @@ fn direct_reactions_commit_once_with_packets_and_recover_after_failed_writes() {
 
 #[test]
 fn direct_edit_reopens_and_original_receipt_never_confirms_the_edit() {
-    let (a, _b, h, k) = pair();
+    let (_handles, a, _b, h, k) = pair();
     let ca = client(h).unwrap();
     let cb = client(k).unwrap();
     assert_eq!(call(h, json!({"op":"enqueue","text":"antes"}), &mut []), 0);

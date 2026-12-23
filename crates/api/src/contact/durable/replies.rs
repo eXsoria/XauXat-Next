@@ -48,6 +48,17 @@ fn write_key(out: &mut Vec<u8>, key: Key) {
 }
 
 impl References {
+    pub(super) fn erase(&mut self, outgoing: bool, id: MessageId) {
+        let key = (outgoing, id.0);
+        if !outgoing {
+            self.arrival.remove(&id.0);
+        }
+        self.links.remove(&key);
+        for target in self.links.values_mut().filter(|target| target.key == key) {
+            target.digest = None;
+        }
+    }
+
     fn link(&mut self, source: Key, quoted: &chat::QuotedText, verified: bool) {
         self.links.insert(
             source,
@@ -137,18 +148,18 @@ impl References {
         }
         for _ in 0..count(input, SLOTS)? {
             let [flags] = take(input)?;
-            if flags > 2 {
+            if flags > 3 {
                 return Err(Failure::Invalid);
             }
-            let key = (flags == 1, take(input)?);
+            let key = (flags & 1 != 0, take(input)?);
             let target_key = read_key(input)?;
             let digest = take(input)?;
-            if flags == 2 && digest != [0; 32] {
+            if flags & 2 != 0 && digest != [0; 32] {
                 return Err(Failure::Invalid);
             }
             let target = Target {
                 key: target_key,
-                digest: (flags != 2).then_some(digest),
+                digest: (flags & 2 == 0).then_some(digest),
             };
             if refs.links.insert(key, target).is_some() {
                 return Err(Failure::Invalid);

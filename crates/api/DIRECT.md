@@ -17,6 +17,7 @@ A opção Cargo `direct` liga a ABI v3 ao ficheiro de conversa, às filas SMP v4
 | enqueue | text | Guarda o texto localmente no estado ativo |
 | reply | id, direction, expected, text | Responde ao alvo local na direção `sent` ou `received`, após confirmar o texto selecionado |
 | edit | id, expected, text | Substitui o texto enviado apenas se a versão local ainda corresponder a `expected` |
+| erase | id, direction, expected | Elimina apenas neste dispositivo a versão indicada de uma mensagem `sent` ou `received` |
 | react | id, direction, expected, emoji, action | Aplica `add` ou `remove` à reação própria na linha `sent` ou `received` se o texto ainda corresponder ao observado em `expected` |
 | poll | | Espera um bloco numa tarefa independente, confirma apenas após gravação |
 | flush | | Envia uma confirmação ou pacote pendente. Retorna 1 se transmitiu, 0 sem trabalho |
