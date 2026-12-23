@@ -322,6 +322,8 @@ impl Thread {
             live.reactions.disconnect();
             s.stage = Stage::Blocked(Box::new(StateData {
                 peer: live.peer.profile,
+                call: None,
+                retention: live.retention,
                 preferences: Default::default(),
                 pending: vec![],
                 sent: vec![],
@@ -484,6 +486,8 @@ impl Thread {
 fn active(peer: super::Contact) -> Stage {
     Stage::Active(Box::new(StateData {
         peer,
+        call: None,
+        retention: Default::default(),
         preferences: Default::default(),
         pending: vec![],
         sent: vec![],
@@ -543,6 +547,7 @@ pub(super) fn put_profile(
         FeatureAllowed::Always => out.extend(b"N2"),
         FeatureAllowed::Yes => (),
     }
+    super::preferences::save_features(profile.features, out);
     let image = profile.image.as_ref();
     if image.is_none() && events.is_empty() {
         return Ok(());
@@ -570,6 +575,7 @@ pub(super) fn read_profile(
         name,
         image: None,
         reactions: FeatureAllowed::Yes,
+        features: Default::default(),
         timed: TimedPreference::Unknown,
     };
     if let Some(after) = input.strip_prefix(b"T1") {
@@ -588,6 +594,7 @@ pub(super) fn read_profile(
         *input = after;
         profile.reactions = FeatureAllowed::Always;
     }
+    profile.features = super::preferences::read_features(input)?;
     if input.is_empty() {
         return Ok((profile, vec![]));
     }
@@ -839,6 +846,7 @@ impl Stored {
                 p.timers.save(&mut out)?;
                 p.names.save(&mut out)?;
                 p.attachments.save(&mut out)?;
+                p.retention.save(&mut out);
                 put_profile(&mut out, &p.peer, &[])?;
             }
             Stage::Invalidated => out.push(b'X'),
@@ -979,9 +987,12 @@ impl Stored {
                 let timers = super::timed::Timers::read(&mut d)?;
                 let names = super::names::Changes::read(&mut d, &name)?;
                 let attachments = super::attachments::Table::read(&mut d)?;
+                let retention = super::retention::Choice::read(&mut d)?;
                 let (peer, _) = read_profile(&mut d, 0, name)?;
                 Stage::Blocked(Box::new(StateData {
                     peer,
+                    call: None,
+                    retention,
                     preferences: Default::default(),
                     sent: vec![],
                     profiles: vec![],

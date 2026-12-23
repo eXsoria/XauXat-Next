@@ -161,6 +161,8 @@ struct PairedSnapshot: Sendable {
     let contactDeleted: Bool
     let timedMessages: ConversationTimed.Policy?
     private(set) var preferences: ContactPreferences?
+    private(set) var localRetention: ContactRetention?
+    private(set) var call: CallSignal?
 
     func listedInChats(locked: Bool) -> Bool {
         // A locked contact is absent from Contacts. Keep its only unlock
@@ -174,6 +176,8 @@ struct PairedSnapshot: Sendable {
         result.nameChanges = []
         result.verified = false
         result.preferences = nil
+        result.localRetention = nil
+        result.call = nil
         result.clearToken = nil
         result.deleteToken = nil
         result.contactToken = nil
@@ -239,6 +243,8 @@ struct PairedSnapshot: Sendable {
         let contact_deleted: Bool?
         let timed_messages: ConversationTimed.Policy?
         let preferences: ContactPreferences?
+        let local_retention: ContactRetention?
+        let call: CallSignal?
         let name: String
         let local_alias: String?
         let profile_private: Bool?
@@ -297,6 +303,8 @@ struct PairedSnapshot: Sendable {
         phase = raw.phase
         timedMessages = raw.phase == .active ? raw.timed_messages : nil
         preferences = raw.phase == .active ? raw.preferences : nil
+        localRetention = raw.phase.hasHistory ? raw.local_retention : nil
+        call = raw.phase == .active ? raw.call : nil
         confirmationPending = raw.confirmation_pending
         revocationPending = raw.revocation_pending
         inviteExpired = raw.invite_expired == true
@@ -609,6 +617,23 @@ final class PairedEngine: Sendable {
         var empty = Data(count: 1)
         guard try invoke(["op": "smp_check"], output: &empty, memoryOnly: true) == 0
         else { throw PairedFailure.network }
+    }
+
+    func writeCall(_ request: [String: String], permit: ProfilePermit, operation: ProfilePermit) throws {
+        var buffer = Data(count: 1)
+        let written = try invoke(request, output: &buffer, verify: {
+            try permit.check()
+            try operation.check()
+        })
+        guard written == 0 else { throw PairedFailure.uncertain }
+    }
+
+    func remoteCall(_ id: String) throws -> CallSignal.Remote {
+        var buffer = Data(count: 48 * 1024)
+        defer { buffer.resetBytes(in: 0..<buffer.count) }
+        let count = try call(["op": "call_state", "id": id], output: &buffer)
+        guard count > 0, count <= Int64(buffer.count) else { throw PairedFailure.invalid }
+        return try JSONDecoder().decode(CallSignal.Remote.self, from: buffer.prefix(Int(count)))
     }
 
     func perform(_ request: [String: String]) throws -> Int64 {

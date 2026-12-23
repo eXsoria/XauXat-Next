@@ -36,6 +36,13 @@ O pedido `ntf_notice` recebe os textos `nonce` e `message` de `notificationData`
 | profile | name e image opcional | Guarda uma alteração de fotografia local para envio por flush. Omitir image para remover a fotografia |
 | local_alias | expected e alias | Compara o nome local anterior e grava o novo sem rede. A string vazia remove o nome local |
 | publish_name | expected, name e image opcional | Após confirmação, guarda a mudança do nome da conta preservando a fotografia já partilhada |
+| contact_preferences | nome, fotografia partilhada e escolhas conforme [preferências](#preferências-por-contacto--57) | Guarda as escolhas deste contacto e prepara a atualização do perfil se necessário |
+| call_invite | | Inicia um convite de áudio neste contacto |
+| call_offer | id, rtc_session, rtc_ice_candidates | Aceita um convite recebido após confirmação explícita |
+| call_answer | id, rtc_session, rtc_ice_candidates | Responde à oferta no aparelho de quem iniciou |
+| call_extra | id, rtc_ice_candidates | Acrescenta candidatos locais após a oferta ou resposta enviada |
+| call_state | id | Lê apenas os dados de negociação recebidos nessa chamada |
+| call_end | id | Recusa, cancela ou termina a chamada |
 | cancel | | Invalida o convite ou pedido pendente no dispositivo, mesmo sem rede |
 | block | | Bloqueia a ligação local e preserva o histórico |
 | revoke | | Tenta remover do servidor a fila local de um convite cancelado ou contacto bloqueado ou apagado |
@@ -45,7 +52,7 @@ O pedido `ntf_notice` recebe os textos `nonce` e `message` de `notificationData`
 | live_start | text | Inicia uma mensagem em direto após ativação explícita |
 | live_update | id, expected, text | Atualiza a mesma linha durante a escrita |
 | live_finish | id, expected, text | Termina a escrita nessa linha, mesmo sem mudança de texto |
-| live_cancel | id, expected | Marca a linha já criada e prepara o pedido de marcação para o contacto |
+| live_cancel | id, expected e full_delete opcional | Cancela o direto no modo confirmado e prepara o pedido de eliminação |
 | smp_check | Nenhum | Pede PONG ao primeiro servidor SMP da configuração por uma sessão Tor e TLS independente. Não cria fila, não usa a fila do contacto e não aceita um endereço no pedido. Retorna 0 apenas com a resposta correspondente. Também disponível no catálogo da conta |
 | transfer_begin | transfer | Reserva um UUID novo para a operação de ficheiro |
 | transfer_progress | transfer | Devolve a fase e os contadores de blocos |
@@ -62,8 +69,9 @@ O pedido `ntf_notice` recebe os textos `nonce` e `message` de `notificationData`
 | edit | id, expected, text | Substitui o texto enviado apenas se a versão local ainda corresponder a `expected` |
 | erase | id, direction, expected | Elimina apenas neste dispositivo a versão indicada de uma mensagem `sent` ou `received` |
 | clear_history | expected | Limpa todo o histórico local da conversa selecionada após confirmação com PIN na aplicação |
+| local_retention | expected, choice | Define o prazo local de conservação desta conversa após confirmação |
 | delete_chat | expected | Apaga o histórico e remove a conversa ativa da lista até à próxima mensagem, conservando o contacto |
-| retract | id, expected | Marca uma mensagem própria e prepara o pedido de marcação para a outra pessoa |
+| retract | id, expected e full_delete opcional | Marca ou elimina uma mensagem própria no modo confirmado e prepara o pedido para a outra pessoa |
 | reveal | id, direction | Após uma ação explícita, lê o texto de uma linha marcada em UTF-8 no buffer de saída e devolve o número de bytes |
 | erase_marked | id, direction | Elimina localmente uma mensagem já marcada, se não houver ação pendente nessa mensagem |
 | react | id, direction, expected, emoji, action | Aplica `add` ou `remove` à reação própria na linha `sent` ou `received` se o texto ainda corresponder ao observado em `expected` |
@@ -101,23 +109,52 @@ Em `active`, `snapshot` inclui as preferências desta conversa. Exemplo de uma d
   "preferences": {
     "editable": true,
     "reactions": {"choice":"always","peer":"no","for_user":false,"for_contact":true},
+    "voice": {"choice":"default","peer":"yes","for_user":true,"for_contact":true},
+    "calls": {"choice":"no","peer":"always","for_user":true,"for_contact":false},
+    "full_delete": {"choice":"default","peer":"no","for_user":false,"for_contact":false},
     "timed_messages": {"choice":"no","peer":"yes","for_user":false,"for_contact":false}
   },
   "timed_messages": {"allow":"no","ttl":null}
 }
 ```
 
-O campo `choice` guarda a escolha local. Usar `default` para repor o valor de origem, atualmente `yes` nas duas opções. `peer` indica o que o contacto anunciou. As permissões efetivas aparecem em `for_user` para enviar e `for_contact` para receber. Nas reações são possíveis `yes`, `no` e `always`. Nos temporários as escolhas explícitas são `yes` e `no`. Uma preferência remota de temporários desconhecida aparece como `unknown` e desativa o envio. O campo exterior `timed_messages` representa a disponibilidade efetiva para o compositor.
+O campo `choice` guarda a escolha local. Usar `default` para repor o valor de origem, atualmente `yes` exceto em `full_delete`, que começa em `no`. `peer` indica o que o contacto anunciou. As permissões efetivas aparecem em `for_user` para enviar e `for_contact` para receber. Nas reações, voz, chamadas e eliminação são possíveis `yes`, `no` e `always`. Nos temporários as escolhas explícitas são `yes` e `no`. Uma preferência remota de temporários desconhecida aparece como `unknown` e desativa o envio. O campo exterior `timed_messages` representa a disponibilidade efetiva para o compositor.
 
-Após confirmação explícita, enviar no contacto desbloqueado o nome e a fotografia já publicados nesta ligação, com as duas escolhas da captura inicial e os dois novos valores.
+Após confirmação explícita, enviar no contacto desbloqueado o nome e a fotografia já publicados nesta ligação. Incluir os valores iniciais e escolhidos das reações e temporários. Para cada opção adicional incluir ambos os valores, ou omitir o par para conservar a escolha guardada. Um campo isolado ou `null` invalida o pedido.
 
 ```json
-{"op":"contact_preferences","name":"Bia","expected_reactions":"always","expected_timed_messages":"no","reactions":"default","timed_messages":"yes"}
+{
+  "op":"contact_preferences","name":"Bia",
+  "expected_reactions":"always","reactions":"default",
+  "expected_timed_messages":"no","timed_messages":"yes",
+  "expected_voice":"default","voice":"no",
+  "expected_calls":"no","calls":"default",
+  "expected_full_delete":"default","full_delete":"yes"
+}
 ```
 
 O exemplo assume que o perfil não tinha fotografia. Quando tiver, incluir em `image` o mesmo JPEG em data URL que a app partilhou. Se faltar, recarregar a fotografia em vez de a retirar. O motor recusa dados divergentes, sessões em incógnito, nomes ainda por confirmar e as alterações baseadas numa escolha local ultrapassada. Desativar a edição quando `editable` for falso. O nome de um contacto e a sua alcunha local nunca substituem o nome partilhado pelo titular.
 
 Zero confirma a gravação local. Se mudou uma autorização efetiva, a atualização completa `x.info` fica na fila na mesma transação. Chamar `flush` e atualizar a captura após guardar. Uma troca de `default` por `yes` com autorização equivalente fica registada sem notificação redundante. Em erro, voltar a ler a captura e confirmar a sessão antes de tentar outra vez. Ver [regras do motor e teste](CONTACT.md#preferências-negociadas-por-contacto).
+
+Usar `voice.for_user` para oferecer gravação e reencaminhamento de notas de voz. O motor valida a autorização antes de reservar blocos e ao guardar a mensagem. Mostrar `calls` como permissão de chamadas.
+
+### Sinalização de áudio · #35
+
+Este protótipo suporta dois Next. A referência define [os cinco eventos](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/src/Simplex/Chat/Protocol.hs#L1551-L1555) e [os campos de negociação](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/src/Simplex/Chat/Call.hs#L122-L178). O motor só aceita `media: audio` e `capabilities.encryption: false`, sem chave adicional de cifragem das tramas. Recusa ofertas ou convites com essa proteção adicional, incluindo os que a [370 iOS](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/apps/ios/Shared/Views/Call/WebRTCClient.swift) anuncia por omissão.
+
+A sinalização usa exclusivamente a fila cifrada da conversa via Tor. O motor não abre microfone, ligação WebRTC, servidor STUN ou TURN. A app deve exigir ação explícita e consentimento antes de captar áudio, validar as descrições e candidatos, exigir transporte de áudio cifrado por relay e parar se a autorização, a sessão ou a rota deixar de ser válida. Nunca apresentar nem registar em diagnóstico o conteúdo de SDP ou ICE.
+
+1. Com o contacto ativo e `preferences.calls.for_user`, enviar `{"op":"call_invite"}`. Cada alteração abaixo também devolve zero após gravação local. Seguir com `flush`, `poll` e nova captura. Apenas uma chamada por contacto. Em erro incerto reler a captura antes de qualquer repetição.
+2. Na origem aparece `snapshot.call` com `{"id":"I","outgoing":true,"phase":"inviting","expires_at":1800000000,"extras":0}`. No destinatário autorizado por `for_contact` aparece `incoming` e `outgoing: false`. Usar sempre o identificador da captura desta conta e contacto. Aqui `I` representa 16 bytes aleatórios em Base64 normal. Os prazos são segundos Unix inteiros.
+3. Após aceitar, o destinatário envia `{"op":"call_offer","id":"I","rtc_session":"S","rtc_ice_candidates":"C"}` e passa a `offered`. Na origem aparece `offer_received`. Solicitar `{"op":"call_state","id":"I"}` com 48 KiB de saída. O retorno positivo conta bytes JSON, por exemplo `{"rtc_session":"S","rtc_ice_candidates":"C","extra":[]}`. Os dois primeiros campos são nulos até chegar a descrição remota.
+4. A origem responde com `{"op":"call_answer","id":"I","rtc_session":"R","rtc_ice_candidates":"D"}`. O destinatário lê a resposta com `call_state`. A fase `answered` indica resposta sinalizada. Só o serviço WebRTC pode confirmar a ligação do áudio.
+5. Cada lado pode enviar `{"op":"call_extra","id":"I","rtc_ice_candidates":"E"}` após enviar a sua descrição. `extras` é o número de entradas remotas na lista cumulativa `extra` da chamada. Aplicar só os índices novos. Os marcadores S, C, R, D e E representam as cadeias opacas LZString `compressToBase64` do JSON compatível com a 370. Até 12 288 bytes no conjunto descrição e candidatos iniciais. Até oito conjuntos adicionais de 4096 bytes cada por lado.
+6. Usar `{"op":"call_end","id":"I"}` para recusar, cancelar ou desligar. A ausência de `snapshot.call` implica parar qualquer áudio associado ao contacto. Agendar uma nova leitura em `expires_at`. Cada etapa da negociação tem 60 segundos e o estado após resposta dura até duas horas. A receção limita o prazo pela hora SMP e pela extensão opcional `params.expiresAt` que o Next inclui para descontar tempo em fila antes do envio.
+
+Só o convite recebido por aceitar pode permanecer ao reabrir o contacto noutro handle. A primeira operação descarta negociações expiradas ou de outra sessão. O fim segue na fila depois dos pacotes já preparados, preservando a sequência da conversa. Bloquear ou apagar o contacto localmente destrói a sessão e a negociação. O outro lado pode depender do seu próprio prazo para terminar.
+
+O [cenário sintético](src/direct/abi/tests/calls.rs) `direct_audio_signals_bind_consent_order_deadlines_and_app_session` percorre as duas pontas, a recusa, expiração, reabertura, revogação de autorização e continuidade do texto. A validação de áudio, notificações com a app fechada e mudanças de rede em dois iPhones é independente.
 
 ### Publicar o nome da conta
 
@@ -155,7 +192,7 @@ Na [370](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd68
 1. Enviar `{"op":"live_start","text":"Bom"}` só após o aviso e a ativação. O motor só permite uma linha própria em direto por conversa. O resultado zero dos quatro comandos indica gravação local. Ler `snapshot` após gravar e chamar `flush` para escoar a fila, como no envio normal.
 2. Na linha enviada com `live` verdadeiro, guardar `id` em Base64 e o texto exato atual como `expected`. Por exemplo, `{"op":"live_update","id":"I","expected":"Bom","text":"Bom dia"}`. O novo texto passa a ser visível e a valer como `expected` logo após a gravação. Enquanto o original aguarda confirmação ou `edit_pending` está ativo, manter o texto mais recente no compositor e evitar novas atualizações intermédias.
 3. Enviar `{"op":"live_finish","id":"I","expected":"Bom dia","text":"Bom dia!"}`. O motor envia [`x.msg.new` e `x.msg.update`](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/src/Simplex/Chat/Protocol.hs#L487) com `live:true` durante a escrita e [omite esse campo ao terminar](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/src/Simplex/Chat/Library/Commands.hs#L769-L781). Cada atualização usa o identificador original em `params.msgId`. A conclusão fica com `live_finishing` e `edit_pending` até à aceitação do último pacote. O texto fica na mesma linha, sem versões intermédias em `previous`. Uma edição normal posterior conserva o texto final.
-4. Para cancelar em vez de concluir, enviar `{"op":"live_cancel","id":"I","expected":"Bom dia"}` dentro das 24 horas da criação. A fila mantém a ordem dos pacotes já preparados e acrescenta `x.msg.del`. A linha mostra `marked_deleted`, `delete_pending` e `live_cancelling`. O contacto pode já ter visto o conteúdo e a marcação permite revelação explícita.
+4. Para cancelar em vez de concluir, enviar `{"op":"live_cancel","id":"I","expected":"Bom dia"}` dentro das 24 horas da criação. Tal como em `retract`, incluir `"full_delete":"yes"` apenas quando a pessoa confirmou a eliminação definitiva. Se a autorização mudar, o pedido falha e a linha mantém-se em direto. A fila mantém a ordem dos pacotes já preparados e acrescenta `x.msg.del`. Com eliminação definitiva a linha desaparece. Se ficar marcada mostra `marked_deleted`, `delete_pending` e `live_cancelling`. O contacto pode já ter visto o conteúdo e a marcação permite revelação explícita.
 
 Os campos `live`, `live_finishing` e `live_cancelling` são opcionais, mutuamente exclusivos e só aparecem com valor verdadeiro. O estado numérico acompanha o envio original. A conclusão ou o cancelamento pode ficar pendente antes do primeiro OK ou depois da aceitação ou entrega do original. A retoma escoa os pacotes guardados e permite recuperar a linha ativa da mesma conversa. Exigir nova ação explícita para continuar a transmitir texto escrito após a retoma.
 
@@ -238,6 +275,8 @@ O cliente usa o diretório de operadores do perfil na receção de `x.grp.inv`. 
 
 ## Mensagem marcada
 
+Ao confirmar `retract`, guardar o modo apresentado ao utilizador. Com `preferences.full_delete.for_user` ativo, enviar `{"op":"retract","id":"I","expected":"texto","full_delete":"yes"}`. A linha desaparece ao gravar e o pedido continua em fila. Para marcar, omitir `full_delete` ou enviar `"no"`. O motor recusa a seleção se o modo efetivo mudar durante a confirmação. O contacto aplica a permissão conhecida quando processa o pedido.
+
 As linhas com `marked_deleted` mostram «Mensagem eliminada». Não usar uma captura antiga, uma prévia de citação ou uma seleção anterior para apresentar o corpo. Após `retract` é preciso chamar `flush`. Enquanto `delete_pending` está ativo, o pedido aguarda aceitação pelo destino. A aceitação não demonstra leitura nem eliminação remota. `reveal` devolve até 16 384 bytes, sem JSON nem terminador. A vista deve descartar o resultado ao sair, trancar ou trocar de sessão.
 
 ## Verificar o código de um contacto
@@ -273,6 +312,18 @@ Em `active` e `blocked`, o campo opcional `local_alias` é o nome atribuído ape
 O nome local aceita até 1024 bytes UTF-8 após retirar espaços Unicode das extremidades. São recusados caracteres de controlo, os separadores U+2028 e U+2029 e os controlos de escrita bidirecional U+061C, U+200E, U+200F, U+202A a U+202E e U+2066 a U+2069. Um nome só com espaços equivale a remover o nome local.
 
 O prefixo opcional `L1` fica dentro do registo cifrado do contacto, separado das publicações de perfil. Não há pacote a enviar, pedido de sincronização ou alteração da fotografia. Limpar ou apagar a conversa e bloquear o contacto preservam o nome local. Apagar o contacto retira-o também do estado terminal.
+
+## Apagar automaticamente
+
+Em `active` e `blocked`, o campo `local_retention` de `snapshot` inclui a opção atual `choice`, uma autorização descartável `expected` e a próxima remoção local prevista `next_at` em segundos Unix ou `null`. O prazo é específico desta conversa no aparelho. A escolha `default` usa a regra da conta, atualmente sem limite. A escolha `never` desativa expressamente este prazo. Os restantes valores são as cadeias `900`, `1800`, `3600`, `18000`, `86400`, `604800`, `2592000` e `31536000`, em segundos.
+
+Avisar que a mudança pode apagar imediatamente mensagens e anexos locais. Após confirmação e nova verificação do acesso ao perfil e à conversa, enviar `{"op":"local_retention","choice":"900","expected":"<expected>"}` com o valor original. Não guardar nem registar a autorização. Consultas sem mudanças mantêm o valor. Uma mensagem entretanto recebida, uma mudança do conteúdo ou uma sessão reaberta exigem nova seleção. Em resultado incerto, reabrir e reler antes de propor outra mudança.
+
+O resultado zero confirma a gravação da regra e a remoção das linhas elegíveis no mesmo registo cifrado. Voltar a ler a conversa após o pedido e ao atingir `next_at` enquanto visível. O motor também aplica o prazo ao reabrir o registo, antes de o consultar e nas escritas. O campo opcional `H2` está ausente nos registos de origem e quando se usa `default`.
+
+A idade conta desde a criação local ou a hora original de receção no servidor. Mensagens antigas sem hora conhecida conservam-se. No contacto ativo, o envio, a edição, a reação ou a transferência pendente mantêm os dados necessários até à resolução. As mensagens temporárias conservam em separado a sua própria expiração. O prazo local não inicia a leitura de uma mensagem temporária. Esta escolha não envia comandos ao par, dispensa `flush` e não altera as regras de grupos ou cofres.
+
+Uma mensagem recebida em direto ou um anexo à espera da continuação da descrição XFTP têm uma margem fixa de 15 minutos após o prazo local num contacto ativo. A conclusão ou cancelamento repõe imediatamente o prazo original. A margem termina mesmo sem a última parte, sem renovação por cada atualização. Este limite aplica-se à montagem da descrição e não depende de o utilizador descarregar o ficheiro.
 
 ## Limpar a conversa
 
