@@ -34,6 +34,7 @@ final class XauProfile: ObservableObject {
     private var approval: Approval?
     private var pending: Session?
     private var photoFile: ProfilePhotoFile?
+    private(set) var expressions: XauExpressionScope?
     private var profilePermit = ProfilePermit()
     private let store: ProfileStore
 
@@ -62,6 +63,7 @@ final class XauProfile: ObservableObject {
         archiveManager = nil
         pending = nil
         photoFile = nil
+        expressions = nil
         publication = nil
         approval = nil
         slotID = nil
@@ -178,6 +180,8 @@ final class XauProfile: ObservableObject {
             archive = session.user.archive ?? ConversationArchive()
             slotID = session.user.slotID
             photoFile = file
+            expressions = XauExpressionScope(owner: session.user.slotID, key: session.key,
+                                             salt: session.salt, permit: profilePermit)
             publication = loaded
             // Legacy profiles have only the initial name in the PIN item.
             // A confirmed edit and its delivery progress live in one seal.
