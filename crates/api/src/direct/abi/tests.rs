@@ -272,6 +272,7 @@ fn publish_name_requires_explicit_legacy_consent_and_no_startup_publication() {
     let (_handles, a, _b, h, k) = pair();
     let prior = snapshot(h);
     assert_eq!(prior["name_confirmation_required"], true);
+    assert!(prior.get("profile_private").is_none());
     let request = |handle, data| call(handle, data, &mut []);
     let photo = "data:image/jpg;base64,/9j/2Q==";
     let next = |handle| {

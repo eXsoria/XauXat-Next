@@ -527,7 +527,12 @@ def cancel_profile_join(a, b, network, sharing):
     link = a.call("snapshot")["link"]
     profile = {"image": profile_picture()} if sharing == "standard" else {}
     b.call("join", link=link, name="Bruno", sharing=sharing, **profile)
-    assert b.call("snapshot")["confirmation_pending"] is True
+    b.close()
+    b.open()
+    joining = b.call("snapshot")
+    assert joining["confirmation_pending"] is True and joining["phase"] == "joining"
+    assert joining.get("profile_private") is (True if sharing == "private" else None)
+    assert "name_confirmation_required" not in joining
     before = [set(op.queues) for op in network.storage]
     assert [len(q) for q in before] == [2, 2]
     b.call("cancel", expect=0)
@@ -535,6 +540,7 @@ def cancel_profile_join(a, b, network, sharing):
     b.open()
     state = b.call("snapshot")
     assert state["phase"] == "invalidated" and state["revocation_pending"] is True
+    assert "profile_private" not in state and "name_confirmation_required" not in state
     assert not (state["confirmation_pending"] or state.get("image") or state["name"] or state["link"])
     b.call("flush", expect=0)
     assert network.deletions == 0
@@ -612,6 +618,7 @@ def exercise_peer_rename(a, b, network):
     b.call("flush", expect=1)
     a.receive()
     a.call("confirm", name="Local", sharing="private")
+    assert a.call("snapshot")["profile_private"] is True
     a.call("flush", expect=1)
     b.receive()
     b.call("enqueue", text="antes")
@@ -620,6 +627,8 @@ def exercise_peer_rename(a, b, network):
     a.call("flush", expect=1)
     b.receive()
     original = a.call("snapshot")
+    assert original["profile_private"] is True and "name_confirmation_required" not in original
+    assert "profile_private" not in b.call("snapshot")
     assert "name_changes" not in original and original["name"] == "Bruno"
 
     # Publishing remains opt-in for the photo. Reconciliation alone is
@@ -675,6 +684,7 @@ def exercise_peer_rename(a, b, network):
     a.close()
     a.open()
     blocked = a.call("snapshot")
+    assert "profile_private" not in blocked and "name_confirmation_required" not in blocked
     assert blocked["name"] == updated and blocked["name_changes"][0]["id"] == event["id"]
     a.call("clear_history", expected=blocked["clear_token"])
     cleared = a.call("snapshot")
@@ -732,6 +742,52 @@ def exercise_publish_name(a, b, network):
     a.receive()
     assert a.rows() == [("depois do novo nome", 6)]
     print("OK confirmed name-only publication in both directions, idempotent restart and next text")
+
+
+def exercise_legacy_name_update(a, b, _network):
+    # Pairing accepts legacy names that are unsafe inside rename events.
+    # An effective update must pass the receiver's stricter profile rules.
+    jpeg, old = profile_picture(), "An\u2028a"
+    a.call("invite")
+    b.call("join", link=a.call("snapshot")["link"], name=old, image=jpeg)
+    b.call("flush", expect=1)
+    a.receive()
+    a.call("confirm", name="Bi\u200ea")
+    a.call("flush", expect=1)
+    b.receive()
+    assert a.call("snapshot")["image"] == jpeg
+    b.call("profile", name=old, image=jpeg, expect=0)
+    b.call("publish_name", expected=old, name=old, image=jpeg, expect=0)
+    b.call("profile", name=old, expect=-1)
+    a.call("profile", name="Bi\u200ea", image=jpeg, expect=-1)
+    a.call("flush", expect=0)
+    b.call("flush", expect=0)
+    b.close()
+    b.open()
+    b.call("profile", name=old, expect=-1)
+    b.call("flush", expect=0)
+    # A rejected removal must leave the original JPEG digest available.
+    b.call("publish_name", expected=old, name="Ana", image=jpeg)
+    b.call("flush", expect=1)
+    a.receive()
+    fixed = a.call("snapshot")
+    assert fixed["name"] == "Ana" and fixed["image"] == jpeg
+    b.call("profile", name="Ana")
+    b.close()
+    b.open()
+    b.call("profile", name="Ana")
+    b.call("flush", expect=1)
+    b.call("flush", expect=0)
+    a.receive()
+    assert a.call("snapshot")["image"] is None
+    a.call("publish_name", expected="Bi\u200ea", name="Bia")
+    a.call("flush", expect=1)
+    b.receive()
+    a.call("profile", name="Bia", image=jpeg)
+    a.call("flush", expect=1)
+    b.receive()
+    assert b.call("snapshot")["image"] == jpeg
+    print("OK legacy pairing name preserved on idle, corrected before photo removal and addition")
 
 
 def exercise_clear(a, b, network):
@@ -1295,7 +1351,7 @@ def main():
     else:
         dll = load(args.library)
     for scenario in (exercise, exercise_unicode_profiles, exercise_peer_rename, exercise_publish_name,
-                     exercise_clear, exercise_delete_chat, exercise_delete_contact,
+                     exercise_legacy_name_update, exercise_clear, exercise_delete_chat, exercise_delete_contact,
                      exercise_contact_races, exercise_cancellation, cancel_during_poll):
         run_scenario(dll, scenario)
     for sharing in ("standard", "private"):

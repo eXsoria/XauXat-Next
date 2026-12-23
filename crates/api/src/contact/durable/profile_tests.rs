@@ -516,6 +516,7 @@ fn published_photo_survives_both_confirmations_and_private_scope() {
         drop(b);
         for folder in [&owner, &visitor] {
             let mut t = folder.reopen();
+            assert_eq!(t.snapshot_profile().unwrap().3, private);
             assert_eq!(
                 t.snapshot_state()
                     .unwrap()

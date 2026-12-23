@@ -786,7 +786,8 @@ impl Client {
     }
     fn snapshot(&self) -> Result<Vec<u8>> {
         self.with_selection(|t, slot| {
-            let (phase, confirmation_pending, image) = t.snapshot_state().map_err(store)?;
+            let (phase, confirmation_pending, image, profile_private) =
+                t.snapshot_profile().map_err(store)?;
             let contact_deleted = matches!(
                 phase,
                 Phase::Cancelled {
@@ -881,6 +882,9 @@ impl Client {
             }
             if name_confirmation_required {
                 view["name_confirmation_required"] = true.into();
+            }
+            if profile_private {
+                view["profile_private"] = true.into();
             }
             if chat_deleted {
                 view["chat_deleted"] = true.into();

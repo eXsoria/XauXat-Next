@@ -20,6 +20,8 @@ Em macOS usar a extensão `.dylib`. Em Windows com PowerShell usar `.venv-direct
 
 ## Cobertura e limites
 
+O ensaio `exercise_legacy_name_update` estabelece uma ligação com U+2028 no nome e uma fotografia. Confirma que uma tentativa de remover a fotografia com esse nome é recusada sem avanço da fila antes e depois do reinício. O outro cliente recebe o nome corrigido com o JPEG anterior e, depois, a remoção da fotografia. No sentido inverso, a adição de uma fotografia com U+200E no nome também exige a correção prévia. Os ensaios de pedido, cancelamento e bloqueio verificam o indicador `profile_private` nas fases elegíveis.
+
 O ensaio `exercise_publish_name` muda apenas o nome, nos dois sentidos e sem fotografia. Recusa uma imagem nova, uma edição obsoleta e pedidos com campos de alcunha ou partilha. Repetir a confirmação depois de reabrir cria uma única atualização por sentido. A mensagem seguinte recebe o recibo de entrega.
 
 O ensaio `exercise_peer_rename` muda o nome preservando a fotografia existente e perde a primeira confirmação de receção. Depois de reabrir, o aviso aparece uma única vez. Uma alteração posterior apenas de fotografia mantém o aviso original. O perfil privado do outro cliente mantém-se reservado. A mensagem seguinte recebe o recibo de entrega. Apagar uma linha anterior reajusta a posição do aviso. Bloquear mantém o histórico e limpá-lo conserva o nome e a fotografia atuais.

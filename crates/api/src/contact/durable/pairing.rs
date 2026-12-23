@@ -144,6 +144,12 @@ impl Thread {
 
     /// Read the phase, pending flag and optional image from one checkpoint.
     pub(crate) fn snapshot_state(&mut self) -> Result<(Phase, bool, Option<ContactPhoto>)> {
+        self.snapshot_profile()
+            .map(|(phase, pending, image, _)| (phase, pending, image))
+    }
+
+    /// The local policy comes from the same checkpoint as the phase.
+    pub(crate) fn snapshot_profile(&mut self) -> Result<(Phase, bool, Option<ContactPhoto>, bool)> {
         self.transaction(false, |s, _| {
             // Read-only stages are disposable. Move the public fields out.
             let mut image = None;
@@ -176,7 +182,12 @@ impl Thread {
                     contact_deleted,
                 },
             };
-            Ok((phase, s.confirmation.is_some(), image))
+            Ok((
+                phase,
+                s.confirmation.is_some(),
+                image,
+                s.publication == Publication::Private,
+            ))
         })
     }
 
@@ -499,6 +510,15 @@ fn read_queue(input: &mut &[u8]) -> Result<Queue> {
 }
 
 impl Stored {
+    fn valid_publication(&self) -> bool {
+        match self.stage {
+            Stage::Joining(..) | Stage::Active(_) => {
+                self.publication != Publication::Private || self.published_name.is_none()
+            }
+            _ => self.publication == Publication::NoPhoto && self.published_name.is_none(),
+        }
+    }
+
     pub(super) fn name_confirmation_required(&self) -> bool {
         matches!(self.stage, Stage::Active(_))
             && self.publication != Publication::Private
@@ -547,6 +567,9 @@ impl Stored {
     }
 
     pub(super) fn save(&self) -> Result<Secret> {
+        if !self.valid_publication() {
+            return Err(Failure::Invalid);
+        }
         let active = if let Stage::Active(data) = &self.stage {
             Some(data.save()?)
         } else {
@@ -582,11 +605,6 @@ impl Stored {
             }
         }
         if let Some(digest) = self.published_name {
-            if self.publication == Publication::Private
-                || !matches!(self.stage, Stage::Joining(..) | Stage::Active(_))
-            {
-                return Err(Failure::Invalid);
-            }
             out.extend(b"U2");
             out.extend(digest);
         }
@@ -775,21 +793,18 @@ impl Stored {
             },
             _ => return Err(Failure::Invalid),
         };
-        if !d.is_empty()
-            || (publication == Publication::Private && published_name.is_some())
-            || ((publication != Publication::NoPhoto || published_name.is_some())
-                && !matches!(stage, Stage::Joining(..) | Stage::Active(_)))
-        {
-            return Err(Failure::Invalid);
-        }
         let confirmation = (!packet.is_empty()).then(|| packet.to_vec());
-        Ok(Self {
+        let stored = Self {
             stage,
             credentials,
             received,
             publication,
             published_name,
             confirmation,
-        })
+        };
+        if !d.is_empty() || !stored.valid_publication() {
+            return Err(Failure::Invalid);
+        }
+        Ok(stored)
     }
 }

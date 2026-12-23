@@ -63,7 +63,6 @@ impl Thread {
     /// the last contact cannot strand the new photo. Never replace a packet
     /// already committed to the agent chain.
     pub fn publish_photo(&mut self, name: &str, photo: SharedPhoto<'_>) -> Result<bool> {
-        checked_name(name).map_err(|_| Failure::Invalid)?;
         self.publish_profile(None, name, photo)
     }
 
@@ -77,9 +76,6 @@ impl Thread {
         photo: SharedPhoto<'_>,
     ) -> Result<bool> {
         checked_name(expected).map_err(|_| Failure::Invalid)?;
-        if !crate::chat::profile::valid_direct_update(name) {
-            return Err(Failure::Invalid);
-        }
         self.publish_profile(Some(name_digest(expected)), name, photo)
     }
 
@@ -89,6 +85,7 @@ impl Thread {
         name: &str,
         photo: SharedPhoto<'_>,
     ) -> Result<bool> {
+        checked_name(name).map_err(|_| Failure::Invalid)?;
         let digest = name_digest(name);
         let next = photo.publication();
         let action = self.transaction(false, |s, _| s.profile_action(expected, digest, next))?;
