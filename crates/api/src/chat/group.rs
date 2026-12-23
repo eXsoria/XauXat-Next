@@ -249,11 +249,24 @@ impl Session {
         if self.seen.len() >= MAX_SEEN {
             return Err(Error::Full);
         }
+        // A removal can arrive from a different administrator or the
+        // member can leave while this packet is in transit. A terminal
+        // member ID is never reused. Do not retain such a command at the
+        // head of the still-active sender's authenticated connection.
+        // An unknown target, on the other hand, may be announced later.
+        let terminal_target = match &input {
+            Input::Change(Change::SetRole { id, .. } | Change::Remove(id), _) => self
+                .roster
+                .member(*id)
+                .is_some_and(|member| matches!(member.status, Status::Left | Status::Removed)),
+            _ => false,
+        };
         let result = self.apply(source, author, input);
         if matches!(
             result,
             Ok(_) | Err(Denied::Requires(_) | Denied::DirectDisabled | Denied::UnknownRole)
-        ) {
+        ) || (terminal_target && matches!(result, Err(Denied::Inactive)))
+        {
             self.seen.insert(key);
         }
         result.map_err(Error::Denied)
