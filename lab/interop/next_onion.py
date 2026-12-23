@@ -55,7 +55,6 @@ COMMON = """TestingTorNetwork 1
 PathsNeededToBuildCircuits 0.67
 TestingDirAuthVoteGuard *
 TestingDirAuthVoteHSDir *
-TestingDirAuthVoteExit *
 TestingMinExitFlagThreshold 0
 V3AuthNIntervalsValid 2
 Address 127.0.0.1
@@ -67,7 +66,7 @@ Log notice stdout
 AUTH = """AuthoritativeDirectory 1
 V3AuthoritativeDirectory 1
 ContactInfo local@test.invalid
-AssumeReachable 1
+AuthDirTestReachability 1
 TestingV3AuthInitialVotingInterval 20
 TestingV3AuthInitialVoteDelay 4
 TestingV3AuthInitialDistDelay 4
@@ -75,6 +74,53 @@ V3AuthVotingInterval 20
 V3AuthVoteDelay 4
 V3AuthDistDelay 4
 """
+
+
+def relay_settings(index):
+    # Publish every disposable relay from the start. Otherwise the five
+    # non-authorities need a working self-test circuit to publish their
+    # descriptors, when only the three authorities may be in the directory.
+    # The authorities still check each ORPort before voting Running.
+    return (f"ORPort {17000 + index}\nDirPort {18000 + index}\n"
+            "AssumeReachable 1\nSocksPort 0\nExitRelay 0\nExitPolicy reject *:*\n"
+            + (AUTH if index < 3 else ""))
+
+
+def directory_counts(directory):
+    # Tor atomically writes cached-consensus after validating the signed
+    # directory. Never use a draft vote or log any router entry.
+    try:
+        consensus = (directory / "cached-consensus").read_bytes()
+    except FileNotFoundError:
+        return 0, 0
+    running = stable = 0
+    for line in consensus.splitlines():
+        if not line.startswith(b"s "):
+            continue
+        flags = set(line.split()[1:])
+        if b"Exit" in flags:
+            raise RuntimeError("Unexpected exit in the isolated Tor network")
+        if {b"Running", b"Valid", b"Fast", b"Guard", b"HSDir"} <= flags:
+            running += 1
+            stable += int(b"Stable" in flags)
+    return running, stable
+
+
+def wait_for_directory(relays, deadline):
+    # Do not let the first clients sample an authorities-only consensus.
+    # Require capacity for at least three additional relays and a stable
+    # internal path. This is a startup condition, never a success criterion.
+    while True:
+        for relay in relays:
+            relay.check()
+        counts = [directory_counts(relay.directory) for relay in relays[:3]]
+        if any(usable >= 6 and stable >= 3 for usable, stable in counts):
+            print("OK isolated Tor directory with non-authority relays", counts)
+            return
+        if time.monotonic() >= deadline:
+            print("Tor directory counts (usable, stable)", counts)
+            raise TimeoutError
+        time.sleep(2)
 
 
 class Node:
@@ -165,18 +211,18 @@ def network(root, library, run_reference, *, relay_count):
     print("Creating three private directory authorities")
     authorities = "\n".join(authority(root, i) for i in range(3))
     with ExitStack() as stack:
-        relays = []
-        for i in range(relay_count):
-            settings = (f"ORPort {17000 + i}\nDirPort {18000 + i}\n"
-                        "SocksPort 0\nExitRelay 0\nExitPolicy reject *:*\n")
-            relays.append(Node(stack, root, authorities, f"r{i}", settings + (AUTH if i < 3 else "")))
+        relays = [Node(stack, root, authorities, f"r{i}", relay_settings(i))
+                  for i in range(relay_count)]
+        # Directory voting, client bootstrap and onion reachability share the
+        # original budget. A directory timeout must not trigger a retry.
+        deadline = time.monotonic() + 330
+        wait_for_directory(relays, deadline)
         ports = (15223, 25223)
         services = [Client(stack, root, authorities, i, p) for i, p in enumerate(ports)]
         clients = [Client(stack, root, authorities, i + 2) for i in range(2)]
         nodes = relays + services + clients
         # Onion descriptor publication can span multiple directory votes.
         # Keep 90 seconds of the outer timeout for the actual exchange.
-        deadline = time.monotonic() + 330
         while True:
             for node in nodes:
                 node.check()
@@ -185,6 +231,9 @@ def network(root, library, run_reference, *, relay_count):
                 break
             if time.monotonic() > deadline:
                 print("Tor bootstrap percentages", progress)
+                print("Tor relay progress", [relay.progress() for relay in relays])
+                print("Tor directory counts (usable, stable)",
+                      [directory_counts(relay.directory) for relay in relays[:3]])
                 for n in (relays[0], relays[-1], clients[0]):
                     print(n.directory.name, diagnostic(n.log.read_text(errors="replace")))
                 if progress == [95, 95, 95, 95]:
