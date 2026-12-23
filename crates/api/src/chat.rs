@@ -8,6 +8,7 @@ use base64::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
+pub mod group;
 pub(crate) mod profile;
 mod reply;
 pub use profile::ContactPhoto;
@@ -314,17 +315,21 @@ fn reply_content(params: &[u8]) -> Result<(Box<RawValue>, QuotedText), TextError
     ))
 }
 
+fn fresh_id() -> Result<MessageId, TextError> {
+    let mut random = [0; 12];
+    getrandom::fill(&mut random).map_err(|_| TextError::RandomUnavailable)?;
+    let mut local = [0; 16];
+    STANDARD
+        .encode_slice(random, &mut local)
+        .map_err(|_| TextError::Invalid)?;
+    Ok(MessageId(local))
+}
+
 impl DirectText {
     /// Generate a fresh ID from the OS. Never call this for a retry.
     pub fn compose(text: &str) -> Result<Self, TextError> {
         validate(text)?;
-        let mut random = [0; 12];
-        getrandom::fill(&mut random).map_err(|_| TextError::RandomUnavailable)?;
-        let mut local = [0; 16];
-        STANDARD
-            .encode_slice(random, &mut local)
-            .map_err(|_| TextError::Invalid)?;
-        Self::restore(MessageId(local), text)
+        Self::restore(fresh_id()?, text)
     }
 
     /// Reconstruct the same uncompressed chat body from a committed outgoing row.
