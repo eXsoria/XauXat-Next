@@ -117,6 +117,8 @@ Em 23 de dezembro de 2026 a resposta a mensagens de grupo passou a reutilizar o 
 
 O ecrã de preferências por contacto de 23 de dezembro de 2026 adapta a ordem, a apresentação das permissões e a confirmação de [ContactPreferencesView da 0.0.1](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/apps/ios/Shared/Views/Chat/ContactPreferencesView.swift). Direitos dos autores do XauXat e do SimpleX Chat, [AGPLv3](LICENSE.reference).
 
+O [editor de bio e descrição](XauXatNext/XauProfileText.swift) adapta em 23 de dezembro de 2026 os campos e a navegação de [UserProfile.swift](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/apps/ios/Shared/Views/UserSettings/UserProfile.swift) da 0.0.1 (370), Evgeny Poberezkin, copyright © 2022 SimpleX Chat. All rights reserved. Mantém a [AGPLv3 de origem](LICENSE.reference). O Next acrescenta a pré-visualização de partilha, o reajuste opcional da imagem e o envio para cada contacto autorizado.
+
 ## Ecrãs da aplicação iOS
 
 A 23 de dezembro de 2026 a seleção múltipla nas conversas e as ações de reencaminhar ou apagar em lote adaptam as barras e os limites de [SelectableChatItemToolbars](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/apps/ios/Shared/Views/Chat/SelectableChatItemToolbars.swift) e [ChatView](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/apps/ios/Shared/Views/Chat/ChatView.swift) da 370. Stanislav Dmitrenko, copyright © 2024 SimpleX Chat e direitos dos autores do XauXat, [AGPLv3](LICENSE.reference). A gestão das versões, confirmações e interrupção por operação é do Next.

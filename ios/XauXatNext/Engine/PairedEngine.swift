@@ -151,6 +151,7 @@ struct PairedSnapshot: Sendable {
     let nameConfirmationRequired: Bool
     private(set) var verified: Bool
     let photo: ContactPhoto?
+    private(set) var details: ProfileDetails
     let link: String
     private(set) var rows: [XauHistory.Message]
     private(set) var nameChanges: [ContactNameChange]
@@ -176,6 +177,7 @@ struct PairedSnapshot: Sendable {
         var result = self
         result.rows = []
         result.nameChanges = []
+        result.details = ProfileDetails()
         result.verified = false
         result.preferences = nil
         result.localRetention = nil
@@ -259,6 +261,8 @@ struct PairedSnapshot: Sendable {
         let verified: Bool?
         let name_changes: [ContactNameChange.Wire]?
         let image: ContactPhoto.Field?
+        let bio: String?
+        let description: String?
         let link: String
         let rows: [Row]
     }
@@ -339,6 +343,8 @@ struct PairedSnapshot: Sendable {
         verified = raw.verified == true
         self.photo = raw.phase.hasHistory || (contactRequest && raw.phase == .consent)
             ? ContactPhoto(raw.image, reusing: photo) : nil
+        details = raw.phase.hasHistory || raw.phase == .consent
+            ? ProfileDetails.received(bio: raw.bio, description: raw.description) : ProfileDetails()
         link = raw.link
         var earlier: [XauHistory.Message.RowID: XauHistory.Message] = [:]
         rows = try raw.rows.map { row -> XauHistory.Message in

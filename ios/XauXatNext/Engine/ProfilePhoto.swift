@@ -23,8 +23,8 @@ struct ProfilePhoto: Equatable, Sendable {
         thumbnail = image
     }
 
-    @MainActor static func encode(_ crop: UIImage) -> Self? {
-        guard crop.size.width > 0, crop.size.height > 0 else { return nil }
+    @MainActor static func encode(_ crop: UIImage, budget: Int = limit) -> Self? {
+        guard crop.size.width > 0, crop.size.height > 0, budget > prefix.utf8.count, budget <= limit else { return nil }
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1
         format.opaque = true
@@ -38,7 +38,7 @@ struct ProfilePhoto: Equatable, Sendable {
             }
             for quality: CGFloat in [0.85, 0.68, 0.50] {
                 guard let jpeg = image.jpegData(compressionQuality: quality),
-                      jpeg.count <= (limit - prefix.utf8.count) / 4 * 3 else { continue }
+                      jpeg.count <= (budget - prefix.utf8.count) / 4 * 3 else { continue }
                 if let result = Self(dataURL: prefix + jpeg.base64EncodedString()) { return result }
             }
         }
@@ -55,18 +55,22 @@ struct ProfilePublication: Sendable, Equatable {
     var revision: UUID?
     var destinations: Set<DirectIdentity> = []
     var awaitingPreviousName: Set<DirectIdentity> = []
+    var details = ProfileDetails()
 
     func command(for id: UUID) -> [String: String]? {
-        guard account == id else { return nil }
+        guard account == id, details.fits(image: photo?.dataURL) else { return nil }
         var command = ["op": "profile", "name": name]
         command["image"] = photo?.dataURL
+        details.add(to: &command)
         return command
     }
 
     static func pairing(name: String, account: UUID?, profile: Self?) -> [String: String] {
         var fields = ["name": name]
-        if let profile, profile.account == account, ProfileName.same(profile.name, name) {
+        if let profile, profile.account == account, ProfileName.same(profile.name, name),
+           profile.details.fits(image: profile.photo?.dataURL) {
             fields["image"] = profile.photo?.dataURL
+            profile.details.add(to: &fields)
         } else {
             fields["sharing"] = "private"
         }
@@ -78,16 +82,25 @@ struct ProfilePublication: Sendable, Equatable {
         guard ProfileName.valid(name) else {
             return "Corrige o nome do teu perfil em Definições antes de adicionar este contacto."
         }
-        let shared = fields["image"] == nil
+        var shared = fields["image"] == nil
             ? "o teu nome, \(name)"
             : "o teu nome, \(name), e a tua fotografia de perfil"
+        let details = ProfileDetails.received(bio: fields["bio"], description: fields["description"])
+        if !details.isEmpty {
+            shared = "o teu nome «\(name)»" + (fields["image"] == nil ? "" : ", a tua fotografia") +
+                " e " + details.sharedFields
+        }
         return accepting ? "Ao aceitar, partilhas \(shared)." : "O contacto vai ver \(shared)."
     }
 
     static func authorized(_ command: [String: String], approved: [String: String]?) -> Bool {
-        guard let approved else { return command["image"] == nil }
-        guard let name = command["name"], let confirmed = approved["name"] else { return false }
-        return ProfileName.same(name, confirmed) && command == approved
+        guard let approved else {
+            return command["image"] == nil && command["bio"] == nil && command["description"] == nil
+        }
+        guard command["name"] != nil, command.count == approved.count else { return false }
+        return command.allSatisfy { field, value in
+            approved[field].map { ProfileName.same(value, $0) } == true
+        }
     }
 
     // Missing publication means the file did not open. A blank draft then
@@ -196,6 +209,7 @@ struct ProfilePhotoFile: Sendable {
     private typealias Failure = ProfileLocalFile.Failure
     private let file: ProfileLocalFile
     private static let tag = Data("XauProfile.v2\n".utf8)
+    private static let detailsTag = Data("XauProfile.v3\n".utf8)
     var account: UUID { file.account }
 
     init(account: UUID, key: SymmetricKey, salt: Data) {
@@ -206,7 +220,7 @@ struct ProfilePhotoFile: Sendable {
     private func contents() throws -> Data { try file.contents() ?? Data() }
 
     private func decode(_ bytes: Data) throws -> ProfileDelivery {
-        guard bytes.starts(with: Self.tag) else { throw Failure.unavailable }
+        guard bytes.starts(with: Self.tag) || bytes.starts(with: Self.detailsTag) else { throw Failure.unavailable }
         let state = try JSONDecoder().decode(ProfileDelivery.self, from: bytes.dropFirst(Self.tag.count))
         guard state.account == account else { throw Failure.unavailable }
         return state
@@ -214,7 +228,7 @@ struct ProfilePhotoFile: Sendable {
 
     private func load(name: String) throws -> (ProfilePublication, ProfileDelivery?) {
         let bytes = try contents()
-        if bytes.starts(with: Self.tag) {
+        if bytes.starts(with: Self.tag) || bytes.starts(with: Self.detailsTag) {
             let state = try decode(bytes)
             return (try state.publication(for: account), state)
         }
@@ -257,7 +271,8 @@ struct ProfilePhotoFile: Sendable {
     }
 
     private func checkpoint(_ state: ProfileDelivery) throws {
-        let bytes = Self.tag + (try JSONEncoder().encode(state))
+        let tag = state.includesDetails ? Self.detailsTag : Self.tag
+        let bytes = tag + (try JSONEncoder().encode(state))
         guard bytes.count <= ProfileDelivery.maxBytes else { throw Failure.unavailable }
         try file.protect(bytes)
     }

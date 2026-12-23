@@ -217,9 +217,13 @@ Para validar com perfis de ensaio na 0.0.1 (370) e na 2.0, seguir estes passos.
 
 Os [testes do histórico misto](HistoryTests/ContactNameChangeTests.swift) cobrem a ordem, a paginação, a pesquisa, a leitura, a proteção, os nomes Unicode e a limpeza. O [teste de apresentação](HistoryTests/ContactNameChangeViewTests.swift) cobre nomes compridos em ecrãs compactos e tamanhos de texto de acessibilidade.
 
-## Editar e publicar o nome da conta
+## Editar e publicar o perfil da conta
 
-Em **Definições**, abrir o perfil e escrever o nome no primeiro campo. **Repor** recupera o nome e a fotografia guardados. **Guardar** mostra o nome a publicar e a escolha de fotografia. Confirmar com **Guardar e avisar contactos**. Ao fechar uma edição é possível guardar, descartar ou continuar a editar. Os nomes locais definidos nas fichas dos contactos mantêm-se só neste dispositivo.
+Em **Definições**, abrir o perfil e preencher o nome, a **Bio** e, se necessário, **Adicionar descrição**. **Repor** recupera o perfil guardado. **Guardar** mostra os dados a publicar. Confirmar com **Guardar e avisar contactos**. Ao fechar uma edição é possível guardar, descartar ou continuar a editar. Os nomes locais definidos nas fichas dos contactos mantêm-se só neste dispositivo.
+
+A bio admite uma linha com até 160 bytes JSON. A descrição admite várias linhas e até 2048 bytes JSON. Acentos, emojis e caracteres com escape podem ocupar mais de um byte. Se a fotografia e o texto não couberem juntos no convite, **Ajustar fotografia** prepara uma versão mais pequena para rever antes de guardar. Apagar o texto de um campo e confirmar remove-o do perfil partilhado.
+
+Antes de enviar ou aceitar um pedido de contacto direto, usar **Rever o meu perfil** para consultar os textos escolhidos. O modo incógnito usa apenas o pseudónimo. A ficha do contacto apresenta a bio e a descrição como texto simples. Estes campos ficam fora da pesquisa, das prévias de conversa e dos grupos. Os perfis com texto usam o formato local cifrado v3. As versões anteriores do Next não leem este formato. O [teste isolado da publicação](HistoryTests/ProfileDetailsTests.swift) cobre reabertura, alteração do conteúdo após aprovação, exclusão de outras contas e remoção dos campos.
 
 Como na 0.0.1 (370), o campo retira os espaços das extremidades. Os nomes novos seguem `valid_direct_update`. Aceitam até 50 valores escalares Unicode ou 128 bytes em UTF-8. O limite absoluto é de 200 bytes. Os caracteres de controlo, os separadores de linha e parágrafo e as marcas de direção excluídas pelo motor impedem a gravação. Se um nome antigo tiver uma dessas marcas, a app mostra um aviso e pede a correção antes de alterar a fotografia ou adicionar um contacto. Só o pedido de correção usa os bytes exatos do nome antigo em `expected`.
 
