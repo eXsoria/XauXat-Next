@@ -165,7 +165,8 @@ impl Reader<'_> {
                         return Err(Failure::Invalid);
                     }
                 }
-                if remaining + group.members().len() > MAX_MESH_MEMBERS
+                if remaining + group.participant_count() > MAX_MESH_MEMBERS
+                    || remaining + group.members().len() > MAX_MEMBERS
                     || remaining + work.len() == 0
                 {
                     return Err(Failure::Invalid);

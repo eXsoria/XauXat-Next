@@ -46,12 +46,11 @@ pub(super) enum Task {
 }
 
 impl Introductions {
-    pub(super) fn participants(&self, group: &Group) -> usize {
-        let remaining = match self.plan {
+    pub(super) fn remaining(&self) -> usize {
+        match self.plan {
             Plan::Connecting { remaining, .. } => remaining,
             _ => 0,
-        };
-        group.members().len() + remaining
+        }
     }
 }
 
@@ -73,16 +72,25 @@ impl State {
         {
             return false;
         }
-        let guests = &self.introductions.guests;
-        roster.members().len() < MAX_MESH_MEMBERS
-            && roster.members().len() == guests.len() + 1
-            && (guests.len() < 2 || matches!(self.introductions.plan, Plan::Forwarded))
+        let count = roster.participant_count();
+        let mut current = self
+            .introductions
+            .guests
+            .iter()
+            .filter(|(id, _)| outbox::current(roster, *id));
+        roster.members().len() < MAX_MEMBERS
+            && count < MAX_MESH_MEMBERS
+            && count == current.clone().count() + 1
+            // A departure cannot complete an outstanding introduction on
+            // behalf of a newcomer who still expects the original audience.
+            && (self.introductions.guests.len() < 2
+                || matches!(self.introductions.plan, Plan::Forwarded))
             && !self
                 .outbox
                 .0
                 .iter()
                 .any(|e| matches!(e.kind, Kind::Introduction(Some(_))) && !e.body.is_empty())
-            && guests.iter().all(|(peer, used)| {
+            && current.all(|(peer, used)| {
                 contact != Some(*used)
                     && roster.author(Source::Peer(*peer)).is_ok()
                     && self.session.profiles.member(*peer).is_some()
@@ -107,7 +115,7 @@ impl State {
         if !self.can_add(Some(contact)) {
             return Err(Error::Denied(Denied::AlreadyKnown).into());
         }
-        if self.introductions.guests.is_empty() {
+        if self.session.roster.members().len() == 1 {
             self.session
                 .roster
                 .invite_first(peer, role)
@@ -118,6 +126,13 @@ impl State {
                 .invite_next(peer, role)
                 .map_err(Error::Denied)?;
         }
+        // Freeze the actual audience at reservation. Forget only stale
+        // direct bindings, never the authors or the old queue tombstones.
+        // A returning contact gets an independent member and queue.
+        let group = &self.session.roster;
+        self.introductions
+            .guests
+            .retain(|(id, _)| outbox::current(group, *id));
         self.introductions.guests.push((peer, contact));
         self.introductions.plan = Plan::Idle;
         Ok(())
