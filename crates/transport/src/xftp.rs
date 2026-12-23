@@ -66,7 +66,8 @@ impl Spec {
         }
     }
 
-    fn check(self, data: &[u8]) -> Result<()> {
+    /// Validate a complete encrypted chunk against the authenticated plan.
+    pub fn check(self, data: &[u8]) -> Result<()> {
         self.validate()?;
         if data.len() != self.size as usize || Sha256::digest(data).as_slice() != self.digest {
             return Err(Error::Integrity);

@@ -413,6 +413,16 @@ Não guardar os ponteiros nem chamar o motor a partir de `io`.
    apenas após retorno 0, verificação do tamanho e confirmação da autorização.
    Descartá-lo em caso de falha, bloqueio, troca de perfil ou fim da apresentação.
 
+Se uma receção for interrompida, obter outro UUID com `transfer_begin` e repetir
+o pedido `document` para a mesma linha. A app só retoma por ação explícita.
+O motor volta a verificar a autorização e o plano de operadores. O progresso
+inclui cada bloco XFTP já autenticado e relido do registo temporário local.
+Um bloco ausente, incompleto ou danificado volta a ser pedido pelo Tor.
+O motor autentica o ficheiro integral antes de publicar a cache ou entregar
+bytes ao chamador. A remoção da mensagem descarta a chave do registo.
+Os registos `.resume` ficam de fora da transferência de conta e conservam as
+réplicas remotas por confirmar até concluir a gravação local.
+
 Esta função exclui grupos, cofres, modalidades de abertura única, áudio,
 vídeo, fotografias e conteúdo protegido por código. Não enviar o caminho
 do ficheiro no JSON. O reencaminhamento usa `forward_attachment` com uma

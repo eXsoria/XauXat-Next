@@ -4,9 +4,9 @@
 
 Com XFTP configurado, tocar em **Escolher ficheiro** numa conversa ativa e confirmar o documento, a legenda e o destinatário. Cada documento comum pode ter até 64 MiB. Numa seleção múltipla, o limite total é 64 MiB, dos quais até 24 MiB podem ser ficheiros de 8 MiB ou menos. As fotografias, os vídeos, o áudio, os anexos protegidos por código, as partilhas recebidas de outras apps, os grupos e os cofres mantêm o limite individual de 8 MiB.
 
-Para documentos acima de 8 MiB, o iOS prepara uma cópia temporária protegida e lê-a em blocos de até 256 KiB. Alterar o original depois de o selecionar preserva os bytes já escolhidos. A transferência passa pelo Tor. Cancelar antes da confirmação do motor permite voltar a tentar a partir do início. Após a confirmação, verificar o histórico antes de repetir o envio.
+Para documentos acima de 8 MiB, o iOS prepara uma cópia temporária protegida e lê-a em blocos de até 256 KiB. Alterar o original depois de o selecionar preserva os bytes já escolhidos. A transferência passa pelo Tor. Cancelar um envio antes da confirmação do motor permite repetir o envio a partir do início. Após a confirmação, verificar o histórico antes de repetir o envio.
 
-Tocar num documento recebido para o descarregar para a cache cifrada da conversa. **Guardar em Ficheiros** cria uma cópia temporária para o seletor do sistema só depois de validar o documento. Fechar o seletor ou bloquear o acesso retira essa cópia temporária. As cópias guardadas pelo utilizador ficam fora do controlo da app. A transferência de conta ainda tem um limite total de 64 MiB, incluindo os ficheiros da cache.
+Tocar num documento recebido para o descarregar para a cache cifrada da conversa. Se a descarga for interrompida, tocar em **Tentar novamente** ou reabrir o anexo. Os blocos já recebidos e válidos contam para o progresso da nova tentativa, mesmo depois de reabrir a app. Os blocos temporários ficam neste dispositivo até concluir a descarga ou apagar a mensagem. **Guardar em Ficheiros** cria uma cópia temporária para o seletor do sistema só depois de validar o documento. Fechar o seletor ou bloquear o acesso retira essa cópia temporária. As cópias guardadas pelo utilizador ficam fora do controlo da app. A transferência de conta ainda tem um limite total de 64 MiB, incluindo os ficheiros da cache.
 
 ## Incógnito
 
