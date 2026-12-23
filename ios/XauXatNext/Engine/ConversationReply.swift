@@ -2,7 +2,7 @@ import Foundation
 
 extension XauHistory.Message {
     var canReply: Bool {
-        (attachment?.available ?? true) && timed == nil && (state == .received || acceptedOriginal)
+        !live && (attachment?.available ?? true) && timed == nil && (state == .received || acceptedOriginal)
             && !markedDeleted && !editPending && !Self.protectedContent(text)
     }
 

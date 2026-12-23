@@ -92,7 +92,9 @@ final class PairedConversation: NSObject, ObservableObject {
     @Published private(set) var unreadCount = 0
     @Published private(set) var mute = ConversationMute.unavailable
     @Published private(set) var changingMute = false
-    private(set) var bookmark = ConversationBookmark()
+    private(set) var bookmark = ConversationBookmark() {
+        willSet { if liveWriting != nil { pauseLive() } }
+    }
     private var readMarker: ConversationReadMarker?
     @Published private var erasing: ConversationErasure.Pending?
 
@@ -135,6 +137,7 @@ final class PairedConversation: NSObject, ObservableObject {
     @Published private(set) var notice: String?
     @Published private var input = ConversationInput()
     @Published private var context = ConversationContext()
+    @Published private(set) var liveWriting: ConversationLive?
     private(set) var messageEdit: ConversationEdit? {
         get { context.edit }
         set { context.edit = newValue }
@@ -154,7 +157,7 @@ final class PairedConversation: NSObject, ObservableObject {
     var draft: String {
         get { !isArchived && (!protection.locked || content != nil) ? input.text : "" }
         set {
-            guard messageEdit == nil, !savingReply,
+            guard messageEdit == nil, !savingReply, liveWriting == nil,
                   stage == .permission || (stage == .ready && content?.phase == .active) else { return }
             input.text = newValue
             scheduleDraftSave()
@@ -418,6 +421,7 @@ final class PairedConversation: NSObject, ObservableObject {
     // Popping the destination must not leave the conversation unlocked in
     // another tab, sheet, shortcut or future navigation to the same contact.
     func closeMessages(for route: UUID) {
+        if liveWriting?.route == route { pauseLive() }
         cancelTimedReads(for: route)
         forwardPermit?.revoke()
         guard protection.route == route else { return }
@@ -519,7 +523,8 @@ final class PairedConversation: NSObject, ObservableObject {
     }
 
     var canSend: Bool {
-        guard stage == .ready, let snapshot = content, snapshot.phase == .active, !busy, erasing == nil else { return false }
+        guard liveWriting == nil, stage == .ready, let snapshot = content, snapshot.phase == .active,
+              !busy, erasing == nil else { return false }
         if let messageEdit { return messageEdit.canSubmit }
         return input.canSubmit && (context.reply?.valid(in: snapshot.rows) ?? true)
     }
@@ -642,7 +647,7 @@ final class PairedConversation: NSObject, ObservableObject {
 
     private var selectionAvailable: Bool {
         stage == .ready && content?.phase.hasHistory == true && !busy && !input.saving &&
-        !hasRejectedDraft && messageEdit == nil
+        !hasRejectedDraft && messageEdit == nil && liveWriting == nil
     }
 
     func beginReply(_ id: XauHistory.Message.RowID) -> Bool {
@@ -1220,6 +1225,7 @@ final class PairedConversation: NSObject, ObservableObject {
     }
 
     @objc func lock() {
+        pauseLive()
         transfers.reset()
         cancelTimedReads()
         expiryTask?.cancel()
@@ -1683,6 +1689,90 @@ final class PairedConversation: NSObject, ObservableObject {
         await mutate(command)
     }
 
+    func liveOffer(for route: UUID) -> ConversationLive.Offer? {
+        guard canSelectMessage, context.reply == nil, let current = messages(for: route),
+              current.phase == .active, current.confirmationPending == false else { return nil }
+        return ConversationLive.Offer(route: route, bookmark: bookmark, draft: input.text, rows: current.rows)
+    }
+
+    func beginLive(_ selection: ConversationLive.Offer) -> Bool {
+        guard let current = liveOffer(for: selection.route), selection.matches(current) else { return false }
+        notice = nil
+        liveWriting = ConversationLive(selection)
+        return true
+    }
+
+    func typeLive(_ text: String, session: UUID) {
+        guard let writing = liveWriting, writing.session == session, !writing.finalising,
+              writing.bookmark === bookmark, messages(for: writing.route)?.phase == .active else { return }
+        liveWriting?.text = text
+    }
+
+    func pauseLive(for route: UUID? = nil) {
+        guard let writing = liveWriting, route == nil || writing.route == route else { return }
+        let submitted = writing.permit.revoke()
+        if writing.sourceDraft?.isEmpty == false && input.saving {
+            if submitted { _ = input.takeSubmission() }
+            else { saveDraftOnClose() }
+        }
+        liveWriting = nil
+    }
+
+    func dispatchLive(_ action: ConversationLive.Action, session: UUID) async {
+        guard !Task.isCancelled, !busy, erasing == nil, var writing = liveWriting,
+              writing.session == session, writing.bookmark === bookmark, !writing.finalising,
+              let current = messages(for: writing.route), current.phase == .active else { return }
+        let command: [String: String]
+        do {
+            guard let next = try writing.command(action, rows: current.rows) else {
+                if action == .cancel { pauseLive() }
+                else { liveWriting = writing }
+                return
+            }
+            command = next
+        } catch {
+            liveWriting?.stopped = true
+            notice = "A transmissão parou. Confirma o texto ou volta a abrir a conversa."
+            return
+        }
+        let generation = token
+        // Consume an ordinary draft only at the first durable handoff. A
+        // resumed live message has no right to modify a newer local draft.
+        var restoring: String?
+        if let source = writing.sourceDraft, !source.isEmpty {
+            guard input.text.utf8.elementsEqual(source.utf8), let submitted = input.submit() else { return }
+            guard checkpoint(input) else {
+                input.complete(rejecting: submitted)
+                liveWriting?.stopped = true
+                return
+            }
+            restoring = submitted
+        }
+        writing.finalising = action != .update
+        liveWriting = writing
+        let saved = await mutate(command, livePermit: writing.permit)
+        guard generation == token else { return }
+        if let restoring {
+            input.complete(rejecting: saved ? nil : restoring)
+            if !saved { _ = checkpoint(input) }
+            if protection.locked && protection.route == nil { discardProtectedContent() }
+        }
+        guard var latest = liveWriting, latest.session == session, latest.bookmark === bookmark else { return }
+        guard saved else {
+            latest.permit.refused()
+            latest.finalising = false
+            latest.stopped = true
+            liveWriting = latest
+            return
+        }
+        guard action == .update, let sent = command["text"],
+              let rows = messages(for: writing.route)?.rows, latest.accept(sent, rows: rows) else {
+            pauseLive()
+            return
+        }
+        liveWriting = latest
+    }
+
     func enqueue(reply session: UUID? = nil) {
         submit(reply: session, timed: nil)
     }
@@ -1731,17 +1821,21 @@ final class PairedConversation: NSObject, ObservableObject {
     }
 
     @discardableResult
-    private func mutate(_ command: [String: String]) async -> Bool {
+    private func mutate(_ command: [String: String], livePermit: ConversationLive.Permit? = nil) async -> Bool {
         guard let engine = engine, stage == .ready, !busy, foreground else { return false }
         busy = true
         defer { if self.engine === engine { busy = false } }
         notice = nil
         let clearing = command["op"] == "clear_history" || command["op"] == "delete_chat"
         let onlyHere = clearing || command["op"] == "erase" || command["op"] == "erase_marked"
-        let localCommand = onlyHere || ["enqueue", "timed", "edit", "reply", "react", "retract"].contains(command["op"] ?? "")
+        let localCommand = livePermit != nil || onlyHere ||
+            ["enqueue", "timed", "edit", "reply", "react", "retract"].contains(command["op"] ?? "")
         let lane = localCommand ? local : outbox
         do {
-            _ = try await lane.run { try engine.perform(command) }
+            _ = try await lane.run {
+                try livePermit?.begin()
+                return try engine.perform(command)
+            }
             guard self.engine === engine, foreground else { return true }
             if clearing {
                 // Invalidate all sheet, search and reply selections. Discard
@@ -1760,11 +1854,15 @@ final class PairedConversation: NSObject, ObservableObject {
                 if self.engine === engine { fail(.uncertain) }
             }
             return true
+        } catch is CancellationError {
+            return false
         } catch {
             guard self.engine === engine else { return false }
             switch error as? PairedFailure {
             case .invalid:
                 switch command["op"] {
+                case "live_start", "live_update", "live_cancel", "live_finish":
+                    notice = "Confirma o tamanho e o estado da mensagem em direto."
                 case "edit": notice = "Verifica o tamanho da mensagem e se ainda pode ser editada."
                 case "reply": notice = "Verifica o tamanho da resposta e se a citação ainda está disponível."
                 case "react": notice = "Já não é possível reagir a esta mensagem."
@@ -1781,6 +1879,8 @@ final class PairedConversation: NSObject, ObservableObject {
                 fail(.uncertain)
             case .refused:
                 switch command["op"] {
+                case "live_start", "live_update", "live_cancel", "live_finish":
+                    notice = "A transmissão foi interrompida. Confirma a última mensagem antes de continuar."
                 case "edit": notice = "Não foi possível guardar a edição."
                 case "reply": notice = "Não foi possível guardar a resposta."
                 case "timed": notice = "Não foi possível guardar a mensagem temporária."
