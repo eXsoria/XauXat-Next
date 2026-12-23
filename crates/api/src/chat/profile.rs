@@ -106,8 +106,25 @@ impl ContactPhoto {
 pub(crate) struct PeerProfile {
     pub name: String,
     pub image: Option<ContactPhoto>,
-    pub allow_reactions: bool,
+    pub reactions: FeatureAllowed,
     pub timed: TimedPreference,
+}
+
+/// SimpleX feature grants. A unilateral grant is distinct from a mutual
+/// one when the two participants disagree about a feature.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum FeatureAllowed {
+    No,
+    #[default]
+    Yes,
+    Always,
+}
+
+impl FeatureAllowed {
+    pub(crate) fn grants(self, other: Self) -> bool {
+        self == Self::Always || (self == Self::Yes && other != Self::No)
+    }
 }
 
 /// Contact-wide support and optional suggested chat TTL, in seconds.
@@ -153,7 +170,7 @@ fn timed_preference(bytes: &[u8]) -> Result<TimedPreference, TextError> {
 // Next has the original default "yes". Missing preferences have that
 // same default. An explicit "no" or malformed policy disables reactions
 // without throwing away the rest of the profile or blocking the session.
-fn allows_reactions(bytes: &[u8]) -> Result<bool, TextError> {
+fn reaction_preference(bytes: &[u8]) -> Result<FeatureAllowed, TextError> {
     #[derive(Deserialize)]
     struct Profile {
         preferences: Option<Box<RawValue>>,
@@ -167,15 +184,16 @@ fn allows_reactions(bytes: &[u8]) -> Result<bool, TextError> {
         allow: String,
     }
     let Some(p) = object::<Profile>(bytes)?.preferences else {
-        return Ok(true);
+        return Ok(FeatureAllowed::Yes);
     };
     let Some(r) = object::<Preferences>(p.get().as_bytes())?.reactions else {
-        return Ok(true);
+        return Ok(FeatureAllowed::Yes);
     };
-    Ok(matches!(
-        object::<Policy>(r.get().as_bytes())?.allow.as_str(),
-        "yes" | "always"
-    ))
+    Ok(match object::<Policy>(r.get().as_bytes())?.allow.as_str() {
+        "yes" => FeatureAllowed::Yes,
+        "always" => FeatureAllowed::Always,
+        _ => FeatureAllowed::No,
+    })
 }
 
 impl PeerProfile {
@@ -196,11 +214,10 @@ impl PeerProfile {
         let image = object::<Photo>(bytes)
             .ok()
             .and_then(|p| ContactPhoto::parse(&p.image));
-        let allow_reactions = allows_reactions(bytes).unwrap_or(false);
         Ok(Self {
             name,
             image,
-            allow_reactions,
+            reactions: reaction_preference(bytes).unwrap_or(FeatureAllowed::No),
             timed: timed_preference(bytes).unwrap_or(TimedPreference::Denied),
         })
     }

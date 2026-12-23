@@ -91,6 +91,33 @@ O campo opcional `image` contém a fotografia do contacto em `consent` ou `activ
 
 Para publicar a fotografia própria, `join`, `confirm` e `profile` aceitam um JPEG recortado e sem metadados, limitado a 10 400 caracteres com o prefixo `data:image/jpg;base64,`. A imagem é opcional. O modo `sharing` predefinido é `standard`. Para uma identidade que não deva partilhar o perfil principal, usar `private` em `join` ou `confirm` sem imagem. A opção fica guardada e impede futuras publicações para esse contacto. Só executar `profile` num contacto ativo depois de confirmar as filas, com a conta correspondente desbloqueada. Repetir depois de reabrir para retomar uma alteração interrompida. Uma imagem igual à anterior não cria outro pacote.
 
+### Preferências por contacto · #57
+
+Em `active`, `snapshot` inclui as preferências desta conversa. Exemplo de uma decisão local que permite ao contacto reagir mesmo que este recuse reciprocidade.
+
+```json
+{
+  "preferences": {
+    "editable": true,
+    "reactions": {"choice":"always","peer":"no","for_user":false,"for_contact":true},
+    "timed_messages": {"choice":"no","peer":"yes","for_user":false,"for_contact":false}
+  },
+  "timed_messages": {"allow":"no","ttl":null}
+}
+```
+
+O campo `choice` guarda a escolha local. Usar `default` para repor o valor de origem, atualmente `yes` nas duas opções. `peer` indica o que o contacto anunciou. As permissões efetivas aparecem em `for_user` para enviar e `for_contact` para receber. Nas reações são possíveis `yes`, `no` e `always`. Nos temporários as escolhas explícitas são `yes` e `no`. Uma preferência remota de temporários desconhecida aparece como `unknown` e desativa o envio. O campo exterior `timed_messages` representa a disponibilidade efetiva para o compositor.
+
+Após confirmação explícita, enviar no contacto desbloqueado o nome e a fotografia já publicados nesta ligação, com as duas escolhas da captura inicial e os dois novos valores.
+
+```json
+{"op":"contact_preferences","name":"Bia","expected_reactions":"always","expected_timed_messages":"no","reactions":"default","timed_messages":"yes"}
+```
+
+O exemplo assume que o perfil não tinha fotografia. Quando tiver, incluir em `image` o mesmo JPEG em data URL que a app partilhou. Se faltar, recarregar a fotografia em vez de a retirar. O motor recusa dados divergentes, sessões em incógnito, nomes ainda por confirmar e as alterações baseadas numa escolha local ultrapassada. Desativar a edição quando `editable` for falso. O nome de um contacto e a sua alcunha local nunca substituem o nome partilhado pelo titular.
+
+Zero confirma a gravação local. Se mudou uma autorização efetiva, a atualização completa `x.info` fica na fila na mesma transação. Chamar `flush` e atualizar a captura após guardar. Uma troca de `default` por `yes` com autorização equivalente fica registada sem notificação redundante. Em erro, voltar a ler a captura e confirmar a sessão antes de tentar outra vez. Ver [regras do motor e teste](CONTACT.md#preferências-negociadas-por-contacto).
+
 ### Publicar o nome da conta
 
 O indicador opcional `snapshot.profile_private` só aparece com valor `true` em `joining` e `active` quando a ligação usa uma identidade privada. A ausência equivale a falso. É incompatível com `name_confirmation_required`. Excluir estes destinos antes de guardar uma edição pendente ou associar dados da conta ao pedido. Descartar a pendência se a ligação deixar de ser elegível e voltar a consultar ambos os indicadores após reabrir.
