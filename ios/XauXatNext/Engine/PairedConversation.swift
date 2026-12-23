@@ -1208,6 +1208,15 @@ final class PairedConversation: NSObject, ObservableObject {
         }
     }
 
+    func readConnection(in session: ConversationBookmark) async throws -> ContactRoute {
+        guard !Task.isCancelled, let engine, verificationView(in: session) != nil
+        else { throw PairedFailure.closed }
+        let info = try await local.run { try engine.connectionInfo() }
+        guard !Task.isCancelled, self.engine === engine, verificationView(in: session) != nil
+        else { throw PairedFailure.closed }
+        return info
+    }
+
     func readVerification(in session: ConversationBookmark) async throws -> ContactVerification {
         guard !Task.isCancelled, let engine, verificationView(in: session) != nil else {
             throw ContactVerification.Issue.closed
