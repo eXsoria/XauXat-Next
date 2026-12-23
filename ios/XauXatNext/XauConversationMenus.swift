@@ -17,7 +17,7 @@ struct XauMessageActions: View {
 
     var body: some View {
         if let selection, let react, !selection.available.isEmpty {
-            reactionMenu(selection.available) { emoji in
+            Self.reactionMenu(selection.available) { emoji in
                 if let change = selection.change(emoji), change.add { react(change) }
             }
         }
@@ -44,8 +44,8 @@ struct XauMessageActions: View {
         Button(action: unavailable) { Label("Selecionar", systemImage: "checkmark.circle") }
     }
 
-    @ViewBuilder private func reactionMenu(_ emoji: [ConversationReactions.Emoji],
-                                           add: @escaping (ConversationReactions.Emoji) -> Void) -> some View {
+    @ViewBuilder static func reactionMenu(_ emoji: [ConversationReactions.Emoji],
+                                          add: @escaping (ConversationReactions.Emoji) -> Void) -> some View {
         if #available(iOS 16.4, *) {
             ControlGroup {
                 ForEach(emoji.prefix(3), id: \.self) { icon in
