@@ -57,7 +57,7 @@ impl Link {
                         .map_err(|_| Failure::RejectedPacket)?,
                 );
                 self.stage = Stage::Active {
-                    session: Box::new(session),
+                    session: Ratchet::Hybrid(Box::new(session)),
                     sent: contact::first(&reply).map_err(|_| Failure::Invalid)?,
                     received: contact::first(&plain).map_err(|_| Failure::Invalid)?,
                     blocked: false,
@@ -174,7 +174,12 @@ impl State {
         known: &[KnownRouter<'_>],
         broker_ms: u64,
     ) -> Result<Update<PacketResult>> {
-        if !matches!(bytes.len(), PACKET_BYTES | JOIN_BYTES | CONFIRM_BYTES) {
+        if !matches!(
+            (self.peers.classic(), bytes.len()),
+            (_, PACKET_BYTES)
+                | (true, classic_group::CONFIRM_BYTES)
+                | (false, JOIN_BYTES | CONFIRM_BYTES)
+        ) {
             return Err(Failure::RejectedPacket);
         }
         // A subscription can have begun before expiry. Decide under the

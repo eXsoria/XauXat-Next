@@ -1,22 +1,22 @@
 //! Internal checkpoint format. Never hand these bytes to a transport or FFI.
 use super::*;
 
-fn take<const N: usize>(data: &mut &[u8]) -> Result<[u8; N]> {
+pub(super) fn take<const N: usize>(data: &mut &[u8]) -> Result<[u8; N]> {
     data.split_off(..N)
         .ok_or(Error::Invalid)?
         .try_into()
         .map_err(|_| Error::Invalid)
 }
-fn key(data: &mut &[u8]) -> Result<Key> {
+pub(super) fn key(data: &mut &[u8]) -> Result<Key> {
     Ok(Zeroizing::new(take(data)?))
 }
 impl Chain {
-    fn save(&self, out: &mut Vec<u8>) {
+    pub(super) fn save(&self, out: &mut Vec<u8>) {
         out.extend_from_slice(self.header.as_ref());
         out.extend_from_slice(self.key.as_ref());
         out.extend(self.count.to_be_bytes());
     }
-    fn read(data: &mut &[u8]) -> Result<Self> {
+    pub(super) fn read(data: &mut &[u8]) -> Result<Self> {
         Ok(Self {
             header: key(data)?,
             key: key(data)?,

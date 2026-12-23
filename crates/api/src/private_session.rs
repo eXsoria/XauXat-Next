@@ -1,4 +1,5 @@
 //! Strict, ordered SimpleX v3 hybrid sessions. No classical fallback.
+//! The separately typed 370 group transport cannot be a direct Session.
 //! These are live session objects, not durable ciphertext queues.
 use aes_gcm::{
     AesGcm,
@@ -77,15 +78,14 @@ fn kdf(salt: &[u8], material: &[u8], label: &[u8]) -> Result<Triple> {
     Ok((part(0), part(32), part(64)))
 }
 
-fn initial(
+fn handshake_context(
     a: &StaticSecret,
     b: &StaticSecret,
     x: &PublicKey,
     y: &PublicKey,
     initiator: bool,
-    ss: &[u8],
-) -> Result<(Triple, [u8; 112])> {
-    let mut material = Zeroizing::new([0; 200]);
+) -> (Zeroizing<[u8; 168]>, [u8; 112]) {
+    let mut material = Zeroizing::new([0; 168]);
     let first = a.diffie_hellman(y);
     let second = b.diffie_hellman(x);
     let me = PublicKey::from(a);
@@ -100,6 +100,20 @@ fn initial(
     material[..56].copy_from_slice(one.as_bytes());
     material[56..112].copy_from_slice(two.as_bytes());
     material[112..168].copy_from_slice(b.diffie_hellman(y).as_bytes());
+    (material, ad)
+}
+
+fn initial(
+    a: &StaticSecret,
+    b: &StaticSecret,
+    x: &PublicKey,
+    y: &PublicKey,
+    initiator: bool,
+    ss: &[u8],
+) -> Result<(Triple, [u8; 112])> {
+    let (dh, ad) = handshake_context(a, b, x, y, initiator);
+    let mut material = Zeroizing::new([0; 200]);
+    material[..168].copy_from_slice(&dh[..]);
     material[168..].copy_from_slice(ss);
     Ok((kdf(&[0; 64], &material[..], b"SimpleXX3DH")?, ad))
 }
@@ -296,5 +310,6 @@ impl Session {
     }
 }
 
+pub(crate) mod classic_group;
 mod frame;
 mod storage;
