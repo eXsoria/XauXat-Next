@@ -5,6 +5,7 @@ use std::fs;
 mod alias;
 mod delete_chat;
 mod delete_contact;
+mod groups;
 struct Folder(PathBuf);
 impl Folder {
     fn new() -> Self {

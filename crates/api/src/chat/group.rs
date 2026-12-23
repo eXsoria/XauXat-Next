@@ -5,6 +5,8 @@
 //! together before any ACK. Session alone has no network or disk access.
 pub mod durable;
 mod profiles;
+#[cfg(feature = "direct")]
+pub(crate) use wire::{role, role_name};
 mod wire;
 pub use profiles::{Profile, Profiles};
 
