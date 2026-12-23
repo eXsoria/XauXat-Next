@@ -200,6 +200,58 @@ fn verify_sender<'a>(batch: &'a [u8], auth: &[u8], queue: &[u8]) -> &'a [u8] {
 }
 
 #[test]
+fn contact_request_is_one_unsigned_send_inside_the_authenticated_proxy() {
+    use xauxat_domain::invitation::{KnownRouter, parse_contact};
+    let s = session();
+    let (route, _, server) = connect(&s, Case::Good).unwrap();
+    let actor = PKey::generate_x25519().unwrap();
+    let address = "b".repeat(56) + ".onion";
+    let pin = route.0.fingerprint;
+    let known = &[KnownRouter {
+        host: "lab.invalid",
+        onion: &address,
+        port: 5223,
+        fingerprint: pin,
+    }];
+    let encode = |v: &[u8]| {
+        openssl::base64::encode_block(v)
+            .replace('+', "-")
+            .replace('/', "_")
+            .replace('=', "")
+    };
+    let link = format!(
+        "simplex:/contact#/?v=7-8&smp=smp://{}@{}/{}%23/?v=4%26dh={}%26q=c",
+        encode(&pin),
+        address,
+        encode(&QUEUE),
+        encode(&public(&actor).unwrap())
+    );
+    assert!(parse_contact(&link, &[]).is_err());
+    assert!(parse_contact(&link.replace("q=c", "q=m"), known).is_err());
+    assert!(parse_contact(&(link.clone() + "&data=group"), known).is_err());
+    let target = parse_contact(&link, known).unwrap();
+    assert!(Sender::new(target.queue()).is_err());
+    let agent = b"\x00\x08I\x00\x02xy{}";
+    let op = route.contact(&s, &target, agent).unwrap();
+    let (bytes, batch, _) = forward(&server, &op, b"OK");
+    let mut payload = &batch[3..];
+    assert!(short(&mut payload).unwrap().is_empty());
+    assert_eq!(short(&mut payload).unwrap(), op.request().correlation);
+    assert_eq!(short(&mut payload).unwrap(), QUEUE);
+    let mut body = payload.strip_prefix(b"SEND T \x00\x041").unwrap();
+    let key = dh(&actor, &short(&mut body).unwrap().try_into().unwrap()).unwrap();
+    let (nonce, encrypted) = body.split_at(24);
+    let plain = crate::block_cipher::smp_box(&key)
+        .decrypt(Nonce::from_slice(nonce), encrypted)
+        .unwrap();
+    assert_eq!(
+        unpad(&plain, 15904).unwrap().strip_prefix(b"_"),
+        Some(agent.as_slice())
+    );
+    op.finish(&s, &s.responses(&bytes).unwrap()[0]).unwrap();
+}
+
+#[test]
 fn signed_destination_then_one_fresh_exchange_per_skey_and_send() {
     let s = session();
     let (route, sender, server) = connect(&s, Case::Good).unwrap();

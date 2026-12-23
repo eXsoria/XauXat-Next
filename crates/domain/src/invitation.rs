@@ -1,6 +1,8 @@
-//! Offline parser for one-time SimpleX invitations. Parsed material is
+//! Offline parsers for SimpleX invitations and contact addresses. Parsed material is
 //! untrusted. No invitations, keys or endpoint details in Debug/errors.
+mod address;
 mod encoding;
+pub use address::{ContactAddress, parse_contact};
 use encoding::{Params, binary};
 
 #[derive(Debug, PartialEq, Eq)]
@@ -153,7 +155,7 @@ fn router<'a>(
     })
 }
 
-fn queue(raw: &str, directory: &[KnownRouter<'_>]) -> Result<Queue, Error> {
+fn queue(raw: &str, directory: &[KnownRouter<'_>], contact: bool) -> Result<Queue, Error> {
     let (server, rest) = raw
         .strip_prefix("smp://")
         .and_then(|s| s.split_once('/'))
@@ -182,11 +184,14 @@ fn queue(raw: &str, directory: &[KnownRouter<'_>]) -> Result<Queue, Error> {
     if !recipient_spki.starts_with(&[0x30, 0x2a, 0x30, 5, 6, 3, 0x2b, 0x65, 0x6e, 3, 0x21, 0]) {
         return Err(Error::InvalidKey);
     }
-    let sender_can_secure = match (params.optional("q"), params.optional("k")) {
-        (Some("m"), None | Some("s")) | (None, Some("s")) => true,
-        (None, None) => false,
+    let sender_can_secure = match (contact, params.optional("q"), params.optional("k")) {
+        (false, Some("m"), None | Some("s")) | (false, None, Some("s")) => true,
+        (_, None, None) | (true, Some("c"), None) => false,
         _ => return Err(Error::InvalidQueue),
     };
+    if contact && !params.only(&["v", "dh", "q", "srv"]) {
+        return Err(Error::InvalidQueue);
+    }
     Ok(Queue {
         router,
         sender_id,
@@ -207,7 +212,7 @@ fn full(query: &str, directory: &[KnownRouter<'_>]) -> Result<Full, Error> {
         if queues.len() >= 8 {
             return Err(Error::InvalidQueue);
         }
-        let q = queue(raw, directory)?;
+        let q = queue(raw, directory, false)?;
         // Agent 7 needs SMP client 3, agent 8 needs SMP client 4.
         agent_version = agent_version.min(match q.client_version {
             4 => 8,
@@ -268,6 +273,19 @@ fn short(
 /// Accept only invitation links. Pass an empty directory to require onion
 /// host and fingerprint explicitly in each router address.
 pub fn parse(link: &str, directory: &[KnownRouter<'_>]) -> Result<Invitation, Error> {
+    let (authority, path, fragment) = components(link)?;
+    match path {
+        "invitation" if authority.is_none_or(|a| a.eq_ignore_ascii_case("simplex.chat")) => full(
+            fragment.strip_prefix("/?").ok_or(Error::InvalidLink)?,
+            directory,
+        )
+        .map(Invitation::Full),
+        "i" => short(authority, fragment, directory).map(Invitation::Short),
+        _ => Err(Error::InvalidLink),
+    }
+}
+
+fn components(link: &str) -> Result<(Option<&str>, &str, &str), Error> {
     if link.len() > 16384 || !link.bytes().all(|b| b.is_ascii_graphic()) {
         return Err(Error::InvalidLink);
     }
@@ -287,13 +305,5 @@ pub fn parse(link: &str, directory: &[KnownRouter<'_>]) -> Result<Invitation, Er
     if fragment.contains('#') {
         return Err(Error::InvalidLink);
     }
-    match path.strip_suffix('/').unwrap_or(path) {
-        "invitation" if authority.is_none_or(|a| a.eq_ignore_ascii_case("simplex.chat")) => full(
-            fragment.strip_prefix("/?").ok_or(Error::InvalidLink)?,
-            directory,
-        )
-        .map(Invitation::Full),
-        "i" => short(authority, fragment, directory).map(Invitation::Short),
-        _ => Err(Error::InvalidLink),
-    }
+    Ok((authority, path.strip_suffix('/').unwrap_or(path), fragment))
 }
