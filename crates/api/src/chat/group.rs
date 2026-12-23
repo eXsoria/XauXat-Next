@@ -212,10 +212,7 @@ impl Session {
         let json = Body::Message.decode(bytes)?;
         let env = wire::envelope(&json)?;
         let input = match env.event.as_str() {
-            "x.msg.new" | "x.msg.update" => {
-                wire::plain(&env)?;
-                Input::Text(TextEvent::from_json(&json)?)
-            }
+            "x.msg.new" | "x.msg.update" => Input::Text(wire::text(&env, &json)?),
             "x.msg.del" => {
                 let (id, member) = wire::deletion(&env)?;
                 if member.unwrap_or(author) == author

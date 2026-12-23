@@ -41,6 +41,11 @@ impl Deferred {
     }
 }
 
+pub(super) struct LocalText {
+    pub created_ms: u64,
+    pub current: Zeroizing<String>,
+}
+
 pub(super) struct Record {
     pub author: MemberId,
     pub id: MessageId,
@@ -49,6 +54,7 @@ pub(super) struct Record {
     pub previous: Vec<String>,
     pub truncated: bool,
     pub deletion: Option<Deletion>,
+    pub local: Option<LocalText>,
 }
 
 impl Record {
@@ -61,6 +67,7 @@ impl Record {
             previous: vec![],
             truncated: false,
             deletion: None,
+            local: None,
         }
     }
 
@@ -87,6 +94,7 @@ impl Record {
             author: self.author,
             id: self.id,
             broker_ms: self.broker_ms,
+            created_ms: self.local.as_ref().map(|local| local.created_ms),
             deletion: self.deletion,
             text: if visible {
                 text.to_owned()
@@ -120,8 +128,8 @@ fn can_arrive(session: &Session, (author, id): Key) -> bool {
 }
 
 impl State {
-    fn index(&self, key: Key) -> Option<usize> {
-        self.incoming.iter().position(|row| row.key() == key)
+    pub(super) fn index(&self, key: Key) -> Option<usize> {
+        self.rows.iter().position(|row| row.key() == key)
     }
 
     pub(super) fn queue(&mut self, action: Deferred) -> Result<()> {
@@ -137,7 +145,7 @@ impl State {
     pub(super) fn discard_unreachable(&mut self) {
         self.deferred.retain(|a| {
             a.target().is_none_or(|key| {
-                self.incoming.iter().any(|r| r.key() == key) || can_arrive(&self.session, key)
+                self.rows.iter().any(|r| r.key() == key) || can_arrive(&self.session, key)
             })
         });
     }
@@ -195,8 +203,8 @@ impl State {
                     by: Some(action.author),
                 }
             };
-            for index in 0..self.incoming.len() {
-                if self.incoming[index].author == target {
+            for index in 0..self.rows.len() {
+                if self.rows[index].author == target {
                     self.delete(ledger, index, mode)?;
                 }
             }
@@ -223,7 +231,7 @@ impl State {
                 Effect::Deferred
             });
         };
-        let row = &self.incoming[index];
+        let row = &self.rows[index];
         if !row.has_body()
             || (row.deletion.is_some() && !matches!(action.request, Request::Delete(_, Some(_))))
         {
@@ -277,7 +285,7 @@ impl State {
         text: &str,
         at: Option<u64>,
     ) -> Result<Effect> {
-        let row = &mut self.incoming[index];
+        let row = &mut self.rows[index];
         if at
             .zip(row.broker_ms)
             .is_some_and(|(edit, original)| edit < original)
@@ -291,35 +299,48 @@ impl State {
         if !ledger.edit_received_text(row_key(row.author, row.id), text)? {
             return Ok(Effect::Ignored);
         }
+        self.remember(index, old)?;
+        Ok(Effect::Applied)
+    }
+
+    pub(super) fn remember(&mut self, index: usize, old: String) -> Result<()> {
+        let row = &mut self.rows[index];
         row.previous.push(old);
         if row.previous.len() > MAX_VERSIONS {
             row.drop_oldest();
         }
-        let mut used: usize = self.incoming.iter().map(Record::version_bytes).sum();
+        let mut used: usize = self.rows.iter().map(Record::version_bytes).sum();
         while used > VERSION_BYTES {
             let longest = self
-                .incoming
+                .rows
                 .iter_mut()
                 .max_by_key(|r| r.version_bytes())
                 .ok_or(Failure::Invalid)?;
             used -= longest.drop_oldest();
         }
-        Ok(Effect::Applied)
+        Ok(())
     }
 
-    fn delete(
+    pub(super) fn delete(
         &mut self,
         ledger: &mut Ledger<Scratch>,
         index: usize,
         mode: Deletion,
     ) -> Result<Effect> {
-        let row = &mut self.incoming[index];
+        let row = &mut self.rows[index];
         if !row.has_body() && mode != Deletion::Erased {
             return Ok(Effect::Ignored);
         }
         let key = row.key();
-        if !matches!(mode, Deletion::Marked { .. }) {
-            if row.has_body() {
+        let erase = !matches!(mode, Deletion::Marked { .. });
+        if let Some(local) = &mut row.local {
+            self.outbox.cancel_text(row.id);
+            if erase {
+                local.current = Zeroizing::new(String::new());
+            }
+        }
+        if erase {
+            if row.local.is_none() && row.has_body() {
                 let expected = Zeroizing::new(body(ledger, key)?.to_owned());
                 ledger.erase_text(row_key(row.author, row.id), false, &expected)?;
             }
@@ -340,8 +361,13 @@ impl Thread {
         self.read(|s, ledger| {
             let mut rows = vec![];
             let mut bodies = ledger.history()?;
-            for item in s.incoming {
+            for item in s.rows {
                 if item.deletion == Some(Deletion::Erased) {
+                    continue;
+                }
+                if let Some(local) = &item.local {
+                    let text = local.current.clone();
+                    rows.push(item.project(&text, false));
                     continue;
                 }
                 let text = if item.has_body() {
@@ -358,12 +384,16 @@ impl Thread {
     pub fn reveal_marked(&mut self, author: MemberId, id: MessageId) -> Result<Row> {
         self.read(|s, ledger| {
             let row = s
-                .incoming
+                .rows
                 .into_iter()
                 .find(|r| {
                     r.key() == (author, id) && matches!(r.deletion, Some(Deletion::Marked { .. }))
                 })
                 .ok_or(Failure::Stale)?;
+            if let Some(local) = &row.local {
+                let text = local.current.clone();
+                return Ok(row.project(&text, true));
+            }
             Ok(row.project(body(ledger, (author, id))?, true))
         })
     }
@@ -373,9 +403,12 @@ impl Thread {
     pub fn delete_local(&mut self, author: MemberId, id: MessageId, expected: &str) -> Result<()> {
         self.write(|s, ledger| {
             let index = s.index((author, id)).ok_or(Failure::Stale)?;
-            let row = &s.incoming[index];
+            let row = &s.rows[index];
             let visible = if row.deletion.is_none() {
-                body(ledger, row.key())?
+                match &row.local {
+                    Some(local) => &local.current,
+                    None => body(ledger, row.key())?,
+                }
             } else {
                 ""
             };

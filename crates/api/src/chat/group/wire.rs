@@ -251,13 +251,43 @@ pub(super) fn change(env: &Packet) -> Result<(Change, bool), Error> {
     Ok((change, false))
 }
 
-/// This first group reader deliberately excludes quotes, asGroup, files
-/// and support scopes. Never treat a scoped event as ordinary group text.
-pub(super) fn plain(env: &Packet) -> Result<(), Error> {
-    if env.event == "x.msg.new" {
-        read::<super::super::Params<Box<RawValue>>>(&env.params)?;
+/// The 370 writer omits asGroup for normal posts and may explicitly set
+/// it to false in edits. Keep the direct parser strict and preserve the
+/// raw content object so duplicate or positional fields still fail.
+pub(super) fn text(env: &Packet, json: &[u8]) -> Result<super::TextEvent, Error> {
+    use super::super::{EditParams, Envelope, Params, TextEvent};
+    match env.event.as_str() {
+        "x.msg.new" => {
+            read::<Params<Box<RawValue>>>(&env.params)?;
+            Ok(TextEvent::from_json(json)?)
+        }
+        "x.msg.update" => {
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields, rename_all = "camelCase")]
+            struct Update {
+                msg_id: String,
+                content: Box<RawValue>,
+                #[serde(default)]
+                as_group: bool,
+            }
+            let update: Update = read(&env.params)?;
+            if update.as_group {
+                return Err(Error::Unsupported);
+            }
+            let plain = Envelope {
+                v: env.v.clone(),
+                id: env.id.clone().ok_or(Error::Invalid)?,
+                event: env.event.clone(),
+                params: EditParams {
+                    target: update.msg_id,
+                    content: update.content,
+                },
+            };
+            let bytes = Zeroizing::new(serde_json::to_vec(&plain).map_err(|_| Error::Invalid)?);
+            Ok(TextEvent::from_json(&bytes)?)
+        }
+        _ => Err(Error::Unsupported),
     }
-    Ok(())
 }
 
 pub(super) fn deletion(env: &Packet) -> Result<(MessageId, Option<MemberId>), Error> {
