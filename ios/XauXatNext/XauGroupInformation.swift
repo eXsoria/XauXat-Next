@@ -12,6 +12,7 @@ struct XauGroupInformation: View {
     @Environment(\.scenePhase) private var scene
     @Environment(\.colorScheme) private var scheme
     @State private var query = ""
+    @State private var inbox: XauGroupReportSheet?
 
     private var members: [GroupResponse.Member] {
         groups.members
@@ -49,6 +50,29 @@ struct XauGroupInformation: View {
                         } label: {
                             Label("Preferências do grupo", systemImage: "slider.horizontal.3")
                         }
+                    }
+                }
+                if let scope = groups.reportScope, scope.room == id, scope.account == owner {
+                    Section {
+                        if groups.supportScope == scope {
+                            Button {
+                                guard scene == .active, groups.supportScope == scope else { return }
+                                inbox = .init(scope: scope, kind: .memberSupport)
+                            } label: {
+                                HStack {
+                                    Label(scope.supportTitle, systemImage: "bubble.left.and.bubble.right")
+                                    Spacer()
+                                    if let unread = groups.supportUnread, unread > 0 {
+                                        Text("\(unread)").font(.caption.bold()).foregroundStyle(Color.accentColor)
+                                    }
+                                }
+                            }
+                            .accessibilityIdentifier("group.info.memberSupport")
+                        }
+                        Button {
+                            guard scene == .active, groups.reportScope == scope else { return }
+                            inbox = .init(scope: scope, kind: .inbox)
+                        } label: { Label(scope.title, systemImage: "flag") }
                     }
                 }
                 if room.mayInvite || room.hasBatch || groups.pendingInvite(in: id) != nil {
@@ -92,6 +116,8 @@ struct XauGroupInformation: View {
             }
         }
         .navigationTitle("Informação do grupo")
+        .modifier(XauGroupReportPresenter(groups: groups, directory: directory, profile: profile, sheet: $inbox))
+        .onDisappear { inbox?.permit.revoke(); inbox = nil }
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .navigationBarTrailing) { Button("Concluir", action: finish) }

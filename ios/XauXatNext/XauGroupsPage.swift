@@ -812,6 +812,14 @@ private struct XauGroupConversation: View {
                     Button("Informação do grupo") { showingInfo = true }
                     if let scope = groups.reportScope, scope.session == session, scope.account == profile.slotID,
                        scope.room == id {
+                        if groups.supportScope == scope {
+                            Button {
+                                guard scene == .active, groups.supportScope == scope, room != nil else { return }
+                                composing = false
+                                reportSheet = .init(scope: scope, kind: .memberSupport)
+                            } label: { Label(scope.supportTitle, systemImage: "bubble.left.and.bubble.right") }
+                            .accessibilityIdentifier("group.memberSupport")
+                        }
                         Button {
                             guard scene == .active, groups.reportScope == scope, room != nil else { return }
                             composing = false

@@ -7,6 +7,7 @@ struct XauGroupReportSheet: Identifiable {
         case editor(GroupResponse.ReportDraft)
         case support(GroupResponse.MessageTarget)
         case inbox
+        case memberSupport
     }
 
     let id = UUID()
@@ -23,6 +24,7 @@ struct XauGroupReportSheet: Identifiable {
         case .editor(let draft): return groups.reportDestination(draft.target) == .moderators
         case .support(let target): return groups.reportDestination(target) == .support
         case .inbox: return true
+        case .memberSupport: return groups.supportScope == scope
         }
     }
 }
@@ -79,6 +81,8 @@ struct XauGroupReportPresenter: ViewModifier {
                         XauGroupReportEditor(groups: groups, profile: profile, request: request, draft: draft)
                     case .inbox:
                         XauGroupReportInbox(groups: groups, profile: profile, request: request)
+                    case .memberSupport:
+                        XauGroupMemberSupport(groups: groups, profile: profile, request: request)
                     }
                 }
             }
