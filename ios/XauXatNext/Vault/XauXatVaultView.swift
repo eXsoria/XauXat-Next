@@ -13,6 +13,7 @@ struct VaultRequest: Identifiable {
 }
 
 struct XauXatVaultView: View {
+    @ObservedObject var directory: XauConversations
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.scenePhase) private var phase
     @EnvironmentObject private var profile: XauProfile
@@ -55,16 +56,11 @@ struct XauXatVaultView: View {
                     .font(.headline)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .accessibilityAddTraits(.isHeader)
-                Button { unavailable = true } label: {
-                    HStack {
-                        Label("Criar cofre partilhado", systemImage: "person.2.badge.plus")
-                        Spacer()
-                        Text(verbatim: "Plus").font(.caption.bold()).foregroundStyle(palette.muted)
-                    }
-                    .font(.headline)
-                    .padding(.vertical, 16)
+                if phase == .active, let account = profile.slotID {
+                    XauSharedVaultList(owner: account, profile: profile, directory: directory,
+                                       groups: directory.groups, vaults: directory.groups.vaults, palette: palette)
+                        .id(account)
                 }
-                .accessibilityIdentifier("xauxat.vault.createShared")
             }
             .buttonStyle(.plain)
             .foregroundStyle(palette.ink)

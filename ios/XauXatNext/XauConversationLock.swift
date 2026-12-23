@@ -31,6 +31,7 @@ extension PairedConversation: XauLockAuthority {
 struct XauConversationLock<Authority: XauLockAuthority>: View {
     @ObservedObject var chat: Authority
     let request: ConversationLock.Request
+    let sharedVault: Bool
     @EnvironmentObject private var profile: XauProfile
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var scheme
@@ -47,9 +48,10 @@ struct XauConversationLock<Authority: XauLockAuthority>: View {
     @State private var unavailable = false
     @FocusState private var focused: Bool
 
-    init(chat: Authority, request: ConversationLock.Request) {
+    init(chat: Authority, request: ConversationLock.Request, sharedVault: Bool = false) {
         self.chat = chat
         self.request = request
+        self.sharedVault = sharedVault
         let initial: Step = request.action == .setup ? .choose :
             (request.expected?.method == .appPIN ? .app : .separate)
         _step = State(initialValue: initial)
@@ -67,6 +69,15 @@ struct XauConversationLock<Authority: XauLockAuthority>: View {
     }
     private var canSubmit: Bool { active && pin.count == 6 && !waiting && !pinStatus.blocked }
     private var title: LocalizedStringKey {
+        if sharedVault {
+            switch step {
+            case .choose: return "Proteger cofre partilhado"
+            case .app, .authorizeNew: return "Introduz o PIN da aplicação"
+            case .create: return "Define o PIN deste cofre"
+            case .confirm: return "Confirma o PIN deste cofre"
+            case .separate: return "Introduz o PIN deste cofre"
+            }
+        }
         if request.scope.archive {
             switch step {
             case .choose: return "PIN dos grupos arquivados"
@@ -125,8 +136,13 @@ struct XauConversationLock<Authority: XauLockAuthority>: View {
 
     private var choices: some View {
         VStack(spacing: 12) {
-            Text(request.scope.archive ? "Como queres abrir os grupos arquivados?" : "Como queres destrancar esta conversa?")
+            Text(sharedVault ? "Como queres abrir este cofre?" :
+                    (request.scope.archive ? "Como queres abrir os grupos arquivados?" : "Como queres destrancar esta conversa?"))
                 .font(.subheadline).foregroundStyle(palette.muted)
+            if sharedVault {
+                Text("Este PIN só se aplica neste dispositivo. Cada membro escolhe o seu.")
+                    .font(.footnote).foregroundStyle(palette.muted)
+            }
             if request.scope.archive {
                 Text("Este PIN protege todos os grupos arquivados neste perfil. Para os consultar, usa o botão de arquivo em Grupos.")
                     .font(.footnote).foregroundStyle(palette.muted)
@@ -154,6 +170,8 @@ struct XauConversationLock<Authority: XauLockAuthority>: View {
         VStack(spacing: 20) {
             if step == .create || step == .confirm {
                 Text("Escolhe um PIN próprio de 6 dígitos. Se o esqueceres, não o podes recuperar.")
+            } else if sharedVault {
+                Text("Autentica-te para aceder a este cofre partilhado.")
             } else if request.scope.archive {
                 Text("Autentica-te para aceder aos grupos arquivados.")
             } else if request.action == .remove {

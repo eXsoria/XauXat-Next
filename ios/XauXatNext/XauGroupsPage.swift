@@ -1084,7 +1084,7 @@ private struct XauGroupConversation: View {
 
 // LazyVStack prefetches off-screen rows. Only the lowest visible bottom
 // edge can advance the read marker, including in a very tall message.
-private struct GroupReadEdge: PreferenceKey {
+struct GroupReadEdge: PreferenceKey {
     struct Edge: Equatable {
         let id: String
         let y: CGFloat

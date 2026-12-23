@@ -33,9 +33,10 @@ final class XauGroups: ObservableObject {
     private var selectionTicket = UUID()
     private var messagePermit = ProfilePermit()
     private var forwardingPermit: PairedConversation.ForwardPermit?
-    private var readers: [String: Task<Void, Never>] = [:]
-    private var senders: [String: Task<Void, Never>] = [:]
-    private var requested = Set<String>()
+    private(set) lazy var vaults = XauSharedVaults(groups: self)
+    private var readers: [XauCatalogueQueue: Task<Void, Never>] = [:]
+    private var senders: [XauCatalogueQueue: Task<Void, Never>] = [:]
+    private var requested = Set<XauCatalogueQueue>()
     private var catalogue: PairedEngine?
     private var access: PairedAccess?
     private var reading = UUID()
@@ -47,6 +48,7 @@ final class XauGroups: ObservableObject {
     func lock() {
         forwardingPermit?.revoke()
         forwardingPermit = nil
+        vaults.lock()
         generation = UUID()
         openTicket = UUID()
         reading = UUID()
@@ -83,6 +85,7 @@ final class XauGroups: ObservableObject {
         if let catalogue {
             do { try await update(catalogue) }
             catch { if catalogue === self.catalogue { failed = true } }
+            if catalogue === self.catalogue { try? await vaults.reload(catalogue) }
             EmbeddedTor.shared.retry(subscription)
         } else {
             try? await open(create: false)
@@ -139,6 +142,7 @@ final class XauGroups: ObservableObject {
                 self.connected = engine.route(self.foreground ? route : nil)
                 self.startWorkers()
             }
+            try? await vaults.reload(engine)
         } catch {
             if openTicket == ticket { failed = true }
             throw error
@@ -233,6 +237,24 @@ final class XauGroups: ObservableObject {
         if catalogue == nil { try await open(create: create) }
         guard id == owner, foreground else { throw PairedFailure.closed }
         return catalogue
+    }
+
+    func sharedVaultEngine(owner account: UUID, create: Bool) async throws -> PairedEngine? {
+        guard owner == account, foreground, PersonalVault.Plan.current == .plus else { throw PairedFailure.closed }
+        let session = generation
+        if catalogue == nil { try await open(create: create) }
+        guard session == generation, owner == account, foreground else { throw PairedFailure.closed }
+        return catalogue
+    }
+
+    func ownsVaultEngine(_ engine: PairedEngine) -> Bool {
+        foreground && catalogue === engine && owner != nil && PersonalVault.Plan.current == .plus
+    }
+
+    func vaultsChanged(_ engine: PairedEngine, flush id: String? = nil) {
+        guard ownsVaultEngine(engine) else { return }
+        startWorkers()
+        if let id { flush(.vault(id)) }
     }
 
     func pendingInvite(in id: String) -> GroupResponse.InviteRole? {
@@ -388,7 +410,7 @@ final class XauGroups: ObservableObject {
         }
         // A subsequent snapshot failure cannot undo the committed change.
         guard engine === catalogue, foreground else { return }
-        if room.needsNetwork { flush(room.id) }
+        if room.needsNetwork { flush(.group(room.id)) }
         do { try await update(engine) }
         catch { if catalogue === engine { failed = true } }
     }
@@ -550,7 +572,7 @@ final class XauGroups: ObservableObject {
         }, onCancel: { permit.revoke() })
         if let target {
             guard catalogue === engine, foreground else { return }
-            flush(target.id)
+            flush(.group(target.id))
             do { try await update(engine) }
             catch { if catalogue === engine { failed = true } }
         } else if let contact, let handle {
@@ -631,7 +653,7 @@ final class XauGroups: ObservableObject {
         if let chat, let contact { await chat.groupChanged(on: contact) }
         if let id = request.id, request.op == "group_post" || request.op == "group_invite" ||
             confirmation != nil || policySelection != nil {
-            flush(id)
+            flush(.group(id))
         }
         // A read failure after a committed post cannot make the UI resend it.
         do { try await update(engine) }
@@ -648,8 +670,10 @@ final class XauGroups: ObservableObject {
 
     private func startWorkers() {
         guard connected, foreground, let engine = catalogue else { return }
-        let active = Set(catalogueRooms.filter(\.receivesMessages).map(\.id))
-        let draining = Set(catalogueRooms.filter(\.needsCleanup).map(\.id))
+        var active = Set(catalogueRooms.filter(\.receivesMessages).map { XauCatalogueQueue.group($0.id) })
+        var draining = Set(catalogueRooms.filter(\.needsCleanup).map { XauCatalogueQueue.group($0.id) })
+        active.formUnion(vaults.rooms.filter(\.receiving).map { .vault($0.id) })
+        draining.formUnion(vaults.rooms.filter(\.draining).map { .vault($0.id) })
         for id in Array(readers.keys) where !active.contains(id) {
             readers.removeValue(forKey: id)?.cancel()
         }
@@ -665,10 +689,10 @@ final class XauGroups: ObservableObject {
                 var delay: UInt64 = 1
                 while !Task.isCancelled {
                     do {
-                        _ = try await lane.run { try engine.groupWrite(GroupCommand(op: "group_poll", id: id)) }
+                        _ = try await lane.run { try engine.groupWrite(id.poll) }
                         guard let self, !Task.isCancelled, self.catalogue === engine else { return }
                         self.flush(id)
-                        try await self.update(engine)
+                        try await self.update(engine, queue: id)
                         delay = 1
                         try? await Task.sleep(nanoseconds: 120_000_000)
                     } catch {
@@ -681,7 +705,14 @@ final class XauGroups: ObservableObject {
         }
     }
 
-    private func flush(_ id: String) {
+    private func update(_ engine: PairedEngine, queue: XauCatalogueQueue) async throws {
+        switch queue {
+        case .group: try await update(engine)
+        case .vault: try await vaults.reload(engine)
+        }
+    }
+
+    private func flush(_ id: XauCatalogueQueue) {
         guard let engine = catalogue, connected, foreground else { return }
         requested.insert(id)
         guard senders[id] == nil else { return }
@@ -694,16 +725,16 @@ final class XauGroups: ObservableObject {
                     if refreshNeeded {
                         // The last flush may have already finished cleanup.
                         // Retry its failed catalogue read before asking for more.
-                        try await self.update(engine)
+                        try await self.update(engine, queue: id)
                         refreshNeeded = false
                         guard !Task.isCancelled, self.catalogue === engine else { return }
                     }
-                    let sent = try await lane.run { try engine.groupWrite(GroupCommand(op: "group_flush", id: id)) }
+                    let sent = try await lane.run { try engine.groupWrite(id.flush) }
                     guard !Task.isCancelled, self.catalogue === engine else { return }
                     if sent == 1 {
                         self.requested.insert(id)
                         refreshNeeded = true
-                        try await self.update(engine)
+                        try await self.update(engine, queue: id)
                         refreshNeeded = false
                     }
                     delay = 1
