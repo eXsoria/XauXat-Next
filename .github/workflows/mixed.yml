@@ -3,11 +3,63 @@ on:
   pull_request:
     paths: ['crates/**', 'Cargo.*', 'lab/mobile/**', 'lab/interop/reference.py', 'lab/interop/mixed.py', 'lab/interop/next_smp.*', '.github/workflows/mixed.yml']
   workflow_dispatch:
+    inputs:
+      original_370:
+        description: Usar a CLI compilada das fontes da 0.0.1 (370)
+        type: boolean
+        default: false
 permissions:
   contents: read
 
 jobs:
+  original-370:
+    if: github.event_name == 'workflow_dispatch' && inputs.original_370
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    env:
+      OPENSSL_NO_VENDOR: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: eXsoria/XauXat
+          ref: b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf
+          path: target/original-370
+          persist-credentials: false
+      - name: Confirmar fontes da 0.0.1 e preparar o motor do Next
+        run: |
+          test "$(git -C target/original-370 rev-parse HEAD^{tree})" = b27b0f1718de2794e4110e06eeebf5af3c931706
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libnuma1 libssl-dev
+          rustup toolchain install 1.100.1 --profile minimal
+          cargo +1.100.1 fetch --locked
+          cargo +1.100.1 build --frozen -p xauxat-api --features direct
+          df -h .
+      - uses: DeterminateSystems/nix-installer-action@3138316df39ed29be04236d7ffc686fa525866aa
+        with:
+          extra-conf: |
+            extra-substituters = https://cache.iog.io
+            extra-trusted-public-keys = hydra.iohk.io:f/Ea+s+dFdN+3Y/G+FDgSq+a5NEWhJGzdjvKNGv0/EQ=
+      - name: Compilar a CLI da mesma revisão do XauXat 0.0.1 com as alterações do agente
+        working-directory: target/original-370
+        run: |
+          test -z "$(git status --porcelain)"
+          nix --extra-experimental-features 'nix-command flakes' build \
+            '.#hydraJobs.x86_64-linux."exe:simplex-chat"' \
+            --accept-flake-config --no-update-lock-file --max-jobs 2 \
+            --out-link "$RUNNER_TEMP/cli-370"
+          test -x "$RUNNER_TEMP/cli-370/bin/simplex-chat"
+      - name: Confirmar pedidos, mensagens, recibos e fotografias nos dois sentidos
+        run: |
+          for test_case in next-invite-avatar next-invite short-avatar; do
+            bash lab/interop/next_smp.sh target/debug/libxauxat_api.so \
+              --original-370 "$test_case" "$RUNNER_TEMP/cli-370/bin/simplex-chat"
+          done
+
   mixed-invitation:
+    if: github.event_name != 'workflow_dispatch' || !inputs.original_370
     strategy:
       fail-fast: false
       matrix:
