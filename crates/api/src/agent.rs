@@ -50,11 +50,13 @@ pub enum Order {
 /// Only the authenticated direct receiver can inspect the embedded offer.
 /// The wire body contains a one-use connection request. Do not log it.
 pub struct GroupPacket(pub(crate) zeroize::Zeroizing<Vec<u8>>);
+pub struct FilePacket(pub(crate) zeroize::Zeroizing<Vec<u8>>);
 
 pub enum Content {
     Hello,
     Control,
     GroupInvitation(GroupPacket),
+    Attachment(FilePacket),
     /// Valid chat event whose duration cannot be honoured. Only its
     /// replay identifier is exposed to the authenticated contact path.
     UnsupportedDuration(MessageId),
@@ -272,6 +274,9 @@ pub(crate) fn decode_for_contact(bytes: &[u8], last: Option<Reference>) -> Resul
                     allow_reactions,
                     timed,
                 },
+                None if crate::chat::xftp::is_attachment(&json) => {
+                    Content::Attachment(FilePacket(zeroize::Zeroizing::new(input.to_vec())))
+                }
                 None => match TextEvent::from_json(&json).map_err(Error::InvalidText)? {
                     TextEvent::UnsupportedDuration(event) => Content::UnsupportedDuration(event),
                     TextEvent::New(t) => Content::Text(t),

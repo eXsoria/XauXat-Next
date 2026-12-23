@@ -1,0 +1,385 @@
+//! Only attachment metadata and a random local cache key live in the
+//! conversation checkpoint. Neither the file nor its path is a chat body.
+use super::{
+    Failure, Ledger, MAX_PENDING, MessageId, Packet, Pending, Result, Scratch, Secret, StateData,
+    Thread, agent, count, delivery, take, unsupported_duration,
+};
+use crate::chat::xftp::{self, Description, KnownRouter, Offer, State, Transfer};
+use std::collections::BTreeMap;
+use zeroize::Zeroizing;
+
+const TAG: &[u8] = b"XF1";
+pub(super) const MAX_BYTES: usize = 4 * 1024 * 1024;
+const MAX_FRAMES: usize = 1026; // initial, up to 1024 parts and cancellation
+const FILE_LIMIT: u64 = 8 * 1024 * 1024;
+
+#[derive(serde::Serialize)]
+pub struct Attachment {
+    pub name: String,
+    pub size: u64,
+    pub kind: &'static str,
+    pub ready: bool,
+    pub cancelled: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub preview: Option<String>,
+}
+
+struct Entry {
+    transfer: Transfer,
+    frames: Vec<Secret>,
+    key: Zeroizing<[u8; 32]>,
+}
+
+impl Entry {
+    fn new(transfer: Transfer, body: Secret) -> Result<Self> {
+        let mut key = Zeroizing::new([0; 32]);
+        getrandom::fill(key.as_mut()).map_err(|_| Failure::Unavailable)?;
+        if *key == [0; 32] {
+            return Err(Failure::Unavailable);
+        }
+        Ok(Self {
+            transfer,
+            frames: vec![body],
+            key,
+        })
+    }
+
+    fn append(&mut self, frame: Secret) -> Result<()> {
+        self.transfer.apply(&frame).map_err(|_| Failure::Invalid)?;
+        if self.transfer.state() == State::Cancelled {
+            self.frames.truncate(1);
+        }
+        self.frames.push(frame);
+        Ok(())
+    }
+
+    fn size(&self) -> usize {
+        // Bound both the checkpoint and the expanded in-memory state when
+        // a peer uses compressed previews or description continuations.
+        let stored = self.frames.iter().map(|b| 2 + b.len()).sum::<usize>();
+        35 + stored.max(self.transfer.expanded_size())
+    }
+
+    fn label(&self) -> &str {
+        let offer = self.transfer.offer();
+        if offer.caption.trim().is_empty() {
+            &offer.name
+        } else {
+            &offer.caption
+        }
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Table(BTreeMap<(bool, [u8; 16]), Entry>);
+
+impl Table {
+    pub(super) fn contains(&self, sent: bool, id: MessageId) -> bool {
+        self.0.contains_key(&(sent, id.0))
+    }
+
+    pub(super) fn erase(&mut self, sent: bool, id: MessageId) {
+        self.0.remove(&(sent, id.0));
+    }
+
+    pub(super) fn metadata(&self, sent: bool, id: MessageId) -> Option<Attachment> {
+        let record = self.0.get(&(sent, id.0))?;
+        let t = &record.transfer;
+        let offer = t.offer();
+        Some(Attachment {
+            name: offer.name.clone(),
+            size: offer.size,
+            kind: if offer.preview().is_some() {
+                "image"
+            } else {
+                "file"
+            },
+            ready: t.state() == State::Assembled,
+            cancelled: t.state() == State::Cancelled,
+            preview: offer.preview().map(str::to_owned),
+        })
+    }
+
+    pub(super) fn size(&self) -> usize {
+        if self.0.is_empty() {
+            0
+        } else {
+            TAG.len() + 2 + self.0.values().map(Entry::size).sum::<usize>()
+        }
+    }
+
+    pub(super) fn save(&self, out: &mut Vec<u8>) -> Result<()> {
+        if self.0.is_empty() {
+            return Ok(());
+        }
+        if self.size() > MAX_BYTES || self.0.len() > delivery::LIMIT * 2 {
+            return Err(Failure::Full);
+        }
+        out.extend(TAG);
+        out.extend((self.0.len() as u16).to_be_bytes());
+        for ((sent, _), entry) in &self.0 {
+            out.push(u8::from(*sent));
+            out.extend(entry.key.as_slice());
+            out.extend((entry.frames.len() as u16).to_be_bytes());
+            for frame in &entry.frames {
+                out.extend((frame.len() as u16).to_be_bytes());
+                out.extend(frame.as_slice());
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn read(input: &mut &[u8]) -> Result<Self> {
+        fn frame(d: &mut &[u8]) -> Result<Secret> {
+            let n = count(d, crate::chat::MAX_BODY)?;
+            Ok(Zeroizing::new(
+                d.split_off(..n).ok_or(Failure::Invalid)?.to_vec(),
+            ))
+        }
+        let mut table = Table::default();
+        let Some(mut d) = input.strip_prefix(TAG) else {
+            return Ok(table);
+        };
+        let rows = count(&mut d, delivery::LIMIT * 2)?;
+        let mut budget = MAX_BYTES - TAG.len() - 2;
+        for _ in 0..rows {
+            let sent = match take::<1>(&mut d)? {
+                [0] => false,
+                [1] => true,
+                _ => return Err(Failure::Invalid),
+            };
+            let key = Zeroizing::new(take(&mut d)?);
+            let n = count(&mut d, MAX_FRAMES)?;
+            let body = frame(&mut d)?;
+            let transfer = Transfer::open(&body).map_err(|_| Failure::Invalid)?;
+            let id = transfer.offer().id;
+            if n == 0 || transfer.offer().size > FILE_LIMIT || *key == [0; 32] {
+                return Err(Failure::Invalid);
+            }
+            let mut entry = Entry {
+                transfer,
+                frames: vec![body],
+                key,
+            };
+            for _ in 1..n {
+                entry.append(frame(&mut d)?)?;
+            }
+            budget = budget.checked_sub(entry.size()).ok_or(Failure::Invalid)?;
+            if entry.frames.len() != n
+                || (sent && entry.transfer.state() != State::Assembled)
+                || table.0.insert((sent, id.0), entry).is_some()
+            {
+                return Err(Failure::Invalid);
+            }
+        }
+        if rows == 0 || table.size() > MAX_BYTES {
+            return Err(Failure::Invalid);
+        }
+        *input = d;
+        Ok(table)
+    }
+}
+
+impl StateData {
+    pub(super) fn receive_attachment(
+        &mut self,
+        ledger: &mut Ledger<Scratch>,
+        body: Secret,
+        reference: agent::Reference,
+        broker_time: u64,
+    ) -> Result<()> {
+        if let Some((target, cancel)) = xftp::update_target(&body) {
+            if !cancel && self.attachments.size() + crate::compressed::MAX_MESSAGE + 18 > MAX_BYTES
+            {
+                return Ok(());
+            }
+            if let Some(entry) = self.attachments.0.get_mut(&(false, target.0)) {
+                // Out-of-order or duplicate fragments cannot advance this
+                // transfer, but must not stall subsequent authenticated chat.
+                if entry.append(body).is_ok() && cancel && self.attachments.size() > MAX_BYTES {
+                    // Even at capacity a valid cancellation revokes the
+                    // transfer and its key. Retain only the ledger caption.
+                    self.attachments.erase(false, target);
+                }
+            }
+            return Ok(());
+        }
+        let Ok(transfer) = Transfer::open(&body) else {
+            return Ok(());
+        };
+        let offer = transfer.offer();
+        let id = offer.id;
+        if offer.size > FILE_LIMIT
+            || self.cleared.received(id)
+            || self.groups.claimed(id)
+            || self.seen.contains(&unsupported_duration(id))
+            || self.profiles.contains(&id)
+            || ledger.incoming()?.contains(&id)
+        {
+            return Ok(());
+        }
+        if self.pending.len() >= MAX_PENDING {
+            return Err(Failure::Full);
+        }
+        let entry = Entry::new(transfer, body)?;
+        if self.attachments.size() + entry.size() + TAG.len() + 2 > MAX_BYTES {
+            return Ok(());
+        }
+        ledger.receive_text(id, entry.label())?;
+        self.replies.received_attachment(id, broker_time);
+        self.attachments.0.insert((false, id.0), entry);
+        let bytes = self
+            .peer
+            .receipt(reference)
+            .map_err(|_| Failure::Rejected)?;
+        self.pending.push(Packet {
+            kind: Pending::Control,
+            bytes,
+        });
+        Ok(())
+    }
+}
+
+impl Thread {
+    /// Stage the invitation and every continuation in the same authenticated
+    /// checkpoint. Persist local bytes before making this attempt visible.
+    pub fn enqueue_attachment(
+        &mut self,
+        offer: &Offer,
+        description: &Description,
+        directory: &[KnownRouter<'_>],
+        cache: impl FnOnce(&[u8; 32]) -> Result<()>,
+    ) -> Result<MessageId> {
+        if offer.size > FILE_LIMIT {
+            return Err(Failure::Full);
+        }
+        let initial = offer.invitation().map_err(|_| Failure::Invalid)?;
+        let parts = offer
+            .parts(description, directory)
+            .map_err(|_| Failure::Invalid)?;
+        let transfer = Transfer::open(initial.plaintext()).map_err(|_| Failure::Invalid)?;
+        let mut entry = Entry::new(transfer, Zeroizing::new(initial.plaintext().to_vec()))?;
+        for p in parts {
+            entry.append(Zeroizing::new(p.plaintext().to_vec()))?;
+        }
+        self.run(true, |s, l| {
+            let id = offer.id;
+            if s.cleared.contains(id) || s.attachments.contains(true, id) {
+                return Err(Failure::Stale);
+            }
+            s.stage_earlier(l)?;
+            if s.pending.len() + entry.frames.len() > MAX_PENDING
+                || s.attachments.size() + entry.size() + 5 > MAX_BYTES
+            {
+                return Err(Failure::Full);
+            }
+            l.enqueue_text(id, entry.label())?;
+            l.begin(id)?;
+            s.changes.created(id);
+            for (i, frame) in entry.frames.iter().enumerate() {
+                let outgoing =
+                    agent::message(Some(s.peer.sent), frame).map_err(|_| Failure::Invalid)?;
+                let (reference, bytes) = s.peer.seal(outgoing).map_err(|_| Failure::Rejected)?;
+                let kind = if i == 0 {
+                    s.sent.push((id, reference));
+                    Pending::Text(id)
+                } else {
+                    Pending::FilePart(id)
+                };
+                s.pending.push(Packet { kind, bytes });
+            }
+            cache(&entry.key)?;
+            s.attachments.0.insert((true, id.0), entry);
+            Ok(id)
+        })
+    }
+}
+
+#[test]
+fn attachment_survives_an_early_receipt_and_restart_between_parts() {
+    use super::profile_tests::{Folder, pair};
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    use xftp::{Chunk, Replica, Router};
+    let left = Folder::new();
+    let right = Folder::new();
+    let (mut sender, peer) = pair(&left, None);
+    let mut receiver =
+        Thread::create(&right.0, right.scope(), right.cipher(), &mut Some(peer)).unwrap();
+    let onion = "a".repeat(56) + ".onion";
+    let destination = Router {
+        onion: onion.clone(),
+        port: 443,
+        fingerprint: [1; 32],
+    };
+    let known = &[KnownRouter {
+        host: "lab.invalid",
+        onion: &onion,
+        port: destination.port,
+        fingerprint: destination.fingerprint,
+    }];
+    let mut der = [7; 48];
+    der[..16].copy_from_slice(&[48, 46, 2, 1, 0, 48, 5, 6, 3, 43, 101, 112, 4, 34, 4, 32]);
+    let description = Description {
+        digest: [3; 64],
+        key: Zeroizing::new([2; 32]),
+        nonce: [4; 24],
+        chunks: vec![Chunk {
+            size: 65536,
+            digest: [5; 32],
+            replicas: vec![Replica {
+                destination,
+                id: [8; 16],
+                key_der: Zeroizing::new(der),
+            }],
+        }],
+        redirect: None,
+    };
+    let mut jpeg = vec![1; 9600];
+    jpeg[..3].copy_from_slice(&[0xff, 0xd8, 0xff]);
+    let preview = format!("data:image/jpg;base64,{}", STANDARD.encode(jpeg));
+    let offer = Offer::image("foto.jpg", 32_000, "Legenda", &preview).unwrap();
+    assert!(
+        sender
+            .enqueue_attachment(&offer, &description, known, |_| Err(Failure::Unavailable))
+            .is_err()
+    );
+    assert!(sender.history().unwrap().is_empty());
+    assert!(sender.next_packet().unwrap().is_none());
+    let id = sender
+        .enqueue_attachment(&offer, &description, known, |_| Ok(()))
+        .unwrap();
+    let initial = sender.next_packet().unwrap().unwrap();
+    sender.accepted(&initial).unwrap();
+    assert!(receiver.receive(&initial).unwrap());
+    assert!(
+        !receiver.history().unwrap()[0]
+            .attachment
+            .as_ref()
+            .unwrap()
+            .ready
+    );
+    let receipt = receiver.next_packet().unwrap().unwrap();
+    receiver.accepted(&receipt).unwrap();
+    sender.receive(&receipt).unwrap();
+    assert!(sender.edit(id, "Legenda", "nova").is_err());
+    assert!(sender.erase(id, true, "Legenda").is_err());
+    drop(sender);
+    drop(receiver);
+    let mut sender = left.reopen();
+    let mut receiver = right.reopen();
+    let part = sender.next_packet().unwrap().unwrap();
+    sender.accepted(&part).unwrap();
+    assert!(receiver.receive(&part).unwrap());
+    assert!(!receiver.receive(&part).unwrap());
+    assert!(receiver.next_packet().unwrap().is_none());
+    let history = receiver.history().unwrap();
+    let attachment = history[0].attachment.as_ref().unwrap();
+    assert!(attachment.ready && attachment.kind == "image" && attachment.name == "foto.jpg");
+    assert!(attachment.preview.as_deref() == Some(preview.as_str()));
+    assert!(history[0].text == "Legenda" && history.len() == 1);
+    receiver.erase(id, false, "Legenda").unwrap();
+    sender.enqueue("depois").unwrap();
+    let next = sender.next_packet().unwrap().unwrap();
+    receiver.receive(&next).unwrap();
+    assert!(receiver.history().unwrap()[0].text == "depois");
+}

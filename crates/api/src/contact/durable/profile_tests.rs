@@ -39,14 +39,14 @@ impl Folder {
         fs::create_dir(&p).unwrap();
         Self(p)
     }
-    fn scope(&self) -> Scope {
+    pub(super) fn scope(&self) -> Scope {
         Scope {
             environment: [1; 16],
             profile: [2; 16],
             conversation: [3; 16],
         }
     }
-    fn cipher(&self) -> HistoryCipher {
+    pub(super) fn cipher(&self) -> HistoryCipher {
         HistoryCipher::from_key(Zeroizing::new([2; 32]))
     }
     pub(super) fn reopen(&self) -> Thread {

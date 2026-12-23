@@ -84,6 +84,10 @@ impl References {
         }
     }
 
+    pub(super) fn received_attachment(&mut self, id: MessageId, broker_time: u64) {
+        self.arrival.insert(id.0, broker_time);
+    }
+
     pub(super) fn forwarded(&self, outgoing: bool, id: MessageId) -> bool {
         self.forwarded.contains(&(outgoing, id.0))
     }
@@ -253,6 +257,7 @@ impl StateData {
         expected: &str,
     ) -> Result<&'a str> {
         if protected(expected)
+            || self.attachments.contains(outgoing, target)
             || self.marked(outgoing, target)
             || self.timers.get(outgoing, target).is_some()
             || (outgoing && self.edit_pending(target))

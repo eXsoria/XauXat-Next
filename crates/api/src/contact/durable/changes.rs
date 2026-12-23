@@ -206,6 +206,7 @@ impl<P: super::HistoryPeer> StateData<P> {
         let forwarded = self.replies.forwarded(outgoing, m.id);
         Row {
             id: m.id,
+            attachment: self.attachments.metadata(outgoing, m.id),
             marked_deleted: false,
             delete_pending: false,
             state: m.state,
@@ -220,7 +221,11 @@ impl<P: super::HistoryPeer> StateData<P> {
             edited: !previous.is_empty() || previous_truncated,
             previous_truncated,
             edit_pending: outgoing && self.edit_pending(m.id),
-            editable_until: if outgoing && P::ACTIVE && !forwarded {
+            editable_until: if outgoing
+                && P::ACTIVE
+                && !forwarded
+                && !self.attachments.contains(true, m.id)
+            {
                 self.changes.deadline(m.id)
             } else {
                 None
@@ -237,6 +242,7 @@ impl Thread {
         self.run(true, |s, l| {
             let deadline = s.changes.deadline(id).ok_or(Failure::Stale)?;
             if !(deadline - DAY..deadline).contains(&now())
+                || s.attachments.contains(true, id)
                 || s.marked(true, id)
                 || s.replies.forwarded(true, id)
                 || s.timers.get(true, id).is_some()
