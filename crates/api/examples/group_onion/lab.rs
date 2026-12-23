@@ -112,7 +112,21 @@ impl Profile {
             relay: i % 2,
             socks: [19052, 19053, 19054][i],
         };
-        Thread::create(&profile.dir, profile.scope(), profile.cipher(), roster).unwrap();
+        // Only B in the ordinary three-client fixture opted in. The
+        // independent queue-removal group uses no profile publication.
+        if profile.id == B {
+            Thread::create_for_profile_updates(
+                &profile.dir,
+                profile.scope(),
+                profile.cipher(),
+                roster,
+                None,
+                [],
+            )
+            .unwrap();
+        } else {
+            Thread::create(&profile.dir, profile.scope(), profile.cipher(), roster).unwrap();
+        }
         profile
     }
 

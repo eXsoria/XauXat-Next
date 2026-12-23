@@ -5,10 +5,12 @@
 O [workflow Next com Tor e SMP](../../.github/workflows/next-onion.yml) mantém a prova de conversa direta e executa depois o [exemplo de grupos](../../crates/api/examples/group_onion/main.rs). O laboratório cria três clientes Tor, dois serviços onion descartáveis e dois servidores SMP 7.1.0 numa rede Linux sem interfaces externas. Os perfis usam ficheiros cifrados separados, chaves efémeras e um cliente Tor por perfil. Os endereços e impressões digitais vêm dos ficheiros gerados pelo laboratório. Os registos só identificam as etapas do ensaio.
 
 1. Abrir seis filas SMP e negociar duas ligações ao anfitrião e uma apresentação entre membros. As confirmações e todos os eventos passam por um intermediário diferente do destino.
-2. Suspender o Tor do terceiro cliente e verificar a revogação das duas subscrições. Guardar uma resposta local, exigir a recusa de envio e fechar o cliente.
-3. Enviar texto do segundo cliente ao anfitrião. Reabrir o remetente, confirmar os estados independentes e completar o envio para o cliente desligado. Enviar uma edição a ambos.
-4. Reabrir o terceiro cliente, receber o texto e a edição antes de transmitir a resposta. O anfitrião muda o autor da resposta para observador. Exigir a recusa específica de publicação para os dois destinatários. Restaurar o papel de membro e conferir a resposta recebida por ambos.
-5. Reabrir todos os perfis e verificar as duas mensagens, as versões, os autores, os estados de aceitação SMP e a ausência de envios pendentes.
+2. Só o segundo cliente tem uma adesão identificada com publicação de perfil ativa. Enviar uma [seleção de nome e fotografia](../../crates/api/examples/group_onion/publication.rs) com o primeiro texto. Confirmar que os outros dois clientes recebem o perfil do autor antes desse texto. A imagem é um PNG sintético de um píxel.
+3. Suspender o Tor do terceiro cliente e verificar a revogação das duas subscrições. Guardar uma resposta local, exigir a recusa de envio e fechar o cliente.
+4. No segundo cliente, enfileirar dois textos com a mesma escolha explícita de remover a fotografia. Só deve existir uma atualização partilhada. Entregar a remoção ao anfitrião, reabrir o remetente, retirar o primeiro texto e voltar a abrir. A atualização deve estar aceite para o anfitrião e em espera para o terceiro cliente. O texto retirado tem de estar cancelado para ambos.
+5. Entregar o texto restante ao anfitrião. Após outro reinício do remetente, enviar a remoção e o texto para o cliente desligado. Enviar uma edição a ambos. Ao reabrir o terceiro cliente, confirmar primeiro a fotografia guardada, depois a sua remoção, o texto e a edição, antes de transmitir a resposta.
+6. O anfitrião muda o autor da resposta para observador. Exigir a recusa específica de publicação para os dois destinatários. Restaurar o papel de membro e conferir a resposta recebida por ambos.
+7. Reabrir todos os perfis. Conferir os nomes e a ausência da fotografia, as três mensagens visíveis, a ausência do texto retirado, as versões, a autoria e a aceitação SMP dos dois eventos de perfil e das mensagens. As filas de envio devem estar vazias.
 
 ### Eliminação de filas num grupo separado
 
