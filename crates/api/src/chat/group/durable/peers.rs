@@ -1,5 +1,6 @@
 //! One duplex agent connection per member. The authenticated group file is
 //! the only owner of the ratchet, in-flight packet and replay markers.
+mod classic;
 mod handshake;
 #[cfg(feature = "direct")]
 pub mod network;
