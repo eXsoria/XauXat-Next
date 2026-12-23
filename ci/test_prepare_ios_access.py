@@ -154,6 +154,47 @@ class Settings(unittest.TestCase):
 
 
 class PushPackaging(unittest.TestCase):
+    def test_share_group_does_not_transfer_app_credentials(self):
+        group = "group.example.local"
+        for value in ("example", "group.", group + "/tmp", group + "\n", "group..example"):
+            with self.assertRaises(ValueError):
+                push.configuration({push.GROUP: value})
+        source = entry(91)
+        uri = "ntf://" + source["pin"] + "@" + source["onion"]
+        for notifications in (False, True):
+            with tempfile.TemporaryDirectory() as output:
+                root = Path(output)
+                app = root / "Products/Applications/XauXatNext.app"
+                share = app / "PlugIns/Share.appex"
+                share.mkdir(parents=True)
+                env = {push.GROUP: group}
+                if notifications:
+                    env[push.SERVER] = uri
+                rights = {}
+
+                def build(args, *, check, env):
+                    self.assertTrue(check)
+                    self.assertNotIn(push.GROUP, env)
+                    self.assertNotIn(push.SERVER, env)
+                    self.assertTrue(all(group not in arg for arg in args))
+                    cfg = dict(arg.split("=", 1) for arg in args if "=" in arg)
+                    for bundle, info, ent in ((app, push.PLIST, push.RIGHTS),
+                                              (share, push.SHARE_PLIST, push.SHARE_RIGHTS)):
+                        (bundle / "Info.plist").write_bytes(Path(cfg[info]).read_bytes())
+                        rights[str(bundle)] = plistlib.loads(Path(cfg[ent]).read_bytes())
+
+                with patch.object(subprocess, "run", side_effect=build), patch.object(
+                        subprocess, "check_output", side_effect=lambda args, **_: plistlib.dumps(rights[args[-1]])):
+                    push.archive(root, ["xcodebuild", "CODE_SIGNING_ALLOWED=YES", "archive"], env)
+                    self.assertEqual(rights[str(share)], {push.GROUP_RIGHT: [group]})
+                    self.assertEqual("aps-environment" in rights[str(app)], notifications)
+                    template = plistlib.loads(push.SHARE_TEMPLATE.read_bytes())
+                    self.assertEqual(plistlib.loads((share / "Info.plist").read_bytes()),
+                                     {**template, push.GROUP_KEY: group})
+                    rights[str(share)][push.GROUP_RIGHT] = ["group.different"]
+                    with self.assertRaises(ValueError):
+                        push.verify(share, {push.GROUP_KEY: group}, True, {})
+
     def test_isolated_push_inputs_and_archive(self):
         source = entry(91)
         uri = "ntf://" + source["pin"] + "@notify.invalid," + source["onion"] + ":443"

@@ -17,14 +17,25 @@ ENVIRONMENT = "XAUXAT_PUSH_ENVIRONMENT"
 PROVIDER = "XauPushEnvironment"
 PLIST = "XAU_PUSH_PLIST"
 RIGHTS = "XAU_PUSH_ENTITLEMENTS"
+GROUP = "XAUXAT_SHARE_APP_GROUP"
+GROUP_KEY = "XauShareAppGroup"
+GROUP_RIGHT = "com.apple.security.application-groups"
+SHARE_PLIST = "XAU_SHARE_PLIST"
+SHARE_RIGHTS = "XAU_SHARE_ENTITLEMENTS"
+SHARE_TEMPLATE = Path(__file__).resolve().parents[1] / "ios" / "Share-Info.plist"
 
 
 def configuration(env):
+    group = env.get(GROUP, "")
+    values = {}
+    if group:
+        require(len(group) <= 255 and re.fullmatch(r"group(?:[.][A-Za-z0-9][A-Za-z0-9-]*)+", group))
+        values[GROUP_KEY] = group
     uri = env.get(SERVER, "")
     provider = env.get(ENVIRONMENT, "")
     if not uri:
         require(not provider)
-        return {}
+        return values
     provider = provider or "production"
     require(provider in ("production", "development"))
     require(uri.isascii() and len(uri) <= 1024)
@@ -40,6 +51,7 @@ def configuration(env):
         require(not alias.split(".")[-1].isdigit())
     require(int(port or "443") <= 65535)
     return {
+        **values,
         ADDRESS: base64.b64encode(uri.encode("ascii")).decode("ascii"),
         PROVIDER: provider,
         "UIBackgroundModes": ["remote-notification"],
@@ -56,37 +68,54 @@ def write(directory, name, values):
 
 def verify(bundle, expected, signed, env):
     info = plistlib.loads((bundle / "Info.plist").read_bytes())
-    for key in (ADDRESS, PROVIDER):
+    for key in (ADDRESS, PROVIDER, GROUP_KEY):
         require((key in info) == (key in expected) and info.get(key) == expected.get(key))
     modes = info.get("UIBackgroundModes", [])
-    require(isinstance(modes, list) and modes.count("remote-notification") == int(bool(expected)))
+    require(isinstance(modes, list) and modes.count("remote-notification") == int(PROVIDER in expected))
     if signed:
         data = subprocess.check_output(
             ["codesign", "-d", "--entitlements", ":-", str(bundle)],
             stderr=subprocess.PIPE, env=env)
         rights = plistlib.loads(data) if data else {}
         require(rights.get("aps-environment") == expected.get(PROVIDER))
+        groups = [expected[GROUP_KEY]] if GROUP_KEY in expected else []
+        require(rights.get(GROUP_RIGHT, []) == groups)
 
 
 def archive(path, command, env):
     require(command[0] == "xcodebuild" and command[-1] == "archive")
     signed = "CODE_SIGNING_ALLOWED=YES" in command
     info = configuration(env) if signed else {}
-    clean = {k: v for k, v in env.items() if k not in (SERVER, ENVIRONMENT, PLIST, RIGHTS)}
+    clean = {k: v for k, v in env.items() if k not in
+             (SERVER, ENVIRONMENT, PLIST, RIGHTS, GROUP, SHARE_PLIST, SHARE_RIGHTS)}
+    shared = {GROUP_KEY: info[GROUP_KEY]} if GROUP_KEY in info else {}
     # The target uses generated Info.plist by default. Override only its
     # iPhone Release inputs. No generated files in synchronized source groups.
     with (tempfile.TemporaryDirectory(prefix="xau-push-") if info else nullcontext()) as tmp:
         plist = entitlements = ""
+        share_plist = "Share-Info.plist"
+        share_rights = ""
         if info:
             folder = Path(tmp).resolve()
             require(not folder.is_relative_to(Path(__file__).resolve().parents[1]))
             plist = write(folder, "Push-Info.plist", info)
-            entitlements = write(folder, "Push.entitlements", {"aps-environment": info[PROVIDER]})
-        args = [*command[:-1], PLIST + "=" + plist, RIGHTS + "=" + entitlements, "archive"]
+            capabilities = {}
+            if shared:
+                # The extension gets the shared container only. Keep the
+                # existing activation rules, principal class and point ID.
+                template = plistlib.loads(SHARE_TEMPLATE.read_bytes())
+                share_plist = write(folder, "Share.plist", {**template, **shared})
+                capabilities[GROUP_RIGHT] = [shared[GROUP_KEY]]
+                share_rights = write(folder, "Share.entitlements", capabilities)
+            if PROVIDER in info:
+                capabilities["aps-environment"] = info[PROVIDER]
+            entitlements = write(folder, "Push.entitlements", capabilities)
+        args = [*command[:-1], PLIST + "=" + plist, RIGHTS + "=" + entitlements,
+                SHARE_PLIST + "=" + share_plist, SHARE_RIGHTS + "=" + share_rights, "archive"]
         subprocess.run(args, check=True, env=clean)
     app = path / "Products/Applications/XauXatNext.app"
     verify(app, info, signed, clean)
-    verify(app / "PlugIns/Share.appex", {}, signed, clean)
+    verify(app / "PlugIns/Share.appex", shared, signed, clean)
 
 
 if __name__ == "__main__":
@@ -97,4 +126,4 @@ if __name__ == "__main__":
             archive(Path(sys.argv[1]), sys.argv[2:], os.environ)
     except (OSError, ValueError, TypeError, IndexError, AttributeError,
             subprocess.CalledProcessError, plistlib.InvalidFileException):
-        sys.exit("Check the local archive, NTF configuration and APNs signing environment.")
+        sys.exit("Check the local archive, App Group, NTF configuration and APNs signing environment.")

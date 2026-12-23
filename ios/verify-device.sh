@@ -8,7 +8,8 @@ fi
 set +x
 push_server=${XAUXAT_NTF_SERVER:-}
 push_environment=${XAUXAT_PUSH_ENVIRONMENT:-}
-unset XAUXAT_NTF_SERVER XAUXAT_PUSH_ENVIRONMENT
+share_group=${XAUXAT_SHARE_APP_GROUP:-}
+unset XAUXAT_NTF_SERVER XAUXAT_PUSH_ENVIRONMENT XAUXAT_SHARE_APP_GROUP
 flags=(CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO)
 if [[ $# == 6 ]]; then
     id='^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$'
@@ -37,7 +38,7 @@ require_clean() {
         exit 1
     fi
     # Xcode's synchronized groups also copy files ignored by Git.
-    changes=$(git ls-files --others --ignored --exclude-standard -- XauXatNext Share \
+    changes=$(git ls-files --others --ignored --exclude-standard -- XauXatNext Share SharedShare \
         ':(exclude)XauXatNext/XauAccess.json' ':(exclude)XauXatNext/XauOperators.json')
     if [[ -n "$changes" ]]; then
         echo "Unexpected ignored build inputs in app or extension" >&2
@@ -54,12 +55,12 @@ if [[ $# == 6 ]]; then
         fi
     done
 fi
-XAUXAT_NTF_SERVER="$push_server" XAUXAT_PUSH_ENVIRONMENT="$push_environment" \
+XAUXAT_NTF_SERVER="$push_server" XAUXAT_PUSH_ENVIRONMENT="$push_environment" XAUXAT_SHARE_APP_GROUP="$share_group" \
     python3 -B ../ci/prepare_ios_push.py "$archive" \
     xcodebuild -project XauXatNext.xcodeproj -scheme XauXatNext -configuration Release \
     -destination 'generic/platform=iOS' -derivedDataPath "$out/DerivedData" \
     -archivePath "$archive" "${flags[@]}" archive
-unset push_server push_environment
+unset push_server push_environment share_group
 app="$archive/Products/Applications/XauXatNext.app"
 share="$app/PlugIns/Share.appex"
 for item in "$app" "$share"; do

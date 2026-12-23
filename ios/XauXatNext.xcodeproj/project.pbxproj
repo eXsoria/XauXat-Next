@@ -141,7 +141,7 @@
     };
     A00000000000000000000002 = {
       isa = PBXGroup;
-      children = (B0000000000000000000000B, B00000000000000000000014, A0000000000000000000000B, A00000000000000000000015, A00000000000000000000003, A0000000000000000000001F, );
+      children = (B0000000000000000000000B, B00000000000000000000014, A0000000000000000000000B, A00000000000000000000015, A00000000000000000000003, A0000000000000000000001F, D00000000000000000000001, );
       sourceTree = "<group>";
     };
     A00000000000000000000003 = {
@@ -168,7 +168,7 @@
       buildPhases = (B00000000000000000000001, A0000000000000000000000D, A0000000000000000000000E, A00000000000000000000012, C00000000000000000000005, A00000000000000000000028, );
       buildRules = ();
       dependencies = (A00000000000000000000027, );
-      fileSystemSynchronizedGroups = (A0000000000000000000000B, );
+      fileSystemSynchronizedGroups = (A0000000000000000000000B, D00000000000000000000001, );
       name = XauXatNext;
       packageProductDependencies = (C00000000000000000000002, );
       productName = XauXatNext;
@@ -390,11 +390,16 @@
       buildPhases = (A00000000000000000000021, A00000000000000000000022, );
       buildRules = ();
       dependencies = ();
-      fileSystemSynchronizedGroups = (A0000000000000000000001F, );
+      fileSystemSynchronizedGroups = (A0000000000000000000001F, D00000000000000000000001, );
       name = Share;
       productName = Share;
       productReference = A00000000000000000000020;
       productType = "com.apple.product-type.app-extension";
+    };
+    D00000000000000000000001 = {
+      isa = PBXFileSystemSynchronizedRootGroup;
+      path = SharedShare;
+      sourceTree = "<group>";
     };
     A0000000000000000000001F = {
       isa = PBXFileSystemSynchronizedRootGroup;
@@ -447,6 +452,10 @@
       buildSettings = {
         GENERATE_INFOPLIST_FILE = YES;
         INFOPLIST_FILE = "Share-Info.plist";
+        XAU_SHARE_PLIST = "Share-Info.plist";
+        XAU_SHARE_ENTITLEMENTS = "";
+        "INFOPLIST_FILE[sdk=iphoneos*]" = "$(XAU_SHARE_PLIST)";
+        "CODE_SIGN_ENTITLEMENTS[sdk=iphoneos*]" = "$(XAU_SHARE_ENTITLEMENTS)";
         INFOPLIST_KEY_CFBundleDisplayName = "XauXat Next";
         PRODUCT_NAME = "$(TARGET_NAME)";
         XAU_SHARE_ID = pt.exsoria.xauxat.next.demo.share;
