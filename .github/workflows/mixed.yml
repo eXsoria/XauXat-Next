@@ -64,8 +64,12 @@ jobs:
           test "$(ghc --numeric-version)" = 9.6.3
           test "$(cabal --numeric-version)" = 3.10.2.0
           cabal build --project-file=cabal.project.370 -j3 exe:simplex-chat
-          cli=$(cabal list-bin --project-file=cabal.project.370 exe:simplex-chat)
-          install -m 700 "$cli" "$RUNNER_TEMP/cli-370"
+          # Cabal 3.10 also prints the Git checkouts on stdout for list-bin.
+          # Only accept the executable of this target from the fresh build.
+          mapfile -d '' -t cli < <(find "$PWD/dist-newstyle/build" -type f -executable \
+            -path '*/x/simplex-chat/noopt/build/simplex-chat/simplex-chat' -print0)
+          test "${#cli[@]}" -eq 1
+          install -m 700 "${cli[0]}" "$RUNNER_TEMP/cli-370"
       - name: Confirmar pedidos, mensagens, recibos e fotografias nos dois sentidos
         run: |
           failed=0
