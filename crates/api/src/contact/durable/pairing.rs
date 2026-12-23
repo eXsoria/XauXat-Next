@@ -245,6 +245,8 @@ fn active(peer: super::Contact) -> Stage {
         seen: vec![],
         profiles: vec![],
         changes: super::changes::Changes::default(),
+        replies: super::replies::References::default(),
+        reactions: super::reactions::Reactions::default(),
     }))
 }
 fn secret(data: &[u8]) -> Result<Secret> {
@@ -272,9 +274,13 @@ fn string(input: &mut &[u8], limit: usize) -> Result<String> {
 // Checkpoints through build 373 end immediately before this field.
 pub(super) fn put_profile(
     out: &mut Vec<u8>,
-    image: Option<&ContactPhoto>,
+    profile: &PeerProfile,
     events: &[MessageId],
 ) -> Result<()> {
+    if !profile.allow_reactions {
+        out.extend(b"N1");
+    }
+    let image = profile.image.as_ref();
     if image.is_none() && events.is_empty() {
         return Ok(());
     }
@@ -295,9 +301,19 @@ pub(super) fn put_profile(
 pub(super) fn read_profile(
     input: &mut &[u8],
     limit: usize,
-) -> Result<(Option<ContactPhoto>, Vec<MessageId>)> {
+    name: String,
+) -> Result<(PeerProfile, Vec<MessageId>)> {
+    let mut profile = PeerProfile {
+        name,
+        image: None,
+        allow_reactions: true,
+    };
+    if let Some(after) = input.strip_prefix(b"N1") {
+        *input = after;
+        profile.allow_reactions = false;
+    }
     if input.is_empty() {
-        return Ok((None, vec![]));
+        return Ok((profile, vec![]));
     }
     if take::<2>(input)? != *b"P1" {
         return Err(Failure::Invalid);
@@ -307,7 +323,7 @@ pub(super) fn read_profile(
         events.push(MessageId(take(input)?));
     }
     let [tag] = take(input)?;
-    let image = if tag == 0 {
+    profile.image = if tag == 0 {
         if events.is_empty() {
             return Err(Failure::Invalid);
         }
@@ -316,7 +332,7 @@ pub(super) fn read_profile(
         let bytes = blob(input, MAX_BYTES)?;
         Some(ContactPhoto::from_bytes(tag, bytes.to_vec()).ok_or(Failure::Invalid)?)
     };
-    Ok((image, events))
+    Ok((profile, events))
 }
 fn write_queue(out: &mut Vec<u8>, q: &Queue) -> Result<()> {
     put(out, q.router.onion.as_bytes())?;
@@ -424,7 +440,7 @@ impl Stored {
                 put_ref(&mut out, accepted.received);
                 write_queue(&mut out, &accepted.queue)?;
                 put(&mut out, accepted.profile.name.as_bytes())?;
-                put_profile(&mut out, accepted.profile.image.as_ref(), &[])?;
+                put_profile(&mut out, &accepted.profile, &[])?;
             }
             Stage::Active(_) => {
                 out.push(b'A');
@@ -498,12 +514,12 @@ impl Stored {
                 let queue = read_queue(&mut d)?;
                 let name = string(&mut d, 128)?;
                 checked_name(&name).map_err(|_| Failure::Invalid)?;
-                let (image, _) = read_profile(&mut d, 0)?;
+                let (profile, _) = read_profile(&mut d, 0, name)?;
                 Stage::Consent(Box::new(Accepted {
                     session: Some(session),
                     received,
                     queue,
-                    profile: PeerProfile { name, image },
+                    profile,
                 }))
             }
             [b'A']

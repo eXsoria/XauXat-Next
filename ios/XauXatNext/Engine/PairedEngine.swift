@@ -121,11 +121,14 @@ struct PairedSnapshot: Sendable {
 
     init(data: Data, reusing photo: ContactPhoto? = nil) throws {
         let raw = try JSONDecoder().decode(Wire.self, from: data)
-        guard raw.rows.count <= 512,
+        guard raw.rows.count <= XauHistory.maximumRows,
               raw.phase == .active || raw.rows.isEmpty,
               raw.phase == .inviting ? raw.link.hasPrefix("simplex:/invitation#") : raw.link.isEmpty else {
             throw PairedFailure.invalid
         }
+        let received = raw.rows.lazy.filter { $0.state == XauHistory.State.received.rawValue }.count
+        guard received <= XauHistory.rowsPerDirection,
+              raw.rows.count - received <= XauHistory.rowsPerDirection else { throw PairedFailure.invalid }
         phase = raw.phase
         confirmationPending = raw.confirmation_pending
         name = raw.name

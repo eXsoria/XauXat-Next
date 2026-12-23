@@ -202,8 +202,7 @@ fn reopen_paired_abi_and_enqueue_offline_without_touching_local_history() {
     assert_eq!(call(h, read, &mut []), CLOSED);
 }
 
-#[test]
-fn direct_edit_reopens_and_original_receipt_never_confirms_the_edit() {
+fn pair() -> (Folder, Folder, i64, i64) {
     let a = Folder::new();
     let b = Folder::new();
     let h = a.open(1, &config());
@@ -222,6 +221,143 @@ fn direct_edit_reopens_and_original_receipt_never_confirms_the_edit() {
     let recipient = joining.finish(&confirmation).unwrap();
     Thread::create(&a.0, ca.scope(), ca.cipher(), &mut Some(sender)).unwrap();
     Thread::create(&b.0, cb.scope(), cb.cipher(), &mut Some(recipient)).unwrap();
+    (a, b, h, k)
+}
+
+#[test]
+fn direct_reactions_commit_once_with_packets_and_recover_after_failed_writes() {
+    let (a, b, h, k) = pair();
+    let next = |h| {
+        client(h)
+            .unwrap()
+            .db(|t| t.next_packet().map_err(store))
+            .unwrap()
+            .unwrap()
+    };
+    let accept = |h, bytes: &[u8]| client(h).unwrap().db(|t| t.accepted(bytes).map_err(store));
+    let receive = |h, bytes: &[u8]| client(h).unwrap().db(|t| t.receive(bytes).map_err(store));
+    assert_eq!(call(h, json!({"op":"enqueue","text":"Olá"}), &mut []), 0);
+    let row = snapshot(h)["rows"][0].clone();
+    let react = |handle, dir: &str, emoji: &str, action: &str| {
+        call(
+            handle,
+            json!({"op":"react","direction":dir,"id":row["id"],"expected":row["text"],"emoji":emoji,"action":action}),
+            &mut [],
+        )
+    };
+    assert_eq!(row["can_react"], false);
+    assert_eq!(react(h, "sent", "❤", "add"), INVALID);
+    let text = next(h);
+    assert_eq!(receive(k, &text), Ok(true));
+    accept(h, &text).unwrap();
+    let receipt = next(k);
+    assert_eq!(snapshot(h)["rows"][0]["can_react"], true);
+    for (dir, emoji, action) in [
+        ("bad", "❤", "add"),
+        ("received", "❤", "add"),
+        ("sent", "💚", "add"),
+        ("sent", "❤", "toggle"),
+        ("sent", "❤", "remove"),
+    ] {
+        assert_eq!(react(h, dir, emoji, action), INVALID);
+    }
+    assert_eq!(
+        call(
+            h,
+            json!({"op":"react","direction":"sent","id":"AA==","expected":row["text"],"emoji":"❤","action":"add"}),
+            &mut []
+        ),
+        INVALID
+    );
+    for malformed in [
+        json!({"op":"react","direction":"sent","id":row["id"],"emoji":"❤","action":"add"}),
+        json!({"op":"react","direction":"sent","id":row["id"],"expected":"anterior","emoji":"❤","action":"add"}),
+    ] {
+        assert_eq!(call(h, malformed, &mut []), INVALID);
+    }
+    fs::create_dir(a.0.join("pending")).unwrap();
+    assert_eq!(react(h, "sent", "❤", "add"), STORAGE);
+    fs::remove_dir(a.0.join("pending")).unwrap();
+    assert_eq!(snapshot(h)["rows"][0]["reactions"], json!([]));
+    assert_eq!(react(h, "sent", "❤", "add"), 0);
+    assert_eq!(react(h, "sent", "❤️", "remove"), INVALID);
+    assert_eq!(
+        call(
+            h,
+            json!({"op":"edit","id":row["id"],"expected":"Olá","text":"nova"}),
+            &mut []
+        ),
+        INVALID
+    );
+    let add = next(h);
+    assert_eq!(receive(h, &receipt), Ok(true));
+    accept(k, &receipt).unwrap();
+    assert_eq!(xau_v3_close(h), 0);
+    let h = a.open(1, &config());
+    let pending = snapshot(h)["rows"][0].clone();
+    assert_eq!(pending["state"], 6);
+    assert_eq!(pending["reaction_pending"], true);
+    assert_eq!(pending["can_react"], false);
+    assert_eq!(
+        pending["reactions"],
+        json!([{"emoji":"❤️","mine":true,"peer":false}])
+    );
+    assert_eq!(accept(h, &text), Err(INVALID));
+    assert_eq!(next(h), add);
+    fs::create_dir(b.0.join("pending")).unwrap();
+    assert_eq!(receive(k, &add), Err(STORAGE));
+    fs::remove_dir(b.0.join("pending")).unwrap();
+    assert_eq!(snapshot(k)["rows"][0]["reactions"], json!([]));
+    assert_eq!(receive(k, &add), Ok(true));
+    assert_eq!(receive(k, &add), Ok(false));
+    accept(h, &add).unwrap();
+    assert_eq!(react(h, "sent", "❤️", "add"), INVALID);
+    assert_eq!(react(k, "received", "❤️", "add"), 0);
+    let back = next(k);
+    assert_eq!(receive(h, &back), Ok(true));
+    accept(k, &back).unwrap();
+    for handle in [h, k] {
+        assert_eq!(
+            snapshot(handle)["rows"][0]["reactions"],
+            json!([{"emoji":"❤️","mine":true,"peer":true}])
+        );
+    }
+    assert_eq!(react(k, "received", "❤", "remove"), 0);
+    assert_eq!(xau_v3_close(k), 0);
+    let k = b.open(2, &config());
+    assert_eq!(snapshot(k)["rows"][0]["reaction_pending"], true);
+    let remove = next(k);
+    assert_eq!(receive(h, &remove), Ok(true));
+    accept(k, &remove).unwrap();
+    assert_eq!(snapshot(h)["rows"][0]["reactions"], pending["reactions"]);
+    assert_eq!(react(h, "sent", "❤️", "remove"), 0);
+    let remove = next(h);
+    assert_eq!(receive(k, &remove), Ok(true));
+    accept(h, &remove).unwrap();
+    assert_eq!(receive(k, &add), Ok(false));
+    for handle in [h, k] {
+        let rows = snapshot(handle)["rows"].clone();
+        assert_eq!(rows.as_array().unwrap().len(), 1);
+        assert_eq!(rows[0]["text"], "Olá");
+        assert_eq!(rows[0]["reaction_pending"], false);
+        assert_eq!(rows[0]["can_react"], true);
+        assert_eq!(rows[0]["reactions"], json!([]));
+        assert!(
+            client(handle)
+                .unwrap()
+                .db(|t| t.next_packet().map_err(store))
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(xau_v3_close(handle), 0);
+    }
+}
+
+#[test]
+fn direct_edit_reopens_and_original_receipt_never_confirms_the_edit() {
+    let (a, _b, h, k) = pair();
+    let ca = client(h).unwrap();
+    let cb = client(k).unwrap();
     assert_eq!(call(h, json!({"op":"enqueue","text":"antes"}), &mut []), 0);
     let initial = snapshot(h)["rows"][0].clone();
     let edit = |h, old: &str, body: &str| {
@@ -299,13 +435,42 @@ fn direct_edit_reopens_and_original_receipt_never_confirms_the_edit() {
                 .is_none()
         );
     }
+    let reply = |dir: &str| {
+        call(
+            k,
+            json!({
+                "op":"reply", "direction":dir, "id":initial["id"], "expected":"nova", "text":"resposta"
+            }),
+            &mut [],
+        )
+    };
+    assert_eq!(reply("other"), INVALID);
+    assert_eq!(reply("sent"), INVALID);
+    assert_eq!(reply("received"), 0);
+    let response = next(&cb);
+    accept(&cb, &response);
+    assert!(receive(&ca, &response));
+    assert!(!receive(&ca, &response));
+    for (handle, outgoing) in [(h, true), (k, false)] {
+        let snap = snapshot(handle);
+        assert_eq!(
+            snap["rows"][1]["quote"],
+            json!({
+                "id":initial["id"], "outgoing":outgoing, "version":0
+            })
+        );
+        assert!(snap["rows"][1]["created_at"].as_u64().is_some());
+    }
+    let receipt = next(&ca);
+    assert!(receive(&cb, &receipt));
+    accept(&ca, &receipt);
     assert_eq!(
         call(h, json!({"op":"enqueue","text":"seguinte"}), &mut []),
         0
     );
     let packet = next(&ca);
     assert!(receive(&cb, &packet));
-    assert_eq!(snapshot(k)["rows"][1]["text"], "seguinte");
+    assert_eq!(snapshot(k)["rows"][2]["text"], "seguinte");
     assert_eq!(xau_v3_close(h), 0);
     assert_eq!(xau_v3_close(k), 0);
 }

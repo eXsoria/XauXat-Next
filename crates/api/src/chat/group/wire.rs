@@ -1,0 +1,270 @@
+//! Only policy-bearing data is retained. Decode each nested object by name
+//! (serde also accepts positional arrays for structs unless checked first).
+use super::{Change, Error, MemberId, Permissions, Role, Rules, member_id};
+use crate::{
+    chat::{encode_id, fresh_id, object, version},
+    delivery::MessageId,
+};
+use serde::{Deserialize, de::DeserializeOwned};
+use serde_json::value::RawValue;
+use zeroize::Zeroizing;
+
+pub(super) fn envelope(json: &[u8]) -> Result<Packet, Error> {
+    let packet: Packet = object(json)?;
+    version(packet.v.as_deref().unwrap_or("1"))?;
+    Ok(packet)
+}
+
+// A first introduction can omit msgId. The text decoder still requires it.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Packet {
+    v: Option<String>,
+    #[serde(rename = "msgId")]
+    pub(super) id: Option<String>,
+    pub(super) event: String,
+    params: Box<RawValue>,
+}
+
+fn read<T: DeserializeOwned>(raw: &RawValue) -> Result<T, Error> {
+    Ok(object(raw.get().as_bytes())?)
+}
+
+fn role(value: &str) -> Result<Role, Error> {
+    Ok(match value {
+        "observer" => Role::Observer,
+        "author" => Role::Author,
+        "member" => Role::Member,
+        "moderator" => Role::Moderator,
+        "admin" => Role::Admin,
+        "owner" => Role::Owner,
+        "relay" => return Err(Error::Unsupported),
+        "" => return Err(Error::Invalid),
+        _ => Role::Unknown,
+    })
+}
+
+pub(super) fn role_change(id: MemberId, role: Role) -> Result<Zeroizing<Vec<u8>>, Error> {
+    let value = match role {
+        Role::Unknown => return Err(Error::Unsupported),
+        Role::Observer => "observer",
+        Role::Author => "author",
+        Role::Member => "member",
+        Role::Moderator => "moderator",
+        Role::Admin => "admin",
+        Role::Owner => "owner",
+    };
+    let event = serde_json::json!({
+        "v": "1", "event":"x.grp.mem.role", "msgId":encode_id(fresh_id()?)?,
+        "params":{"memberId":encode_id(MessageId(id.0))?,"role":value}
+    });
+    Ok(Zeroizing::new(
+        serde_json::to_vec(&event).map_err(|_| Error::Invalid)?,
+    ))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Preferences {
+    members_can_send: Option<bool>,
+    direct_messages: Option<Box<RawValue>>,
+    shared_vault: Option<bool>,
+}
+
+#[derive(Deserialize)]
+struct Direct {
+    enable: String,
+    role: Option<String>,
+}
+
+fn permissions(raw: &RawValue) -> Result<Permissions, Error> {
+    let p: Preferences = read(raw)?;
+    if p.shared_vault == Some(true) {
+        return Err(Error::Unsupported);
+    }
+    let direct_messages = match p.direct_messages {
+        None => None,
+        Some(raw) => {
+            let d: Direct = read(&raw)?;
+            let threshold = d
+                .role
+                .as_deref()
+                .map(role)
+                .transpose()?
+                .unwrap_or(Role::Author);
+            match d.enable.as_str() {
+                "off" => None,
+                "on" => Some(threshold),
+                _ => return Err(Error::Invalid),
+            }
+        }
+    };
+    Ok(Permissions {
+        members_can_send: p.members_can_send.unwrap_or(true),
+        direct_messages,
+    })
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Profile {
+    display_name: String,
+    #[serde(rename = "fullName")]
+    _full_name: String,
+    public_group: Option<Box<RawValue>>,
+    group_preferences: Option<Box<RawValue>>,
+    member_admission: Option<Box<RawValue>>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Admission {
+    invite_role: Option<String>,
+}
+
+fn rules(raw: &RawValue) -> Result<Rules, Error> {
+    let p: Profile = read(raw)?;
+    if p.display_name.trim().is_empty() {
+        return Err(Error::Invalid);
+    }
+    if p.public_group.is_some() {
+        return Err(Error::Unsupported);
+    }
+    let permissions = p
+        .group_preferences
+        .as_deref()
+        .map(permissions)
+        .transpose()?
+        .unwrap_or_default();
+    let admission = p
+        .member_admission
+        .as_deref()
+        .map(read::<Admission>)
+        .transpose()?;
+    let invite_role = admission
+        .and_then(|a| a.invite_role)
+        .as_deref()
+        .map(role)
+        .transpose()?
+        .unwrap_or(Role::Admin);
+    Ok(Rules {
+        permissions,
+        invite_role,
+    })
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Empty {}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct MemberRole {
+    member_id: String,
+    role: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct Removal {
+    member_id: String,
+    #[serde(default)]
+    messages: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct GroupInfo {
+    group_profile: Box<RawValue>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct GroupPreferences {
+    group_preferences: Box<RawValue>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct Announcement {
+    member_info: Box<RawValue>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct MemberInfo {
+    member_id: String,
+    member_role: String,
+    profile: Box<RawValue>,
+    v: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct MemberProfile {
+    display_name: String,
+}
+
+pub(super) fn change(env: &Packet) -> Result<(Change, bool), Error> {
+    let raw = &env.params;
+    let change = match env.event.as_str() {
+        "x.grp.info" => Change::Profile(rules(&read::<GroupInfo>(raw)?.group_profile)?),
+        "x.grp.prefs" => Change::Preferences(permissions(
+            &read::<GroupPreferences>(raw)?.group_preferences,
+        )?),
+        "x.grp.mem.new" => {
+            let member: MemberInfo = read(&read::<Announcement>(raw)?.member_info)?;
+            let profile: MemberProfile = read(&member.profile)?;
+            if profile.display_name.trim().is_empty() {
+                return Err(Error::Invalid);
+            }
+            if let Some(v) = member.v {
+                version(&v)?;
+            }
+            Change::Announce {
+                id: member_id(&member.member_id)?,
+                role: role(&member.member_role)?,
+            }
+        }
+        "x.grp.mem.role" => {
+            let p: MemberRole = read(raw)?;
+            Change::SetRole {
+                id: member_id(&p.member_id)?,
+                role: role(&p.role)?,
+            }
+        }
+        "x.grp.mem.del" => {
+            let p: Removal = read(raw)?;
+            return Ok((Change::Remove(member_id(&p.member_id)?), p.messages));
+        }
+        "x.grp.leave" => {
+            read::<Empty>(raw)?;
+            Change::Leave
+        }
+        "x.grp.del" => {
+            read::<Empty>(raw)?;
+            Change::Delete
+        }
+        _ => return Err(Error::Unsupported),
+    };
+    Ok((change, false))
+}
+
+/// This first group reader deliberately excludes quotes, asGroup, files
+/// and support scopes. Never treat a scoped event as ordinary group text.
+pub(super) fn plain(env: &Packet) -> Result<(), Error> {
+    if env.event == "x.msg.new" {
+        read::<super::super::Params<Box<RawValue>>>(&env.params)?;
+    }
+    Ok(())
+}
+
+pub(super) fn private_link(env: &Packet) -> Result<Zeroizing<String>, Error> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields, rename_all = "camelCase")]
+    struct Invitation {
+        conn_req: String,
+    }
+    let inv: Invitation = read(&env.params)?;
+    Ok(Zeroizing::new(inv.conn_req))
+}
