@@ -48,6 +48,7 @@ final class PairedConversation: NSObject, ObservableObject {
     @Published private(set) var invitationCheck = InvitationCheck()
     @Published private(set) var notice: String?
     @Published private var input = ConversationInput()
+    @Published private(set) var messageEdit: ConversationEdit?
     private var draftStore: ConversationDraft?
     private var draftTask: Task<Void, Never>?
     private var edit: UUID?
@@ -56,7 +57,8 @@ final class PairedConversation: NSObject, ObservableObject {
     var draft: String {
         get { input.text }
         set {
-            guard stage == .permission || (stage == .ready && snapshot?.phase == .active) else { return }
+            guard messageEdit == nil,
+                  stage == .permission || (stage == .ready && snapshot?.phase == .active) else { return }
             input.text = newValue
             scheduleDraftSave()
         }
@@ -179,7 +181,46 @@ final class PairedConversation: NSObject, ObservableObject {
     }
 
     var canSend: Bool {
-        stage == .ready && snapshot?.phase == .active && !busy && input.canSubmit
+        stage == .ready && snapshot?.phase == .active && !busy && (messageEdit?.canSubmit ?? input.canSubmit)
+    }
+
+    var canBeginEditing: Bool {
+        stage == .ready && snapshot?.phase == .active && !busy && !input.saving &&
+        !hasRejectedDraft && messageEdit == nil
+    }
+
+    func beginEditing(_ id: XauHistory.Message.RowID) -> Bool {
+        guard id.outgoing, foreground, canBeginEditing, let snapshot,
+              let row = snapshot.rows.first(where: { $0.rowID == id }),
+              let editing = ConversationEdit(row) else { return false }
+        messageEdit = editing
+        return true
+    }
+
+    func updateEdit(_ text: String, session: UUID) {
+        guard foreground, stage == .ready, messageEdit?.session == session,
+              messageEdit?.saving == false else { return }
+        messageEdit?.text = text
+    }
+
+    func cancelEdit(session: UUID) {
+        guard messageEdit?.session == session, messageEdit?.saving == false else { return }
+        messageEdit = nil
+    }
+
+    func saveEdit(session: UUID) {
+        guard foreground, canSend, let snapshot, messageEdit?.session == session else { return }
+        guard let command = messageEdit?.submit(in: snapshot.rows) else {
+            notice = "Verifica o tamanho da mensagem e se ainda pode ser editada."
+            return
+        }
+        let generation = token
+        Task { @MainActor in
+            guard token == generation, messageEdit?.session == session else { return }
+            let saved = await mutate(command)
+            guard token == generation, messageEdit?.session == session else { return }
+            if saved { messageEdit = nil } else { messageEdit?.failed() }
+        }
     }
 
     var validName: Bool {
@@ -211,6 +252,7 @@ final class PairedConversation: NSObject, ObservableObject {
         busy = false
         sendingIssue = false
         receivingIssue = false
+        messageEdit = nil
         if input.cancelUndispatched() || edit != nil { _ = checkpoint(input) }
         edit = nil
         draftStore = nil
@@ -359,7 +401,7 @@ final class PairedConversation: NSObject, ObservableObject {
     }
 
     func enqueue() {
-        guard canSend, foreground else { return }
+        guard messageEdit == nil, canSend, foreground else { return }
         guard input.submit() != nil else {
             notice = "Verifica o tamanho da mensagem."
             return
@@ -387,7 +429,7 @@ final class PairedConversation: NSObject, ObservableObject {
         busy = true
         defer { if self.engine === engine { busy = false } }
         notice = nil
-        let lane = command["op"] == "enqueue" ? local : outbox
+        let lane = command["op"] == "enqueue" || command["op"] == "edit" ? local : outbox
         do {
             _ = try await lane.run { try engine.perform(command) }
             guard self.engine === engine, foreground else { return true }
@@ -403,14 +445,18 @@ final class PairedConversation: NSObject, ObservableObject {
             guard self.engine === engine else { return false }
             switch error as? PairedFailure {
             case .invalid:
-                notice = command["op"] == "enqueue" ? "Verifica o tamanho da mensagem." :
-                    "Confirma o nome e o convite."
+                switch command["op"] {
+                case "edit": notice = "Verifica o tamanho da mensagem e se ainda pode ser editada."
+                case "enqueue": notice = "Verifica o tamanho da mensagem."
+                default: notice = "Confirma o nome e o convite."
+                }
             case .full:
                 notice = "A fila está cheia. Tenta novamente mais tarde."
             case .network, .blocked:
                 fail(.uncertain)
             case .refused:
-                notice = "O pedido foi recusado. Confirma o convite e o operador."
+                notice = command["op"] == "edit" ? "Não foi possível guardar a edição." :
+                    "O pedido foi recusado. Confirma o convite e o operador."
             default:
                 fail(.uncertain)
             }

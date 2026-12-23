@@ -18,6 +18,11 @@ final class XauHistory: NSObject {
         let id: Data
         let text: String
         let state: State
+        var edited = false
+        var editPending = false
+        var editableUntil: Date?
+        var previous: [String] = []
+        var previousTruncated = false
     }
 
     enum Failure: Error, Equatable {

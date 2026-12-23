@@ -1,0 +1,85 @@
+// Visual reference: XauXat 0.0.1 ChatItemInfoView. See ios/NOTICE.md.
+import SwiftUI
+
+struct MessageActionSet {
+    typealias RowID = XauHistory.Message.RowID
+    let edit: ((RowID) -> Void)?
+    let information: (RowID) -> Void
+}
+
+private struct MessageActionKey: EnvironmentKey {
+    static let defaultValue: MessageActionSet? = nil
+}
+
+extension EnvironmentValues {
+    var messageActions: MessageActionSet? {
+        get { self[MessageActionKey.self] }
+        set { self[MessageActionKey.self] = newValue }
+    }
+}
+
+struct MessageSelection: Identifiable {
+    let id = UUID()
+    let conversation: UUID
+    let row: XauHistory.Message.RowID
+}
+
+struct XauMessageInfo: View {
+    @ObservedObject var chat: PairedConversation
+    let selection: MessageSelection
+    @Environment(\.scenePhase) private var scene
+    @Environment(\.dismiss) private var dismiss
+
+    private var message: XauHistory.Message? {
+        guard scene == .active, chat.subscriptionID == selection.conversation,
+              chat.stage == .ready, let snapshot = chat.snapshot, snapshot.phase == .active else { return nil }
+        return snapshot.rows.first { $0.rowID == selection.row }
+    }
+
+    var body: some View {
+        NavigationView {
+            Group {
+                if let row = message {
+                    List {
+                        Section("Estado da mensagem") {
+                            Text(verbatim: row.status)
+                        }
+                        Section("Histórico") {
+                            version(row.displayText, label: "Atual")
+                            ForEach(row.previous.indices.reversed(), id: \.self) { index in
+                                version(row.displayText(forVersionAt: index), label: "Versão anterior")
+                            }
+                            if row.edited && row.previous.isEmpty {
+                                Text("As versões anteriores não estão disponíveis.")
+                                    .font(.footnote).foregroundColor(.secondary)
+                            } else if row.previousTruncated {
+                                Text("O histórico inclui apenas algumas versões anteriores.")
+                                    .font(.footnote).foregroundColor(.secondary)
+                            }
+                        }
+                    }
+                    .accessibilityIdentifier("message.info")
+                    .privacySensitive()
+                } else {
+                    Color(uiColor: .systemBackground).ignoresSafeArea()
+                }
+            }
+            .navigationTitle("Informação")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Fechar") { dismiss() }
+                }
+            }
+        }
+        .navigationViewStyle(.stack)
+    }
+
+    private func version(_ text: String, label: String) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Text(verbatim: label).font(.caption).foregroundColor(.secondary)
+            Text(verbatim: text).fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(.vertical, 4)
+    }
+}

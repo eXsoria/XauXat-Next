@@ -12,6 +12,7 @@ struct XauXatConversationView: View {
     @FocusState private var finding: Bool
     @State private var searching = false
     @State private var details = false
+    @State private var messageInfo: MessageSelection?
     @State private var unavailable = false
     @State private var presented = false
     @State private var query = ""
@@ -29,7 +30,7 @@ struct XauXatConversationView: View {
     }
 
     private var reading: Bool {
-        presented && !searching && !details && !unavailable && live != nil
+        presented && !searching && !details && messageInfo == nil && !unavailable && live != nil
     }
 
     var body: some View {
@@ -54,6 +55,9 @@ struct XauXatConversationView: View {
                                         composing: composing, reading: reading, dismissKeyboard: dismissKeyboard,
                                         closeSearch: clearSearch, unavailable: notImplemented)
                         .id(ObjectIdentifier(chat.bookmark))
+                        .environment(\.messageActions, MessageActionSet(
+                            edit: chat.canBeginEditing ? editMessage : nil, information: showInformation
+                        ))
                     composer
                 }
                 .background(ConversationWallpaper(scheme: scheme))
@@ -64,6 +68,9 @@ struct XauXatConversationView: View {
                 }
                 .sheet(isPresented: $details) {
                     XauConversationDetails(chat: chat, search: startSearch)
+                }
+                .sheet(item: $messageInfo) { selection in
+                    XauMessageInfo(chat: chat, selection: selection)
                 }
                 .xauUnavailable($unavailable)
             } else {
@@ -169,6 +176,7 @@ struct XauXatConversationView: View {
 
     private func clearPresentation() {
         details = false
+        messageInfo = nil
         unavailable = false
         clearSearch()
     }
@@ -204,19 +212,44 @@ struct XauXatConversationView: View {
         .background(.regularMaterial)
     }
 
-    private var composer: some View {
-        let draft = Binding<String>(get: { chat.draft }, set: { value in
-            guard live != nil else { return }
-            chat.draft = value
-        })
-        return XauConversationComposer(draft: draft, focus: $composing, canSend: chat.canSend,
-                                       submit: submit, unavailable: notImplemented)
+    private func editMessage(_ id: XauHistory.Message.RowID) {
+        guard presented, live != nil, chat.beginEditing(id) else { return }
+        if searching { clearSearch() }
+        composing = true
     }
 
-    private func submit() {
-        guard live != nil, chat.canSend else { return }
+    private func showInformation(_ id: XauHistory.Message.RowID) {
+        guard presented, live?.rows.contains(where: { $0.rowID == id }) == true else { return }
+        dismissKeyboard()
+        messageInfo = MessageSelection(conversation: chat.subscriptionID, row: id)
+    }
+
+    private var composer: some View {
+        let session = chat.messageEdit?.session
+        let draft = Binding<String>(get: {
+            guard live != nil, chat.messageEdit?.session == session else { return "" }
+            return chat.messageEdit?.text ?? chat.draft
+        }, set: { value in
+            // Delayed input from a dismissed editor must never become a new message.
+            guard live != nil, chat.messageEdit?.session == session else { return }
+            if let session { chat.updateEdit(value, session: session) }
+            else { chat.draft = value }
+        })
+        return XauConversationComposer(draft: draft, focus: $composing, canSend: chat.canSend,
+                                       submit: { submit(session: session) }, unavailable: notImplemented,
+                                       original: chat.messageEdit?.original,
+                                       cancelEdit: { if let session { chat.cancelEdit(session: session) } })
+            // Replace the editor as well as its binding. Undo and marked
+            // text must not cross from an edit to the restored draft.
+            .id(session)
+            .disabled(chat.messageEdit?.saving == true)
+    }
+
+    private func submit(session: UUID?) {
+        guard live != nil, chat.messageEdit?.session == session, chat.canSend else { return }
         if searching { clearSearch() }
-        chat.enqueue()
+        if let session { chat.saveEdit(session: session) }
+        else { chat.enqueue() }
     }
 }
 
@@ -264,9 +297,9 @@ private struct ConversationHistory: View {
     }
 
     private func openResult(_ id: XauHistory.Message.RowID) {
-        guard chat.bookmark === bookmark, chat.stage == .ready, chat.snapshot?.phase == .active,
-              chat.snapshot?.rows.contains(where: { $0.rowID == id }) == true else { return }
-        bookmark.record(id, atEnd: false, covered: false)
+        guard chat.bookmark === bookmark, chat.stage == .ready,
+              let snapshot = chat.snapshot, snapshot.phase == .active,
+              bookmark.openResult(id, in: snapshot.rows, query: query) else { return }
         navigation = UUID()
         closeSearch()
     }
@@ -294,7 +327,7 @@ private struct ConversationTimeline: View {
          openResult: ((XauHistory.Message.RowID) -> Void)? = nil,
          unavailable: @escaping () -> Void) {
         self.tail = tail
-        let matches = ConversationWindow.matches(rows, query: query, text: \.text)
+        let matches = ConversationWindow.matches(rows, query: query)
         self.matches = matches
         self.query = query
         self.composing = composing
@@ -438,12 +471,21 @@ private struct ConversationTimeline: View {
 
     private func bubble(_ message: XauHistory.Message) -> some View {
         VStack(alignment: .trailing, spacing: 3) {
-            Text(verbatim: message.text).fixedSize(horizontal: false, vertical: true)
-            if message.state != .received {
-                Text(verbatim: message.status).font(.caption2).foregroundColor(.secondary)
+            Text(verbatim: message.displayText).fixedSize(horizontal: false, vertical: true)
+            if message.edited || message.state != .received {
+                HStack(spacing: 4) {
+                    if message.edited {
+                        Image(systemName: "pencil").accessibilityLabel("Editada")
+                    }
+                    if message.state != .received {
+                        Text(verbatim: message.status)
+                    }
+                }
+                .font(.caption2).foregroundColor(.secondary)
             }
         }
-        .modifier(ChatBubbleStyle(outgoing: message.state != .received, unavailable: unavailable))
+        .modifier(ChatBubbleStyle(outgoing: message.state != .received, unavailable: unavailable,
+                                  rowID: message.rowID, editable: message.canEdit()))
         .accessibilityIdentifier("message.bubble")
     }
 }
@@ -479,8 +521,21 @@ struct ConversationWallpaper: View {
 
 struct ChatBubbleStyle: ViewModifier {
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.messageActions) private var actions
     let outgoing: Bool
     let unavailable: () -> Void
+    var rowID: XauHistory.Message.RowID?
+    var editable = false
+
+    private var editAction: (() -> Void)? {
+        guard editable, let rowID, let edit = actions?.edit else { return nil }
+        return { edit(rowID) }
+    }
+
+    private var information: () -> Void {
+        guard let rowID, let actions else { return unavailable }
+        return { actions.information(rowID) }
+    }
 
     func body(content: Content) -> some View {
         let fill = bubbleColor(outgoing: outgoing)
@@ -496,7 +551,10 @@ struct ChatBubbleStyle: ViewModifier {
                     .scaleEffect(x: outgoing ? 1 : -1, y: 1)
                     .offset(x: outgoing ? 5 : -5)
             }
-            .contextMenu { XauMessageActions(outgoing: outgoing, unavailable: unavailable) }
+            .contextMenu {
+                XauMessageActions(outgoing: outgoing, unavailable: unavailable, edit: editAction,
+                                  information: information)
+            }
             .padding(outgoing ? .leading : .trailing, 46)
             .frame(maxWidth: .infinity, alignment: outgoing ? .trailing : .leading)
             .accessibilityElement(children: .combine)

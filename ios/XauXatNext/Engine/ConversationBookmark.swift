@@ -1,5 +1,11 @@
 import Foundation
 
+extension ConversationWindow {
+    static func matches(_ rows: [XauHistory.Message], query: String) -> [XauHistory.Message] {
+        matches(rows, query: query, text: \.displayText)
+    }
+}
+
 /// One per unlocked chat. Keeps only a direction-scoped ID, never message
 /// text, an index into an old snapshot, or the user's search query.
 final class ConversationBookmark {
@@ -13,6 +19,15 @@ final class ConversationBookmark {
         } else if let top {
             first = top
         }
+    }
+
+    // A received edit can change the visible text between rendering a hit
+    // and tapping it. Recheck the latest snapshot before moving the bookmark.
+    func openResult(_ id: Row.RowID, in rows: [Row], query: String) -> Bool {
+        guard !query.isEmpty, ConversationWindow.matches(rows, query: query).contains(where: { $0.rowID == id })
+        else { return false }
+        record(id, atEnd: false, covered: false)
+        return true
     }
 
     func opening(in rows: [Row], unread: Int) -> Int? {

@@ -37,6 +37,16 @@ Como na abertura do ChatView da 0.0.1 (revisão b69f3e3b), ao entrar com mensage
 
 Ensaiar com mais de 48 mensagens sintéticas. Tocar num resultado de pesquisa da primeira página, voltar à lista e reabrir a conversa. Confirmar que se vê o contexto da mensagem escolhida. Cancelar uma nova pesquisa sem escolher um resultado deve conservar a posição. Receber mais mensagens sem saltar para o fim, verificar o contador no botão de descida e tocar nesse botão. Confirmar que o fim visível limpa o contador. Os [testes da posição de leitura](HistoryTests/ConversationBookmarkTests.swift) cobrem páginas, direções, alterações ao histórico, geometria e bloqueio. Não simulam os gestos de um iPhone.
 
+## Editar mensagens de texto
+
+Em conversas individuais, manter premida uma mensagem própria e escolher **Editar**. O compositor mostra a mensagem original. A cruz cancela a edição e o visto confirma a alteração. O rascunho de uma nova mensagem fica separado e volta ao compositor quando a edição termina. Trancar a app descarta a edição em curso. Uma edição já guardada na fila sobrevive ao reinício.
+
+Como na 0.0.1, a janela de edição dura 24 horas desde a criação. O Next exige também que o servidor tenha aceite o original e que não exista outra edição por enviar dessa mensagem. Mensagens antigas sem data local de criação continuam legíveis e não ganham um prazo novo na atualização.
+
+O lápis identifica uma mensagem editada. **Informação → Histórico** mostra a versão atual e as anteriores disponíveis, da mais recente para a mais antiga. Se o motor tiver limitado o histórico, a app assinala a falta de versões. O estado **A enviar edição…** refere-se à alteração em curso. Após a aceitação pelo servidor, o estado de entrega volta a descrever a mensagem original. As edições não recebem um recibo próprio.
+
+Para verificar P04 e P05 (#19), deixar um rascunho, editar uma mensagem anterior e cancelar. Confirmar que o rascunho se manteve. Repetir sem rede, confirmar, trancar e reabrir. Voltar a ligar e verificar no outro iPhone a mesma linha atualizada, sem duplicação. Editar no sentido inverso e consultar o histórico nos dois aparelhos. Repetir na pesquisa e com uma mensagem recebida, que não deve oferecer **Editar**. Os [testes do compositor](HistoryTests/ConversationEditTests.swift) cobrem permissões, validade, reenvio após falha local e versões incompletas.
+
 ## Vários contactos
 
 1. Com uma conversa ativa, ler um segundo convite privado. Verificar os dois contactos em Conversas e Contactos. A pesquisa por nome deve abrir a conversa escolhida.
