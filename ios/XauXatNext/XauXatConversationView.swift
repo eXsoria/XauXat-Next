@@ -16,6 +16,7 @@ struct XauXatConversationView: View {
     @State private var searching = false
     @State private var details = false
     @State private var messageInfo: MessageSelection?
+    @State private var forwarding: ForwardSelection?
     @State private var sharing: MessageShare?
     @State private var deletion: PendingErasure?
     @State private var timedPrompt: ConversationTimed.Selection?
@@ -38,7 +39,7 @@ struct XauXatConversationView: View {
     }
 
     private var reading: Bool {
-        presented && !searching && !details && messageInfo == nil && sharing == nil &&
+        presented && !searching && !details && messageInfo == nil && forwarding == nil && sharing == nil &&
         deletion == nil && !unavailable && !attaching && timedPrompt == nil && customTime == nil && live != nil
     }
 
@@ -71,7 +72,8 @@ struct XauXatConversationView: View {
                         .id(ObjectIdentifier(chat.bookmark))
                         .environment(\.messageActions, messageActions(for: chat.bookmark))
                         .modifier(MessageExportHost(chat: chat, sharing: $sharing,
-                                                    enabled: !details && messageInfo == nil && deletion == nil && !unavailable))
+                                                    enabled: !details && messageInfo == nil && forwarding == nil &&
+                                                        deletion == nil && !unavailable))
                     if snapshot.phase == .blocked {
                         blockedFooter(pending: snapshot.revocationPending == true)
                     } else {
@@ -90,6 +92,9 @@ struct XauXatConversationView: View {
                 }
                 .sheet(item: $messageInfo) { selection in
                     XauMessageInfo(chat: chat, selection: selection)
+                }
+                .sheet(item: $forwarding) { selection in
+                    XauForwardText(chat: chat, selection: selection)
                 }
                 .confirmationDialog("Eliminar mensagem?", isPresented: deleting, titleVisibility: .visible,
                                     presenting: deletion) { request in
@@ -141,6 +146,7 @@ struct XauXatConversationView: View {
             presented = false
             alias = ContactAlias.Editor()
             deletion = nil
+            forwarding = nil
             clearTimedPresentation()
             if chat.isConversationLocked { clearPresentation() }
             chat.closeMessages(for: route)
@@ -291,6 +297,7 @@ struct XauXatConversationView: View {
         details = false
         alias = ContactAlias.Editor()
         messageInfo = nil
+        forwarding = nil
         sharing?.cancel()
         sharing = nil
         deletion = nil
@@ -358,6 +365,14 @@ struct XauXatConversationView: View {
 
     private func messageActions(for bookmark: ConversationBookmark) -> MessageActionSet {
         let canSelect = chat.canSelectMessage
+        func forward(_ selection: ConversationExport) {
+            guard presented, !details, messageInfo == nil, !unavailable, forwarding == nil,
+                  sharing == nil, deletion == nil, chat.canSelectMessage, !chat.isConversationLocked,
+                  chat.bookmark === bookmark, let rows = live?.rows,
+                  selection.forward(in: rows) != nil else { return }
+            dismissKeyboard()
+            forwarding = ForwardSelection(bookmark: bookmark, message: selection)
+        }
         func erase(_ selection: ConversationErasure) {
             guard presented, chat.bookmark === bookmark, chat.canEraseMessage, !details,
                   messageInfo == nil, !unavailable, sharing == nil, deletion == nil,
@@ -383,6 +398,7 @@ struct XauXatConversationView: View {
         }
         return MessageActionSet(
             reply: canSelect ? replyTo : nil,
+            forward: canSelect && !chat.isConversationLocked && chat.snapshot?.confirmationPending == false ? forward : nil,
             edit: canSelect ? editMessage : nil, information: showInformation,
             react: canSelect ? react : nil,
             erase: chat.canEraseMessage ? erase : nil,
@@ -720,6 +736,10 @@ private struct ConversationTimeline: View {
     private func ordinaryBubble(_ message: XauHistory.Message) -> some View {
         let id = message.rowID
         return VStack(alignment: .leading, spacing: 5) {
+            if message.forwarded {
+                Label("Reencaminhada", systemImage: "arrowshape.turn.up.forward")
+                    .font(.caption.italic()).foregroundColor(.secondary)
+            }
             if let quote = message.quote {
                 XauQuotedText(quote: quote, open: { openQuote(id, $0) })
             }
@@ -812,6 +832,11 @@ struct ChatBubbleStyle: ViewModifier {
         return { reply(rowID) }
     }
 
+    private var forwardAction: (() -> Void)? {
+        guard replyable, let export, let forward = actions?.forward else { return nil }
+        return { forward(export) }
+    }
+
     private var editAction: (() -> Void)? {
         guard editable, let rowID, let edit = actions?.edit else { return nil }
         return { edit(rowID) }
@@ -843,6 +868,7 @@ struct ChatBubbleStyle: ViewModifier {
                             .accessibilityIdentifier("message.erase")
                     } else {
                         XauMessageActions(outgoing: outgoing, unavailable: unavailable, reply: replyAction,
+                                          forward: forwardAction,
                                           edit: editAction, information: information, export: export,
                                           selection: selection, react: actions?.react, erase: eraseAction)
                     }

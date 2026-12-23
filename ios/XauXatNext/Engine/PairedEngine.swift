@@ -179,6 +179,7 @@ struct PairedSnapshot: Sendable {
             let previous: [String]?
             let previous_truncated: Bool?
             let quote: ConversationQuote.Reference?
+            let forwarded: Bool?
             let created_at: UInt64?
             let reactions: [ConversationReactions.Wire]?
             let can_react: Bool?
@@ -307,6 +308,7 @@ struct PairedSnapshot: Sendable {
                 editableUntil: row.editable_until.map { Date(timeIntervalSince1970: TimeInterval($0)) },
                 previous: row.previous ?? [], previousTruncated: row.previous_truncated ?? false,
                 quote: row.quote.map { ConversationQuote($0, earlier: earlier) },
+                forwarded: row.forwarded == true,
                 createdAt: XauHistory.Message.creationTime(row.created_at),
                 disconnected: raw.phase == .blocked
             )
@@ -318,6 +320,7 @@ struct PairedSnapshot: Sendable {
             }
             guard earlier[message.rowID] == nil,
                   state != .received || message.editableUntil == nil,
+                  !message.forwarded || (message.quote == nil && message.editableUntil == nil && !message.edited),
                   !message.editPending || (message.edited && message.acceptedOriginal),
                   message.edited || (message.previous.isEmpty && !message.previousTruncated),
                   message.previous.allSatisfy({ !$0.isEmpty && $0.utf8.count <= 16_384 }) else {
@@ -477,6 +480,16 @@ final class PairedEngine: Sendable {
         // Commands without an output body.
         var bytes = Data(count: 1)
         return try call(request, output: &bytes)
+    }
+
+    // Keep source handles private to the engine. A forward may also
+    // expire unrelated timed messages while opening the source history.
+    func forward(_ request: [String: String], from origin: PairedEngine) throws {
+        guard request["op"] == "forward", request["source"] == nil else { throw PairedFailure.invalid }
+        var command = request
+        command["source"] = String(origin.handle)
+        guard try perform(command) == 0 else { throw PairedFailure.uncertain }
+        if origin !== self { try origin.protectCurrent() }
     }
 
     func reveal(_ id: XauHistory.Message.RowID) throws -> String {
