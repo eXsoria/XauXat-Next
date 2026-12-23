@@ -23,7 +23,6 @@ struct XauVoiceSettings: View {
     @AppStorage(XauVoiceEffect.presetKey) private var preset = XauVoiceEffect.veil.rawValue
     @AppStorage(XauVoiceEffect.backgroundKey) private var background = "off"
     @StateObject private var sample = XauVoiceCapture()
-    @State private var unavailable = false
 
     private var effect: XauVoiceEffect {
         .selection(enabled: enabled, preset: preset, background: background, plus: XauVoiceEffect.plus)
@@ -43,22 +42,27 @@ struct XauVoiceSettings: View {
                                     else { Text(verbatim: option.name) }
                                 }
                             }
-                            Button("Stealth") { unavailable = true }
                         } label: {
                             row("Filtro de voz", XauVoiceEffect(rawValue: preset)?.name ?? "Indisponível")
                         }
                         .accessibilityIdentifier("voice.note.preset")
                         Menu {
-                            Button("Desligado") { background = "off" }
-                            Button("Chuva") { unavailable = true }
-                            Button("Exterior") { unavailable = true }
+                            ForEach(XauVoiceAmbience.allCases, id: \.rawValue) { option in
+                                Button { background = option.rawValue } label: {
+                                    if background == option.rawValue { Label(option.title, systemImage: "checkmark") }
+                                    else { Text(verbatim: option.title) }
+                                }
+                            }
                         } label: {
-                            row("Som de fundo", background == "off" ? "Desligado" : "Indisponível")
+                            row("Som de fundo", XauVoiceAmbience(rawValue: background)?.title ?? "Indisponível")
                         }
+                        .accessibilityIdentifier("voice.note.ambience")
                     }
                 } footer: {
                     if effect == .unavailable {
-                        Text("Escolhe um filtro disponível e desliga o som de fundo para continuar.")
+                        Text("Escolhe um filtro e um som de fundo disponíveis para continuar.")
+                    } else if effect.usesModel {
+                        Text("O Stealth transforma a voz neste iPhone. Podes ouvir o resultado antes de enviar.")
                     }
                 }
                 .disabled(sample.gesture.active)
@@ -74,7 +78,6 @@ struct XauVoiceSettings: View {
         }
         .navigationViewStyle(.stack)
         .privacySensitive()
-        .xauUnavailable($unavailable)
         .onChange(of: effect) { _ in
             if !enabled || effect == .unavailable { sample.discard() }
             else { sample.updateEffect() }

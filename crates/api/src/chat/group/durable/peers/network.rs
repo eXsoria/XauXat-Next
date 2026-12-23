@@ -220,7 +220,12 @@ impl State {
                 keys.quota = Some(delivery.id);
                 return Ok(BrokerResult::Quota);
             }
-            QueueBody::Confirmation(bytes) if matches!(bytes.len(), JOIN_BYTES | CONFIRM_BYTES) => {
+            QueueBody::Confirmation(bytes)
+                if matches!(
+                    (link.classic, bytes.len()),
+                    (true, classic_group::CONFIRM_BYTES) | (false, JOIN_BYTES | CONFIRM_BYTES)
+                ) =>
+            {
                 bytes
             }
             QueueBody::Message(bytes) if bytes.len() == PACKET_BYTES => bytes,

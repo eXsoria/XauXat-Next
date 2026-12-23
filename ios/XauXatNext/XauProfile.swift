@@ -16,6 +16,7 @@ final class XauProfile: ObservableObject {
     @Published private(set) var pinStatus: PINStatus = .ready
     @Published private var biometricID: UUID?
     @Published private(set) var hasAlternate = false
+    @Published private(set) var duressEnabled = false
     @Published private(set) var alternatePaused = false
     @Published private(set) var alternateStatus: PINStatus = .ready
     @Published private(set) var identityCount = 0
@@ -24,7 +25,7 @@ final class XauProfile: ObservableObject {
     @Published private(set) var transferPending = false
     var isProtectedIdentity: Bool { settingsSession?.grant != nil }
     var identityGeneration: UUID { generation }
-    var allowsExternalInbox: Bool { settingsSession?.scope == .primary && !isProtectedIdentity }
+    var allowsExternalInbox: Bool { settingsSession?.scope == .primary && !isProtectedIdentity && !duressEnabled }
     var isAlternate: Bool { settingsSession?.scope == .alternate }
     var canCreateAlternate: Bool {
         settingsSession?.scope == .primary && !hasAlternate && !biometricsEnabled
@@ -91,6 +92,7 @@ final class XauProfile: ObservableObject {
         pending = nil
         settingsSession = nil
         hasAlternate = false
+        duressEnabled = false
         savedTransfer = nil
         identityCount = 0
         alternatePaused = false
@@ -197,7 +199,8 @@ final class XauProfile: ObservableObject {
                     session = try await store.biometricUnlock(biometric, using: prompt)
                     guard foreground() else { return }
                 } else {
-                    session = try await store.unlock(pin)
+                    guard foreground(), !Task.isCancelled else { return }
+                    session = try await store.unlock(pin, appUnlock: credentialPermit)
                 }
             case .approve:
                 guard let pending, agreed, let requested else { return }
@@ -250,6 +253,7 @@ final class XauProfile: ObservableObject {
         approval = session.user.approval
         settingsSession = session
         hasAlternate = session.paired
+        duressEnabled = session.duressEnabled
         alternatePaused = session.paused
         identityCount = session.identities?.visible.count ?? 1
         archive = session.user.archive ?? ConversationArchive()
@@ -607,6 +611,7 @@ extension XauProfile {
     }
 
     func transfer(owner: UUID, pin: String, code: UUID, directory: XauConversations) async throws {
+        guard !duressEnabled else { throw XauBackupIssue.duress }
         guard allowsExternalInbox, foreground(), slotID == owner, !busy,
               !alternatePaused, let session = settingsSession else { throw XauBackupIssue.unavailable }
         let current = generation
@@ -692,6 +697,7 @@ private extension ProfileStore {
         try permit.check()
         guard account == "primary", verified.scope == .primary, verified.grant == nil,
               var original = try accounts(), original.transfer == nil else { throw XauBackupIssue.unavailable }
+        guard original.duress == nil, original.retirement == nil else { throw XauBackupIssue.duress }
         guard !original.paused else { throw XauBackupIssue.pause }
         var copy = try latest(verified)
         try copy.user.prepareTransfer()
@@ -787,6 +793,152 @@ private extension ProfileStore {
     }
 }
 
+extension XauProfile {
+    /// Settings must prove the current primary PIN. Enabling or replacing
+    /// also requires the alternate PIN and two matching new PIN entries.
+    func setDuress(owner: UUID, primary: String, alternate: String, code: String?,
+                   confirmation: String, acknowledged: Bool) async -> String? {
+        typealias Issue = XauDuressCredential.Failure
+        guard acknowledged, !busy, foreground(), settingsSession?.scope == .primary,
+              owner == slotID, name != nil, !Task.isCancelled else { return Issue.unavailable.message }
+        if let code {
+            guard code == confirmation, code.utf8.count == 6 else { return "Os PINs de coação não coincidem." }
+            guard hasAlternate, !alternatePaused else { return Issue.alternate.message }
+        } else if !duressEnabled { return Issue.unavailable.message }
+        let current = generation
+        do {
+            let main = try await authenticateOwner(primary, owner: owner)
+            guard current == generation, !busy, foreground(), !Task.isCancelled else {
+                return Issue.unavailable.message
+            }
+            busy = true
+            defer { busy = false }
+            let result = try await store.setDuress(owner: main, alternate: alternate, code: code,
+                                                   permit: credentialPermit)
+            guard generation == current else { return nil }
+            pinChange = nil
+            duressEnabled = result
+            settingsSession?.duressEnabled = result
+            alternateStatus = .ready
+            return nil
+        } catch ConversationLock.Issue.denied(let status) {
+            return status.message ?? Issue.unavailable.message
+        } catch ProfileIssue.denied(let status) {
+            return "PIN de disfarce. " + (status.message ?? Issue.unavailable.message)
+        } catch {
+            return (error as? Issue)?.message ?? Issue.unavailable.message
+        }
+    }
+}
+
+private extension ProfileStore {
+    typealias Emergency = XauDuressCredential
+
+    func setDuress(owner: Session, alternate: String, code: String?, permit: ProfilePermit) throws -> Bool {
+        var stored = try managementState(owner, permit: permit)
+        guard stored.transfer == nil, stored.retirement == nil, !stored.paused else {
+            throw Emergency.Failure.unavailable
+        }
+        guard let code else {
+            guard stored.duress != nil else { throw Emergency.Failure.unavailable }
+            stored.duress = nil
+            try permit.check()
+            try Task.checkCancellation()
+            try saveAccounts(stored)
+            return false
+        }
+        guard XauPlusAccess.current.isAuthorized(for: .duressPIN) else { throw Emergency.Failure.plus }
+        let main = try latest(owner)
+        guard main.grant == nil, main.identities?.hasProtected != true else { throw Emergency.Failure.protected }
+        let profiles = main.identities?.visible ?? [main.entry]
+        guard profiles.allSatisfy({ $0.user.sharing != true && ($0.user.notifications?.mode ?? .off) == .off })
+        else { throw Emergency.Failure.services }
+        let other = try confirmAlternate(alternate, owner: main, permit: permit)
+        stored = try managementState(main, permit: permit)
+        let ids = profiles.map(\.id)
+        guard Set(ids).isDisjoint(with: other.identities?.ids ?? [other.user.slotID]) else {
+            throw Emergency.Failure.unavailable
+        }
+        guard try Self.derive(code, salt: main.login.salt) != main.login.key,
+              try Self.derive(code, salt: other.login.salt) != other.login.key else {
+            throw Emergency.Failure.identical
+        }
+        // Prepare the empty alternate now, while the actual alternate PIN
+        // is available. It receives a new salt, key and independent owner.
+        let salt = Emergency.salt()
+        let empty = Session(user: UserProfile(slotID: UUID(), name: other.user.name, approval: other.user.approval),
+                            key: try Self.derive(alternate, salt: salt), salt: salt, scope: .alternate, paired: true)
+        let emptyItem = try record(empty)
+        let checked = try open(emptyItem, key: empty.key, scope: .alternate, paired: true)
+        guard checked.user.slotID == empty.user.slotID else { throw Emergency.Failure.unavailable }
+        var recovery = Emergency(owners: ids, alternateKey: other.login.key.withUnsafeBytes { Data($0) },
+                                 replacement: empty.user.slotID, empty: emptyItem)
+        defer { recovery.alternateKey.resetBytes(in: 0..<recovery.alternateKey.count) }
+        let gateSalt = Emergency.salt()
+        let key = try Self.derive(code, salt: gateSalt)
+        let gate = try recovery.seal(using: key, salt: gateSalt, in: stored)
+        guard let proof = try Emergency.open(gate, using: key, in: stored),
+              proof.owners == ids, proof.empty == emptyItem,
+              SymmetricKey(data: proof.alternateKey) == other.login.key,
+              try accounts() == stored else { throw Emergency.Failure.unavailable }
+        stored.duress = gate
+        try permit.check()
+        try Task.checkCancellation()
+        try saveAccounts(stored)
+        return true
+    }
+
+    // Called only after a normal, foreground app-unlock challenge and a
+    // durable PIN reservation. Ordinary PINs always have priority.
+    func promote(_ pin: String, gate: ProfileAccounts.Duress, stored: ProfileAccounts, failure: PINStatus,
+                 permit: ProfilePermit) throws -> Session {
+        try permit.check()
+        guard let other = stored.alternate, stored.duress == gate else { throw ProfileIssue.storage }
+        let gateKey = try Self.derive(pin, salt: gate.salt)
+        guard var recovery = try Emergency.open(gate, using: gateKey, in: stored) else {
+            throw ProfileIssue.denied(failure)
+        }
+        defer { recovery.alternateKey.resetBytes(in: 0..<recovery.alternateKey.count) }
+        // Read today's alternate record, including edits and new identities
+        // made since setup. Do not copy a stale snapshot of the alternate.
+        var next = try open(other, key: SymmetricKey(data: recovery.alternateKey),
+                            scope: .alternate, paired: true)
+        let pending = ProfileAccounts.Retirement(owners: recovery.owners,
+                                                preserved: next.identities?.ids ?? [next.user.slotID],
+                                                replacement: recovery.replacement)
+        guard pending.valid else { throw ProfileIssue.storage }
+        let salt = Emergency.salt()
+        let key = try Self.derive(pin, salt: salt)
+        next.changedLogin = .init(key: key, salt: salt)
+        next.scope = .primary
+        let promoted = try record(next)
+        let verified = try open(promoted, key: key, scope: .primary, paired: true)
+        guard next.user.slotID == verified.user.slotID, next.key == verified.key,
+              next.salt == verified.salt, next.identities?.ids == verified.identities?.ids,
+              try accounts() == stored else { throw ProfileIssue.storage }
+        var result = ProfileAccounts(primary: promoted, alternate: recovery.empty)
+        result.retirement = pending
+        try permit.check()
+        try Task.checkCancellation()
+        // A single Keychain update retires the old login, sets up both
+        // working replacements and disarms the one-shot credential.
+        try saveAccounts(result)
+        try completeRetirement(&result)
+        try saveAccounts(result)
+        return verified
+    }
+
+    func completeRetirement(_ stored: inout ProfileAccounts) throws {
+        guard let pending = stored.retirement, pending.valid, stored.duress == nil else {
+            throw ProfileIssue.storage
+        }
+        // Test accounts are never allowed to mutate the application's
+        // actual conversation, vault or settings stores.
+        if account == "primary" { try XauRetiredProfile.remove(pending) }
+        stored.retirement = nil
+    }
+}
+
 struct Approval: Codable, Equatable, Sendable {
     let version: String
     let build: String
@@ -850,6 +1002,7 @@ private struct Session: Sendable {
     var paired = false
     var paused = false
     var transferred: XauBackupReceipt?
+    var duressEnabled = false
     var identities: ProfileIdentities?
     var grant: ProfileIdentities.Grant?
     var entry: RotatedProfile {
@@ -1081,7 +1234,7 @@ private actor ProfileStore {
     }
 
     func unlock(_ pin: String, for target: ProfileAccounts.Scope? = nil, managing: Bool = false,
-                grant: ProfileIdentities.Grant? = nil) throws -> Session {
+                grant: ProfileIdentities.Grant? = nil, appUnlock: ProfilePermit? = nil) throws -> Session {
         guard grant == nil || target != nil else { throw ProfileIssue.storage }
         guard let original = try accounts(), target != .alternate || (original.paired && (!original.paused || managing)) else {
             throw ProfileIssue.storage
@@ -1106,10 +1259,21 @@ private actor ProfileStore {
                 match = session
             } catch ProfileIssue.denied { continue }
         }
+        if let appUnlock, let gate = stored.emergencyCredential(for: target, explicitUnlock: true, matched: match != nil) {
+            return try promote(pin, gate: gate, stored: stored, failure: failure, permit: appUnlock)
+        }
         guard var match else { throw ProfileIssue.denied(failure) }
         guard try accounts() == stored else { throw ProfileIssue.storage }
         previous.succeeded(match.scope)
+        if previous.retirement != nil {
+            guard target == nil, let appUnlock else { throw ProfileIssue.storage }
+            // A cleanup error must not charge an authenticated PIN attempt.
+            try saveAccounts(previous)
+            try appUnlock.check()
+            try completeRetirement(&previous)
+        }
         try saveAccounts(previous)
+        match.duressEnabled = match.scope == .primary && previous.duress != nil
         if match.scope == .primary, let receipt = stored.transfer {
             guard target == nil else { throw ProfileIssue.storage }
             match.transferred = receipt
@@ -1150,6 +1314,7 @@ private actor ProfileStore {
     func manageAlternate(_ action: XauProfile.AlternateChange, owner: Session,
                          other: Session?, permit: ProfilePermit) throws -> Bool {
         var stored = try managementState(owner, permit: permit)
+        guard stored.duress == nil else { throw ProfileIssue.storage }
         switch action {
         case .pause:
             guard !stored.paused else { throw ProfileIssue.storage }
@@ -1177,7 +1342,7 @@ private actor ProfileStore {
     func changePIN(_ verified: Session, to pin: String, using prompt: (any AppBiometricRequest)?,
                    permit: ProfilePermit) throws -> Session {
         try permit.check()
-        guard verified.scope == .primary, let current = try accounts(),
+        guard verified.scope == .primary, let current = try accounts(), current.duress == nil,
               current.primary.lock.biometric == verified.biometric else {
             throw ProfileIssue.storage
         }
@@ -1266,8 +1431,9 @@ private actor ProfileStore {
               current.lock.attempts == 0 else {
             throw ProfileIssue.storage
         }
-        let session = try open(current, key: authenticated.login.key, scope: authenticated.scope,
+        var session = try open(current, key: authenticated.login.key, scope: authenticated.scope,
                                paired: all.paired, paused: all.paused, grant: authenticated.grant)
+        session.duressEnabled = session.scope == .primary && all.duress != nil
         guard session.user.slotID == authenticated.user.slotID,
               session.salt == authenticated.salt, session.key == authenticated.key else {
             throw ProfileIssue.storage
@@ -1301,6 +1467,9 @@ private actor ProfileStore {
         try Task.checkCancellation()
         let current = try latest(authenticated)
         var profiles = current.identities ?? ProfileIdentities(first: current.entry)
+        if current.duressEnabled {
+            guard case .select = choice else { throw XauIdentityIssue.duress }
+        }
         guard choice.permitted(visible: profiles.ids, access: .current) else {
             throw XauIdentityIssue.unavailable
         }
@@ -1332,7 +1501,7 @@ private actor ProfileStore {
         let entry = try profiles.item(grant)
         let next = Session(user: entry.user, key: entry.key, salt: entry.dataSalt, biometric: current.biometric,
                            changedLogin: current.login, scope: current.scope, paired: current.paired,
-                           paused: current.paused, identities: profiles, grant: grant)
+                           paused: current.paused, duressEnabled: current.duressEnabled, identities: profiles, grant: grant)
         if persist {
             let updated = try record(next)
             let verified = try open(updated, key: current.login.key, scope: current.scope,
@@ -1367,6 +1536,7 @@ private actor ProfileStore {
 
     func updatePush(_ session: Session, to intent: XauPushIntent, permit: ProfilePermit) throws -> Session {
         var next = try latest(session)
+        guard !next.duressEnabled || intent.mode == .off else { throw XauIdentityIssue.duress }
         guard next.scope == .primary, next.grant == nil, next.user.notifications == session.user.notifications else {
             throw ProfileIssue.storage
         }
@@ -1381,6 +1551,7 @@ private actor ProfileStore {
     func configureSharing(_ session: Session, enabled: Bool, existing: XauShareInbox?,
                           permit: ProfilePermit) throws -> XauShareInbox? {
         var next = try latest(session)
+        guard !next.duressEnabled || !enabled else { throw XauIdentityIssue.duress }
         guard next.scope == .primary, next.grant == nil, next.user.sharing == session.user.sharing else {
             throw ProfileIssue.storage
         }

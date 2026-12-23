@@ -79,6 +79,9 @@ impl MemberSelection {
     }
 
     pub(crate) fn for_member(view: &Overview, target: MemberId) -> Option<Self> {
+        if view.classic {
+            return None;
+        }
         Self::new(&view.roster, view.departure, target)
     }
 
@@ -110,7 +113,7 @@ impl Thread {
         self.write(|s, _| {
             let group = &s.session.roster;
             let target = choice.target;
-            if MemberSelection::new(group, s.departure_selection(), target) != Some(choice) {
+            if s.peers.classic() || MemberSelection::new(group, s.departure_selection(), target) != Some(choice) {
                 return Err(Failure::Stale);
             }
             match action {

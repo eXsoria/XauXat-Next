@@ -2,7 +2,7 @@ use super::*;
 
 type Cipher = AesGcm<Aes256, U16>;
 
-fn encrypt(key: &Key, iv: &[u8], ad: &[u8], msg: &[u8], size: usize) -> Result<Vec<u8>> {
+pub(super) fn encrypt(key: &Key, iv: &[u8], ad: &[u8], msg: &[u8], size: usize) -> Result<Vec<u8>> {
     if msg.len() > size - 2 {
         return Err(Error::TooLarge);
     }
@@ -24,7 +24,7 @@ fn encrypt(key: &Key, iv: &[u8], ad: &[u8], msg: &[u8], size: usize) -> Result<V
     Ok(output)
 }
 
-fn decrypt(key: &Key, iv: &[u8], ad: &[u8], encrypted: &[u8]) -> Result<Vec<u8>> {
+pub(super) fn decrypt(key: &Key, iv: &[u8], ad: &[u8], encrypted: &[u8]) -> Result<Vec<u8>> {
     if encrypted.len() < 18 {
         return Err(Error::Invalid);
     }

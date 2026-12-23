@@ -155,8 +155,9 @@ impl State {
         let json = Body::Message.decode(body).map_err(Error::from)?;
         let packet = wire::envelope(&json)?;
         // A poll started before the user confirmed departure cannot
-        // admit a new peer into the already sealed recipient set.
-        if self.outbox.sealed()
+        // admit a new peer into the already sealed recipient set. The
+        // first classic profile admits only the inviting owner.
+        if (self.outbox.sealed() || incoming.classic)
             && matches!(
                 packet.event.as_str(),
                 "x.grp.mem.new" | "x.grp.mem.intro" | "x.grp.mem.inv" | "x.grp.mem.fwd"
