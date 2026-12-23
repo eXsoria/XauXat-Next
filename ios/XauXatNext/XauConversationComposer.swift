@@ -23,6 +23,7 @@ struct XauConversationComposer: View {
     var transfers: XauFileTransfers?
     var sendExpression: ((XauPickedAttachment) async throws -> Void)? = nil
     var allowSounds = true
+    var allowLargeDocuments = false
     var covering: (Bool) -> Void = { _ in }
     var pickAttachment: (([XauPickedAttachment]) -> Void)? = nil
     var sendVoice: ((XauPickedAttachment) async throws -> Void)? = nil
@@ -147,7 +148,8 @@ struct XauConversationComposer: View {
         .disabled(selection != nil)
         .overlay {
             if let request = selection {
-                XauAttachmentPicker(source: request.source, multiple: pickerReply == nil) { files in
+                XauAttachmentPicker(source: request.source, multiple: pickerReply == nil,
+                                    largeDocuments: allowLargeDocuments) { files in
                     guard selection?.id == request.id else { return }
                     selection = nil
                     guard !files.isEmpty, canPick, pickerReply == replySession else { return }

@@ -5,6 +5,59 @@ import XCTest
 @testable import XauXatNext
 
 final class PickedAttachmentTests: XCTestCase {
+    func testLargeDirectDocumentRetriesImmutableSelectionAndExportsOnlyCompleteFiles() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".bin")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try Data([0x19]).write(to: url)
+        let handle = try FileHandle(forWritingTo: url)
+        let size = XauPickedAttachment.maxBytes + 1
+        try handle.seek(toOffset: UInt64(size - 1))
+        try handle.write(contentsOf: Data([0xFF]))
+        try handle.close()
+        let cancelled = Progress(totalUnitCount: 1)
+        cancelled.cancel()
+        XCTAssertThrowsError(try XauPickedAttachment.document(at: url, largeDocuments: true, progress: cancelled))
+        let picked = try XauPickedAttachment.document(at: url, largeDocuments: true)
+        try Data([0x20]).write(to: url)
+        let source = try XCTUnwrap(picked.largeDocument)
+        XCTAssertTrue(picked.data.isEmpty)
+        XCTAssertEqual(picked.byteCount, size)
+        XCTAssertTrue(XauAttachmentBatch.accepts([picked]))
+        XCTAssertFalse(XauAttachmentBatch.accepts(Array(repeating: picked, count: 8)))
+        XCTAssertThrowsError(try ConversationAttachment.upload(picked, caption: ""))
+        var metadata = ConversationAttachment(name: picked.name, kind: "file", size: UInt64(size),
+                                              ready: true, cancelled: false, preview: nil)
+        XCTAssertTrue(metadata.available)
+        XCTAssertThrowsError(try XauDocumentExport(file: metadata) { _ in })
+        let bytes = UnsafeMutablePointer<UInt8>.allocate(capacity: XauDocumentIO.maxBlock)
+        defer { bytes.deallocate() }
+        try source.read { input in
+            XCTAssertEqual(input.transfer(bytes, count: XauDocumentIO.maxBlock + 1), -1)
+            XCTAssertEqual(input.transfer(bytes, count: 1), 1)
+            XCTAssertEqual(bytes[0], 0x19)
+        }
+        let result = try XauDocumentExport(file: metadata) { output in
+            try source.read { input in
+                while !input.complete {
+                    let n = input.transfer(bytes, count: XauDocumentIO.maxBlock)
+                    guard n > 0 else { throw PairedFailure.invalid }
+                    XCTAssertEqual(output.transfer(bytes, count: Int(n)), n)
+                }
+                XCTAssertEqual(input.transfer(bytes, count: 1), 0)
+                XCTAssertTrue(output.complete)
+            }
+        }
+        let saved = try FileHandle(forReadingFrom: result.url)
+        XCTAssertEqual(try saved.read(upToCount: 1), Data([0x19]))
+        try saved.seek(toOffset: UInt64(size - 1))
+        XCTAssertEqual(try saved.read(upToCount: 1), Data([0xFF]))
+        try saved.close()
+        result.discard()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: result.url.path))
+        metadata.allow_save = true
+        XCTAssertFalse(metadata.available)
+    }
+
     func testGIFOpeningUsesTheBoundedImageReader() throws {
         let gif = try XCTUnwrap(Data(base64Encoded: "R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAkQBADs="))
         let frame = try XCTUnwrap(XauAttachmentImage.decode(gif, pixels: 480))

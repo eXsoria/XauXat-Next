@@ -747,10 +747,27 @@ final class PairedConversation: NSObject, ObservableObject {
         return row.attachment
     }
 
+    func readDocument(_ id: XauHistory.Message.RowID, for route: UUID, in session: ConversationBookmark,
+                      saving: Bool) async throws -> XauDocumentExport? {
+        guard !Task.isCancelled, !busy, erasing == nil, let engine, messages(for: route)?.phase == .active,
+              let file = fileInfo(id, for: route, in: session), file.available, file.largeDocument else {
+            throw PairedFailure.refused
+        }
+        busy = true
+        defer { if self.engine === engine { busy = false } }
+        let result = try await transfers.run(engine: engine, lane: files, upload: false) { transfer in
+            try engine.document(file, id: id, transfer: transfer, saving: saving)
+        }
+        guard !Task.isCancelled, self.engine === engine, erasing == nil, messages(for: route)?.phase == .active,
+              fileInfo(id, for: route, in: session) == file else { throw PairedFailure.closed }
+        return result
+    }
+
     func readFile(_ id: XauHistory.Message.RowID, for route: UUID,
                   in session: ConversationBookmark) async throws -> Data {
         guard !Task.isCancelled, !busy, erasing == nil, let engine,
-              let file = fileInfo(id, for: route, in: session), file.available else { throw PairedFailure.refused }
+              let file = fileInfo(id, for: route, in: session), file.available, !file.largeDocument
+        else { throw PairedFailure.refused }
         busy = true
         defer { if self.engine === engine { busy = false } }
         let result = try await transfers.run(engine: engine, lane: files, upload: false) { transfer in
@@ -971,8 +988,12 @@ final class PairedConversation: NSObject, ObservableObject {
                     if downloadFirst {
                         try await transfers.run(engine: origin, lane: files, upload: false) { id in
                             try permit.check(reserving: (origin, id))
-                            var bytes = try origin.attachment(file, id: item.id, transfer: id)
-                            bytes.resetBytes(in: 0..<bytes.count)
+                            if file.largeDocument {
+                                _ = try origin.document(file, id: item.id, transfer: id, saving: false)
+                            } else {
+                                var bytes = try origin.attachment(file, id: item.id, transfer: id)
+                                bytes.resetBytes(in: 0..<bytes.count)
+                            }
                         }
                         downloading = false
                     }

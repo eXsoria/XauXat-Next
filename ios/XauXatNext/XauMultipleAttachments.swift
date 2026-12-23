@@ -9,8 +9,8 @@ struct XauMultipleAttachments: View {
     @Binding var task: Task<Void, Never>?
 
     var body: some View {
-        XauAttachmentBatch(recipient: recipient, files: files, task: $task, transfers: chat.transfers,
-                           supportsSingle: true, current: {
+        XauAttachmentBatchView(recipient: recipient, files: files, task: $task, transfers: chat.transfers,
+                           direct: true, current: {
             chat.bookmark === selection.bookmark &&
             chat.messages(for: selection.route)?.phase == .active && chat.canAttach &&
             chat.replySession == nil && selection.reply == nil
@@ -22,10 +22,10 @@ struct XauMultipleAttachments: View {
 }
 
 @MainActor
-struct XauAttachmentBatch: View {
+struct XauAttachmentBatchView: View {
     private let recipient: String
     private let transfers: XauFileTransfers
-    private let supportsSingle: Bool
+    private let direct: Bool
     private let current: () -> Bool
     private let upload: (XauPickedAttachment, String) async throws -> Void
     @Binding private var task: Task<Void, Never>?
@@ -35,11 +35,11 @@ struct XauAttachmentBatch: View {
     @Environment(\.scenePhase) private var scene
 
     init(recipient: String, files: [XauPickedAttachment], task: Binding<Task<Void, Never>?>,
-         transfers: XauFileTransfers, supportsSingle: Bool, current: @escaping () -> Bool,
+         transfers: XauFileTransfers, direct: Bool, current: @escaping () -> Bool,
          upload: @escaping (XauPickedAttachment, String) async throws -> Void) {
         self.recipient = recipient
         self.transfers = transfers
-        self.supportsSingle = supportsSingle
+        self.direct = direct
         self.current = current
         self.upload = upload
         _task = task
@@ -52,7 +52,10 @@ struct XauAttachmentBatch: View {
 
     private var invalid: Int? {
         queue.pending.firstIndex {
-            $0.file.single != nil || (try? ConversationAttachment.upload($0.file, caption: $0.caption)) == nil
+            if $0.file.largeDocument != nil {
+                return !direct || !ConversationAttachment.validLargeDocument($0.file, caption: $0.caption)
+            }
+            return $0.file.single != nil || (try? ConversationAttachment.upload($0.file, caption: $0.caption)) == nil
         }
     }
 
@@ -173,7 +176,7 @@ struct XauAttachmentBatch: View {
                     if let invalid {
                         Text("Revê o anexo \(queue.committed + invalid + 1) e a respetiva legenda.").font(.footnote)
                     }
-                    if supportsSingle, queue.pending.contains(where: { $0.file.kind == "image" }) {
+                    if direct, queue.pending.contains(where: { $0.file.kind == "image" }) {
                         Text("Para enviar uma fotografia de abertura única, escolhe só essa fotografia.")
                             .font(.footnote).foregroundStyle(.secondary)
                     }

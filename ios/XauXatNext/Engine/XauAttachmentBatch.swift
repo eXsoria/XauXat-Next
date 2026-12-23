@@ -9,6 +9,7 @@ struct XauAttachmentBatch {
     let expected: Int
     private var prepared: [XauPickedAttachment] = []
     private var bytes = 0
+    private var total = 0
     private var failed = false
 
     init?(count: Int) {
@@ -20,12 +21,17 @@ struct XauAttachmentBatch {
     var result: [XauPickedAttachment]? { count == expected ? prepared : nil }
 
     mutating func append(_ item: XauPickedAttachment) -> Bool {
-        guard !failed, count < expected, (1...XauPickedAttachment.maxBytes).contains(item.data.count),
+        let valid = item.largeDocument == nil
+            ? (1...XauPickedAttachment.maxBytes).contains(item.data.count)
+            : ConversationAttachment.validLargeDocument(item, caption: "")
+        guard !failed, count < expected, valid,
+              item.byteCount <= XauPickedAttachment.maxDocumentBytes - total,
               item.data.count <= Self.maxBytes - bytes else {
             prepared.removeAll()
             failed = true
             return false
         }
+        total += item.byteCount
         bytes += item.data.count
         prepared.append(item)
         return true
