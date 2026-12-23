@@ -1981,7 +1981,10 @@ def exercise_three_members(a, b, network, *, add_fourth=False):
             view = state(root)
             assert view["member_count"] == 4 and view["can_post"] and not view["pending_count"]
             assert {m["name"] for m in view["members"]} == {"Ana", "Bruno", "Carla", "Diana"}
-            assert view["rows"] == original.get(root, [])
+            # A reply would copy part of an earlier message to a different
+            # audience. The old rows remain intact, but lose that permission.
+            previous = original.get(root, [])
+            assert view["rows"] == [dict(row, can_reply=False) for row in previous]
         before = len(network.attempts)
         send(third, 0)
         assert len(network.attempts) == before
@@ -1997,6 +2000,7 @@ def exercise_three_members(a, b, network, *, add_fourth=False):
         receive(third, 2)
         for root in ids:
             assert state(root)["last_name"] == "Bruno" and state(root)["last_text"] == "resposta"
+            assert state(root)["rows"][-1]["can_reply"]
         assert [row["text"] for row in state(third)["rows"]] == ["quatro", "resposta"]
         print("OK ABI four-member mesh, two independent introductions, restarts and no old history for newcomer")
 
