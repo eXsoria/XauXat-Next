@@ -9,6 +9,7 @@ struct XauSettingsPrivacy: View {
     @Environment(\.colorScheme) private var scheme
     @State private var unavailable = false
     @EnvironmentObject private var profile: XauProfile
+    @EnvironmentObject private var directory: XauConversations
     private var palette: XauXatPalette { XauXatPalette(scheme) }
 
     var body: some View {
@@ -25,10 +26,7 @@ struct XauSettingsPrivacy: View {
                     XauXatSettingsRow(palette: palette, symbol: "archivebox", title: "Conversas arquivadas")
                 }
                 .accessibilityIdentifier("xauxat.settings.archive")
-                Button { unavailable = true } label: {
-                    XauXatSettingsRow(palette: palette, symbol: "number", title: "PIN dos grupos arquivados")
-                }
-                .accessibilityIdentifier("xauxat.settings.archivePIN")
+                XauGroupArchiveSetting(groups: directory.groups)
                 NavigationLink { XauSettingsIdentities(name: name, photo: photo, protectedOnly: true) } label: {
                     XauXatSettingsRow(palette: palette, symbol: "person.crop.circle.badge.checkmark",
                                       title: "Perfis protegidos", showSeparator: false)

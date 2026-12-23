@@ -23,6 +23,7 @@ struct XauXatNextApp: App {
             .onAppear { notifications.coordinator = directory.notifications }
             .overlay { if phase != .active { Color(uiColor: .systemBackground).ignoresSafeArea() } }
             .onChange(of: phase) { phase in
+                if phase == .inactive { directory.groups.endProtectedAccess() }
                 if phase == .background { directory.lock(); profile.lock() }
             }
             .onReceive(NotificationCenter.default.publisher(for: UIApplication.protectedDataWillBecomeUnavailableNotification)) { _ in
