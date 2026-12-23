@@ -238,7 +238,7 @@ fn preserve_the_373_ledger_budget_and_all_packet_slots() {
         s.peer.profile.image = Some(ContactPhoto::from_bytes(b'J', bytes).unwrap());
         s.pending = (0..MAX_PENDING)
             .map(|_| Packet {
-                id: Some(MessageId([1; 16])),
+                kind: Pending::Text(MessageId([1; 16])),
                 bytes: vec![0; SIZE],
             })
             .collect();

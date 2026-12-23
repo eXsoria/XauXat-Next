@@ -177,3 +177,110 @@ fn reopen_paired_abi_and_enqueue_offline_without_touching_local_history() {
     assert_eq!(v["rows"][0]["state"], 1);
     assert_eq!(xau_v3_close(h), 0);
 }
+
+#[test]
+fn direct_edit_reopens_and_original_receipt_never_confirms_the_edit() {
+    let a = Folder::new();
+    let b = Folder::new();
+    let h = a.open(1, &config());
+    let k = b.open(2, &config());
+    let ca = client(h).unwrap();
+    let cb = client(k).unwrap();
+    let known = ca.known();
+    let (mut invite, link) = crate::contact::Invite::create(&queue(5), &known).unwrap();
+    let (mut joining, _, join) =
+        crate::contact::Joining::start(&link, &queue(6), "Ana", &known).unwrap();
+    let (sender, confirmation) = invite
+        .receive(&join, &known)
+        .unwrap()
+        .confirm("Bia")
+        .unwrap();
+    let recipient = joining.finish(&confirmation).unwrap();
+    Thread::create(&a.0, ca.scope(), ca.cipher(), &mut Some(sender)).unwrap();
+    Thread::create(&b.0, cb.scope(), cb.cipher(), &mut Some(recipient)).unwrap();
+    assert_eq!(call(h, json!({"op":"enqueue","text":"antes"}), &mut []), 0);
+    let initial = snapshot(h)["rows"][0].clone();
+    let edit = |h, old: &str, body: &str| {
+        call(
+            h,
+            json!({"op":"edit","id":initial["id"],"expected":old,"text":body}),
+            &mut [],
+        )
+    };
+    let next = |c: &Client| c.db(|t| t.next_packet().map_err(store)).unwrap().unwrap();
+    let accept = |c: &Client, packet: &[u8]| c.db(|t| t.accepted(packet).map_err(store)).unwrap();
+    let receive = |c: &Client, packet: &[u8]| c.db(|t| t.receive(packet).map_err(store)).unwrap();
+    assert!(initial["editable_until"].as_u64().is_some());
+    assert_eq!(edit(h, "antes", "ainda na fila"), INVALID);
+    let original = next(&ca);
+    assert_eq!(edit(h, "antes", "em envio"), INVALID);
+    accept(&ca, &original);
+    assert!(receive(&cb, &original));
+    assert_eq!(edit(k, "antes", "não é minha"), INVALID);
+    assert_eq!(edit(h, "antes", "antes"), INVALID);
+    assert_eq!(edit(h, "antes", "  "), INVALID);
+    let update = "corrigida 📝";
+    fs::create_dir(a.0.join("pending")).unwrap();
+    assert_eq!(edit(h, "antes", update), STORAGE);
+    fs::remove_dir(a.0.join("pending")).unwrap();
+    assert_eq!(snapshot(h)["rows"][0]["text"], "antes");
+    assert_eq!(edit(h, "antes", update), 0);
+    assert_eq!(edit(h, update, "já existe uma pendente"), INVALID);
+    let packet = next(&ca);
+    let receipt = next(&cb);
+    assert!(receive(&ca, &receipt));
+    accept(&cb, &receipt);
+    let row = snapshot(h)["rows"][0].clone();
+    assert_eq!(row["state"], 6);
+    assert_eq!(row["edited"], true);
+    assert_eq!(row["edit_pending"], true);
+    assert_eq!(row["previous"], json!(["antes"]));
+    assert_eq!(row["text"], update);
+    assert_eq!(row["editable_until"], initial["editable_until"]);
+    assert_eq!(xau_v3_close(h), 0);
+    drop(ca);
+
+    let h = a.open(1, &config());
+    let ca = client(h).unwrap();
+    assert_eq!(next(&ca), packet);
+    assert_eq!(snapshot(h)["rows"], json!([row]));
+    assert!(receive(&cb, &packet));
+    assert!(!receive(&cb, &packet));
+    assert_eq!(
+        ca.db(|t| t.accepted(&original).map_err(store)),
+        Err(INVALID)
+    );
+    assert_eq!(next(&ca), packet);
+    accept(&ca, &packet);
+    assert_eq!(snapshot(h)["rows"][0]["edit_pending"], false);
+    assert_eq!(edit(h, "antes", "compositor desatualizado"), INVALID);
+    assert_eq!(edit(h, update, "nova"), 0);
+    let packet = next(&ca);
+    assert!(receive(&cb, &packet));
+    accept(&ca, &packet);
+    for (handle, state) in [(h, 6), (k, 0)] {
+        let rows = snapshot(handle)["rows"].clone();
+        assert_eq!(rows.as_array().unwrap().len(), 1);
+        assert_eq!(rows[0]["id"], initial["id"]);
+        assert_eq!(rows[0]["state"], state);
+        assert_eq!(rows[0]["text"], "nova");
+        assert_eq!(rows[0]["previous"], json!(["antes", update]));
+        assert_eq!(rows[0]["edit_pending"], false);
+        assert!(
+            client(handle)
+                .unwrap()
+                .db(|t| t.next_packet().map_err(store))
+                .unwrap()
+                .is_none()
+        );
+    }
+    assert_eq!(
+        call(h, json!({"op":"enqueue","text":"seguinte"}), &mut []),
+        0
+    );
+    let packet = next(&ca);
+    assert!(receive(&cb, &packet));
+    assert_eq!(snapshot(k)["rows"][1]["text"], "seguinte");
+    assert_eq!(xau_v3_close(h), 0);
+    assert_eq!(xau_v3_close(k), 0);
+}
