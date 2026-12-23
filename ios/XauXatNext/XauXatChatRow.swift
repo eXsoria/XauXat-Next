@@ -140,7 +140,7 @@ struct XauXatChatRow: View {
                         .font(.system(size: 13.5))
                         .foregroundStyle(palette.muted)
                         .lineLimit(1)
-                        if !locked, unread > 0 {
+                        if unread > 0 {
                             Spacer(minLength: 8)
                             XauUnreadBadge(unread: unread, palette: palette)
                         }
