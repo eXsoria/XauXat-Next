@@ -1,8 +1,9 @@
 //! Authorization and inner chat events for an established ordinary group.
 //! The caller supplies the member bound to an authenticated connection and,
 //! for a forward, the verified original author. Never infer either from JSON.
-//! The caller must stage the session, roster and deduplication state together
-//! with history before any ACK. This module has no network or disk access.
+//! Use durable::Thread to commit the roster, deduplication state and history
+//! together before any ACK. Session alone has no network or disk access.
+pub mod durable;
 mod wire;
 
 use super::{DirectText, TextError, TextEvent, decode_id};
@@ -13,6 +14,8 @@ pub use xauxat_domain::group::{
 };
 use xauxat_domain::invitation::{self, Invitation, KnownRouter};
 use zeroize::Zeroizing;
+
+const MAX_SEEN: usize = 16_384;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Error {
@@ -229,7 +232,7 @@ impl Session {
         if self.seen.contains(&key) {
             return Ok(Received::Repeated);
         }
-        if self.seen.len() >= 16_384 {
+        if self.seen.len() >= MAX_SEEN {
             return Err(Error::Full);
         }
         let result = self.apply(source, author, input);
