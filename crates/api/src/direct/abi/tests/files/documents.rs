@@ -5,23 +5,38 @@ use std::{ffi::c_void, io::Read};
 const JOB: &str = "59319eed-7b98-42de-9a64-46c8f2afdf58";
 const SIZE: usize = 8 * 1024 * 1024 + 75;
 
-// Interrupt the final GET without deleting any replica. The retry must
-// request a damaged second block again, but skip a valid first block.
-struct Download<'a, 'b> {
+// Interrupt the second FNEW, then lose the successful second PUT response.
+// Interrupt the final GET separately, before any acknowledgement.
+struct Interrupted<'a, 'b> {
     broker: &'a mut Broker<'b>,
+    reservations: usize,
+    puts: Vec<u8>,
     gets: Vec<u8>,
     interrupt: bool,
 }
 
-impl attachment::Transfer for Download<'_, '_> {
-    fn reserve(&mut self, _: &Operator, _: Spec) -> Result<Reservation> {
-        unreachable!()
+impl attachment::Transfer for Interrupted<'_, '_> {
+    fn reserve(&mut self, op: &Operator, spec: Spec) -> Result<Reservation> {
+        self.reservations += 1;
+        if self.reservations == 2 {
+            return Err(NETWORK);
+        }
+        self.broker.reserve(op, spec)
     }
-    fn put(&mut self, _: &Router, _: &Reservation, _: &[u8]) -> Result<()> {
-        unreachable!()
+    fn put(&mut self, r: &Router, slot: &Reservation, data: &[u8]) -> Result<()> {
+        self.puts.push(slot.sender.id()[0]);
+        self.broker.put(r, slot, data)?;
+        if self.puts.len() == 2 {
+            return Err(NETWORK);
+        }
+        if self.puts.len() == 3 {
+            assert!(self.broker.chunks[&[2; 16]].as_slice() == data);
+        }
+        Ok(())
     }
-    fn delete(&mut self, _: &Router, _: &Credential<Sender>) -> Result<()> {
-        unreachable!()
+    fn delete(&mut self, r: &Router, key: &Credential<Sender>) -> Result<()> {
+        assert_eq!(key.id()[0], 2);
+        self.broker.delete(r, key)
     }
     fn get(&mut self, r: &Router, key: &Credential<Recipient>, spec: Spec) -> Result<Secret> {
         self.gets.push(key.id()[0]);
@@ -99,16 +114,26 @@ fn large_document_authenticates_before_export_and_reopens_without_network() {
     let request = json!({"op":"attach_document","name":"ficheiro.pdf","size":SIZE,"caption":"texto","transfer":JOB});
     assert_eq!(native(h, request, &mut written), CANCELLED);
     assert!(cache(&a).is_none());
+    let mut trial = Interrupted {
+        broker: &mut net,
+        reservations: 0,
+        puts: Vec::new(),
+        gets: Vec::new(),
+        interrupt: false,
+    };
     let upload = attachment::document::Document::new("ficheiro.pdf", "texto", SIZE, None).unwrap();
     sender
         .send_document(
             upload,
             &mut std::io::repeat(33).take(SIZE as u64),
-            &mut net,
+            &mut trial,
             &Default::default(),
         )
         .unwrap();
-    assert_eq!(net.chunks.len(), 3);
+    assert_eq!(trial.reservations, 5);
+    assert_eq!(trial.puts, [1, 2, 3, 4]);
+    assert_eq!(trial.broker.chunks.len(), 3);
+    assert!(!trial.broker.chunks.contains_key(&[2; 16]));
     assert!(cache(&a).is_some());
     for _ in 0..2 {
         let packet = sender
@@ -124,24 +149,21 @@ fn large_document_authenticates_before_export_and_reopens_without_network() {
     let read = json!({"op":"document","direction":"received","id":row["id"],"transfer":JOB});
 
     // A corrupted transfer leaves the output, previous history and remote capabilities untouched.
-    net.corrupt = true;
+    trial.broker.corrupt = true;
     let mut output = Vec::new();
     assert_eq!(
-        receiver.open_document(false, id, &mut output, &mut net, &Default::default()),
+        receiver.open_document(false, id, &mut output, &mut trial, &Default::default()),
         Err(REJECTED)
     );
-    assert!(output.is_empty() && cache(&b).is_none() && net.chunks.len() == 3);
-    net.corrupt = false;
-    let mut trial = Download {
-        broker: &mut net,
-        gets: Vec::new(),
-        interrupt: true,
-    };
+    assert!(output.is_empty() && cache(&b).is_none() && trial.broker.chunks.len() == 3);
+    trial.broker.corrupt = false;
+    trial.interrupt = true;
+    trial.gets.clear();
     assert_eq!(
         receiver.open_document(false, id, &mut output, &mut trial, &Default::default()),
         Err(NETWORK)
     );
-    assert_eq!(trial.gets, [1, 2, 3]);
+    assert_eq!(trial.gets, [1, 3, 4]);
     assert!(output.is_empty() && trial.broker.chunks.len() == 3);
     let partial = cache(&b).unwrap();
     assert_eq!(partial.extension().unwrap(), "resume");
@@ -167,7 +189,7 @@ fn large_document_authenticates_before_export_and_reopens_without_network() {
             &Default::default(),
         )
         .unwrap();
-    assert_eq!(trial.gets, [2, 3]);
+    assert_eq!(trial.gets, [3, 4]);
     assert!(!partial.exists() && partial.with_extension("v1").is_file() && net.chunks.is_empty());
     assert_eq!(xau_v3_close(k), 0);
     let k = b.open(2, &config);

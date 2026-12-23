@@ -107,7 +107,7 @@ impl Client {
         let mut upload = stream::Upload::new(&offer.name, size).map_err(|_| INVALID)?;
         net.begin_document();
         job.start(upload.remaining_chunks())?;
-        self.with_upload(net, job, |put| {
+        self.with_upload(net, job, 2, |put| {
             let mut reader = cache.reader(self, offer.id)?;
             let mut chunks = Vec::new();
             while upload.remaining_chunks() != 0 {

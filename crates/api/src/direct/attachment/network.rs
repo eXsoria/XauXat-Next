@@ -108,7 +108,7 @@ impl<'a> ViaTor<'a> {
         if self.started.elapsed() > Duration::from_secs(if self.document { 1800 } else { 180 }) {
             return Err(NETWORK);
         }
-        // A cancelled transfer may still try FDEL for known reservations.
+        // Terminal cleanup may try FDEL for cancelled or superseded reservations.
         // Bound this best effort and never reuse the interrupted socket.
         let (budget, stop) = if let Some((deadline, cleanup)) = &self.cleanup {
             (
@@ -161,7 +161,7 @@ impl Transfer for ViaTor<'_> {
         self.perform(r, |c| c.put(slot, data))
     }
     fn delete(&mut self, r: &Router, key: &Credential<Sender>) -> Result<()> {
-        if self.cleanup.is_none() && self.job.check().is_err() {
+        if self.cleanup.is_none() && (self.document || self.job.check().is_err()) {
             self.current = None;
             let deadline = Instant::now() + Duration::from_secs(3);
             self.cleanup = Some((deadline, xftp::Cancellation::until(deadline)));
