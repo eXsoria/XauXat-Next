@@ -43,6 +43,7 @@ const EXISTS: i64 = -7;
 const NETWORK: i64 = -8;
 const OFFLINE: i64 = -9;
 const REJECTED: i64 = -10;
+const CANCELLED: i64 = -11;
 type Result<T> = std::result::Result<T, i64>;
 type Secret = Zeroizing<Vec<u8>>;
 
@@ -379,6 +380,7 @@ struct Client {
     local_owner: Option<[u8; 16]>,
     ops: Vec<Operator>,
     xftp: attachment::Operators,
+    transfers: attachment::Transfers,
     gate: Arc<Mutex<TorGate>>,
     closed: AtomicBool,
     io: Mutex<HistoryTokens>,
@@ -1115,6 +1117,7 @@ fn legacy_short_alias_requires_the_reviewed_onion_pin_and_port() {
         local_owner: None,
         ops: operators(config.as_bytes()).unwrap().ops,
         xftp: attachment::Operators::new(vec![]).unwrap(),
+        transfers: Default::default(),
         cache_dirty: AtomicBool::new(true),
         gate: Default::default(),
         io: Mutex::default(),

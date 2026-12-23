@@ -1,7 +1,8 @@
 //! Blocking interface for attachment workers. A current-thread HTTP/2 driver
 //! owns the TLS connection, never a hostname resolver or a socket dialer.
 use super::{
-    Credential, Error, Recipient, Reply, Request, Reservation, Result, Sender, Session, Spec,
+    Cancellation, Credential, Error, Recipient, Reply, Request, Reservation, Result, Sender,
+    Session, Spec,
 };
 use crate::{
     TorGate,
@@ -69,6 +70,18 @@ impl Client {
         directory: &[KnownRouter<'_>],
         budget: Duration,
     ) -> Result<Self> {
+        Self::connect_with(gate, router, directory, budget, None)
+    }
+
+    /// Keep a transfer-specific stop handle through SOCKS, TLS and HTTP/2.
+    /// A cancelled handle cannot be reused for a retry.
+    pub fn connect_with(
+        gate: &Arc<Mutex<TorGate>>,
+        router: &Router,
+        directory: &[KnownRouter<'_>],
+        budget: Duration,
+        stop: Option<&Cancellation>,
+    ) -> Result<Self> {
         if budget.is_zero() || budget > Duration::from_secs(300) || Handle::try_current().is_ok() {
             return Err(Error::Invalid);
         }
@@ -93,7 +106,7 @@ impl Client {
             .map_err(|_| Error::Transport)?
             .prepare_tunnel(d.onion, d.port, dial_budget)
             .map_err(|_| Error::Transport)?;
-        let result = dial.run();
+        let result = dial.run_with(stop);
         let lease = gate
             .lock()
             .map_err(|_| Error::Transport)?
@@ -109,7 +122,7 @@ impl Client {
             .checked_sub(start.elapsed())
             .ok_or(Error::Timeout)?;
         let (connection, session) = run(&runtime, remaining, Connection::open(&lease, router))?;
-        if lease.route_revoked() {
+        if lease.route_revoked() || stop.is_some_and(Cancellation::cancelled) {
             return Err(Error::Transport);
         }
         Ok(Self {

@@ -118,7 +118,7 @@ impl Encrypted {
         })
     }
 
-    pub fn chunks(&self) -> impl Iterator<Item = (Spec, &[u8])> {
+    pub fn chunks(&self) -> impl ExactSizeIterator<Item = (Spec, &[u8])> {
         let mut rest = self.bytes.as_slice();
         self.sizes.iter().map(move |&n| {
             let (block, next) = rest.split_at(n);

@@ -9,7 +9,7 @@ A opção Cargo `direct` liga a ABI v3 ao ficheiro de conversa, às filas SMP v4
 - As operações entre conversas exigem o mesmo `local_owner` nos dois handles. Se ambos omitirem o campo, a compatibilidade exige os mesmos 32 bytes de ambiente e perfil nos âmbitos locais. A aplicação continua responsável por validar o titular, o acesso a cada conversa e o consentimento. Ao mudar de conta, fechar sempre os handles anteriores.
 - O JSON de configuração usa `enabled` verdadeiro e `routers`, de 2 a 64 elementos com `onion`, `port`, `pin` em base64url com padding e `password` opcional. O primeiro servidor recebe a fila local. Para cada envio, o motor tenta abrir a rota por até três intermediários, pela ordem configurada, com identidade e endereço distintos do destino. Só incluir operadores autorizados com suporte comprovado de encaminhamento onion. A aplicação valida a versão e os termos antes de disponibilizar este JSON.
 - `xau_v3_route` aceita o tipo de rede e a porta local apenas do gestor Tor depois de validar o circuito. Os valores 1, 2 e 3 significam Wi-Fi, móvel e outra rede. Usar 0 para revogar. Ao trancar ou fechar, chamar `xau_v3_close` e descartar texto e resultados tardios. Nenhuma operação de rede depende de manter o bloqueio do TorGate.
-- `xau_v3_call` usa pedidos JSON UTF-8. A chave `op` indica a operação. O chamador mantém os buffers válidos e separados até ao retorno. Os erros são negativos e não incluem dados do contacto. Códigos de -1 a -7 como em v2, -8 para rede, -9 para rota indisponível e -10 para recusa. Em -6 reabrir e conferir antes de repetir. Uma criação de resultado incerto nunca deve ser repetida automaticamente.
+- `xau_v3_call` usa pedidos JSON UTF-8. A chave `op` indica a operação. O chamador mantém os buffers válidos e separados até ao retorno. Os erros são negativos e não incluem dados do contacto. Códigos de -1 a -7 como em v2, -8 para rede, -9 para rota indisponível, -10 para recusa e -11 para transferência de ficheiro cancelada. Em -6 reabrir e conferir antes de repetir. Uma criação de resultado incerto nunca deve ser repetida automaticamente.
 
 | Operação | Outros campos | Resultado |
 | --- | --- | --- |
@@ -25,9 +25,12 @@ A opção Cargo `direct` liga a ABI v3 ao ficheiro de conversa, às filas SMP v4
 | delete_contact | expected | Apaga localmente o contacto ativo ou bloqueado e as mensagens sem avisar a outra pessoa |
 | forget_contact | | Após decisão explícita de desistir da remoção remota, descarta a credencial pendente de um contacto já apagado |
 | enqueue | text | Guarda o texto localmente no estado ativo |
-| attach | name, kind, caption, data, preview e duration conforme o tipo | Carrega um anexo e guarda os eventos para flush |
-| attachment | id, direction | Devolve os bytes do ficheiro após autenticação |
-| prepare_attachment | id, direction, mode | Verifica e guarda a cópia cifrada de uso único, sem expor bytes |
+| transfer_begin | transfer | Reserva um UUID novo para a operação de ficheiro |
+| transfer_progress | transfer | Devolve a fase e os contadores de blocos |
+| transfer_cancel | transfer | Pede cancelamento antes da gravação final |
+| attach | name, kind, caption, data, preview e duration conforme o tipo, transfer opcional | Carrega um anexo e guarda os eventos para flush |
+| attachment | id, direction, transfer opcional | Devolve os bytes do ficheiro após autenticação |
+| prepare_attachment | id, direction, mode, transfer opcional | Verifica e guarda a cópia cifrada de uso único, sem expor bytes |
 | open_attachment | id, direction, mode | Regista a abertura única e devolve os bytes preparados |
 | reply | id, direction, expected, text | Responde ao alvo local na direção `sent` ou `received`, após confirmar o texto selecionado |
 | forward | source, id, direction, expected | Guarda uma cópia do texto escolhido na sessão de destino da mesma conta |
@@ -107,6 +110,14 @@ A aplicação pode incluir `xftp` na configuração de `xau_v3_new`. A ausência
 - Executar ambos os pedidos num worker. O limite habitual de 128 KiB para JSON aumenta apenas em `attach`, pelo tamanho em Base64 de 8 MiB. Codificar sem escapar as barras. `name` é o nome visível, até 255 bytes UTF-8. `caption` pode ser vazia. `data` contém entre 1 byte e 8 MiB em Base64 padrão com preenchimento. Enviar a miniatura como data URI de até 6 KiB de imagem. A legenda, o nome, a pré-visualização e o restante envelope têm de caber em 13 380 bytes. Após o retorno 0, atualizar a conversa e executar `flush` até escoar a fila.
 - O campo opcional `row.attachment` inclui `name`, `size`, `kind`, `ready`, `cancelled` e os campos de miniatura e duração conforme a tabela. Validar dimensões antes de apresentar a miniatura. `ready` indica que a descrição chegou por inteiro. O motor só usa a rede por pedido explícito. Para abrir, indicar `id` e `direction` (`sent` ou `received`) da mesma linha e reservar `size` bytes de saída. O retorno positivo indica a quantidade de bytes binários copiados. O envio de voz e vídeo verifica a marca inicial `ftyp`. Cabe ao leitor da plataforma validar as faixas e a duração efetiva antes de reproduzir. Gerar um caminho seguro para exportar.
 - As cópias locais cifradas continuam acessíveis mesmo após bloqueio do contacto ou desativação do XFTP. A abertura de uma cópia em falta requer o contacto ativo e a política atual. Ao apagar a linha, o motor remove a chave da cópia local e limpa o ficheiro cifrado. Ver [XFTP](../../docs/XFTP.md) para os limites do protótipo.
+
+### Progresso e cancelamento de ficheiros
+
+1. Gerar um UUID novo por tentativa e chamar `{"op":"transfer_begin","transfer":"00000000-0000-4000-8000-000000000001"}` antes de codificar o anexo. Depois do retorno 0, incluir a mesma string `transfer` em `attach`, `attachment` ou `prepare_attachment`. Há uma operação acompanhada por handle. Omitir o campo mantém a chamada anterior sem acompanhamento. Nunca usar este controlo para `open_attachment`.
+2. Noutro worker do mesmo handle, enviar `transfer_progress` com esse UUID. O resultado tem a forma `{"phase":"transferring","completed":1,"total":2}`. Em `preparing` os contadores começam a zero. Cada bloco conta uma vez após o servidor aceitar o envio ou após a verificação do bloco recebido. Podem faltar a validação do ficheiro completo e a gravação local mesmo quando os dois números coincidem. A operação desaparece no fim e a consulta devolve -4.
+3. Enviar `transfer_cancel` com o UUID para interromper a tentativa, incluindo se a app desistir antes da chamada principal. O retorno 1 indica um pedido aceite. Enquanto a fase for `cancelling`, aguardar o resultado original. O retorno 0 indica uma operação obsoleta ou em `committing`, quando já não se pode cancelar. Só o resultado -11 da chamada principal confirma o cancelamento. Conservar o rascunho e usar um novo UUID se a pessoa decidir repetir. Depois de sucesso ou de resultado incerto (-6), conferir o histórico antes de qualquer novo envio.
+
+O cancelamento interrompe apenas os sockets XFTP da tentativa. No envio, o motor tenta apagar no operador as reservas conhecidas antes de publicar a oferta. Uma reserva sem resposta ou uma falha de limpeza pode deixar blocos cifrados no operador. Na receção, a interrupção antes da gravação conserva a cópia remota sem confirmar a descarga e não consome a abertura única. A próxima tentativa recomeça no primeiro bloco.
 
 ### Visualização e audição únicas
 

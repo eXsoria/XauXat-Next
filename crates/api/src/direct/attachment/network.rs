@@ -1,8 +1,8 @@
 //! A transfer can only dial through the contact's current Tor gate, using the
 //! independent, enabled XFTP directory supplied when its handle was opened.
 use super::{
-    Client, Deserialize, INVALID, KnownRouter, NETWORK, Operator, REJECTED, Result, Router, Secret,
-    Zeroizing,
+    Client, Deserialize, INVALID, KnownRouter, NETWORK, Operator, Progress, REJECTED, Result,
+    Router, Secret, Zeroizing,
 };
 use crate::chat::xftp::check_directory;
 use base64::{Engine, engine::general_purpose::URL_SAFE};
@@ -79,16 +79,20 @@ pub(in crate::direct) trait Transfer {
 
 pub(super) struct ViaTor<'a> {
     owner: &'a Client,
+    job: &'a Progress,
     current: Option<([u8; 32], xftp::Client)>,
     started: Instant,
+    cleanup: Option<(Instant, xftp::Cancellation)>,
 }
 
 impl<'a> ViaTor<'a> {
-    pub(super) fn new(owner: &'a Client) -> Self {
+    pub(super) fn new(owner: &'a Client, job: &'a Progress) -> Self {
         Self {
             owner,
+            job,
             current: None,
             started: Instant::now(),
+            cleanup: None,
         }
     }
 
@@ -101,14 +105,28 @@ impl<'a> ViaTor<'a> {
         if self.started.elapsed() > Duration::from_secs(180) {
             return Err(NETWORK);
         }
+        // A cancelled transfer may still try FDEL for known reservations.
+        // Bound this best effort and never reuse the interrupted socket.
+        let (budget, stop) = if let Some((deadline, cleanup)) = &self.cleanup {
+            (
+                deadline
+                    .checked_duration_since(Instant::now())
+                    .ok_or(NETWORK)?,
+                cleanup,
+            )
+        } else {
+            self.job.check()?;
+            (Duration::from_secs(90), &self.job.stop)
+        };
         let pin = router.fingerprint;
         let mut connection = match self.current.take() {
             Some((connected, c)) if connected == pin => c,
-            _ => xftp::Client::connect(
+            _ => xftp::Client::connect_with(
                 &self.owner.gate,
                 router,
                 &self.owner.xftp.known(),
-                Duration::from_secs(90),
+                budget,
+                Some(stop),
             )
             .map_err(status)?,
         };
@@ -133,6 +151,11 @@ impl Transfer for ViaTor<'_> {
         self.perform(r, |c| c.put(slot, data))
     }
     fn delete(&mut self, r: &Router, key: &Credential<Sender>) -> Result<()> {
+        if self.cleanup.is_none() && self.job.check().is_err() {
+            self.current = None;
+            let deadline = Instant::now() + Duration::from_secs(3);
+            self.cleanup = Some((deadline, xftp::Cancellation::until(deadline)));
+        }
         self.perform(r, |c| c.delete(key))
     }
     fn get(&mut self, r: &Router, key: &Credential<Recipient>, spec: Spec) -> Result<Secret> {

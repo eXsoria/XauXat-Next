@@ -59,6 +59,7 @@ pub unsafe extern "C" fn xau_v3_new(
             local_owner: directory.local_owner,
             ops: directory.ops,
             xftp: directory.xftp,
+            transfers: Default::default(),
             cache_dirty: AtomicBool::new(true),
             gate: Default::default(),
             io: Mutex::default(),
@@ -277,15 +278,32 @@ struct ReadTarget {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct TransferControl {
+    transfer: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AttachmentTarget {
+    id: String,
+    direction: Direction,
+    #[serde(default, deserialize_with = "attachment::read_transfer")]
+    transfer: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct SingleTarget {
     id: String,
     direction: Direction,
     mode: crate::chat::xftp::Mode,
+    #[serde(default, deserialize_with = "attachment::read_transfer")]
+    transfer: Option<String>,
 }
 
 impl SingleTarget {
     fn incoming(self) -> Result<(crate::delivery::MessageId, crate::chat::xftp::Mode)> {
-        if !matches!(self.direction, Direction::Received) {
+        if self.transfer.is_some() || !matches!(self.direction, Direction::Received) {
             return Err(REJECTED);
         }
         Ok((target_id(self.id)?, self.mode))
@@ -365,8 +383,14 @@ enum Operation {
     #[serde(rename = "local_alias")]
     LocalAlias(AliasRequest),
     Enqueue(Enqueue),
+    #[serde(rename = "transfer_begin")]
+    TransferBegin(TransferControl),
+    #[serde(rename = "transfer_progress")]
+    TransferProgress(TransferControl),
+    #[serde(rename = "transfer_cancel")]
+    TransferCancel(TransferControl),
     Attach(attachment::Attach),
-    Attachment(ReadTarget),
+    Attachment(AttachmentTarget),
     #[serde(rename = "prepare_attachment")]
     PrepareAttachment(SingleTarget),
     #[serde(rename = "open_attachment")]
@@ -498,10 +522,16 @@ pub unsafe extern "C" fn xau_v3_call(
             Operation::Enqueue(Enqueue { text }) => {
                 c.db(|t| t.enqueue(&text).map(|_| ()).map_err(store))?
             }
+            Operation::TransferBegin(request) => c.transfers.begin(request.transfer)?,
+            Operation::TransferProgress(request) => {
+                return view(c.transfers.snapshot(&request.transfer)?);
+            }
+            Operation::TransferCancel(request) => return c.transfers.cancel(&request.transfer),
             Operation::Attach(request) => c.attach(request)?,
-            Operation::PrepareAttachment(target) => {
+            Operation::PrepareAttachment(mut target) => {
+                let transfer = target.transfer.take();
                 let (id, mode) = target.incoming()?;
-                c.prepare_attachment(id, mode)?;
+                c.prepare_attachment(id, mode, transfer)?;
             }
             Operation::Timed(Timed { text, ttl }) => {
                 if ttl.starts_with('0') || !ttl.bytes().all(|b| b.is_ascii_digit()) {
@@ -587,8 +617,18 @@ pub unsafe extern "C" fn xau_v3_call(
                 let fits = |n| {
                     !output.is_null() && capacity >= n && output.addr().checked_add(n).is_some()
                 };
-                let bytes = if let Operation::Attachment(ReadTarget { id, direction }) = read {
-                    c.attachment(matches!(direction, Direction::Sent), target_id(id)?, fits)?
+                let bytes = if let Operation::Attachment(AttachmentTarget {
+                    id,
+                    direction,
+                    transfer,
+                }) = read
+                {
+                    c.attachment(
+                        matches!(direction, Direction::Sent),
+                        target_id(id)?,
+                        fits,
+                        transfer,
+                    )?
                 } else if let Operation::OpenAttachment(target) = read {
                     let (id, mode) = target.incoming()?;
                     c.open_attachment(id, mode, fits)?
