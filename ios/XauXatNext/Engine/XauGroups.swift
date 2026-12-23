@@ -40,6 +40,7 @@ final class XauGroups: ObservableObject {
     private var forwardingPermit: PairedConversation.ForwardPermit?
     private(set) lazy var vaults = XauSharedVaults(groups: self)
     let files = XauCatalogueFiles()
+    let address = XauAddressInbox()
     var filesEnabled: Bool { access?.fileTransfersEnabled == true }
     private var readers: [XauCatalogueQueue: Task<Void, Never>] = [:]
     private var senders: [XauCatalogueQueue: Task<Void, Never>] = [:]
@@ -80,6 +81,7 @@ final class XauGroups: ObservableObject {
     }
 
     func lock() {
+        address.lock()
         files.cancel()
         forwardingPermit?.revoke()
         forwardingPermit = nil
@@ -195,10 +197,12 @@ final class XauGroups: ObservableObject {
             guard openTicket == ticket, foreground else { engine.close(); throw PairedFailure.closed }
             catalogue = engine
             failed = false
+            address.bind(engine, owner: owner)
             EmbeddedTor.shared.subscribe(subscription) { [weak self, weak engine] route in
                 guard let self, let engine, engine === self.catalogue else { return }
                 self.stopWorkers()
                 self.connected = engine.route(self.foreground ? route : nil)
+                self.address.setConnected(self.connected)
                 self.startWorkers()
             }
             try? await vaults.reload(engine)
@@ -287,6 +291,18 @@ final class XauGroups: ObservableObject {
         state.updateArchive(archive, stamp: stamp)
         privacy = state
         publishRooms()
+    }
+
+    /// Opening the management screen may need an account catalogue but
+    /// never creates a public address before the user has asked for one.
+    func prepareAddress(for id: UUID) async throws {
+        guard owner == id, foreground else { throw PairedFailure.closed }
+        let ticket = generation
+        if catalogue == nil { try await open(create: true) }
+        guard generation == ticket, owner == id, foreground, let catalogue else { throw PairedFailure.closed }
+        address.bind(catalogue, owner: id)
+        address.setConnected(connected)
+        await address.reload(clearWarning: true)
     }
 
     /// Notification registration shares the unlocked account root and its

@@ -293,28 +293,7 @@ struct XauNewChat: View {
         .background((scheme == .dark ? Color(white: 29 / 255) : palette.background).ignoresSafeArea())
     }
 
-    private var contactPrivacy: some View {
-        VStack(alignment: .leading, spacing: 9) {
-            Toggle("Incógnito", isOn: Binding(
-                get: { chat.incognito != nil },
-                set: { choice in Task { await chat.useIncognito(choice) } }
-            ))
-            .accessibilityIdentifier("invite.incognito")
-            .tint(palette.selectedTab)
-            if let identity = chat.incognito {
-                Text(verbatim: ContactIncognito.disclosure(name: identity.name))
-                    .font(.footnote).foregroundStyle(palette.muted)
-                Button("Gerar outro nome") { Task { await chat.useIncognito(true) } }
-                    .font(.subheadline)
-            }
-            if chat.incognitoIssue {
-                Text("Não foi possível guardar a escolha. Volta a escolher o perfil antes de continuar.")
-                    .font(.footnote).foregroundStyle(palette.danger)
-            }
-        }
-        .disabled(chat.stage != .ready || chat.busy)
-        .privacySensitive()
-    }
+    private var contactPrivacy: some View { XauContactPrivacy(chat: chat, palette: palette) }
 
     @ViewBuilder private func pending(_ thread: PairedSnapshot) -> some View {
         if let end = thread.inviteExpiresAt { expiryLabel(end) }
@@ -467,5 +446,33 @@ struct XauNewChat: View {
         catch XauLegacyInvite.Failure.unsupported { issue = "Pede um convite privado de utilização única sem restrições de contacto." }
         catch { issue = "Este código QR não é um convite válido." }
         return nil
+    }
+}
+
+struct XauContactPrivacy: View {
+    @ObservedObject var chat: PairedConversation
+    let palette: XauXatPalette
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            Toggle("Incógnito", isOn: Binding(
+                get: { chat.incognito != nil },
+                set: { choice in Task { await chat.useIncognito(choice) } }
+            ))
+            .accessibilityIdentifier("invite.incognito")
+            .tint(palette.selectedTab)
+            if let identity = chat.incognito {
+                Text(verbatim: ContactIncognito.disclosure(name: identity.name))
+                    .font(.footnote).foregroundStyle(palette.muted)
+                Button("Gerar outro nome") { Task { await chat.useIncognito(true) } }
+                    .font(.subheadline)
+            }
+            if chat.incognitoIssue {
+                Text("Não foi possível guardar a escolha. Volta a escolher o perfil antes de continuar.")
+                    .font(.footnote).foregroundStyle(palette.danger)
+            }
+        }
+        .disabled(chat.stage != .ready || chat.busy)
+        .privacySensitive()
     }
 }
