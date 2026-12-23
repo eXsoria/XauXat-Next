@@ -29,6 +29,7 @@ mod timed;
 pub use timed::{Opened, Timed};
 #[cfg(test)]
 mod reply_tests;
+mod verification;
 pub use reactions::ReactionState;
 pub use replies::Quote;
 #[cfg(test)]
@@ -67,8 +68,12 @@ const _: () = assert!(MAX_SEEN <= u16::MAX as usize);
 // Session, queue credentials, eight pending packets, confirmation and
 // photo. Each outgoing reference costs 56 bytes. Each received digest
 // can also require a 16-byte profile event identifier.
-const RESERVED: usize =
-    192 * 1024 + delivery::LIMIT * 56 + MAX_SEEN * (32 + 16) + alias::MAX_BYTES + 4;
+const RESERVED: usize = 192 * 1024
+    + delivery::LIMIT * 56
+    + MAX_SEEN * (32 + 16)
+    + alias::MAX_BYTES
+    + 4
+    + verification::MAX_BYTES;
 const ROW_METADATA: usize = changes::MAX_BYTES
     + replies::MAX_BYTES
     + reactions::MAX_BYTES
