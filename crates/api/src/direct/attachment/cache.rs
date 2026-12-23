@@ -18,7 +18,11 @@ pub(super) fn name(key: &[u8; 32]) -> String {
 fn owned(filename: &str) -> bool {
     filename
         .strip_prefix("xftp-")
-        .and_then(|s| s.strip_suffix(".v1").or_else(|| s.strip_suffix(".part")))
+        .and_then(|s| {
+            s.strip_suffix(".v1")
+                .or_else(|| s.strip_suffix(".part"))
+                .or_else(|| s.strip_suffix(".resume"))
+        })
         .is_some_and(|s| s.len() == 43 && URL_SAFE_NO_PAD.decode(s).is_ok_and(|b| b.len() == 32))
 }
 
@@ -148,6 +152,14 @@ impl Client {
             let Ok(keys) = keep.get_or_insert_with(&mut load) else {
                 return;
             };
+            // A partial download can only outlive its worker while its
+            // message still owns the key and no final cache has been published.
+            if let Some(prefix) = filename.strip_suffix(".resume") {
+                let cache = format!("{prefix}.v1");
+                if keys.contains(&cache) && !folder.join(cache).exists() {
+                    continue;
+                }
+            }
             if !keys.contains(filename) && fs::remove_file(entry.path()).is_err() {
                 self.cache_dirty.store(true, Ordering::Release);
             }

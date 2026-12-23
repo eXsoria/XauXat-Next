@@ -213,6 +213,8 @@ mod mobile {
     pub(crate) struct PreferenceUpdate {
         name: String,
         image: Option<String>,
+        bio: Option<String>,
+        description: Option<String>,
         expected_reactions: Choice,
         expected_timed_messages: Choice,
         reactions: Choice,
@@ -331,7 +333,9 @@ mod mobile {
             let photo = match update.image.as_deref() {
                 Some(url) => SharedPhoto::jpeg(url).map_err(|_| Failure::Invalid)?,
                 None => SharedPhoto::default(),
-            };
+            }
+            .with_details(update.bio.as_deref(), update.description.as_deref())
+            .map_err(|_| Failure::Invalid)?;
             // x.info replaces the entire profile. Never use a contact alias,
             // a new account name, or remove a previously confirmed photo.
             self.transaction(update.changes(), |s, _| {

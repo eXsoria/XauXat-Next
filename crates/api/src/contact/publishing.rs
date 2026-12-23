@@ -13,6 +13,8 @@ const MAX_INLINE: usize = 10_400;
 pub struct SharedPhoto<'a> {
     image: Option<&'a str>,
     private: bool,
+    bio: &'a str,
+    description: &'a str,
 }
 
 /// This value lives only in the contact's encrypted checkpoint. Committing
@@ -45,19 +47,57 @@ impl<'a> SharedPhoto<'a> {
         }
         Ok(Self {
             image: Some(data),
-            private: false,
+            ..Self::default()
         })
     }
 
     /// Alias-only pairing. This contact never receives the account profile.
     pub fn private() -> Self {
         Self {
-            image: None,
             private: true,
+            ..Self::default()
         }
     }
 
+    /// Share exactly the approved direct profile. Leave enough room for
+    /// the smaller uncompressed invitation, including the JSON field names.
+    pub fn with_details(
+        mut self,
+        bio: Option<&'a str>,
+        description: Option<&'a str>,
+    ) -> Result<Self> {
+        if self.private && (bio.is_some() || description.is_some()) {
+            return Err(Error::Invalid);
+        }
+        self.bio = bio.unwrap_or_default();
+        self.description = description.unwrap_or_default();
+        if !self.bio.is_empty() || !self.description.is_empty() {
+            let size = |text, multiline| {
+                chat::profile::details::size(text, multiline).ok_or(Error::Invalid)
+            };
+            if self.image.map_or(0, str::len)
+                + size(self.bio, false)?
+                + size(self.description, true)?
+                + 40
+                > MAX_INLINE
+            {
+                return Err(Error::Invalid);
+            }
+        }
+        Ok(self)
+    }
+
     pub(super) fn publication(self) -> Publication {
+        // Retain the old comparison bytes for a photo alone. Name and
+        // preference changes cannot accidentally add or clear either text.
+        if !self.bio.is_empty() || !self.description.is_empty() {
+            let mut profile = Sha256::new().chain_update(b"xauxat/direct-details/v1/");
+            for value in [self.image.unwrap_or_default(), self.bio, self.description] {
+                profile.update((value.len() as u32).to_be_bytes());
+                profile.update(value.as_bytes());
+            }
+            return Publication::Photo(profile.finalize().into());
+        }
         match (self.private, self.image) {
             (true, _) => Publication::Private,
             (false, None) => Publication::NoPhoto,
@@ -105,6 +145,12 @@ impl<'a> SharedPhoto<'a> {
         }
         if let Some(image) = self.image {
             profile["image"] = json!(image);
+        }
+        if !self.bio.is_empty() {
+            profile["shortDescr"] = json!(self.bio);
+        }
+        if !self.description.is_empty() {
+            profile["description"] = json!(self.description);
         }
         // v8 allows the peer to compress its own reply. Never negotiate
         // direct batches or a different wire version based on image size.

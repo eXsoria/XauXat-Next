@@ -377,7 +377,8 @@ impl Client {
     }
 }
 
-type Fetched<'a> = Vec<(&'a Router, Credential<Recipient>)>;
+type FetchedReplica<'a> = (&'a Router, Credential<Recipient>);
+type Fetched<'a> = Vec<FetchedReplica<'a>>;
 
 fn fetch<'a>(
     net: &mut (impl Transfer + ?Sized),
@@ -415,36 +416,44 @@ fn fetch_chunks<'a>(
     job.start(description.chunks.len())?;
     let mut fetched = Vec::new();
     for chunk in &description.chunks {
-        let spec = Spec {
-            size: chunk.size,
-            digest: chunk.digest,
-        };
-        let mut last_error = REJECTED;
-        let mut received = false;
-        for replica in &chunk.replicas {
-            job.check()?;
-            let r = &replica.destination;
-            let Ok(key) = Credential::restore(r.fingerprint, replica.id, &replica.key_der) else {
-                continue;
-            };
-            match net.get(r, &key, spec) {
-                Ok(data) => {
-                    if data.len() != chunk.size as usize {
-                        return Err(REJECTED);
-                    }
-                    write(&data)?;
-                    fetched.push((r, key));
-                    job.completed()?;
-                    received = true;
-                    break;
-                }
-                Err(error) => last_error = error,
-            }
-        }
-        if !received {
-            return Err(last_error);
-        }
+        let (_, data, replica) = fetch_chunk(net, chunk, job)?;
+        write(&data)?;
+        fetched.push(replica);
+        job.completed()?;
     }
     job.check()?;
     Ok(fetched)
+}
+
+fn receiver(replica: &Replica) -> Result<FetchedReplica<'_>> {
+    let r = &replica.destination;
+    let key =
+        Credential::restore(r.fingerprint, replica.id, &replica.key_der).map_err(|_| REJECTED)?;
+    Ok((r, key))
+}
+
+fn fetch_chunk<'a>(
+    net: &mut (impl Transfer + ?Sized),
+    chunk: &'a Chunk,
+    job: &Progress,
+) -> Result<(usize, Secret, FetchedReplica<'a>)> {
+    let spec = Spec {
+        size: chunk.size,
+        digest: chunk.digest,
+    };
+    let mut last_error = REJECTED;
+    for (index, replica) in chunk.replicas.iter().enumerate() {
+        job.check()?;
+        let Ok((r, key)) = receiver(replica) else {
+            continue;
+        };
+        match net.get(r, &key, spec) {
+            Ok(data) => {
+                spec.check(&data).map_err(|_| REJECTED)?;
+                return Ok((index, data, (r, key)));
+            }
+            Err(error) => last_error = error,
+        }
+    }
+    Err(last_error)
 }

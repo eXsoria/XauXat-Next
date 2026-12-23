@@ -1,13 +1,15 @@
 //! Direct ordinary documents only. The caller supplies streaming I/O, never
 //! a path. Chat controls, upload credentials and Tor routing are unchanged.
 mod cache;
+mod resume;
 use super::{
     ABSENT, Client, Description, Failure, INVALID, LocalFile, MessageId, Offer, Progress, REJECTED,
-    Result, STORAGE, Secret, Transfer, Zeroizing, fetch_chunks, file, store,
+    Result, STORAGE, Secret, Transfer, Zeroizing, fetch_chunk, file, receiver, store,
 };
 use crate::chat::QuotedText;
-use cache::{Staging, Temporary, fresh};
-use std::io::{Read, Seek, Write};
+use cache::{Staging, fresh};
+use resume::Resume;
+use std::io::{Read, Write};
 use xauxat_transport::xftp::file::stream;
 
 pub(in crate::direct) use cache::BLOCK;
@@ -194,14 +196,20 @@ impl Client {
         net: &mut impl Transfer,
         job: &Progress,
     ) -> Result<()> {
-        let plan = self.db(|t| {
-            t.attachment_plan(id, file, &self.xftp.known())
-                .map_err(store)
+        let (plan, mut checkpoint) = self.db(|t| {
+            let plan = t
+                .attachment_plan(id, file, &self.xftp.known())
+                .map_err(store)?;
+            if plan.description().redirect.is_some()
+                || !valid(file.size)
+                || file.wire_size != file.size
+            {
+                return Err(REJECTED);
+            }
+            let checkpoint = Resume::open(self, id, file, plan.description())?;
+            Ok((plan, checkpoint))
         })?;
         let description = plan.description();
-        if description.redirect.is_some() || !valid(file.size) || file.wire_size != file.size {
-            return Err(REJECTED);
-        }
         let mut download = stream::Download::new(
             &file.name,
             file.size,
@@ -210,25 +218,37 @@ impl Client {
             &description.nonce,
         )
         .map_err(|_| REJECTED)?;
-        let mut temp = Temporary::new(self)?;
         net.begin_document();
-        let fetched = fetch_chunks(net, description, job, |block| {
+        job.start(description.chunks.len())?;
+        let mut fetched = Vec::new();
+        for (index, chunk) in description.chunks.iter().enumerate() {
             self.live()?;
-            download.push(block).map_err(|_| REJECTED)?;
-            temp.file()?.write_all(block).map_err(|_| STORAGE)
-        })?;
+            job.check()?;
+            let replica = if let Some((replica, block)) = checkpoint.load(index)? {
+                download.push(&block).map_err(|_| REJECTED)?;
+                receiver(&chunk.replicas[replica])?
+            } else {
+                let (replica, block, key) = fetch_chunk(net, chunk, job)?;
+                self.live()?;
+                job.check()?;
+                download.push(&block).map_err(|_| REJECTED)?;
+                checkpoint.save(index, replica, block)?;
+                key
+            };
+            fetched.push(replica);
+            job.completed()?;
+        }
         let mut verified = download.finish(&description.digest).map_err(|_| REJECTED)?;
-        temp.file()?.rewind().map_err(|_| STORAGE)?;
         let mut cache = Staging::new(self, false, id, file.size, file.key.clone())?;
         loop {
             self.live()?;
             job.check()?;
-            let Some(bytes) = verified.next_chunk(temp.file()?).map_err(|_| REJECTED)? else {
+            let Some(bytes) = verified.next_chunk(&mut checkpoint).map_err(|_| REJECTED)? else {
                 break;
             };
             cache.append(&bytes)?;
         }
-        drop(temp);
+        drop(checkpoint);
         cache.finish()?;
         self.db(|t| {
             if t.document(false, id).map_err(store)?.key != file.key {

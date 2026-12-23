@@ -105,9 +105,16 @@ impl Mailbox {
         )
     }
     fn preview(&self) -> impl Iterator<Item = serde_json::Value> {
-        self.pending
-            .iter()
-            .map(|p| json!({"id":STANDARD.encode(p.id),"name":p.name,"image":p.image}))
+        self.pending.iter().map(|p| {
+            let mut row = json!({"id":STANDARD.encode(p.id),"name":p.name,"image":p.image});
+            if !p.details.bio.is_empty() {
+                row["bio"] = json!(p.details.bio);
+            }
+            if !p.details.description.is_empty() {
+                row["description"] = json!(p.details.description);
+            }
+            row
+        })
     }
 }
 

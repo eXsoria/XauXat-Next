@@ -469,6 +469,8 @@ enum Sharing {
 struct Profile {
     name: String,
     image: Option<String>,
+    bio: Option<String>,
+    description: Option<String>,
     #[serde(default)]
     sharing: Sharing,
 }
@@ -479,6 +481,8 @@ struct PublishName {
     expected: String,
     name: String,
     image: Option<String>,
+    bio: Option<String>,
+    description: Option<String>,
 }
 
 impl Profile {
@@ -488,7 +492,9 @@ impl Profile {
             (Sharing::Standard, None) => Ok(SharedPhoto::default()),
             (Sharing::Private, None) => Ok(SharedPhoto::private()),
             (Sharing::Private, Some(_)) => Err(INVALID),
-        }
+        }?
+        .with_details(self.bio.as_deref(), self.description.as_deref())
+        .map_err(|_| INVALID)
     }
 }
 
@@ -506,6 +512,8 @@ enum Operation {
     #[serde(rename = "vault_decline")]
     VaultDecline(GroupDecline),
     Invite(Invite),
+    #[serde(rename = "invite_code")]
+    InviteCode(Invite),
     #[serde(rename = "connection_info")]
     ConnectionInfo(LocalQueue),
     #[serde(rename = "recover_connection")]
@@ -720,6 +728,7 @@ pub unsafe extern "C" fn xau_v3_call(
             Operation::VaultInvitations(_) => return view(c.group_invitations(true)?),
             Operation::VaultDecline(request) => c.decline_group(&request.token, true)?,
             Operation::Invite(request) => c.create(Creation::Invite, request.expires_at)?,
+            Operation::InviteCode(request) => c.create(Creation::CodeInvite, request.expires_at)?,
             Operation::Verify(request) => {
                 c.db(|t| t.set_verified(&request.code, true).map_err(store))?
             }
@@ -770,7 +779,9 @@ pub unsafe extern "C" fn xau_v3_call(
                 let photo = match request.image.as_deref() {
                     Some(image) => SharedPhoto::jpeg(image).map_err(|_| INVALID)?,
                     None => SharedPhoto::default(),
-                };
+                }
+                .with_details(request.bio.as_deref(), request.description.as_deref())
+                .map_err(|_| INVALID)?;
                 c.db(|t| {
                     t.publish_name(&request.expected, &request.name, photo)
                         .map(|_| ())

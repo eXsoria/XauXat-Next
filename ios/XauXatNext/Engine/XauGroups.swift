@@ -16,6 +16,7 @@ final class XauGroups: ObservableObject {
     private var destination: GroupPrivacy.Route?
     @Published private(set) var history: [GroupResponse.Row] = []
     @Published private(set) var members: [GroupResponse.Member] = []
+    @Published private(set) var supportUnread: Int?
     @Published private(set) var departure: GroupResponse.Departure?
     @Published private(set) var policy: GroupResponse.PolicySelection?
     @Published private(set) var connected = false
@@ -370,6 +371,7 @@ final class XauGroups: ObservableObject {
         selected = nil
         history = []
         members = []
+        supportUnread = nil
         departure = nil
         policy = nil
     }
@@ -390,6 +392,8 @@ final class XauGroups: ObservableObject {
             }
             let roster = response.members ?? []
             if members != roster { members = roster }
+            let unread = response.supportEnabled == true ? response.supportUnread : nil
+            if supportUnread != unread { supportUnread = unread }
             scheduleInvitationExpiry(roster, engine: engine, ticket: ticket)
             let current = owner.flatMap { account in
                 response.policy.map { GroupResponse.PolicySelection(account: account, room: id, session: ticket, original: $0) }
@@ -525,7 +529,8 @@ final class XauGroups: ObservableObject {
         }
         // A subsequent snapshot failure cannot undo the committed change.
         guard engine === catalogue, foreground else { return }
-        if request.op != "group_archive_report", room.needsNetwork || request.op == "group_revoke_invite" {
+        let localOnly = ["group_archive_report", "group_support_read", "group_support_delete"]
+        if !localOnly.contains(request.op), room.needsNetwork || request.op == "group_revoke_invite" {
             flush(.group(room.id))
         }
         do { try await update(engine) }
@@ -943,6 +948,56 @@ final class XauGroups: ObservableObject {
             }
             if !Task.isCancelled { self?.senders[id] = nil }
         }
+    }
+}
+
+extension XauGroups {
+    var supportScope: GroupResponse.ReportScope? {
+        guard let supportUnread, (0...256).contains(supportUnread) else { return nil }
+        return reportScope
+    }
+
+    private func readSupport<Value: Decodable & Sendable>(_ type: Value.Type, scope: GroupResponse.ReportScope,
+                                                         member: String?, permit: ProfilePermit) async throws -> Value {
+        guard !Task.isCancelled, supportScope == scope, let engine = catalogue else { throw PairedFailure.closed }
+        let selectedPermit = messagePermit
+        let result = try await local.run {
+            try selectedPermit.check()
+            try permit.check()
+            let request = GroupCommand(op: "group_support", id: scope.room, member: member)
+            return try engine.groupRead(request, as: type)
+        }
+        try permit.check()
+        guard !Task.isCancelled, engine === catalogue, supportScope == scope else { throw PairedFailure.closed }
+        return result
+    }
+
+    func supportTopics(in scope: GroupResponse.ReportScope, permit: ProfilePermit) async throws -> [GroupResponse.SupportTopic] {
+        let result = try await readSupport(GroupResponse.SupportTopics.self, scope: scope, member: nil, permit: permit)
+        return try result.validated(for: scope, members: members)
+    }
+
+    func supportChat(_ topic: GroupResponse.SupportTopic, in scope: GroupResponse.ReportScope,
+                     permit: ProfilePermit) async throws -> GroupResponse.SupportChat {
+        let result = try await readSupport(GroupResponse.SupportChat.self, scope: scope, member: topic.member, permit: permit)
+        guard topic.matches(scope, members: members) else { throw PairedFailure.closed }
+        return try result.validated()
+    }
+
+    func sendSupport(_ text: String, to audience: GroupResponse.SupportAudience,
+                     topic: GroupResponse.SupportTopic, chat: GroupResponse.SupportChat, permit: ProfilePermit) async throws {
+        guard !busy, !Task.isCancelled, let scope = supportScope, audience.scope == scope,
+              let engine = catalogue, let room = room(scope.room) else { throw PairedFailure.refused }
+        let command = try audience.command(text, current: chat.audience(scope, topic: topic, members: members))
+        try await writeMessage(command, engine: engine, room: room, reportPermit: permit)
+    }
+
+    func updateSupport(_ topic: GroupResponse.SupportTopic, in scope: GroupResponse.ReportScope,
+                       delete: Bool, permit: ProfilePermit) async throws {
+        guard !busy, !Task.isCancelled, supportScope == scope, topic.matches(scope, members: members),
+              let engine = catalogue, let room = room(scope.room) else { throw PairedFailure.refused }
+        let command = try topic.action(in: scope, delete: delete)
+        try await writeMessage(command, engine: engine, room: room, reportPermit: permit)
     }
 }
 

@@ -146,6 +146,16 @@ final class XauBackupDisk {
         }
         for child in children.sorted() {
             if area == .paired && (child == "notifications" || child == "writer.lock") { continue }
+            // Only completed attachment caches belong in account transfers.
+            // Unacknowledged chunks can be requested again on the new device.
+            if area == .paired, !path.contains("/"), child.hasPrefix("xftp-"), child.hasSuffix(".resume") {
+                let key = child.dropFirst(5).dropLast(7)
+                guard key.utf8.count == 43, key.utf8.allSatisfy({
+                    (65...90).contains($0) || (97...122).contains($0) || (48...57).contains($0) || $0 == 45 || $0 == 95
+                }), let info = try attributes(url.appendingPathComponent(child)),
+                info.st_mode & mode_t(S_IFMT) == mode_t(S_IFREG) else { throw XauBackupIssue.invalid }
+                continue
+            }
             guard child != "pending", !child.hasSuffix(".part") else { throw XauBackupIssue.interrupted }
             try collect(area, path + "/" + child, in: url.appendingPathComponent(child))
         }
