@@ -16,6 +16,8 @@ mod pairing;
 mod reaction_tests;
 mod reactions;
 mod replies;
+mod timed;
+pub use timed::{Opened, Timed};
 #[cfg(test)]
 mod reply_tests;
 pub use reactions::ReactionState;
@@ -53,8 +55,13 @@ const _: () = assert!(MAX_SEEN <= u16::MAX as usize);
 // photo. Each outgoing reference costs 56 bytes. Each received digest
 // can also require a 16-byte profile event identifier.
 const RESERVED: usize = 192 * 1024 + delivery::LIMIT * 56 + MAX_SEEN * (32 + 16);
-const ROW_METADATA: usize =
-    changes::MAX_BYTES + replies::MAX_BYTES + reactions::MAX_BYTES + clear::MAX_BYTES + 2;
+const ROW_METADATA: usize = changes::MAX_BYTES
+    + replies::MAX_BYTES
+    + reactions::MAX_BYTES
+    + clear::MAX_BYTES
+    + timed::MAX_BYTES
+    + 2
+    + 6;
 pub(crate) const CONTACT_METADATA: usize = RESERVED + ROW_METADATA;
 #[derive(Debug, PartialEq, Eq)]
 pub enum Failure {
@@ -82,6 +89,7 @@ pub struct Row {
     pub state: Option<State>,
     pub text: String,
     pub created_at: Option<u64>,
+    pub timed: Option<Timed>,
     pub quote: Option<Quote>,
     pub reactions: Vec<ReactionState>,
     pub can_react: bool,
@@ -117,6 +125,7 @@ struct StateData<P = Contact> {
     replies: replies::References,
     reactions: reactions::Reactions,
     cleared: clear::Cleared,
+    timers: timed::Timers,
 }
 // Keep the build 371 edit markers. They are scoped to this contact
 // and stored inside the encrypted checkpoint alongside packet digests.
@@ -130,6 +139,9 @@ fn marker(domain: &[u8], id: MessageId, body: &str) -> [u8; 32] {
 }
 fn edited(id: MessageId) -> [u8; 32] {
     marker(b"edited/v1/", id, "")
+}
+fn unsupported_duration(id: MessageId) -> [u8; 32] {
+    marker(b"unsupported-duration/v1/", id, "")
 }
 fn original(id: MessageId, body: &str) -> [u8; 32] {
     marker(b"original/v1/", id, body)
@@ -229,6 +241,7 @@ impl StateData {
         self.replies.save(&mut out)?;
         self.reactions.save(&mut out)?;
         self.cleared.save(&mut out)?;
+        self.timers.save(&mut out)?;
         pairing::put_profile(&mut out, &self.peer.profile, &self.profiles)?;
         Ok(out)
     }
@@ -275,6 +288,7 @@ impl StateData {
         let replies = replies::References::read(&mut d)?;
         let reactions = reactions::Reactions::read(&mut d)?;
         let cleared = clear::Cleared::read(&mut d)?;
+        let timers = timed::Timers::read(&mut d)?;
         let (profile, profiles) = pairing::read_profile(&mut d, seen.len(), name)?;
         if !d.is_empty() {
             return Err(Failure::Invalid);
@@ -295,6 +309,7 @@ impl StateData {
             replies,
             reactions,
             cleared,
+            timers,
         })
     }
 }
@@ -383,6 +398,7 @@ impl Thread {
             replies: replies::References::default(),
             reactions: reactions::Reactions::default(),
             cleared: Default::default(),
+            timers: timed::Timers::default(),
         };
         let saved = data.save();
         *slot = Some(data.peer);
@@ -453,16 +469,30 @@ impl Thread {
         let buffer = Rc::new(RefCell::new(Zeroizing::new(bytes)));
         let mut ledger = Ledger::open(Scratch(buffer.clone()))?;
         let mut state = Stored::read(&self.state.borrow())?;
+        // Expire before ANY operation, including a reopen or a checkpoint
+        // read. A read-only callback may take fields out of its disposable
+        // stage. Never write those incidental changes or return uncommitted
+        // history if retiring the expired rows failed.
+        if let Ok(local) = state.local()
+            && local.expire(&mut ledger, changes::now())?
+        {
+            self.commit(state, &buffer)?;
+            state = Stored::read(&self.state.borrow())?;
+        }
         let selection = || HistorySelection::of(&self.state.borrow(), &buffer.borrow());
         let result = op(&mut state, &mut ledger, &selection)?;
         if write {
-            *self.state.borrow_mut() = state.save_for_ledger(buffer.borrow().len())?;
-            self.file.replace(&buffer.borrow()).map_err(|e| match e {
-                WriteFailure::Indeterminate => Failure::Indeterminate,
-                WriteFailure::Unchanged => Failure::Unavailable,
-            })?;
+            self.commit(state, &buffer)?;
         }
         Ok(result)
+    }
+
+    fn commit(&mut self, state: Stored, buffer: &Buffer) -> Result<()> {
+        *self.state.borrow_mut() = state.save_for_ledger(buffer.borrow().len())?;
+        self.file.replace(&buffer.borrow()).map_err(|e| match e {
+            WriteFailure::Indeterminate => Failure::Indeterminate,
+            WriteFailure::Unchanged => Failure::Unavailable,
+        })
     }
     pub fn history(&mut self) -> Result<Vec<Row>> {
         self.transaction(false, |s, l| s.local()?.rows(l))
@@ -546,6 +576,16 @@ impl Thread {
             let incoming = s.peer.receive(packet).map_err(|_| Failure::Rejected)?;
             let is_reaction = matches!(incoming.content, agent::Content::Reaction(_));
             match incoming.content {
+                agent::Content::UnsupportedDuration(event) => {
+                    // This authenticated, in-order frame can be ACKed after
+                    // commit. Never claim delivery or accept a later retry
+                    // of the event as non-expiring text.
+                    let key = unsupported_duration(event);
+                    if !s.seen.contains(&key) && !l.incoming()?.contains(&event) {
+                        s.seen.push(key);
+                    }
+                }
+                agent::Content::Text(t) if s.seen.contains(&unsupported_duration(t.id())) => {}
                 agent::Content::Text(t) => {
                     let erased = s.cleared.received(t.id())
                         || (l.incoming()?.contains(&t.id())
@@ -560,8 +600,16 @@ impl Thread {
                             return Err(Failure::Rejected);
                         }
                     } else if l.receive_text(t.id(), t.text())? {
+                        // The authenticated per-item request must survive even
+                        // on an upgraded contact whose profile predates T1.
+                        // A retry can never restart or remove the timer.
+                        if let Some(ttl) = t.ttl() {
+                            s.timers.received(t.id(), ttl);
+                        }
                         let verified = if let Some(q) = &t.quote {
-                            !s.marked(q.outgoing, q.id)
+                            t.ttl().is_none()
+                                && s.timers.get(q.outgoing, q.id).is_none()
+                                && !s.marked(q.outgoing, q.id)
                                 && (q.outgoing || q.id != t.id())
                                 && l.history()?.any(|m| {
                                     m.id == q.id
@@ -572,7 +620,11 @@ impl Thread {
                             false
                         };
                         s.replies.received(&t, verified, broker_time);
-                        s.reactions.received_text(&t);
+                        if t.ttl().is_some() {
+                            s.reactions.erase(false, t.id());
+                        } else {
+                            s.reactions.received_text(&t);
+                        }
                     }
                     let bytes = s
                         .peer
@@ -589,23 +641,30 @@ impl Thread {
                     let event_marker = marker(b"x.msg.update/v1/", event, "");
                     if !s.seen.contains(&event_marker)
                         && !s.cleared.received(event)
+                        && !s.seen.contains(&unsupported_duration(event))
                         && !l.incoming()?.contains(&event)
                         && !s.marked(false, replacement.id())
                     {
                         let target = replacement.id();
+                        let timed = s.timers.get(false, target).is_some();
                         let flag = edited(target);
-                        if let Some(row) =
-                            l.history()?.find(|r| r.state.is_none() && r.id == target)
+                        // An edit may repeat a TTL, but cannot create or
+                        // reset one. Never copy timed bodies into versions.
+                        let previous = l.history()?.find(|r| r.state.is_none() && r.id == target);
+                        if (replacement.ttl().is_none() || timed)
+                            && let Some(row) = previous
                             && row.text != replacement.text()
                         {
                             if !s.seen.contains(&flag) {
                                 s.seen.extend([flag, original(target, row.text)]);
-                            } else {
+                            } else if !timed {
                                 s.changes.already_edited(target);
                             }
-                            s.changes.remember(false, target, row.text);
+                            if !timed {
+                                s.changes.remember(false, target, row.text);
+                            }
+                            l.edit_received_text(target, replacement.text())?;
                         }
-                        l.edit_received_text(target, replacement.text())?;
                         s.seen.push(event_marker);
                     }
                     // No delivery receipt for edits. Advance the authenticated
@@ -634,6 +693,7 @@ impl Thread {
                     event,
                     image,
                     allow_reactions,
+                    timed,
                 } => {
                     // A retry in another envelope must not restore an old
                     // photo. A full profile without an image removes it.
@@ -643,6 +703,7 @@ impl Thread {
                     {
                         s.peer.profile.image = image;
                         s.peer.profile.allow_reactions = allow_reactions;
+                        s.peer.profile.timed = timed;
                         s.profiles.push(event);
                     }
                 }

@@ -231,6 +231,7 @@ impl<P: super::HistoryPeer> StateData<P> {
         P::ACTIVE
             && self.peer.profile().allow_reactions
             && !self.cleared.contains(id)
+            && self.timers.get(state.is_some(), id).is_none()
             && matches!(
                 state,
                 None | Some(State::Accepted | State::Delivered | State::Read)
@@ -274,6 +275,7 @@ impl StateData {
         };
         if targets.next().is_none()
             && !self.marked(row.state.is_some(), row.id)
+            && self.timers.get(row.state.is_some(), row.id).is_none()
             && !matches!(row.state, Some(State::Queued | State::Rejected))
             && !replies::protected(row.text)
         {

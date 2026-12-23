@@ -115,6 +115,11 @@ fn ordinary_direct_edit_is_not_new_text_and_rejects_ambiguous_fields() {
     };
     assert!(event != replacement.id());
     assert_eq!(replacement.text(), "Olá");
+    let timed = update.replace(r#""content":"#, r#""ttl":42,"content":"#);
+    let Content::Edit { replacement, .. } = decode(&timed).unwrap().content else {
+        panic!()
+    };
+    assert_eq!(replacement.ttl(), Some(42));
     for invalid in [
         update.replace("AAECAwQFBgcICQoL", "bad"),
         update.replace("AAECAwQFBgcICQoL", "QUFFQ0F3UUZCZ2NJQ1FvTA=="),
@@ -122,7 +127,10 @@ fn ordinary_direct_edit_is_not_new_text_and_rejects_ambiguous_fields() {
         update.replace("Olá", "  "),
         update.replace(r#""type":"text""#, r#""type":"image""#),
         update.replace(r#""content":"#, r#""msgId":"AAECAwQFBgcICQoL","content":"#),
-        update.replace(r#""content":"#, r#""ttl":42,"content":"#),
+        update.replace(r#""content":"#, r#""ttl":0,"content":"#),
+        update.replace(r#""content":"#, r#""ttl":42,"ttl":42,"content":"#),
+        update.replace(r#""content":"#, r#""ttl":null,"content":"#),
+        update.replace(r#""content":"#, r#""ttl":2147483648,"content":"#),
         update.replace(r#""content":"#, r#""live":true,"content":"#),
         update.replace(r#""content":"#, r#""asGroup":true,"content":"#),
         update.replace(r#"{"type":"text","text":"Olá"}"#, r#"["text","Olá"]"#),

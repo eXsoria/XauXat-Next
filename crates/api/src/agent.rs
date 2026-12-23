@@ -50,6 +50,9 @@ pub enum Order {
 pub enum Content {
     Hello,
     Control,
+    /// Valid chat event whose duration cannot be honoured. Only its
+    /// replay identifier is exposed to the authenticated contact path.
+    UnsupportedDuration(MessageId),
     Delete {
         event: MessageId,
         target: MessageId,
@@ -59,6 +62,7 @@ pub enum Content {
         event: MessageId,
         image: Option<crate::chat::ContactPhoto>,
         allow_reactions: bool,
+        timed: crate::chat::TimedPreference,
     },
     Text(DirectText),
     Edit {
@@ -121,7 +125,7 @@ pub fn text(previous: Option<Reference>, dispatch: &Dispatch) -> Result<Outgoing
     if dispatch.plaintext.starts_with(b"X") {
         return Err(Error::Unsupported);
     }
-    DirectText::decode_authenticated(&dispatch.plaintext).map_err(Error::InvalidText)?;
+    DirectText::decode_new(&dispatch.plaintext).map_err(Error::InvalidText)?;
     message(previous, &dispatch.plaintext)
 }
 
@@ -227,6 +231,14 @@ pub(crate) fn frame(
 /// Do not apply a receipt without matching both sequence and digest to an
 /// outstanding message from this exact conversation and direction.
 pub fn decode_authenticated(bytes: &[u8], last: Option<Reference>) -> Result<Incoming, Error> {
+    let incoming = decode_for_contact(bytes, last)?;
+    if matches!(incoming.content, Content::UnsupportedDuration(_)) {
+        return Err(Error::InvalidText(TextError::Unsupported));
+    }
+    Ok(incoming)
+}
+
+pub(crate) fn decode_for_contact(bytes: &[u8], last: Option<Reference>) -> Result<Incoming, Error> {
     let (reference, order, kind, input) = frame(bytes, last)?;
     let content = match kind {
         b'H' if input.is_empty() => Content::Hello,
@@ -242,12 +254,15 @@ pub fn decode_authenticated(bytes: &[u8], last: Option<Reference>) -> Result<Inc
                     event,
                     image,
                     allow_reactions,
+                    timed,
                 }) => Content::Profile {
                     event,
                     image,
                     allow_reactions,
+                    timed,
                 },
                 None => match TextEvent::from_json(&json).map_err(Error::InvalidText)? {
+                    TextEvent::UnsupportedDuration(event) => Content::UnsupportedDuration(event),
                     TextEvent::New(t) => Content::Text(t),
                     TextEvent::Edit { event, replacement } => Content::Edit { event, replacement },
                 },

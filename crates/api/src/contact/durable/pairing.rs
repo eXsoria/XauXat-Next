@@ -5,7 +5,7 @@ use super::{
     StateData, Thread, count, put_ref, reference, take,
 };
 use crate::{
-    chat::profile::{ContactPhoto, MAX_BYTES, PeerProfile},
+    chat::profile::{ContactPhoto, MAX_BYTES, PeerProfile, TimedPreference},
     contact::{
         Accepted, Invite, Joining, KnownRouter, Queue, Router, SharedPhoto, check_shape,
         checked_name, publishing::Publication,
@@ -232,6 +232,7 @@ impl Thread {
                 replies: live.replies,
                 reactions: live.reactions,
                 cleared: Default::default(),
+                timers: live.timers,
                 seen: live.seen,
             }));
             s.credentials = secret(deletion)?;
@@ -347,6 +348,7 @@ fn active(peer: super::Contact) -> Stage {
         replies: super::replies::References::default(),
         reactions: super::reactions::Reactions::default(),
         cleared: Default::default(),
+        timers: super::timed::Timers::default(),
     }))
 }
 fn secret(data: &[u8]) -> Result<Secret> {
@@ -377,6 +379,17 @@ pub(super) fn put_profile(
     profile: &PeerProfile,
     events: &[MessageId],
 ) -> Result<()> {
+    if profile.timed != TimedPreference::Unknown {
+        out.extend(b"T1");
+        let value: i32 = match profile.timed {
+            TimedPreference::Denied => -1,
+            TimedPreference::Allowed(ttl) => {
+                ttl.unwrap_or(0).try_into().map_err(|_| Failure::Invalid)?
+            }
+            TimedPreference::Unknown => return Err(Failure::Invalid),
+        };
+        out.extend(value.to_be_bytes());
+    }
     if !profile.allow_reactions {
         out.extend(b"N1");
     }
@@ -407,7 +420,17 @@ pub(super) fn read_profile(
         name,
         image: None,
         allow_reactions: true,
+        timed: TimedPreference::Unknown,
     };
+    if let Some(after) = input.strip_prefix(b"T1") {
+        *input = after;
+        profile.timed = match i32::from_be_bytes(take(input)?) {
+            -1 => TimedPreference::Denied,
+            0 => TimedPreference::Allowed(None),
+            n if n > 0 => TimedPreference::Allowed(Some(n as u32)),
+            _ => return Err(Failure::Invalid),
+        };
+    }
     if let Some(after) = input.strip_prefix(b"N1") {
         *input = after;
         profile.allow_reactions = false;
@@ -568,6 +591,7 @@ impl Stored {
                 p.changes.save(&mut out)?;
                 p.replies.save(&mut out)?;
                 p.reactions.save(&mut out)?;
+                p.timers.save(&mut out)?;
                 put_profile(&mut out, &p.peer, &[])?;
             }
             Stage::Invalidated => out.push(b'X'),
@@ -667,6 +691,7 @@ impl Stored {
                 let changes = super::changes::Changes::read(&mut d)?;
                 let replies = super::replies::References::read(&mut d)?;
                 let reactions = super::reactions::Reactions::read(&mut d)?;
+                let timers = super::timed::Timers::read(&mut d)?;
                 let (peer, _) = read_profile(&mut d, 0, name)?;
                 Stage::Blocked(Box::new(StateData {
                     peer,
@@ -678,6 +703,7 @@ impl Stored {
                     replies,
                     reactions,
                     cleared: Default::default(),
+                    timers,
                 }))
             }
             [b'X'] if packet.is_empty() && received.is_some() => Stage::Invalidated,

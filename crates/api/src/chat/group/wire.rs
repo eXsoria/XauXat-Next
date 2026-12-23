@@ -258,7 +258,11 @@ pub(super) fn text(env: &Packet, json: &[u8]) -> Result<super::TextEvent, Error>
     use super::super::{EditParams, Envelope, Params, TextEvent};
     match env.event.as_str() {
         "x.msg.new" => {
-            read::<Params<Box<RawValue>>>(&env.params)?;
+            // Until group expiry is supported, never reinterpret a timed
+            // direct-style payload as a permanent group post.
+            if read::<Params<Box<RawValue>>>(&env.params)?.ttl.is_some() {
+                return Err(Error::Unsupported);
+            }
             Ok(TextEvent::from_json(json)?)
         }
         "x.msg.update" => {
@@ -281,6 +285,7 @@ pub(super) fn text(env: &Packet, json: &[u8]) -> Result<super::TextEvent, Error>
                 params: EditParams {
                     target: update.msg_id,
                     content: update.content,
+                    ttl: None,
                 },
             };
             let bytes = Zeroizing::new(serde_json::to_vec(&plain).map_err(|_| Error::Invalid)?);

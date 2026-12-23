@@ -433,6 +433,7 @@ impl Accepted {
                     name: self.profile.name.clone(),
                     image: self.profile.image.take(),
                     allow_reactions: self.profile.allow_reactions,
+                    timed: self.profile.timed,
                 },
             },
             bytes,
@@ -496,7 +497,7 @@ impl Contact {
             .open(Body::Message, sealed)
             .map_err(|_| Error::Encryption)?;
         let incoming =
-            agent::decode_authenticated(&plain, Some(self.received)).map_err(|_| Error::Invalid)?;
+            agent::decode_for_contact(&plain, Some(self.received)).map_err(|_| Error::Invalid)?;
         if incoming.order != agent::Order::Next || matches!(incoming.content, agent::Content::Hello)
         {
             return Err(Error::Sequence);

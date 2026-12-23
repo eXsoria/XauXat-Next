@@ -345,6 +345,26 @@ fn idless_announcement_retains_the_original_decision_per_author() {
 }
 
 #[test]
+fn temporary_text_and_edits_are_never_imported_as_permanent_group_posts() {
+    let (_, mut reader, _) = setup();
+    for (id, seconds) in [(20, 0), (21, 60)] {
+        let mut params = json!({"content":{"type":"text","text":"temporary"},"ttl":seconds});
+        let new = event(id, "x.msg.new", params.clone());
+        assert_eq!(
+            reader.receive_authenticated(peer(3), &new, &[]).err(),
+            Some(Error::Unsupported)
+        );
+        params["msgId"] = json!(encoded(id));
+        let edit = event(id + 2, "x.msg.update", params);
+        assert!(reader.receive_authenticated(peer(3), &edit, &[]).is_err());
+    }
+    assert!(
+        matches!(reader.receive_authenticated(peer(3), &post(25, "next"), &[]),
+                     Ok(Received::Post { text, .. }) if text == "next")
+    );
+}
+
+#[test]
 fn a_malformed_post_from_an_unknown_role_does_not_consume_the_id() {
     let (_, mut a, _) = setup();
     a.receive_authenticated(peer(1), &role(1, 3, "future"), &[])

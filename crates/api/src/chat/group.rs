@@ -117,7 +117,8 @@ impl PendingText {
 }
 
 enum Input {
-    Text(TextEvent),
+    Post(DirectText),
+    Edit(DirectText),
     Delete(MessageId, Option<MemberId>),
     PrivateInvitation(Box<Invitation>),
     Change(Change, bool),
@@ -212,7 +213,11 @@ impl Session {
         let json = Body::Message.decode(bytes)?;
         let env = wire::envelope(&json)?;
         let input = match env.event.as_str() {
-            "x.msg.new" | "x.msg.update" => Input::Text(wire::text(&env, &json)?),
+            "x.msg.new" | "x.msg.update" => match wire::text(&env, &json)? {
+                TextEvent::New(message) => Input::Post(message),
+                TextEvent::Edit { replacement, .. } => Input::Edit(replacement),
+                TextEvent::UnsupportedDuration(_) => return Err(Error::Unsupported),
+            },
             "x.msg.del" => {
                 let (id, member) = wire::deletion(&env)?;
                 if member.unwrap_or(author) == author
@@ -279,25 +284,26 @@ impl Session {
         input: Input,
     ) -> Result<Received, Denied> {
         let received = match input {
-            Input::Text(event) => {
+            Input::Post(message) => {
                 self.roster.post(source)?;
-                match event {
-                    TextEvent::New(message) => Received::Post {
-                        item: Item {
-                            scope: self.scope.clone(),
-                            author,
-                            id: message.id(),
-                        },
-                        text: message.text,
+                Received::Post {
+                    item: Item {
+                        scope: self.scope.clone(),
+                        author,
+                        id: message.id(),
                     },
-                    TextEvent::Edit { replacement, .. } => Received::Edit {
-                        target: Item {
-                            scope: self.scope.clone(),
-                            author,
-                            id: replacement.id(),
-                        },
-                        replacement: replacement.text,
+                    text: message.text,
+                }
+            }
+            Input::Edit(replacement) => {
+                self.roster.post(source)?;
+                Received::Edit {
+                    target: Item {
+                        scope: self.scope.clone(),
+                        author,
+                        id: replacement.id(),
                     },
+                    replacement: replacement.text,
                 }
             }
             Input::Delete(id, member) => {
