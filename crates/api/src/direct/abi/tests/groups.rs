@@ -396,10 +396,17 @@ fn vault_admission_and_notes_have_no_ordinary_group_fallback() {
         assert!(
             row["text"] == "nota sintética"
                 && row["can_edit"] == false
+                && row["can_forward"] == false
+                && row["forwarded"] == false
                 && row["can_reply"] == false
                 && row["can_react"] == false
                 && row["can_moderate"] == false
         );
+        for op in ["group_forward_to_contact", "vault_forward_to_contact"] {
+            let copy =
+                json!({"op":op,"id":owner,"contact":h,"row":row["id"],"expected":row["text"]});
+            assert!(action(ga, copy) < 0);
+        }
         assert!(list(ga)[index].get("last_text").is_none());
         assert_eq!(snapshot(k)["rows"], json!([]));
         if leave {

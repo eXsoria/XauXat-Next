@@ -118,7 +118,7 @@ pub extern "C" fn xau_v3_close(handle: i64) -> i64 {
         Ok(0)
     })
 }
-fn target_id(id: String) -> Result<crate::delivery::MessageId> {
+pub(super) fn target_id(id: String) -> Result<crate::delivery::MessageId> {
     let bytes = STANDARD
         .decode(id)
         .map_err(|_| INVALID)?
@@ -129,7 +129,7 @@ fn target_id(id: String) -> Result<crate::delivery::MessageId> {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "lowercase")]
-enum Direction {
+pub(super) enum Direction {
     Sent,
     Received,
 }

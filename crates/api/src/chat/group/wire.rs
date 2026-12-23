@@ -372,12 +372,12 @@ pub(super) fn text(
     use super::super::{EditParams, Envelope, Params, TextEvent};
     match env.event.as_str() {
         "x.msg.new" => {
-            // Never reinterpret timed, forwarded or live text as a regular
-            // group post. Quotes use a distinct, strict container.
+            // TextEvent preserves the forwarding marker. Timed and live
+            // posts are unsupported here. A quote cannot be a forward.
             let Ok(params) = read::<Params<Box<RawValue>>>(&env.params) else {
                 return quoted_post(env);
             };
-            if params.ttl.is_some() || params.forward || params.live {
+            if params.ttl.is_some() || params.live {
                 return Err(Error::Unsupported);
             }
             Ok((TextEvent::from_json(json)?, None))

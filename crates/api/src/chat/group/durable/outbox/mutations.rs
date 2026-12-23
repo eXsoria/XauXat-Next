@@ -118,6 +118,9 @@ impl Thread {
     ) -> Result<Option<MessageId>> {
         self.write(|s, _| {
             let index = s.local_target(author, id, expected, now_ms)?;
+            if s.rows[index].forwarded {
+                return Err(Failure::Stale);
+            }
             s.session
                 .roster
                 .post(Source::Local)
@@ -129,6 +132,7 @@ impl Thread {
                 scope: s.session.scope.clone(),
                 author,
                 id,
+                forwarded: false,
             };
             let update = s.session.edit(&target, text)?;
             let peers = s.recipients(id, false)?;

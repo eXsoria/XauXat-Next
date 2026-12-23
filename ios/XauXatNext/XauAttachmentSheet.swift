@@ -6,6 +6,7 @@ struct XauAttachmentSelection: Identifiable {
         case send(XauPickedAttachment)
         case batch([XauPickedAttachment])
         case open(XauHistory.Message.RowID)
+        case protectedFile(ConversationCodeFile, owner: UUID)
     }
 
     let id = UUID()
@@ -13,6 +14,7 @@ struct XauAttachmentSelection: Identifiable {
     let bookmark: ConversationBookmark
     let action: Action
     var reply: UUID? = nil
+    var requiresCode = false
 }
 
 @MainActor
@@ -27,6 +29,11 @@ struct XauAttachmentSheet: View {
     @State private var problem: String?
     @State private var mode: XauSingleMode?
     @State private var allowSave = false
+    @State private var protecting = false
+    @State private var setup: XauProtectedFileDraft?
+    @State private var sentProtected = false
+
+    private var usesCode: Bool { selection.requiresCode || protecting }
 
     private var live: PairedSnapshot? {
         guard scene == .active, chat.bookmark === selection.bookmark else { return nil }
@@ -34,10 +41,21 @@ struct XauAttachmentSheet: View {
     }
 
     var body: some View {
+        if case let .protectedFile(source, owner) = selection.action {
+            XauProtectedFilePresentation(chat: chat, selection: selection, source: source, owner: owner)
+                .id(selection.id)
+        } else {
+            ordinarySheet
+        }
+    }
+
+    private var ordinarySheet: some View {
         NavigationView {
             Group {
                 if let live {
                     switch selection.action {
+                    case .protectedFile:
+                        unavailable
                     case let .send(file):
                         if live.phase == .active { confirmation(file, recipient: live.contactName) }
                         else { unavailable }
@@ -76,6 +94,24 @@ struct XauAttachmentSheet: View {
             }
         }
         .navigationViewStyle(.stack)
+        .sheet(item: $setup, onDismiss: { if sentProtected { dismiss() } }) { draft in
+            XauCodeSetup(payload: draft.payload, current: {
+                scene == .active && !sentProtected && setup?.id == draft.id &&
+                chat.codeFileOwner(for: selection.route, in: selection.bookmark) == draft.owner &&
+                selection.reply == nil && chat.replySession == nil
+            }, send: { envelope, permit in
+                guard setup?.id == draft.id, !sentProtected, usesCode, envelope.kind == draft.payload.kind else {
+                    throw PairedFailure.closed
+                }
+                try await chat.uploadCodeFile(envelope, for: selection.route, in: selection.bookmark,
+                                              owner: draft.owner, permit: permit)
+                sentProtected = true
+                setup = nil
+            })
+            .overlay(alignment: .bottom) {
+                XauTransferStatus(transfers: chat.transfers)
+            }
+        }
         .interactiveDismissDisabled(loading || batchTask != nil)
         .onDisappear { batchTask?.cancel() }
         .privacySensitive()
@@ -102,7 +138,19 @@ struct XauAttachmentSheet: View {
                     }
                 }
                 XauSendingFilePreview(file: file)
-                if file.kind == "image" && selection.reply == nil { photoOptions.disabled(loading) }
+                if selection.reply == nil && !selection.requiresCode {
+                    Toggle(isOn: $protecting) {
+                        Label("Proteger com código", systemImage: "lock.fill")
+                    }
+                    .accessibilityIdentifier("attachment.protected")
+                    .disabled(loading)
+                }
+                if file.kind == "image" && selection.reply == nil {
+                    if usesCode {
+                        Text("O destinatário só pode ver esta fotografia uma vez, depois de introduzir o código.")
+                            .font(.footnote).foregroundStyle(.secondary)
+                    } else { photoOptions.disabled(loading) }
+                }
                 XauMetadataWarning(hasVideo: file.kind == "video", hasDocument: file.kind == "file")
                 TextField("Adicionar legenda", text: $caption)
                     .textFieldStyle(.roundedBorder).disabled(loading)
@@ -113,9 +161,19 @@ struct XauAttachmentSheet: View {
                 if loading {
                     XauTransferStatus(transfers: chat.transfers, pending: "A enviar…")
                 } else {
-                    XauXatPrimaryButton(label: "Enviar", enabled: chat.canAttach && selection.reply == chat.replySession &&
+                    XauXatPrimaryButton(label: usesCode ? "Definir código" : "Enviar",
+                                         enabled: !sentProtected && chat.canAttach && selection.reply == chat.replySession &&
                                          ConversationAttachment.validCaption(caption)) {
-                        guard !loading, live?.phase == .active, selection.reply == chat.replySession else { return }
+                        guard !loading, !sentProtected, live?.phase == .active, selection.reply == chat.replySession else { return }
+                        if usesCode {
+                            guard selection.reply == nil, setup == nil,
+                                  let owner = chat.codeFileOwner(for: selection.route, in: selection.bookmark) else { return }
+                            problem = nil
+                            do {
+                                setup = XauProtectedFileDraft(owner: owner, payload: try file.protectedPayload(caption: caption))
+                            } catch { problem = "Este anexo não pode ser protegido." }
+                            return
+                        }
                         loading = true
                         problem = nil
                         let text = caption
@@ -165,6 +223,8 @@ struct XauSendingFilePreview: View {
         if file.kind == "image" {
             XauAttachmentImage(data: file.data, pixels: 1440)
                 .frame(maxHeight: 360).clipShape(RoundedRectangle(cornerRadius: 16))
+        } else if file.kind == "voice", let seconds = file.duration {
+            XauVoicePlayer(data: file.data, seconds: seconds, speeds: false)
         } else if file.kind == "video" {
             XauMoviePlayer(data: file.data)
                 .frame(height: 300).clipShape(RoundedRectangle(cornerRadius: 16))

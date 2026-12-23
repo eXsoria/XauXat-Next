@@ -57,6 +57,7 @@ pub(super) struct Record {
     pub local: Option<LocalText>,
     pub quote: Option<replies::Link>,
     pub audience: Option<[u8; 32]>,
+    pub forwarded: bool,
 }
 
 impl Record {
@@ -72,6 +73,7 @@ impl Record {
             local: None,
             quote: None,
             audience: None,
+            forwarded: false,
         }
     }
 
@@ -102,6 +104,8 @@ impl Record {
             deletion: self.deletion,
             quote: None,
             can_reply: false,
+            forwarded: self.forwarded && self.deletion.is_none(),
+            can_forward: false,
             can_react: false,
             reaction_pending: false,
             reactions: vec![],
@@ -242,6 +246,7 @@ impl State {
         };
         let row = &self.rows[index];
         if !row.has_body()
+            || (row.forwarded && matches!(action.request, Request::Edit(_, _)))
             || (row.deletion.is_some() && !matches!(action.request, Request::Delete(_, Some(_))))
         {
             return Ok(Effect::Ignored);
@@ -363,6 +368,7 @@ impl State {
         row.deletion = Some(mode);
         row.quote = None;
         row.audience = None;
+        row.forwarded = false;
         self.forget_reactions(index);
         self.forget_quotes(index);
         self.deferred
@@ -379,6 +385,7 @@ impl Thread {
             let mut bodies = ledger.history()?;
             let mut replies = replies::Index::new(&s.session.roster);
             let reactions = reactions::Index::new(&s.outbox, &s.session.roster, &s.reactions);
+            let forwards = forward::Index::new(&s.outbox, &s.session.roster);
             for (position, item) in s.rows.into_iter().enumerate() {
                 if item.deletion == Some(Deletion::Erased) {
                     continue;
@@ -396,6 +403,7 @@ impl Thread {
                 row.quote = quote;
                 row.can_reply = can_reply;
                 reactions.project(position, &mut row);
+                row.can_forward = forwards.allowed(&row);
                 rows.push(row);
             }
             Ok(rows)

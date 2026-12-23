@@ -4,6 +4,7 @@ pub mod admission;
 mod changes;
 mod departure;
 mod format;
+mod forward;
 mod introductions;
 mod management;
 mod outbox;
@@ -137,6 +138,8 @@ pub struct Row {
     pub deletion: Option<Deletion>,
     pub quote: Option<Quote>,
     pub can_reply: bool,
+    pub forwarded: bool,
+    pub can_forward: bool,
     pub can_react: bool,
     pub reaction_pending: bool,
     pub reactions: Vec<ReactionCount>,
@@ -331,6 +334,7 @@ impl State {
                     return Err(Failure::Invalid);
                 }
                 let mut row = Record::new(author, id, broker_ms);
+                row.forwarded = item.forwarded();
                 row.audience = Some(replies::audience(&self.session.roster));
                 row.quote = quote
                     .map(|q| self.received_quote(ledger, author, q))

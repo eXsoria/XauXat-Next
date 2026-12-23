@@ -153,6 +153,22 @@ Em cada linha, `quote` nulo indica uma publicação sem citação. `quote.row` l
 
 O [ensaio local de três membros](src/chat/group/durable/peers/network/tests/invitations/replies.rs) cobre a divergência da cópia recebida, a edição do original durante o envio, a reabertura com entregas pendentes, a moderação e a alteração de participantes.
 
+### Reencaminhar texto entre conversas
+
+Pedir confirmação do destino e revalidar o acesso às duas conversas no perfil desbloqueado. Usar estes pedidos no catálogo. `contact` é o handle numérico da conversa direta com o mesmo `local_owner` explícito. `name` é o nome escolhido para a adesão no destino. Os campos `row` e `expected` vêm sempre da linha de origem, com o texto exato.
+
+| Pedido de exemplo | Resultado |
+|---|---|
+| `{"op":"group_forward","id":"B","source_group":"A","row":"L","expected":"Olá","name":"Ana"}` | 0 após guardar uma cópia no grupo B. A e B podem ser o mesmo grupo. |
+| `{"op":"group_forward_from_contact","id":"B","contact":123,"row":"D","direction":"received","expected":"Olá","name":"Ana"}` | 0 após copiar uma mensagem da direta para B. Para uma mensagem própria usar `sent`. |
+| `{"op":"group_forward_to_contact","id":"A","contact":123,"row":"L","expected":"Olá"}` | 0 após guardar na direta uma cópia da linha de A. |
+
+O motor confirma o texto no histórico autenticado e mantém os dois ficheiros abertos até gravar a cópia. Para grupos, consultar `can_forward` e `forwarded` em cada linha. Só o texto de conversas ativas é elegível. Ficam excluídos anexos, cofres, mensagens temporárias, em direto, protegidas por código ou apagadas, edições pendentes e texto próprio ainda por entregar ao servidor. O destino tem de permitir publicação.
+
+A cópia recebe um identificador novo e o marcador [`forward: true` da 370](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/src/Simplex/Chat/Protocol.hs#L715). Fica sem citação, autoria original, reações e versões anteriores. Pode ser apagada mas não editada. O participante que enviou a cópia é o autor no destino. A entrega por um administrador intermediário continua a seguir as regras independentes de `Source::Forwarded`.
+
+Depois do retorno zero chamar `group_flush` para um grupo ou `flush` para uma conversa direta. Nunca repetir automaticamente o pedido de reencaminhamento. O [ensaio local](src/chat/group/durable/peers/network/tests/invitations/direct/forward.rs) percorre os três sentidos, incluindo reabertura e uma tentativa de publicação por um observador.
+
 ### Reagir a uma mensagem do grupo
 
 Cada linha de `group_snapshot` inclui `can_react`, `reaction_pending` e `reactions`. Exemplo de uma reação local e outra de um participante ao mesmo texto com o mesmo símbolo.
