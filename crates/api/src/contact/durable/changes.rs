@@ -5,7 +5,7 @@ use super::{
     delivery, edited, take,
 };
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashSet},
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -14,9 +14,11 @@ const TAG: &[u8] = b"E1";
 const MAX_VERSIONS: usize = 16;
 const HEADER_BYTES: usize = 4;
 const ENTRY_BYTES: usize = 27;
-// Even if every ledger slot eventually has an edit, its metadata still fits.
-const BODY_BUDGET: usize = super::EDIT_BYTES - HEADER_BYTES - 2 * delivery::LIMIT * ENTRY_BYTES;
-fn now() -> u64 {
+// Preserve the original E1 body budget on upgrade. Reserve the enlarged
+// index separately so older edit histories still reopen in full.
+const BODY_BUDGET: usize = 256 * 1024 - HEADER_BYTES - 512 * ENTRY_BYTES;
+pub(super) const MAX_BYTES: usize = BODY_BUDGET + HEADER_BYTES + 2 * delivery::LIMIT * ENTRY_BYTES;
+pub(super) fn now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
@@ -46,6 +48,16 @@ impl Versions {
 pub(super) struct Changes(BTreeMap<(bool, [u8; 16]), Versions>);
 
 impl Changes {
+    pub(super) fn erase(&mut self, outgoing: bool, id: MessageId) {
+        self.0.remove(&(outgoing, id.0));
+    }
+
+    pub(super) fn contains_previous(&self, quote: &chat::QuotedText) -> bool {
+        self.0
+            .get(&(quote.outgoing, quote.id.0))
+            .is_some_and(|versions| versions.previous.contains(&quote.text))
+    }
+
     pub(super) fn created(&mut self, id: MessageId) {
         self.0.entry((true, id.0)).or_default().created = now();
     }
@@ -80,12 +92,13 @@ impl Changes {
         self.0.values().map(Versions::body_bytes).sum()
     }
 
-    fn deadline(&self, id: MessageId) -> Option<u64> {
+    pub(super) fn created_at(&self, id: MessageId) -> Option<u64> {
         let created = self.0.get(&(true, id.0))?.created;
-        if created == 0 {
-            return None;
-        }
-        created.checked_add(DAY)
+        (created != 0).then_some(created)
+    }
+
+    fn deadline(&self, id: MessageId) -> Option<u64> {
+        self.created_at(id)?.checked_add(DAY)
     }
 
     // The existing history budget also covers earlier text. Never consume
@@ -174,20 +187,30 @@ impl Changes {
 }
 
 impl StateData {
-    fn edit_pending(&self, id: MessageId) -> bool {
+    pub(super) fn edit_pending(&self, id: MessageId) -> bool {
         self.pending.iter().any(|p| p.kind == Pending::Edit(id))
     }
 
-    pub(super) fn row(&self, m: delivery::TextMessage<'_>) -> Row {
+    pub(super) fn row(&self, m: delivery::TextMessage<'_>, markers: &HashSet<&[u8; 32]>) -> Row {
         let outgoing = m.state.is_some();
+        if markers.contains(&super::deletions::flag(outgoing, m.id)) {
+            return self.marked_row(m);
+        }
         let versions = self.changes.0.get(&(outgoing, m.id.0));
         let previous = versions.map(|v| v.previous.clone()).unwrap_or_default();
-        let legacy_edit = !outgoing && versions.is_none() && self.seen.contains(&edited(m.id));
+        let legacy_edit = !outgoing && versions.is_none() && markers.contains(&edited(m.id));
         let previous_truncated = legacy_edit || versions.is_some_and(|v| v.truncated);
         Row {
             id: m.id,
+            marked_deleted: false,
+            delete_pending: false,
             state: m.state,
             text: m.text.to_owned(),
+            created_at: self.created_at(m.id, outgoing),
+            quote: None,
+            reactions: self.reactions.display(outgoing, m.id),
+            reaction_pending: self.reaction_pending(outgoing, m.id),
+            can_react: self.allows_reaction(m.id, m.state, m.text),
             edited: !previous.is_empty() || previous_truncated,
             previous_truncated,
             edit_pending: outgoing && self.edit_pending(m.id),
@@ -208,7 +231,9 @@ impl Thread {
         self.run(true, |s, l| {
             let deadline = s.changes.deadline(id).ok_or(Failure::Stale)?;
             if !(deadline - DAY..deadline).contains(&now())
+                || s.marked(true, id)
                 || s.edit_pending(id)
+                || s.reaction_pending(true, id)
                 || expected == text
                 || !l
                     .history()?
@@ -249,7 +274,7 @@ mod tests {
         let mut bytes = vec![];
         changes.save(&mut bytes).unwrap();
         assert_eq!(bytes.len(), changes.size());
-        assert!(bytes.len() <= super::super::EDIT_BYTES);
+        assert!(bytes.len() <= MAX_BYTES);
         let mut input = bytes.as_slice();
         let loaded = Changes::read(&mut input).unwrap();
         assert!(input.is_empty());

@@ -1,13 +1,98 @@
 name: Convites entre o cliente de referência e o Next
 on:
   pull_request:
-    paths: ['crates/**', 'Cargo.*', 'lab/mobile/**', 'lab/interop/reference.py', 'lab/interop/mixed.py', 'lab/interop/next_smp.*', '.github/workflows/mixed.yml']
+    paths: ['crates/**', 'Cargo.*', 'lab/mobile/**', 'lab/interop/reference.py', 'lab/interop/mixed.py', 'lab/interop/original_370.py', 'lab/interop/next_smp.*', '.github/workflows/mixed.yml']
   workflow_dispatch:
+    inputs:
+      original_370:
+        description: Usar a CLI compilada das fontes da 0.0.1 (370)
+        type: boolean
+        default: false
 permissions:
   contents: read
 
 jobs:
+  original-370:
+    if: github.event_name == 'workflow_dispatch' && inputs.original_370
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    env:
+      OPENSSL_NO_VENDOR: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: eXsoria/XauXat
+          ref: b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf
+          path: target/original-370
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: simplex-chat/simplexmq
+          ref: efaad8e73436d60f5052f07dda6b71151ad5039b
+          path: target/simplexmq
+          submodules: true
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: simplex-chat/direct-sqlcipher
+          ref: f814ee68b16a9447fbb467ccc8f29bdd3546bfd9
+          path: target/direct-sqlcipher
+          persist-credentials: false
+      - name: Confirmar fontes da 0.0.1 e preparar o motor do Next
+        run: |
+          python3 -I -B lab/interop/original_370.py
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libgmp-dev libffi-dev zlib1g-dev libnuma-dev libssl-dev python3-websockets
+          rustup toolchain install 1.100.1 --profile minimal
+          cargo +1.100.1 fetch --locked
+          cargo +1.100.1 build --frozen -p xauxat-api --features direct
+          df -h .
+      - uses: haskell-actions/setup@0f8e8c99d88aeb3fbfd523f1ef2c6f762d10d64d
+        with:
+          ghc-version: '9.6.3'
+          cabal-version: '3.10.2.0'
+          cabal-update: false
+      - name: Atualizar o índice antes de usar a data fixada pelas fontes
+        working-directory: ${{ runner.temp }}
+        run: cabal update
+      - name: Compilar a CLI da mesma revisão do XauXat 0.0.1 com as alterações do agente
+        id: build_reference
+        working-directory: target/original-370
+        run: |
+          test "$(ghc --numeric-version)" = 9.6.3
+          test "$(cabal --numeric-version)" = 3.10.2.0
+          cabal build --project-file=cabal.project.370 -j3 exe:simplex-chat
+          # Cabal 3.10 also prints the Git checkouts on stdout for list-bin.
+          # Only accept the executable of this target from the fresh build.
+          mapfile -d '' -t cli < <(find "$PWD/dist-newstyle/build" -type f -executable \
+            -path '*/x/simplex-chat/noopt/build/simplex-chat/simplex-chat' -print0)
+          test "${#cli[@]}" -eq 1
+          install -m 700 "${cli[0]}" "$RUNNER_TEMP/cli-370"
+      - name: Confirmar retoma e permissões entre a CLI da 370 e o SimpleX 7.0.2
+        run: |
+          bash lab/interop/run.sh --original-370 "$RUNNER_TEMP/cli-370"
+      - name: Confirmar pedidos, mensagens, recibos e fotografias nos dois sentidos
+        if: ${{ !cancelled() && steps.build_reference.outcome == 'success' }}
+        run: |
+          failed=0
+          for test_case in next-invite-avatar next-invite short-avatar next-explicit-avatar; do
+            echo "::group::$test_case"
+            bash lab/interop/next_smp.sh target/debug/libxauxat_api.so \
+              --original-370 "$test_case" "$RUNNER_TEMP/cli-370" || failed=1
+            echo "::endgroup::"
+          done
+          exit "$failed"
+      - name: Testar convites das duas origens e retoma do Next com a 370 por Tor isolado
+        if: ${{ !cancelled() && steps.build_reference.outcome == 'success' }}
+        run: |
+          sudo apt-get install -y --no-install-recommends libevent-2.1-7t64 libseccomp2
+          bash lab/interop/next_smp.sh target/debug/libxauxat_api.so --reference-onion xauxat-370 "$RUNNER_TEMP/cli-370"
+
   mixed-invitation:
+    if: github.event_name != 'workflow_dispatch' || !inputs.original_370
     strategy:
       fail-fast: false
       matrix:

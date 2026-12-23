@@ -495,6 +495,47 @@ def exercise(a, b, network):
     b.call("poll", expect=-9)
     assert b.rows() == [(text, 0), (answer, 6)]
     print("OK network disabled after route revocation; history available locally")
+    peer_copy = a.call("snapshot")["rows"]
+    assert len(peer_copy) == 2
+    b.call("enqueue", text="não enviar")
+    before = b.call("snapshot")["rows"]
+    for row in before:
+        b.call("erase", id=row["id"], direction="sent" if row["state"] else "received",
+               expected=row["text"], expect=0)
+    assert b.rows() == []
+    b.close()
+    b.open()
+    assert b.rows() == [] and b.call("flush") == 0
+    assert a.call("snapshot")["rows"] == peer_copy
+    for op in network.storage:
+        assert not any(q.pending for q in op.queues.values())
+    print("OK offline local erasure survives restart, cancels unsent text and preserves peer copy")
+    a.close()
+    a.open()
+    original = "Mensagem a marcar 🗒️"
+    a.call("enqueue", text=original)
+    assert a.call("flush") == 1
+    b.receive()
+    assert b.call("flush") == 1
+    a.receive()
+    sent = a.call("snapshot")["rows"][-1]
+    assert sent["state"] == 6 and b.rows() == [(original, 0)]
+    a.call("retract", id=sent["id"], expected=original, expect=0)
+    a.close()
+    a.open()
+    assert a.call("snapshot")["rows"][-1]["delete_pending"]
+    assert a.call("flush") == 1
+    b.receive()
+    for who, direction in [(a, "sent"), (b, "received")]:
+        state = who.call("snapshot")
+        marked = state["rows"][-1]
+        assert marked["marked_deleted"] and not marked["delete_pending"]
+        assert original not in str(state) and who.call("flush") == 0
+        n = who.call("reveal", direction=direction, id=sent["id"])
+        assert who.buffer[:n].decode() == original and who.call("snapshot") == state
+        who.call("erase_marked", direction=direction, id=sent["id"], expect=0)
+    assert a.call("snapshot")["rows"] == peer_copy and not b.rows()
+    print("OK direct marking, cold restart, explicit reveal and local removal")
 
 
 def main():

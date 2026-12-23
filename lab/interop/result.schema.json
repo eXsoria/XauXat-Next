@@ -7,8 +7,15 @@
       "enum": [
         "REF-01",
         "XX-01",
+        "XX-02",
+        "TOR-01",
+        "TOR-02",
+        "TOR-03",
         "NEXT-01",
         "NEXT-02",
+        "NEXT-03",
+        "NEXT-04",
+        "UPGRADE-01",
         "MIX-01"
       ]
     },
@@ -18,7 +25,7 @@
       "maxItems": 3,
       "items": {
         "type": "string",
-        "pattern": "^(simplex-cli|xauxat|next)-[0-9]+(\\.[0-9]+){0,3}$"
+        "pattern": "^((simplex-cli|xauxat|xauxat-cli)-[0-9]+(\\.[0-9]+){0,3}|next-[a-f0-9]{7})$"
       }
     },
     "network": {
@@ -31,6 +38,24 @@
       "type": "integer",
       "minimum": 1
     },
+    "commit": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{40}$",
+      "maxLength": 40
+    },
+    "jobs": {
+      "type": "object",
+      "minProperties": 1,
+      "propertyNames": {
+        "enum": ["direct", "restart", "group-roles", "full", "short", "short-avatar", "upgrade-avatar",
+                 "next-invite", "next-invite-avatar", "next-explicit-avatar"]
+      },
+      "additionalProperties": {"type": "integer", "minimum": 1}
+    },
+    "offline": {"const": "once-after-reopen"},
+    "group": {"const": "observer-and-restored"},
+    "receipts": {"const": "delivered-both-directions"},
+    "upgrade": {"const": "history-and-profile"},
     "ab": {
       "enum": [
         "received",
@@ -62,6 +87,8 @@
     "versions",
     "network",
     "run",
+    "commit",
+    "jobs",
     "ab",
     "ba",
     "failure"

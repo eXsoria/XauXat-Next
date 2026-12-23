@@ -188,7 +188,7 @@ fn full_history_does_not_evict_duplicate_keys() {
     assert_eq!(l.state(first), Ok(Some(State::Queued)));
     drop(l);
     assert_eq!(disk.bytes.as_ref().unwrap().len(), MAX_V1_SNAPSHOT_BYTES);
-    assert_eq!(MAX_V1_SNAPSHOT_BYTES, 10_504);
+    assert_eq!(MAX_V1_SNAPSHOT_BYTES, 41_992);
     let mut reopened = Ledger::open(&mut disk).unwrap();
     assert_eq!(reopened.incoming().unwrap().len(), LIMIT);
     assert_eq!(reopened.outgoing().unwrap().count(), LIMIT);

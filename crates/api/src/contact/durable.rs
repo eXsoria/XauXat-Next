@@ -1,9 +1,20 @@
 //! Single-writer contact checkpoints. Every change reloads the committed
 //! image into a disposable stage. No network bytes escape a failed change.
 mod changes;
+mod deletions;
 #[cfg(test)]
 mod edit_tests;
+#[cfg(test)]
+mod erase_tests;
 mod pairing;
+#[cfg(test)]
+mod reaction_tests;
+mod reactions;
+mod replies;
+#[cfg(test)]
+mod reply_tests;
+pub use reactions::ReactionState;
+pub use replies::Quote;
 #[cfg(test)]
 mod profile_tests;
 use super::{Contact, Reference, agent, checked_name};
@@ -27,9 +38,16 @@ const LEGACY: &[u8] = b"XDC7";
 const MAGIC: &[u8] = b"XDC1";
 const SIZE: usize = 15985;
 const MAX_PENDING: usize = 8;
-const MAX_SEEN: usize = delivery::LIMIT * 2;
-const RESERVED: usize = 180_000;
-pub(crate) const EDIT_BYTES: usize = 256 * 1024;
+// Incoming messages, receipts, edit markers and profile updates share
+// this append-only table. Allow controls in addition to two full tables.
+const MAX_SEEN: usize = delivery::LIMIT * 16;
+const _: () = assert!(MAX_SEEN <= u16::MAX as usize);
+// Session, queue credentials, eight pending packets, confirmation and
+// photo. Each outgoing reference costs 56 bytes. Each received digest
+// can also require a 16-byte profile event identifier.
+const RESERVED: usize = 192 * 1024 + delivery::LIMIT * 56 + MAX_SEEN * (32 + 16);
+const ROW_METADATA: usize = changes::MAX_BYTES + replies::MAX_BYTES + reactions::MAX_BYTES + 2;
+pub(crate) const CONTACT_METADATA: usize = RESERVED + ROW_METADATA;
 #[derive(Debug, PartialEq, Eq)]
 pub enum Failure {
     Unavailable,
@@ -51,8 +69,15 @@ impl From<delivery::Error> for Failure {
 }
 pub struct Row {
     pub id: MessageId,
+    pub marked_deleted: bool,
+    pub delete_pending: bool,
     pub state: Option<State>,
     pub text: String,
+    pub created_at: Option<u64>,
+    pub quote: Option<Quote>,
+    pub reactions: Vec<ReactionState>,
+    pub can_react: bool,
+    pub reaction_pending: bool,
     pub edited: bool,
     pub edit_pending: bool,
     pub previous_truncated: bool,
@@ -63,8 +88,10 @@ pub struct Row {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Pending {
     Control,
+    Delete(MessageId),
     Text(MessageId),
     Edit(MessageId),
+    Reaction(bool, MessageId),
 }
 struct Packet {
     kind: Pending,
@@ -77,6 +104,8 @@ struct StateData {
     seen: Vec<[u8; 32]>,
     profiles: Vec<MessageId>,
     changes: changes::Changes,
+    replies: replies::References,
+    reactions: reactions::Reactions,
 }
 // Keep the build 371 edit markers. They are scoped to this contact
 // and stored inside the encrypted checkpoint alongside packet digests.
@@ -117,6 +146,13 @@ fn count(data: &mut &[u8], max: usize) -> Result<usize> {
     }
 }
 impl StateData {
+    fn metadata_size(&self) -> usize {
+        self.changes.size()
+            + self.replies.size()
+            + self.reactions.size()
+            + 2 * usize::from(!self.peer.profile.allow_reactions)
+    }
+
     fn save(&self) -> Result<Secret> {
         if self.pending.len() > MAX_PENDING
             || self.sent.len() > delivery::LIMIT
@@ -127,7 +163,7 @@ impl StateData {
         }
         let mut out = Zeroizing::new(Vec::with_capacity(
             6000 + self.pending.len() * (SIZE + 17)
-                + self.changes.size()
+                + self.metadata_size()
                 + self.sent.len() * 56
                 + self.seen.len() * 32
                 + self.profiles.len() * 16
@@ -166,6 +202,10 @@ impl StateData {
             }
             match p.kind {
                 Pending::Control => out.push(0),
+                Pending::Delete(id) => {
+                    out.push(5);
+                    out.extend(id.0);
+                }
                 Pending::Text(id) => {
                     out.push(1);
                     out.extend(id.0);
@@ -174,11 +214,17 @@ impl StateData {
                     out.push(2);
                     out.extend(id.0);
                 }
+                Pending::Reaction(outgoing, id) => {
+                    out.push(if outgoing { 4 } else { 3 });
+                    out.extend(id.0);
+                }
             }
             out.extend(&p.bytes)
         }
         self.changes.save(&mut out)?;
-        pairing::put_profile(&mut out, self.peer.profile.image.as_ref(), &self.profiles)?;
+        self.replies.save(&mut out)?;
+        self.reactions.save(&mut out)?;
+        pairing::put_profile(&mut out, &self.peer.profile, &self.profiles)?;
         Ok(out)
     }
     fn read(bytes: &[u8]) -> Result<Self> {
@@ -212,13 +258,18 @@ impl StateData {
                 [0] => Pending::Control,
                 [1] => Pending::Text(MessageId(take(&mut d)?)),
                 [2] => Pending::Edit(MessageId(take(&mut d)?)),
+                [3] => Pending::Reaction(false, MessageId(take(&mut d)?)),
+                [4] => Pending::Reaction(true, MessageId(take(&mut d)?)),
+                [5] => Pending::Delete(MessageId(take(&mut d)?)),
                 _ => return Err(Failure::Invalid),
             };
             let bytes = d.split_off(..SIZE).ok_or(Failure::Invalid)?.to_vec();
             pending.push(Packet { kind, bytes })
         }
         let changes = changes::Changes::read(&mut d)?;
-        let (image, profiles) = pairing::read_profile(&mut d, seen.len())?;
+        let replies = replies::References::read(&mut d)?;
+        let reactions = reactions::Reactions::read(&mut d)?;
+        let (profile, profiles) = pairing::read_profile(&mut d, seen.len(), name)?;
         if !d.is_empty() {
             return Err(Failure::Invalid);
         }
@@ -228,37 +279,30 @@ impl StateData {
                 session,
                 sent: sent_reference,
                 received,
-                profile: chat::profile::PeerProfile { name, image },
+                profile,
             },
             sent,
             seen,
             profiles,
             pending,
             changes,
+            replies,
+            reactions,
         })
     }
 }
 
 impl Stored {
     fn save_for_ledger(mut self, ledger_bytes: usize) -> Result<Secret> {
-        // Keep the 373 ledger limit. The reserve fits all packet hashes
-        // and profile IDs, or a full photo with up to 256 profile changes.
-        let versions = self.active().map_or(0, |s| s.changes.size());
-        if ledger_bytes > delivery::MAX_SNAPSHOT_BYTES - RESERVED || versions > EDIT_BYTES {
+        // Session and replay data have a separate allowance. Filling the
+        // ledger can no longer consume space needed to commit a receipt.
+        let metadata = self.active().map_or(0, |s| s.metadata_size());
+        if ledger_bytes > delivery::MAX_SNAPSHOT_BYTES || metadata > ROW_METADATA {
             return Err(Failure::Full);
         }
-        // Only edit history receives this extra space. The allowance for
-        // pending packets, replay markers and the profile stays unchanged.
-        let available = delivery::MAX_SNAPSHOT_BYTES - ledger_bytes - 4 + versions;
-        let mut bytes = self.save()?;
-        if bytes.len() > available {
-            // Only the optional image can be omitted. Never trade away an
-            // acknowledgement, text row or replay marker to save a photo.
-            self.active()?.peer.profile.image = None;
-            bytes = self.save()?;
-            if bytes.len() > available {
-                return Err(Failure::Full);
-            }
+        let bytes = self.save()?;
+        if bytes.len() + 4 > RESERVED + metadata {
+            return Err(Failure::Full);
         }
         Ok(bytes)
     }
@@ -274,7 +318,7 @@ fn context(scope: &[u8]) -> Vec<u8> {
     [b"contact/v1/".as_slice(), scope].concat()
 }
 impl Protection for Combined {
-    const MAX_CHECKPOINT: usize = delivery::files::MAX_SEALED + EDIT_BYTES;
+    const MAX_CHECKPOINT: usize = delivery::files::MAX_SEALED + CONTACT_METADATA;
 
     fn seal(
         &mut self,
@@ -329,6 +373,8 @@ impl Thread {
             seen: vec![],
             profiles: vec![],
             changes: changes::Changes::default(),
+            replies: replies::References::default(),
+            reactions: reactions::Reactions::default(),
         };
         let saved = data.save();
         *slot = Some(data.peer);
@@ -403,8 +449,50 @@ impl Thread {
         Ok(result)
     }
     pub fn history(&mut self) -> Result<Vec<Row>> {
-        self.run(false, |s, l| Ok(l.history()?.map(|m| s.row(m)).collect()))
+        self.run(false, |s, l| {
+            // Legacy edit flags share the received-event table. Avoid a
+            // complete scan of the replay log for every unedited message.
+            let markers = s.seen.iter().collect();
+            let mut rows: Vec<_> = l.history()?.map(|m| s.row(m, &markers)).collect();
+            s.replies.resolve(&mut rows);
+            reactions::disable_ambiguous(&mut rows, l)?;
+            Ok(rows)
+        })
     }
+    /// Local erasure. Never ask a peer to change or remove their copy.
+    /// A sealed pending frame cannot simply be dropped from the agent chain.
+    pub fn erase(&mut self, id: MessageId, outgoing: bool, expected: &str) -> Result<()> {
+        self.erase_local(id, outgoing, Some(expected))
+    }
+    fn erase_local(&mut self, id: MessageId, outgoing: bool, expected: Option<&str>) -> Result<()> {
+        self.run(true, |s, ledger| {
+            if s.marked(outgoing, id) != expected.is_none()
+                || (outgoing && (s.edit_pending(id) || s.delete_pending(id)))
+                || s.reaction_pending(outgoing, id)
+            {
+                return Err(Failure::Stale);
+            }
+            let hidden;
+            let expected = match expected {
+                Some(text) => text,
+                None => {
+                    hidden = s.marked_body(ledger, outgoing, id)?;
+                    &hidden
+                }
+            };
+            ledger
+                .erase_text(id, outgoing, expected)
+                .map_err(|e| match e {
+                    delivery::Error::InvalidTransition => Failure::Stale,
+                    _ => e.into(),
+                })?;
+            s.changes.erase(outgoing, id);
+            s.replies.erase(outgoing, id);
+            s.reactions.erase(outgoing, id);
+            Ok(())
+        })
+    }
+
     pub fn enqueue(&mut self, text: &str) -> Result<MessageId> {
         self.run(true, |s, l| {
             let id = chat::enqueue(l, text).map_err(|e| match e {
@@ -435,13 +523,8 @@ impl Thread {
         let Some(id) = id else { return Ok(None) };
         self.run(true, |s, l| {
             let d = chat::prepare(l, id).map_err(|_| Failure::Invalid)?;
-            let (r, bytes) = s.peer.text(&d).map_err(|_| Failure::Rejected)?;
-            s.sent.push((id, r));
-            s.pending.push(Packet {
-                kind: Pending::Text(id),
-                bytes: bytes.clone(),
-            });
-            Ok(Some(bytes))
+            s.stage_text(id, d)?;
+            Ok(s.pending.last().map(|p| p.bytes.clone()))
         })
     }
     /// Call only after a correlated, authenticated destination OK via relay.
@@ -462,26 +545,47 @@ impl Thread {
     }
     /// Only an Ok result permits an SMP ACK. False is durable redelivery.
     pub fn receive(&mut self, packet: &[u8]) -> Result<bool> {
+        self.receive_at(packet, changes::now())
+    }
+    pub(crate) fn receive_at(&mut self, packet: &[u8], broker_time: u64) -> Result<bool> {
         if packet.len() != SIZE {
             return Err(Failure::Rejected);
         }
         let hash: [u8; 32] = Sha256::digest(packet).into();
         self.transaction(true, |stored, l| {
             let s = stored.active()?;
-            if s.seen.contains(&hash) {
+            if s.seen.contains(&hash) || s.reactions.seen(&hash) {
                 return Ok(false);
             }
             let incoming = s.peer.receive(packet).map_err(|_| Failure::Rejected)?;
+            let is_reaction = matches!(incoming.content, agent::Content::Reaction(_));
             match incoming.content {
                 agent::Content::Text(t) => {
-                    if s.seen.contains(&edited(t.id())) {
+                    let erased = l.incoming()?.contains(&t.id())
+                        && !l.history()?.any(|m| m.state.is_none() && m.id == t.id());
+                    if erased || s.marked(false, t.id()) {
+                        // Consume a retry in a fresh authenticated frame without
+                        // resurrecting locally erased text or stalling the chain.
+                    } else if s.seen.contains(&edited(t.id())) {
                         // A retry can carry the original chat event in a new
                         // authenticated frame. Never roll the edited row back.
                         if !s.seen.contains(&original(t.id(), t.text())) {
                             return Err(Failure::Rejected);
                         }
-                    } else {
-                        l.receive_text(t.id(), t.text())?;
+                    } else if l.receive_text(t.id(), t.text())? {
+                        let verified = if let Some(q) = &t.quote {
+                            !s.marked(q.outgoing, q.id)
+                                && (q.outgoing || q.id != t.id())
+                                && l.history()?.any(|m| {
+                                    m.id == q.id
+                                        && m.state.is_some() == q.outgoing
+                                        && (m.text == q.text || s.changes.contains_previous(q))
+                                })
+                        } else {
+                            false
+                        };
+                        s.replies.received(&t, verified, broker_time);
+                        s.reactions.received_text(&t);
                     }
                     let bytes = s
                         .peer
@@ -496,7 +600,10 @@ impl Thread {
                     // Track the chat event as well as the exact packet. A peer
                     // retry in a new agent frame must not undo a later edit.
                     let event_marker = marker(b"x.msg.update/v1/", event, "");
-                    if !s.seen.contains(&event_marker) && !l.incoming()?.contains(&event) {
+                    if !s.seen.contains(&event_marker)
+                        && !l.incoming()?.contains(&event)
+                        && !s.marked(false, replacement.id())
+                    {
                         let target = replacement.id();
                         let flag = edited(target);
                         if let Some(row) =
@@ -516,6 +623,9 @@ impl Thread {
                     // No delivery receipt for edits. Advance the authenticated
                     // chain even for an unknown or outgoing-only target.
                 }
+                agent::Content::Delete { event, target } => {
+                    s.received_delete(l, event, target, broker_time)?;
+                }
                 agent::Content::Receipts(list) => {
                     for r in list {
                         let id = s
@@ -528,18 +638,26 @@ impl Thread {
                         s.pending.retain(|p| p.kind != Pending::Text(id));
                     }
                 }
-                agent::Content::Profile { event, image } => {
+                agent::Content::Reaction(r) => s.received_reaction(l, r, hash)?,
+                agent::Content::Profile {
+                    event,
+                    image,
+                    allow_reactions,
+                } => {
                     // A retry in another envelope must not restore an old
                     // photo. A full profile without an image removes it.
                     if !s.profiles.contains(&event) && !l.incoming()?.contains(&event) {
                         s.peer.profile.image = image;
+                        s.peer.profile.allow_reactions = allow_reactions;
                         s.profiles.push(event);
                     }
                 }
                 agent::Content::Control => {}
                 agent::Content::Hello => return Err(Failure::Rejected),
             }
-            s.seen.push(hash);
+            if !is_reaction {
+                s.seen.push(hash);
+            }
             // The first authenticated reply proves receipt of our confirmation,
             // even when a relay OK was lost or has yet to arrive.
             stored.confirmation = None;

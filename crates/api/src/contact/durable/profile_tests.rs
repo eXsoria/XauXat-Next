@@ -29,9 +29,9 @@ fn update(peer: &mut Contact, id: u8, image: Option<&str>) -> Vec<u8> {
     seal(peer, &compressed_json(body.to_string().as_bytes()))
 }
 
-struct Folder(PathBuf);
+pub(super) struct Folder(PathBuf);
 impl Folder {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let p = std::env::temp_dir().join(format!("xau-avatar-{:x}", getrandom::u64().unwrap()));
         fs::create_dir(&p).unwrap();
         Self(p)
@@ -46,7 +46,7 @@ impl Folder {
     fn cipher(&self) -> HistoryCipher {
         HistoryCipher::from_key(Zeroizing::new([2; 32]))
     }
-    fn reopen(&self) -> Thread {
+    pub(super) fn reopen(&self) -> Thread {
         Thread::reopen(&self.0, self.scope(), self.cipher()).unwrap()
     }
 }
@@ -68,7 +68,7 @@ fn known(q: &contact::Queue) -> [KnownRouter<'_>; 1] {
 }
 
 // Only this synthetic peer emits an image. The app still sends just its name.
-fn pair(folder: &Folder, image: Option<&str>) -> (Thread, Contact) {
+pub(super) fn pair(folder: &Folder, image: Option<&str>) -> (Thread, Contact) {
     let mut data = contact::duplex(&queue(2), "Ana").unwrap();
     data.truncate(data.len() - contact::profile("Ana").unwrap().len());
     pair_with_reply_queue(folder, image, data)
@@ -136,7 +136,7 @@ fn long_edits_still_allow_a_following_message_after_restart() {
 #[test]
 fn extended_contact_checkpoint_does_not_increase_standalone_history_limit() {
     let folder = Folder::new();
-    let bytes = vec![0; delivery::MAX_SNAPSHOT_BYTES + EDIT_BYTES];
+    let bytes = vec![0; delivery::MAX_SNAPSHOT_BYTES + CONTACT_METADATA];
     assert!(folder.cipher().seal(b"scope", &bytes).is_err());
     let mut extended = folder.cipher().for_contact();
     let Ok(sealed) = extended.seal(b"scope", &bytes) else {
@@ -154,10 +154,15 @@ fn extended_contact_checkpoint_does_not_increase_standalone_history_limit() {
     assert!(extended.seal(b"scope", &too_big).is_err());
 }
 
-fn pair_with_reply_queue(
+fn pair_with_reply_queue(folder: &Folder, image: Option<&str>, data: Vec<u8>) -> (Thread, Contact) {
+    pair_with_profile(folder, image, data, profile(image))
+}
+
+fn pair_with_profile(
     folder: &Folder,
     image: Option<&str>,
     mut data: Vec<u8>,
+    profile: Vec<u8>,
 ) -> (Thread, Contact) {
     let q = queue(1);
     let known = &known(&q);
@@ -170,7 +175,7 @@ fn pair_with_reply_queue(
         panic!()
     };
     let (params, mut session) = Proposal::from_invitation(&full).unwrap().join().unwrap();
-    data.extend(profile(image));
+    data.extend(profile);
     let mut packet = contact::JOIN.to_vec();
     packet.extend(params);
     packet.extend(session.seal(Body::Confirmation, &data).unwrap());
@@ -192,6 +197,28 @@ fn pair_with_reply_queue(
     let mut db = folder.reopen();
     assert_eq!(photo_of(&mut db).as_deref(), image);
     (db, peer.finish(&reply).unwrap())
+}
+#[test]
+fn opt_out_survives_consent_activation_and_reopen_alongside_photo() {
+    let folder = Folder::new();
+    let mut data = contact::duplex(&queue(2), "Ana").unwrap();
+    data.truncate(data.len() - contact::profile("Ana").unwrap().len());
+    let profile = json!({"v":"1-19","event":"x.info","params":{"profile":{
+        "displayName":"Ana","image":PNG,"preferences":{"reactions":{"allow":"no"}}
+    }}});
+    let (mut db, mut peer) = pair_with_profile(
+        &folder,
+        Some(PNG),
+        data,
+        compressed_json(profile.to_string().as_bytes()),
+    );
+    db.receive(&packet(&mut peer, 1, None, "primeira")).unwrap();
+    let row = db.history().unwrap().remove(0);
+    assert!(!row.can_react);
+    assert_eq!(
+        db.react(row.id, false, &row.text, "👍", true),
+        Err(Failure::Stale)
+    );
 }
 fn photo_of(db: &mut Thread) -> Option<String> {
     let (phase, _, image) = db.snapshot_state().unwrap();
@@ -294,10 +321,71 @@ fn photo_refresh_is_atomic_private_and_replay_safe() {
 }
 
 #[test]
+fn history_past_the_old_table_and_replay_limits_restarts_and_keeps_receipts() {
+    let folder = Folder::new();
+    let (mut db, mut peer) = pair(&folder, Some(PNG));
+    let first = packet(&mut peer, 41, None, "primeira");
+    assert!(db.receive(&first).unwrap());
+    let receipt = db.next_packet().unwrap().unwrap();
+    peer.receive(&receipt).unwrap();
+    db.accepted(&receipt).unwrap();
+    // Populate the old maximum with synthetic rows without requiring
+    // hundreds of fsyncs. The boundary messages use real session frames.
+    db.run(true, |s, l| {
+        for n in 0..256_u128 {
+            let id = MessageId(n.to_be_bytes());
+            if n > 0 {
+                assert!(l.receive_text(id, "recebida")?);
+            }
+            l.enqueue_text(id, "enviada")?;
+            let attempt = l.begin(id)?;
+            l.finish(&attempt, Outcome::Accepted)?;
+            let digest = Sha256::digest(id.0).into();
+            let reference = Reference::from_stored(100 + n as i64, digest).unwrap();
+            s.sent.push((id, reference));
+        }
+        for n in 1..512_u128 {
+            s.seen.push(Sha256::digest(n.to_be_bytes()).into());
+        }
+        Ok(())
+    })
+    .unwrap();
+    drop(db);
+    let mut db = folder.reopen();
+    assert_eq!(db.history().unwrap().len(), 512);
+    assert!(!db.receive(&first).unwrap());
+    let next = packet(&mut peer, 42, None, "seguinte 🌱");
+    assert!(db.receive(&next).unwrap());
+    let receipt = db.next_packet().unwrap().unwrap();
+    peer.receive(&receipt).unwrap();
+    db.accepted(&receipt).unwrap();
+    let id = db.enqueue("resposta").unwrap();
+    let pending = db.next_packet().unwrap().unwrap();
+    drop(db);
+    let mut db = folder.reopen();
+    assert_eq!(db.next_packet().unwrap().unwrap(), pending);
+    let sent = peer.receive(&pending).unwrap();
+    db.accepted(&pending).unwrap();
+    assert!(db.receive(&peer.receipt(sent.reference).unwrap()).unwrap());
+    drop(db);
+    let mut db = folder.reopen();
+    assert!(!db.receive(&first).unwrap());
+    assert!(!db.receive(&next).unwrap());
+    assert!(db.next_packet().unwrap().is_none());
+    assert_eq!(photo_of(&mut db).as_deref(), Some(PNG));
+    let rows = db.history().unwrap();
+    assert_eq!(rows.len(), 514);
+    assert_eq!(rows[0].text, "primeira");
+    assert_eq!(rows[512].text, "seguinte 🌱");
+    assert!(rows[513].id == id);
+    assert_eq!(rows[513].state, Some(State::Delivered));
+}
+
+#[test]
 fn preserve_the_373_ledger_budget_and_all_packet_slots() {
     let folder = Folder::new();
     let (mut db, mut peer) = pair(&folder, None);
-    let full = delivery::MAX_SNAPSHOT_BYTES - RESERVED;
+    let full = delivery::MAX_SNAPSHOT_BYTES;
     db.transaction(false, |state, _| {
         let s = state.active()?;
         // The build 373 record ended with the three reference/packet counts.
@@ -341,7 +429,7 @@ fn preserve_the_373_ledger_budget_and_all_packet_slots() {
         assert!(packed.len() + 4 <= RESERVED);
         let mut loaded = Stored::read(&packed)?;
         let s = loaded.active()?;
-        assert!(s.peer.profile.image.is_none());
+        assert!(s.peer.profile.image.is_some());
         assert_eq!(
             (s.seen.len(), s.profiles.len(), s.pending.len()),
             (MAX_SEEN, MAX_SEEN, MAX_PENDING)
@@ -349,7 +437,7 @@ fn preserve_the_373_ledger_budget_and_all_packet_slots() {
         Ok(())
     })
     .unwrap();
-    // No earlier saturation. Even with 510 distinct updates on file the
+    // No earlier saturation. Even with all but two markers in use the
     // last two slots must accept one more photo and the next text.
     db.run(true, |s, _| {
         s.seen = vec![[1; 32]; MAX_SEEN - 2];

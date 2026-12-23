@@ -66,6 +66,31 @@ final class PairedConversationTests: XCTestCase {
         XCTAssertEqual(model.stage, .permission)
     }
 
+    func testLargeSnapshotChecksEachDirectionIndependently() throws {
+        func read(incoming: Int, outgoing: Int) throws -> PairedSnapshot {
+            func rows(_ count: Int, state: UInt8) -> [[String: Any]] {
+                (0..<count).map { index in
+                    var id = Data(repeating: 0, count: 16)
+                    id[0] = UInt8(truncatingIfNeeded: index)
+                    id[1] = UInt8(index >> 8)
+                    return ["id": id.base64EncodedString(), "state": state, "text": "Olá"]
+                }
+            }
+            let data = try JSONSerialization.data(withJSONObject: [
+                "phase": "active", "link": "", "name": "Pessoa",
+                "rows": rows(incoming, state: 0) + rows(outgoing, state: 6)
+            ])
+            return try PairedSnapshot(data: data)
+        }
+        XCTAssertEqual(try read(incoming: 256, outgoing: 256).rows.count, 512)
+        let full = try read(incoming: 1024, outgoing: 1024)
+        XCTAssertEqual(full.rows.count, 2048)
+        XCTAssertNotEqual(full.rows[0].rowID, full.rows[1024].rowID)
+        XCTAssertThrowsError(try read(incoming: 1025, outgoing: 0))
+        XCTAssertThrowsError(try read(incoming: 0, outgoing: 1025))
+        XCTAssertThrowsError(try read(incoming: 1025, outgoing: 1024))
+    }
+
     func testOnlyExpectedPhasesAndRowsBecomeVisible() throws {
         let identifier = Data(repeating: 3, count: 16).base64EncodedString()
         func decode(_ phase: String, _ states: [UInt8], link: String = "") throws -> PairedSnapshot {
@@ -86,6 +111,42 @@ final class PairedConversationTests: XCTestCase {
         XCTAssertThrowsError(try decode("inviting", []))
         XCTAssertThrowsError(try decode("active", [], link: "simplex:/invitation#/"))
         XCTAssertThrowsError(try decode("unknown", []))
+    }
+
+    func testSnapshotReaderUsesNewestCompleteViewAfterConcurrentChange() throws {
+        let data = Data(#"{"phase":"active","name":"Ana","link":"","rows":[]}"#.utf8)
+        var sizes: [Int] = []
+        let result = try PairedSnapshot.read { bytes in
+            sizes.append(bytes.count)
+            if sizes.count < 3 { return Int64(bytes.count + 1) }
+            bytes.replaceSubrange(0..<data.count, with: data)
+            return Int64(data.count)
+        }
+        XCTAssertEqual(sizes, [65_536, 131_072, 262_144])
+        XCTAssertEqual(result.name, "Ana")
+        XCTAssertTrue(result.rows.isEmpty)
+    }
+
+    func testSnapshotReaderStopsOnInvalidSizeOrClosedHandle() {
+        for size: Int64 in [0, -1, 16_777_217, .max] {
+            var calls = 0
+            XCTAssertThrowsError(try PairedSnapshot.read { _ in
+                calls += 1
+                return size
+            }) { error in
+                XCTAssertEqual(error as? PairedFailure, size <= 0 ? .invalid : .full)
+            }
+            XCTAssertEqual(calls, 1)
+        }
+        var calls = 0
+        XCTAssertThrowsError(try PairedSnapshot.read { _ in
+            calls += 1
+            if calls == 1 { return 100_000 }
+            throw PairedFailure.closed
+        }) { error in
+            XCTAssertEqual(error as? PairedFailure, .closed)
+        }
+        XCTAssertEqual(calls, 2)
     }
 
     func testNamingLimits() {

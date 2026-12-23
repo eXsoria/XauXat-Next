@@ -151,6 +151,9 @@ fn authenticated_controls_do_not_become_messages_or_receipts() {
         let content = decode(event, params).unwrap().content;
         match event {
             "x.info" => assert!(matches!(content, Content::Profile { image: None, .. })),
+            "x.msg.react" => {
+                assert!(matches!(content, Content::Reaction(r) if r.add && r.emoji == Some("👍")))
+            }
             _ => assert!(matches!(content, Content::Control)),
         }
         assert!(decode(event, "{}").is_err());

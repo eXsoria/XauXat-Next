@@ -50,9 +50,15 @@ pub enum Order {
 pub enum Content {
     Hello,
     Control,
+    Delete {
+        event: MessageId,
+        target: MessageId,
+    },
+    Reaction(crate::chat::Reaction),
     Profile {
         event: MessageId,
         image: Option<crate::chat::ContactPhoto>,
+        allow_reactions: bool,
     },
     Text(DirectText),
     Edit {
@@ -220,7 +226,17 @@ pub fn decode_authenticated(bytes: &[u8], last: Option<Reference>) -> Result<Inc
                 .map_err(Error::InvalidText)?;
             match crate::chat::control(&json) {
                 Some(Control::Other) => Content::Control,
-                Some(Control::Profile { event, image }) => Content::Profile { event, image },
+                Some(Control::Delete { event, target }) => Content::Delete { event, target },
+                Some(Control::Reaction(r)) => Content::Reaction(r),
+                Some(Control::Profile {
+                    event,
+                    image,
+                    allow_reactions,
+                }) => Content::Profile {
+                    event,
+                    image,
+                    allow_reactions,
+                },
                 None => match TextEvent::from_json(&json).map_err(Error::InvalidText)? {
                     TextEvent::New(t) => Content::Text(t),
                     TextEvent::Edit { event, replacement } => Content::Edit { event, replacement },

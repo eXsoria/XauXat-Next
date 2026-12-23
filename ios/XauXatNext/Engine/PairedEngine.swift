@@ -133,11 +133,14 @@ struct PairedSnapshot: Sendable {
 
     init(data: Data, reusing photo: ContactPhoto? = nil) throws {
         let raw = try JSONDecoder().decode(Wire.self, from: data)
-        guard raw.rows.count <= 512,
+        guard raw.rows.count <= XauHistory.maximumRows,
               raw.phase == .active || raw.rows.isEmpty,
               raw.phase == .inviting ? raw.link.hasPrefix("simplex:/invitation#") : raw.link.isEmpty else {
             throw PairedFailure.invalid
         }
+        let received = raw.rows.lazy.filter { $0.state == XauHistory.State.received.rawValue }.count
+        guard received <= XauHistory.rowsPerDirection,
+              raw.rows.count - received <= XauHistory.rowsPerDirection else { throw PairedFailure.invalid }
         phase = raw.phase
         confirmationPending = raw.confirmation_pending
         name = raw.name
@@ -188,6 +191,29 @@ struct PairedSnapshot: Sendable {
             }
             earlier[message.rowID] = message
             return message
+        }
+    }
+}
+
+extension PairedSnapshot {
+    /// Decode exactly one complete response. A concurrent change can make
+    /// a previous size hint stale. Never append data across two reads.
+    static func read(reusing photo: ContactPhoto? = nil,
+                     fetch: (inout Data) throws -> Int64) throws -> PairedSnapshot {
+        let limit = 16 * 1024 * 1024
+        var capacity = 64 * 1024
+        while true {
+            var bytes = Data(count: capacity)
+            defer { bytes.resetBytes(in: 0..<bytes.count) }
+            let size = try fetch(&bytes)
+            guard size > 0 else { throw PairedFailure.invalid }
+            guard size <= Int64(limit) else { throw PairedFailure.full }
+            if size <= Int64(capacity) {
+                return try PairedSnapshot(data: bytes.prefix(Int(size)), reusing: photo)
+            }
+            // Double at minimum, so even repeated concurrent writes cannot
+            // cause an unbounded retry loop. Leave headroom for new rows.
+            capacity = min(limit, max(2 * capacity, Int(size) + Int(size) / 4))
         }
     }
 }
@@ -322,11 +348,9 @@ final class PairedEngine: Sendable {
     }
 
     func snapshot(reusing photo: ContactPhoto? = nil) throws -> PairedSnapshot {
-        var bytes = Data(count: 8_388_608)
-        defer { bytes.resetBytes(in: 0..<bytes.count) }
-        let size = try call(["op": "snapshot"], output: &bytes)
-        guard size > 0, size <= Int64(bytes.count) else { throw PairedFailure.invalid }
-        let snapshot = try PairedSnapshot(data: bytes.prefix(Int(size)), reusing: photo)
+        let snapshot = try PairedSnapshot.read(reusing: photo) { bytes in
+            try call(["op": "snapshot_sized"], output: &bytes)
+        }
         try scope.finishCreation()
         return snapshot
     }
