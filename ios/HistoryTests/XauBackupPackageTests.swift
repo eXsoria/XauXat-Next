@@ -2,9 +2,9 @@ import XCTest
 @testable import XauXatNext
 
 final class XauBackupPackageTests: XCTestCase {
-    private func sample(file: String? = "abc/current") -> XauBackupPackage {
+    private func sample(file: String? = "abc/current", marker: UInt8 = 1) -> XauBackupPackage {
         let credential = XauBackupPackage.Credential(service: .paired, account: "abc",
-                                                     data: Data(repeating: 1, count: 32), marker: Data([1]))
+                                                     data: Data(repeating: 1, count: 32), marker: Data([marker]))
         let files = file.map { [XauBackupPackage.File(area: .paired, path: $0, data: Data([2]))] } ?? []
         return XauBackupPackage(id: UUID(), owners: [UUID()], profile: Data([3]),
                                 credentials: [credential], files: files)
@@ -16,6 +16,14 @@ final class XauBackupPackageTests: XCTestCase {
         XCTAssertEqual(try XauBackupPackage.read(data), valid)
         XCTAssertThrowsError(try XauBackupPackage.read(data.dropLast()))
         XCTAssertThrowsError(try sample(file: nil).encoded())
+        XCTAssertThrowsError(try sample(file: "abc/group-123/current").encoded())
+        XCTAssertThrowsError(try sample(file: "ABC/current").encoded())
+        XCTAssertThrowsError(try sample(file: "abc/CURRENT").encoded())
+        XCTAssertNoThrow(try sample(file: nil, marker: 0).encoded())
+        XCTAssertNoThrow(try sample(marker: 0).encoded())
+        let noKey = XauBackupPackage(id: valid.id, owners: valid.owners, profile: valid.profile,
+                                     credentials: [], files: valid.files)
+        XCTAssertThrowsError(try noKey.encoded())
         XCTAssertThrowsError(try sample(file: "../abc/current").encoded())
         XCTAssertFalse(XauBackupPackage.safePath("/tmp/current"))
         XCTAssertFalse(XauBackupPackage.safePath("sub//current"))

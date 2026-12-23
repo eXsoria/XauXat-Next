@@ -1319,6 +1319,14 @@ def exercise_contact_races(a, b, network):
     print("OK contact removal with concurrent SEND, SUB and DEL, no duplicate revocation")
 
 
+def refreshed_retention(state, current):
+    # This authorization is bound to the open handle. Keep the saved choice
+    # and every other field in the exact snapshot comparison after a restart.
+    new = current["local_retention"]["expected"]
+    assert isinstance(new, str) and new and new != state["local_retention"]["expected"]
+    state["local_retention"]["expected"] = new
+
+
 def exercise(a, b, network):
     photo1, photo2 = profile_picture(), profile_picture(white=True)
     a.call("invite")
@@ -1555,6 +1563,7 @@ def exercise(a, b, network):
     a.open()
     previous = state["clear_token"]
     previous_contact = state["contact_token"]
+    refreshed_retention(state, a.call("snapshot"))
     state["clear_token"] = a.call("snapshot")["clear_token"]
     state["contact_token"] = a.call("snapshot")["contact_token"]
     assert state["contact_token"] != previous_contact
@@ -1577,6 +1586,7 @@ def exercise(a, b, network):
     a.close()
     a.open()
     state["revocation_pending"] = False
+    refreshed_retention(state, a.call("snapshot"))
     state["clear_token"] = a.call("snapshot")["clear_token"]
     state["contact_token"] = a.call("snapshot")["contact_token"]
     assert a.call("snapshot") == state
@@ -1595,6 +1605,7 @@ def exercise(a, b, network):
     a.close()
     a.open()
     state.pop("clear_token")
+    refreshed_retention(state, a.call("snapshot"))
     state["contact_token"] = a.call("snapshot")["contact_token"]
     state["rows"] = []
     assert a.call("snapshot") == state
@@ -2013,10 +2024,10 @@ def exercise_three_members(a, b, network, *, add_fourth=False):
             view = state(root)
             assert view["member_count"] == 4 and view["can_post"] and not view["pending_count"]
             assert {m["name"] for m in view["members"]} == {"Ana", "Bruno", "Carla", "Diana"}
-            # A reply would copy part of an earlier message to a different
-            # audience. The old rows remain intact, but lose that permission.
+            # Replies and moderator reports both require the original
+            # audience. Preserve every other field, including support access.
             previous = original.get(root, [])
-            assert view["rows"] == [dict(row, can_reply=False) for row in previous]
+            assert view["rows"] == [dict(row, can_reply=False, can_report=False) for row in previous]
         before = len(network.attempts)
         send(third, 0)
         assert len(network.attempts) == before
@@ -2033,6 +2044,8 @@ def exercise_three_members(a, b, network, *, add_fourth=False):
         for root in ids:
             assert state(root)["last_name"] == "Bruno" and state(root)["last_text"] == "resposta"
             assert state(root)["rows"][-1]["can_reply"]
+        assert state(third)["rows"][-1]["can_report"]
+        assert not state(first)["rows"][-1]["can_report"]
         assert [row["text"] for row in state(third)["rows"]] == ["quatro", "resposta"]
         print("OK ABI four-member mesh, two independent introductions, restarts and no old history for newcomer")
 

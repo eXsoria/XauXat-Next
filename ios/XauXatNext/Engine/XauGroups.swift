@@ -505,15 +505,19 @@ final class XauGroups: ObservableObject {
         try await writeMessage(request, engine: engine, room: room)
     }
 
-    private func writeMessage(_ request: GroupCommand, engine: PairedEngine, room: GroupResponse.Room) async throws {
+    private func writeMessage(_ request: GroupCommand, engine: PairedEngine, room: GroupResponse.Room,
+                              reportPermit: ProfilePermit? = nil) async throws {
         let permit = messagePermit
         let revision = generation
         busy = true
         defer { if generation == revision { busy = false } }
         do {
             try await local.run {
-                try permit.check()
-                guard try engine.groupWrite(request) == 0 else { throw PairedFailure.uncertain }
+                let result = try engine.groupWrite(request) {
+                    try permit.check()
+                    try reportPermit?.check()
+                }
+                guard result == 0 else { throw PairedFailure.uncertain }
             }
         } catch {
             try? await update(engine)
@@ -521,7 +525,9 @@ final class XauGroups: ObservableObject {
         }
         // A subsequent snapshot failure cannot undo the committed change.
         guard engine === catalogue, foreground else { return }
-        if room.needsNetwork || request.op == "group_revoke_invite" { flush(.group(room.id)) }
+        if request.op != "group_archive_report", room.needsNetwork || request.op == "group_revoke_invite" {
+            flush(.group(room.id))
+        }
         do { try await update(engine) }
         catch { if catalogue === engine { failed = true } }
     }
@@ -574,14 +580,14 @@ final class XauGroups: ObservableObject {
     }
 
     func decide(_ offer: GroupResponse.Offer, from chat: PairedConversation, identity: DirectIdentity,
-                join: Bool, confirmedName: String?, as account: UUID) async throws {
+                join: Bool, acceptingClassic: Bool, confirmedName: String?, as account: UUID) async throws {
         guard owner == account, !busy, foreground,
               let contact = chat.groupContact(for: account), contact.identity == identity else {
             throw PairedFailure.closed
         }
         if join {
-            guard offer.mayJoin else { throw PairedFailure.refused }
-            try await change(GroupCommand.join(token: offer.token, as: confirmedName), as: account,
+            let request = try offer.join(as: confirmedName, acceptingClassic: acceptingClassic)
+            try await change(request, as: account,
                              chat: chat, contact: contact)
         } else {
             guard offer.mayDecline else { throw PairedFailure.refused }
@@ -639,12 +645,13 @@ final class XauGroups: ObservableObject {
     func forwardRoom(_ id: String, owner account: UUID) -> ForwardRoom? {
         guard account == owner, foreground, !failed, let privacy, privacy.owner == account,
               !privacy.hidden.contains(id), privacy.locks[id] == nil,
-              let room = room(id), room.writable else { return nil }
+              let room = room(id), !room.textOnly, room.writable else { return nil }
         return ForwardRoom(id: id, title: room.title, owner: account, session: privacy.session)
     }
 
     func forwardSource(_ target: GroupResponse.MessageTarget) -> GroupResponse.Row? {
-        guard let privacy, !privacy.hidden.contains(target.room), privacy.locks[target.room] == nil,
+        guard room(target.room)?.textOnly == false, let privacy,
+              !privacy.hidden.contains(target.room), privacy.locks[target.room] == nil,
               target.row.forwardable, let row = message(target), row.forwardable else { return nil }
         return row
     }
@@ -720,7 +727,8 @@ final class XauGroups: ObservableObject {
 
     func acceptsCodeText(_ request: XauGroupCodeText) -> Bool {
         guard foreground, !failed, request.owner == owner, request.destination == selected,
-              request.ticket == selectionTicket, let current = room(request.destination) else { return false }
+              request.ticket == selectionTicket, let current = room(request.destination), !current.textOnly
+        else { return false }
         if let row = request.source {
             return request.matches(row, text: history.first { $0.id == row }?.codeText)
         }
@@ -740,7 +748,7 @@ final class XauGroups: ObservableObject {
 
     func acceptsFiles(_ route: GroupPrivacy.Route, session: UUID) -> Bool {
         foreground && !failed && filesEnabled && selectionTicket == session && selected == route.room &&
-        authorized(route) && room(route.room)?.phase.canReadFiles == true
+        authorized(route) && room(route.room)?.textOnly == false && room(route.room)?.phase.canReadFiles == true
     }
 
     func upload(_ file: XauPickedAttachment, caption: String, to route: GroupPrivacy.Route,
@@ -785,7 +793,8 @@ final class XauGroups: ObservableObject {
         guard let account = profile.slotID, let name = profile.name, selected == id, room(id)?.writable == true,
               !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw PairedFailure.invalid }
         if let reply {
-            guard reply.room == id, reply.account == account, let live = message(reply) else { throw PairedFailure.refused }
+            guard room(id)?.textOnly == false, reply.room == id, reply.account == account,
+                  let live = message(reply) else { throw PairedFailure.refused }
             try await change(reply.reply(text, as: name, live: live), as: account, replyingTo: reply)
         } else {
             try await change(GroupCommand(op: "group_post", id: id, name: name, text: text), as: account)
@@ -932,6 +941,60 @@ final class XauGroups: ObservableObject {
             }
             if !Task.isCancelled { self?.senders[id] = nil }
         }
+    }
+}
+
+extension XauGroups {
+    var reportScope: GroupResponse.ReportScope? {
+        guard foreground, !failed, let owner, let destination, authorized(destination),
+              let selected, destination.room == selected, let current = room(selected), !current.textOnly
+        else { return nil }
+        return .init(account: owner, room: current, session: selectionTicket, members: members)
+    }
+
+    func reportDestination(_ target: GroupResponse.MessageTarget) -> GroupResponse.ReportDestination? {
+        guard let live = message(target) else { return nil }
+        return reportScope?.destination(for: target, live: live, members: members)
+    }
+
+    func sendReport(_ draft: GroupResponse.ReportDraft, comment: String, permit: ProfilePermit) async throws {
+        guard !busy, !Task.isCancelled, let engine = catalogue, let room = room(draft.scope.room),
+              reportDestination(draft.target) == .moderators, let live = message(draft.target)
+        else { throw PairedFailure.refused }
+        let request = try draft.command(comment: comment, current: reportScope, live: live)
+        try await writeMessage(request, engine: engine, room: room, reportPermit: permit)
+    }
+
+    // Keep reports out of the catalogue, normal rows and unread previews.
+    // Only the active report sheet can request and retain this projection.
+    func reports(in scope: GroupResponse.ReportScope, permit: ProfilePermit) async throws -> [GroupResponse.Report] {
+        guard reportScope == scope, let engine = catalogue else { throw PairedFailure.refused }
+        let selectedPermit = messagePermit
+        let list = try await local.run {
+            try selectedPermit.check()
+            try permit.check()
+            let request = GroupCommand(op: "group_reports", id: scope.room)
+            return try engine.groupRead(request, as: GroupResponse.ReportList.self).validated(for: scope)
+        }
+        try permit.check()
+        guard !Task.isCancelled, engine === catalogue, reportScope == scope else { throw PairedFailure.closed }
+        return list
+    }
+
+    func archiveReport(_ report: GroupResponse.Report, in scope: GroupResponse.ReportScope,
+                       permit: ProfilePermit) async throws {
+        guard !busy, !Task.isCancelled, reportScope == scope, let engine = catalogue,
+              let room = room(scope.room) else { throw PairedFailure.refused }
+        try await writeMessage(report.archive(in: scope), engine: engine, room: room, reportPermit: permit)
+    }
+
+    func moderateReport(_ report: GroupResponse.Report, in scope: GroupResponse.ReportScope,
+                        target: GroupResponse.MessageTarget, permit: ProfilePermit) async throws {
+        guard !busy, !Task.isCancelled, reportScope == scope, let engine = catalogue,
+              let room = room(scope.room), room.mayModerateMessages, let live = message(target),
+              let current = report.moderation(in: history, scope: scope), current.id == target.id
+        else { throw PairedFailure.refused }
+        try await writeMessage(target.command(.moderate, live: live), engine: engine, room: room, reportPermit: permit)
     }
 }
 

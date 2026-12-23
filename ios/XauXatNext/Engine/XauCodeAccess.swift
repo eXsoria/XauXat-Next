@@ -76,16 +76,19 @@ actor XauCodeAccess {
         return record
     }
 
-    private func save(_ attempt: XauCodeAttempts, for query: [String: Any], creating: Bool) throws {
+    private func save(_ attempt: XauCodeAttempts, for query: [String: Any], owner: UUID, creating: Bool) throws {
         let bytes = try JSONEncoder().encode(attempt)
+        let tag = XauBackupKeychain.tag(owner)
         let result: OSStatus
         if creating {
             var item = query
             item[kSecValueData as String] = bytes
+            item[kSecAttrGeneric as String] = tag
             item[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
             result = SecItemAdd(item as CFDictionary, nil)
         } else {
-            result = SecItemUpdate(query as CFDictionary, [kSecValueData as String: bytes] as CFDictionary)
+            result = SecItemUpdate(query as CFDictionary, [kSecValueData as String: bytes,
+                                                           kSecAttrGeneric as String: tag] as CFDictionary)
         }
         guard result == errSecSuccess else { throw XauCodeError.unavailable }
     }
@@ -105,7 +108,7 @@ actor XauCodeAccess {
         let failure = try record.reserve(limit: envelope.maxAttempts, destroy: envelope.destroyAfterMaxAttempts)
         try permit.check()
         try Task.checkCancellation()
-        try save(record, for: lookup, creating: creating)
+        try save(record, for: lookup, owner: owner, creating: creating)
         let payload: XauCodePayload
         do {
             payload = try envelope.open(attempt)

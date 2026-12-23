@@ -67,6 +67,16 @@ extension GroupResponse.Offer {
 
     var mayJoin: Bool { available && !hasExpired() }
     var mayDecline: Bool { !approved || hasExpired() }
+
+    // The approval belongs to this offer and this tap. Even when a previous
+    // join was interrupted, require a fresh choice on the confirmation sheet.
+    func join(as name: String?, acceptingClassic: Bool) throws -> GroupCommand {
+        guard mayJoin, !token.isEmpty, (classic == true) == acceptingClassic
+        else { throw PairedFailure.refused }
+        var command = try GroupCommand.join(token: token, as: name)
+        if acceptingClassic { command.acceptClassic = true }
+        return command
+    }
 }
 
 extension GroupResponse.Member {
@@ -78,7 +88,8 @@ extension GroupResponse.Member {
 
 extension GroupResponse.Room {
     func pendingMember(in members: [GroupResponse.Member], now: Date = Date()) -> GroupResponse.Member? {
-        guard !departing, role == "owner", members.contains(where: { $0.isMe && $0.isCreator }) else { return nil }
+        guard !textOnly, !departing, role == "owner",
+              members.contains(where: { $0.isMe && $0.isCreator }) else { return nil }
         return members.first {
             $0.phase == "offering" && !$0.isMe && !$0.id.isEmpty && $0.canRevoke != false &&
             GroupInvitation.valid($0.inviteExpiresAt, now: now)

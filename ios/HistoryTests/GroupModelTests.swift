@@ -3,6 +3,30 @@ import XCTest
 @testable import XauXatNext
 
 final class GroupModelTests: XCTestCase {
+    func testClassicInvitationRequiresAnExplicitChoiceOnEveryJoin() throws {
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        let offer = try decoder.decode(GroupResponse.Offer.self, from: Data(
+            #"{"token":"offer","available":true,"classic":true,"approved":true}"#.utf8))
+        XCTAssertThrowsError(try offer.join(as: "Ana", acceptingClassic: false))
+        let join = try offer.join(as: "Ana", acceptingClassic: true)
+        let body = try XCTUnwrap(try JSONSerialization.jsonObject(with: JSONEncoder().encode(join)) as? [String: Any])
+        XCTAssertEqual(body["accept_classic"] as? Bool, true)
+        XCTAssertEqual(body["op"] as? String, "group_join")
+        XCTAssertEqual(body["token"] as? String, "offer")
+        var expired = offer
+        expired.expired = true
+        XCTAssertThrowsError(try expired.join(as: "Ana", acceptingClassic: true))
+        let current = try decoder.decode(GroupResponse.Offer.self, from: Data(
+            #"{"token":"next","available":true,"approved":false}"#.utf8))
+        XCTAssertThrowsError(try current.join(as: "Ana", acceptingClassic: true))
+        XCTAssertNil(try current.join(as: "Ana", acceptingClassic: false).acceptClassic)
+        let room = try decoder.decode(GroupResponse.Room.self, from: Data(
+            #"{"id":"g","phase":"connected","can_post":true,"can_invite":true,"queued_invites":1,"classic":true}"#.utf8))
+        XCTAssertTrue(room.textOnly && room.writable)
+        XCTAssertFalse(room.mayInvite || room.hasBatch)
+    }
+
     func testInviteBatchScopeAndRetryDoNotStartAnotherInvitation() throws {
         let decoder = JSONDecoder()
         decoder.keyDecodingStrategy = .convertFromSnakeCase

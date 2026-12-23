@@ -391,6 +391,11 @@ impl Thread {
     /// Only after a matching OK for the exact saved DEL credential.
     #[cfg(feature = "direct")]
     pub(crate) fn finish_revocation(&mut self, deletion: &[u8]) -> Result<()> {
+        self.retain_revocation(deletion, &[])
+    }
+
+    #[cfg(feature = "direct")]
+    pub(crate) fn retain_revocation(&mut self, deletion: &[u8], pending: &[u8]) -> Result<()> {
         self.transaction(true, |s, _| {
             if deletion.is_empty()
                 || !matches!(s.stage, Stage::Cancelled { .. } | Stage::Blocked(_))
@@ -398,7 +403,7 @@ impl Thread {
             {
                 return Err(Failure::Stale);
             }
-            s.credentials = Zeroizing::default();
+            s.credentials = secret(pending)?;
             Ok(())
         })
     }
@@ -756,6 +761,17 @@ impl Stored {
             Stage::Blocked(s) => Ok(s.as_mut()),
             _ => Err(Failure::Stale),
         }
+    }
+
+    pub(super) fn replace_route(&mut self, data: &[u8]) -> Result<()> {
+        self.active()?;
+        self.credentials = secret(data)?;
+        Ok(())
+    }
+
+    #[cfg(feature = "direct")]
+    pub(super) fn route_bytes(&self) -> &[u8] {
+        &self.credentials
     }
 
     pub(super) fn active(&mut self) -> Result<&mut StateData> {

@@ -278,6 +278,49 @@ impl Recipient {
         self.peer.is_some()
     }
 
+    /// Compare the authenticated QKEY against the restored binding.
+    pub fn bound_to(&self, peer: &PublicKeyDer) -> bool {
+        self.peer.as_ref() == Some(peer)
+    }
+
+    /// Address reference for authenticated agent controls only. Never expose
+    /// this identifier through the connection details or application logs.
+    pub fn sender_id(&self) -> [u8; 24] {
+        self.sender
+    }
+
+    /// A replacement is not a new conversation. Bind its first message to
+    /// the authenticated QKEY instead of accepting an unsolicited CONF.
+    /// Consume an idle restored queue, and publish it only after KEY succeeds.
+    pub(crate) fn prepare_switch(
+        mut self,
+        session: &Session,
+        peer: PublicKeyDer,
+        sign: &PublicKeyDer,
+    ) -> Result<(Self, Request)> {
+        if self.fingerprint != session.fingerprint
+            || self.active.is_some()
+            || self.pending.is_some()
+            || self.deferred.is_some()
+            || self.peer_bound()
+        {
+            return Err(Error::BindingMismatch);
+        }
+        let auth = PKey::public_key_from_der(sign).map_err(|_| Error::Authentication)?;
+        if auth.id() != Id::ED25519 || auth.public_key_to_der().ok().as_deref() != Some(sign) {
+            return Err(Error::Authentication);
+        }
+        dh(&self.invitation, &peer)?;
+        let request = session.request(
+            random()?,
+            &self.recipient,
+            Command::RecipientKey(sign),
+            |bytes| authorize(&self.sign, bytes),
+        )?;
+        self.peer = Some(peer);
+        Ok((self, request))
+    }
+
     /// Supply the onion endpoint from the trusted operator table.
     pub fn invitation(&self, onion: &str, port: u16) -> Result<Queue> {
         if !crate::socks::onion_shape(onion) || port == 0 || self.peer.is_some() {
