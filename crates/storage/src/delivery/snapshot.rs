@@ -2,6 +2,7 @@
 use super::{
     Entry, Error, LIMIT, MAX_DIRECTION_BYTES, MessageId, Slot, Snapshot, State, validate_text,
 };
+use std::{collections::HashSet, sync::Arc};
 
 const METADATA: &[u8; 4] = b"XDL1";
 const TEXT: &[u8; 4] = b"XDL2";
@@ -76,23 +77,29 @@ impl Snapshot {
             .split_at_checked(sent * ROW + received * ID)
             .ok_or(Error::InvalidSnapshot)?;
         let (outgoing, incoming) = rows.split_at(sent * ROW);
-        let mut snapshot = Self::default();
+        let mut snapshot = Self {
+            outgoing: Vec::with_capacity(sent),
+            incoming: Vec::with_capacity(received),
+            history: vec![],
+        };
+        // A message key is unique within one direction. The peer may use
+        // an ID we also sent. Do not compare every row with all its peers.
+        let mut ids = HashSet::with_capacity(sent.max(received));
         for row in outgoing.as_chunks::<ROW>().0 {
             let id = MessageId(row[..ID].try_into().unwrap());
             let number = u64::from_le_bytes(row[ID..ID + 8].try_into().unwrap());
             let state = *STATES
                 .get(row[ROW - 1] as usize)
                 .ok_or(Error::InvalidSnapshot)?;
-            if (state != State::Queued && number == 0)
-                || snapshot.outgoing.iter().any(|e| e.id == id)
-            {
+            if (state != State::Queued && number == 0) || !ids.insert(id.0) {
                 return Err(Error::InvalidSnapshot);
             }
             snapshot.outgoing.push(Entry { id, number, state });
         }
+        ids.clear();
         for row in incoming.as_chunks::<ID>().0 {
             let id = MessageId(*row);
-            if snapshot.incoming.contains(&id) {
+            if !ids.insert(id.0) {
                 return Err(Error::InvalidSnapshot);
             }
             snapshot.incoming.push(id);
@@ -115,6 +122,8 @@ impl Snapshot {
         }
         // Bodies may skip metadata-only rows but must not reuse or reverse them.
         let (mut next_in, mut next_out) = (0, 0);
+        self.history.reserve(count);
+        let mut remaining = [MAX_DIRECTION_BYTES; 2];
         for _ in 0..count {
             let (prefix, tail) = rest
                 .split_first_chunk::<BODY_HEADER>()
@@ -132,11 +141,17 @@ impl Snapshot {
                 _ => return Err(Error::InvalidSnapshot),
             };
             let len = u16::from_le_bytes([prefix[3], prefix[4]]) as usize;
+            // The direction and monotone index were validated above. Each
+            // body consumes its allowance once, including multibyte UTF-8.
+            let budget = &mut remaining[usize::from(prefix[0])];
+            *budget = budget.checked_sub(len).ok_or(Error::InvalidSnapshot)?;
             let (body, next) = tail.split_at_checked(len).ok_or(Error::InvalidSnapshot)?;
             let text = str::from_utf8(body).map_err(|_| Error::InvalidSnapshot)?;
             validate_text(text).map_err(|_| Error::InvalidSnapshot)?;
-            self.append_body(slot, text)
-                .map_err(|_| Error::InvalidSnapshot)?;
+            self.history.push(super::Body {
+                slot,
+                text: Arc::from(text),
+            });
             rest = next;
         }
         if !rest.is_empty() {
@@ -149,6 +164,69 @@ impl Snapshot {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn same_id_across_directions_is_valid_but_either_repeated_key_is_rejected() {
+        let mut sample = Snapshot::default();
+        for id in [MessageId([3; 16]), MessageId([9; 16])] {
+            sample.incoming.push(id);
+            sample.outgoing.push(Entry {
+                id,
+                number: 0,
+                state: State::Queued,
+            });
+        }
+        sample.append_body(Slot::Incoming(1), "um").unwrap();
+        sample.append_body(Slot::Outgoing(1), "dois").unwrap();
+        let bytes = sample.encode();
+        assert_eq!(Snapshot::decode(&bytes).unwrap().encode(), bytes);
+        for offset in [HEADER + ROW, HEADER + 2 * ROW + ID] {
+            let mut duplicate = bytes.clone();
+            duplicate[offset..offset + ID].fill(3);
+            assert!(matches!(
+                Snapshot::decode(&duplicate),
+                Err(Error::InvalidSnapshot)
+            ));
+        }
+    }
+
+    #[test]
+    fn a_valid_total_cannot_hide_a_single_direction_over_budget() {
+        use super::super::{Body, MAX_TEXT_BYTES};
+        let text: Arc<str> = "á".repeat(MAX_TEXT_BYTES / 2).into();
+        for incoming in [true, false] {
+            let mut sample = Snapshot::default();
+            for i in 0..=MAX_DIRECTION_BYTES / MAX_TEXT_BYTES {
+                let id = MessageId((i as u128).to_le_bytes());
+                let slot = if incoming {
+                    sample.incoming.push(id);
+                    Slot::Incoming(i)
+                } else {
+                    sample.outgoing.push(Entry {
+                        id,
+                        number: 0,
+                        state: State::Queued,
+                    });
+                    Slot::Outgoing(i)
+                };
+                let last = i == MAX_DIRECTION_BYTES / MAX_TEXT_BYTES;
+                if last {
+                    let good = sample.encode();
+                    assert_eq!(Snapshot::decode(&good).unwrap().encode(), good);
+                }
+                sample.history.push(Body {
+                    slot,
+                    text: if last { Arc::from("a") } else { text.clone() },
+                });
+            }
+            let bytes = sample.encode();
+            assert!(bytes.len() < MAX_SNAPSHOT_BYTES);
+            assert!(matches!(
+                Snapshot::decode(&bytes),
+                Err(Error::InvalidSnapshot)
+            ));
+        }
+    }
+
     #[test]
     fn maximum_text_snapshot_roundtrips_with_both_directions_full() {
         let mut sample = Snapshot::default();

@@ -2,6 +2,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod group;
 pub mod invitation;
 
 /// Logical service, never an address, message, token or identifier of a person.

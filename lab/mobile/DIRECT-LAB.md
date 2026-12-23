@@ -20,6 +20,8 @@ Em macOS usar a extensão `.dylib`. Em Windows com PowerShell usar `.venv-direct
 
 ## Cobertura e limites
 
+Depois da troca de texto, um cliente sem rota apaga uma mensagem recebida, uma entregue e outra ainda por enviar. A reabertura tem de mostrar o histórico vazio e a fila sem trabalho. O outro cliente conserva as duas mensagens originais e nenhum pacote adicional deve chegar ao servidor.
+
 Uma subscrição em curso recebe a resposta inicial `SOK` só depois do cancelamento. O teste exige recusa nessa operação e nas duas leituras seguintes, sem revogar a rota Tor para mascarar uma eventual reutilização do socket.
 
 Quem leu o convite cancela o pedido com uma fotografia JPEG sintética e, noutro ensaio, com um perfil privado. O teste reabre a sessão antes e depois de remover a fila de resposta, confirma a transição de `revocation_pending` e verifica que o convite do outro participante continua disponível.
