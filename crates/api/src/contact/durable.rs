@@ -254,7 +254,7 @@ impl StateData {
         let session = Session::restore(&mut d).map_err(|_| Failure::Invalid)?;
         let sent_reference = reference(&mut d)?;
         let received = reference(&mut d)?;
-        let len = count(&mut d, 128)?;
+        let len = count(&mut d, chat::profile::DIRECT_NAME_BYTES)?;
         let name = std::str::from_utf8(d.split_off(..len).ok_or(Failure::Invalid)?)
             .map_err(|_| Failure::Invalid)?
             .to_string();
