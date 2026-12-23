@@ -8,6 +8,7 @@ struct MessageActionSet {
     let information: (RowID) -> Void
     let react: ((ConversationReactions.Change) -> Void)?
     let erase: ((ConversationErasure) -> Void)?
+    let reveal: ((RowID) async -> String?)?
     let reactionContact: () -> XauReactionContact
 }
 
@@ -57,27 +58,14 @@ struct XauMessageInfo: View {
                                 .foregroundColor(.secondary)
                             }
                         }
-                        if let quote = row.quote {
+                        if !row.markedDeleted, let quote = row.quote {
                             let export = ConversationExport(row, part: .quote)
                             Section("Mensagem citada") {
                                 XauQuotedText(quote: quote)
                                     .contextMenu { XauExportActions(selection: export) }
                             }
                         }
-                        Section("Histórico") {
-                            version(row.displayText, label: "Atual", export: ConversationExport(row))
-                            ForEach(row.previous.indices.reversed(), id: \.self) { index in
-                                version(row.displayText(forVersionAt: index), label: "Versão anterior",
-                                        export: ConversationExport(row, part: .previous(index)))
-                            }
-                            if row.edited && row.previous.isEmpty {
-                                Text("As versões anteriores não estão disponíveis.")
-                                    .font(.footnote).foregroundColor(.secondary)
-                            } else if row.previousTruncated {
-                                Text("O histórico inclui apenas algumas versões anteriores.")
-                                    .font(.footnote).foregroundColor(.secondary)
-                            }
-                        }
+                        if !row.markedDeleted { history(row) }
                     }
                     .accessibilityIdentifier("message.info")
                     .privacySensitive()
@@ -94,7 +82,24 @@ struct XauMessageInfo: View {
             }
         }
         .navigationViewStyle(.stack)
-        .modifier(MessageExportHost(chat: chat, sharing: $sharing, enabled: message != nil))
+        .modifier(MessageExportHost(chat: chat, sharing: $sharing, enabled: message?.markedDeleted == false))
+    }
+
+    private func history(_ row: XauHistory.Message) -> some View {
+        Section("Histórico") {
+            version(row.displayText, label: "Atual", export: ConversationExport(row))
+            ForEach(row.previous.indices.reversed(), id: \.self) { index in
+                version(row.displayText(forVersionAt: index), label: "Versão anterior",
+                        export: ConversationExport(row, part: .previous(index)))
+            }
+            if row.edited && row.previous.isEmpty {
+                Text("As versões anteriores não estão disponíveis.")
+                    .font(.footnote).foregroundColor(.secondary)
+            } else if row.previousTruncated {
+                Text("O histórico inclui apenas algumas versões anteriores.")
+                    .font(.footnote).foregroundColor(.secondary)
+            }
+        }
     }
 
     private func version(_ text: String, label: String, export: ConversationExport?) -> some View {

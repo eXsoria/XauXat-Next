@@ -2,7 +2,8 @@ import Foundation
 
 extension ConversationWindow {
     static func matches(_ rows: [XauHistory.Message], query: String) -> [XauHistory.Message] {
-        matches(rows, query: query, text: \.displayText)
+        guard !query.isEmpty else { return rows }
+        return rows.filter { !$0.markedDeleted && $0.displayText.localizedStandardContains(query) }
     }
 }
 

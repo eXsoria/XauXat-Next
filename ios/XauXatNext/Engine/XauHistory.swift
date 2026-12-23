@@ -22,6 +22,8 @@ final class XauHistory: NSObject {
         var quote: ConversationQuote?
         var createdAt: Date?
         var reactions = ConversationReactions()
+        var markedDeleted = false
+        var deletePending = false
     }
 
     enum Failure: Error, Equatable {

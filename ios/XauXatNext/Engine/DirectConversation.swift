@@ -22,6 +22,7 @@ extension XauHistory.Message {
     var rowID: RowID { RowID(outgoing: state != .received, bytes: id) }
 
     var status: String {
+        if markedDeleted { return deletePending ? "A enviar marcação…" : "Marcada como eliminada" }
         if editPending { return "A enviar edição…" }
         switch state {
         case .received: return "Recebida"
