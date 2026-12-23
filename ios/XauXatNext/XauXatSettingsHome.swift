@@ -84,7 +84,7 @@ struct XauXatSettingsHome: View {
                 XauXatSettingsRow(palette: palette, symbol: "lock", title: "Privacidade e segurança")
             }
             .accessibilityIdentifier("account.privacy")
-            NavigationLink { XauSettingsNotifications() } label: {
+            NavigationLink { XauSettingsNotifications(push: directory.notifications) } label: {
                 XauXatSettingsRow(palette: palette, symbol: "bell", title: "Notificações")
             }
             .accessibilityIdentifier("account.notifications")

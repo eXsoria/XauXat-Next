@@ -15,7 +15,7 @@ struct XauXatWelcomeView: View {
     @State private var displayName = ""
     @State private var pin = ""
     @State private var document: AgreementDocument?
-    @State private var notificationsOff = false
+    @State private var notifications: XauPushMode = .off
     @State private var ageConfirmed = false
     @FocusState private var focusedField: Field?
     private var palette: XauXatPalette { XauXatPalette(colorScheme) }
@@ -85,6 +85,7 @@ struct XauXatWelcomeView: View {
                 focusedField = nil
                 pin = ""
                 ageConfirmed = false
+                notifications = .off
                 if step == 3 { step = 2 }
             }
         }
@@ -392,12 +393,11 @@ struct XauXatWelcomeView: View {
                             .foregroundStyle(palette.muted)
                     }
                     .fixedSize(horizontal: false, vertical: true)
-                    XauNotificationChoices(off: notificationsOff) { notificationsOff = true }
-                    Text("As notificações imediatas e periódicas requerem a aceitação do aviso de privacidade e a permissão do iOS. Com as notificações desativadas, abre o XauXat para ver as mensagens.")
-                        .font(.system(size: 13))
-                        .foregroundStyle(palette.muted)
-                        .fixedSize(horizontal: false, vertical: true)
-                    Text("As notificações push estão indisponíveis nesta versão. Escolhe «Desativado» para continuar.")
+                    XauNotificationChoices(mode: notifications, available: access?.notifications != nil,
+                                           onboarding: true) { notifications = $0 }
+                    Text(access?.notifications == nil
+                         ? "As notificações push estão indisponíveis nesta versão."
+                         : "Depois de concluíres o registo, o iOS pede permissão se escolheres notificações. Podes mudar a opção nas Definições.")
                         .font(.system(size: 13))
                         .foregroundStyle(palette.muted)
                         .fixedSize(horizontal: false, vertical: true)
@@ -407,7 +407,7 @@ struct XauXatWelcomeView: View {
                 }
                 XauXatPrimaryButton(
                     label: access == nil ? "Concluir" : "Aceitar os termos e concluir",
-                    enabled: (renewal || notificationsOff) && (access == nil || ageConfirmed) && !profile.busy,
+                    enabled: (access == nil || ageConfirmed) && !profile.busy,
                     action: submit
                 )
                 .accessibilityIdentifier("onboarding.finish")
@@ -455,12 +455,14 @@ struct XauXatWelcomeView: View {
     private func submit() {
         guard scenePhase == .active, !profile.busy, !waiting else { return }
         let credential = pin
+        let selection = notifications
         let accepted = ageConfirmed && (profile.stage == .approve || step == 3)
         pin = ""
         focusedField = nil
         Task { @MainActor in
             guard scenePhase == .active else { return }
-            await profile.submit(displayName: compactName, pin: credential, access: access, agreed: accepted)
+            await profile.submit(displayName: compactName, pin: credential, access: access, agreed: accepted,
+                                 notifications: selection)
             if profile.stage == .create, profile.name == nil { step = 2 }
             if unlocking, !waiting, profile.name == nil, scenePhase == .active { focusedField = .pin }
         }
@@ -492,37 +494,53 @@ struct XauXatWelcomeView: View {
 
 struct XauNotificationChoices: View {
     @Environment(\.colorScheme) private var scheme
-    @State private var unavailable = false
-    let off: Bool
-    var chooseOff: (() -> Void)?
+    @State private var proposed: XauPushMode?
+    let mode: XauPushMode
+    let available: Bool
+    var onboarding = false
+    let choose: (XauPushMode) -> Void
 
     var body: some View {
         let palette = XauXatPalette(scheme)
         XauXatSettingsCard(palette: palette) {
-            if chooseOff == nil { offRow(palette, last: false) }
-            Button { unavailable = true } label: {
-                NotificationRow(palette: palette, title: "Imediatas", subtitle: "Ao receber cada mensagem", selected: false)
+            if !onboarding { offRow(palette, last: false) }
+            Button { proposed = .instant } label: {
+                NotificationRow(palette: palette, title: "Instantâneas", subtitle: "Ao receber cada mensagem",
+                                selected: mode == .instant)
             }
+            .disabled(!available)
+            .accessibilityAddTraits(mode == .instant ? .isSelected : [])
             .accessibilityIdentifier("notifications.instant")
-            Button { unavailable = true } label: {
+            Button { proposed = .periodic } label: {
                 NotificationRow(palette: palette, title: "Periódicas", subtitle: "A intervalos regulares",
-                                selected: false, showSeparator: chooseOff != nil)
+                                selected: mode == .periodic, showSeparator: onboarding)
             }
+            .disabled(!available)
+            .accessibilityAddTraits(mode == .periodic ? .isSelected : [])
             .accessibilityIdentifier("notifications.periodic")
-            if chooseOff != nil { offRow(palette, last: true) }
+            if onboarding { offRow(palette, last: true) }
         }
         .buttonStyle(.plain)
-        .xauUnavailable($unavailable)
+        .alert("Antes de ativar as notificações", isPresented: Binding(
+            get: { proposed != nil }, set: { if !$0 { proposed = nil } }
+        ), presenting: proposed) { next in
+            Button("Compreendo e quero ativar") { choose(next) }
+            Button("Agora não", role: .cancel) {}
+        } message: { next in
+            Text(next == .instant
+                 ? "O servidor de notificações recebe o identificador Apple deste dispositivo e associa-o às filas das conversas com som. A Apple pode observar os horários dos avisos. As mensagens continuam cifradas e seguem pelo Tor."
+                 : "O servidor de notificações recebe o identificador Apple deste dispositivo para enviar avisos periódicos. A Apple pode observar os horários dos avisos. As mensagens continuam cifradas e seguem pelo Tor.")
+        }
     }
 
     private func offRow(_ palette: XauXatPalette, last: Bool) -> some View {
-        Button { chooseOff?() } label: {
-            NotificationRow(palette: palette, title: "Desativado",
+        Button { choose(.off) } label: {
+            NotificationRow(palette: palette, title: "Desligadas",
                             subtitle: "Abre o XauXat para receber mensagens",
-                            selected: off, showSeparator: !last)
+                            selected: mode == .off, showSeparator: !last)
         }
-        .accessibilityIdentifier(chooseOff == nil ? "notifications.off" : "onboarding.off")
-        .accessibilityAddTraits(off ? .isSelected : [])
+        .accessibilityIdentifier(onboarding ? "onboarding.off" : "notifications.off")
+        .accessibilityAddTraits(mode == .off ? .isSelected : [])
     }
 }
 

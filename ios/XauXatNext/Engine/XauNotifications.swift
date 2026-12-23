@@ -1,0 +1,349 @@
+import Combine
+import Foundation
+import UIKit
+import UserNotifications
+
+@MainActor
+final class XauNotificationDelegate: NSObject, UIApplicationDelegate {
+    weak var coordinator: XauNotifications?
+
+    func application(_ application: UIApplication, didRegisterForRemoteNotificationsWithDeviceToken token: Data) {
+        coordinator?.registered(token)
+    }
+
+    func application(_ application: UIApplication, didFailToRegisterForRemoteNotificationsWithError error: Error) {
+        coordinator?.registrationFailed()
+    }
+
+    func application(_ application: UIApplication, didReceiveRemoteNotification userInfo: [AnyHashable: Any],
+                     fetchCompletionHandler completion: @escaping (UIBackgroundFetchResult) -> Void) {
+        if let challenge = XauPushChallenge(userInfo) { coordinator?.verify(challenge) }
+        // A verification is a control message. A locked profile must never
+        // be opened by a silent push or report a successful background fetch.
+        completion(.noData)
+    }
+}
+
+@MainActor
+final class XauNotifications: ObservableObject {
+    @Published private(set) var mode: XauPushMode = .off
+    @Published private(set) var status: XauPushStatus?
+    @Published private(set) var busy = false
+    @Published private(set) var denied = false
+    @Published private(set) var message: String?
+    @Published private(set) var available = false
+    @Published private(set) var contactIssue = false
+
+    private let lane = PairedLane("notifications")
+    private weak var directory: XauConversations?
+    private weak var profile: XauProfile?
+    private var owner: UUID?
+    private var generation = UUID()
+    private var route: AnyCancellable?
+    private var worker: Task<Void, Never>?
+    private var refresh = false
+    private var requestedDevice = false
+    private var device: String?
+    private var registeredDevice: String?
+    private var challenge: XauPushChallenge?
+    private var contacts: Task<Void, Never>?
+    private var contactPermit = ProfilePermit()
+    private var receivedChanges = false
+    private var synchronized: [DirectIdentity: Bool] = [:]
+
+    private var unlocked: Bool {
+        guard let owner, owner == profile?.slotID, owner == directory?.groups.owner,
+              let access = directory?.access, profile?.isApproved(access) == true else { return false }
+        return UIApplication.shared.isProtectedDataAvailable
+    }
+
+    private var foreground: Bool { unlocked && UIApplication.shared.applicationState == .active }
+
+    private func check(_ ticket: UUID) throws {
+        guard ticket == generation, !Task.isCancelled, foreground else { throw CancellationError() }
+    }
+
+    func lock() {
+        generation = UUID()
+        worker?.cancel()
+        worker = nil
+        route = nil
+        refresh = false
+        clearDevice()
+        directory = nil
+        profile = nil
+        owner = nil
+        mode = .off
+        available = false
+        status = nil
+        denied = false
+        message = nil
+        busy = false
+    }
+
+    private func clearDevice() {
+        resetContacts()
+        requestedDevice = false
+        device = nil
+        registeredDevice = nil
+        challenge = nil
+    }
+
+    func activate(profile: XauProfile, directory: XauConversations) {
+        guard let id = profile.slotID, let access = directory.access, access.notifications != nil,
+              directory.groups.owner == id, profile.isApproved(access) else { lock(); return }
+        if owner != id || profile !== self.profile || directory !== self.directory {
+            lock()
+            owner = id
+            self.profile = profile
+            self.directory = directory
+            available = true
+            route = directory.groups.$connected.removeDuplicates().dropFirst().sink { [weak self] online in
+                if online { Task { @MainActor in self?.resume() } }
+            }
+        }
+        resume()
+    }
+
+    private func resume() {
+        guard let intent = profile?.pushIntent else { return } // No opt-in. No system or engine registration.
+        guard directory?.access?.pushIntent(intent.mode) == intent else {
+            message = "A configuração mudou. Escolhe novamente o modo de notificações."
+            return
+        }
+        mode = intent.mode
+        schedule()
+    }
+
+    func choose(_ next: XauPushMode) {
+        guard !busy, available, foreground else { return }
+        guard next != .off || profile?.pushIntent != nil else { return }
+        schedule(choice: next)
+    }
+
+    func retry() {
+        guard !busy, available, foreground else { return }
+        // A lost verification response may already have activated the token.
+        // Rechecking registration recovers that case without replaying a code.
+        if status?.state != .active {
+            registeredDevice = nil
+            challenge = nil
+        }
+        if device == nil { requestedDevice = false }
+        resume()
+    }
+
+    func registered(_ token: Data) {
+        guard unlocked, mode != .off, requestedDevice, !token.isEmpty else { return }
+        let next = XauPushCommand.hex(token)
+        if next != device {
+            resetContacts()
+            device = next
+            registeredDevice = nil
+            challenge = nil
+        }
+        schedule()
+    }
+
+    func registrationFailed() {
+        guard unlocked, mode != .off, requestedDevice else { return }
+        clearDevice()
+        message = "O iOS não conseguiu registar este dispositivo. Tenta novamente."
+    }
+
+    func verify(_ value: XauPushChallenge) {
+        guard unlocked, mode != .off, device != nil, status?.state != .active || registeredDevice == nil else { return }
+        challenge = value
+        schedule()
+    }
+
+    /// Tor, APNs and a foreground transition can arrive during an exchange.
+    /// Coalesce them into one later pass instead of racing two registrations.
+    private func schedule(choice: XauPushMode? = nil) {
+        guard available, foreground, let profile, let owner, let access = directory?.access else { return }
+        if busy { refresh = true; return }
+        busy = true
+        let ticket = generation
+        worker = Task { @MainActor in
+            defer {
+                if ticket == generation {
+                    busy = false
+                    worker = nil
+                    contactsChanged()
+                }
+            }
+            do {
+                try check(ticket)
+                if let choice, let intent = access.pushIntent(choice) {
+                    try await profile.choosePush(intent, owner: owner)
+                    try check(ticket)
+                    mode = choice
+                    clearDevice()
+                    denied = false
+                    if choice == .off { UIApplication.shared.unregisterForRemoteNotifications() }
+                }
+                repeat {
+                    refresh = false
+                    try check(ticket)
+                    guard let intent = profile.pushIntent, intent == access.pushIntent(mode) else { return }
+                    message = nil
+                    try await sync(owner: owner, ticket: ticket)
+                } while refresh
+            } catch is CancellationError {
+                return
+            } catch {
+                guard ticket == generation else { return }
+                switch error as? PairedFailure {
+                case .network, .blocked: message = "Sem ligação ao servidor de notificações pelo Tor. Tenta novamente."
+                case .full: message = "O serviço está ocupado. Tenta novamente."
+                case .refused, .invalid:
+                    challenge = nil
+                    message = "O servidor recusou o pedido. Repete a verificação."
+                default: message = "Não foi possível confirmar a alteração. Verifica o estado e tenta novamente."
+                }
+            }
+        }
+    }
+
+    private func requestDevice(ticket: UUID) async throws {
+        let center = UNUserNotificationCenter.current()
+        let settings = await center.notificationSettings()
+        try check(ticket)
+        let allowed: Bool
+        switch settings.authorizationStatus {
+        case .notDetermined:
+            allowed = try await center.requestAuthorization(options: [.alert, .sound, .badge])
+            try check(ticket)
+        case .authorized, .provisional, .ephemeral: allowed = true
+        default: allowed = false
+        }
+        denied = !allowed
+        guard allowed else {
+            clearDevice()
+            message = "Permite as notificações do XauXat nas Definições do iOS."
+            return
+        }
+        if device == nil {
+            message = "A aguardar o registo do dispositivo na Apple…"
+            if !requestedDevice {
+                requestedDevice = true
+                UIApplication.shared.registerForRemoteNotifications()
+            }
+        }
+    }
+
+    private func sync(owner: UUID, ticket: UUID) async throws {
+        guard let directory, let config = directory.access?.notifications else { return }
+        let groups = directory.groups
+        guard let engine = try await groups.notificationEngine(for: owner, create: mode != .off) else { return }
+        try check(ticket)
+        let current = try await lane.run { try engine.pushStatus() }
+        try check(ticket)
+        status = current
+        guard current.available else {
+            message = "O serviço de notificações está indisponível nesta versão."
+            return
+        }
+        if mode == .off && current.state == .off { return }
+        if mode != .off {
+            try await requestDevice(ticket: ticket)
+            guard device != nil else { return }
+        }
+        guard groups.connected else {
+            message = "A aguardar ligação pelo Tor…"
+            return
+        }
+        if mode == .off || current.state == .deleting {
+            try await perform(XauPushCommand(op: "ntf_disable"), engine: engine, ticket: ticket)
+            guard mode != .off, status?.state == .off else { return }
+            registeredDevice = nil
+        }
+        guard let device else { return }
+        if registeredDevice != device || status?.mode != mode || status?.state == .off {
+            try await perform(XauPushCommand(op: "ntf_register", mode: mode, device: device, provider: config.provider),
+                              engine: engine, ticket: ticket)
+            guard device == self.device else { return }
+            registeredDevice = device
+        }
+        if let challenge, status?.state == .verifying {
+            try await perform(XauPushCommand(op: "ntf_verify", device: device, nonce: challenge.nonce,
+                                            verification: challenge.verification), engine: engine, ticket: ticket)
+            if challenge == self.challenge { self.challenge = nil }
+        }
+        if status?.state == .active { challenge = nil }
+    }
+
+    private func perform(_ command: XauPushCommand, engine: PairedEngine, ticket: UUID,
+                         contact: PairedEngine? = nil, permit: ProfilePermit? = nil) async throws {
+        try check(ticket)
+        // A failed exchange may already have advanced the durable state.
+        let (snapshot, failure) = try await lane.run { () -> (XauPushStatus, PairedFailure?) in
+            var failure: PairedFailure?
+            try permit?.check()
+            do { try engine.push(command, with: contact) }
+            catch { failure = (error as? PairedFailure) ?? .uncertain }
+            return (try engine.pushStatus(), failure)
+        }
+        try check(ticket)
+        try permit?.check()
+        status = snapshot
+        if let failure { throw failure }
+    }
+
+    private func resetContacts() {
+        contactPermit.revoke()
+        contactPermit = ProfilePermit()
+        contacts?.cancel()
+        contacts = nil
+        receivedChanges = false
+        synchronized.removeAll()
+        contactIssue = false
+    }
+
+    /// Successful token deletion already removes all server subscriptions.
+    /// Clear the per-queue notifiers separately, without blocking the switch.
+    func contactsChanged() {
+        guard !busy, foreground, let owner, let directory, directory.groups.connected,
+              let status, status.available else { return }
+        let instant: Bool
+        switch mode {
+        case .instant where status.mode == .instant && status.state == .active &&
+            device != nil && registeredDevice == device && !denied:
+            instant = true
+        case .periodic where status.mode == .periodic, .off where status.state == .off:
+            instant = false
+        default: return
+        }
+        if contacts != nil { receivedChanges = true; return }
+        let permit = contactPermit
+        let ticket = generation
+        contacts = Task { @MainActor in
+            defer { if permit === contactPermit { contacts = nil } }
+            guard let root = try? await directory.groups.notificationEngine(for: owner, create: false) else { return }
+            repeat {
+                receivedChanges = false
+                var failed = false
+                for chat in directory.notificationContacts(for: owner) {
+                    guard !Task.isCancelled, ticket == generation, !busy, foreground, directory.groups.connected
+                    else { return }
+                    guard let target = chat.notificationContact(for: owner) else { continue }
+                    let enabled = instant && target.audible
+                    let identity = target.engine.identity
+                    if synchronized[identity] == enabled { continue }
+                    do {
+                        let command = XauPushCommand(op: "ntf_contact", enabled: enabled)
+                        try await perform(command, engine: root, ticket: ticket, contact: target.engine, permit: permit)
+                        synchronized[identity] = enabled
+                    } catch is CancellationError {
+                        return
+                    } catch {
+                        guard permit === contactPermit else { return }
+                        synchronized[identity] = nil
+                        failed = true
+                    }
+                }
+                if permit === contactPermit { contactIssue = failed }
+            } while receivedChanges && !Task.isCancelled
+        }
+    }
+}
