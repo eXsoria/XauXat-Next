@@ -60,7 +60,11 @@ impl Client {
             return Err(REJECTED);
         }
         let _send = job.send_lock(&self.send)?;
-        let (offer, bytes, original_key) = source.writers(self, |to, from| {
+        enum Input {
+            Small(super::Secret),
+            Large(Box<super::document::Reader>),
+        }
+        let (offer, original_key, input) = source.writers(self, |to, from| {
             let (offer, file) = from
                 .unwrap_or(to)
                 .selected_file(source.sent, source.id, &source.expected, |offer, file| {
@@ -69,31 +73,63 @@ impl Client {
                 })
                 .map_err(store)?;
             to.check_upload(&offer, None).map_err(store)?;
-            let bytes = source
-                .origin
-                .cached(source.sent, source.id, &file)?
-                .ok_or(ABSENT)?;
-            if offer.duration().is_some() && !media_container(&bytes) {
-                return Err(REJECTED);
-            }
-            Ok((offer, bytes, file.key))
+            let input = if file.size > super::file::LIMIT {
+                let reader =
+                    super::document::Reader::cached(&source.origin, source.sent, source.id, &file)?
+                        .ok_or(ABSENT)?;
+                Input::Large(Box::new(reader))
+            } else {
+                let bytes = source
+                    .origin
+                    .cached(source.sent, source.id, &file)?
+                    .ok_or(ABSENT)?;
+                if offer.duration().is_some() && !media_container(&bytes) {
+                    return Err(REJECTED);
+                }
+                Input::Small(bytes)
+            };
+            Ok((offer, file.key, input))
         })?;
+        let validate = |to: &mut Thread, from: Option<&mut Thread>| -> Result<()> {
+            // Both chats can change during upload. A different cache
+            // key, a cancellation or a deletion must invalidate this copy.
+            from.unwrap_or(to)
+                .selected_file(source.sent, source.id, &source.expected, |_, current| {
+                    if current.key != original_key {
+                        return Err(Failure::Rejected);
+                    }
+                    Ok(())
+                })
+                .map_err(store)?;
+            to.check_upload(&offer, None).map_err(store)?;
+            source.origin.live()?;
+            self.live()?;
+            job.commit()?;
+            Ok(())
+        };
+        let bytes = match input {
+            Input::Small(bytes) => bytes,
+            Input::Large(mut reader) => {
+                return self.stream_upload(&offer, &mut reader, net, job, |description, cache| {
+                    source.writers(self, |to, from| {
+                        validate(to, from)?;
+                        to.enqueue_file_reply(
+                            &offer,
+                            None,
+                            description,
+                            &self.xftp.known(),
+                            Some(cache.key.clone()),
+                            |key| cache.publish(self, key),
+                        )
+                        .map(|_| ())
+                        .map_err(store)
+                    })
+                });
+            }
+        };
         self.upload_replicas(&offer, &bytes, net, job, |description| {
             source.writers(self, |to, from| {
-                // Both chats can change during upload. A different cache
-                // key, a cancellation or a deletion must invalidate this copy.
-                from.unwrap_or(to)
-                    .selected_file(source.sent, source.id, &source.expected, |_, file| {
-                        if file.key != original_key {
-                            return Err(Failure::Rejected);
-                        }
-                        Ok(())
-                    })
-                    .map_err(store)?;
-                to.check_upload(&offer, None).map_err(store)?;
-                source.origin.live()?;
-                self.live()?;
-                job.commit()?;
+                validate(to, from)?;
                 to.enqueue_attachment(&offer, description, &self.xftp.known(), |key| {
                     self.save_file(true, offer.id, key, &bytes)
                 })

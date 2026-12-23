@@ -99,19 +99,20 @@ struct ProfilePublication: Sendable, Equatable {
     }
 }
 
-/// A confirmed edit replaces the old JPEG-only payload with one sealed
-/// decision, including the display name and progress for each destination.
-/// The unlocked session retains only the file subkey, never the PIN or
-/// profile key. ProfileStore serializes all reads, edits and checkpoints.
-struct ProfilePhotoFile: Sendable {
+/// ProfileStore serializes all reads, edits and checkpoints. Photo and
+/// personalization have separate locations, limits and file subkeys.
+private struct ProfileLocalFile: Sendable {
     enum Failure: Error { case unavailable }
+    enum Kind: String, Sendable { case photo, theme }
     let account: UUID
+    let kind: Kind
     private let key: SymmetricKey
     private let context: Data
 
-    init(account: UUID, key: SymmetricKey, salt: Data) {
+    init(_ kind: Kind, account: UUID, key: SymmetricKey, salt: Data) {
         self.account = account
-        let scope = Data("pt.exsoria.xauxat.next.photo.v1/\(account.uuidString)".utf8)
+        self.kind = kind
+        let scope = Data("pt.exsoria.xauxat.next.\(kind.rawValue).v1/\(account.uuidString)".utf8)
         context = scope
         self.key = HKDF<SHA256>.deriveKey(inputKeyMaterial: key, salt: salt, info: scope, outputByteCount: 32)
     }
@@ -120,7 +121,8 @@ struct ProfilePhotoFile: Sendable {
         let manager = FileManager.default
         let support = try manager.url(for: .applicationSupportDirectory, in: .userDomainMask,
                                       appropriateFor: nil, create: true)
-        var root = support.appendingPathComponent("XauProfilePhotos", isDirectory: true)
+        let area: XauBackupPackage.Area = kind == .photo ? .photo : .theme
+        var root = support.appendingPathComponent(area.rawValue, isDirectory: true)
         if !manager.fileExists(atPath: root.path) {
             try manager.createDirectory(at: root, withIntermediateDirectories: false,
                                         attributes: [.protectionKey: FileProtectionType.complete])
@@ -138,22 +140,70 @@ struct ProfilePhotoFile: Sendable {
         return root.appendingPathComponent(account.uuidString)
     }
 
-    private static let tag = Data("XauProfile.v2\n".utf8)
-
-    private func contents() throws -> Data {
+    func contents() throws -> Data? {
         let url = try location()
         let info: URLResourceValues
         do {
             info = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
         } catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile {
-            // Profiles created before photos were supported have no file.
-            return Data()
+            return nil
         }
+        let limit = kind == .photo ? ProfileDelivery.maxBytes : ConversationTheme.recordLimit
         guard info.isRegularFile == true, info.isSymbolicLink == false, let size = info.fileSize,
-              (28...ProfileDelivery.maxBytes + 28).contains(size) else { throw Failure.unavailable }
+              (28...limit + 28).contains(size) else { throw Failure.unavailable }
         let box = try AES.GCM.SealedBox(combined: Data(contentsOf: url))
         return try AES.GCM.open(box, using: key, authenticating: context)
     }
+
+    func protect(_ bytes: Data) throws {
+        guard let encrypted = try AES.GCM.seal(bytes, using: key, authenticating: context).combined else {
+            throw Failure.unavailable
+        }
+        try encrypted.write(to: location(), options: [.atomic, .completeFileProtection])
+    }
+}
+
+struct ProfileThemeFile: Sendable {
+    private let file: ProfileLocalFile
+
+    init(account: UUID, key: SymmetricKey, salt: Data) {
+        file = ProfileLocalFile(.theme, account: account, key: key, salt: salt)
+    }
+
+    func read() throws -> ConversationTheme {
+        guard var bytes = try file.contents() else { return ConversationTheme() }
+        defer { bytes.resetBytes(in: 0..<bytes.count) }
+        return try ConversationTheme.decode(bytes)
+    }
+
+    func save(_ value: ConversationTheme, replacing expected: ConversationTheme, permit: ProfilePermit) throws {
+        try permit.check()
+        guard try read() == expected else { throw ConversationTheme.Failure.changed }
+        var bytes = try value.encoded()
+        defer { bytes.resetBytes(in: 0..<bytes.count) }
+        try Task.checkCancellation()
+        try permit.check()
+        if value == ConversationTheme() {
+            if expected != value { try FileManager.default.removeItem(at: file.location()) }
+        } else {
+            try file.protect(bytes)
+        }
+    }
+}
+
+/// One confirmed edit holds the display name and progress per destination.
+struct ProfilePhotoFile: Sendable {
+    private typealias Failure = ProfileLocalFile.Failure
+    private let file: ProfileLocalFile
+    private static let tag = Data("XauProfile.v2\n".utf8)
+    var account: UUID { file.account }
+
+    init(account: UUID, key: SymmetricKey, salt: Data) {
+        file = ProfileLocalFile(.photo, account: account, key: key, salt: salt)
+    }
+
+    func location() throws -> URL { try file.location() }
+    private func contents() throws -> Data { try file.contents() ?? Data() }
 
     private func decode(_ bytes: Data) throws -> ProfileDelivery {
         guard bytes.starts(with: Self.tag) else { throw Failure.unavailable }
@@ -209,18 +259,11 @@ struct ProfilePhotoFile: Sendable {
     private func checkpoint(_ state: ProfileDelivery) throws {
         let bytes = Self.tag + (try JSONEncoder().encode(state))
         guard bytes.count <= ProfileDelivery.maxBytes else { throw Failure.unavailable }
-        try protect(bytes)
+        try file.protect(bytes)
     }
 
     // Generate a genuine previous-format file in upgrade tests.
     func write(_ photo: ProfilePhoto?) throws {
-        try protect(Data((photo?.dataURL ?? "").utf8))
-    }
-
-    private func protect(_ bytes: Data) throws {
-        guard let encrypted = try AES.GCM.seal(bytes, using: key, authenticating: context).combined else {
-            throw Failure.unavailable
-        }
-        try encrypted.write(to: location(), options: [.atomic, .completeFileProtection])
+        try file.protect(Data((photo?.dataURL ?? "").utf8))
     }
 }

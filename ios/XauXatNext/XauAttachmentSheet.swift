@@ -70,8 +70,13 @@ struct XauAttachmentSheet: View {
                             if let single = file.single, !id.outgoing, !file.cancelled {
                                 XauSinglePreview(chat: chat, route: selection.route, bookmark: selection.bookmark,
                                                  row: id, mode: single, file: file)
-                            } else if file.available {
-                                XauReceivedFile(file: file, transfers: chat.transfers) {
+                            } else if file.largeDocument, file.available, live.phase == .active {
+                                XauReceivedDocument(file: file, transfers: chat.transfers) { saving in
+                                    try await chat.readDocument(id, for: selection.route, in: selection.bookmark,
+                                                                saving: saving)
+                                }.id(id)
+                            } else if file.available, !file.largeDocument {
+                                XauReceivedFile(file: file, transfers: chat.transfers, sticker: sticker(id, file)) {
                                     try await chat.readFile(id, for: selection.route, in: selection.bookmark)
                                 }
                             } else { unavailable }
@@ -117,6 +122,17 @@ struct XauAttachmentSheet: View {
         .privacySensitive()
     }
 
+    private func sticker(_ id: XauHistory.Message.RowID, _ file: ConversationAttachment) -> XauStickerAccess? {
+        guard let scope = chat.expressions(for: selection.route),
+              let row = live?.rows.first(where: { $0.rowID == id }),
+              row.attachment == file, file.sticker(caption: row.text) else { return nil }
+        return XauStickerAccess(scope: scope) {
+            chat.expressions(for: selection.route) === scope &&
+            chat.fileInfo(id, for: selection.route, in: selection.bookmark) == file &&
+            live?.rows.first(where: { $0.rowID == id })?.text == row.text
+        }
+    }
+
     private var unavailable: some View {
         Text("Este anexo já não está disponível.").foregroundStyle(.secondary)
     }
@@ -143,7 +159,11 @@ struct XauAttachmentSheet: View {
                         Label("Proteger com código", systemImage: "lock.fill")
                     }
                     .accessibilityIdentifier("attachment.protected")
-                    .disabled(loading)
+                    .disabled(loading || file.largeDocument != nil)
+                    if file.largeDocument != nil {
+                        Text("A proteção com código está disponível em documentos até 8 MB.")
+                            .font(.footnote).foregroundStyle(.secondary)
+                    }
                 }
                 if file.kind == "image" && selection.reply == nil {
                     if usesCode {
@@ -232,7 +252,7 @@ struct XauSendingFilePreview: View {
             Image(systemName: "doc.fill").font(.system(size: 60)).foregroundStyle(.secondary)
             Text(verbatim: file.name).lineLimit(3).truncationMode(.middle)
         }
-        Text(verbatim: xauFileSize(UInt64(file.data.count))).foregroundStyle(.secondary)
+        Text(verbatim: xauFileSize(UInt64(file.byteCount))).foregroundStyle(.secondary)
     }
 }
 
@@ -266,6 +286,7 @@ func attachmentIssue(_ error: Error, sending: Bool) -> String {
 struct XauReceivedFile: View {
     let file: ConversationAttachment
     let transfers: XauFileTransfers
+    var sticker: XauStickerAccess? = nil
     let fetch: () async throws -> Data
     @State private var data: Data?
     @State private var problem: String?
@@ -285,7 +306,12 @@ struct XauReceivedFile: View {
             } else {
                 Image(systemName: "doc.fill").font(.system(size: 60)).foregroundStyle(.secondary)
             }
-            Text(verbatim: file.name).font(.headline).lineLimit(3).truncationMode(.middle)
+            if let sticker, let data {
+                XauFavoriteStickerButton(data: data, access: sticker)
+                    .id(sticker.scope.session)
+            } else {
+                Text(verbatim: file.name).font(.headline).lineLimit(3).truncationMode(.middle)
+            }
             Text(verbatim: xauFileSize(file.size)).foregroundStyle(.secondary)
             if let problem { Text(verbatim: problem).font(.footnote).foregroundStyle(.red) }
             if data != nil {

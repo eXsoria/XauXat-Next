@@ -27,7 +27,7 @@ extension GroupResponse {
 
 extension GroupResponse.Row {
     var file: ConversationAttachment? {
-        guard !hidden, let file = attachment?.value, file.supported, !file.restricted,
+        guard !hidden, let file = attachment?.value, file.supported, !file.largeDocument, !file.restricted,
               !XauHistory.Message.protectedContent(text) else { return nil }
         return file
     }

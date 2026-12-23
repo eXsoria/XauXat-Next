@@ -10,6 +10,7 @@ final class XauProfile: ObservableObject {
     @Published private(set) var stage: Stage = .checking
     @Published private(set) var name: String?
     @Published private(set) var publication: ProfilePublication?
+    @Published private var chatTheme: ConversationTheme?
     @Published private(set) var profileNeedsAttention = false
     var needsPreviousName: Bool { publication?.awaitingPreviousName.isEmpty == false }
     @Published private(set) var busy = false
@@ -98,6 +99,7 @@ final class XauProfile: ObservableObject {
         alternatePaused = false
         alternateStatus = .ready
         photoFile = nil
+        chatTheme = nil
         expressions = nil
         publication = nil
         approval = nil
@@ -228,12 +230,14 @@ final class XauProfile: ObservableObject {
             let file = ProfilePhotoFile(account: session.user.slotID, key: session.key, salt: session.salt)
             // A damaged optional file must not lock the account or silently
             // propagate a photo removal to all existing contacts.
+            let permit = profilePermit
             let loaded = try? await store.readPhoto(file, name: session.user.name)
+            let theme = try? await store.readTheme(session, permit: permit)
             guard generation == current, !Task.isCancelled else {
                 stage = .unlock
                 return
             }
-            present(session, file: file, loaded: loaded)
+            present(session, file: file, loaded: loaded, theme: theme)
         } catch AppBiometricError.cancelled {
             return
         } catch {
@@ -248,7 +252,8 @@ final class XauProfile: ObservableObject {
         }
     }
 
-    private func present(_ session: Session, file: ProfilePhotoFile, loaded: ProfilePublication?) {
+    private func present(_ session: Session, file: ProfilePhotoFile, loaded: ProfilePublication?,
+                         theme: ConversationTheme?) {
         pending = nil
         approval = session.user.approval
         settingsSession = session
@@ -259,12 +264,37 @@ final class XauProfile: ObservableObject {
         archive = session.user.archive ?? ConversationArchive()
         slotID = session.user.slotID
         photoFile = file
+        chatTheme = theme
         expressions = XauExpressionScope(owner: session.user.slotID, key: session.key,
                                          salt: session.salt, permit: profilePermit)
         publication = loaded
         // Legacy profiles have only the initial name in the PIN item.
         // A confirmed edit and its delivery progress live in one seal.
         name = loaded?.name ?? session.user.name
+    }
+
+    func theme(for owner: UUID) -> ConversationTheme? {
+        guard owner == slotID, name != nil, !transferring else { return nil }
+        return chatTheme
+    }
+
+    func reloadTheme(owner: UUID, ticket: UUID) async {
+        guard owner == slotID, ticket == generation, !busy, foreground(), chatTheme == nil,
+              let session = settingsSession, session.user.slotID == owner else { return }
+        let value = try? await store.readTheme(session, permit: profilePermit)
+        guard !Task.isCancelled, owner == slotID, ticket == generation, foreground(), chatTheme == nil else { return }
+        chatTheme = value
+    }
+
+    func saveTheme(_ value: ConversationTheme, replacing original: ConversationTheme,
+                   owner: UUID, ticket: UUID) async throws {
+        guard !busy, foreground(), !Task.isCancelled, ticket == generation, theme(for: owner) == original,
+              let session = settingsSession, session.user.slotID == owner else { throw CancellationError() }
+        busy = true
+        defer { busy = false }
+        try await store.saveTheme(value, replacing: original, session: session, permit: profilePermit)
+        guard ticket == generation, slotID == owner else { throw CancellationError() }
+        chatTheme = value
     }
 
     func choosePush(_ intent: XauPushIntent, owner: UUID) async throws {
@@ -577,9 +607,11 @@ extension XauProfile {
         }
         busy = true
         defer { busy = false }
+        let permit = profilePermit
         let next = try await store.choose(choice, from: verified, permit: credentialPermit, initialPhoto: initialPhoto)
         let file = ProfilePhotoFile(account: next.user.slotID, key: next.key, salt: next.salt)
         let loaded = try? await store.readPhoto(file, name: next.user.name)
+        let theme = try? await store.readTheme(next, permit: permit)
         guard current == generation, owner == slotID else { throw CancellationError() }
         guard foreground(), !Task.isCancelled else {
             disconnect()
@@ -596,7 +628,7 @@ extension XauProfile {
             stage = .approve
             return
         }
-        present(next, file: file, loaded: loaded)
+        present(next, file: file, loaded: loaded, theme: theme)
     }
 }
 
@@ -1025,6 +1057,20 @@ private actor ProfileStore {
 
     func readPhoto(_ file: ProfilePhotoFile, name: String) throws -> ProfilePublication {
         try file.read(name: name)
+    }
+
+    func readTheme(_ session: Session, permit: ProfilePermit) throws -> ConversationTheme {
+        try permit.check()
+        try Task.checkCancellation()
+        let result = try ProfileThemeFile(account: session.user.slotID, key: session.key, salt: session.salt).read()
+        try permit.check()
+        return result
+    }
+
+    func saveTheme(_ value: ConversationTheme, replacing expected: ConversationTheme,
+                   session: Session, permit: ProfilePermit) throws {
+        let file = ProfileThemeFile(account: session.user.slotID, key: session.key, salt: session.salt)
+        try file.save(value, replacing: expected, permit: permit)
     }
 
     func saveProfile(_ edit: ProfileEdit, to file: ProfilePhotoFile,

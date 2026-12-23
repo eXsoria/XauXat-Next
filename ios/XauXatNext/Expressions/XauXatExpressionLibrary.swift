@@ -126,10 +126,29 @@ final class XauXatExpressionLibrary: ObservableObject {
         try saveImport(normalized, kind: .sticker, title: NSLocalizedString("Autocolante", comment: "sticker imported from Photos"), duration: 0)
     }
 
-    private func saveImport(_ data: Data, kind: XauXatExpressionKind, title: String, duration: Int) throws {
+    func favoriteSticker(_ normalized: Data) throws {
+        try permit.check()
+        try seedIfNeeded()
+        let digest = Data(SHA256.hash(data: normalized))
+        var indexed = items
+        for i in indexed.indices where indexed[i].kind == .sticker && indexed[i].stickerDigest == nil {
+            indexed[i].stickerDigest = Data(SHA256.hash(data: try data(for: indexed[i])))
+        }
+        if let updated = XauXatExpression.favorite(digest, among: indexed) {
+            try persist(updated)
+            items = updated
+            return
+        }
+        items = indexed
+        try saveImport(normalized, kind: .sticker, title: NSLocalizedString("Autocolante", comment: "received sticker"),
+                       duration: 0, favorite: true)
+    }
+
+    private func saveImport(_ data: Data, kind: XauXatExpressionKind, title: String, duration: Int,
+                            favorite: Bool = false) throws {
         // Another import may have completed while this task decoded the file.
         guard items.count < Self.maxItems else { throw XauXatExpressionError.libraryFull }
-        try append(data, kind: kind, title: title, duration: duration)
+        try append(data, kind: kind, title: title, duration: duration, favorite: favorite)
         do { try persist(items) } catch {
             if let item = items.last { try? FileManager.default.removeItem(at: assetURL(item)); items.removeLast() }
             throw error
@@ -165,8 +184,11 @@ final class XauXatExpressionLibrary: ObservableObject {
         try FileManager.default.removeItem(at: assetURL(item))
     }
 
-    private func append(_ data: Data, kind: XauXatExpressionKind, title: String, builtin: Bool = false, duration: Int = 0) throws {
-        let item = XauXatExpression(id: UUID(), kind: kind, title: title, builtin: builtin, duration: duration)
+    private func append(_ data: Data, kind: XauXatExpressionKind, title: String, builtin: Bool = false,
+                        duration: Int = 0, favorite: Bool = false) throws {
+        let digest = kind == .sticker ? Data(SHA256.hash(data: data)) : nil
+        let item = XauXatExpression(id: UUID(), kind: kind, title: title, builtin: builtin, duration: duration,
+                                    favorite: favorite, stickerDigest: digest)
         try write(data, to: assetURL(item), context: item.id.uuidString)
         items.append(item)
     }

@@ -112,7 +112,8 @@ fn explicit_classic_owner_invites_by_named_contact_without_converting_the_direct
     let status = |h| read(h, json!({"op":"group_snapshot","id":room}));
     let host = status(ga);
     assert!(host["classic"] == true && host["can_post"] == true);
-    assert!(host["can_invite"] == false);
+    // Classic guests on the 370 may never send an initial x.info.
+    assert!(host["can_invite"] == true);
     assert!(!host.to_string().contains("Ana"));
     relay(gb, key, ga, [19; 16], 10);
     assert!(status(ga)["can_invite"] == true);

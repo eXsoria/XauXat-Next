@@ -1,5 +1,13 @@
 # XauXat 2.0 para duas pessoas
 
+## Documentos nas conversas diretas
+
+Com XFTP configurado, tocar em **Escolher ficheiro** numa conversa ativa e confirmar o documento, a legenda e o destinatário. Cada documento comum pode ter até 64 MiB. Numa seleção múltipla, o limite total é 64 MiB, dos quais até 24 MiB podem ser ficheiros de 8 MiB ou menos. As fotografias, os vídeos, o áudio, os anexos protegidos por código, as partilhas recebidas de outras apps, os grupos e os cofres mantêm o limite individual de 8 MiB.
+
+Para documentos acima de 8 MiB, o iOS prepara uma cópia temporária protegida e lê-a em blocos de até 256 KiB. Alterar o original depois de o selecionar preserva os bytes já escolhidos. A transferência passa pelo Tor. Cancelar antes da confirmação do motor permite voltar a tentar a partir do início. Após a confirmação, verificar o histórico antes de repetir o envio.
+
+Tocar num documento recebido para o descarregar para a cache cifrada da conversa. **Guardar em Ficheiros** cria uma cópia temporária para o seletor do sistema só depois de validar o documento. Fechar o seletor ou bloquear o acesso retira essa cópia temporária. As cópias guardadas pelo utilizador ficam fora do controlo da app. A transferência de conta ainda tem um limite total de 64 MiB, incluindo os ficheiros da cache.
+
 ## Incógnito
 
 Na leitura de um convite ou antes de confirmar um contacto, ativar **Incógnito** e conferir o nome aleatório. **Gerar outro nome** substitui a proposta. A escolha também está disponível ao criar e mostrar o QR. Fechar a folha e reabrir a aplicação antes da aceitação conserva a escolha para esta conversa. A opção pertence ao convite e não altera as outras conversas.

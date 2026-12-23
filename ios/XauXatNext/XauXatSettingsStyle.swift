@@ -87,6 +87,27 @@ struct XauXatSettingsCard<Content: View>: View {
     }
 }
 
+// iOS 15 also supports Dynamic Type. Give values and examples the full
+// width underneath their labels before two columns become hard to read.
+struct XauSettingsPair<Label: View, Value: View>: View {
+    @Environment(\.dynamicTypeSize) private var size
+    @ViewBuilder let label: () -> Label
+    @ViewBuilder let value: () -> Value
+
+    var body: some View {
+        Group {
+            if size >= .xxxLarge {
+                VStack(alignment: .leading, spacing: 5) { label(); value() }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            } else {
+                HStack(spacing: 10) { label(); Spacer(minLength: 0); value() }
+            }
+        }
+        .multilineTextAlignment(.leading)
+        .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
 struct XauXatSettingsRow: View {
     let palette: XauXatPalette
     let symbol: String
@@ -104,17 +125,18 @@ struct XauXatSettingsRow: View {
                 .foregroundStyle(palette.muted)
                 .frame(width: 24)
                 .accessibilityHidden(true)
-            Text(title)
-                .font(.system(size: labelSize, weight: .regular, design: .default))
-                .foregroundStyle(palette.ink)
-                .fixedSize(horizontal: false, vertical: true)
-                .padding(.vertical, 10)
-            Spacer(minLength: 0)
-            if let value {
-                Text(value)
-                    .font(.caption2)
-                    .foregroundStyle(palette.muted)
+            XauSettingsPair {
+                Text(title)
+                    .font(.system(size: labelSize, weight: .regular, design: .default))
+                    .foregroundStyle(palette.ink)
+            } value: {
+                if let value {
+                    Text(verbatim: value)
+                        .font(.caption2)
+                        .foregroundStyle(palette.muted)
+                }
             }
+            .padding(.vertical, 10)
             Image(systemName: selected ? "checkmark" : "chevron.forward")
                 .font(.system(size: 12, weight: .semibold))
                 .foregroundStyle(selected ? palette.ink : palette.faint)
@@ -132,6 +154,7 @@ struct XauXatSettingsRow: View {
         }
         .contentShape(Rectangle())
         .opacity(isEnabled || selected ? 1 : 0.5)
+        .accessibilityElement(children: .combine)
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }
@@ -266,7 +289,7 @@ struct XauXatSettingsBackButton: View {
         Button(action: action) {
             Image(systemName: "chevron.backward")
                 .font(.system(size: 18, weight: .semibold))
-                .frame(minWidth: 32, minHeight: 32)
+                .frame(minWidth: 44, minHeight: 44)
                 .contentShape(Rectangle())
         }
         .accessibilityLabel("Cancelar")

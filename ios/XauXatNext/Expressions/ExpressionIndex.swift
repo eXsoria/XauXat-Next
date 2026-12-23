@@ -26,9 +26,29 @@ struct XauXatExpression: Identifiable, Codable, Equatable {
     let duration: Int
     var favorite: Bool = false
     var lastUsed: Date? = nil
+    // Kept only in the sealed manifest. Older packs have no index.
+    var stickerDigest: Data?
 }
 
 extension XauXatExpression {
+    // Like the 370, reserve only sticker_<UUID>.png with no caption.
+    // The Next snapshot uses the filename in place of an empty caption.
+    static func sticker(name: String, kind: String, caption: String, available: Bool) -> Bool {
+        guard available, kind == "image", name.utf8.count == 48,
+              name.hasPrefix("sticker_"), name.hasSuffix(".png"),
+              caption.isEmpty || caption.utf8.elementsEqual(name.utf8) else { return false }
+        return UUID(uuidString: String(name.dropFirst(8).dropLast(4))) != nil
+    }
+
+    static func favorite(_ digest: Data, among items: [Self]) -> [Self]? {
+        guard let index = items.firstIndex(where: { $0.kind == .sticker && $0.stickerDigest == digest }) else {
+            return nil
+        }
+        var result = items
+        result[index].favorite = true
+        return result
+    }
+
     static func visible(_ items: [Self], kind: XauXatExpressionKind, pack: String, query: String) -> [Self] {
         let filtered = items.filter {
             $0.kind == kind && (pack == "all" || (pack == "recent" && $0.lastUsed != nil)

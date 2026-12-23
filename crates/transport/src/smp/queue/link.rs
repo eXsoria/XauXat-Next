@@ -1,5 +1,6 @@
 //! Short links, compatible with simplexmq efaad8e7.
 mod address;
+mod issue;
 use super::{Key, Sender, authorize, open, public, random};
 use crate::smp::{
     Correlation, Error, Event, PublicKeyDer, Result, SenderCommand, Session, byte, large,
@@ -9,6 +10,7 @@ use crate::smp::{
 pub(crate) use address::Lookup;
 pub use address::ResolvedContact;
 use hkdf::Hkdf;
+pub(crate) use issue::Issue;
 use openssl::{
     hash::{MessageDigest, hash},
     pkey::{Id, PKey, Public},
@@ -51,10 +53,7 @@ impl<'a> Claim<'a> {
     }
 
     pub(crate) fn accept(self, event: &Event<'_>) -> Result<(Full, Sender)> {
-        let mut key = Zeroizing::new([0; 32]);
-        Hkdf::<Sha512>::new(None, &self.link.link_key)
-            .expand(b"SimpleXInvLink", key.as_mut())
-            .map_err(|_| Error::Authentication)?;
+        let key = invitation_key(&self.link.link_key)?;
         verified(event, &self.link.link_key, &key, |input, md, _, sender| {
             check_user_data(md)?;
             let full = invitation(input, self.host, &self.link.router, sender)?;
@@ -62,6 +61,14 @@ impl<'a> Claim<'a> {
             Ok((full, keys))
         })
     }
+}
+
+fn invitation_key(link_key: &[u8; 32]) -> Result<super::Secret> {
+    let mut key = Zeroizing::new([0; 32]);
+    Hkdf::<Sha512>::new(None, link_key)
+        .expand(b"SimpleXInvLink", key.as_mut())
+        .map_err(|_| Error::Authentication)?;
+    Ok(key)
 }
 
 // Both the fixed queue and the mutable metadata must carry the root's

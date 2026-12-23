@@ -221,7 +221,7 @@ struct XauSavedTransfer: View {
     }
 }
 
-private struct TransferExporter: UIViewControllerRepresentable {
+struct TransferExporter: UIViewControllerRepresentable {
     let url: URL
     let finish: (Bool) -> Void
 
