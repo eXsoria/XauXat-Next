@@ -504,7 +504,13 @@ pub unsafe extern "C" fn xau_v3_call(
         if c.group_root {
             let tag: Tag<'_> = serde_json::from_slice(bytes).map_err(|_| INVALID)?;
             let (status, payload) = if tag.op.starts_with("ntf_") {
-                c.call_ntf(bytes)?
+                if tag.op == "ntf_notice"
+                    && capacity > 0
+                    && (output.is_null() || output.addr().checked_add(capacity).is_none())
+                {
+                    return Err(INVALID);
+                }
+                c.call_ntf(bytes, capacity)?
             } else {
                 c.call_group(bytes)?
             };

@@ -221,6 +221,7 @@ impl Journal {
             row.retire();
         }
         self.saved.token = None;
+        self.saved.seen.clear();
         self.save()
     }
 }

@@ -92,10 +92,10 @@ fn notification_enrollment_survives_lost_replies_and_consent_revocation() {
     let handle = open(1, router('c', 3));
     let client = abi::client(handle).unwrap();
     let status = br#"{"op":"ntf_status"}"#;
-    assert_eq!(client.call_ntf(status).err(), Some(ABSENT));
+    assert_eq!(client.call_ntf(status, 1024).err(), Some(ABSENT));
     client.call_group(br#"{"op":"group_init"}"#).unwrap();
     let view = |c: &Client| {
-        serde_json::from_slice::<serde_json::Value>(&c.call_ntf(status).unwrap().1.unwrap())
+        serde_json::from_slice::<serde_json::Value>(&c.call_ntf(status, 1024).unwrap().1.unwrap())
             .unwrap()
     };
     assert_eq!(
@@ -114,7 +114,7 @@ fn notification_enrollment_survives_lost_replies_and_consent_revocation() {
     let mut j = Journal::open(&client, true).unwrap().unwrap();
     assert_eq!(register(&mut j, &mut server), Err(NETWORK));
     let auth = j.token().unwrap().auth;
-    assert_eq!(client.call_ntf(status).err(), Some(FULL));
+    assert_eq!(client.call_ntf(status, 1024).err(), Some(FULL));
     drop(j);
     assert_eq!(view(&client)["state"], "registering");
     let bytes = fs::read(path.0.join("notifications/current")).unwrap();
@@ -178,7 +178,7 @@ fn notification_enrollment_survives_lost_replies_and_consent_revocation() {
     assert_eq!(abi::xau_v3_close(handle), 0);
     let other = open(2, router('c', 3));
     assert_eq!(
-        abi::client(other).unwrap().call_ntf(status).err(),
+        abi::client(other).unwrap().call_ntf(status, 1024).err(),
         Some(STORAGE)
     );
     assert_eq!(abi::xau_v3_close(other), 0);

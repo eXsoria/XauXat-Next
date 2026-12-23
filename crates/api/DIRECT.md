@@ -16,6 +16,8 @@ Se a resposta a uma remoção se perder, a repetição pode receber uma recusa d
 
 O ficheiro cifrado `notifications/current` usa o contexto da conta e um único escritor. Não incluir os comandos ou avisos em registos de diagnóstico. O teste `notification_enrollment_survives_lost_replies_and_consent_revocation` exercita perda de resposta, reabertura e revogação com um serviço local simulado.
 
+O pedido `ntf_notice` recebe os textos `nonce` e `message` de `notificationData` e `contacts` com até 64 handles elegíveis da conta ativa. A resposta `contacts` só indica quais devem antecipar a receção normal. O motor valida o envelope do serviço e os metadados de cada fila, sem estabelecer uma ligação. Descarta repetições entre os 96 últimos avisos distintos. Um pedido com espaço insuficiente devolve o tamanho sem consumir o aviso. O aviso não confirma a mensagem ao servidor SMP nem altera o seu estado de leitura. Manter a receção normal mesmo se a entrega do aviso falhar.
+
 ## Ciclo de vida
 
 - Depois do consentimento, `xau_v3_new` recebe a pasta privada com proteção de ficheiros e exclusão de backups, a chave de 32 bytes, o âmbito de 48 bytes e JSON de configuração. Não cria filas nem abre sockets. Usa um handle por pasta. A chave e o âmbito devem ser exclusivos deste contacto.
