@@ -136,7 +136,7 @@ struct XauConversationComposer: View {
         if voice.gesture.active {
             VoiceRecordingStatus(interaction: voice.gesture, time: voice.elapsed, levels: voice.levels,
                                  color: champagne, deleteRecording: voice.discard,
-                                 listenOnce: unavailable)
+                                 listenOnce: $voice.listenOnce)
                 .padding(.leading, 14).padding(.trailing, 64)
         } else if voice.hasRecording {
             HStack(spacing: 2) {
@@ -154,6 +154,7 @@ struct XauConversationComposer: View {
                         Text("Efeito indisponível").font(.caption).frame(maxWidth: .infinity)
                     }
                     effectsButton
+                    XauListenOnceButton(enabled: $voice.listenOnce).disabled(voice.processing)
                     if !voice.processing && voice.elapsed + 0.3 < XauVoiceCapture.maximum {
                         Button {
                             // Let the preview release its player before activating the input.

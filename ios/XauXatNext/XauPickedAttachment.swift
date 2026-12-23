@@ -9,6 +9,8 @@ struct XauPickedAttachment: Sendable {
     let data: Data
     let preview: String?
     var duration: Int?
+    var single: XauSingleMode?
+    var allowSave = false
 
     static let maxBytes = 8 * 1024 * 1024
 
