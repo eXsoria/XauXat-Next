@@ -8,7 +8,12 @@ final class XauVoiceCapture: ObservableObject {
     @Published private(set) var gesture = VoiceRecordingInteraction()
     @Published private(set) var elapsed: TimeInterval = 0
     @Published private(set) var levels: [CGFloat] = []
-    @Published private(set) var clip: XauPickedAttachment?
+    @Published private var draft: XauVoiceDraft?
+    @Published private(set) var processing = false
+    private var maskWorker: Task<Data?, Never>?
+    private var requested: XauVoiceEffect = .natural
+    var clip: XauPickedAttachment? { draft?.playable }
+    var hasRecording: Bool { draft != nil }
     @Published private(set) var submission: UUID?
     @Published var problem: String?
     private var recorder: AVAudioRecorder?
@@ -16,16 +21,21 @@ final class XauVoiceCapture: ObservableObject {
     private var generation = UUID()
     private var prior: TimeInterval = 0
     private var ownsSession = false
-    var visible: Bool { gesture.active || clip != nil }
+    var visible: Bool { gesture.active || hasRecording }
 
     func resumeAfterPreview() {
-        guard clip != nil, submission == nil, !gesture.active else { return }
+        guard hasRecording, submission == nil, !gesture.active, !processing else { return }
         NotificationCenter.default.post(name: .xauVoiceWillRecord, object: nil)
         begin(locked: true)
     }
 
     func begin(locked: Bool) {
-        guard submission == nil, !gesture.active, prior + 0.3 < Self.maximum else { return }
+        guard submission == nil, !gesture.active, !processing, prior + 0.3 < Self.maximum else { return }
+        requested = XauVoiceEffect.current
+        guard requested != .unavailable else {
+            problem = "Seleciona um efeito de voz disponível antes de gravar."
+            return
+        }
         gesture.reset()
         guard let id = gesture.begin(locked: locked) else { return }
         generation = id
@@ -117,7 +127,8 @@ final class XauVoiceCapture: ObservableObject {
         guard gesture.ready, let recorder, gesture.phase != .finishing else { return }
         let id = generation
         let url = recorder.url
-        let previous = clip
+        // Resume from the original, otherwise each pause would add a second pitch shift.
+        let previous = draft?.source
         gesture.prepareToFinish()
         stop()
         Task {
@@ -131,16 +142,64 @@ final class XauVoiceCapture: ObservableObject {
                 problem = "Não foi possível preparar a gravação. Tenta novamente."
                 return
             }
-            clip = audio
+            draft = XauVoiceDraft(source: audio, effect: requested)
             elapsed = seconds
             prior = seconds
             gesture.finish()
+            prepare(send: send)
+        }
+    }
+
+    func updateEffect() {
+        guard submission == nil, !gesture.active, let draft else { return }
+        let effect = XauVoiceEffect.current
+        guard effect != draft.effect || (clip == nil && !processing) else { return }
+        maskWorker?.cancel()
+        maskWorker = nil
+        processing = false
+        problem = nil
+        self.draft?.select(effect)
+        prepare(send: false)
+    }
+
+    private func prepare(send: Bool) {
+        guard let draft else { return }
+        if draft.effect == .natural {
             if send { requestSend() }
+            return
+        }
+        guard draft.effect.pitch != nil else {
+            problem = "O efeito pedido está indisponível. A gravação original foi mantida."
+            return
+        }
+        processing = true
+        let worker = Task.detached(priority: .userInitiated) {
+            try? XauVoiceRenderer.render(draft.source.data, effect: draft.effect)
+        }
+        maskWorker = worker
+        let ticket = draft.revision
+        Task { [weak self] in
+            let result = await worker.value
+            guard !worker.isCancelled, let self, self.draft?.revision == ticket else { return }
+            self.maskWorker = nil
+            self.processing = false
+            guard UIApplication.shared.applicationState == .active,
+                  UIApplication.shared.isProtectedDataAvailable else { self.discard(); return }
+            guard let result, self.draft?.apply(result, revision: ticket) == true else {
+                self.problem = "Não foi possível aplicar o efeito. A gravação foi mantida e não foi enviada. Escolhe outro filtro ou tenta novamente."
+                return
+            }
+            if send { self.requestSend() }
         }
     }
 
     func requestSend() {
-        guard clip != nil, submission == nil, !gesture.active else { return }
+        guard submission == nil, !gesture.active, !processing, let draft else { return }
+        guard draft.effect == XauVoiceEffect.current else {
+            problem = "O efeito mudou. Confirma a tua escolha antes de enviar."
+            return
+        }
+        guard clip != nil else { updateEffect(); return }
         submission = UUID()
     }
 
@@ -157,7 +216,10 @@ final class XauVoiceCapture: ObservableObject {
     }
 
     func discard() {
-        clip = nil
+        maskWorker?.cancel()
+        maskWorker = nil
+        processing = false
+        draft = nil
         submission = nil
         prior = 0
         problem = nil
@@ -172,7 +234,7 @@ final class XauVoiceCapture: ObservableObject {
         levels = []
         elapsed = prior
         gesture.reset()
-        if clip != nil { gesture.finish() }
+        if hasRecording { gesture.finish() }
     }
 
     private func stop() {
@@ -187,7 +249,7 @@ final class XauVoiceCapture: ObservableObject {
     }
 }
 
-private enum XauVoiceFiles {
+enum XauVoiceFiles {
     static var settings: [String: Any] {
         [AVFormatIDKey: kAudioFormatMPEG4AAC, AVSampleRateKey: 16_000,
          AVEncoderBitRateKey: 32_000, AVEncoderBitRateStrategyKey: AVAudioBitRateStrategy_VariableConstrained,
