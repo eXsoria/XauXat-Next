@@ -93,7 +93,22 @@ pub struct MemberPacket {
     packet: Sealed,
 }
 
+fn acceptance_id(to: MemberId, bytes: &[u8]) -> [u8; 32] {
+    Sha256::new()
+        .chain_update(b"group/outgoing/v1/")
+        .chain_update(to.0)
+        .chain_update(bytes)
+        .finalize()
+        .into()
+}
+
 impl MemberPacket {
+    /// Opaque correlation for a durable transport journal. Store with the
+    /// authenticated destination and its request, never inside a wire frame.
+    pub fn acceptance_id(&self) -> [u8; 32] {
+        acceptance_id(self.to, self.bytes())
+    }
+
     pub fn to(&self) -> MemberId {
         self.to
     }
@@ -357,13 +372,19 @@ impl Thread {
     /// Only after a correlated, authenticated destination OK for this exact
     /// ciphertext. No caller-supplied event or recipient can be substituted.
     pub fn packet_accepted(&mut self, packet: &MemberPacket) -> Result<()> {
+        self.resolve_packet(packet.to, packet.acceptance_id())
+    }
+
+    /// Resolve a previously authenticated destination OK after restart,
+    /// even if sending is now suspended. Does not expose the packet or
+    /// permit resealing an uncertain send with a new ratchet step.
+    pub fn resolve_packet(&mut self, to: MemberId, acceptance: [u8; 32]) -> Result<()> {
         self.write(|s, _| {
-            let to = packet.to;
             let link = s.peers.links.get_mut(&to).ok_or(Failure::Stale)?;
             let sealed = link
                 .pending
                 .take()
-                .filter(|p| p.kind == packet.packet.kind && p.bytes == packet.packet.bytes)
+                .filter(|p| acceptance_id(to, &p.bytes) == acceptance)
                 .ok_or(Failure::Stale)?;
             match sealed.kind {
                 Kind::Join => {}

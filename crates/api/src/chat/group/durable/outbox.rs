@@ -365,12 +365,18 @@ impl Thread {
     /// Call only after authenticating the transport response for this
     /// attempt. This does not imply a recipient-side delivery or read.
     pub fn accepted(&mut self, attempt: &Dispatch) -> Result<()> {
-        self.write(|s, _| s.outbox.finish(attempt, true))
+        self.write(|s, _| {
+            s.peers.unbound(attempt.to)?;
+            s.outbox.finish(attempt, true)
+        })
     }
 
     /// Only for a known failed handoff. Timeouts keep the existing attempt
     /// in flight. Its identity survives a restart and late confirmations.
     pub fn definitely_not_sent(&mut self, attempt: &Dispatch) -> Result<()> {
-        self.write(|s, _| s.outbox.finish(attempt, false))
+        self.write(|s, _| {
+            s.peers.unbound(attempt.to)?;
+            s.outbox.finish(attempt, false)
+        })
     }
 }

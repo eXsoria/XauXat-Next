@@ -466,3 +466,47 @@ fn cancelling_an_ambiguous_encrypted_handoff_never_reuses_a_key_or_leaks_the_old
         Err(Failure::RequiresSession)
     ));
 }
+
+#[test]
+fn journaled_destination_ok_survives_restart_without_enabling_a_suspended_retransmission() {
+    let (own, left) = (Directory::new(), Directory::new());
+    let mut a = own.owner();
+    let mut b = left.member();
+    pair(&mut a, &mut b, 1, 2, 7);
+    let id = b.enqueue_at("em curso", 10).unwrap();
+    let sent = packet(&mut b, 1);
+    let confirmation = sent.acceptance_id();
+    assert!(matches!(
+        receive(&mut a, 2, &sent, 11),
+        PacketResult::Event(Committed::Accepted(Received::Post { .. }))
+    ));
+    drop(sent);
+    let demote = a.set_role(member(2), Role::Observer).unwrap();
+    a.role_staged(&demote).unwrap();
+    let change = packet(&mut a, 2);
+    receive(&mut b, 1, &change, 12);
+    drop(b);
+    let mut b = left.open(2);
+    assert!(matches!(
+        b.packet_for(member(1), &directory()),
+        Err(Failure::Event(Error::Denied(Denied::Requires(
+            Role::Author
+        ))))
+    ));
+    assert_eq!(b.resolve_packet(member(1), [0; 32]), Err(Failure::Stale));
+    assert_eq!(
+        b.resolve_packet(member(3), confirmation),
+        Err(Failure::Stale)
+    );
+    b.resolve_packet(member(1), confirmation).unwrap();
+    assert_eq!(
+        b.deliveries(id)
+            .unwrap()
+            .iter()
+            .find(|(to, _)| *to == member(1))
+            .unwrap()
+            .1,
+        Delivery::Accepted
+    );
+    assert!(b.packet_for(member(1), &directory()).unwrap().is_none());
+}
