@@ -4,6 +4,8 @@ use super::{RawValue, TextError, object};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde::Deserialize;
 use zeroize::Zeroizing;
+pub(crate) mod details;
+pub use details::ContactDetails;
 
 const MAX_IMAGE: usize = 12_500;
 pub(crate) const MAX_BYTES: usize = (MAX_IMAGE - "data:image/jpg;base64,".len()) / 4 * 3;
@@ -106,6 +108,7 @@ impl ContactPhoto {
 pub(crate) struct PeerProfile {
     pub name: String,
     pub image: Option<ContactPhoto>,
+    pub details: ContactDetails,
     pub reactions: FeatureAllowed,
     pub features: ContactFeatures,
     pub timed: TimedPreference,
@@ -267,6 +270,7 @@ impl PeerProfile {
         Ok(Self {
             name,
             image,
+            details: ContactDetails::read(bytes),
             reactions,
             features,
             timed: timed_preference(bytes).unwrap_or(TimedPreference::Denied),

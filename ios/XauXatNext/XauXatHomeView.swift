@@ -87,7 +87,8 @@ private struct XauXatHomeView: View {
                     XauXatHeader(
                         showsMask: page != .settings, palette: palette,
                         action: page == .settings ? nil : { if page == .groups { addingGroup = true } else { add(scan: false) } },
-                        qrAction: page == .settings ? nil : { add(scan: true) }
+                        qrAction: page == .settings ? nil : { add(scan: true) },
+                        actionLabel: page == .groups ? "Criar grupo" : "Nova conversa"
                     )
                     .disabled(directory.restoring)
                     if page == .notes { title(page) }

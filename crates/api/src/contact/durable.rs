@@ -113,6 +113,7 @@ const ROW_METADATA: usize = changes::MAX_BYTES
     + retention::MAX_BYTES
     + preferences::MAX_BYTES
     + preferences::PEER_BYTES
+    + chat::profile::details::MAX_STORED
     + 2
     + 6;
 pub(crate) const CONTACT_METADATA: usize = RESERVED + ROW_METADATA;
@@ -1022,6 +1023,7 @@ impl Thread {
                     event,
                     name,
                     image,
+                    details,
                     reactions,
                     features,
                     timed,
@@ -1040,6 +1042,7 @@ impl Thread {
                                 .record(event, previous, broker_time, l.history()?.len());
                         }
                         s.peer.profile.image = image;
+                        s.peer.profile.details = details;
                         s.peer.profile.reactions = reactions;
                         s.peer.profile.features = features;
                         s.peer.profile.timed = timed;

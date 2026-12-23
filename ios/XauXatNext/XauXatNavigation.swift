@@ -36,6 +36,7 @@ enum XauXatTab: String, CaseIterable, Identifiable {
 
 struct XauXatPrimaryButton: View {
     @Environment(\.colorScheme) private var colorScheme
+    @ScaledMetric(relativeTo: .body) var buttonSize: CGFloat = 16
     let label: LocalizedStringKey
     let enabled: Bool
     var compactLabel = false
@@ -45,9 +46,13 @@ struct XauXatPrimaryButton: View {
         let palette = XauXatPalette(colorScheme)
         Button(action: action) {
             Text(label)
-                .font(.system(size: compactLabel ? 13 : 16, weight: .semibold, design: .default))
+                .font(compactLabel ? .footnote.weight(.semibold) : .system(size: buttonSize, weight: .semibold))
                 .tracking(0.2)
                 .foregroundStyle(enabled ? palette.ivoryInk : palette.faint)
+                .fixedSize(horizontal: false, vertical: true)
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
                 .frame(maxWidth: .infinity, minHeight: 52)
                 .background(enabled ? palette.ivory : palette.surface)
                 .clipShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
@@ -85,6 +90,7 @@ struct XauXatHeader: View {
     let palette: XauXatPalette
     let action: (() -> Void)?
     let qrAction: (() -> Void)?
+    var actionLabel: LocalizedStringKey = "Nova conversa"
 
     var body: some View {
         HStack {
@@ -116,7 +122,7 @@ struct XauXatHeader: View {
                                 .frame(width: 44, height: 44)
                                 .contentShape(Rectangle())
                         }
-                        .accessibilityLabel("Nova conversa")
+                        .accessibilityLabel(actionLabel)
                     }
                 }
                 .buttonStyle(.plain)
@@ -141,6 +147,11 @@ struct XauXatBottomNavigation<Content: View>: View {
         case .groups: unreadCounts.groups
         default: 0
         }
+    }
+
+    private func unreadLabel(_ count: Int) -> Text {
+        if count <= 0 { return Text(verbatim: "") }
+        return count == 1 ? Text("1 mensagem não lida") : Text("\(count) mensagens não lidas")
     }
 
     @Namespace private var indicator
@@ -224,7 +235,7 @@ struct XauXatBottomNavigation<Content: View>: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(tab.title)
-                .accessibilityValue(Text(verbatim: count > 0 ? String(count) : ""))
+                .accessibilityValue(unreadLabel(count))
                 .accessibilityIdentifier("xauxat.tab.\(tab.rawValue)")
                 .accessibilityAddTraits(selected ? .isSelected : [])
             }

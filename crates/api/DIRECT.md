@@ -31,13 +31,14 @@ O pedido `ntf_notice` recebe os textos `nonce` e `message` de `notificationData`
 | Operação | Outros campos | Resultado |
 | --- | --- | --- |
 | invite | expires_at opcional | Cria a fila local e persiste o convite |
+| invite_code | expires_at opcional | Cria a fila com a mesma oferta híbrida num link curto de uma utilização. Durante `inviting` a captura mantém `link` vazio e devolve o material confidencial em `protected_link` apenas para a aplicação o assinar e cifrar com o código antes da partilha. Nunca o mostrar, copiar, imprimir ou publicar diretamente. Se a proteção falhar, cancelar o convite. |
 | join | link, name e os campos opcionais image, sharing e expires_at | Cria a fila de resposta, guarda o remetente e a primeira confirmação |
 | request_contact | link, name e os campos opcionais image, sharing e expires_at | Prepara o pedido para um endereço pessoal autorizado e guarda o convite privado de retorno |
 | confirm_contact | | Após aceitar a resposta ao pedido, protege a fila privada de resposta e prepara a confirmação com o perfil já escolhido |
-| confirm | name, image e sharing opcionais | Só após aceitação explícita, protege a fila de resposta e prepara a segunda confirmação |
-| profile | name e image opcional | Guarda uma alteração de fotografia local para envio por flush. Omitir image para remover a fotografia |
+| confirm | name e os campos opcionais image, bio, description e sharing | Só após aceitação explícita, protege a fila de resposta e prepara a segunda confirmação |
+| profile | name e os campos opcionais image, bio e description | Guarda a alteração do perfil para envio por flush. Omitir um destes campos opcionais remove o respetivo valor |
 | local_alias | expected e alias | Compara o nome local anterior e grava o novo sem rede. A string vazia remove o nome local |
-| publish_name | expected, name e image opcional | Após confirmação, guarda a mudança do nome da conta preservando a fotografia já partilhada |
+| publish_name | expected, name e os campos opcionais image, bio e description | Após confirmação, guarda a mudança do nome da conta preservando exatamente os dados já partilhados |
 | contact_preferences | nome, fotografia partilhada e escolhas conforme [preferências](#preferências-por-contacto--57) | Guarda as escolhas deste contacto e prepara a atualização do perfil se necessário |
 | delivery_receipts | `expected` e `choice` conforme [recibos](#recibos-de-entrega-por-contacto) | Define localmente se este contacto recebe recibos de entrega |
 | call_invite | | Inicia um convite de áudio neste contacto |
@@ -102,6 +103,16 @@ Uma linha pode incluir `edited`, `edit_pending`, `editable_until` (segundos Unix
 O campo opcional `image` contém a fotografia do contacto em `consent` ou `active`. As versões anteriores omitem o campo. Uma fotografia indisponível produz `null`. O limite de 12 500 bytes inclui o prefixo `data:image/png;base64,`, `data:image/jpg;base64,` ou `data:image/jpeg;base64,`. Verificar formato e dimensões antes de apresentar a imagem. Em caso de erro usar o avatar habitual. Nunca fazer pedidos de rede a partir do valor, partilhá-lo com outro contacto ou registá-lo nos logs.
 
 Para publicar a fotografia própria, `join`, `confirm` e `profile` aceitam um JPEG recortado e sem metadados, limitado a 10 400 caracteres com o prefixo `data:image/jpg;base64,`. A imagem é opcional. O modo `sharing` predefinido é `standard`. Para uma identidade que não deva partilhar o perfil principal, usar `private` em `join` ou `confirm` sem imagem. A opção fica guardada e impede futuras publicações para esse contacto. Só executar `profile` num contacto ativo depois de confirmar as filas, com a conta correspondente desbloqueada. Repetir depois de reabrir para retomar uma alteração interrompida. Uma imagem igual à anterior não cria outro pacote.
+
+### Bio e descrição · #40
+
+O perfil de contacto direto da [370](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/src/Simplex/Chat/Types.hs#L708-L715) usa `shortDescr` e `description`. Na API local, enviar `bio` e `description` apenas por escolha expressa do titular em `join`, `request_contact`, `address_accept`, `confirm` ou `profile`. A escolha privada recusa ambos. O convite QR e os grupos não transportam estes campos. Para `publish_name` e `contact_preferences` incluir os mesmos dados já publicados, incluindo a imagem. Uma alteração simultânea começa pela atualização `profile` com o nome conhecido pelo contacto.
+
+A bio ocupa até 160 bytes JSON, sem as aspas exteriores, conforme [chat_json_length](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/src/Simplex/Chat/Mobile.hs#L245-L246). O Next admite 2048 bytes JSON na descrição, incluindo quebras de linha. Ao publicar, o total da imagem com prefixo e dos dois textos não pode exceder 10 400 bytes. Reservar ainda 40 bytes dentro desse limite se algum texto estiver presente. Esta margem permite manter a oferta inicial sem compressão.
+
+Os campos de texto são opcionais no `snapshot` e nos pedidos do endereço pessoal. O conteúdo destes pedidos ainda não está confirmado. Mostrar apenas como texto no ecrã autorizado do pedido ou do contacto. Não seguir ligações nem incluir estes campos nos registos ou notificações. Uma entrada remota inválida é descartada individualmente. As versões anteriores do Next não leem a nova secção opcional `J3` do registo cifrado.
+
+O [teste com dois contactos sintéticos](src/contact/durable/profile_tests/details.rs) cobre a confirmação, a reabertura, a identidade privada, a remoção e a republicação sem criar linhas no histórico. Falta a validação entre dispositivos com a 370.
 
 ### Preferências por contacto · #57
 
