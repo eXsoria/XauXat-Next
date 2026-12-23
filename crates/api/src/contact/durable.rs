@@ -130,6 +130,9 @@ fn marker(domain: &[u8], id: MessageId, body: &str) -> [u8; 32] {
 fn edited(id: MessageId) -> [u8; 32] {
     marker(b"edited/v1/", id, "")
 }
+fn unsupported_duration(id: MessageId) -> [u8; 32] {
+    marker(b"unsupported-duration/v1/", id, "")
+}
 fn original(id: MessageId, body: &str) -> [u8; 32] {
     marker(b"original/v1/", id, body)
 }
@@ -548,6 +551,16 @@ impl Thread {
             let incoming = s.peer.receive(packet).map_err(|_| Failure::Rejected)?;
             let is_reaction = matches!(incoming.content, agent::Content::Reaction(_));
             match incoming.content {
+                agent::Content::UnsupportedDuration(event) => {
+                    // This authenticated, in-order frame can be ACKed after
+                    // commit. Never claim delivery or accept a later retry
+                    // of the event as non-expiring text.
+                    let key = unsupported_duration(event);
+                    if !s.seen.contains(&key) && !l.incoming()?.contains(&event) {
+                        s.seen.push(key);
+                    }
+                }
+                agent::Content::Text(t) if s.seen.contains(&unsupported_duration(t.id())) => {}
                 agent::Content::Text(t) => {
                     let erased = l.incoming()?.contains(&t.id())
                         && !l.history()?.any(|m| m.state.is_none() && m.id == t.id());
@@ -601,6 +614,7 @@ impl Thread {
                     // retry in a new agent frame must not undo a later edit.
                     let event_marker = marker(b"x.msg.update/v1/", event, "");
                     if !s.seen.contains(&event_marker)
+                        && !s.seen.contains(&unsupported_duration(event))
                         && !l.incoming()?.contains(&event)
                         && !s.marked(false, replacement.id())
                     {

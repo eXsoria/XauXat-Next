@@ -50,6 +50,9 @@ pub enum Order {
 pub enum Content {
     Hello,
     Control,
+    /// Valid chat event whose duration cannot be honoured. Only its
+    /// replay identifier is exposed to the authenticated contact path.
+    UnsupportedDuration(MessageId),
     Delete {
         event: MessageId,
         target: MessageId,
@@ -208,6 +211,14 @@ fn classify(last: Option<Reference>, current: Reference, previous: Option<[u8; 3
 /// Do not apply a receipt without matching both sequence and digest to an
 /// outstanding message from this exact conversation and direction.
 pub fn decode_authenticated(bytes: &[u8], last: Option<Reference>) -> Result<Incoming, Error> {
+    let incoming = decode_for_contact(bytes, last)?;
+    if matches!(incoming.content, Content::UnsupportedDuration(_)) {
+        return Err(Error::InvalidText(TextError::Unsupported));
+    }
+    Ok(incoming)
+}
+
+pub(crate) fn decode_for_contact(bytes: &[u8], last: Option<Reference>) -> Result<Incoming, Error> {
     if bytes.len() > MAX_FRAME {
         return Err(Error::TooLarge);
     }
@@ -241,6 +252,7 @@ pub fn decode_authenticated(bytes: &[u8], last: Option<Reference>) -> Result<Inc
                     timed,
                 },
                 None => match TextEvent::from_json(&json).map_err(Error::InvalidText)? {
+                    TextEvent::UnsupportedDuration(event) => Content::UnsupportedDuration(event),
                     TextEvent::New(t) => Content::Text(t),
                     TextEvent::Edit { event, replacement } => Content::Edit { event, replacement },
                 },

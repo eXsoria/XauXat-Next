@@ -20,6 +20,8 @@ Este recorte do motor permite escolher uma duração por mensagem de texto diret
 
 A 370 codifica a duração como um inteiro positivo em `params.ttl` de `x.msg.new`. O Next usa o mesmo campo e aceita uma duração de 1 a 2 147 483 647 segundos. Um pedido explícito recebido com prazo conserva-o mesmo que o perfil guardado seja antigo. Repetir o envio ou receber uma edição com outro prazo nunca reinicia a contagem. Os caminhos sem suporte a prazos recusam a mensagem. As referências da 370 são `Protocol.hs` (`MsgContainer`), `Messages.hs` (`contactTimedTTL`, `rcvCITimed_`), `Library/Internal.hs` (`sndCITimed_`) e `Store/Messages.hs` (leitura das mensagens diretas).
 
+O comando de duração da 370 também pode produzir `ttl: 0`. Se uma mensagem ou edição de texto válida e autenticada trouxer um número inteiro fora do intervalo suportado, o contacto avança a sequência e guarda apenas os dados de controlo necessários para reconhecer repetições. A confirmação ao servidor só é possível depois da gravação. O motor não cria uma linha, não altera o original e não envia recibo de entrega ao contacto. Um pedido local de envio com essa duração continua a falhar. Campos duplicados, tipos errados e eventos malformados continuam a ser rejeitados.
+
 ## Contrato de xau_v3_call
 
 * O `snapshot` de uma conversa ativa inclui `timed_messages`. O campo `allow` é `yes`, `no` ou `unknown`. O campo `ttl` é uma sugestão numérica em segundos ou `null`.

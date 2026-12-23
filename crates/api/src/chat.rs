@@ -95,14 +95,10 @@ pub(crate) fn valid_ttl(seconds: u32) -> bool {
     (1..=i32::MAX as u32).contains(&seconds)
 }
 
-// Missing means ordinary text. Null, zero, signed and fractional values
-// must never silently turn a requested disappearing message into one.
-fn wire_ttl<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<u32>, D::Error> {
-    let seconds = u32::deserialize(d)?;
-    if !valid_ttl(seconds) {
-        return Err(serde::de::Error::custom("invalid message duration"));
-    }
-    Ok(Some(seconds))
+// Only an absent field means ordinary text. Reject null and non-integers.
+// Classify integer durations after validating the entire chat event.
+fn wire_ttl<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<i128>, D::Error> {
+    i128::deserialize(d).map(Some)
 }
 
 #[derive(Serialize, Deserialize)]
@@ -125,7 +121,7 @@ struct Params<C> {
         deserialize_with = "wire_ttl",
         skip_serializing_if = "Option::is_none"
     )]
-    ttl: Option<u32>,
+    ttl: Option<i128>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -139,10 +135,11 @@ struct EditParams<C> {
         deserialize_with = "wire_ttl",
         skip_serializing_if = "Option::is_none"
     )]
-    ttl: Option<u32>,
+    ttl: Option<i128>,
 }
 
 pub(crate) enum TextEvent {
+    UnsupportedDuration(MessageId),
     New(DirectText),
     Edit {
         event: MessageId,
@@ -351,7 +348,7 @@ struct ReplyParams {
     content: Box<RawValue>,
     quote: Box<RawValue>,
     #[serde(default, deserialize_with = "wire_ttl")]
-    ttl: Option<u32>,
+    ttl: Option<i128>,
 }
 fn reply_content(raw: &RawValue) -> Result<QuotedText, TextError> {
     #[derive(Deserialize)]
@@ -430,7 +427,7 @@ impl DirectText {
             id: encode_id(self.id)?,
             event: "x.msg.new".to_owned(),
             params: Params {
-                ttl: self.ttl,
+                ttl: self.ttl.map(i128::from),
                 content: Content {
                     kind: "text".to_owned(),
                     text: self.text.clone(),
@@ -484,7 +481,9 @@ impl DirectText {
         let json = crate::compressed::Body::Message.decode(bytes)?;
         match TextEvent::from_json(&json)? {
             TextEvent::New(message) => Ok(message),
-            TextEvent::Edit { .. } => Err(TextError::Unsupported),
+            TextEvent::Edit { .. } | TextEvent::UnsupportedDuration(_) => {
+                Err(TextError::Unsupported)
+            }
         }
     }
 }
@@ -521,6 +520,15 @@ impl TextEvent {
             return Err(TextError::Unsupported);
         }
         validate(&content.text)?;
+        // Build 370 can send ttl=0. Only a structurally valid new message
+        // or edit may consume a sequence number without delivering a body.
+        let ttl = match ttl {
+            None => None,
+            Some(n) => match u32::try_from(n) {
+                Ok(seconds) if valid_ttl(seconds) => Some(seconds),
+                _ => return Ok(Self::UnsupportedDuration(event)),
+            },
+        };
         Ok(match target {
             None => Self::New(DirectText {
                 id: event,

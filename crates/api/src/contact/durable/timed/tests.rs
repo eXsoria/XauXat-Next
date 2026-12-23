@@ -343,6 +343,138 @@ fn per_item_wire_duration_is_an_integer_and_standalone_history_never_drops_it() 
 }
 
 #[test]
+fn unsupported_duration_is_ackable_only_after_commit_without_a_row_or_receipt() {
+    let f = Folder::new();
+    let (mut db, mut peer) = pair_with_timed(&f, json!({"allow":"yes"}));
+    let zero = message(&mut peer, 1, 0, "incompatível");
+    let mut damaged = zero.clone();
+    *damaged.last_mut().unwrap() ^= 1;
+    assert_eq!(db.receive(&damaged), Err(Failure::Rejected));
+    let pending = f.0.join("pending");
+    std::fs::create_dir(&pending).unwrap();
+    assert_eq!(db.receive(&zero), Err(Failure::Unavailable));
+    std::fs::remove_dir(&pending).unwrap();
+    assert_eq!(db.receive(&zero), Ok(true));
+    drop(db);
+    let mut db = f.reopen();
+    assert_eq!(db.receive(&zero), Ok(false));
+    // A retry in a fresh authenticated envelope cannot make this event permanent.
+    assert_eq!(
+        db.receive(&packet(&mut peer, 1, None, "incompatível")),
+        Ok(true)
+    );
+    for (event, ttl) in [
+        (2, json!(-1)),
+        (3, json!(2147483648u64)),
+        (4, json!(u64::MAX)),
+    ] {
+        let data = json!({"event":"x.msg.new","msgId":URL_SAFE.encode([event;12]),
+            "params":{"ttl":ttl,"content":{"type":"text","text":"incompatível"}}});
+        assert_eq!(
+            db.receive(&seal(&mut peer, data.to_string().as_bytes())),
+            Ok(true)
+        );
+    }
+    assert!(db.history().unwrap().is_empty());
+    assert!(db.next_packet().unwrap().is_none());
+    db.run(false, |s, l| {
+        assert!(l.incoming()?.is_empty());
+        assert_eq!(s.timers.size(), 0);
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(
+        db.receive(&packet(&mut peer, 5, None, "seguinte")),
+        Ok(true)
+    );
+    let rows = db.history().unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].text, "seguinte");
+    let receipt = db.next_packet().unwrap().unwrap();
+    assert!(
+        matches!(peer.receive(&receipt).unwrap().content,agent::Content::Receipts(list) if list.len()==1)
+    );
+    db.accepted(&receipt).unwrap();
+    assert!(db.next_packet().unwrap().is_none());
+}
+
+#[test]
+fn unsupported_duration_edits_do_not_replace_the_original_or_block_the_next_text() {
+    let f = Folder::new();
+    let (mut db, mut peer) = pair_with_timed(&f, json!({"allow":"yes"}));
+    db.receive(&message(&mut peer, 1, 120, "original")).unwrap();
+    let first = db.history().unwrap().remove(0);
+    let receipt = db.next_packet().unwrap().unwrap();
+    peer.receive(&receipt).unwrap();
+    db.accepted(&receipt).unwrap();
+    for (event, ttl) in [
+        (2, json!(0)),
+        (3, json!(-1)),
+        (4, json!(2147483648u64)),
+        (5, json!(u64::MAX)),
+    ] {
+        let edit = json!({"event":"x.msg.update","msgId":URL_SAFE.encode([event;12]),"params":{
+            "msgId":URL_SAFE.encode([1;12]),"ttl":ttl,"content":{"type":"text","text":"incompatível"}
+        }});
+        let bytes = seal(&mut peer, edit.to_string().as_bytes());
+        assert_eq!(db.receive(&bytes), Ok(true));
+        assert_eq!(db.receive(&bytes), Ok(false));
+    }
+    drop(db);
+    let mut db = f.reopen();
+    db.receive(&packet(
+        &mut peer,
+        2,
+        Some(URL_SAFE.encode([1; 12])),
+        "incompatível",
+    ))
+    .unwrap();
+    assert!(db.next_packet().unwrap().is_none());
+    let row = db.history().unwrap().remove(0);
+    assert_eq!(row.timed, first.timed);
+    assert_eq!(row.text, PREVIEW);
+    assert!(row.previous.is_empty());
+    assert_eq!(
+        db.open_timed(first.id, false).unwrap().text.as_str(),
+        "original"
+    );
+    assert_eq!(
+        db.receive(&packet(&mut peer, 6, None, "seguinte")),
+        Ok(true)
+    );
+    assert_eq!(db.history().unwrap()[1].text, "seguinte");
+}
+
+#[test]
+fn only_a_well_formed_text_event_with_an_unsupported_integer_ttl_can_be_consumed() {
+    let body = r#"{"event":"x.msg.new","msgId":"AAECAwQFBgcICQoL","params":{"ttl":0,"content":{"type":"text","text":"privada"}}}"#;
+    let frame = |value: &str| agent::message(None, value.as_bytes()).unwrap().plaintext;
+    assert!(agent::decode_authenticated(&frame(body), None).is_err());
+    assert!(chat::DirectText::decode_authenticated(body.as_bytes()).is_err());
+    assert!(matches!(
+        agent::decode_for_contact(&frame(body), None)
+            .unwrap()
+            .content,
+        agent::Content::UnsupportedDuration(_)
+    ));
+    for malformed in [
+        body.replace("AAECAwQFBgcICQoL", "bad"),
+        body.replace(r#""ttl":0"#, r#""ttl":0,"ttl":0"#),
+        body.replace(r#""ttl":0"#, r#""ttl":0,"live":true"#),
+        body.replace(r#""ttl":0"#, r#""ttl":0,"quote":{}"#),
+        body.replace(r#""ttl":0"#, r#""ttl":null"#),
+        body.replace(r#""ttl":0"#, r#""ttl":"0""#),
+        body.replace(r#""ttl":0"#, r#""ttl":1.5"#),
+        body.replace("privada", ""),
+        body.replace(r#""type":"text""#, r#""type":"image""#),
+        body.replace("x.msg.new", "x.msg.update"),
+        body.replace("x.msg.new", "x.unknown"),
+    ] {
+        assert!(agent::decode_for_contact(&frame(&malformed), None).is_err());
+    }
+}
+
+#[test]
 fn timer_serialization_is_strict_and_does_not_consume_a_legacy_tail() {
     let mut legacy = &b"N1P1"[..];
     assert_eq!(Timers::read(&mut legacy).unwrap().size(), 0);
