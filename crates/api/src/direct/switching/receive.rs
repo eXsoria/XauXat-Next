@@ -160,7 +160,7 @@ impl Client {
             return Ok((inbox, alternate, switching));
         }
         let data = self.db(|t| {
-            let (phase, _, _, _, expires_at, _) = t.snapshot_profile().map_err(store)?;
+            let (phase, _, _, _, expires_at, ..) = t.snapshot_profile().map_err(store)?;
             if invitation_expired(expires_at)
                 || matches!(phase, Phase::Cancelled { .. } | Phase::Blocked { .. })
             {

@@ -407,6 +407,15 @@ struct Invite {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct ShortInvite {
+    #[serde(default, deserialize_with = "deadline")]
+    expires_at: Option<u64>,
+    #[serde(default)]
+    invite_access: InviteAccess,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct ReadTarget {
     id: String,
     direction: Direction,
@@ -513,7 +522,9 @@ enum Operation {
     VaultDecline(GroupDecline),
     Invite(Invite),
     #[serde(rename = "invite_code")]
-    InviteCode(Invite),
+    InviteCode(ShortInvite),
+    #[serde(rename = "invite_signed")]
+    InviteSigned(ShortInvite),
     #[serde(rename = "connection_info")]
     ConnectionInfo(LocalQueue),
     #[serde(rename = "recover_connection")]
@@ -541,6 +552,8 @@ enum Operation {
     ForgetContact(LocalQueue),
     Join {
         link: String,
+        #[serde(default)]
+        invite_access: InviteAccess,
         #[serde(default, deserialize_with = "deadline")]
         expires_at: Option<u64>,
         #[serde(flatten)]
@@ -728,7 +741,20 @@ pub unsafe extern "C" fn xau_v3_call(
             Operation::VaultInvitations(_) => return view(c.group_invitations(true)?),
             Operation::VaultDecline(request) => c.decline_group(&request.token, true)?,
             Operation::Invite(request) => c.create(Creation::Invite, request.expires_at)?,
-            Operation::InviteCode(request) => c.create(Creation::CodeInvite, request.expires_at)?,
+            Operation::InviteCode(request) => c.create(
+                Creation::ShortInvite(InvitePolicy {
+                    access: request.invite_access,
+                    signed_only: false,
+                }),
+                request.expires_at,
+            )?,
+            Operation::InviteSigned(request) => c.create(
+                Creation::ShortInvite(InvitePolicy {
+                    access: request.invite_access,
+                    signed_only: true,
+                }),
+                request.expires_at,
+            )?,
             Operation::Verify(request) => {
                 c.db(|t| t.set_verified(&request.code, true).map_err(store))?
             }
@@ -739,8 +765,9 @@ pub unsafe extern "C" fn xau_v3_call(
                 link,
                 profile,
                 expires_at,
+                invite_access,
             } => c.create(
-                Creation::Join(&link, &profile.name, profile.photo()?),
+                Creation::Join(&link, &profile.name, profile.photo()?, invite_access),
                 expires_at,
             )?,
             Operation::RequestContact {

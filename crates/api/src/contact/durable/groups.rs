@@ -84,6 +84,7 @@ impl Stored {
     }
 
     fn group_contact(&mut self) -> Result<&mut StateData> {
+        self.require_messages()?;
         if self.confirmation.is_some() || !self.named_for_groups() {
             return Err(Failure::Stale);
         }

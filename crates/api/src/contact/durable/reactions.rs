@@ -315,7 +315,7 @@ impl Thread {
         add: bool,
     ) -> Result<()> {
         let bit = reaction::bit(emoji).ok_or(Failure::Invalid)?;
-        self.run(true, |s, ledger| {
+        self.write_message(|s, ledger| {
             let mut targets = ledger.history()?.filter(|row| row.id == id);
             let row = targets.next().ok_or(Failure::Stale)?;
             if targets.next().is_some()
