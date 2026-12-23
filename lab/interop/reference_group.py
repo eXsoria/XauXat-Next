@@ -68,7 +68,7 @@ def check_history(response, ident, sent, received):
     require(not any(text == "ref-denied" for _, text in rows))
     for direction, markers in (("groupSnd", sent), ("groupRcv", received)):
         for marker in markers:
-            require(rows.count((direction, marker)) == 1)
+            require([kind for kind, text in rows if text == marker] == [direction])
 
 
 async def group(member, owner):

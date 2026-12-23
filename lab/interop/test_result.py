@@ -40,6 +40,18 @@ class Coverage(unittest.TestCase):
         next(c for c in self.cases if c["id"] == "MIX-01")["status"] = "verified"
         self.reject()
 
+    def test_pending_clients_and_expectations_must_remain_complete(self):
+        for case in self.cases:
+            if case["status"] != "pending":
+                continue
+            for field in ("clients", "expect"):
+                original = case[field]
+                for partial in ([], original[:-1]):
+                    with self.subTest(case=case["id"], field=field, retained=len(partial)):
+                        case[field] = partial
+                        self.reject()
+                case[field] = original
+
     def test_direct_delivery_does_not_prove_offline_delivery(self):
         self.records[1].pop("offline")
         self.reject()

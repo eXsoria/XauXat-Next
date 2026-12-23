@@ -69,6 +69,13 @@ class Group(unittest.TestCase):
             with self.assertRaises(ValueError):
                 verify(invalid)
 
+    def test_history_rejects_copies_in_the_opposite_direction(self):
+        for direction, text in (("groupRcv", "one"), ("groupSnd", "two")):
+            rows = [entry("groupSnd", "one"), entry("groupRcv", "two"), entry(direction, text)]
+            value = {"type": "apiChat", "chat": {"chatInfo": info(5), "chatItems": rows}}
+            with self.subTest(direction=direction), self.assertRaises(ValueError):
+                check_history(value, 5, ("one",), ("two",))
+
 
 if __name__ == "__main__":
     unittest.main()

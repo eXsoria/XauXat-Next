@@ -13,7 +13,14 @@ MIXED = "49513e0851b5f4089d5e8119b3af5e5a58dac2eb"
 TEXT = ["A→B texto", "B→A texto", "fila offline sem duplicação"]
 UPGRADE = ["A→B texto na 373", "B→A texto na 373", "fila offline sem duplicação na 373",
            "histórico preservado e perfil atualizado na nova revisão"]
-PENDING = {"XX-01", "NEXT-02", "MIX-01"}
+PENDING = {
+    "XX-01": (["xauxat-368", "simplex-cli-7.0.2"],
+              ["A→B texto", "B→A texto", "novo arranque preserva o contacto"]),
+    "NEXT-02": (["next", "xauxat-368"],
+                ["A→B texto", "B→A texto", "ficheiro recuperado após retoma"]),
+    "MIX-01": (["next", "xauxat-368", "simplex-cli-7.1.10"],
+               ["grupo misto", "permissões verificadas", "funcionalidade exclusiva suportada ou recusa segura"]),
+}
 
 # Keep the allowed conclusions independent of the catalogue. A green run
 # does not validate skipped jobs, other clients, or newly added expectations.
@@ -62,10 +69,9 @@ def verify(cases, records):
     by_id = {result["case"]: result for result in records}
     require(len(by_id) == len(records) and by_id.keys() == PROOFS.keys())
     catalogue = {c["id"]: c for c in cases}
-    require(len(catalogue) == len(cases) and catalogue.keys() == PROOFS.keys() | PENDING)
-    for key in PENDING:
-        case = catalogue[key]
-        require(case.keys() == {"id", "status", "clients", "expect"} and case["status"] == "pending")
+    require(len(catalogue) == len(cases) and catalogue.keys() == PROOFS.keys() | PENDING.keys())
+    for key, (clients, scope) in PENDING.items():
+        require(catalogue[key] == {"id": key, "status": "pending", "clients": clients, "expect": scope})
     for key, (run, commit, versions, scope, jobs) in PROOFS.items():
         require(catalogue[key] == {
             "id": key, "status": "verified", "expect": scope, "clients": versions,
