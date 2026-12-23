@@ -24,7 +24,8 @@ extension PersonalVault {
 }
 
 /// Keep names and wrapped keys in the non-synchronising device Keychain.
-/// A separate encrypted file holds each set of notes. The actor never
+/// A separate encrypted file holds each set of notes and attachment keys.
+/// File bodies stay encrypted and are read only as needed. The actor never
 /// retains a key or a decrypted document between operations.
 actor VaultStore {
     static let shared = VaultStore()
@@ -211,18 +212,104 @@ actor VaultStore {
         }
         let document = try notes(scope, id: header.id, key: key)
         try scope.check()
+        // A crash between the body and manifest commits can leave an
+        // unreachable sealed file. Only a successfully opened vault can
+        // discard its own unreferenced bodies.
+        if let files = try? bodies(owner: scope.owner, id: header.id) {
+            let current = Set(document.notes.compactMap { $0.attachment == nil ? nil : $0.id })
+            for (note, path) in files where !current.contains(note) {
+                try scope.check()
+                try? FileManager.default.removeItem(at: path)
+            }
+        }
         return Session(scope: scope, key: key, header: header, document: document)
     }
 
-    func mutate(_ session: Session, _ change: PersonalVault.Mutation) throws -> Session {
+    private func checked(_ session: Session) throws -> [Header] {
         let scope = session.scope
-        guard try headers(scope).contains(session.header),
+        let all = try headers(scope)
+        guard all.contains(session.header),
               try notes(scope, id: session.header.id, key: session.key).version == session.document.version
         else { throw Failure.stale }
+        return all
+    }
+
+    func mutate(_ session: Session, _ change: PersonalVault.Mutation,
+                plan: PersonalVault.Plan = .current) throws -> Session {
+        let all = try checked(session)
+        if case .save(nil, _) = change {
+            try plan.checkAddition(primary: all.first == session.header, accountFiles: 0, file: false)
+        }
         var next = session
         try next.document.apply(change)
-        _ = try write(next)
+        let manifest = try write(next)
+        if case let .delete(targets) = change {
+            // The manifest commit has already dropped the selected file keys.
+            for note in targets where note.attachment != nil {
+                try? FileManager.default.removeItem(at: manifest.appendingPathExtension(note.id.uuidString))
+            }
+        }
         return next
+    }
+
+    private func bodies(owner: UUID, id: UUID) throws -> [(UUID, URL)] {
+        let manifest = try location(owner, id)
+        let files = try FileManager.default.contentsOfDirectory(at: manifest.deletingLastPathComponent(),
+                                                               includingPropertiesForKeys: nil)
+        return files.compactMap { url in
+            guard let note = UUID(uuidString: url.pathExtension),
+                  url.lastPathComponent == manifest.lastPathComponent + "." + note.uuidString else { return nil }
+            return (note, url)
+        }
+    }
+
+    private func fileContext(_ session: Session, _ note: UUID) -> Data {
+        context(session.scope.owner, session.header.id) + Data("/file/\(note)".utf8)
+    }
+
+    func addFile(_ session: Session, picked: XauPickedAttachment, caption: String,
+                 plan: PersonalVault.Plan = .current) throws -> Session {
+        let all = try checked(session)
+        let owner = session.scope.owner
+        if plan == .free {
+            // Count sealed bodies across this account without opening any
+            // other vault. No suspension between quota check and commit.
+            var count = 0
+            for header in all { count += try bodies(owner: owner, id: header.id).count }
+            try plan.checkAddition(primary: all.first == session.header, accountFiles: count, file: true)
+        }
+        guard picked.kind == "image" || picked.kind == "file" else { throw Failure.invalid }
+        var next = session
+        let key = SymmetricKey(size: .bits256)
+        let file = PersonalVault.Attachment(name: picked.name, image: picked.kind == "image", size: picked.data.count)
+        let note = try next.document.attach(file, caption: caption, key: key.withUnsafeBytes { Data($0) })
+        let path = try location(owner, session.header.id).appendingPathExtension(note.id.uuidString)
+        guard let sealed = try AES.GCM.seal(picked.data, using: key, authenticating: fileContext(session, note.id)).combined
+        else { throw Failure.unavailable }
+        try session.scope.check()
+        try sealed.write(to: path, options: [.withoutOverwriting, .completeFileProtection])
+        do {
+            _ = try write(next)
+        } catch {
+            try? FileManager.default.removeItem(at: path)
+            throw error
+        }
+        return next
+    }
+
+    func readFile(_ session: Session, note: PersonalVault.Note) throws -> Data {
+        _ = try checked(session)
+        guard let file = note.attachment, file.valid else { throw Failure.stale }
+        let key = try SymmetricKey(data: session.document.key(for: note))
+        let path = try location(session.scope.owner, session.header.id).appendingPathExtension(note.id.uuidString)
+        let info = try path.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
+        guard info.isRegularFile == true, info.isSymbolicLink == false, info.fileSize == file.size + 28
+        else { throw Failure.unavailable }
+        let box = try AES.GCM.SealedBox(combined: Data(contentsOf: path))
+        let data = try AES.GCM.open(box, using: key, authenticating: fileContext(session, note.id))
+        try session.scope.check()
+        guard data.count == file.size else { throw Failure.unavailable }
+        return data
     }
 
     func rename(_ session: Session, title: String, tint: PersonalVault.Tint?) throws -> Session {

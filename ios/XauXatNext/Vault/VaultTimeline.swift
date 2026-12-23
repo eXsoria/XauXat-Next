@@ -13,7 +13,9 @@ struct VaultTimeline: View {
     @State private var selection: Set<UUID>?
     @State private var saving = false
     @State private var issue: String?
-    @State private var unavailable = false
+    @State private var choosing = false
+    @State private var picker: XauAttachmentPicker.Request?
+    @State private var fileSheet: VaultFileRequest?
     private var palette: XauXatPalette { XauXatPalette(scheme) }
     private var notes: [Note] { session?.document.notes ?? [] }
 
@@ -59,17 +61,32 @@ struct VaultTimeline: View {
             if selection == nil { composer }
         }
         .foregroundStyle(palette.ink)
-        .disabled(saving)
-        .alert("Apagar notas?", isPresented: Binding(
+        .disabled(saving || picker != nil)
+        .overlay {
+            if let picker {
+                XauAttachmentPicker(source: picker.source) { item in
+                    guard self.picker?.id == picker.id else { return }
+                    self.picker = nil
+                    if let item { show(.add(item)) }
+                }
+                .id(picker.id)
+            }
+        }
+        .sheet(item: $fileSheet) { item in
+            VaultFileSheet(request: item, session: $session, profile: profile)
+        }
+        .alert("Apagar conteúdo?", isPresented: Binding(
             get: { !pending.isEmpty }, set: { if !$0 { pending = [] } }
         ), presenting: pending) { targets in
             Button("Apagar (\(targets.count))", role: .destructive) { change(.delete(targets)) }
             Button("Cancelar", role: .cancel) {}
         } message: { _ in
-            Text("As notas selecionadas serão apagadas definitivamente deste cofre.")
+            Text("As notas e os ficheiros selecionados serão apagados definitivamente deste cofre.")
         }
-        .xauUnavailable($unavailable)
         .onDisappear {
+            picker = nil
+            fileSheet = nil
+            choosing = false
             draft = ""
             editing = nil
             pending = []
@@ -84,7 +101,21 @@ struct VaultTimeline: View {
             }
             Spacer(minLength: 28)
             VStack(alignment: .trailing, spacing: 5) {
-                Text(verbatim: note.text).frame(maxWidth: .infinity, alignment: .leading)
+                if let file = note.attachment {
+                    HStack(spacing: 10) {
+                        Image(systemName: file.image ? "photo.fill" : "doc.fill").font(.title2)
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(verbatim: file.image ? "Fotografia" : file.name)
+                                .lineLimit(2).truncationMode(.middle)
+                            Text(verbatim: xauFileSize(UInt64(file.size))).font(.caption).foregroundStyle(palette.muted)
+                        }
+                        Spacer()
+                        Image(systemName: "chevron.right").font(.footnote)
+                    }
+                }
+                if !note.text.isEmpty {
+                    Text(verbatim: note.text).frame(maxWidth: .infinity, alignment: .leading)
+                }
                 HStack(spacing: 5) {
                     if note.edited { Text("Editada") }
                     Text(note.date, style: .date)
@@ -96,12 +127,18 @@ struct VaultTimeline: View {
         }
         .contentShape(Rectangle())
         .onTapGesture {
-            guard var selected = selection else { return }
+            guard var selected = selection else {
+                if note.attachment != nil { show(.open(note)) }
+                return
+            }
             if !selected.insert(note.id).inserted { selected.remove(note.id) }
             selection = selected
         }
         .contextMenu {
             if selection == nil {
+                if note.attachment != nil {
+                    Button { show(.open(note)) } label: { Label("Abrir", systemImage: "doc") }
+                }
                 Button { editing = note; draft = note.text; issue = nil } label: {
                     Label("Editar", systemImage: "pencil")
                 }.disabled(!draft.isEmpty || editing != nil)
@@ -125,9 +162,19 @@ struct VaultTimeline: View {
                 }.font(.subheadline)
             }
             HStack(alignment: .bottom, spacing: 10) {
-                Button { unavailable = true } label: {
+                Button { choosing = true } label: {
                     Image(systemName: "plus").frame(width: 40, height: 44)
-                }.accessibilityLabel("Adicionar ficheiro")
+                }
+                .accessibilityLabel("Adicionar ficheiro")
+                .accessibilityIdentifier("vault.attach")
+                .disabled(editing != nil)
+                .confirmationDialog("Adicionar ao cofre", isPresented: $choosing, titleVisibility: .visible) {
+                    Button("Tirar fotografia") { picker = .init(source: .camera) }
+                    Button("Escolher da fototeca") { picker = .init(source: .library) }
+                    Button("Colar imagem") { picker = .init(source: .paste) }
+                    Button("Escolher ficheiro") { picker = .init(source: .document) }
+                    Button("Cancelar", role: .cancel) {}
+                }
                 Group {
                     if #available(iOS 16, *) {
                         TextField("Nota", text: $draft, axis: .vertical).lineLimit(1...7)
@@ -143,11 +190,18 @@ struct VaultTimeline: View {
                     Image(systemName: editing == nil ? "arrow.up.circle.fill" : "checkmark.circle.fill")
                         .font(.system(size: 34)).frame(width: 44, height: 44)
                 }
-                .disabled(!Note.accepts(draft))
+                .disabled(!Note.accepts(draft) && !(draft.isEmpty && editing?.attachment != nil))
                 .accessibilityIdentifier("vault.saveNote")
                 .accessibilityLabel("Guardar nota")
             }
         }.padding(.horizontal, 12).padding(.vertical, 8)
+    }
+
+    private func show(_ action: VaultFileRequest.Action) {
+        guard !saving, phase == .active, let session, fileSheet == nil,
+              session.scope.owner == profile.slotID, (try? session.scope.check()) != nil else { return }
+        fileSheet = VaultFileRequest(action: action, vault: session.header.id, version: session.document.version,
+                                     view: session.scope.view)
     }
 
     private func change(_ update: PersonalVault.Mutation) {

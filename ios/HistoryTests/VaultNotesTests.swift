@@ -10,6 +10,34 @@ final class VaultNotesTests: XCTestCase {
         XCTAssertTrue(PersonalVault.Plan.free.canCreate(existing: 0))
         XCTAssertFalse(PersonalVault.Plan.free.canCreate(existing: 1))
         XCTAssertTrue(PersonalVault.Plan.plus.canCreate(existing: 1))
+        XCTAssertNoThrow(try PersonalVault.Plan.free.checkAddition(primary: true, accountFiles: 4, file: true))
+        XCTAssertThrowsError(try PersonalVault.Plan.free.checkAddition(primary: true, accountFiles: 5, file: true))
+        XCTAssertNoThrow(try PersonalVault.Plan.free.checkAddition(primary: true, accountFiles: 6, file: false))
+        XCTAssertThrowsError(try PersonalVault.Plan.free.checkAddition(primary: false, accountFiles: 0, file: false))
+        XCTAssertNoThrow(try PersonalVault.Plan.plus.checkAddition(primary: false, accountFiles: 5, file: true))
+    }
+
+    func testOpeningEditingAndClearingFilesPreservesTheOtherVault() throws {
+        let owner = UUID()
+        var doc = PersonalVault.Document(owner: owner, vault: UUID())
+        var other = PersonalVault.Document(owner: owner, vault: UUID())
+        let asset = PersonalVault.Attachment(name: "exemplo.jpg", image: true, size: 32)
+        let note = try doc.attach(asset, caption: "", key: Data(repeating: 1, count: 32))
+        let second = try other.attach(asset, caption: "Olá", key: Data(repeating: 2, count: 32))
+        XCTAssertThrowsError(try other.key(for: note))
+        XCTAssertThrowsError(try doc.key(for: second))
+        let encoded = try JSONEncoder().encode(doc)
+        var restored = try JSONDecoder().decode(PersonalVault.Document.self, from: encoded)
+        XCTAssertTrue(restored.matches(owner: owner, id: doc.vault))
+        try restored.apply(.save(note, "Legenda"))
+        XCTAssertThrowsError(try restored.key(for: note))
+        XCTAssertEqual(try restored.key(for: restored.notes[0]), Data(repeating: 1, count: 32))
+        try restored.apply(.delete(restored.notes))
+        XCTAssertThrowsError(try restored.key(for: note))
+        XCTAssertNil(restored.fileKeys)
+        XCTAssertEqual(try other.key(for: second), Data(repeating: 2, count: 32))
+        XCTAssertFalse(PersonalVault.Attachment(name: "../a", image: false, size: 1).valid)
+        XCTAssertFalse(PersonalVault.Attachment(name: "a", image: false, size: 8_388_609).valid)
     }
 
     func testRestartAndStaleSelectionsAcrossVaults() throws {
@@ -136,6 +164,33 @@ final class VaultNotesTests: XCTestCase {
         XCTAssertEqual(opened.document.notes, session.document.notes)
         let reopenedOther = try await resumed.open(access, header: other.header, authority: grant)
         XCTAssertTrue(reopenedOther.document.notes.isEmpty)
+        let payload = Data("Anexo de teste".utf8)
+        let item = XauPickedAttachment(name: "exemplo.txt", kind: "file", data: payload, preview: nil)
+        let added = try await resumed.addFile(opened, picked: item, caption: "Legenda")
+        let file = try XCTUnwrap(added.document.notes.last)
+        let path = files[0].appendingPathExtension(file.id.uuidString)
+        defer { try? FileManager.default.removeItem(at: path) }
+        XCTAssertNil(try Data(contentsOf: path).range(of: payload))
+        let latest = try await resumed.open(access, header: changed.header, pin: nextPIN)
+        let bytes = try await resumed.readFile(latest, note: file)
+        XCTAssertEqual(bytes, payload)
+        do {
+            _ = try await resumed.readFile(reopenedOther, note: file)
+            XCTFail("Accepted an attachment from another vault")
+        } catch PersonalVault.Failure.stale {}
+        do {
+            _ = try await resumed.mutate(opened, .delete(opened.document.notes))
+            XCTFail("Cleared after the selection changed")
+        } catch PersonalVault.Failure.stale {}
+        let cleared = try await resumed.mutate(latest, .delete(latest.document.notes))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: path.path))
+        XCTAssertEqual(cleared.header, changed.header)
+        do {
+            _ = try await resumed.readFile(latest, note: file)
+            XCTFail("Read a file after clearing")
+        } catch PersonalVault.Failure.stale {}
+        let afterClear = try await resumed.open(access, header: changed.header, pin: nextPIN)
+        XCTAssertTrue(afterClear.document.notes.isEmpty)
         profile.lock()
         do {
             _ = try await resumed.mutate(opened, .delete(opened.document.notes))
