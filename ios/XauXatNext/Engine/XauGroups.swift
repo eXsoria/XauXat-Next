@@ -36,6 +36,8 @@ final class XauGroups: ObservableObject {
     private var messagePermit = ProfilePermit()
     private var forwardingPermit: PairedConversation.ForwardPermit?
     private(set) lazy var vaults = XauSharedVaults(groups: self)
+    let files = XauCatalogueFiles()
+    var filesEnabled: Bool { access?.fileTransfersEnabled == true }
     private var readers: [XauCatalogueQueue: Task<Void, Never>] = [:]
     private var senders: [XauCatalogueQueue: Task<Void, Never>] = [:]
     private var requested = Set<XauCatalogueQueue>()
@@ -48,6 +50,7 @@ final class XauGroups: ObservableObject {
     }
 
     func lock() {
+        files.cancel()
         forwardingPermit?.revoke()
         forwardingPermit = nil
         vaults.lock()
@@ -285,6 +288,7 @@ final class XauGroups: ObservableObject {
 
     func deselect(_ ticket: UUID? = nil) {
         if let ticket, ticket != selectionTicket { return }
+        if let selected { files.cancel(.group(selected)) }
         inviteTimer?.cancel()
         inviteTimer = nil
         inviteExpiry = nil
@@ -661,6 +665,48 @@ final class XauGroups: ObservableObject {
         guard wire.utf8.count <= 12_000 else { throw XauCodeError.tooLarge }
         try await change(GroupCommand(op: "group_post", id: request.destination, name: name, text: wire),
                          as: request.owner, code: (request, permit))
+    }
+
+    func acceptsFiles(_ route: GroupPrivacy.Route, session: UUID) -> Bool {
+        foreground && !failed && filesEnabled && selectionTicket == session && selected == route.room &&
+        authorized(route) && room(route.room)?.phase.canReadFiles == true
+    }
+
+    func upload(_ file: XauPickedAttachment, caption: String, to route: GroupPrivacy.Route,
+                session: UUID, profile: XauProfile) async throws {
+        guard !busy, profile.slotID == route.owner, let name = profile.name, let engine = catalogue,
+              acceptsFiles(route, session: session), room(route.room)?.writable == true else {
+            throw PairedFailure.closed
+        }
+        guard connected else { throw PairedFailure.network }
+        busy = true
+        defer { if catalogue === engine { busy = false } }
+        let queue = XauCatalogueQueue.group(route.room)
+        let permit = messagePermit
+        do {
+            try await files.send(file, caption: caption, to: queue, as: name, engine: engine) { try permit.check() }
+        } catch {
+            if catalogue === engine, (error as? PairedFailure) == .uncertain { failed = true }
+            throw error
+        }
+        // The local outbox has committed. A delayed or failed refresh must
+        // never cause an item in the batch to be submitted a second time.
+        guard catalogue === engine, foreground else { return }
+        flush(queue)
+        do { try await update(engine) }
+        catch { if catalogue === engine { failed = true } }
+    }
+
+    func download(_ target: GroupResponse.MessageTarget) async throws -> Data {
+        guard !busy, filesEnabled, let engine = catalogue, let row = message(target),
+              room(target.room)?.phase.canReadFiles == true, row.file?.available == true else {
+            throw PairedFailure.refused
+        }
+        let permit = messagePermit
+        let data = try await files.receive(row, in: .group(target.room), engine: engine) { try permit.check() }
+        guard catalogue === engine, room(target.room)?.phase.canReadFiles == true,
+              message(target)?.file?.available == true else { throw PairedFailure.closed }
+        return data
     }
 
     func post(_ text: String, to id: String, profile: XauProfile,
