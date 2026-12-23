@@ -22,9 +22,12 @@ struct GroupCommand: Encodable, Sendable {
     var sourceGroup: String?
     var direction: String?
     var expiresAt: Int64?
+    var contacts: [Int64]?
+    var batch: String?
 
     private enum CodingKeys: String, CodingKey {
         case op, id, name, contact, role, token, text, through, action, expected, member, row, emoji
+        case contacts, batch
         case ownerName = "owner_name"
         case shortDescription = "short_description"
         case welcome
@@ -308,6 +311,8 @@ enum GroupResponse {
         let canPost: Bool
         let canInvite: Bool
         let cleanupPending: Bool?
+        var queuedInvites: Int?
+        var hasBatch: Bool { (queuedInvites ?? 0) > 0 && !departing }
         var postingRestricted: Bool?
         var unread: Int { phase == .unavailable ? 0 : max(0, unreadCount ?? 0) }
         var lastDate: Date? { lastMs.map { Date(timeIntervalSince1970: Double($0) / 1000) } }
