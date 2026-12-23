@@ -3,6 +3,45 @@ import XCTest
 @testable import XauXatNext
 
 final class GroupModelTests: XCTestCase {
+    func testInviteBatchScopeAndRetryDoNotStartAnotherInvitation() throws {
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        let raw = """
+        {"remaining":3,"queued_count":2,"batch":"B","role":"observer","expires_at":3000,
+         "states":["member","ready","retry"],"members":["P",null,"R"]}
+        """
+        let view = try decoder.decode(GroupInvitePlan.self, from: Data(raw.utf8)).validated(count: 3)
+        XCTAssertThrowsError(try view.validated(count: 2))
+        let room = try decoder.decode(GroupResponse.Room.self, from: Data("""
+        {"id":"G","phase":"offering","can_invite":false,"can_post":false,"queued_invites":3}
+        """.utf8))
+        let now = Date(timeIntervalSince1970: 1000)
+        XCTAssertNil(view.dispatch(room: room, index: 0, now: now))
+        let request = try XCTUnwrap(view.dispatch(room: room, index: 1, now: now))
+        XCTAssertEqual(request.batch, "B")
+        XCTAssertEqual(request.role, "observer")
+        XCTAssertEqual(request.expiresAt, 3000)
+        XCTAssertNil(view.dispatch(room: room, index: 1, now: now.addingTimeInterval(2000)))
+        XCTAssertNil(view.dispatch(room: room, index: 2, now: now))
+        let guest = try decoder.decode(GroupResponse.Member.self, from: Data("""
+        {"id":"R","role":"observer","phase":"offering","is_me":false,"is_creator":false,
+         "can_revoke":true,"invite_expires_at":1800}
+        """.utf8))
+        let retry = try XCTUnwrap(view.dispatch(room: room, index: 2, reserved: guest, now: now))
+        XCTAssertEqual(retry.member, "R")
+        XCTAssertEqual(retry.expiresAt, 1800)
+        XCTAssertNil(retry.batch)
+        let selected = GroupInvitation.Selection(account: UUID(), session: UUID(), room: "G", title: "Grupo",
+                                                   role: .member, pending: nil, expiresAt: nil)
+        XCTAssertThrowsError(try view.authorize(selected, indexes: [1]))
+        let fresh = try decoder.decode(GroupInvitePlan.self, from: Data("""
+        {"remaining":2,"queued_count":0,"states":["eligible","eligible","member"],"members":[null,null,"P"]}
+        """.utf8))
+        XCTAssertEqual(try fresh.authorize(selected, indexes: [1, 0]).op, "group_invite_batch")
+        XCTAssertThrowsError(try fresh.authorize(selected, indexes: [1, 1]))
+        XCTAssertThrowsError(try fresh.authorize(selected, indexes: [2, 1]))
+    }
+
     func testForwardsBindTheSourceWithoutCarryingItsAuthorOrQuote() throws {
         let decoder = JSONDecoder()
         decoder.keyDecodingStrategy = .convertFromSnakeCase

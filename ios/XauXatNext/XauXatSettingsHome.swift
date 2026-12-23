@@ -88,6 +88,13 @@ struct XauXatSettingsHome: View {
                 XauXatSettingsRow(palette: palette, symbol: "bell", title: "Notificações")
             }
             .accessibilityIdentifier("account.notifications")
+            if let owner = account.slotID {
+                NavigationLink { XauCallSettings(owner: owner) } label: {
+                    XauXatSettingsRow(palette: palette, symbol: "phone", title: "Chamadas")
+                }
+                .id(owner)
+                .accessibilityIdentifier("account.calls")
+            }
             NavigationLink { XauXatAppearanceView(selection: $theme) } label: {
                 XauXatSettingsRow(palette: palette, symbol: "paintpalette",
                                   title: "Aspeto", showSeparator: false)

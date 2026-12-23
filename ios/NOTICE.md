@@ -2,9 +2,13 @@
 
 O código do XauXat Next está sob a [GNU Affero General Public License, versão 3](../LICENSE) (`AGPL-3.0-only`). As adaptações da interface conservam os direitos dos autores do XauXat e do SimpleX Chat e a [licença de origem](LICENSE.reference). Mantêm-se os avisos e as licenças de cada componente de terceiros.
 
+O tema das conversas diretas adapta em 23 de dezembro de 2026 [ChatWallpaperEditorSheet](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/apps/ios/Shared/Views/Chat/ChatInfoView.swift#L1174), [ThemeModeEditor](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/apps/ios/Shared/Views/Helpers/ThemeModeEditor.swift) e [ChatWallpaper](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/apps/ios/Shared/Views/Helpers/ChatWallpaper.swift) da 370. Direitos de Avently e dos autores do XauXat e do SimpleX Chat, copyright © 2024 SimpleX Chat, [AGPLv3](LICENSE.reference). A gravação cifrada por perfil e conversa é do Next.
+
 ## Interface e extensão de partilha
 
 O perfil de disfarce de 23 de dezembro de 2026 segue a seleção por PIN e o ecrã de [PrivacySettings da 370](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/apps/ios/Shared/Views/UserSettings/PrivacySettings.swift), sob [AGPLv3](LICENSE.reference). Direitos dos autores do SimpleX Chat e do XauXat. O registo V3 dos perfis no Porta‑chaves pertence ao Next.
+
+O seletor «Enviar confirmações» de 23 de dezembro de 2026 adapta [SendReceipts e ChatInfoView da 370](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/apps/ios/Shared/Views/Chat/ChatInfoView.swift#L605-L626), direitos dos autores do XauXat e do SimpleX Chat, [AGPLv3](LICENSE.reference). A alteração local é aplicada pelo motor próprio do Next.
 
 A [alteração do PIN](Privacy.md#alterar-pin) adapta em 23 de dezembro de 2026 a confirmação do PIN atual de [PrivacySettings](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/apps/ios/Shared/Views/UserSettings/PrivacySettings.swift#L988-L997) e a escolha e confirmação de [SetAppPasscodeView](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/apps/ios/Shared/Views/LocalAuth/SetAppPasscodeView.swift) da 370. Evgeny, copyright © 2023 SimpleX Chat e direitos dos autores do XauXat, [AGPLv3](LICENSE.reference). O formato do perfil e a autorização biométrica são do Next.
 
@@ -138,6 +142,8 @@ O tratamento de hiperligações nas conversas e nos grupos de 23 de dezembro de 
 
 ## Outras revisões da interface
 
+A seleção de vários contactos e do papel comum adapta [AddGroupMembersView da 370](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/apps/ios/Shared/Views/Chat/Group/AddGroupMembersView.swift) em 23 de dezembro de 2026. Direitos dos autores do XauXat e do SimpleX Chat, [AGPLv3](LICENSE.reference). A fila de autorizações individuais e a retoma são do Next.
+
 O [trabalho de integração ecf631b](https://github.com/eXsoria/XauXat-Next/tree/ecf631b33a845dc096e02b3702c7c918b10a4ea4/ios) inclui outras adaptações de 21 de dezembro de 2026. Confirmar quais entram na revisão de cada build.
 
 - O editor local de avatar deriva de `Shared/Views/Helpers/XauXatAvatarEditor.swift`. Os [controlos de gravação](https://github.com/eXsoria/XauXat-Next/blob/ecf631b33a845dc096e02b3702c7c918b10a4ea4/ios/Media.md) adaptam `VoiceRecordingControls.swift` e `VoiceRecordingInteraction.swift` de `Shared/Views/Chat/ComposeMessage` sem o motor de origem.
@@ -169,6 +175,19 @@ A verificação da ligação de 23 de dezembro de 2026 segue a página de [liga�
 ## Dependências e distribuição
 
 O [pacote TorRuntime](Tor.md) tem [avisos próprios](XauXatNext/TorNotices.txt) para iCepa, Tor, libevent e OpenSSL. Para cada build, verificar as versões ligadas, incluir os avisos aplicáveis às dependências nativas e Rust e validar a [disponibilização das fontes](../docs/LICENCAS.md#3-fontes-públicas-por-build).
+
+### Chamadas de áudio
+
+O serviço de 23 de dezembro de 2026 adapta a negociação do [WebRTCClient da 370](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/apps/ios/Shared/Views/Call/WebRTCClient.swift), sob [AGPLv3](LICENSE.reference). Direitos dos autores do SimpleX Chat e do XauXat. O Next só admite relays TURN e áudio.
+
+A interface da chamada adapta os controlos de [IncomingCallView e ActiveCallView da 370](https://github.com/eXsoria/XauXat/tree/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/apps/ios/Shared/Views/Call) em 23 de dezembro de 2026. Direitos dos autores do SimpleX Chat e do XauXat, [AGPLv3](LICENSE.reference). A confirmação, a ligação à conta e a coordenação da conversa com o serviço de áudio são do Next.
+
+As Definições de 23 de dezembro de 2026 adaptam [CallSettings](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/apps/ios/Shared/Views/UserSettings/CallSettings.swift) e [RTCServers](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/apps/ios/Shared/Views/UserSettings/RTCServers.swift) do XauXat 370, Evgeny, copyright © 2022 SimpleX Chat e direitos dos autores do XauXat, [AGPLv3](LICENSE.reference). O Next guarda a escolha de servidores TURN no Porta‑chaves de cada perfil.
+
+O alvo da app usa os pacotes Swift da versão 370, fixados por revisão. Os avisos acompanham a aplicação.
+
+- [WebRTC M110](https://github.com/simplex-chat/WebRTC/tree/34bedc50f9c58dccf4967ea59c7e6a47d620803b), [licença do binário](XauXatNext/WebRTC-LICENSE.txt) e [licença do pacote](XauXatNext/WebRTCPackage-LICENSE.txt), BSD de três cláusulas.
+- [LZString](https://github.com/Ibrahimhass/lzstring-swift/tree/7f62f21de5b18582a950e1753b775cc614722407), [WTFPL v2](XauXatNext/LZString-LICENSE.txt). A leitura em XauCallWire limita a expansão de dados recebidos.
 
 ### Motor Rust no iPhone
 

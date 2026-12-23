@@ -1,6 +1,8 @@
 """One local archive only. Never pass the notification URI to Xcode or log it."""
 import base64
 from contextlib import nullcontext
+import ipaddress
+import json
 import os
 from pathlib import Path
 import plistlib
@@ -10,7 +12,7 @@ import sys
 import tempfile
 
 sys.dont_write_bytecode = True
-from check_ios_access import PUSH_ADDRESS as ADDRESS, check_alias, check_onion, check_pin, require
+from check_ios_access import PUSH_ADDRESS as ADDRESS, check_alias, check_onion, check_pin, read, require
 
 SERVER = "XAUXAT_NTF_SERVER"
 ENVIRONMENT = "XAUXAT_PUSH_ENVIRONMENT"
@@ -26,6 +28,37 @@ SERVICE_ID = "XAUXAT_NSE_ID"
 SERVICE_PRODUCT = "XAU_NSE_PRODUCT"
 SHARE_TEMPLATE = Path(__file__).resolve().parents[1] / "ios" / "Share-Info.plist"
 APP_TEMPLATE = SHARE_TEMPLATE.with_name("App-Info.plist")
+CALL_INPUT = "XAUXAT_CALL_RELAYS_FILE"
+CALL_KEY = "XauXatCallRelaysBase64"
+
+
+def call_relays(path):
+    """Signed app only. Keep the source path and JSON out of Xcode arguments."""
+    source = Path(path)
+    require(source.is_absolute() and not source.resolve().is_relative_to(APP_TEMPLATE.parents[1]))
+    entries = read(source, 16_384)
+    require(isinstance(entries, list) and 1 <= len(entries) <= 8)
+    seen = set()
+    for item in entries:
+        require(isinstance(item, dict) and set(item) == {"urls", "username", "credential"})
+        for field in ("username", "credential"):
+            value = item[field]
+            require(isinstance(value, str) and re.fullmatch(r"[!-~]{1,512}", value))
+        require(isinstance(item["urls"], list) and 1 <= len(item["urls"]) <= 4)
+        for url in item["urls"]:
+            require(isinstance(url, str) and url.lower() not in seen and len(url) <= 320)
+            match = re.fullmatch(r"turns?:([A-Za-z0-9.-]+):([0-9]{1,5})(?:[?]transport=(?:tcp|udp))?", url)
+            require(match and 1 <= int(match[2]) <= 65535)
+            host = match[1].lower()
+            check_alias(host)
+            require(not host.endswith(".local"))
+            if re.fullmatch(r"[0-9.]+", host):
+                address = ipaddress.IPv4Address(host)
+                require(address.is_global and not address.is_multicast and not address.is_reserved)
+            seen.add(url.lower())
+    encoded = base64.b64encode(json.dumps(entries, separators=(",", ":")).encode("ascii"))
+    require(len(encoded) <= 16_384)
+    return encoded.decode("ascii")
 
 
 def configuration(env):
@@ -33,6 +66,8 @@ def configuration(env):
         require(env.get(SERVER) and re.fullmatch(r"[A-Za-z0-9-]+(?:[.][A-Za-z0-9-]+)+", env[SERVICE_ID]))
     group = env.get(GROUP, "")
     values = {}
+    if env.get(CALL_INPUT):
+        values[CALL_KEY] = call_relays(env[CALL_INPUT])
     if group:
         require(len(group) <= 255 and re.fullmatch(r"group(?:[.][A-Za-z0-9][A-Za-z0-9-]*)+", group))
         values[GROUP_KEY] = group
@@ -73,7 +108,7 @@ def write(directory, name, values):
 
 def verify(bundle, expected, signed, env):
     info = plistlib.loads((bundle / "Info.plist").read_bytes())
-    for key in (ADDRESS, PROVIDER, GROUP_KEY):
+    for key in (ADDRESS, PROVIDER, GROUP_KEY, CALL_KEY):
         require((key in info) == (key in expected) and info.get(key) == expected.get(key))
     modes = info.get("UIBackgroundModes", [])
     require(isinstance(modes, list) and modes.count("remote-notification") == int(PROVIDER in expected))
@@ -139,7 +174,7 @@ def archive(path, command, env):
     info = configuration(env) if signed else {}
     service_id = env.get(SERVICE_ID) if signed else None
     clean = {k: v for k, v in env.items() if k not in
-             (SERVER, ENVIRONMENT, PLIST, RIGHTS, GROUP, SHARE_PLIST, SHARE_RIGHTS, SERVICE_ID, SERVICE_PRODUCT)}
+             (SERVER, ENVIRONMENT, PLIST, RIGHTS, GROUP, SHARE_PLIST, SHARE_RIGHTS, SERVICE_ID, SERVICE_PRODUCT, CALL_INPUT)}
     shared = {GROUP_KEY: info[GROUP_KEY]} if GROUP_KEY in info else {}
     # The target uses generated Info.plist by default. Override only its
     # iPhone Release inputs. No generated files in synchronized source groups.
@@ -185,6 +220,6 @@ if __name__ == "__main__":
                 check_service_id(os.environ[SERVICE_ID], os.environ.get("APP_ID"), os.environ.get("SHARE_ID"))
         else:
             archive(Path(sys.argv[1]), sys.argv[2:], os.environ)
-    except (OSError, ValueError, TypeError, IndexError, AttributeError,
+    except (OSError, ValueError, TypeError, IndexError, AttributeError, RecursionError,
             subprocess.CalledProcessError, plistlib.InvalidFileException):
-        sys.exit("Check the local archive, App Group, NTF configuration and APNs signing environment.")
+        sys.exit("Check the local archive, TURN file, App Group, NTF configuration and APNs signing environment.")

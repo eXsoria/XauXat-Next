@@ -92,8 +92,19 @@ final class PairedConversation: NSObject, ObservableObject {
     @Published private(set) var unreadCount = 0
     @Published private(set) var mute = ConversationMute.unavailable
     @Published private(set) var changingMute = false
+    private var themePermit = ProfilePermit()
     private(set) var bookmark = ConversationBookmark() {
-        willSet { if liveWriting != nil { pauseLive() } }
+        willSet {
+            themePermit.revoke()
+            themePermit = ProfilePermit()
+            if liveWriting != nil { pauseLive() }
+        }
+    }
+
+    func themeAccess(in session: ConversationBookmark) -> ConversationThemeStore.Access? {
+        guard messages(in: session) != nil, let owner = account, owner == profileSource?.slotID,
+              lockScope?.owner == owner, let identity = currentIdentity else { return nil }
+        return .init(owner: owner, identity: identity, permit: themePermit)
     }
     private var readMarker: ConversationReadMarker?
     @Published private var erasing: ConversationErasure.Pending?
@@ -1103,6 +1114,14 @@ final class PairedConversation: NSObject, ObservableObject {
         try await applyPreference(request, on: engine, publish: false)
     }
 
+    func saveReceipts(_ value: ContactReceipts.Choice, approved: ContactReceipts,
+                      in session: ConversationBookmark) async throws {
+        guard !Task.isCancelled, !busy, let engine, let view = verificationView(in: session),
+              !view.contactDeleted else { throw PairedFailure.closed }
+        let request = try approved.request(value, current: view.deliveryReceipts)
+        try await applyPreference(request, on: engine, publish: false)
+    }
+
     private func applyPreference(_ request: [String: String], on engine: PairedEngine, publish: Bool) async throws {
         let permit = ProfilePermit()
         preferencesPermit = permit
@@ -1729,6 +1748,7 @@ final class PairedConversation: NSObject, ObservableObject {
             try store.discardForDeletedContact()
         }
         try await ConversationReadMarker.discardForDeletedContact(identity)
+        try await ConversationThemeStore.shared.discard(owner: scope.owner, identity: identity)
         guard await ConversationMuteStore.shared.remove(scope) else { throw PairedFailure.unavailable }
         try await ConversationLockStore.shared.discardForDeletedContact(scope)
     }

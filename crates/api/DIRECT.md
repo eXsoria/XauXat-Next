@@ -37,6 +37,7 @@ O pedido `ntf_notice` recebe os textos `nonce` e `message` de `notificationData`
 | local_alias | expected e alias | Compara o nome local anterior e grava o novo sem rede. A string vazia remove o nome local |
 | publish_name | expected, name e image opcional | Após confirmação, guarda a mudança do nome da conta preservando a fotografia já partilhada |
 | contact_preferences | nome, fotografia partilhada e escolhas conforme [preferências](#preferências-por-contacto--57) | Guarda as escolhas deste contacto e prepara a atualização do perfil se necessário |
+| delivery_receipts | `expected` e `choice` conforme [recibos](#recibos-de-entrega-por-contacto) | Define localmente se este contacto recebe recibos de entrega |
 | call_invite | | Inicia um convite de áudio neste contacto |
 | call_offer | id, rtc_session, rtc_ice_candidates | Aceita um convite recebido após confirmação explícita |
 | call_answer | id, rtc_session, rtc_ice_candidates | Responde à oferta no aparelho de quem iniciou |
@@ -138,6 +139,16 @@ O exemplo assume que o perfil não tinha fotografia. Quando tiver, incluir em `i
 Zero confirma a gravação local. Se mudou uma autorização efetiva, a atualização completa `x.info` fica na fila na mesma transação. Chamar `flush` e atualizar a captura após guardar. Uma troca de `default` por `yes` com autorização equivalente fica registada sem notificação redundante. Em erro, voltar a ler a captura e confirmar a sessão antes de tentar outra vez. Ver [regras do motor e teste](CONTACT.md#preferências-negociadas-por-contacto).
 
 Usar `voice.for_user` para oferecer gravação e reencaminhamento de notas de voz. O motor valida a autorização antes de reservar blocos e ao guardar a mensagem. Mostrar `calls` como permissão de chamadas.
+
+### Recibos de entrega por contacto
+
+Numa ligação direta ativa, `snapshot.delivery_receipts` inclui a escolha guardada (`choice`) e o valor efetivo (`enabled`). O estado inicial e o dos registos antigos é `{"choice":"default","enabled":true}`. Esta versão usa o [valor inicial da 370 para conversas diretas](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/apps/ios/SimpleXChat/ChatTypes.swift#L69-L73). As opções explícitas são `yes` e `no`.
+
+Enviar, por exemplo, `{"op":"delivery_receipts","expected":"default","choice":"no"}` com a escolha anteriormente apresentada em `expected`. O motor rejeita uma escolha desatualizada ou campos adicionais. Zero confirma a escrita local no registo cifrado do contacto. Voltar a ler a captura. Dispensa `flush`, publicação do perfil e acesso à rede.
+
+A opção controla a emissão de recibos nas próximas receções válidas de [mensagem nova, convite de grupo ou convite de chamada](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/src/Simplex/Chat/Protocol.hs#L1338-L1344). Nos anexos diz respeito ao anúncio do ficheiro. Os recibos já preparados conservam a ordem na fila. Voltar a ativar a opção não gera recibos retroativos, mesmo se o contacto repetir o evento numa nova transmissão. A opção não altera os ACK ao servidor SMP, a receção de recibos do contacto ou as preferências dos membros num grupo.
+
+No envio, `state=5` indica aceitação pelo servidor e `state=6` confirma a entrega ao motor do destinatário. A leitura é um estado distinto. Um recibo de convite não autoriza entrar num grupo nem atender uma chamada.
 
 ### Sinalização de áudio · #35
 
