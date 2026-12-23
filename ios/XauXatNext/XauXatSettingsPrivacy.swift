@@ -26,10 +26,7 @@ struct XauSettingsPrivacy: View {
                     XauXatSettingsRow(palette: palette, symbol: "archivebox", title: "Conversas arquivadas")
                 }
                 .accessibilityIdentifier("xauxat.settings.archive")
-                Button { unavailable = true } label: {
-                    XauXatSettingsRow(palette: palette, symbol: "number", title: "PIN dos grupos arquivados")
-                }
-                .accessibilityIdentifier("xauxat.settings.archivePIN")
+                XauGroupArchiveSetting(groups: directory.groups)
                 if XauShareInbox.isConfigured, directory.access != nil {
                     NavigationLink { XauShareSettings(shares: directory.shares) } label: {
                         XauXatSettingsRow(palette: palette, symbol: "square.and.arrow.down",

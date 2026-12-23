@@ -3,6 +3,35 @@ import XCTest
 @testable import XauXatNext
 
 final class GroupModelTests: XCTestCase {
+    func testReactionsUseGroupTotalsAndRefuseStaleActions() throws {
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        func row(mine: Bool, pending: Bool = false, allowed: Bool = true, count: Int = 4) throws -> GroupResponse.Row {
+            let json = """
+            {"id":"R","author":"A","text":"Olá","outgoing":false,"edited":false,"deleted":false,
+             "can_react":\(allowed),"reaction_pending":\(pending),"reactions":[
+             {"emoji":"❤️","total":\(count),"mine":\(mine),"peer":true},
+             {"emoji":"🚀","total":1,"mine":true,"peer":false},{"emoji":"👍","total":1,"mine":true,"peer":false}]}
+            """
+            return try decoder.decode(GroupResponse.Row.self, from: Data(json.utf8))
+        }
+        let first = try row(mine: false), second = try row(mine: true)
+        let target = GroupResponse.MessageTarget(account: UUID(), room: "G", session: UUID(), row: first)
+        let add = try target.reaction(.heart, live: first)
+        let request = try JSONSerialization.jsonObject(with: JSONEncoder().encode(add)) as? [String:String]
+        XCTAssertEqual(request, ["op":"group_react", "id":"G", "row":"R", "expected":"Olá",
+                                 "emoji":"❤", "action":"add"])
+        XCTAssertThrowsError(try target.reaction(.heart, live: second))
+        XCTAssertThrowsError(try target.reaction(.heart, live: row(mine: false, pending: true)))
+        XCTAssertThrowsError(try target.reaction(.heart, live: row(mine: false, allowed: false)))
+        let list = GroupResponse.ReactionList(second)
+        XCTAssertTrue(list.choices.isEmpty)
+        XCTAssertEqual(list.badges.first?.count, 4)
+        XCTAssertEqual(list.action(.heart), "remove")
+        XCTAssertNil(list.action(.down))
+        XCTAssertTrue(try GroupResponse.ReactionList(row(mine: true, count: 1)).badges.isEmpty)
+    }
+
     func testReplyUsesConfirmedSourceAndHidesUnavailableQuotes() throws {
         let decoder = JSONDecoder()
         decoder.keyDecodingStrategy = .convertFromSnakeCase

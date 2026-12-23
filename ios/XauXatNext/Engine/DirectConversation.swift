@@ -23,7 +23,8 @@ extension XauHistory.Message {
 
     var status: String {
         if markedDeleted { return deletePending ? "A enviar marcação…" : "Marcada como eliminada" }
-        if editPending { return "A enviar edição…" }
+        if liveFinishing { return "A concluir…" }
+        if editPending { return live ? "A atualizar…" : "A enviar edição…" }
         switch state {
         case .received: return "Recebida"
         case .queued: return "Pendente no iPhone"

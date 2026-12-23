@@ -42,16 +42,17 @@ struct ConversationAttachment: Codable, Equatable, Sendable {
     var allow_save: Bool?
     var open_count: Int?
     var prepared: Bool?
+    var code_lock: String?
 
     var single: XauSingleMode? { mode.flatMap(XauSingleMode.init(rawValue:)) }
     var restricted: Bool {
-        if mode != nil || allow_save == true || (open_count ?? 0) != 0 { return true }
+        if code_lock != nil || mode != nil || allow_save == true || (open_count ?? 0) != 0 { return true }
         let lower = name.lowercased()
         return ["xauxat-voice-once-", "xauxat-otv-ns-", "xauxat-otv-as-"].contains { lower.hasPrefix($0) }
     }
 
     var supported: Bool {
-        guard size > 0, size <= UInt64(XauPickedAttachment.maxBytes),
+        guard code_lock == nil, size > 0, size <= UInt64(XauPickedAttachment.maxBytes),
               !["", ".", ".."].contains(name.trimmingCharacters(in: .whitespacesAndNewlines)),
               name.utf8.count <= 255, !name.contains(where: { "/\\:".contains($0) }),
               name.rangeOfCharacter(from: .controlCharacters) == nil else { return false }
@@ -66,6 +67,7 @@ struct ConversationAttachment: Codable, Equatable, Sendable {
     var available: Bool { ready && !cancelled && supported && !restricted }
 
     func canPresent(_ id: XauHistory.Message.RowID) -> Bool {
+        guard code_lock == nil else { return false }
         guard restricted else { return available }
         return !id.outgoing && ready && !cancelled && supported && open_count == 0 &&
             single?.permits(kind: kind, saving: allow_save == true) == true
