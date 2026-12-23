@@ -18,6 +18,8 @@ final class XauShareInboxTests: XCTestCase {
         XCTAssertThrowsError(try XauShareInbox.destination(in: root))
         let original = try activate(owner, key)
         let target = try XauShareInbox.destination(in: root)
+        let damaged = target.file(UUID())
+        try Data().write(to: damaged)
         original.revoke()
         let item = XauSharedItem(kind: .file, name: "example.txt",
                                  data: Data("synthetic private file".utf8), comment: "test")
@@ -40,6 +42,7 @@ final class XauShareInboxTests: XCTestCase {
         XCTAssertThrowsError(try other.deactivate())
         XCTAssertThrowsError(try active.consume(item.id))
         XCTAssertEqual(try active.next(), item)
+        try manager.removeItem(at: damaged)
         let receipt = try active.consume(item.id)
         XCTAssertEqual(receipt, item)
         XCTAssertThrowsError(try active.consume(item.id))
