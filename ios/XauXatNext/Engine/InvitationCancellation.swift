@@ -11,7 +11,7 @@ struct InvitationCancellation: Identifiable, Sendable {
     let choice: Choice
 
     func accepts(_ snapshot: PairedSnapshot?) -> Bool {
-        guard let snapshot, snapshot.phase != .active else { return false }
+        guard let snapshot, !snapshot.phase.hasHistory else { return false }
         switch choice {
         case .cancel: return snapshot.revocationPending == nil
         case .retry, .forget: return snapshot.revocationPending == true

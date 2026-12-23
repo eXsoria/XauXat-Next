@@ -133,7 +133,7 @@ private struct XauThreadList: View {
 
     private func needsRelay(_ chat: PairedConversation) -> Bool {
         guard chat.stage == .ready, let snapshot = chat.snapshot else { return false }
-        return snapshot.phase != .invalidated
+        return snapshot.phase.runsWorkers
     }
 
     private var relayIssue: Bool {
@@ -150,7 +150,7 @@ private struct XauThreadList: View {
 
     var body: some View {
         let visible = entries(page)
-        let eligible = visible.filter { $0.snapshot?.phase == .active }.map(\.subscriptionID)
+        let eligible = visible.filter { $0.snapshot?.phase.hasHistory == true }.map(\.subscriptionID)
         VStack(spacing: 0) {
             if page == .contacts { selectionBar(eligible) }
             Text(page.title)
@@ -325,7 +325,8 @@ private struct XauThreadList: View {
             guard let item = chat.snapshot else {
                 return query.isEmpty && [.missing, .unavailable, .uncertain].contains(chat.stage)
             }
-            if item.phase != .active { return page == .chats && query.isEmpty }
+            if !item.phase.hasHistory { return page == .chats && query.isEmpty }
+            if item.phase == .blocked && page != .chats { return false }
             return query.isEmpty || item.name.localizedCaseInsensitiveContains(query)
         }
         guard page == .contacts else { return matches }
@@ -336,7 +337,7 @@ private struct XauThreadList: View {
 
     @ViewBuilder private func row(_ chat: PairedConversation, in page: XauXatTab) -> some View {
         if let thread = chat.snapshot {
-            if thread.phase == .active {
+            if thread.phase.hasHistory {
                 let id = chat.subscriptionID
                 let label = XauXatChatRow(localNumber: chat.localNumber, snapshot: thread,
                                           unread: page == .chats ? chat.unreadCount : 0,
