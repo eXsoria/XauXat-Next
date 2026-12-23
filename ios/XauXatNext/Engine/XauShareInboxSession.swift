@@ -137,7 +137,7 @@ extension XauShareInbox {
                 }
                 for (file, _) in entries {
                     guard let id = UUID(uuidString: file.deletingPathExtension().lastPathComponent) else { continue }
-                    let data = try Store.read(file, limit: sealedLimit)
+                    guard let data = try? Store.read(file, limit: sealedLimit) else { continue }
                     // One damaged envelope must not hide valid later arrivals.
                     guard let item = try? open(data, id: id, using: key) else { continue }
                     let digest = SHA256.hash(data: data)
