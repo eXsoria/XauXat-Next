@@ -91,6 +91,8 @@ Em 23 de dezembro de 2026, a [comparação do código de segurança](XauXatNext/
 
 Em 23 de dezembro de 2026 a resposta a mensagens de grupo passou a reutilizar o gesto e a prévia das conversas diretas, adaptados de [ChatView da 0.0.1](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/apps/ios/Shared/Views/Chat/ChatView.swift) e FramedItemView. Direitos dos autores do XauXat e do SimpleX Chat, [AGPLv3](LICENSE.reference). O nome e o salto para a mensagem citada dependem do histórico local do grupo.
 
+O ecrã de preferências por contacto de 23 de dezembro de 2026 adapta a ordem, a apresentação das permissões e a confirmação de [ContactPreferencesView da 0.0.1](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/apps/ios/Shared/Views/Chat/ContactPreferencesView.swift). Direitos dos autores do XauXat e do SimpleX Chat, [AGPLv3](LICENSE.reference).
+
 ## Ecrãs da aplicação iOS
 
 As adaptações de 22 de dezembro de 2026 usam a mesma referência 141caa446 e os textos portugueses da build 368. Os ficheiros em Fixtures são auxiliares de teste e ficam fora da aplicação.

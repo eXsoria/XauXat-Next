@@ -158,6 +158,7 @@ struct PairedSnapshot: Sendable {
     let chatDeleted: Bool
     let contactDeleted: Bool
     let timedMessages: ConversationTimed.Policy?
+    private(set) var preferences: ContactPreferences?
 
     func listedInChats(locked: Bool) -> Bool {
         // A locked contact is absent from Contacts. Keep its only unlock
@@ -170,6 +171,7 @@ struct PairedSnapshot: Sendable {
         result.rows = []
         result.nameChanges = []
         result.verified = false
+        result.preferences = nil
         result.clearToken = nil
         result.deleteToken = nil
         result.contactToken = nil
@@ -234,6 +236,7 @@ struct PairedSnapshot: Sendable {
         let contact_token: String?
         let contact_deleted: Bool?
         let timed_messages: ConversationTimed.Policy?
+        let preferences: ContactPreferences?
         let name: String
         let local_alias: String?
         let profile_private: Bool?
@@ -291,6 +294,7 @@ struct PairedSnapshot: Sendable {
               raw.rows.count - received <= XauHistory.rowsPerDirection else { throw PairedFailure.invalid }
         phase = raw.phase
         timedMessages = raw.phase == .active ? raw.timed_messages : nil
+        preferences = raw.phase == .active ? raw.preferences : nil
         confirmationPending = raw.confirmation_pending
         revocationPending = raw.revocation_pending
         inviteExpired = raw.invite_expired == true
