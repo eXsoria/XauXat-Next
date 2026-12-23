@@ -8,7 +8,7 @@ Começar em paralelo por [#2](https://github.com/eXsoria/XauXat-Next/issues/2), 
 
 ## [M0 · Fundamentos e viabilidade](https://github.com/eXsoria/XauXat-Next/milestone/1)
 
-A prioridade de implementação é iOS. Manter a interface da build 368, validar o inventário e testar Tor em laboratório. Retomar o cliente Android numa fase posterior.
+A prioridade de implementação é iOS. Usar a [referência 370](PERCURSOS-370.md#relatório-por-ação) sobre o inventário da 368 e testar Tor em laboratório. Retomar o cliente Android numa fase posterior.
 
 | Issue | Entrega | Prioridade | Depende de | Cobertura |
 |---|---|---|---|---|

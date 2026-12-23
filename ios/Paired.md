@@ -33,6 +33,34 @@ A lista soma as mensagens recebidas após a última leitura local de cada conver
 
 Para validar P04 e P05 (#18, #15), receber duas mensagens numa conversa e outra numa segunda. Confirmar três no separador e os totais de cada linha. Abrir a primeira, chegar ao fim e voltar. Confirmar que resta uma após trancar e desbloquear. Na segunda, procurar uma mensagem antiga, receber outra e sair durante a pesquisa. Repetir com a conversa deslocada para cima. Confirmar que o contador só desaparece ao ver o fim da conversa fora da pesquisa. O teste automático [ConversationReadMarkerTests](HistoryTests/ConversationReadMarkerTests.swift) cobre o marcador, as direções, a reabertura e o isolamento.
 
+Como na abertura do ChatView da 0.0.1 (revisão b69f3e3b), ao entrar com mensagens por ler o histórico inclui a primeira recebida por ler, mesmo antes da última página. A posição de leitura manual tem precedência enquanto a conversa estiver desbloqueada. É apenas o identificador local da primeira mensagem visível e a respetiva direção. Perde-se ao trancar. O marcador de leitura no Keychain continua independente. A paginação da vista usa as linhas disponíveis na memória do motor e mantém o limite atual do histórico.
+
+Ensaiar com mais de 48 mensagens sintéticas. Tocar num resultado de pesquisa da primeira página, voltar à lista e reabrir a conversa. Confirmar que se vê o contexto da mensagem escolhida. Cancelar uma nova pesquisa sem escolher um resultado deve conservar a posição. Receber mais mensagens sem saltar para o fim, verificar o contador no botão de descida e tocar nesse botão. Confirmar que o fim visível limpa o contador. Os [testes da posição de leitura](HistoryTests/ConversationBookmarkTests.swift) cobrem páginas, direções, alterações ao histórico, geometria e bloqueio. Não simulam os gestos de um iPhone.
+
+## Editar mensagens de texto
+
+Em conversas individuais, manter premida uma mensagem própria e escolher **Editar**. O compositor mostra a mensagem original. A cruz cancela a edição e o visto confirma a alteração. O rascunho de uma nova mensagem fica separado e volta ao compositor quando a edição termina. Trancar a app descarta a edição em curso. Uma edição já guardada na fila sobrevive ao reinício.
+
+Como na 0.0.1, a janela de edição dura 24 horas desde a criação. O Next exige também que o servidor tenha aceite o original e que não exista outra edição por enviar dessa mensagem. Mensagens antigas sem data local de criação continuam legíveis e não ganham um prazo novo na atualização.
+
+O lápis identifica uma mensagem editada. **Informação → Histórico** mostra a versão atual e as anteriores disponíveis, da mais recente para a mais antiga. Se o motor tiver limitado o histórico, a app assinala a falta de versões. O estado **A enviar edição…** refere-se à alteração em curso. Após a aceitação pelo servidor, o estado de entrega volta a descrever a mensagem original. As edições não recebem um recibo próprio.
+
+Para verificar P04 e P05 (#19), deixar um rascunho, editar uma mensagem anterior e cancelar. Confirmar que o rascunho se manteve. Repetir sem rede, confirmar, trancar e reabrir. Voltar a ligar e verificar no outro iPhone a mesma linha atualizada, sem duplicação. Editar no sentido inverso e consultar o histórico nos dois aparelhos. Repetir na pesquisa e com uma mensagem recebida, que não deve oferecer **Editar**. Os [testes do compositor](HistoryTests/ConversationEditTests.swift) cobrem permissões, validade, reenvio após falha local e versões incompletas.
+
+## Responder com citação
+
+Manter premida uma mensagem de texto e escolher **Responder**. Também se pode deslizar uma mensagem recebida para a direita ou uma enviada para a esquerda. O texto já escrito fica no compositor. A cruz remove a citação e mantém o rascunho. A seleção desaparece ao trancar a app e ao iniciar uma edição. Se o original mudar enquanto se escreve, voltar a selecioná-lo para confirmar o novo conteúdo.
+
+O Next permite responder a mensagens recebidas e a mensagens próprias já aceites pelo servidor, sem edição pendente. Não oferece esta ação em envelopes protegidos por código. No histórico, a citação usa o texto local confirmado pelo motor para aquela versão. Se faltar o original ou a versão, aparece **Mensagem indisponível**. Tocar numa citação verificada abre a mensagem no contexto da conversa, mesmo que esteja numa página anterior. A hora só aparece nos balões e na ficha de informação quando existe uma data local.
+
+Para validar P04 e P05 (#19), escrever um rascunho e experimentar os dois gestos e o cancelamento. Verificar que deslizar na vertical continua a percorrer as mensagens. Enviar uma resposta em cada sentido, editar um original e confirmar que a citação preserva a versão anterior. Abrir a resposta pela pesquisa e tocar na citação. Confirmar o regresso à mensagem original. Trancar e reabrir com uma resposta por enviar e conferir que o rascunho não contém o texto citado. Os [testes da resposta](HistoryTests/ConversationReplyTests.swift) cobrem a direção do gesto, o comando, a versão, os limites da navegação e os estados do compositor.
+
+## Reagir numa conversa individual
+
+Manter premida uma mensagem de texto e escolher um emoji. O menu omite as reações próprias e desaparece ao atingir três. Tocar numa reação sob o balão para acompanhar o contacto ou retirar a própria reação. Manter o emoji premido para consultar os autores e tocar no nome do contacto para abrir a ficha. O número **2** aparece quando ambos usaram o mesmo emoji. Se a mensagem mudar durante a seleção, a app ignora o toque para evitar reagir ao texto errado. Voltar a abrir o menu na mensagem atualizada.
+
+Para validar P04 e P05 (#19), repetir nos dois sentidos com a 0.0.1. Experimentar um coração partilhado, chegar ao limite e retirar um emoji. Sem rede, confirmar que **A enviar reação…** impede outro toque na mesma mensagem. Trancar e reabrir, voltar a ligar e verificar uma única alteração, com o rascunho intacto. Os [testes de reações](HistoryTests/ConversationReactionTests.swift) cobrem permissões, direção, limites, duplicados e comandos atrasados.
+
 ## Vários contactos
 
 1. Com uma conversa ativa, ler um segundo convite privado. Verificar os dois contactos em Conversas e Contactos. A pesquisa por nome deve abrir a conversa escolhida.

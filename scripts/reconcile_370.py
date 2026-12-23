@@ -3,14 +3,12 @@
 import argparse
 import csv
 from pathlib import Path
-import re
 import subprocess
 import sys
 import tempfile
 
-DOCS = Path(__file__).resolve().parents[1] / "docs"
-OLD = "141caa446145ad76b45135fc78409b5c1901362a"
-NEW = "b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf"
+from check_reference_routes import DOCS, REV as OLD, REV_370 as NEW, issue_flows, validate_routes
+
 FIELDS = ["ID", "Base", "Fluxo", "Issue", "Ação", "Resultado esperado na 370", "Prova", "Ficheiros"]
 CATALOG = "apps/ios/*.lproj/Localizable.strings"
 LANGUAGES = "bg cs de es fi fr hu it ja nl pl pt ru th tr uk zh-Hans".split()
@@ -25,8 +23,15 @@ PROOFS = {
     "apoio": {"D12"},
     "proteções": {"D14", "D15", "D17"},
     "voz": {"D20"},
-    "operação": {"D21", "D22"},
+    "simulação": {"D21"},
+    "operação": {"D22"},
     "iPhone": {"D03", "D09", "D13", "D16", "D18", "D19"},
+}
+BASE_ROUTES = {
+    "R002": (1,), "R014": (2,), "R015": (3,), "R036": (4, 5, 6, 7),
+    "R054": (8, 9, 10, 11), "R101": (12,), "R009": (13,), "R097": (14, 19),
+    "R069": (15,), "R068": (16,), "R070": (17,), "R052": (18,), "R077": (20,),
+    "R106": (21, 22),
 }
 TESTS = {
     "texto": ("scripts/ios/test-compose-text-resume.py", [
@@ -70,12 +75,10 @@ def table(name):
 
 
 def validate(rows, changed):
-    base = {r["ID"]: r["Fluxo"] for r in table("percursos-368.csv")}
-    issues = {}
-    for line in (DOCS / "ISSUES.md").read_text(encoding="utf-8").splitlines():
-        match = re.match(r"^\| \[#(\d+)\]", line)
-        if match:
-            issues[match[1]] = line.split("|")[5].split()
+    issues = issue_flows()
+    baseline = table("percursos-368.csv")
+    validate_routes(baseline, {r["Caso"] for r in table("casos-referencia.csv")}, issues)
+    base = {r["ID"]: r["Fluxo"] for r in baseline}
     routes = {case: proof for proof, cases in PROOFS.items() for case in cases}
     seen = set()
     files = set()
@@ -87,7 +90,8 @@ def validate(rows, changed):
         if case in seen or routes.get(case) != proof:
             raise ValueError(f"Duplicate or unknown case or incorrect verification at line {i}")
         seen.add(case)
-        if base.get(row["Base"]) != flow or flow not in issues.get(row["Issue"], []):
+        if (base.get(row["Base"]) != flow or flow not in issues.get(row["Issue"], [])
+                or int(case[1:]) not in BASE_ROUTES.get(row["Base"], ())):
             raise ValueError(f"{case} wrong baseline or issue for {flow}")
         paths = row["Ficheiros"].split("|")
         if proof in TESTS and TESTS[proof][0] in paths:
@@ -134,6 +138,7 @@ if __name__ == "__main__":
     parser.add_argument("source", type=Path, help="Local XauXat repository containing the 370 commit")
     parser.add_argument("--baseline", type=Path, help="Separate repository containing the 368 commit")
     parser.add_argument("--replay", action="store_true", help="Run the two pinned offline Swift probes")
+    parser.add_argument("--report", type=Path, help="Full checkout only: audit links, run offline Python tests and write CSVs to this directory")
     args = parser.parse_args()
     files = changed_files(tree(args.baseline or args.source, OLD), tree(args.source, NEW))
     rows = table("percursos-370.csv")
@@ -141,3 +146,6 @@ if __name__ == "__main__":
     print(f"368 -> 370: {len(rows)} mapped cases, {len(files)} changed files")
     if args.replay:
         replay(args.source)
+    if args.report:
+        from coverage_370 import report
+        report(args.baseline or args.source, args.source, args.report, rows, table, git)

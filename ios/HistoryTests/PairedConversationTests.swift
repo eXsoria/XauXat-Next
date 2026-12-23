@@ -113,6 +113,42 @@ final class PairedConversationTests: XCTestCase {
         XCTAssertThrowsError(try decode("unknown", []))
     }
 
+    func testSnapshotReaderUsesNewestCompleteViewAfterConcurrentChange() throws {
+        let data = Data(#"{"phase":"active","name":"Ana","link":"","rows":[]}"#.utf8)
+        var sizes: [Int] = []
+        let result = try PairedSnapshot.read { bytes in
+            sizes.append(bytes.count)
+            if sizes.count < 3 { return Int64(bytes.count + 1) }
+            bytes.replaceSubrange(0..<data.count, with: data)
+            return Int64(data.count)
+        }
+        XCTAssertEqual(sizes, [65_536, 131_072, 262_144])
+        XCTAssertEqual(result.name, "Ana")
+        XCTAssertTrue(result.rows.isEmpty)
+    }
+
+    func testSnapshotReaderStopsOnInvalidSizeOrClosedHandle() {
+        for size: Int64 in [0, -1, 16_777_217, .max] {
+            var calls = 0
+            XCTAssertThrowsError(try PairedSnapshot.read { _ in
+                calls += 1
+                return size
+            }) { error in
+                XCTAssertEqual(error as? PairedFailure, size <= 0 ? .invalid : .full)
+            }
+            XCTAssertEqual(calls, 1)
+        }
+        var calls = 0
+        XCTAssertThrowsError(try PairedSnapshot.read { _ in
+            calls += 1
+            if calls == 1 { return 100_000 }
+            throw PairedFailure.closed
+        }) { error in
+            XCTAssertEqual(error as? PairedFailure, .closed)
+        }
+        XCTAssertEqual(calls, 2)
+    }
+
     func testNamingLimits() {
         XCTAssertTrue(PairedConversation.validName("João"))
         XCTAssertFalse(PairedConversation.validName(" "))

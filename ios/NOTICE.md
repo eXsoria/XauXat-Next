@@ -4,6 +4,12 @@ O código do XauXat Next está sob a [GNU Affero General Public License, versão
 
 ## Interface e extensão de partilha
 
+O [arquivo de conversas diretas](Archive.md) usa as vistas de gestão de [XauXatHomeView](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/apps/ios/Shared/Views/XauXatHomeView.swift#L3151) e as regras de [ConversationAccess](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/apps/ios/Shared/Views/LocalAuth/ConversationAccess.swift) da 0.0.1 (370) como referência. O Next usa o PIN, o perfil cifrado e as sessões próprios. Mantêm-se os direitos dos autores do XauXat e a licença de origem indicada acima.
+
+A [política de PIN](Privacy.md#tentativas-de-pin-da-aplicação) foi implementada no Next com base no comportamento de [XauXatPINAttemptPolicy](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/apps/ios/Shared/Model/XauXatPINAttemptPolicy.swift) e [LocalAuthView](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/apps/ios/Shared/Views/LocalAuth/LocalAuthView.swift) da mesma revisão. A lógica de tentativas, o contador e os testes são próprios. Sem novas dependências ou incorporação do código de autenticação antigo.
+
+A [biometria opcional](Privacy.md#biometria-opcional) segue a disposição dos controlos de [PrivacySettings](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/apps/ios/Shared/Views/UserSettings/PrivacySettings.swift) e o pedido ao abrir de [ContentView](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/apps/ios/Shared/ContentView.swift#L462) na 370. O Next implementa o seu próprio controlo com LocalAuthentication, CryptoKit e Security do iOS, preservando o PIN e o perfil cifrado existentes. Não incorpora código novo do cliente de referência.
+
 A referência de 21 de dezembro de 2026 é a [build 368 do XauXat](https://github.com/eXsoria/XauXat/tree/141caa446145ad76b45135fc78409b5c1901362a/apps/ios), comparada com a [base SimpleX Chat](https://github.com/simplex-chat/simplex-chat/tree/4df04bdb3ff94059734ad2da7d2766de6dba2cc7/apps/ios). As adaptações dessa data separam a interface do modelo e dos serviços do cliente de origem. Os caminhos na primeira coluna são relativos a [XauXatNext](XauXatNext/), exceto a extensão de partilha.
 
 | Componente | Origem na build 368 e alteração |
@@ -29,7 +35,13 @@ As adaptações de 22 de dezembro de 2026 usam a mesma referência 141caa446 e o
 - XauConversationComposer e XauConversationMenus adaptam os controlos de ChatView, ComposeView, SendMessageView, NativeTextEditor, VoiceRecordingControls e ChatInfoView. O envio de texto e a persistência de rascunhos usam o motor Next.
 - A extensão usa a composição visual de ShareView e não lê dados da aplicação de origem.
 
+O gesto de resposta, a ação **Responder** e as citações de 23 de dezembro de 2026 adaptam [ChatView](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/apps/ios/Shared/Views/Chat/ChatView.swift) e [FramedItemView](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/apps/ios/Shared/Views/Chat/ChatItem/FramedItemView.swift) da 0.0.1 (Evgeny Poberezkin, copyright © 2022 SimpleX Chat. All rights reserved.). XauQuotedText e o compositor usam as linhas e versões verificadas pelo Next. Não dependem do motor anterior.
+
+Os controlos de edição de texto e o histórico de versões de 23 de dezembro de 2026 seguem as [vistas de conversa da 0.0.1](https://github.com/eXsoria/XauXat/tree/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/apps/ios/Shared/Views/Chat), em particular ChatView, ComposeView, SendMessageView, ContextItemView (JRoberts, copyright © 2022 SimpleX Chat) e ChatItemInfoView (spaced4ndy, copyright © 2023 SimpleX Chat). XauMessageInfo e o compositor usam o estado de edição e o histórico cifrado do Next. Os marcadores para ocultar mensagens protegidas seguem [XauXatCodeLockedContent](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/apps/ios/Shared/Model/XauXatCodeLockedContent.swift).
+
 Em 23 de dezembro de 2026, `XauXatAvatar` passou a adaptar os recortes de [ImageUtils.swift](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/apps/ios/SimpleXChat/ImageUtils.swift#L648-L665) e de [ProfileImage.swift](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/apps/ios/Shared/Views/Helpers/ProfileImage.swift) da 0.0.1 (Evgeny, copyright © 2022 SimpleX Chat. All rights reserved.). As dimensões seguem XauXatHomeView, ChatInfoToolbar e ChatInfoView. A leitura limitada da fotografia e a atualização por conversa são do Next.
+
+O menu e os indicadores de reações em conversas individuais de 23 de dezembro de 2026 adaptam [ChatView](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/apps/ios/Shared/Views/Chat/ChatView.swift) da 0.0.1 (Evgeny Poberezkin, copyright © 2022 SimpleX Chat. All rights reserved.). A ordem dos oito símbolos segue [MREmojiChar](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/apps/ios/SimpleXChat/ChatTypes.swift). XauReactionStrip usa os autores, as permissões e a fila do motor Next.
 
 ## Outras revisões da interface
 

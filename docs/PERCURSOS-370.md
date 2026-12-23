@@ -18,7 +18,32 @@ Em caso de divergência, prevalece o comportamento da 370. Em particular, R097 d
 | proteções | [Proteções e coação](https://github.com/eXsoria/XauXat/actions/runs/50943888395/job/157555582779) passou. Repetir a transição de plano e a autenticação em dados descartáveis. Uma beta com Plus incluído pode esconder esta transição. |
 | voz | [Gestos e gravação](https://github.com/eXsoria/XauXat/actions/runs/50943888395/job/157555609953) passou na 370. Mudou o adaptador do editor. |
 | iPhone | Ensaio manual pendente. As 17 línguas em D13 correspondem aos catálogos alterados. O verificador expande apenas a lista fixa desses idiomas. |
-| operação | Inspeção do processo e dos testes de versão. Os ficheiros de distribuição contam para o inventário e ficam fora da execução. |
+| simulação | D21 testa a [numeração entre versões](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/scripts/ios/test-testflight-status.py#L30) e três [cenários do distribuidor Next](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/scripts/next/test-next-status.py#L44). O relatório usa respostas locais e um diretório descartável. |
+| operação | D22 requer inspeção do processo de distribuição. A assinatura, o arquivo e a publicação ficam fora da execução. |
+
+## Relatório por ação
+
+Usar Python 3.12 ou 3.11.9 com filtros de extração tar, Git e os objetos completos das duas revisões disponíveis localmente. O diretório de saída deve ser próprio para este ensaio. A opção `--report` escreve nele dois CSV após validar as ligações e executar as oito suites Python em isolamento.
+
+```sh
+python3 -B scripts/reconcile_370.py /caminho/XauXat --report /tmp/xauxat-referencia-370
+```
+
+- **acoes-370.csv** contém os 115 percursos, as alterações D01–D22 associadas, a issue responsável e as complementares, o caso ou lacuna e as ligações à revisão 370. Em R010, [#13](https://github.com/eXsoria/XauXat-Next/issues/13) cobre a identidade e [#28](https://github.com/eXsoria/XauXat-Next/issues/28) a proteção. Em R053, [#20](https://github.com/eXsoria/XauXat-Next/issues/20) cobre o grupo e [#19](https://github.com/eXsoria/XauXat-Next/issues/19) as menções. R097 e R101 usam os resultados esperados de D14 e D12. Consultar cada linha D no [suplemento](percursos-370.csv), incluindo as condições adicionais de D19.
+- **casos-370.csv** liga os 128 casos de origem às declarações atuais e acrescenta os quatro de D21. [testPlusPrivacyTransitions](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/scripts/ios/kill-switch-tests.swift#L580) substitui o caso de atualização do bloqueio da 368 e cobre parte de R097. As asserções mudaram. O resultado anterior fica na revisão de origem.
+
+O [verificador](../scripts/coverage_370.py) confronta as linhas com os objetos Git exatos. Foram atualizadas 46 posições ou ficheiros, incluindo os testes de receção sem envio em R037 e a substituição das antigas notas de fotografias pelo código de [submissão](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/apps/ios/Shared/Views/Chat/ComposeMessage/ComposeView.swift#L2340) e de [citação da última fotografia](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/apps/ios/Shared/Views/Chat/ComposeMessage/ComposeView.swift#L418). Uma linha deslocada precisa de uma correspondência única ou de uma nova indicação revista. Em R112, a fonte iOS serve apenas de contexto para a proposta Android. Os cinco percursos herdados Android e os três de laboratório Desktop permanecem separados dos 106 de iOS.
+
+### Provas e limites da 370
+
+| Âmbito | Resultado verificado |
+|---|---|
+| 49 testes Python | Passaram os 46 casos de `scripts/ios` e três de `scripts/next` em Windows com Python 3.11.9. O relatório exige correspondência exata entre ficheiro e nome de cada método aprovado. Nove percursos têm ligação direta a um destes testes. |
+| 62 casos Swift | Passaram as suites de [conversas](https://github.com/eXsoria/XauXat/actions/runs/50943888395/job/157555595421), [gravação](https://github.com/eXsoria/XauXat/actions/runs/50943888395/job/157555609953), [máscaras](https://github.com/eXsoria/XauXat/actions/runs/50943888395/job/157555506494), [expressões](https://github.com/eXsoria/XauXat/actions/runs/50943888395/job/157555611746), [proteções](https://github.com/eXsoria/XauXat/actions/runs/50943888395/job/157555582779) e [avatar](https://github.com/eXsoria/XauXat/actions/runs/50943888395/job/157555615784) no commit da 370. Falta evidência individual de cada método. |
+| Um caso de sinalização | Falta confirmar [testCallKitTimeout](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/scripts/ios/call-audio-tests/SignalingTests.swift#L5) em R085, [#35](https://github.com/eXsoria/XauXat-Next/issues/35). |
+| 20 casos de notificações | O [passo de validação da matriz](https://github.com/eXsoria/XauXat/actions/runs/50943888395/job/157555511653) permite resultados pendentes. Continuam a exigir dois iPhones. |
+
+Há 44 percursos associados a um caso nomeado e 71 sem essa ligação. Entre estes últimos há provas parciais. O [ensaio de arranque](https://github.com/eXsoria/XauXat/actions/runs/50943888395/job/157555604125) inclui a política de publicação no grupo de R051. O [ensaio de QR](https://github.com/eXsoria/XauXat/actions/runs/50943888395/job/157555574254) abrange imagens e galeria em R017. A ligação entre aparelhos continua por ensaiar. Cada percurso conserva a sua lacuna de validação, mesmo após sucesso do teste associado.
 
 ## Estado do Next
 
