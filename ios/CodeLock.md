@@ -12,6 +12,12 @@ Cada perfil tem um contador local por envelope, partilhado entre apresentações
 
 O esgotamento e a opção de destruição afetam o acesso nesta aplicação e neste dispositivo. Não eliminam cópias noutros dispositivos. A proteção não permite prometer que um destinatário apagou todas as suas cópias.
 
+## Conversas e grupos
+
+Em **+ → Proteger conteúdo com código**, escreve uma mensagem, confirma o código e escolhe o limite de tentativas. O editor fica separado do rascunho normal. A opção fica indisponível durante uma resposta, edição ou mensagem em direto. Só o envelope cifrado entra na fila normal de envio.
+
+Ao tocar em **Mensagem protegida**, a app verifica o código localmente. **Toca para ver** revela o texto até novo toque ou até fechar a folha. A seleção inclui o perfil, a sessão, a conversa e a revisão exata da mensagem. Sair da app, bloquear o perfil ou perder acesso à mensagem revoga a apresentação. A gravação do ecrã impede a abertura. Uma captura de ecrã fecha a folha depois da captura e não impede que a imagem já tenha sido guardada.
+
 ## Casos de interoperabilidade
 
 [XauCodeTests](HistoryTests/XauCodeTests.swift) inclui dois exemplos sintéticos com código conhecido, gerados com a biblioteca padrão de Node e os campos da 370. O teste de formato compara os bytes canónicos de uma mensagem de texto e de um ficheiro e verifica o contador após serialização. O teste de iOS em Debug verifica as duas aberturas, um código incorreto, isolamento entre perfis, uma alteração na política, o último erro com destruição e a revogação da apresentação. Usa um perfil aleatório descartável e remove apenas os registos desse ensaio.

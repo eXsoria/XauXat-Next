@@ -317,6 +317,7 @@ final class PairedConversation: NSObject, ObservableObject {
     private var verificationPermit: ContactAlias.Permit?
     private var forwardPermit: ForwardPermit?
     private var sharePermit: ProfilePermit?
+    private var codeWrite: (route: UUID, permit: ProfilePermit)?
     private var archive = ConversationArchive()
 
     var isArchived: Bool {
@@ -335,6 +336,7 @@ final class PairedConversation: NSObject, ObservableObject {
             verificationPermit?.revoke()
             forwardPermit?.revoke()
             sharePermit?.revoke()
+            codeWrite?.permit.revoke()
         }
         objectWillChange.send()
         archive = value
@@ -422,6 +424,7 @@ final class PairedConversation: NSObject, ObservableObject {
     // another tab, sheet, shortcut or future navigation to the same contact.
     func closeMessages(for route: UUID) {
         if liveWriting?.route == route { pauseLive() }
+        if codeWrite?.route == route { codeWrite?.permit.revoke() }
         cancelTimedReads(for: route)
         forwardPermit?.revoke()
         guard protection.route == route else { return }
@@ -534,6 +537,49 @@ final class PairedConversation: NSObject, ObservableObject {
     }
 
     var canReadTimed: Bool { erasing == nil }
+
+    func selectCodeText(for route: UUID, in session: ConversationBookmark,
+                        row: XauHistory.Message.RowID? = nil) -> XauDirectCodeText? {
+        guard let account, bookmark === session, let current = messages(for: route) else { return nil }
+        let selection = XauDirectCodeText(owner: account, ticket: route, destination: session)
+        if let row {
+            let value = current.rows.first { $0.rowID == row }
+            guard let request = selection.opening(row, text: value?.codeText), acceptsCodeText(request) else {
+                notice = "Não foi possível abrir o conteúdo protegido."
+                return nil
+            }
+            return request
+        }
+        guard canSelectMessage, acceptsCodeText(selection) else {
+            notice = "Não é possível enviar uma mensagem protegida neste momento."
+            return nil
+        }
+        return selection
+    }
+
+    func acceptsCodeText(_ request: XauDirectCodeText) -> Bool {
+        guard request.owner == account, profileSource?.slotID == request.owner,
+              bookmark === request.destination, !isArchived,
+              let current = messages(for: request.ticket) else { return false }
+        if let row = request.source {
+            return request.matches(row, text: current.rows.first { $0.rowID == row }?.codeText)
+        }
+        return current.phase == .active && !current.chatDeleted && current.confirmationPending == false &&
+            liveWriting == nil && messageEdit == nil && replySession == nil && !input.saving && !hasRejectedDraft
+    }
+
+    func sendCodeText(_ envelope: XauCodeEnvelope, to request: XauDirectCodeText, permit: ProfilePermit) async throws {
+        guard request.source == nil, !Task.isCancelled, canSelectMessage, acceptsCodeText(request) else {
+            throw PairedFailure.closed
+        }
+        try permit.check()
+        codeWrite = (request.ticket, permit)
+        defer { if codeWrite?.permit === permit { codeWrite = nil } }
+        // A separate local enqueue leaves the ordinary draft, checkpoints
+        // and live input entirely untouched.
+        let command = ["op": "enqueue", "text": try envelope.wireText()]
+        guard await mutate(command, codePermit: permit) else { throw PairedFailure.refused }
+    }
 
     var canAttach: Bool {
         guard access?.fileTransfersEnabled == true, canSelectMessage, let content,
@@ -1209,6 +1255,8 @@ final class PairedConversation: NSObject, ObservableObject {
     }
 
     private func stopWorkers() {
+        codeWrite?.permit.revoke()
+        codeWrite = nil
         sharePermit?.revoke()
         sharePermit = nil
         reading &+= 1
@@ -1821,7 +1869,8 @@ final class PairedConversation: NSObject, ObservableObject {
     }
 
     @discardableResult
-    private func mutate(_ command: [String: String], livePermit: ConversationLive.Permit? = nil) async -> Bool {
+    private func mutate(_ command: [String: String], livePermit: ConversationLive.Permit? = nil,
+                        codePermit: ProfilePermit? = nil) async -> Bool {
         guard let engine = engine, stage == .ready, !busy, foreground else { return false }
         busy = true
         defer { if self.engine === engine { busy = false } }
@@ -1834,6 +1883,7 @@ final class PairedConversation: NSObject, ObservableObject {
         do {
             _ = try await lane.run {
                 try livePermit?.begin()
+                try codePermit?.check()
                 return try engine.perform(command)
             }
             guard self.engine === engine, foreground else { return true }

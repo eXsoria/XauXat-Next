@@ -355,6 +355,26 @@ final class XauGroups: ObservableObject {
                          chat: chat, contact: contact)
     }
 
+    func acceptsCodeText(_ request: XauGroupCodeText) -> Bool {
+        guard foreground, !failed, request.owner == owner, request.destination == selected,
+              request.ticket == selectionTicket, let current = room(request.destination) else { return false }
+        if let row = request.source {
+            return request.matches(row, text: history.first { $0.id == row }?.codeText)
+        }
+        return current.writable
+    }
+
+    func sendCodeText(_ envelope: XauCodeEnvelope, to request: XauGroupCodeText,
+                      profile: XauProfile, permit: ProfilePermit) async throws {
+        guard request.source == nil, acceptsCodeText(request), profile.slotID == request.owner,
+              let name = profile.name, !Task.isCancelled else { throw PairedFailure.closed }
+        try permit.check()
+        let wire = try envelope.wireText()
+        guard wire.utf8.count <= 12_000 else { throw XauCodeError.tooLarge }
+        try await change(GroupCommand(op: "group_post", id: request.destination, name: name, text: wire),
+                         as: request.owner, code: (request, permit))
+    }
+
     func post(_ text: String, to id: String, profile: XauProfile,
               replyingTo reply: GroupResponse.MessageTarget? = nil) async throws {
         guard let account = profile.slotID, let name = profile.name, selected == id, room(id)?.writable == true,
@@ -370,7 +390,8 @@ final class XauGroups: ObservableObject {
     private func change(_ request: GroupCommand, as account: UUID, chat: PairedConversation? = nil,
                         contact: PairedEngine? = nil, confirmation: GroupResponse.MemberChange? = nil,
                         policySelection: GroupResponse.PolicySelection? = nil,
-                        replyingTo reply: GroupResponse.MessageTarget? = nil) async throws {
+                        replyingTo reply: GroupResponse.MessageTarget? = nil,
+                        code: (target: XauGroupCodeText, permit: ProfilePermit)? = nil) async throws {
         guard owner == account, !busy, foreground else { throw PairedFailure.closed }
         busy = true
         let revision = generation
@@ -388,10 +409,15 @@ final class XauGroups: ObservableObject {
             guard !Task.isCancelled, room(reply.room)?.writable == true,
                   message(reply)?.replyable == true else { throw PairedFailure.refused }
         }
-        let permit = reply == nil ? nil : messagePermit
+        if let code {
+            guard !Task.isCancelled, acceptsCodeText(code.target) else { throw PairedFailure.closed }
+        }
+        let permit = reply == nil && code == nil ? nil : messagePermit
+        let codePermit = code?.permit
         do {
             _ = try await local.run {
                 try permit?.check()
+                try codePermit?.check()
                 return try engine.groupWrite(request, with: contact)
             }
         } catch {
