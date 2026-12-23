@@ -169,6 +169,66 @@ fn snapshot(handle: i64) -> serde_json::Value {
 }
 
 #[test]
+fn protected_invitation_reopens_without_a_plain_share_and_accepts_the_same_offer() {
+    let f = Folder::new();
+    let h = f.open(2, &config());
+    assert_eq!(call(h, json!({"op":"invite_code"}), &mut []), OFFLINE);
+    assert_eq!(
+        call(h, json!({"op":"invite_code","expires_at":"1"}), &mut []),
+        REJECTED
+    );
+    let future = std::time::UNIX_EPOCH.elapsed().unwrap().as_secs() + 3600;
+    let (secret, proposal) = crate::private_session::Offer::create().unwrap();
+    let link = invitation::Short {
+        router: queue(5).router,
+        link_id: [19; 24],
+        link_key: [42; 32],
+    };
+    let c = client(h).unwrap();
+    let ready = crate::contact::Invite::for_code(secret, link, &queue(5), &c.known()).unwrap();
+    drop(
+        Thread::start_invitation(&f.0, c.scope(), c.cipher(), ready, b"before", Some(future))
+            .unwrap(),
+    );
+    drop(c);
+    assert_eq!(xau_v3_close(h), 0);
+    let h = f.open(2, &config());
+    let c = client(h).unwrap();
+    let view = snapshot(h);
+    assert_eq!(view["phase"], "inviting");
+    assert_eq!(view["link"], "");
+    assert_eq!(view["invite_expires_at"], future);
+    let material = view["protected_link"].as_str().unwrap();
+    assert!(material.len() < 256);
+    let Invitation::Short(short) = invitation::parse(material, &c.known()).unwrap() else {
+        panic!()
+    };
+    assert!(short.link_id == [19; 24] && short.link_key == [42; 32]);
+    // The sender has resolved LKEY to this public offer and queue.
+    let resolved = canonical(&invitation::Full {
+        agent_version: 8,
+        queues: vec![queue(5)],
+        ratchet_version: 3,
+        x448_spki: proposal.dh,
+        kem_key: Some(proposal.kem),
+        client_data: None,
+    })
+    .unwrap();
+    let (_, _, join) =
+        crate::contact::Joining::start(&resolved, &queue(6), "Ana", &c.known()).unwrap();
+    c.db(|t| {
+        t.receive_confirmation(&join, &c.known(), b"after")
+            .map_err(store)
+    })
+    .unwrap();
+    let view = snapshot(h);
+    assert_eq!(view["phase"], "consent");
+    assert_eq!(view["link"], "");
+    assert!(view.get("protected_link").is_none());
+    assert_eq!(xau_v3_close(h), 0);
+}
+
+#[test]
 fn invitation_deadline_survives_reopen_until_owner_consent_or_first_delivery() {
     let future = std::time::UNIX_EPOCH.elapsed().unwrap().as_secs() + 3600;
     let config = config();
