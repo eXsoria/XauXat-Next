@@ -4,12 +4,27 @@ from io import StringIO
 from pathlib import Path
 import subprocess
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
-from next_onion import exercise_group, main
+from next_onion import exercise_group, main, wait_for_bootstrap
 
 
 class OnionGroup(unittest.TestCase):
+    def test_requires_full_bootstrap_for_every_group_participant(self):
+        nodes = [Mock() for _ in range(13)]
+        for i, node in enumerate(nodes):
+            node.progress.return_value = 100
+            node.directory.name = str(i)
+            node.log.read_text.return_value = "private data"
+        nodes[-1].progress.return_value = 95
+        log = StringIO()
+        with redirect_stdout(log), self.assertRaises(TimeoutError):
+            wait_for_bootstrap(nodes, nodes[-5:], 0)
+        self.assertNotIn("private", log.getvalue())
+        nodes[-1].progress.return_value = 100
+        wait_for_bootstrap(nodes, nodes[-5:], 0)
+        self.assertTrue(all(node.check.call_count == 2 for node in nodes))
+
     def test_requires_unprivileged_loopback_before_loading_or_launching(self):
         for uid, devices in ((0, ["lo"]), (42, ["lo", "eth0"]), (42, [])):
             with self.subTest(uid=uid, devices=devices), \
