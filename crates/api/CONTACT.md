@@ -29,11 +29,21 @@ Usar `contact::durable::Thread` para persistir o convite, a sessão e até 2048 
 - `accepted` exige o pacote original e o OK correlacionado do destino. Apenas um recibo autenticado para a referência completa indica entrega.
 - `receive` permite ACK do servidor apenas em caso de sucesso. Um duplicado já gravado devolve falso. Uma falha de escrita obriga a manter a mensagem no servidor e a reabrir em caso de resultado incerto.
 
-Nunca restaurar uma cópia antiga da sessão. Excluir a pasta de backups. Faltam o acesso móvel e os ensaios em rede.
+Nunca restaurar uma cópia antiga da sessão. Excluir a pasta de backups.
+
+## Edições de texto · P04 e P05
+
+A operação `edit` usa o identificador original, o texto que estava à vista no início da edição e o novo texto. Só admite mensagens próprias aceites pelo servidor, dentro das primeiras 24 horas desde a criação registada pelo motor. As linhas de versões anteriores à gravação da data continuam legíveis sem receber uma janela artificial de edição. Um `x.msg.update` enviado guarda a alteração e o pacote pendente numa única operação. Uma correção recebida afeta apenas a direção recebida. Os recibos tardios do original preservam a correção.
+
+O formato E1 reserva até 256 KiB adicionais por conversa para datas, indicadores e versões anteriores. Pode conservar até 16 textos anteriores por linha. Quando uma linha ultrapassa esse número, perde a versão anterior mais antiga. Ao atingir o limite conjunto, a linha que ocupa mais espaço em versões anteriores perde a mais antiga até caber. A vista deve indicar que o histórico é parcial. A redução preserva o texto atual, a fila e os marcadores de repetição. O número de entradas da conversa e o limite de marcadores de pacotes permanecem os do protótipo.
+
+O teste `long_edits_still_allow_a_following_message_after_restart` reproduz 73 edições de uma linha de 12 000 bytes. Verifica a última versão, a reabertura, a repetição do pacote inicial e a mensagem seguinte com recibo. A matriz mista compara o identificador antes e depois de uma correção na CLI. O motor antigo não interpreta o novo bloco E1. Para recuperação, preservar os dados e usar uma versão com suporte a esse bloco.
 
 ## Fotografia recebida · P01 e P04
 
-O motor lê a fotografia da apresentação inicial nos dois sentidos e de cada novo perfil completo `x.info` autenticado, incluindo a forma comprimida. A falta de imagem, um valor nulo ou um formato inválido mostram o avatar padrão. O nome inicial mantém-se. Uma atualização de perfil avança a sequência sem criar linhas de conversa nem recibos de texto. O cliente continua a enviar apenas o seu nome.
+O motor lê a fotografia da apresentação inicial nos dois sentidos e de cada novo perfil completo `x.info` autenticado, incluindo a forma comprimida. A falta de imagem, um valor nulo ou um formato inválido mostram o avatar padrão. O nome inicial mantém-se. Uma atualização de perfil avança a sequência sem criar linhas de conversa nem recibos de texto.
+
+O nome e a fotografia local seguem dentro das confirmações cifradas e das atualizações de perfil, nunca no convite partilhado. O marcador opcional `U1` antes da fase guarda o resumo da última fotografia publicada ou enfileirada. `U0` impede enviar atualizações do perfil principal a uma identidade privada. A remoção num perfil normal omite ambos os marcadores. As conversas sem estes campos continuam a abrir. A build 374 não lê conversas com os novos marcadores. Não tentar reverter o motor reutilizando históricos mais recentes.
 
 Os ficheiros da 373 abrem sem conversão. Essa versão descartava a foto, pelo que uma conversa existente precisa de receber um novo perfil do contacto para a mostrar. A imagem binária e os identificadores de eventos de perfil ficam no sufixo opcional `P1` da mesma gravação cifrada. Depois de gravar o sufixo, a 373 já não consegue abrir esse ficheiro, mesmo após a remoção da foto. Manter a versão atualizada e nunca substituir os dados por uma cópia anterior.
 

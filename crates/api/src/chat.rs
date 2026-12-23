@@ -101,12 +101,12 @@ struct Params<C> {
     content: C,
 }
 
-#[derive(Deserialize)]
+#[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct EditParams {
+struct EditParams<C> {
     #[serde(rename = "msgId")]
     target: String,
-    content: Box<RawValue>,
+    content: C,
 }
 
 pub(crate) enum TextEvent {
@@ -177,7 +177,17 @@ fn decode_id(id: &str) -> Result<MessageId, TextError> {
     Ok(MessageId(local))
 }
 
-fn encode_id(id: MessageId) -> Result<String, TextError> {
+pub(crate) fn fresh_id() -> Result<MessageId, TextError> {
+    let mut random = [0; 12];
+    getrandom::fill(&mut random).map_err(|_| TextError::RandomUnavailable)?;
+    let mut local = [0; 16];
+    STANDARD
+        .encode_slice(random, &mut local)
+        .map_err(|_| TextError::Invalid)?;
+    Ok(MessageId(local))
+}
+
+pub(crate) fn encode_id(id: MessageId) -> Result<String, TextError> {
     let bytes = if id.0.starts_with(&SHORT) {
         &id.0[4..]
     } else {
@@ -309,13 +319,7 @@ impl DirectText {
     /// Generate a fresh ID from the OS. Never call this for a retry.
     pub fn compose(text: &str) -> Result<Self, TextError> {
         validate(text)?;
-        let mut random = [0; 12];
-        getrandom::fill(&mut random).map_err(|_| TextError::RandomUnavailable)?;
-        let mut local = [0; 16];
-        STANDARD
-            .encode_slice(random, &mut local)
-            .map_err(|_| TextError::Invalid)?;
-        Self::restore(MessageId(local), text)
+        Self::restore(fresh_id()?, text)
     }
 
     /// Reconstruct the same uncompressed chat body from a committed outgoing row.
@@ -356,6 +360,32 @@ impl DirectText {
         Ok(body)
     }
 
+    /// An edit has its own event id. The original shared id belongs only
+    /// inside params. Commit the sealed packet before making it available.
+    pub(crate) fn update(target: MessageId, text: &str) -> Result<Vec<u8>, TextError> {
+        let event = Self::compose(text)?;
+        if target == event.id {
+            return Err(TextError::Invalid);
+        }
+        let msg = Envelope {
+            v: Some("1".to_owned()),
+            id: encode_id(event.id)?,
+            event: "x.msg.update".to_owned(),
+            params: EditParams {
+                target: encode_id(target)?,
+                content: Content {
+                    kind: "text".to_owned(),
+                    text: event.text,
+                },
+            },
+        };
+        let body = serde_json::to_vec(&msg).map_err(|_| TextError::Invalid)?;
+        if body.len() > MAX_BODY {
+            return Err(TextError::TooLarge);
+        }
+        Ok(body)
+    }
+
     pub fn decode_authenticated(bytes: &[u8]) -> Result<Self, TextError> {
         let json = crate::compressed::Body::Message.decode(bytes)?;
         match TextEvent::from_json(&json)? {
@@ -383,7 +413,7 @@ impl TextEvent {
                 },
             ),
             "x.msg.update" => {
-                let p: EditParams = object(raw)?;
+                let p: EditParams<Box<RawValue>> = object(raw)?;
                 let target = decode_id(&p.target)?;
                 if target == event {
                     return Err(TextError::Invalid);

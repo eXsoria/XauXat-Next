@@ -393,15 +393,26 @@ class Device:
         return [(r["text"], r["state"]) for r in self.call("snapshot")["rows"]]
 
 
+def profile_picture(white=False):
+    """Two synthetic monochrome 8x8 JPEGs, generated offline without metadata."""
+    header = ("data:image/jpg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAcFBQYFBAcGBgYIBwcICxILCwoK"
+              "CxYPEA0SGhYbGhkWGRgcICgiHB4mHhgZIzAkJiorLS4tGyIyNTEsNSgsLSz/wAALCAAIAAgBAREA/8QA"
+              "FAABAAAAAAAAAAAAAAAAAAAACP/EABQQAQAAAAAAAAAAAAAAAAAAAAD/2gAIAQEAAD8A")
+    return header + ("SL//2Q==" if white else "Nr//2Q==")
+
+
 def exercise(a, b, network):
+    photo1, photo2 = profile_picture(), profile_picture(white=True)
     a.call("invite")
     invite = a.call("snapshot")
     assert invite["phase"] == "inviting"
     assert invite["confirmation_pending"] is False
     a.close()
     b.call("join", link=invite["link"], name="Bruno\u202e", expect=-1)
+    b.call("join", link=invite["link"], name="Bruno", image="file:///not-an-image", expect=-1)
+    b.call("join", link=invite["link"], name="Bruno", image=photo1, sharing="private", expect=-1)
     assert sum(len(op.queues) for op in network.operators.values()) == 2
-    b.call("join", link=invite["link"], name="Bruno")
+    b.call("join", link=invite["link"], name="Bruno", image=photo1)
     assert b.call("snapshot")["confirmation_pending"] is True
     network.replace_route = b
     b.call("flush", expect=-9)
@@ -427,7 +438,8 @@ def exercise(a, b, network):
     a.open()
     a.receive()
     assert a.call("snapshot")["phase"] == "consent"
-    a.call("confirm", name="Ana")
+    assert a.call("snapshot")["image"] == photo1
+    a.call("confirm", name="Ana", image=photo2)
     assert a.call("snapshot")["confirmation_pending"] is True
     assert a.call("flush") == 1
     b.receive()
@@ -437,6 +449,23 @@ def exercise(a, b, network):
         assert snapshot["phase"] == "active" and snapshot["name"] == name
         assert snapshot["confirmation_pending"] is False
     print("OK duplex invitation, consent and paired restart")
+    assert b.call("snapshot")["image"] == photo2
+    b.call("profile", name="Bruno", image=photo1)
+    assert b.call("flush") == 0
+    b.call("profile", name="Bruno", image=photo2)
+    b.close()
+    b.open()
+    b.call("profile", name="Bruno", image=photo2)
+    assert b.call("flush") == 1
+    assert b.call("flush") == 0
+    a.receive()
+    assert a.call("snapshot")["image"] == photo2
+    b.call("profile", name="Bruno")
+    assert b.call("flush") == 1
+    a.receive()
+    assert a.call("snapshot")["image"] is None
+    assert not a.rows() and not b.rows()
+    print("OK photo in both confirmations, update across restart and removal")
     # An authenticated QUOTA notification must not permanently block SUB.
     for op in network.storage:
         mailbox = next(iter(op.queues.values()))
@@ -488,12 +517,36 @@ def exercise(a, b, network):
     assert a.call("flush") == 1
     b.receive()
     assert b.rows() == [(text, 0), (answer, 6)]
+    print("OK asynchronous encrypted reply and receipt through distinct synthetic relays")
+    # One pending edit and one pending photo removal share the same ordered
+    # agent chain. Restart with both queued, then with only the removal left.
+    edited = "Olá, recebes agora? 👋"
+    row = a.call("snapshot")["rows"][0]
+    a.call("edit", id=row["id"], expected=text, text=edited)
+    a.call("profile", name="Ana")
+    a.close()
+    a.open()
+    assert a.call("snapshot")["rows"][0]["edit_pending"]
+    assert a.call("flush") == 1
+    b.receive()
+    assert b.call("snapshot")["image"] == photo2
+    assert b.rows() == [(edited, 0), (answer, 6)]
+    a.close()
+    a.open()
+    a.call("profile", name="Ana")
+    assert a.call("flush") == 1
+    assert a.call("flush") == 0
+    b.receive()
+    assert b.call("snapshot")["image"] is None
+    for dev in (a, b):
+        state = dev.call("snapshot")["rows"][0]
+        assert state["edited"] and not state["edit_pending"] and state["previous"] == [text]
     for op in network.storage:
         assert len(op.queues) == 2 and not any(q.pending for q in op.queues.values())
-    print("OK asynchronous encrypted reply and receipt through distinct synthetic relays")
+    print("OK edit before photo removal preserved packet order and prior text across two reopens")
     assert b.dll.xau_v3_route(b.handle, 0, 0) == 0
     b.call("poll", expect=-9)
-    assert b.rows() == [(text, 0), (answer, 6)]
+    assert b.rows() == [(edited, 0), (answer, 6)]
     print("OK network disabled after route revocation; history available locally")
 
 

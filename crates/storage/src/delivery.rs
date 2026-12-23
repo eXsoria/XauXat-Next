@@ -364,6 +364,23 @@ impl<C: Checkpoint> Ledger<C> {
             return Ok(false);
         };
         let slot = Slot::Incoming(index);
+        self.replace_text(slot, text)
+    }
+
+    /// Replace the body of an already accepted original. Its receipt still
+    /// refers to that original and must never confirm the edit in flight.
+    pub fn edit_sent_text(&mut self, id: MessageId, text: &str) -> Result<bool, Error> {
+        validate_text(text)?;
+        let Some(index) = self.current()?.outgoing.iter().position(|row| {
+            row.id == id && matches!(row.state, State::Accepted | State::Delivered | State::Read)
+        }) else {
+            return Ok(false);
+        };
+        self.replace_text(Slot::Outgoing(index), text)
+    }
+
+    fn replace_text(&mut self, slot: Slot, text: &str) -> Result<bool, Error> {
+        let snapshot = self.current()?;
         let Some(row) = snapshot.history.iter().position(|body| body.slot == slot) else {
             return Ok(false);
         };

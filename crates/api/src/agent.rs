@@ -116,8 +116,12 @@ pub fn text(previous: Option<Reference>, dispatch: &Dispatch) -> Result<Outgoing
         return Err(Error::Unsupported);
     }
     DirectText::decode_authenticated(&dispatch.plaintext).map_err(Error::InvalidText)?;
+    message(previous, &dispatch.plaintext)
+}
+
+pub(crate) fn message(previous: Option<Reference>, body: &[u8]) -> Result<Outgoing, Error> {
     let (sequence, mut bytes) = header(previous, b'M')?;
-    bytes.extend(&dispatch.plaintext);
+    bytes.extend(body);
     finish(sequence, bytes)
 }
 

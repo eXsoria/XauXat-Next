@@ -91,13 +91,53 @@ pub extern "C" fn xau_v3_close(handle: i64) -> i64 {
         Ok(0)
     })
 }
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+enum Sharing {
+    #[default]
+    Standard,
+    Private,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Profile {
+    name: String,
+    image: Option<String>,
+    #[serde(default)]
+    sharing: Sharing,
+}
+
+impl Profile {
+    fn photo(&self) -> Result<SharedPhoto<'_>> {
+        match (&self.sharing, self.image.as_deref()) {
+            (Sharing::Standard, Some(image)) => SharedPhoto::jpeg(image).map_err(|_| INVALID),
+            (Sharing::Standard, None) => Ok(SharedPhoto::default()),
+            (Sharing::Private, None) => Ok(SharedPhoto::private()),
+            (Sharing::Private, Some(_)) => Err(INVALID),
+        }
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "lowercase")]
 enum Operation {
     Invite,
-    Join { link: String, name: String },
-    Confirm { name: String },
-    Enqueue { text: String },
+    Join {
+        link: String,
+        #[serde(flatten)]
+        profile: Profile,
+    },
+    Confirm(Profile),
+    Profile(Profile),
+    Enqueue {
+        text: String,
+    },
+    Edit {
+        id: String,
+        expected: String,
+        text: String,
+    },
     Snapshot,
     Flush,
     Poll,
@@ -120,9 +160,32 @@ pub unsafe extern "C" fn xau_v3_call(
         c.live()?;
         match op {
             Operation::Invite => c.create(None)?,
-            Operation::Join { link, name } => c.create(Some((&link, &name)))?,
-            Operation::Confirm { name } => return c.transmit(Some(&name)),
+            Operation::Join { link, profile } => {
+                c.create(Some((&link, &profile.name, profile.photo()?)))?
+            }
+            Operation::Confirm(profile) => {
+                return c.transmit(Some((&profile.name, profile.photo()?)));
+            }
+            Operation::Profile(profile) => {
+                let photo = profile.photo()?;
+                c.db(|t| {
+                    t.publish_photo(&profile.name, photo)
+                        .map(|_| ())
+                        .map_err(store)
+                })?;
+            }
             Operation::Enqueue { text } => c.db(|t| t.enqueue(&text).map(|_| ()).map_err(store))?,
+            Operation::Edit { id, expected, text } => {
+                let id = STANDARD
+                    .decode(id)
+                    .map_err(|_| INVALID)?
+                    .try_into()
+                    .map_err(|_| INVALID)?;
+                c.db(|t| {
+                    t.edit(crate::delivery::MessageId(id), &expected, &text)
+                        .map_err(store)
+                })?;
+            }
             Operation::Snapshot => {
                 let bytes = Zeroizing::new(c.snapshot()?);
                 if output.is_null()

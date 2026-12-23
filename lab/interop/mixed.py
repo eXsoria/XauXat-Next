@@ -20,7 +20,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "mobile"))
 from next_smp import Socks, Relay, onion
 from reference import Peer, QUIET, stop, wait_ready, expect
-from test_direct import load, Device
+from test_direct import load, Device, profile_picture
 
 
 def large_image(seed=0):
@@ -55,6 +55,11 @@ async def exercise_photos(peer, device, target, original, upgrade):
     device.close()
     if upgrade:
         device.dll = load(upgrade)
+        # Older builds did not persist creation times or earlier versions.
+        # The upgrade must not manufacture a new editing window for old text.
+        before["rows"] = [dict(edited=False, edit_pending=False, editable_until=None,
+                               previous_truncated=False, previous=[], **row)
+                          for row in before["rows"]]
     device.open()
 
     def check_photo(want):
@@ -93,6 +98,33 @@ async def exercise_photos(peer, device, target, original, upgrade):
     print("Photo replacement and removal persisted without new rows or receipts")
 
 
+async def exercise_publication(peer, device, target, upgraded):
+    """Verify the contact stored by the reference after an edit and restart."""
+    async def verify(image):
+        for _ in range(60):
+            reply = await peer.command(f"/_get chat @{target} count=1")
+            assert reply["type"] == "apiChat"
+            contact = reply["chat"]["chatInfo"]["contact"]
+            assert contact["contactId"] == target
+            if contact["profile"].get("image") == image:
+                return
+            await asyncio.sleep(.15)
+        raise TimeoutError
+
+    rows = device.call("snapshot")["rows"]
+    await verify(None if upgraded else profile_picture())
+    for image in (profile_picture(white=True), None):
+        device.call("profile", name="Porto", image=image)
+        device.close()
+        device.open()
+        device.call("profile", name="Porto", image=image)
+        assert device.call("flush") == 1
+        assert device.call("flush") == 0
+        await verify(image)
+        assert device.call("snapshot")["rows"] == rows
+    print("Reference persisted Next profile changes across reopens without new Next rows")
+
+
 async def wait_for_large_reply(peer):
     while True:
         event = await peer.receive()
@@ -122,7 +154,7 @@ async def reference_status(peer, target, text, direction, expected):
                     assert status["sndProgress"] == "complete"
                 if status["type"] == "sndRcvd":
                     assert status["msgRcptStatus"] == "ok"
-                return
+                return matches[0]["meta"]
         await asyncio.sleep(.15)
     raise TimeoutError
 
@@ -132,7 +164,8 @@ async def exercise_edit(peer, device, target, item_id):
     assert isinstance(item_id, int) and item_id > 0
     before = device.call("snapshot")["rows"]
     edited, following = "Lima-02 corrigida 📝", "Lima-07"
-    expected = [dict(row, text=edited) if row["text"] == "Lima-02" and row["state"] == 0 else row
+    expected = [dict(row, text=edited, edited=True, previous=["Lima-02"])
+                if row["text"] == "Lima-02" and row["state"] == 0 else row
                 for row in before]
     assert expected != before
     device.close()
@@ -159,6 +192,33 @@ async def exercise_edit(peer, device, target, item_id):
     assert device.call("flush") == 0
     await reference_status(peer, target, following, "directSnd", {"sndRcvd"})
     print("Edit retained original row after restart, next message and receipt OK")
+
+
+async def exercise_outgoing_edit(peer, device, target):
+    """Prove the CLI updates the same item from Next after a cold restart."""
+    original, edited = "Porto-10", "Porto-10 corrigida 📝"
+    device.call("enqueue", text=original)
+    assert device.call("flush") == 1
+    before = await reference_status(peer, target, original, "directRcv", {"rcvNew", "rcvRead"})
+    for _ in range(8):
+        device.call("poll")
+        if (original, 6) in device.rows():
+            break
+    rows = device.call("snapshot")["rows"]
+    row = rows[-1]
+    assert row["text"] == original and row["state"] == 6 and not row["edited"]
+    assert device.call("edit", id=row["id"], expected=original, text=edited) == 0
+    device.close()
+    device.open()
+    expected = rows[:-1] + [dict(row, text=edited, previous=[original], edited=True, edit_pending=True)]
+    assert device.call("snapshot")["rows"] == expected
+    assert device.call("flush") == 1
+    assert device.call("flush") == 0
+    expected[-1]["edit_pending"] = False
+    assert device.call("snapshot")["rows"] == expected
+    after = await reference_status(peer, target, edited, "directRcv", {"rcvNew", "rcvRead"})
+    assert after["itemId"] == before["itemId"] and after["itemEdited"]
+    print("Next edit updated the same reference item after restart")
 
 
 async def exercise_compressed_text(peer, device, target):
@@ -276,7 +336,7 @@ async def next_invites(peer, device, image):
     device.open()
     assert device.call("snapshot") == request
     print("Next retained the request after restart, confirming")
-    device.call("confirm", name="Porto")
+    device.call("confirm", name="Porto", **({"image": profile_picture()} if image else {}))
     assert device.call("snapshot")["confirmation_pending"]
     assert device.call("flush") == 1
     assert device.call("flush") == 0
@@ -312,7 +372,8 @@ async def reference_invites(a, b, image, server, invitation, reference):
           [len(x) for x in parsed.fragment.partition("?")[0].split("/")],
           [(k,len(v[0]))for k,v in parse_qs(parsed.fragment.partition("?")[2]).items() if k in ("c","h","p")])
     print("Join", "short" if short else "full")
-    b.call("join", link=link, name="Porto")
+    profile = {"image": profile_picture()} if image and invitation != "upgrade-avatar" else {}
+    b.call("join", link=link, name="Porto", **profile)
     b.close()
     b.open()
     print("Forward confirmation")
@@ -408,7 +469,9 @@ async def run(root, library, invitation, reference, previous):
             if image:
                 await exercise_photos(a, b, target, image, library if previous else None)
             await exercise_edit(a, b, target, reply["chatItems"][0]["chatItem"]["meta"]["itemId"])
+            await exercise_outgoing_edit(a, b, target)
             if image:
+                await exercise_publication(a, b, target, bool(previous))
                 await exercise_compressed_text(a, b, target)
             for listener in [client, *forward]:
                 listener.check()
@@ -423,6 +486,6 @@ if __name__ == "__main__":
         print("Stopped", type(e).__name__, [(f.name, f.lineno) for f in traceback.extract_tb(e.__traceback__)[-5:]])
         if isinstance(e, AssertionError) and e.args and isinstance(e.args[0], tuple):
             op, code = e.args[0]
-            if op in ("invite", "join", "confirm", "flush", "poll", "snapshot", "enqueue") and type(code) is int:
+            if op in ("invite", "join", "confirm", "profile", "flush", "poll", "snapshot", "enqueue", "edit") and type(code) is int:
                 print(op, code)
         sys.exit(1)

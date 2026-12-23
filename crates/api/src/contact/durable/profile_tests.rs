@@ -3,7 +3,7 @@ use super::*;
 use crate::{
     chat::profile::{ContactPhoto, MAX_BYTES},
     compressed::tests::compressed_json,
-    contact::{self, Invite, Joining, KnownRouter, Wire},
+    contact::{self, Invite, Joining, KnownRouter, SharedPhoto, Wire},
     private_session::{Body, Proposal},
 };
 use base64::{Engine, engine::general_purpose::URL_SAFE};
@@ -67,11 +67,92 @@ fn known(q: &contact::Queue) -> [KnownRouter<'_>; 1] {
     }]
 }
 
-// Only this synthetic peer emits an image. The app still sends just its name.
+// This synthetic peer uses the legacy compressed form.
 fn pair(folder: &Folder, image: Option<&str>) -> (Thread, Contact) {
-    let mut data = contact::duplex(&queue(2), "Ana").unwrap();
-    data.truncate(data.len() - contact::profile("Ana").unwrap().len());
+    let photo = contact::SharedPhoto::default();
+    let mut data = contact::duplex(&queue(2), "Ana", photo).unwrap();
+    data.truncate(data.len() - photo.body("Ana", false).unwrap().len());
     pair_with_reply_queue(folder, image, data)
+}
+
+#[test]
+fn upgraded_edits_remain_partial_even_after_new_versions_and_restart() {
+    let folder = Folder::new();
+    let (mut db, mut peer) = pair(&folder, None);
+    let target = || Some(URL_SAFE.encode([1; 12]));
+    db.receive(&packet(&mut peer, 1, None, "A")).unwrap();
+    db.receive(&packet(&mut peer, 2, target(), "B")).unwrap();
+    // Build 374 wrote the replacement and replay markers, without E1.
+    db.run(true, |s, _| {
+        s.changes = changes::Changes::default();
+        Ok(())
+    })
+    .unwrap();
+    drop(db);
+    let mut db = folder.reopen();
+    let row = db.history().unwrap().remove(0);
+    assert!(row.edited && row.previous_truncated && row.previous.is_empty());
+    db.receive(&packet(&mut peer, 3, target(), "C")).unwrap();
+    db.receive(&packet(&mut peer, 4, target(), "D")).unwrap();
+    drop(db);
+    let row = folder.reopen().history().unwrap().remove(0);
+    assert_eq!(row.text, "D");
+    assert_eq!(row.previous, ["B", "C"]);
+    assert!(row.edited && row.previous_truncated);
+}
+
+#[test]
+fn long_edits_still_allow_a_following_message_after_restart() {
+    let folder = Folder::new();
+    let (mut db, mut peer) = pair(&folder, None);
+    let body = |event: u8| format!("{event:03}{}", "a".repeat(11_997));
+    let original = packet(&mut peer, 1, None, &body(1));
+    db.receive(&original).unwrap();
+    let receipt = db.next_packet().unwrap().unwrap();
+    db.accepted(&receipt).unwrap();
+    peer.receive(&receipt).unwrap();
+    for event in 2..=74 {
+        let target = Some(URL_SAFE.encode([1; 12]));
+        let edit = packet(&mut peer, event, target, &body(event));
+        assert!(db.receive(&edit).unwrap());
+    }
+    drop(db);
+    let mut db = folder.reopen();
+    assert!(!db.receive(&original).unwrap());
+    db.receive(&packet(&mut peer, 75, None, "fim")).unwrap();
+    let rows = db.history().unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].text, body(74));
+    assert_eq!(rows[0].previous.last(), Some(&body(73)));
+    assert!(rows[0].edited);
+    assert!(rows[0].previous_truncated);
+    assert_eq!(rows[0].previous.len(), 16);
+    assert_eq!(rows[0].previous.first(), Some(&body(58)));
+    assert_eq!(rows[1].text, "fim");
+    let receipt = db.next_packet().unwrap().unwrap();
+    db.accepted(&receipt).unwrap();
+    peer.receive(&receipt).unwrap();
+}
+
+#[test]
+fn extended_contact_checkpoint_does_not_increase_standalone_history_limit() {
+    let folder = Folder::new();
+    let bytes = vec![0; delivery::MAX_SNAPSHOT_BYTES + EDIT_BYTES];
+    assert!(folder.cipher().seal(b"scope", &bytes).is_err());
+    let mut extended = folder.cipher().for_contact();
+    let Ok(sealed) = extended.seal(b"scope", &bytes) else {
+        panic!("extended checkpoint refused");
+    };
+    assert!(sealed.len() <= Combined::MAX_CHECKPOINT);
+    assert!(folder.cipher().open(b"scope", &sealed).is_err());
+    assert!(
+        extended
+            .open(b"scope", &sealed)
+            .is_ok_and(|plain| plain == bytes)
+    );
+    let mut too_big = bytes;
+    too_big.push(0);
+    assert!(extended.seal(b"scope", &too_big).is_err());
 }
 
 fn pair_with_reply_queue(
@@ -117,6 +198,146 @@ fn photo_of(db: &mut Thread) -> Option<String> {
     let (phase, _, image) = db.snapshot_state().unwrap();
     assert!(matches!(phase, Phase::Active { name } if name=="Ana"));
     image.map(|p| p.data_url())
+}
+
+// Transport tests use marked binary payloads. iOS tests check the JPEG
+// renderer/decoder with real synthetic images.
+fn avatar(n: usize) -> String {
+    let mut bytes = vec![0x71; n];
+    bytes[..3].copy_from_slice(b"\xff\xd8\xff");
+    bytes[n - 2..].copy_from_slice(b"\xff\xd9");
+    format!(
+        "data:image/jpg;base64,{}",
+        base64::engine::general_purpose::STANDARD.encode(bytes)
+    )
+}
+
+#[test]
+fn published_photo_survives_both_confirmations_and_private_scope() {
+    let image = avatar(7782);
+    let photo = SharedPhoto::jpeg(&image).unwrap();
+    assert!(SharedPhoto::jpeg(&avatar(7783)).is_err());
+    assert!(SharedPhoto::jpeg(PNG).is_err());
+    assert!(SharedPhoto::jpeg("data:image/jpg;base64,/9j/").is_err());
+    assert!(SharedPhoto::jpeg("file:///private").is_err());
+    let name = "\"".repeat(128);
+    for private in [true, false] {
+        let owner = Folder::new();
+        let visitor = Folder::new();
+        let q = queue(1);
+        let ops = known(&q);
+        let mut a = Thread::invite(&owner.0, owner.scope(), owner.cipher(), &q, &ops, b"").unwrap();
+        let Phase::Inviting { link } = a.phase().unwrap() else {
+            panic!()
+        };
+        assert!(!link.contains("base64"));
+        let share = if private {
+            SharedPhoto::private()
+        } else {
+            photo
+        };
+        let expected = (!private).then_some(image.as_str());
+        let mut b = Thread::join_with_photo(
+            &visitor.0,
+            visitor.scope(),
+            visitor.cipher(),
+            JoinRequest {
+                link: &link,
+                reply: &queue(2),
+                name: &name,
+                known: &ops,
+            },
+            b"",
+            share,
+        )
+        .unwrap();
+        assert_eq!(b.publish_photo(&name, photo), Err(Failure::Stale));
+        let join = b.pending_confirmation().unwrap().unwrap();
+        b.confirmation_accepted(&join).unwrap();
+        drop(b);
+        a.receive_confirmation(&join, &ops, b"").unwrap();
+        assert_eq!(
+            a.snapshot_state()
+                .unwrap()
+                .2
+                .map(|p| p.data_url())
+                .as_deref(),
+            expected
+        );
+        assert_eq!(a.publish_photo(&name, photo), Err(Failure::Stale));
+        a.confirm_with_photo(&name, b"", share).unwrap();
+        let reply = a.pending_confirmation().unwrap().unwrap();
+        a.confirmation_accepted(&reply).unwrap();
+        drop(a);
+        let mut b = visitor.reopen();
+        b.receive_confirmation(&reply, &ops, b"").unwrap();
+        drop(b);
+        for folder in [&owner, &visitor] {
+            let mut t = folder.reopen();
+            assert_eq!(
+                t.snapshot_state()
+                    .unwrap()
+                    .2
+                    .map(|p| p.data_url())
+                    .as_deref(),
+                expected
+            );
+            assert!(!t.publish_photo(&name, photo).unwrap());
+            assert!(t.next_packet().unwrap().is_none());
+            if private {
+                assert!(
+                    !t.publish_photo("Other", SharedPhoto::jpeg(&avatar(16)).unwrap())
+                        .unwrap()
+                );
+                assert!(t.next_packet().unwrap().is_none());
+            }
+        }
+    }
+}
+
+#[test]
+fn publication_rollback_replay_restart_and_removal_do_not_affect_text() {
+    let folder = Folder::new();
+    let (mut t, mut peer) = pair(&folder, None);
+    let image = avatar(7776);
+    let photo = SharedPhoto::jpeg(&image).unwrap();
+    assert!(!t.publish_photo("Bia", SharedPhoto::default()).unwrap());
+    fs::create_dir(folder.0.join("pending")).unwrap();
+    assert!(t.publish_photo("Bia", photo).is_err());
+    fs::remove_dir(folder.0.join("pending")).unwrap();
+    assert!(t.next_packet().unwrap().is_none());
+    assert!(t.publish_photo("Bia", photo).unwrap());
+    let send = t.next_packet().unwrap().unwrap();
+    assert_eq!(t.accepted(b"stale"), Err(Failure::Stale));
+    drop(t);
+    let bytes = fs::read(folder.0.join("current")).unwrap();
+    assert!(!bytes.windows(image.len()).any(|p| p == image.as_bytes()));
+    let mut t = folder.reopen();
+    assert!(!t.publish_photo("Bia", photo).unwrap());
+    assert!(t.next_packet().unwrap().unwrap() == send);
+    assert!(t.publish_photo("Bia", SharedPhoto::default()).unwrap());
+    assert!(t.next_packet().unwrap().unwrap() == send);
+    t.accepted(&send).unwrap();
+    let event = match peer.receive(&send).unwrap().content {
+        agent::Content::Profile {
+            image: Some(got),
+            event,
+        } if got.data_url() == image => event,
+        _ => panic!(),
+    };
+    drop(t);
+    let mut t = folder.reopen();
+    assert!(!t.publish_photo("Bia", SharedPhoto::default()).unwrap());
+    let remove = t.next_packet().unwrap().unwrap();
+    t.accepted(&remove).unwrap();
+    assert!(matches!(peer.receive(&remove).unwrap().content,
+        agent::Content::Profile { image: None, event: next } if next != event));
+    assert!(t.history().unwrap().is_empty());
+    t.enqueue("Depois").unwrap();
+    let packet = t.next_packet().unwrap().unwrap();
+    assert!(
+        matches!(peer.receive(&packet).unwrap().content, agent::Content::Text(text) if text.text() == "Depois")
+    );
 }
 
 #[test]
@@ -219,6 +440,7 @@ fn preserve_the_373_ledger_budget_and_all_packet_slots() {
     let (mut db, mut peer) = pair(&folder, None);
     let full = delivery::MAX_SNAPSHOT_BYTES - RESERVED;
     db.transaction(false, |state, _| {
+        state.publication = SharedPhoto::jpeg(&avatar(7782)).unwrap().publication();
         let s = state.active()?;
         // The build 373 record ended with the three reference/packet counts.
         // Both existing wire versions must still decode with no photo tail.
@@ -238,7 +460,7 @@ fn preserve_the_373_ledger_budget_and_all_packet_slots() {
         s.peer.profile.image = Some(ContactPhoto::from_bytes(b'J', bytes).unwrap());
         s.pending = (0..MAX_PENDING)
             .map(|_| Packet {
-                id: Some(MessageId([1; 16])),
+                kind: Pending::Text(MessageId([1; 16])),
                 bytes: vec![0; SIZE],
             })
             .collect();
