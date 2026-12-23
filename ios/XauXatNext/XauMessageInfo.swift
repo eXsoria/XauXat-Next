@@ -14,6 +14,7 @@ struct MessageActionSet {
     let reactionContact: () -> XauReactionContact
     var openAttachment: ((RowID) -> Void)?
     var openCodeText: ((RowID) -> Void)?
+    var report: (() -> Void)?
 }
 
 private struct MessageActionKey: EnvironmentKey {

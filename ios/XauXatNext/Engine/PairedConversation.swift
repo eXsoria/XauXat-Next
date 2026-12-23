@@ -38,6 +38,13 @@ final class PairedConversation: NSObject, ObservableObject {
 
     @Published private(set) var stage: Stage = .permission
     @Published private(set) var snapshot: PairedSnapshot?
+    private var supportRequested = false
+
+    func isSupport(for owner: UUID) -> Bool {
+        guard supportRequested, owner == account, profileSource?.slotID == owner, stage == .ready,
+              !isArchived, !isConversationLocked, let snapshot else { return false }
+        return snapshot.contactRequest || snapshot.phase.hasHistory
+    }
     // The public snapshot always omits protected rows, even while a single
     // foreground destination holds an unlock for this conversation.
     private var protection = ConversationProtection()
@@ -1552,6 +1559,7 @@ final class PairedConversation: NSObject, ObservableObject {
         changingMute = false
         mute = .unavailable
         snapshot = nil
+        supportRequested = false
         bookmark = ConversationBookmark()
         readMarker = nil
         unreadCount = 0
@@ -1744,6 +1752,7 @@ final class PairedConversation: NSObject, ObservableObject {
         // identity. On error, reopen the terminal record before retrying.
         try await local.run {
             try ContactIncognitoStore(identity).write(nil)
+            SupportReceipt(identity).remove()
             let store = try draft ?? ConversationDraft(identity: identity)
             try store.discardForDeletedContact()
         }
@@ -1813,7 +1822,10 @@ final class PairedConversation: NSObject, ObservableObject {
         guard engine === current, foreground, !Task.isCancelled, let slot, let identity = currentIdentity,
               snapshot?.phase == .invalidated, let pending = snapshot?.revocationPending,
               !pending || (localOnly && snapshot?.contactDeleted != true) else { return false }
-        try await local.run { try ContactIncognitoStore(identity).write(nil) }
+        try await local.run {
+            try ContactIncognitoStore(identity).write(nil)
+            SupportReceipt(identity).remove()
+        }
         guard engine === current, foreground else { return false }
         // The slot also checks that this identity is still first in Keychain.
         _ = try await slot.abandonInvitation(identity)
@@ -1857,6 +1869,11 @@ final class PairedConversation: NSObject, ObservableObject {
             engine = opened
             if opened.existing { try await refresh(opened) }
             guard engine === opened, foreground else { return }
+            if opened.existing, SupportContact.address != nil {
+                let match = try await local.run { SupportReceipt(identity).matches() }
+                guard engine === opened, foreground else { return }
+                supportRequested = match
+            }
             if snapshot?.phase == .invalidated, snapshot?.revocationPending == false {
                 // DEL was acknowledged before a lock or termination. Finish
                 // the interrupted local rotation without sending another DEL.
@@ -2128,13 +2145,17 @@ final class PairedConversation: NSObject, ObservableObject {
         let localCommand = livePermit != nil || onlyHere ||
             ["enqueue", "timed", "edit", "reply", "react", "retract"].contains(command["op"] ?? "")
         let lane = localCommand ? local : outbox
+        let support = SupportContact.approved(by: command)
         do {
             _ = try await lane.run {
                 try livePermit?.begin()
                 try codePermit?.check()
-                return try engine.perform(command)
+                let result = try engine.perform(command)
+                if support { SupportReceipt(engine.identity).remember() }
+                return result
             }
             guard self.engine === engine, foreground else { return true }
+            if support { supportRequested = true }
             if clearing {
                 // Invalidate all sheet, search and reply selections. Discard
                 // the previous rows before yielding to a concurrent refresh.
