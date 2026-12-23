@@ -28,7 +28,7 @@ A opção Cargo `direct` liga a ABI v3 ao ficheiro de conversa, às filas SMP v4
 | transfer_begin | transfer | Reserva um UUID novo para a operação de ficheiro |
 | transfer_progress | transfer | Devolve a fase e os contadores de blocos |
 | transfer_cancel | transfer | Pede cancelamento antes da gravação final |
-| attach | name, kind, caption, data, preview e duration conforme o tipo, transfer opcional | Carrega um anexo e guarda os eventos para flush |
+| attach | name, kind, caption, data, preview e duration conforme o tipo, transfer e reply opcionais | Carrega um anexo e guarda os eventos para flush |
 | attachment | id, direction, transfer opcional | Devolve os bytes do ficheiro após autenticação |
 | prepare_attachment | id, direction, mode, transfer opcional | Verifica e guarda a cópia cifrada de uso único, sem expor bytes |
 | open_attachment | id, direction, mode | Regista a abertura única e devolve os bytes preparados |
@@ -104,6 +104,12 @@ A aplicação pode incluir `xftp` na configuração de `xau_v3_new`. A ausência
 - Executar ambos os pedidos num worker. O limite habitual de 128 KiB para JSON aumenta apenas em `attach`, pelo tamanho em Base64 de 8 MiB. Codificar sem escapar as barras. `name` é o nome visível, até 255 bytes UTF-8. `caption` pode ser vazia. `data` contém entre 1 byte e 8 MiB em Base64 padrão com preenchimento. Enviar a miniatura como data URI de até 6 KiB de imagem. A legenda, o nome, a pré-visualização e o restante envelope têm de caber em 13 380 bytes. Após o retorno 0, atualizar a conversa e executar `flush` até escoar a fila.
 - O campo opcional `row.attachment` inclui `name`, `size`, `kind`, `ready`, `cancelled` e os campos de miniatura e duração conforme a tabela. Validar dimensões antes de apresentar a miniatura. `ready` indica que a descrição chegou por inteiro. O motor só usa a rede por pedido explícito. Para abrir, indicar `id` e `direction` (`sent` ou `received`) da mesma linha e reservar `size` bytes de saída. O retorno positivo indica a quantidade de bytes binários copiados. O envio de voz e vídeo verifica a marca inicial `ftyp`. Cabe ao leitor da plataforma validar as faixas e a duração efetiva antes de reproduzir. Gerar um caminho seguro para exportar.
 - As cópias locais cifradas continuam acessíveis mesmo após bloqueio do contacto ou desativação do XFTP. A abertura de uma cópia em falta requer o contacto ativo e a política atual. Ao apagar a linha, o motor remove a chave da cópia local e limpa o ficheiro cifrado. Ver [XFTP](../../docs/XFTP.md) para os limites do protótipo.
+
+### Responder com ou a um anexo
+
+Para responder a um texto com um anexo normal, acrescentar a `attach` o campo `"reply":{"id":"…","direction":"received","expected":"Onde?"}`. Usar o identificador Base64 e o texto exato da linha selecionada. A direção é `sent` para uma mensagem própria já aceite ou `received` para uma recebida. Manter a mesma seleção durante a escolha ou gravação do ficheiro. Se o alvo mudar, pedir uma nova seleção. O motor valida a referência e o tamanho do envelope antes da reserva XFTP e volta a validar na gravação. Um campo nulo, uma referência obsoleta ou um envio com `mode` invalidam a resposta. Nunca repetir sem a citação.
+
+Para uma resposta de texto a um anexo, usar a operação `reply` com `expected` igual ao `row.text` da linha. Só são elegíveis anexos normais com a descrição completa. A resposta dispensa descarregar o ficheiro. Seguindo a [0.0.1](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/src/Simplex/Chat/Library/Internal.hs#L314-L341), a citação inclui a miniatura de uma imagem ou vídeo e a duração de uma gravação ou vídeo. O corpo inteiro tem de caber em 13 380 bytes. Não inclui o ficheiro nem a descrição XFTP. A conversa obtém o texto visível apenas do histórico local conforme `row.quote`. Uma cópia recebida que não corresponda ao conteúdo local fica indisponível.
 
 ### Progresso e cancelamento de ficheiros
 

@@ -57,6 +57,81 @@ fn cache(folder: &Folder) -> Option<PathBuf> {
 }
 
 #[test]
+fn file_reply_round_trip_preserves_context_in_both_directions() {
+    let (_handles, a, b, h, k) = pair();
+    assert_eq!(xau_v3_close(h), 0);
+    let mut profile: serde_json::Value = serde_json::from_slice(&config()).unwrap();
+    let mut op = entry('c', 3);
+    op["port"] = json!(443);
+    profile["xftp"] = json!([op]);
+    let h = a.open(1, &serde_json::to_vec(&profile).unwrap());
+    let sender = client(h).unwrap();
+    let receiver = client(k).unwrap();
+    let send = |from: &Client, to: &Client| {
+        let packet = from
+            .db(|t| t.next_packet().map_err(store))
+            .unwrap()
+            .unwrap();
+        assert!(to.db(|t| t.receive(&packet).map_err(store)).unwrap());
+        from.db(|t| t.accepted(&packet).map_err(store)).unwrap();
+    };
+    assert_eq!(call(k, json!({"op":"enqueue","text":"Onde?"}), &mut []), 0);
+    send(&receiver, &sender);
+    send(&sender, &receiver);
+    let original = &snapshot(h)["rows"][0]["id"];
+    let request = json!({"op":"attach","kind":"image","name":"praia.jpg","caption":"",
+        "data":STANDARD.encode(b"\xff\xd8\xffimage\xff\xd9"),"preview":"data:image/jpg;base64,/9j/4P/Z",
+        "reply":{"id":original,"direction":"received","expected":"Onde?"}});
+    for bad in [
+        json!(null),
+        json!({"id":original,"direction":"received","expected":"outra"}),
+    ] {
+        let mut stale = request.clone();
+        stale["reply"] = bad;
+        // Even with no Tor route these fail before an upload is attempted.
+        assert_eq!(call(h, stale, &mut []), INVALID);
+    }
+    let Operation::Attach(offer) = serde_json::from_value(request).unwrap() else {
+        unreachable!()
+    };
+    let mut net = Broker {
+        chunks: Default::default(),
+        recipient: &b,
+        corrupt: false,
+        fail_put: false,
+        cancel: None,
+    };
+    sender.upload(offer, &mut net, &Default::default()).unwrap();
+    send(&sender, &receiver);
+    let photo = &snapshot(k)["rows"][1]["id"];
+    let reply =
+        json!({"op":"reply","direction":"received","id":photo,"expected":"praia.jpg","text":"Sim"});
+    assert_eq!(call(k, reply.clone(), &mut []), INVALID); // only the invitation
+    send(&sender, &receiver);
+    send(&receiver, &sender); // delivery receipt
+    assert_eq!(call(k, reply, &mut []), 0);
+    send(&receiver, &sender);
+    assert_eq!(xau_v3_close(k), 0);
+    let k = b.open(2, &config());
+    for (handle, mine) in [(h, false), (k, true)] {
+        let rows = &snapshot(handle)["rows"];
+        assert_eq!(
+            rows[1]["quote"],
+            json!({"id":original,"outgoing":mine,"version":0})
+        );
+        assert_eq!(
+            rows[2]["quote"],
+            json!({"id":photo,"outgoing":!mine,"version":0})
+        );
+    }
+    let erase = json!({"op":"erase","direction":"received","id":photo,"expected":"praia.jpg"});
+    assert_eq!(call(k, erase, &mut []), 0);
+    assert!(snapshot(k)["rows"][1]["quote"]["version"].is_null());
+    assert_eq!(xau_v3_close(h), 0);
+    assert_eq!(xau_v3_close(k), 0);
+}
+
+#[test]
 fn single_media_requires_an_explicit_durable_one_use_open() {
     use crate::chat::xftp::{Mode, Transfer};
     // A real 370 sender may put a recognizable thumbnail in its offer.

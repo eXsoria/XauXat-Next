@@ -49,7 +49,7 @@ fn queued_reply_preserves_order_direction_and_body_across_restart_and_edits() {
     assert_eq!(response.text(), "sim");
     let quoted = response.quote.unwrap();
     assert!(quoted.outgoing && quoted.id == first.id);
-    assert_eq!(quoted.text, "Olá 🌍");
+    assert_eq!(quoted.text(), Some("Olá 🌍"));
     let rows = db.history().unwrap();
     assert_eq!(rows.len(), 3);
     assert_eq!(rows[0].created_at, first.created_at);
@@ -61,7 +61,7 @@ fn queued_reply_preserves_order_direction_and_body_across_restart_and_edits() {
         panic!()
     };
     let quoted = again.quote.unwrap();
-    assert!(!quoted.outgoing && quoted.id == sent && quoted.text == "sim");
+    assert!(!quoted.outgoing && quoted.id == sent && quoted.text() == Some("sim"));
 }
 
 #[test]

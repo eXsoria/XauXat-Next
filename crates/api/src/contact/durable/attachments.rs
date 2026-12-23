@@ -4,7 +4,11 @@ use super::{
     Failure, Ledger, MAX_PENDING, MessageId, Packet, Pending, Result, Scratch, Secret, StateData,
     Thread, agent, count, delivery, take, unsupported_duration,
 };
-use crate::chat::xftp::{self, Description, KnownRouter, Mode, Offer, State, Transfer};
+use crate::chat::{
+    QuotedText,
+    xftp::{self, Description, KnownRouter, Mode, Offer, State, Transfer},
+};
+use sha2::{Digest, Sha256};
 mod single;
 use single::Opened;
 use std::collections::BTreeMap;
@@ -92,6 +96,16 @@ pub(super) struct Table {
 }
 
 impl Table {
+    pub(super) fn quotable(&self, sent: bool, id: MessageId) -> Option<&Offer> {
+        let record = self.live.get(&(sent, id.0))?;
+        let offer = record.transfer.offer();
+        (record.transfer.state() == State::Assembled
+            && !offer.unsupported()
+            && offer.single().is_none()
+            && offer.duration().is_none_or(|seconds| seconds <= 86_400))
+        .then_some(offer)
+    }
+
     pub(super) fn contains(&self, sent: bool, id: MessageId) -> bool {
         self.live.contains_key(&(sent, id.0)) || (!sent && self.opened.contains_key(&id.0))
     }
@@ -165,8 +179,8 @@ impl Table {
     }
 
     pub(super) fn read(input: &mut &[u8]) -> Result<Self> {
-        fn frame(d: &mut &[u8]) -> Result<Secret> {
-            let n = count(d, crate::chat::MAX_BODY)?;
+        fn frame(d: &mut &[u8], limit: usize) -> Result<Secret> {
+            let n = count(d, limit)?;
             Ok(Zeroizing::new(
                 d.split_off(..n).ok_or(Failure::Invalid)?.to_vec(),
             ))
@@ -196,7 +210,7 @@ impl Table {
             };
             let key = Zeroizing::new(take(&mut d)?);
             let n = count(&mut d, MAX_FRAMES)?;
-            let body = frame(&mut d)?;
+            let body = frame(&mut d, crate::compressed::MAX_MESSAGE)?;
             let transfer = Transfer::restore(&body).map_err(|_| Failure::Invalid)?;
             let id = transfer.offer().id;
             if n == 0 || transfer.offer().size > FILE_LIMIT || *key == [0; 32] {
@@ -209,7 +223,7 @@ impl Table {
                 prepared,
             };
             for _ in 1..n {
-                entry.append(frame(&mut d)?)?;
+                entry.append(frame(&mut d, crate::chat::MAX_BODY)?)?;
             }
             budget = budget.checked_sub(entry.size()).ok_or(Failure::Invalid)?;
             if entry.frames.len() != n
@@ -230,6 +244,26 @@ impl Table {
 }
 
 impl StateData {
+    // Validate before reserving any server blocks, then again with the
+    // current ledger in the transaction which seals the outgoing packets.
+    fn quoted_invitation(
+        &self,
+        ledger: &Ledger<Scratch>,
+        offer: &Offer,
+        reply: Option<&QuotedText>,
+    ) -> Result<Option<xftp::Packet>> {
+        let Some(q) = reply else { return Ok(None) };
+        let expected = q.text().ok_or(Failure::Stale)?;
+        self.selected_text(ledger, q.id, q.outgoing, expected)?;
+        let time = self
+            .created_at(q.id, q.outgoing)
+            .unwrap_or_else(super::changes::now);
+        offer
+            .invitation_with_quote(Some((q, time)))
+            .map(Some)
+            .map_err(|_| Failure::Invalid)
+    }
+
     pub(super) fn receive_attachment(
         &mut self,
         ledger: &mut Ledger<Scratch>,
@@ -253,7 +287,7 @@ impl StateData {
             }
             return Ok(());
         }
-        let Ok(transfer) = Transfer::open(&body) else {
+        let Ok((transfer, reply)) = Transfer::open_message(&body) else {
             return Ok(());
         };
         let offer = transfer.offer();
@@ -270,9 +304,17 @@ impl StateData {
         if self.pending.len() >= MAX_PENDING {
             return Err(Failure::Full);
         }
+        let (body, quoted) = match reply {
+            Some(q) => (q.clean, Some(q.target)),
+            None => (body, None),
+        };
         let entry = Entry::new(transfer, body)?;
         if self.attachments.size() + entry.size() + TAG.len() + 2 > MAX_BYTES {
             return Ok(());
+        }
+        if let Some(q) = quoted {
+            let digest = self.verified_quote(ledger, id, &q)?;
+            self.replies.link((false, id.0), &q, digest);
         }
         ledger.receive_text(id, entry.label())?;
         self.replies.received_attachment(id, broker_time);
@@ -299,6 +341,17 @@ impl Thread {
         directory: &[KnownRouter<'_>],
         cache: impl FnOnce(&[u8; 32]) -> Result<()>,
     ) -> Result<MessageId> {
+        self.enqueue_file_reply(offer, None, description, directory, cache)
+    }
+
+    pub(crate) fn enqueue_file_reply(
+        &mut self,
+        offer: &Offer,
+        reply: Option<&QuotedText>,
+        description: &Description,
+        directory: &[KnownRouter<'_>],
+        cache: impl FnOnce(&[u8; 32]) -> Result<()>,
+    ) -> Result<MessageId> {
         if offer.size > FILE_LIMIT {
             return Err(Failure::Full);
         }
@@ -316,6 +369,7 @@ impl Thread {
             if s.cleared.contains(id) || s.attachments.contains(true, id) {
                 return Err(Failure::Stale);
             }
+            let quoted = s.quoted_invitation(l, offer, reply)?;
             s.stage_earlier(l)?;
             if s.pending.len() + entry.frames.len() > MAX_PENDING
                 || s.attachments.size() + entry.size() + 5 > MAX_BYTES
@@ -325,7 +379,17 @@ impl Thread {
             l.enqueue_text(id, entry.label())?;
             l.begin(id)?;
             s.changes.created(id);
+            if let Some(q) = reply {
+                let digest = Sha256::digest(q.text().ok_or(Failure::Stale)?.as_bytes()).into();
+                s.replies.link((true, id.0), q, Some(digest));
+            }
             for (i, frame) in entry.frames.iter().enumerate() {
+                // Only seal the quote into the initial wire event. Replaying
+                // the stored transfer after erasure needs no copy of it.
+                let frame = match &quoted {
+                    Some(packet) if i == 0 => packet.plaintext(),
+                    _ => frame.as_slice(),
+                };
                 let outgoing =
                     agent::message(Some(s.peer.sent), frame).map_err(|_| Failure::Invalid)?;
                 let (reference, bytes) = s.peer.seal(outgoing).map_err(|_| Failure::Rejected)?;
@@ -357,12 +421,13 @@ pub(crate) struct LocalFile {
 
 #[cfg(feature = "direct")]
 impl Thread {
-    pub(crate) fn check_upload(&mut self) -> Result<()> {
-        self.transaction(false, |stored, _| {
+    pub(crate) fn check_upload(&mut self, offer: &Offer, reply: Option<&QuotedText>) -> Result<()> {
+        self.transaction(false, |stored, ledger| {
             if stored.confirmation.is_some() {
                 return Err(Failure::Stale);
             }
             let active = stored.active()?;
+            active.quoted_invitation(ledger, offer, reply)?;
             if active.pending.len() + 2 > MAX_PENDING {
                 return Err(Failure::Full);
             }

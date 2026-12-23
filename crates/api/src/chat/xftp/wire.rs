@@ -1,8 +1,12 @@
 use super::{
-    Description, Error, KnownRouter, MessageId, Offer, Result, Single, fresh_id, privacy::Privacy,
+    Description, Error, KnownRouter, MessageId, Offer, ReceivedQuote, Result, Single, fresh_id,
+    privacy::Privacy,
 };
 use crate::{
-    chat::{DirectDelete, Envelope, MAX_BODY, decode_id, encode_id, object, version},
+    chat::{
+        DirectDelete, Envelope, MAX_BODY, QuotedText, decode_id, encode_id, object, reply_content,
+        version,
+    },
     compressed::Body,
 };
 use serde::{Deserialize, Serialize};
@@ -65,6 +69,18 @@ struct File<D> {
 struct New<C, F> {
     content: C,
     file: F,
+    #[serde(
+        default,
+        deserialize_with = "read_quote",
+        skip_serializing_if = "Option::is_none"
+    )]
+    quote: Option<Raw>,
+}
+
+fn read_quote<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<Option<Raw>, D::Error> {
+    Raw::deserialize(d).map(Some)
 }
 
 #[derive(Serialize, Deserialize)]
@@ -106,7 +122,21 @@ struct Continuation<D> {
 
 impl Offer {
     pub fn invitation(&self) -> Result<Packet> {
+        self.invitation_with_quote(None)
+    }
+
+    pub(crate) fn invitation_with_quote(
+        &self,
+        reply: Option<(&QuotedText, u64)>,
+    ) -> Result<Packet> {
         self.validate()?;
+        let quote = match reply {
+            None => None,
+            Some((q, time)) if self.single().is_none() && q.text().is_some() => {
+                Some(serde_json::value::to_raw_value(&q.wire(time)?).map_err(|_| Error::Invalid)?)
+            }
+            _ => return Err(Error::Unsupported),
+        };
         let privacy = self.single().and_then(Privacy::encode);
         let typed = privacy.is_some();
         let image = if self.single().is_some() && self.kind() == "image" {
@@ -118,6 +148,7 @@ impl Offer {
             self.id,
             "x.msg.new",
             New {
+                quote,
                 content: Content {
                     kind: if typed { "xauxat.image" } else { self.kind() }.to_owned(),
                     text: if typed {
@@ -222,23 +253,56 @@ pub(crate) fn is_attachment(json: &[u8]) -> bool {
 
 fn read(body: &[u8]) -> Result<(MessageId, String, Raw)> {
     let decoded = Body::Message.decode(body)?;
-    let env: Envelope<Raw> = object(&decoded)?;
+    envelope(&decoded)
+}
+
+fn envelope(decoded: &[u8]) -> Result<(MessageId, String, Raw)> {
+    let env: Envelope<Raw> = object(decoded)?;
     version(env.v.as_deref().unwrap_or("1"))?;
     Ok((decode_id(&env.id)?, env.event, env.params))
 }
 
-pub(super) fn open(body: &[u8]) -> Result<(Offer, Part)> {
+pub(super) fn open(body: &[u8], stored: bool) -> Result<(Offer, Part, Option<ReceivedQuote>)> {
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
     struct Legacy {
         file: Raw,
     }
-    let (id, event, raw) = read(body)?;
+    // Only the local, quote-stripped copy of an already authenticated
+    // compressed message can exceed the raw wire limit.
+    let (id, event, raw) =
+        if stored && body.len() > MAX_BODY && body.len() <= crate::compressed::MAX_MESSAGE {
+            envelope(body)?
+        } else {
+            read(body)?
+        };
     let params = raw.get().as_bytes();
+    let mut reply = None;
     let (mut content, file) = match event.as_str() {
         "x.msg.new" => {
-            let p: New<Raw, Raw> = object(params)?;
+            let mut p: New<Raw, Raw> = object(params)?;
             let content: Content = object(p.content.get().as_bytes())?;
+            if let Some(raw) = p.quote.take() {
+                let target = reply_content(&raw)?;
+                if stored || target.text().is_none() {
+                    return Err(Error::Unsupported);
+                }
+                // Persist a replayable invitation without retaining the
+                // remote copy of a potentially erasable text message.
+                let clean = Zeroizing::new(
+                    serde_json::to_vec(&Envelope {
+                        v: Some("1".to_owned()),
+                        id: encode_id(id)?,
+                        event: event.clone(),
+                        params: &p,
+                    })
+                    .map_err(|_| Error::Invalid)?,
+                );
+                if clean.len() > crate::compressed::MAX_MESSAGE {
+                    return Err(Error::TooLarge);
+                }
+                reply = Some(ReceivedQuote { target, clean });
+            }
             (content, p.file)
         }
         "x.file" => (
@@ -271,7 +335,8 @@ pub(super) fn open(body: &[u8]) -> Result<(Offer, Part)> {
         Single::legacy(&content.kind, &file.file_name)
     };
     if single.is_some() {
-        if (content.kind == "image") != preview.is_some()
+        if reply.is_some()
+            || (content.kind == "image") != preview.is_some()
             || preview.as_ref().is_some_and(|s| s.len() > 14_000)
         {
             return Err(Error::Invalid);
@@ -293,7 +358,7 @@ pub(super) fn open(body: &[u8]) -> Result<(Offer, Part)> {
         return Err(Error::Unsupported);
     }
     offer.validate_shape()?;
-    Ok((offer, object(file.file_descr.get().as_bytes())?))
+    Ok((offer, object(file.file_descr.get().as_bytes())?, reply))
 }
 
 pub(super) fn update(body: &[u8]) -> Result<(MessageId, MessageId, Option<Part>)> {
