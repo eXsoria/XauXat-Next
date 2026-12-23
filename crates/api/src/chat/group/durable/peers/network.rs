@@ -5,7 +5,7 @@ use super::*;
 use contact::Router;
 use xauxat_transport::{
     driver::{self, Worker},
-    smp::queue::{Body as QueueBody, Delivery as BrokerDelivery, Recipient, Sender},
+    smp::queue::{Body as QueueBody, Deletion, Delivery as BrokerDelivery, Recipient, Sender},
 };
 
 #[cfg(test)]
@@ -250,6 +250,72 @@ impl State {
 }
 
 impl Thread {
+    /// Only closed links with a receiving credential are eligible. No
+    /// queue address or key crosses the API boundary.
+    pub fn pending_queue_deletions(&mut self) -> Result<Vec<MemberId>> {
+        self.read(|s, _| {
+            Ok(s.peers
+                .links
+                .iter()
+                .filter_map(|(id, link)| {
+                    (matches!(link.stage, Stage::Closed) && link.route.is_some()).then_some(*id)
+                })
+                .collect())
+        })
+    }
+
+    /// After closing this member's inbox, retire our receiving queue.
+    /// The stored local queue selects the operator, never a peer address.
+    /// An ambiguous DEL or failed checkpoint leaves cleanup pending.
+    pub fn delete_member_queue(
+        &mut self,
+        to: MemberId,
+        worker: &Worker,
+        known: &[KnownRouter<'_>],
+    ) -> NetworkResult<()> {
+        self.retire_queue(to, known, |router, deletion| {
+            worker.delete_queue(router, deletion)
+        })
+    }
+
+    fn retire_queue(
+        &mut self,
+        to: MemberId,
+        known: &[KnownRouter<'_>],
+        delete: impl FnOnce(&Router, Deletion) -> std::result::Result<(), driver::Failure>,
+    ) -> NetworkResult<()> {
+        let (local, deletion) = self.read(|s, _| {
+            let link = s.peers.links.get(&to).ok_or(Failure::Stale)?;
+            if !matches!(link.stage, Stage::Closed) || outbox::current(&s.session.roster, to) {
+                return Err(Failure::Stale);
+            }
+            contact::check(&link.local, known).map_err(|_| Failure::RejectedPacket)?;
+            let keys = link.route.as_ref().ok_or(Failure::RequiresTransport)?;
+            let recipient = Recipient::restore(&keys.recipient).map_err(|_| Failure::Invalid)?;
+            if !recipient.matches_queue(&link.local) {
+                return Err(Failure::Invalid);
+            }
+            let deletion = recipient.into_deletion().map_err(|_| Failure::Invalid)?;
+            Ok((copy_queue(&link.local), deletion))
+        })?;
+        // This thread owns the exclusive writer throughout the correlated
+        // exchange. A lost response or AUTH must not be interpreted as OK.
+        delete(&local.router, deletion)?;
+        self.write(|s, _| {
+            let link = s.peers.links.get(&to).ok_or(Failure::Stale)?;
+            if !matches!(link.stage, Stage::Closed)
+                || !same_queue(&link.local, &local)
+                || link.local.recipient_spki != local.recipient_spki
+                || link.route.is_none()
+            {
+                return Err(Failure::Stale);
+            }
+            s.peers.links.remove(&to);
+            Ok(())
+        })?;
+        Ok(())
+    }
+
     /// Use from a serialized worker thread only. No queue mutation can
     /// interleave with the authorization, relay setup and final correlated OK.
     pub fn transmit_member(

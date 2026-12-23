@@ -1,5 +1,35 @@
 # Laboratório de interoperabilidade · P01–P03, P05–P07
 
+## P06 · Três clientes Next com Tor e SMP em loopback
+
+O [workflow Next com Tor e SMP](../../.github/workflows/next-onion.yml) mantém a prova de conversa direta e executa depois o [exemplo de grupos](../../crates/api/examples/group_onion/main.rs). O laboratório cria três clientes Tor, dois serviços onion descartáveis e dois servidores SMP 7.1.0 numa rede Linux sem interfaces externas. Os perfis usam ficheiros cifrados separados, chaves efémeras e um cliente Tor por perfil. Os endereços e impressões digitais vêm dos ficheiros gerados pelo laboratório. Os registos só identificam as etapas do ensaio.
+
+1. Abrir seis filas SMP e negociar duas ligações ao anfitrião e uma apresentação entre membros. As confirmações e todos os eventos passam por um intermediário diferente do destino.
+2. Suspender o Tor do terceiro cliente e verificar a revogação das duas subscrições. Guardar uma resposta local, exigir a recusa de envio e fechar o cliente.
+3. Enviar texto do segundo cliente ao anfitrião. Reabrir o remetente, confirmar os estados independentes e completar o envio para o cliente desligado. Enviar uma edição a ambos.
+4. Reabrir o terceiro cliente, receber o texto e a edição antes de transmitir a resposta. O anfitrião muda o autor da resposta para observador. Exigir a recusa específica de publicação para os dois destinatários. Restaurar o papel de membro e conferir a resposta recebida por ambos.
+5. Reabrir todos os perfis e verificar as duas mensagens, as versões, os autores, os estados de aceitação SMP e a ausência de envios pendentes.
+
+### Eliminação de filas num grupo separado
+
+O [ensaio de remoção](../../crates/api/examples/group_onion/cleanup.rs) usa outros identificadores, ficheiros, chaves e filas. Dois membros negociam uma ligação num grupo com um proprietário externo. O laboratório guarda em memória uma cópia temporária da credencial de cada fila de receção. A prova exige uma subscrição bem-sucedida com cada uma das duas credenciais antes da remoção.
+
+O cenário local fornece os eventos autenticados `x.grp.mem.del` do proprietário. O primeiro membro recebe a sua remoção. O segundo recebe essa decisão e depois a sua própria remoção. Apenas as filas encerradas passam a aguardar eliminação. Com o Tor suspenso a tentativa tem de falhar e manter a tarefa pendente.
+
+Após reabrir cada perfil, o transporte envia `DEL` ao respetivo servidor através do Tor e exige a resposta correspondente. Outra reabertura tem de mostrar a lista vazia e a ausência da ligação encerrada. Uma nova subscrição com cada credencial anterior tem de obter uma recusa do servidor. Um erro de ligação ou de tempo limite impede a validação.
+
+### Execução
+
+Para repetir no Ubuntu 24.04 com as dependências do workflow, executar na raiz do repositório, como utilizador comum com acesso a `sudo`.
+
+```sh
+cargo +1.100.1 fetch --locked
+cargo +1.100.1 build --locked --offline -p xauxat-api --features direct --lib --example group_onion
+bash lab/interop/next_smp.sh target/debug/libxauxat_api.so --onion target/debug/examples/group_onion
+```
+
+O argumento final é opcional. Se for omitido, o comando executa apenas as provas diretas, incluindo o cancelamento de convites. A execução de grupos recebe uma lista sintética de membros já admitidos e passa os convites opacos entre perfis em memória. A negociação entre 370 e Next, o transporte dos próprios convites e das decisões de remoção e a app iOS ficam fora deste ensaio. A saída encerra os processos e remove o diretório efémero. Nenhum operador público participa.
+
 ## Clientes 7.0.2 e 7.1.10 com Next e retoma offline
 
 O [ensaio misto](../../.github/workflows/mixed.yml) testa convites curtos e completos criados pelas duas CLI SimpleX e convites completos criados pelo Next. Usa a biblioteca Rust do Next e dois servidores SMP 7.1.0 com proxy obrigatório em ambos os sentidos. Cada combinação usa perfis novos num ambiente isolado. O [programa](mixed.py) corre apenas em loopback, com dados sintéticos e SOCKS limitado às rotas locais. Cobre parte de [#14](https://github.com/eXsoria/XauXat-Next/issues/14) e [#15](https://github.com/eXsoria/XauXat-Next/issues/15).
