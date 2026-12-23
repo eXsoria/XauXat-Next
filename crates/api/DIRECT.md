@@ -193,6 +193,12 @@ O convite privado de retorno usa a versão do agente negociada para o endereço.
 
 A compatibilidade segue [x.contact na 370](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/src/Simplex/Chat/Library/Commands.hs#L3902-L3917) e [AgentInvitation](https://github.com/simplex-chat/simplexmq/blob/efaad8e73436d60f5052f07dda6b71151ad5039b/src/Simplex/Messaging/Agent/Protocol.hs#L841-L875). O primeiro pedido contém o perfil autorizado e um identificador aleatório próprio da tentativa de ligação, conservado nas retransmissões. O endereço é pessoal, sem mensagem de apresentação, dados de grupo ou canal. A capacidade de alojar um endereço próprio fica fora deste percurso.
 
+### Endereços pessoais curtos
+
+Usar a mesma operação `request_contact` para a variante `/a#` pessoal após confirmar o perfil. O fragmento contém 43 caracteres base64url canónicos sem preenchimento. O motor aceita HTTPS com um operador aprovado ou `simplex:/a#` com os nomes em `h`. Os parâmetros opcionais do fragmento são `h`, `p` e `c` para nomes, porta e impressão digital. Têm de corresponder ao mesmo operador da configuração local. O URL é um identificador interno. A app não deve abrir um navegador nem fazer pedidos HTTP.
+
+A [consulta LGET](../transport/RELAY.md#consulta-de-endereço-curto) usa apenas o percurso Tor e proxy autenticado. O motor verifica se os dados assinados representam um contacto pessoal. Reserva até 65 536 bytes para a [descompressão dos metadados da 370](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/src/Simplex/Chat/Library/Internal.hs#L1579-L1598). Rejeita grupos, canais, negócios e metadados insuficientes antes de criar a fila local. Ignora a prévia e qualquer mensagem de boas-vindas. O nome e a foto para a confirmação vêm da resposta na fila privada. O registo cifrado conserva apenas o endereço pessoal longo resolvido até à entrega do pedido.
+
 ### Confirmações e entrega
 
 O campo booleano `confirmation_pending` indica se ainda existe uma confirmação local por enviar ou repetir. Em `joining`, passa a falso quando o servidor de destino aceita o envio. A aceitação da outra pessoa só é conhecida quando chega a resposta e a fase muda para `active`. Do lado de quem criou o convite, a fase já pode ser `active` enquanto a resposta ainda aguarda envio. Estes estados sobrevivem à reabertura. Nunca repetir `join` para recuperar uma ligação pendente.
