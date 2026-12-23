@@ -3,6 +3,38 @@ import Foundation
 @testable import XauXatNext
 
 final class ContactPreferencesTests: XCTestCase {
+    func testExtendedFeaturesBindTheirCurrentPermission() throws {
+        let json = """
+        {"editable":true,
+         "reactions":{"choice":"default","peer":"always","for_user":true,"for_contact":false},
+         "timed_messages":{"choice":"no","peer":"unknown","for_user":false,"for_contact":false},
+         "voice":{"choice":"yes","peer":"no","for_user":false,"for_contact":false},
+         "calls":{"choice":"always","peer":"no","for_user":false,"for_contact":true},
+         "full_delete":{"choice":"default","peer":"always","for_user":true,"for_contact":false}}
+        """
+        func read(_ raw: String) throws -> ContactPreferences {
+            try JSONDecoder().decode(ContactPreferences.self, from: Data(raw.utf8))
+        }
+        let current = try read(json)
+        XCTAssertEqual(current.voice?.forUser, false)
+        XCTAssertEqual(current.calls?.forContact, true)
+        XCTAssertEqual(current.fullDelete?.forUser, true)
+        var editor = ContactPreferences.Edit(current)
+        editor.fullDelete = .always
+        editor.voice = .inherited
+        editor.calls = .no
+        let profile = ["op":"profile", "name":"Ana"]
+        let request = try editor.command(current: current, profile: profile)
+        XCTAssertEqual(request["voice"], "default")
+        XCTAssertEqual(request["expected_voice"], "yes")
+        XCTAssertEqual(request["calls"], "no")
+        XCTAssertEqual(request["expected_calls"], "always")
+        XCTAssertEqual(request["full_delete"], "always")
+        XCTAssertEqual(request["expected_full_delete"], "default")
+        let changed = try read(json.replacingOccurrences(of: "always", with: "no"))
+        XCTAssertThrowsError(try editor.command(current: changed, profile: profile))
+    }
+
     func testChoicesAreExplicitAndRetainTheProfileAndExpectedValues() throws {
         let json = """
         {"editable":true,

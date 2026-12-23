@@ -9,6 +9,7 @@ struct XauLiveComposer: View {
     let visible: Bool
     @Environment(\.scenePhase) private var scene
     @State private var cancelling = false
+    @State private var fullDelete = false
     @State private var submitting = false
 
     private var current: ConversationLive? {
@@ -30,7 +31,10 @@ struct XauLiveComposer: View {
                     Spacer()
                     if writing.finalising { ProgressView() }
                     else {
-                        Button("Cancelar", role: .destructive) { cancelling = true }
+                        Button("Cancelar", role: .destructive) {
+                            fullDelete = chat.messages(for: writing.route)?.preferences?.fullDelete?.forUser == true
+                            cancelling = true
+                        }
                             .accessibilityIdentifier("composer.live.cancel")
                             .disabled(chat.busy)
                     }
@@ -55,21 +59,24 @@ struct XauLiveComposer: View {
             }
             .confirmationDialog("Cancelar a mensagem em direto?", isPresented: $cancelling,
                                 titleVisibility: .visible) {
-                Button("Cancelar mensagem", role: .destructive) { perform(.cancel) }
+                Button(fullDelete ? "Cancelar e eliminar para todos" : "Cancelar mensagem", role: .destructive) {
+                    perform(.cancel, deleting: fullDelete)
+                }
                 Button("Continuar a escrever", role: .cancel) {}
             } message: {
-                Text("O contacto pode já ter visto o texto enviado. A eliminação depende das regras da conversa.")
+                Text(fullDelete ? "O texto será apagado aqui e será pedida a eliminação ao contacto. A outra pessoa pode já ter guardado uma cópia."
+                                : "A mensagem enviada será marcada como eliminada. A outra pessoa pode já ter visto o texto.")
             }
         }
     }
 
-    private func perform(_ action: ConversationLive.Action) {
+    private func perform(_ action: ConversationLive.Action, deleting: Bool = false) {
         guard visible, current != nil, !chat.busy, !submitting else { return }
         submitting = true
         Task { @MainActor in
             defer { submitting = false }
             guard visible, current != nil else { return }
-            await chat.dispatchLive(action, session: session)
+            await chat.dispatchLive(action, session: session, fullDelete: deleting)
         }
     }
 }
