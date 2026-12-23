@@ -274,6 +274,7 @@ impl StateData {
         q: &chat::QuotedText,
     ) -> Result<Option<[u8; 32]>> {
         if self.timers.get(q.outgoing, q.id).is_some()
+            || self.is_live(q.outgoing, q.id)
             || self.marked(q.outgoing, q.id)
             || (!q.outgoing && q.id == source)
         {
@@ -329,6 +330,7 @@ impl StateData {
         expected: &str,
     ) -> Result<&'a str> {
         if protected(expected)
+            || self.is_live(outgoing, target)
             || self.marked(outgoing, target)
             || self.timers.get(outgoing, target).is_some()
             || (outgoing && self.edit_pending(target))

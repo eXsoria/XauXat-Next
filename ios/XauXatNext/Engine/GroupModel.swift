@@ -18,9 +18,10 @@ struct GroupCommand: Encodable, Sendable {
     var welcome: String?
     var membersCanSend: Bool?
     var directMessages: String?
+    var emoji: String?
 
     private enum CodingKeys: String, CodingKey {
-        case op, id, name, contact, role, token, text, through, action, expected, member, row
+        case op, id, name, contact, role, token, text, through, action, expected, member, row, emoji
         case ownerName = "owner_name"
         case shortDescription = "short_description"
         case welcome
@@ -259,6 +260,9 @@ enum GroupResponse {
         let canModerate: Bool?
         let canReply: Bool?
         let quote: Quote?
+        let canReact: Bool?
+        let reactionPending: Bool?
+        let reactions: [GroupReaction]?
         var date: Date? {
             (createdMs ?? brokerMs).map { Date(timeIntervalSince1970: Double($0) / 1000) }
         }

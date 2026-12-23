@@ -135,7 +135,7 @@ final class XauConversations: ObservableObject {
             lock()
             activeProfile = id
             source = profile
-            groups.$rooms.map { $0.reduce(0) { $0 + $1.unread } }.removeDuplicates().dropFirst()
+            groups.$rooms.map { $0.reduce(0) { $0 + $1.badge } }.removeDuplicates().dropFirst()
                 .sink { [weak self] _ in self?.objectWillChange.send() }
                 .store(in: &observations)
             // Each later session reads the latest archive before restoring.

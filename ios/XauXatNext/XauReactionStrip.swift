@@ -62,6 +62,48 @@ struct XauReactionStrip: View {
     }
 }
 
+/// A group exposes participant counts. Only the local member's own
+/// reaction is identified, so the peer menu of a direct chat is omitted.
+struct XauGroupReactionStrip: View {
+    let reactions: GroupResponse.ReactionList
+    let outgoing: Bool
+    let perform: (ConversationReactions.Emoji) -> Void
+    @Environment(\.sizeCategory) private var size
+
+    var body: some View {
+        let columns = size.isAccessibilityCategory ? 1 : 4
+        return VStack(alignment: outgoing ? .trailing : .leading, spacing: 2) {
+            ForEach(Array(stride(from: 0, to: reactions.badges.count, by: columns)), id: \.self) { start in
+                HStack(spacing: 4) {
+                    ForEach(reactions.badges.dropFirst(start).prefix(columns)) { badge in
+                        Button { perform(badge.id) } label: {
+                            HStack(spacing: 4) {
+                                Text(verbatim: badge.id.glyph)
+                                if badge.count > 1 {
+                                    Text(verbatim: String(badge.count)).fontWeight(badge.mine ? .bold : .light)
+                                }
+                            }
+                            .font(.caption)
+                            .foregroundColor(badge.mine ? Color.accentColor : .secondary)
+                            .padding(.horizontal, 6).padding(.vertical, 4)
+                            .background(badge.mine ? Color.accentColor.opacity(0.13) : Color.clear, in: Capsule())
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(reactions.action(badge.id) == nil)
+                        .accessibilityValue(badge.mine ? "Reagiste" : "Não reagiste")
+                        .accessibilityHint(badge.mine ? "Retirar reação" : "Adicionar reação")
+                        .accessibilityIdentifier("group.message.reaction")
+                    }
+                }
+            }
+            if reactions.pending {
+                Text("A enviar reação…").font(.caption2).foregroundStyle(.secondary)
+            }
+        }
+    }
+}
+
 /// Read the live contact only while its original unlocked session is presented.
 struct XauReactionContact: View {
     @ObservedObject var chat: PairedConversation

@@ -361,6 +361,13 @@ struct PairedSnapshot: Sendable {
                 earlier[message.rowID] = message
                 return message
             }
+            let attachment: ConversationAttachment?
+            if let file = row.attachment, file.code_lock != nil {
+                let expected = XauCodeEnvelope.fileKind(fromWireText: row.text)
+                attachment = expected != nil && file.codeKind == expected ? file : nil
+            } else {
+                attachment = XauHistory.Message.protectedContent(row.text) ? nil : row.attachment
+            }
             var message = XauHistory.Message(
                 id: row.id, text: row.text, state: state,
                 live: row.live == true, liveFinishing: row.live_finishing == true,
@@ -371,7 +378,7 @@ struct PairedSnapshot: Sendable {
                 forwarded: row.forwarded == true,
                 createdAt: XauHistory.Message.creationTime(row.created_at),
                 disconnected: raw.phase == .blocked,
-                attachment: XauHistory.Message.protectedContent(row.text) ? nil : row.attachment
+                attachment: attachment
             )
             if (state == .received || message.acceptedOriginal), !XauHistory.Message.protectedContent(row.text) {
                 message.reactions = ConversationReactions(
@@ -625,6 +632,22 @@ final class PairedEngine: Sendable {
         request.reply = reply
         var buffer = Data(count: 1)
         guard try invoke(request, output: &buffer) == 0 else { throw PairedFailure.uncertain }
+    }
+
+    func uploadCodeFile(_ value: XauCodeEnvelope, transfer: UUID, permit: ProfilePermit) throws {
+        let request = try XauCodeFileUpload(value, transfer: transfer)
+        var buffer = Data(count: 1)
+        try permit.check()
+        guard try invoke(request, output: &buffer) == 0 else { throw PairedFailure.uncertain }
+    }
+
+    func codeFile(_ selection: ConversationCodeFile, transfer: UUID, permit: ProfilePermit) throws -> XauCodeEnvelope {
+        let request = try selection.read(transfer)
+        var bytes = Data(count: Int(selection.file.size))
+        try permit.check()
+        guard try call(request, output: &bytes) == Int64(selection.file.size) else { throw PairedFailure.invalid }
+        try permit.check()
+        return try selection.checked(bytes)
     }
 
     func attachment(_ file: ConversationAttachment, id: XauHistory.Message.RowID,

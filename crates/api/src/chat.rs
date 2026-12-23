@@ -96,6 +96,7 @@ pub struct DirectText {
     text: String,
     pub(crate) quote: Option<QuotedText>,
     forwarded: bool,
+    live: bool,
     ttl: Option<u32>,
 }
 
@@ -125,6 +126,8 @@ struct Envelope<P> {
 struct Params<C> {
     content: C,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    live: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     forward: bool,
     #[serde(
         default,
@@ -140,6 +143,8 @@ struct EditParams<C> {
     #[serde(rename = "msgId")]
     target: String,
     content: C,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    live: bool,
     #[serde(
         default,
         deserialize_with = "wire_ttl",
@@ -452,6 +457,7 @@ impl DirectText {
             text: text.to_owned(),
             quote: None,
             forwarded: false,
+            live: false,
             ttl: None,
         };
         message.encode()?;
@@ -471,6 +477,16 @@ impl DirectText {
         self.forwarded
     }
 
+    pub fn live(&self) -> bool {
+        self.live
+    }
+
+    pub(crate) fn start_live(text: &str) -> Result<Self, TextError> {
+        let mut message = Self::compose(text)?;
+        message.live = true;
+        Ok(message)
+    }
+
     pub fn encode(&self) -> Result<Vec<u8>, TextError> {
         let msg = Envelope {
             // Only advertise the original simple text format.
@@ -479,6 +495,7 @@ impl DirectText {
             event: "x.msg.new".to_owned(),
             params: Params {
                 forward: self.forwarded,
+                live: self.live,
                 ttl: self.ttl.map(i128::from),
                 content: Content {
                     kind: "text".to_owned(),
@@ -496,6 +513,14 @@ impl DirectText {
     /// An edit has its own event id. The original shared id belongs only
     /// inside params. Commit the sealed packet before making it available.
     pub(crate) fn update(target: MessageId, text: &str) -> Result<Vec<u8>, TextError> {
+        Self::update_body(target, text, false)
+    }
+
+    pub(crate) fn update_body(
+        target: MessageId,
+        text: &str,
+        live: bool,
+    ) -> Result<Vec<u8>, TextError> {
         let event = Self::compose(text)?;
         if target == event.id {
             return Err(TextError::Invalid);
@@ -506,6 +531,7 @@ impl DirectText {
             event: "x.msg.update".to_owned(),
             params: EditParams {
                 target: encode_id(target)?,
+                live,
                 ttl: None,
                 content: Content {
                     kind: "text".to_owned(),
@@ -521,9 +547,9 @@ impl DirectText {
     }
 
     pub fn decode_authenticated(bytes: &[u8]) -> Result<Self, TextError> {
-        // Standalone ledgers have no read/expiry lifecycle.
+        // Standalone ledgers have no read/expiry or live lifecycle.
         let message = Self::decode_new(bytes)?;
-        if message.ttl.is_some() {
+        if message.ttl.is_some() || message.live {
             return Err(TextError::Unsupported);
         }
         Ok(message)
@@ -542,6 +568,14 @@ impl DirectText {
 
 impl TextEvent {
     pub(crate) fn from_json(bytes: &[u8]) -> Result<Self, TextError> {
+        Self::parse(bytes, false)
+    }
+
+    pub(crate) fn for_contact(bytes: &[u8]) -> Result<Self, TextError> {
+        Self::parse(bytes, true)
+    }
+
+    fn parse(bytes: &[u8], allow_blank_update: bool) -> Result<Self, TextError> {
         if bytes.len() > crate::compressed::MAX_MESSAGE {
             return Err(TextError::TooLarge);
         }
@@ -549,9 +583,9 @@ impl TextEvent {
         version(env.v.as_deref().unwrap_or("1"))?;
         let event = decode_id(&env.id)?;
         let raw = env.params.get().as_bytes();
-        let (target, body, quote, ttl, forwarded) = match env.event.as_str() {
+        let (target, body, quote, ttl, forwarded, live) = match env.event.as_str() {
             "x.msg.new" => match object::<Params<Box<RawValue>>>(raw) {
-                Ok(p) => (None, p.content, None, p.ttl, p.forward),
+                Ok(p) => (None, p.content, None, p.ttl, p.forward, p.live),
                 Err(_) => {
                     let p: ReplyParams = object(raw)?;
                     if p.forward {
@@ -563,6 +597,7 @@ impl TextEvent {
                         Some(reply_content(&p.quote)?),
                         p.ttl,
                         false,
+                        false,
                     )
                 }
             },
@@ -572,7 +607,7 @@ impl TextEvent {
                 if target == event {
                     return Err(TextError::Invalid);
                 }
-                (Some(target), p.content, None, p.ttl, false)
+                (Some(target), p.content, None, p.ttl, false, p.live)
             }
             _ => return Err(TextError::Unsupported),
         };
@@ -580,7 +615,18 @@ impl TextEvent {
         if content.kind != "text" {
             return Err(TextError::Unsupported);
         }
-        validate(&content.text)?;
+        if live && (ttl.is_some() || forwarded) {
+            return Err(TextError::Unsupported);
+        }
+        // The 370 composer can temporarily clear a running live message.
+        // Only a known active target can consume a blank update.
+        if !(allow_blank_update
+            && target.is_some()
+            && ttl.is_none()
+            && content.text.trim().is_empty())
+        {
+            validate(&content.text)?;
+        }
         // Build 370 can send ttl=0. Only a structurally valid new message
         // or edit may consume a sequence number without delivering a body.
         let ttl = match ttl {
@@ -596,6 +642,7 @@ impl TextEvent {
                 text: content.text,
                 quote,
                 forwarded,
+                live,
                 ttl,
             }),
             Some(id) => Self::Edit {
@@ -605,6 +652,7 @@ impl TextEvent {
                     text: content.text,
                     quote: None,
                     forwarded: false,
+                    live,
                     ttl,
                 },
             },

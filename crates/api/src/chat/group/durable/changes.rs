@@ -55,6 +55,8 @@ pub(super) struct Record {
     pub truncated: bool,
     pub deletion: Option<Deletion>,
     pub local: Option<LocalText>,
+    pub quote: Option<replies::Link>,
+    pub audience: Option<[u8; 32]>,
 }
 
 impl Record {
@@ -68,6 +70,8 @@ impl Record {
             truncated: false,
             deletion: None,
             local: None,
+            quote: None,
+            audience: None,
         }
     }
 
@@ -96,6 +100,8 @@ impl Record {
             broker_ms: self.broker_ms,
             created_ms: self.local.as_ref().map(|local| local.created_ms),
             deletion: self.deletion,
+            quote: None,
+            can_reply: false,
             text: if visible {
                 text.to_owned()
             } else {
@@ -349,6 +355,9 @@ impl State {
             row.last_edit_ms = None;
         }
         row.deletion = Some(mode);
+        row.quote = None;
+        row.audience = None;
+        self.forget_quotes(index);
         self.deferred
             .retain(|a| a.action != Action::Edit || a.target() != Some(key));
         Ok(Effect::Applied)
@@ -361,21 +370,24 @@ impl Thread {
         self.read(|s, ledger| {
             let mut rows = vec![];
             let mut bodies = ledger.history()?;
-            for item in s.rows {
+            let mut replies = replies::Index::new(&s.session.roster);
+            for (position, item) in s.rows.into_iter().enumerate() {
                 if item.deletion == Some(Deletion::Erased) {
                     continue;
                 }
-                if let Some(local) = &item.local {
-                    let text = local.current.clone();
-                    rows.push(item.project(&text, false));
-                    continue;
-                }
-                let text = if item.has_body() {
+                let local = item.local.as_ref().map(|l| l.current.clone());
+                let text = if let Some(ref text) = local {
+                    text.as_str()
+                } else if item.has_body() {
                     bodies.next().ok_or(Failure::Invalid)?.text
                 } else {
                     ""
                 };
-                rows.push(item.project(text, false));
+                let (quote, can_reply) = replies.context(position, &item, text, &rows);
+                let mut row = item.project(text, false);
+                row.quote = quote;
+                row.can_reply = can_reply;
+                rows.push(row);
             }
             Ok(rows)
         })

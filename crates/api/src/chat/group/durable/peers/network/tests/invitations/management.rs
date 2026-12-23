@@ -9,7 +9,11 @@ fn selection(thread: &mut Thread, id: MemberId) -> Option<MemberSelection> {
     MemberSelection::for_member(&thread.overview().unwrap(), id)
 }
 
-fn room(own: &Folder, left: &Folder, right: &Folder) -> ([(Thread, MemberId); 3], Ticket) {
+pub(super) fn room(
+    own: &Folder,
+    left: &Folder,
+    right: &Folder,
+) -> ([(Thread, MemberId); 3], Ticket) {
     let (mut a, host) = owner(own);
     let other = Scope {
         conversation: [21; 16],

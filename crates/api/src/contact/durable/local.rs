@@ -136,6 +136,7 @@ impl<P: HistoryPeer> LocalHistory for StateData<P> {
     fn can_clear(&self, ledger: &Ledger<Scratch>) -> Result<bool> {
         Ok(!P::ACTIVE
             || (self.pending.iter().all(|p| p.kind == Pending::Control)
+                && !self.has_outgoing_live(ledger)?
                 && ledger.can_clear_history()?))
     }
 
@@ -179,6 +180,7 @@ impl<P: HistoryPeer> LocalHistory for StateData<P> {
         expected: Option<&str>,
     ) -> Result<()> {
         if self.marked(outgoing, id) != expected.is_none()
+            || (P::ACTIVE && outgoing && self.is_live(true, id))
             || (outgoing && self.pending.iter().any(|p| p.kind == Pending::FilePart(id)))
             || (outgoing && (self.edit_pending(id) || self.delete_pending(id)))
             || self.reaction_pending(outgoing, id)

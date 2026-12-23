@@ -2,7 +2,10 @@
 import SwiftUI
 
 struct XauGroupMessageMenu: View {
-    enum Action { case reply, share, copy, edit, information, reveal, hide, erase, moderate, unavailable }
+    enum Action: Equatable {
+        case reply, share, copy, edit, information, reveal, hide, erase, moderate, unavailable
+        case react(ConversationReactions.Emoji)
+    }
     let row: GroupResponse.Row
     let revealed: Bool
     let canEdit: Bool
@@ -11,6 +14,10 @@ struct XauGroupMessageMenu: View {
     let perform: (Action) -> Void
 
     var body: some View {
+        let choices = GroupResponse.ReactionList(row).choices
+        if !choices.isEmpty {
+            XauMessageActions.reactionMenu(choices) { perform(.react($0)) }
+        }
         if row.revealable {
             Button { perform(revealed ? .hide : .reveal) } label: {
                 if revealed { Label("Ocultar", systemImage: "eye.slash") }
