@@ -22,16 +22,23 @@ jobs:
           kotlinc lab/mobile/Probe.kt -include-runtime -d "$RUNNER_TEMP/probe.jar"
           java -jar "$RUNNER_TEMP/probe.jar" "$PWD/target/release/libxauxat_api.so" | grep -Fx kotlin-session-ok
   ios:
-    runs-on: macos-26
-    timeout-minutes: 15
+    runs-on: macos-15-intel
+    timeout-minutes: 30
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
       - run: |
-          rustup toolchain install 1.100.1 --profile minimal --target aarch64-apple-ios-sim
+          rustup toolchain install 1.100.1 --profile minimal --target x86_64-apple-ios
           cargo +1.100.1 fetch --locked
-          bash lab/mobile/ios.sh
+          sed -e 's/aarch64-apple-ios-sim/x86_64-apple-ios/g' \
+              -e 's/arm64-apple-ios17/x86_64-apple-ios17/g' \
+              -e 's/for l in json.load(sys.stdin)\["devices"\].values() for d in l if d\["name"\].startswith("iPhone")/for k,l in json.load(sys.stdin)["devices"].items() for d in l if d["name"]=="iPhone 16" and k.endswith(".iOS-18-5")/' \
+              lab/mobile/ios.sh > "$RUNNER_TEMP/ios-intel.sh"
+          grep -Fq 'iOS-18-5' "$RUNNER_TEMP/ios-intel.sh"
+          bash "$RUNNER_TEMP/ios-intel.sh"
   android:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
