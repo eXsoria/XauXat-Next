@@ -31,6 +31,8 @@ final class XauGroups: ObservableObject {
     private var generation = UUID()
     private var openTicket = UUID()
     private var selectionTicket = UUID()
+    private var inviteExpiry: Date?
+    private var inviteTimer: Task<Void, Never>?
     private var messagePermit = ProfilePermit()
     private(set) lazy var vaults = XauSharedVaults(groups: self)
     private var readers: [XauCatalogueQueue: Task<Void, Never>] = [:]
@@ -256,6 +258,11 @@ final class XauGroups: ObservableObject {
         return room(id)?.pendingInvitation(in: members)
     }
 
+    func pendingMember(in id: String) -> GroupResponse.Member? {
+        guard selected == id else { return nil }
+        return room(id)?.pendingMember(in: members)
+    }
+
     var unreadCount: Int { rooms.reduce(0) { $0 + $1.badge } }
 
     @discardableResult
@@ -272,6 +279,9 @@ final class XauGroups: ObservableObject {
 
     func deselect(_ ticket: UUID? = nil) {
         if let ticket, ticket != selectionTicket { return }
+        inviteTimer?.cancel()
+        inviteTimer = nil
+        inviteExpiry = nil
         messagePermit.revoke()
         messagePermit = ProfilePermit()
         selectionTicket = UUID()
@@ -299,6 +309,7 @@ final class XauGroups: ObservableObject {
             }
             let roster = response.members ?? []
             if members != roster { members = roster }
+            scheduleInvitationExpiry(roster, engine: engine, ticket: ticket)
             let current = owner.flatMap { account in
                 response.policy.map { GroupResponse.PolicySelection(account: account, room: id, session: ticket, original: $0) }
             }
@@ -311,6 +322,31 @@ final class XauGroups: ObservableObject {
                 policy = nil
                 failed = true
             }
+        }
+    }
+
+    // Hidden rooms use their existing workers. An open room also needs a
+    // refresh at the exact deadline, including when Tor is reconnecting.
+    private func scheduleInvitationExpiry(_ roster: [GroupResponse.Member], engine: PairedEngine, ticket: UUID) {
+        let now = Date()
+        let deadline = roster.compactMap { member -> Date? in
+            guard member.phase == "offering", let date = GroupInvitation.date(member.inviteExpiresAt),
+                  date > now else { return nil }
+            return date
+        }.min()
+        guard deadline != inviteExpiry else { return }
+        inviteTimer?.cancel()
+        inviteTimer = nil
+        inviteExpiry = deadline
+        guard let deadline else { return }
+        inviteTimer = Task { [weak self, weak engine] in
+            do { try await ConversationTimed.wait(until: deadline) } catch { return }
+            guard let self, let engine, self.selectionTicket == ticket, self.catalogue === engine,
+                  self.foreground, self.inviteExpiry == deadline else { return }
+            self.inviteTimer = nil
+            self.inviteExpiry = nil
+            do { try await self.update(engine) }
+            catch { if self.catalogue === engine { self.failed = true } }
         }
     }
 
@@ -404,7 +440,7 @@ final class XauGroups: ObservableObject {
         }
         // A subsequent snapshot failure cannot undo the committed change.
         guard engine === catalogue, foreground else { return }
-        if room.needsNetwork { flush(.group(room.id)) }
+        if room.needsNetwork || request.op == "group_revoke_invite" { flush(.group(room.id)) }
         do { try await update(engine) }
         catch { if catalogue === engine { failed = true } }
     }
@@ -463,11 +499,11 @@ final class XauGroups: ObservableObject {
             throw PairedFailure.closed
         }
         if join {
-            guard offer.available else { throw PairedFailure.invalid }
+            guard offer.mayJoin else { throw PairedFailure.refused }
             try await change(GroupCommand.join(token: offer.token, as: confirmedName), as: account,
                              chat: chat, contact: contact)
         } else {
-            guard !offer.approved else { throw PairedFailure.refused }
+            guard offer.mayDecline else { throw PairedFailure.refused }
             busy = true
             let revision = generation
             defer { if revision == generation { busy = false } }
@@ -476,13 +512,40 @@ final class XauGroups: ObservableObject {
         }
     }
 
-    func invite(_ chat: PairedConversation, identity: DirectIdentity, to id: String,
-                role: GroupResponse.InviteRole, retry: Bool, as account: UUID) async throws {
-        guard let room = room(id), (retry ? pendingInvite(in: id) == role : room.mayInvite),
-              let contact = chat.groupContact(for: account),
+    func selectInvite(to id: String, role: GroupResponse.InviteRole, expiresAt: Int64?,
+                      pending: GroupResponse.Member?, account: UUID) -> GroupInvitation.Selection? {
+        guard !busy, foreground, let current = room(id) else { return nil }
+        let selection = GroupInvitation.Selection(account: account, session: selectionTicket, room: id,
+                                                  title: current.title, role: role, pending: pending, expiresAt: expiresAt)
+        guard (try? invitationCommand(selection)) != nil else { return nil }
+        return selection
+    }
+
+    private func invitationCommand(_ selection: GroupInvitation.Selection) throws -> GroupCommand {
+        guard !failed, foreground, !Task.isCancelled else { throw PairedFailure.closed }
+        return try selection.command(owner: owner, ticket: selectionTicket, current: room(selection.room),
+                                     members: selected == selection.room ? members : [])
+    }
+
+    func invite(_ chat: PairedConversation, identity: DirectIdentity,
+                choice: GroupInvitation.Selection) async throws {
+        let command = try invitationCommand(choice)
+        guard let contact = chat.groupContact(for: choice.account),
               contact.identity == identity else { throw PairedFailure.refused }
-        try await change(GroupCommand(op: "group_invite", id: id, role: role.rawValue), as: account,
-                         chat: chat, contact: contact)
+        try await change(command, as: choice.account, chat: chat, contact: contact, invitation: choice)
+    }
+
+    func revocation(for member: GroupResponse.Member, in id: String, account: UUID) -> GroupInvitation.Revocation? {
+        guard foreground, !failed, !busy, owner == account, selected == id, room(id)?.departing == false,
+              member.revocable, members.contains(member) else { return nil }
+        return .init(account: account, session: selectionTicket, room: id, member: member)
+    }
+
+    func revoke(_ selection: GroupInvitation.Revocation) async throws {
+        guard !Task.isCancelled, foreground, !failed, !busy, let current = room(selection.room),
+              !current.departing, let engine = catalogue else { throw PairedFailure.closed }
+        let command = try selection.command(owner: owner, ticket: selectionTicket, selected: selected, members: members)
+        try await writeMessage(command, engine: engine, room: current)
     }
 
     func acceptsCodeText(_ request: XauGroupCodeText) -> Bool {
@@ -519,6 +582,7 @@ final class XauGroups: ObservableObject {
 
     private func change(_ request: GroupCommand, as account: UUID, chat: PairedConversation? = nil,
                         contact: PairedEngine? = nil, confirmation: GroupResponse.MemberChange? = nil,
+                        invitation: GroupInvitation.Selection? = nil,
                         policySelection: GroupResponse.PolicySelection? = nil,
                         replyingTo reply: GroupResponse.MessageTarget? = nil,
                         code: (target: XauGroupCodeText, permit: ProfilePermit)? = nil) async throws {
@@ -529,6 +593,7 @@ final class XauGroups: ObservableObject {
         try await open(create: true)
         guard revision == generation, let engine = catalogue, foreground else { throw PairedFailure.closed }
         if let confirmation, !accepts(confirmation) { throw PairedFailure.refused }
+        if let invitation { _ = try invitationCommand(invitation) }
         if let policySelection {
             guard !failed, policy == policySelection, policySelection.session == selectionTicket,
                   policySelection.room == selected, owner == account else { throw PairedFailure.refused }
@@ -542,7 +607,7 @@ final class XauGroups: ObservableObject {
         if let code {
             guard !Task.isCancelled, acceptsCodeText(code.target) else { throw PairedFailure.closed }
         }
-        let permit = reply == nil && code == nil ? nil : messagePermit
+        let permit = reply == nil && code == nil && invitation == nil ? nil : messagePermit
         let codePermit = code?.permit
         do {
             _ = try await local.run {
