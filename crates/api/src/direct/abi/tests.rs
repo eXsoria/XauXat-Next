@@ -255,6 +255,118 @@ fn pair() -> (std::sync::MutexGuard<'static, ()>, Folder, Folder, i64, i64) {
 }
 
 #[test]
+fn clear_history_binds_one_confirmation_to_the_current_handle_and_whole_checkpoint() {
+    let (_handles, a, _b, h, k) = pair();
+    let clear = |handle, token: &serde_json::Value| {
+        call(
+            handle,
+            json!({"op":"clear_history","expected":token}),
+            &mut [],
+        )
+    };
+    let enqueue = |handle, body| {
+        assert_eq!(
+            call(handle, json!({"op":"enqueue","text":body}), &mut []),
+            0
+        );
+    };
+    assert!(snapshot(h).get("clear_token").is_none());
+    enqueue(h, "uma");
+    enqueue(k, "uma");
+    let before = snapshot(h);
+    let token = &before["clear_token"];
+    assert_eq!(STANDARD.decode(token.as_str().unwrap()).unwrap().len(), 32);
+    assert_ne!(*token, snapshot(k)["clear_token"]);
+    assert_eq!(clear(k, token), INVALID);
+    assert_eq!(clear(h, &json!("?")), INVALID);
+    assert_eq!(clear(h, &json!(STANDARD.encode([1; 16]))), INVALID);
+    assert_eq!(call(h, json!({"op":"clear_history"}), &mut []), INVALID);
+    assert_eq!(
+        call(
+            h,
+            json!({"op":"clear_history","expected":token,"pin":"synthetic"}),
+            &mut []
+        ),
+        INVALID
+    );
+    assert_eq!(snapshot(h), before);
+    assert_eq!(xau_v3_close(h), 0);
+    assert_eq!(clear(h, token), CLOSED);
+    let h = a.open(1, &config());
+    let current = snapshot(h);
+    assert_ne!(current["clear_token"], *token);
+    assert_eq!(clear(h, token), INVALID);
+    enqueue(h, "duas");
+    assert_eq!(clear(h, &current["clear_token"]), INVALID);
+    let after = snapshot(h);
+    assert_eq!(after["rows"].as_array().unwrap().len(), 2);
+    assert_ne!(after["clear_token"], current["clear_token"]);
+    fs::create_dir(a.0.join("pending")).unwrap();
+    let failed = clear(h, &after["clear_token"]);
+    fs::remove_dir(a.0.join("pending")).unwrap();
+    assert_eq!(failed, STORAGE);
+    let retry = snapshot(h);
+    assert_eq!(retry["rows"], after["rows"]);
+    assert_ne!(retry["clear_token"], after["clear_token"]);
+    assert_eq!(clear(h, &after["clear_token"]), INVALID);
+    assert_eq!(clear(h, &retry["clear_token"]), 0);
+    assert_eq!(clear(h, &retry["clear_token"]), INVALID);
+    assert_eq!(snapshot(h)["rows"], json!([]));
+    assert!(snapshot(h).get("clear_token").is_none());
+    assert_eq!(snapshot(k)["rows"][0]["text"], "uma");
+    assert_eq!(xau_v3_close(h), 0);
+    assert_eq!(xau_v3_close(k), 0);
+}
+
+#[test]
+fn clear_history_refuses_an_in_flight_packet_and_a_message_received_during_consent() {
+    let (_handles, _a, _b, h, k) = pair();
+    let clear = |handle, state: &serde_json::Value| {
+        call(
+            handle,
+            json!({"op":"clear_history","expected":state["clear_token"]}),
+            &mut [],
+        )
+    };
+    for handle in [h, k] {
+        assert_eq!(
+            call(handle, json!({"op":"enqueue","text":"uma"}), &mut []),
+            0
+        );
+    }
+    let a = snapshot(h);
+    let b = snapshot(k);
+    let next = |h| {
+        client(h)
+            .unwrap()
+            .db(|t| t.next_packet().map_err(store))
+            .unwrap()
+            .unwrap()
+    };
+    let frame = next(h);
+    assert_eq!(clear(h, &a), REJECTED);
+    assert!(snapshot(h).get("clear_token").is_none());
+    assert_eq!(next(h), frame);
+    client(h)
+        .unwrap()
+        .db(|t| t.accepted(&frame).map_err(store))
+        .unwrap();
+    client(k)
+        .unwrap()
+        .db(|t| t.receive(&frame).map_err(store))
+        .unwrap();
+    // No intermediate snapshot. The final compare happens in the write.
+    assert_eq!(clear(k, &b), INVALID);
+    let received = snapshot(k);
+    assert_eq!(received["rows"].as_array().unwrap().len(), 2);
+    let receipt = next(k);
+    assert_eq!(clear(k, &received), 0);
+    assert_eq!(next(k), receipt);
+    assert_eq!(xau_v3_close(h), 0);
+    assert_eq!(xau_v3_close(k), 0);
+}
+
+#[test]
 fn retract_and_reveal_are_scoped_atomic_and_leave_no_original_in_a_snapshot() {
     let (_handles, a, b, h, k) = pair();
     let original = "versão de teste";

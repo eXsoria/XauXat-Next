@@ -16,11 +16,13 @@ A opção Cargo `direct` liga a ABI v3 ao ficheiro de conversa, às filas SMP v4
 | confirm | name, image e sharing opcionais | Só após aceitação explícita, protege a fila de resposta e prepara a segunda confirmação |
 | profile | name e image opcional | Guarda uma alteração de fotografia local para envio por flush. Omitir image para remover a fotografia |
 | cancel | | Invalida o convite ou pedido pendente no dispositivo, mesmo sem rede |
-| revoke | | Tenta remover do servidor a fila local de um convite já cancelado |
+| block | | Bloqueia a ligação local e preserva o histórico |
+| revoke | | Tenta remover do servidor a fila local de um convite cancelado ou contacto bloqueado |
 | enqueue | text | Guarda o texto localmente no estado ativo |
 | reply | id, direction, expected, text | Responde ao alvo local na direção `sent` ou `received`, após confirmar o texto selecionado |
 | edit | id, expected, text | Substitui o texto enviado apenas se a versão local ainda corresponder a `expected` |
 | erase | id, direction, expected | Elimina apenas neste dispositivo a versão indicada de uma mensagem `sent` ou `received` |
+| clear_history | expected | Limpa todo o histórico local da conversa selecionada após confirmação com PIN na aplicação |
 | retract | id, expected | Marca uma mensagem própria e prepara o pedido de marcação para a outra pessoa |
 | reveal | id, direction | Após uma ação explícita, lê o texto de uma linha marcada em UTF-8 no buffer de saída e devolve o número de bytes |
 | erase_marked | id, direction | Elimina localmente uma mensagem já marcada, se não houver ação pendente nessa mensagem |
@@ -29,7 +31,7 @@ A opção Cargo `direct` liga a ABI v3 ao ficheiro de conversa, às filas SMP v4
 | flush | | Envia uma confirmação ou pacote pendente. Retorna 1 se transmitiu, 0 sem trabalho |
 | snapshot | | Devolve o comprimento do JSON de estado no buffer de saída de 8 MiB |
 
-As operações restantes devolvem zero em caso de sucesso. A captura contém `phase` (inviting, joining, consent, active ou invalidated), `link` (só durante o convite), `name` (nome declarado pelo contacto) e `rows`. Cada linha contém `text`, `id` em base64 e `state` com os valores da ABI v2. A direção faz parte do identificador.
+As operações restantes devolvem zero em caso de sucesso. A captura contém `phase` (inviting, joining, consent, active, blocked ou invalidated), `link` (só durante o convite), `name` (nome declarado pelo contacto) e `rows`. Cada linha contém `text`, `id` em base64 e `state` com os valores da ABI v2. A direção faz parte do identificador.
 
 O campo `created_at` indica o instante local de criação das mensagens enviadas e o instante da entrega SMP das novas mensagens recebidas, em segundos Unix. Nas conversas antigas pode corresponder à primeira receção local, faltar ou valer `null`. Uma resposta tem um objeto `quote` com o `id` da mensagem citada, `outgoing` relativo a este cliente e `version` relativo à mesma captura. O valor zero seleciona o corpo atual do alvo. Um valor positivo seleciona `previous[version - 1]` do alvo. Com `null`, alvo ausente ou índice inválido, mostrar a mensagem citada como indisponível e impedir o salto. Um objeto `quote` ausente ou `null` corresponde a uma mensagem simples. A prévia respeita a proteção do conteúdo local.
 
@@ -64,6 +66,17 @@ Segue a ação de bloqueio da ficha do contacto no [XauXat 370](https://github.c
 O sucesso local grava a fase `blocked`, o nome, a imagem, o histórico e a credencial de remoção da fila de receção. O novo estado deixa de conter a sessão de transporte, os pacotes pendentes, a publicação do perfil e as credenciais de envio. Permite consultar, revelar texto marcado e apagar localmente. Os envios em fila passam a não enviados na vista, as tentativas sem confirmação continuam de resultado incerto. Um envio já em curso pode ter chegado ao contacto. A operação não envia uma notificação de bloqueio.
 
 Ler `revocation_pending` após uma falha ou reinício. Com o valor verdadeiro, usar `revoke` pela rota Tor antes de assinalar a remoção remota como confirmada. Um erro de rede deixa a ligação bloqueada neste aparelho. A remoção no servidor pode ficar sem confirmação se a resposta se perder. As versões anteriores que não reconhecem esta fase devem preservar o ficheiro e recusar a abertura.
+
+## Limpar a conversa
+
+A aplicação deve avisar que esta ação é irreversível e afeta apenas este aparelho. A ação preserva o contacto, a fotografia, a ligação ativa ou o bloqueio e qualquer remoção pendente da fila. Não exige rede. Uma mensagem por enviar, sem tentativa anterior, também é eliminada.
+
+1. Obter `snapshot` na sessão do titular da conversa. Em `active` ou `blocked` com linhas e sem envios inseguros, `clear_token` contém 32 bytes aleatórios em Base64 padrão com preenchimento. Sem esse campo, não iniciar a operação. O valor pertence apenas ao modelo privado em memória. Nunca o guardar, mostrar ou registar em logs.
+2. Fixar a sessão, o perfil, a conversa, o âmbito de acesso e o valor original antes de pedir o PIN. A aplicação de confiança é responsável pela validação do PIN e pela autorização de acesso à conversa, incluindo quando está trancada. Descartar a seleção se a aplicação bloquear, mudar de perfil, sessão ou conversa, ou perder autorização.
+3. Após confirmar o PIN e revalidar o titular e o destino, enviar apenas `{"op":"clear_history","expected":"<clear_token>"}`. Não substituir o valor original por um mais recente. O motor rejeita campos adicionais, incluindo o PIN. O token confirma a seleção e não comprova a autenticação do utilizador.
+4. Com resultado zero, descartar texto, versões, seleções, citações, pesquisa e contadores antigos. Voltar a ler a conversa, pois podem já ter chegado mensagens posteriores. A limpeza não requer `flush`. A entrega de recibos anteriores segue o fluxo normal.
+
+O token mantém-se entre capturas iguais, expira ao fechar a sessão e é consumido quando o motor verifica o pedido na conversa. O motor compara o estado integral no mesmo acesso exclusivo que grava a alteração. Uma mensagem, edição, reação ou outra alteração persistida pode invalidar a seleção. Um pedido obsoleto ou inválido devolve -1. Se entretanto há um pacote de texto, edição, reação ou marcação por confirmar ou um envio com resultado incerto, o motor recusa a ação com -10. Em Swift correspondem a `PairedFailure.invalid` e `PairedFailure.refused`. Em -5 a gravação falhou. Em -6 fechar, reabrir e conferir o resultado. Em caso de erro nunca repetir automaticamente. Para voltar a tentar, obter uma nova captura e novo consentimento.
 
 ## Verificação
 

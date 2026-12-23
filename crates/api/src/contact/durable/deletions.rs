@@ -90,6 +90,7 @@ impl StateData {
         // once. It must not be re-applied when the target appears later.
         self.seen.push(key);
         if event != target
+            && !self.cleared.received(event)
             && !ledger.incoming()?.contains(&event)
             && !self.marked(false, target)
             && self

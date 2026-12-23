@@ -231,6 +231,7 @@ impl Thread {
                 changes: live.changes,
                 replies: live.replies,
                 reactions: live.reactions,
+                cleared: Default::default(),
                 seen: live.seen,
             }));
             s.credentials = secret(deletion)?;
@@ -345,6 +346,7 @@ fn active(peer: super::Contact) -> Stage {
         changes: super::changes::Changes::default(),
         replies: super::replies::References::default(),
         reactions: super::reactions::Reactions::default(),
+        cleared: Default::default(),
     }))
 }
 fn secret(data: &[u8]) -> Result<Secret> {
@@ -675,6 +677,7 @@ impl Stored {
                     changes,
                     replies,
                     reactions,
+                    cleared: Default::default(),
                 }))
             }
             [b'X'] if packet.is_empty() && received.is_some() => Stage::Invalidated,

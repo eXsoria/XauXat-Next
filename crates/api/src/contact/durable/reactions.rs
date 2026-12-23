@@ -64,6 +64,12 @@ impl Reactions {
         }
     }
 
+    pub(super) fn clear_history(&mut self) {
+        self.rows.clear();
+        self.early.clear();
+        // Keep the replay window of received reaction frames.
+    }
+
     pub(super) fn seen(&self, hash: &[u8; 32]) -> bool {
         self.recent.iter().any(|(packet, _)| packet == hash)
     }
@@ -224,6 +230,7 @@ impl<P: super::HistoryPeer> StateData<P> {
     pub(super) fn allows_reaction(&self, id: MessageId, state: Option<State>, text: &str) -> bool {
         P::ACTIVE
             && self.peer.profile().allow_reactions
+            && !self.cleared.contains(id)
             && matches!(
                 state,
                 None | Some(State::Accepted | State::Delivered | State::Read)
@@ -244,6 +251,8 @@ impl StateData {
         if !self.reactions.remember(hash, r.event)
             || !self.peer.profile.allow_reactions
             || r.event == r.target
+            || self.cleared.received(r.event)
+            || self.cleared.contains(r.target)
             || ledger.incoming()?.contains(&r.event)
         {
             return Ok(());

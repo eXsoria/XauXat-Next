@@ -536,6 +536,55 @@ def cancel_profile_join(a, b, network, sharing):
     print("OK cancelled join, reopen and reply queue removal", sharing)
 
 
+def exercise_clear(a, b, network):
+    a.call("invite")
+    b.call("join", link=a.call("snapshot")["link"], name="Bruno", image=profile_picture())
+    assert b.call("flush") == 1
+    a.receive()
+    a.call("confirm", name="Ana")
+    assert a.call("flush") == 1
+    b.receive()
+    assert "clear_token" not in a.call("snapshot")
+    before = [set(op.queues) for op in network.storage]
+    b.call("enqueue", text="primeira")
+    assert b.call("flush") == 1
+    network.drop_ack = True
+    first = a.receive()
+    assert a.rows() == [("primeira", 0)]
+    # Clear offline, including an unsent local draft. The peer still has
+    # its own copy. A lost broker ACK must not restore either body.
+    assert a.dll.xau_v3_route(a.handle, 0, 0) == 0
+    a.call("enqueue", text="nunca enviar")
+    state = a.call("snapshot")
+    a.call("clear_history", expected=state["clear_token"], expect=0)
+    a.close()
+    a.open()
+    assert a.receive() == first
+    assert not a.rows() and b.rows() == [("primeira", 5)]
+    assert a.call("snapshot")["image"] == profile_picture()
+    assert a.call("flush") == 1  # only the original receipt
+    b.receive()
+    assert b.rows() == [("primeira", 6)]
+    a.call("enqueue", text="segunda")
+    assert a.call("flush") == 1
+    b.receive()
+    assert b.rows() == [("primeira", 6), ("segunda", 0)]
+    a.call("clear_history", expected=a.call("snapshot")["clear_token"], expect=0)
+    a.close()
+    a.open()
+    assert b.call("flush") == 1
+    a.receive()  # delayed receipt for the text cleared on its sender
+    assert not a.rows() and a.call("flush") == 0
+    b.call("enqueue", text="seguinte")
+    assert b.call("flush") == 1
+    a.receive()
+    assert a.rows() == [("seguinte", 0)] and a.call("flush") == 1
+    b.receive()
+    assert b.rows() == [("primeira", 6), ("segunda", 0), ("seguinte", 6)]
+    assert [set(op.queues) for op in network.storage] == before and not network.deletions
+    print("OK local clear offline, lost ACK, late receipt, unchanged peer and next text")
+
+
 def exercise(a, b, network):
     photo1, photo2 = profile_picture(), profile_picture(white=True)
     a.call("invite")
@@ -768,6 +817,10 @@ def exercise(a, b, network):
     assert all(not row["can_react"] and row["editable_until"] is None for row in state["rows"])
     a.close()
     a.open()
+    previous = state["clear_token"]
+    state["clear_token"] = a.call("snapshot")["clear_token"]
+    assert state["clear_token"] != previous
+    a.call("clear_history", expected=previous, expect=-1)
     assert a.call("snapshot") == state
     a.call("cancel", expect=-10)
     a.call("confirm", name="Ana", expect=-10)
@@ -785,6 +838,7 @@ def exercise(a, b, network):
     a.close()
     a.open()
     state["revocation_pending"] = False
+    state["clear_token"] = a.call("snapshot")["clear_token"]
     assert a.call("snapshot") == state
     a.call("block", expect=0)
     a.call("revoke", expect=0)
@@ -797,8 +851,15 @@ def exercise(a, b, network):
     a.close()
     a.open()
     assert a.call("snapshot")["rows"] == [state["rows"][1], state["rows"][3]]
+    a.call("clear_history", expected=a.call("snapshot")["clear_token"], expect=0)
+    a.close()
+    a.open()
+    state.pop("clear_token")
+    state["rows"] = []
+    assert a.call("snapshot") == state
+    a.call("enqueue", text="continua bloqueado", expect=-1)
     assert b.rows() == [(uncertain, 0)]
-    print("OK offline block, silent local queue revocation and retained local history")
+    print("OK offline block, queue revocation, history retention and explicit local clear")
 
 
 def main():
@@ -813,7 +874,7 @@ def main():
             dll = load(args.library)
     else:
         dll = load(args.library)
-    for scenario in (exercise, exercise_cancellation, cancel_during_poll):
+    for scenario in (exercise, exercise_clear, exercise_cancellation, cancel_during_poll):
         run_scenario(dll, scenario)
     for sharing in ("standard", "private"):
         run_scenario(dll, functools.partial(cancel_profile_join, sharing=sharing))

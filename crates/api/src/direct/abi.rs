@@ -65,7 +65,7 @@ pub unsafe extern "C" fn xau_v3_new(
                 scope,
                 ops,
                 gate: Default::default(),
-                io: Mutex::new(()),
+                io: Mutex::default(),
                 send: Mutex::new(()),
                 polling: Mutex::new(()),
                 inbox: Mutex::default(),
@@ -120,6 +120,12 @@ enum ReactionAction {
 #[serde(deny_unknown_fields)]
 struct LocalQueue {}
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ClearHistory {
+    expected: String,
+}
+
 #[derive(Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
 enum Sharing {
@@ -155,6 +161,8 @@ enum Operation {
     Cancel(LocalQueue),
     Block(LocalQueue),
     Revoke(LocalQueue),
+    #[serde(rename = "clear_history")]
+    ClearHistory(ClearHistory),
     Join {
         link: String,
         #[serde(flatten)]
@@ -255,6 +263,7 @@ pub unsafe extern "C" fn xau_v3_call(
             Operation::Cancel(_) => c.disconnect(Disconnect::CancelInvitation)?,
             Operation::Block(_) => c.disconnect(Disconnect::BlockContact)?,
             Operation::Revoke(_) => c.revoke()?,
+            Operation::ClearHistory(request) => c.clear_history(&request.expected)?,
             Operation::React {
                 id,
                 direction,
