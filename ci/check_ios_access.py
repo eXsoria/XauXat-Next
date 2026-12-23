@@ -44,8 +44,20 @@ def check(app, commit):
     require("local_owner" not in config and "group_root" not in config)
     routers = config["routers"]
     require(isinstance(routers, list) and 2 <= len(routers) <= 64)
+    files = config.get("xftp", [])
+    require(isinstance(files, list) and len(files) <= 64)
+    aliases = set()
+    for entry in files:
+        require(isinstance(entry, dict))
+        if "host" in entry:
+            name = entry["host"]
+            require(isinstance(name, str) and 0 < len(name) <= 253 and name not in aliases)
+            require(not name.endswith(".onion") and "." in name)
+            require(all(re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", label)
+                        for label in name.split(".")))
+            aliases.add(name)
     hosts, pins = set(), set()
-    for entry in routers:
+    for entry in routers + files:
         require(isinstance(entry, dict))
         host, port, pin = entry["onion"], entry["port"], entry["pin"]
         require(type(port) is int and 1 <= port <= 65535)
