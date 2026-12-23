@@ -25,6 +25,7 @@ mod erase_tests;
 mod forward;
 mod groups;
 pub use groups::{GroupConsent, GroupInvitation, GroupOffer, InvitationStatus};
+mod live;
 mod local;
 mod names;
 pub use names::NameChange;
@@ -121,6 +122,9 @@ pub struct Row {
     pub delete_pending: bool,
     pub state: Option<State>,
     pub text: String,
+    pub live: bool,
+    pub live_finishing: bool,
+    pub live_cancelling: bool,
     pub created_at: Option<u64>,
     pub timed: Option<Timed>,
     pub quote: Option<Quote>,
@@ -748,13 +752,19 @@ impl Thread {
                     if erased || s.marked(false, t.id()) {
                         // Consume a retry in a fresh authenticated frame without
                         // resurrecting locally erased text or stalling the chain.
-                    } else if s.seen.contains(&edited(t.id())) {
+                    } else if s.seen.contains(&edited(t.id()))
+                        || s.seen.contains(&live::started(false, t.id()))
+                    {
                         // A retry can carry the original chat event in a new
                         // authenticated frame. Never roll the edited row back.
                         if !s.seen.contains(&original(t.id(), t.text())) {
                             return Err(Failure::Rejected);
                         }
                     } else if l.receive_text(t.id(), t.text())? {
+                        if t.live() {
+                            s.seen
+                                .extend([live::started(false, t.id()), original(t.id(), t.text())]);
+                        }
                         // The authenticated per-item request must survive even
                         // on an upgraded contact whose profile predates T1.
                         // A retry can never restart or remove the timer.
@@ -766,7 +776,7 @@ impl Thread {
                             _ => None,
                         };
                         s.replies.received(&t, verified, broker_time);
-                        if t.ttl().is_some() {
+                        if t.ttl().is_some() || t.live() {
                             s.reactions.erase(false, t.id());
                         } else {
                             s.reactions.received_text(&t);
@@ -797,7 +807,11 @@ impl Thread {
                         // An edit may repeat a TTL, but cannot create or
                         // reset one. Never copy timed bodies into versions.
                         let previous = l.history()?.find(|r| r.state.is_none() && r.id == target);
-                        if !s.marked(false, target)
+                        if s.is_live(false, target) {
+                            s.received_live(l, &replacement)?;
+                        } else if !replacement.live()
+                            && !replacement.text().trim().is_empty()
+                            && !s.marked(false, target)
                             && !s.attachments.contains(false, target)
                             && !s.replies.forwarded(false, target)
                             && (replacement.ttl().is_none() || timed)

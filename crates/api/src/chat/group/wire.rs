@@ -318,6 +318,7 @@ fn quoted_post(env: &Packet) -> Result<(super::TextEvent, Option<Quotation>), Er
         sent_at: String,
         sent: bool,
     }
+    // ReplyParams denies unknown fields, including direct-only live mode.
     let params: ReplyParams = read(&env.params)?;
     if params.ttl.is_some() || params.forward {
         return Err(Error::Unsupported);
@@ -358,12 +359,12 @@ pub(super) fn text(
     use super::super::{EditParams, Envelope, Params, TextEvent};
     match env.event.as_str() {
         "x.msg.new" => {
-            // Until groups support expiry and forward markers, do not
-            // reinterpret either payload as an ordinary editable post.
+            // Never reinterpret timed, forwarded or live text as a regular
+            // group post. Quotes use a distinct, strict container.
             let Ok(params) = read::<Params<Box<RawValue>>>(&env.params) else {
                 return quoted_post(env);
             };
-            if params.ttl.is_some() || params.forward {
+            if params.ttl.is_some() || params.forward || params.live {
                 return Err(Error::Unsupported);
             }
             Ok((TextEvent::from_json(json)?, None))
@@ -388,6 +389,7 @@ pub(super) fn text(
                 params: EditParams {
                     target: update.msg_id,
                     content: update.content,
+                    live: false,
                     ttl: None,
                 },
             };
@@ -411,6 +413,30 @@ pub(super) fn moderation(author: MemberId, target: MessageId) -> Result<Zeroizin
     Ok(Zeroizing::new(
         serde_json::to_vec(&event).map_err(|_| Error::Invalid)?,
     ))
+}
+
+#[test]
+fn direct_live_mode_is_rejected_on_plain_quoted_and_edited_group_posts() {
+    use serde_json::json;
+    let content = json!({"type":"text","text":"Olá"});
+    let post = json!({"event":"x.msg.new","msgId":"AAECAwQFBgcICQoL","params":{"content":content}});
+    let mut reply = post.clone();
+    reply["params"]["quote"] = json!({
+        "msgRef":{"sentAt":"2026-01-01T10:00:00Z","sent":false},
+        "content":content,
+    });
+    let mut edit = post.clone();
+    edit["event"] = json!("x.msg.update");
+    edit["params"]["msgId"] = json!("AQIDBAUGBwgJCgsM");
+    let allowed = |event: &serde_json::Value| {
+        let bytes = serde_json::to_vec(event).unwrap();
+        envelope(&bytes).and_then(|env| text(&env, &bytes)).is_ok()
+    };
+    for mut event in [post, reply, edit] {
+        assert!(allowed(&event));
+        event["params"]["live"] = json!(true);
+        assert!(!allowed(&event));
+    }
 }
 
 pub(super) fn deletion(env: &Packet) -> Result<(MessageId, Option<MemberId>), Error> {
