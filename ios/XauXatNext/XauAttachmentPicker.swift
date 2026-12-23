@@ -1,4 +1,5 @@
 import AVFoundation
+import PhotosUI
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -13,7 +14,20 @@ struct XauAttachmentPicker: View {
     }
 
     let source: Source
-    let finish: (XauPickedAttachment?) -> Void
+    private let multiple: Bool
+    private let finish: ([XauPickedAttachment]) -> Void
+
+    init(source: Source, finish: @escaping (XauPickedAttachment?) -> Void) {
+        self.init(source: source, multiple: false) { files in
+            finish(files.count == 1 ? files.first : nil)
+        }
+    }
+
+    init(source: Source, multiple: Bool, finish: @escaping ([XauPickedAttachment]) -> Void) {
+        self.source = source
+        self.multiple = multiple
+        self.finish = finish
+    }
 
     private enum Choice {
         case photo(UIImage)
@@ -25,7 +39,8 @@ struct XauAttachmentPicker: View {
     @Environment(\.scenePhase) private var scene
     @State private var started = false
     @State private var showing = false
-    @State private var pending: Choice?
+    @State private var pending: [Choice] = []
+    @State private var batch: XauAttachmentBatch?
     @State private var progress: Progress?
     @State private var coordinator: NSFileCoordinator?
     @State private var problem: String?
@@ -33,8 +48,12 @@ struct XauAttachmentPicker: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            ProgressView()
-            Button("Cancelar") { complete(nil) }
+            if let batch, batch.expected > 1 {
+                ProgressView("A preparar \(min(batch.count + 1, batch.expected)) de \(batch.expected)…")
+            } else {
+                ProgressView()
+            }
+            Button("Cancelar") { complete([]) }
         }
         .padding(12)
         .background(.regularMaterial, in: Capsule())
@@ -42,22 +61,32 @@ struct XauAttachmentPicker: View {
         .sheet(isPresented: $showing, onDismiss: takeSelection) {
             switch source {
             case .camera:
-                XauPhotoCamera { select($0.map(Choice.photo)) }.ignoresSafeArea()
-            case .library:
-                XauSinglePhotoPicker { select($0.map(Choice.provider)) }
-            case .video:
-                XauSinglePhotoPicker(video: true) { select($0.map(Choice.movie)) }
+                XauPhotoCamera { select($0.map { [.photo($0)] } ?? []) }.ignoresSafeArea()
+            case .library, .video:
+                if multiple {
+                    XauOrderedMediaPicker(videoOnly: source == .video) { providers in
+                        select(providers.map { provider in
+                            let movie = provider.hasItemConformingToTypeIdentifier(UTType.movie.identifier)
+                            let livePhoto = provider.hasItemConformingToTypeIdentifier(UTType.livePhoto.identifier)
+                            return source == .video || (movie && !livePhoto) ? .movie(provider) : .provider(provider)
+                        })
+                    }
+                } else {
+                    XauSinglePhotoPicker(video: source == .video) { item in
+                        select(item.map { [source == .video ? .movie($0) : .provider($0)] } ?? [])
+                    }
+                }
             case .document:
-                XauDocumentPicker { select($0.map(Choice.document)) }
+                XauDocumentPicker(multiple: multiple) { select($0.map(Choice.document)) }
             case .paste:
                 EmptyView()
             }
         }
-        .onChange(of: scene) { if $0 == .background { complete(nil) } }
-        .onDisappear { if !showing { complete(nil) } }
+        .onChange(of: scene) { if $0 == .background { complete([]) } }
+        .onDisappear { if !showing { complete([]) } }
         .alert("Anexar", isPresented: Binding(
-            get: { problem != nil }, set: { if !$0 { complete(nil) } }
-        )) { Button("OK", role: .cancel) { complete(nil) } } message: { Text(problem ?? "") }
+            get: { problem != nil }, set: { if !$0 { complete([]) } }
+        )) { Button("OK", role: .cancel) { complete([]) } } message: { Text(problem ?? "") }
     }
 
     private func begin() {
@@ -80,11 +109,12 @@ struct XauAttachmentPicker: View {
                 problem = "Não há uma imagem disponível para colar."
                 return
             }
-            prepare(image)
+            pending = [.photo(image)]
+            takeSelection()
         }
     }
 
-    private func select(_ result: Choice?) {
+    private func select(_ result: [Choice]) {
         guard showing, !finished else { return }
         pending = result
         showing = false
@@ -92,9 +122,21 @@ struct XauAttachmentPicker: View {
 
     private func takeSelection() {
         guard !finished else { return }
-        guard let choice = pending, scene == .active else { complete(nil); return }
-        pending = nil
-        switch choice {
+        guard !pending.isEmpty, scene == .active else { complete([]); return }
+        let limit = multiple ? XauAttachmentBatch.maxItems : 1
+        guard pending.count <= limit, let selection = XauAttachmentBatch(count: pending.count) else {
+            reject(multiple ? "Escolhe até \(limit) anexos de cada vez." : "Escolhe apenas um anexo.")
+            return
+        }
+        batch = selection
+        prepareNext()
+    }
+
+    // Load one representation at a time to preserve order, avoid retaining
+    // several full-size decoded images and allow immediate cancellation.
+    private func prepareNext() {
+        guard !finished, scene == .active, !pending.isEmpty else { complete([]); return }
+        switch pending.removeFirst() {
         case .photo(let image):
             prepare(image)
         case .movie(let provider):
@@ -107,12 +149,12 @@ struct XauAttachmentPicker: View {
                     progress = nil
                     switch result {
                     case let .success(movie):
-                        if let file = movie.selected() { complete(file) }
-                        else { problem = "Não foi possível preparar a pré-visualização do vídeo." }
+                        if let file = movie.selected() { append(file) }
+                        else { reject("Não foi possível preparar a pré-visualização do vídeo.") }
                     case .failure(.tooLarge):
-                        problem = "Escolhe um vídeo de até 8 MB."
+                        reject("Escolhe um vídeo de até 8 MB.")
                     case .failure:
-                        problem = "Não foi possível abrir o vídeo. Escolhe um ficheiro MP4 ou MOV."
+                        reject("Não foi possível abrir o vídeo. Escolhe um ficheiro MP4 ou MOV.")
                     }
                 }
             }
@@ -131,8 +173,8 @@ struct XauAttachmentPicker: View {
                     guard !finished else { return }
                     coordinator = nil
                     switch result {
-                    case .success(let file): complete(file)
-                    case .failure(let issue): problem = issue.message
+                    case .success(let file): append(file)
+                    case .failure(let issue): reject(issue.message)
                     }
                 }
             }
@@ -141,23 +183,42 @@ struct XauAttachmentPicker: View {
 
     private func prepare(_ image: UIImage?) {
         guard let image, let photo = XauPickedAttachment.photo(image) else {
-            problem = "Não foi possível preparar a fotografia. Escolhe outra imagem."
+            reject("Não foi possível preparar a fotografia. Escolhe outra imagem.")
             return
         }
-        complete(photo)
+        append(photo)
     }
 
-    private func complete(_ item: XauPickedAttachment?) {
+    private func append(_ item: XauPickedAttachment) {
+        guard !finished, scene == .active else { complete([]); return }
+        guard batch?.append(item) == true else {
+            reject("Escolhe anexos com um total de até 24 MB.")
+            return
+        }
+        if let result = batch?.result { complete(result) }
+        else { prepareNext() }
+    }
+
+    private func reject(_ message: String) {
+        let expected = batch?.expected ?? 0
+        let prefix = expected > 1 ? "Anexo \(expected - pending.count) de \(expected). " : ""
+        pending.removeAll()
+        batch = nil
+        problem = prefix + message
+    }
+
+    private func complete(_ items: [XauPickedAttachment]) {
         guard !finished else { return }
         stop()
-        finish(scene == .active ? item : nil)
+        finish(scene == .active ? items : [])
     }
 
     private func stop() {
         finished = true
         progress?.cancel()
         coordinator?.cancel()
-        pending = nil
+        pending.removeAll()
+        batch = nil
         progress = nil
         coordinator = nil
         problem = nil
@@ -165,21 +226,53 @@ struct XauAttachmentPicker: View {
     }
 }
 
+// Ordered photo/video selection follows XauXat 370. See ios/NOTICE.md.
+private struct XauOrderedMediaPicker: UIViewControllerRepresentable {
+    let videoOnly: Bool
+    let pick: ([NSItemProvider]) -> Void
+
+    final class Coordinator: NSObject, PHPickerViewControllerDelegate {
+        let pick: ([NSItemProvider]) -> Void
+        init(_ pick: @escaping ([NSItemProvider]) -> Void) { self.pick = pick }
+        func picker(_ picker: PHPickerViewController, didFinishPicking results: [PHPickerResult]) {
+            pick(results.map(\.itemProvider))
+        }
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator(pick) }
+    func makeUIViewController(context: Context) -> PHPickerViewController {
+        var config = PHPickerConfiguration()
+        config.filter = videoOnly ? .videos : .any(of: [.images, .videos])
+        config.selection = .ordered
+        config.selectionLimit = XauAttachmentBatch.maxItems
+        config.preferredAssetRepresentationMode = .current
+        let picker = PHPickerViewController(configuration: config)
+        picker.delegate = context.coordinator
+        return picker
+    }
+    func updateUIViewController(_ controller: PHPickerViewController, context: Context) {}
+    static func dismantleUIViewController(_ controller: PHPickerViewController, coordinator: Coordinator) {
+        controller.delegate = nil
+    }
+}
+
 private struct XauDocumentPicker: UIViewControllerRepresentable {
-    let pick: (URL?) -> Void
+    let multiple: Bool
+    let pick: ([URL]) -> Void
 
     final class Coordinator: NSObject, UIDocumentPickerDelegate {
-        let pick: (URL?) -> Void
-        init(_ pick: @escaping (URL?) -> Void) { self.pick = pick }
-        func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) { pick(nil) }
+        let pick: ([URL]) -> Void
+        init(_ pick: @escaping ([URL]) -> Void) { self.pick = pick }
+        func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) { pick([]) }
         func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
-            pick(urls.count == 1 ? urls.first : nil)
+            pick(urls)
         }
     }
 
     func makeCoordinator() -> Coordinator { Coordinator(pick) }
     func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
         let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.data], asCopy: false)
+        picker.allowsMultipleSelection = multiple
         picker.delegate = context.coordinator
         return picker
     }

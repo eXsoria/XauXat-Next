@@ -63,6 +63,7 @@ final class PickedAttachmentTests: XCTestCase {
             let source = try XCTUnwrap(CGImageSourceCreateWithData(bytes as CFData, nil))
             let info = try XCTUnwrap(CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any])
             XCTAssertNil(info[kCGImagePropertyGPSDictionary])
+            XCTAssertNil(info[kCGImagePropertyExifDictionary])
         }
     }
 }

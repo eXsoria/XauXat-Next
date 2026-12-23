@@ -1,5 +1,7 @@
 import Foundation
+import ImageIO
 import UIKit
+import UniformTypeIdentifiers
 
 /// A selection held in memory until the user confirms or dismisses it.
 /// A document keeps its contents. A photograph never keeps its source name or metadata.
@@ -63,9 +65,21 @@ struct XauPickedAttachment: Sendable {
         return issue == nil ? result : .failure(.unreadable)
     }
 
+    // Encode only freshly rendered pixels. Avoid copying any source image
+    // properties, EXIF, filenames or coordinates to the file or thumbnail.
+    @MainActor private static func jpeg(_ image: UIImage, quality: Double) -> Data? {
+        let output = NSMutableData()
+        guard let pixels = image.cgImage, let encoder = CGImageDestinationCreateWithData(
+            output, UTType.jpeg.identifier as CFString, 1, nil) else { return nil }
+        CGImageDestinationAddImage(encoder, pixels, [
+            kCGImageDestinationLossyCompressionQuality: quality
+        ] as CFDictionary)
+        return CGImageDestinationFinalize(encoder) ? output as Data : nil
+    }
+
     @MainActor static func photo(_ image: UIImage) -> Self? {
         guard let frame = XauAvatarPicker.prepared(image),
-              let data = frame.jpegData(compressionQuality: 0.88),
+              let data = jpeg(frame, quality: 0.88),
               (1...maxBytes).contains(data.count) else { return nil }
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1
@@ -81,7 +95,7 @@ struct XauPickedAttachment: Sendable {
                 context.cgContext.fill(rect)
                 frame.draw(in: rect)
             }
-            if let jpeg = thumb.jpegData(compressionQuality: 0.68), jpeg.count <= 6 * 1024 {
+            if let jpeg = Self.jpeg(thumb, quality: 0.68), jpeg.count <= 6 * 1024 {
                 return Self(name: "IMG_\(UUID().uuidString).jpg", kind: "image", data: data,
                             preview: "data:image/jpg;base64," + jpeg.base64EncodedString())
             }
