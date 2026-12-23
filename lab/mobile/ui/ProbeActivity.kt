@@ -46,23 +46,28 @@ class ProbeActivity : Activity() {
             System.loadLibrary("xauxat_api")
             probe().get(15, TimeUnit.SECONDS)
             val id = call(Command.OPEN)
-            val turn = CompletableFuture<Unit>()
+            val turn = CompletableFuture<Boolean>()
             try {
                 call(Command.PING, id, 42)
                 // The worker cannot make progress until the actual UI
                 // dispatcher has run the listener with this session open.
                 main.post {
                     if (run != generation) {
-                        turn.completeExceptionally(IllegalStateException())
+                        turn.complete(false)
                     } else {
                         button.setOnClickListener {
                             check(Looper.myLooper() == Looper.getMainLooper())
-                            turn.complete(Unit)
+                            turn.complete(true)
                         }
                         button.performClick()
                     }
                 }
-                turn.get(10, TimeUnit.SECONDS)
+                if (!turn.get(10, TimeUnit.SECONDS)) {
+                    // onStop won the race before the main queue ran.
+                    // This is an ordinary lifecycle transition.
+                    closeAndCheck(id)
+                    return@execute
+                }
                 check(event(id) == Pong(42) && event(id) == null)
                 call(Command.PING, id, 43)
             } catch (e: Throwable) {
