@@ -120,6 +120,8 @@ struct PairedSnapshot: Sendable {
             let reactions: [ConversationReactions.Wire]?
             let can_react: Bool?
             let reaction_pending: Bool?
+            let marked_deleted: Bool?
+            let delete_pending: Bool?
         }
         let phase: Phase
         let confirmation_pending: Bool?
@@ -149,6 +151,23 @@ struct PairedSnapshot: Sendable {
             guard row.id.count == 16, let state = XauHistory.State(rawValue: row.state) else {
                 throw PairedFailure.invalid
             }
+            if row.marked_deleted == true {
+                // Discard all displayable fields even when a mixed-version
+                // engine includes stale content on a marked row.
+                let message = XauHistory.Message(
+                    id: row.id, text: XauHistory.Message.deletedPlaceholder, state: state,
+                    createdAt: XauHistory.Message.creationTime(row.created_at),
+                    reactions: ConversationReactions(pending: row.reaction_pending == true),
+                    markedDeleted: true, deletePending: row.delete_pending == true
+                )
+                guard earlier[message.rowID] == nil,
+                      message.acceptedOriginal || (state == .received && !message.deletePending) else {
+                    throw PairedFailure.invalid
+                }
+                earlier[message.rowID] = message
+                return message
+            }
+            guard row.delete_pending != true else { throw PairedFailure.invalid }
             var message = XauHistory.Message(
                 id: row.id, text: row.text, state: state,
                 edited: row.edited ?? false, editPending: row.edit_pending ?? false,
@@ -315,9 +334,17 @@ final class PairedEngine: Sendable {
     }
 
     func perform(_ request: [String: String]) throws -> Int64 {
-        // Snapshot reads have a dedicated output buffer below.
+        // Commands without an output body.
         var bytes = Data(count: 1)
         return try call(request, output: &bytes)
+    }
+
+    func reveal(_ id: XauHistory.Message.RowID) throws -> String {
+        var bytes = Data(count: ConversationReveal.limit)
+        defer { bytes.resetBytes(in: 0..<bytes.count) }
+        let size = try call(ConversationReveal.request(id), output: &bytes)
+        guard let value = ConversationReveal.decode(bytes, size: size) else { throw PairedFailure.refused }
+        return value
     }
 
     func snapshot(reusing photo: ContactPhoto? = nil) throws -> PairedSnapshot {

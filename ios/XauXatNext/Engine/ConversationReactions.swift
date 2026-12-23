@@ -62,7 +62,7 @@ struct ConversationReactions: Equatable, Sendable {
 
         init(_ row: XauHistory.Message) {
             target = row.rowID
-            reactions = row.reactions
+            reactions = row.markedDeleted ? ConversationReactions() : row.reactions
             fingerprint = row.reactions.enabled && row.canReply
                 ? Data(SHA256.hash(data: Data(row.text.utf8))) : nil
         }
