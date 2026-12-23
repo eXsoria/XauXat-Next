@@ -1,5 +1,6 @@
 //! Decode each nested object by name
 //! (serde also accepts positional arrays for structs unless checked first).
+pub(super) mod vault;
 use super::{
     Change, Error, Input, MemberId, Permissions, Role, Rules, member_id, profiles::Comparison,
 };
@@ -148,12 +149,14 @@ pub(super) fn group_profile(
     if p.public_group.is_some() {
         return Err(Error::Unsupported);
     }
-    let permissions = p
-        .group_preferences
-        .as_deref()
-        .map(permissions)
-        .transpose()?
-        .unwrap_or_default();
+    let (permissions, shared_vault) = match p.group_preferences.as_deref() {
+        Some(pref) if read::<Preferences>(pref)?.shared_vault == Some(true) => {
+            vault::check(raw, pref)?;
+            (Permissions::default(), true)
+        }
+        Some(pref) => (permissions(pref)?, false),
+        None => (Permissions::default(), false),
+    };
     let admission = p
         .member_admission
         .as_deref()
@@ -178,6 +181,7 @@ pub(super) fn group_profile(
         Rules {
             permissions,
             invite_role,
+            shared_vault,
         },
         profile,
         Comparison::new(raw)?,

@@ -101,8 +101,8 @@ pub(super) fn snapshot(group: &mut Group, id: &str, tokens: &mut GroupTokens) ->
             "text":if row.deletion.is_some() {""} else {&row.text}, "state":state,
             "created_ms":row.created_ms,"broker_ms":row.broker_ms,
             "edited":row.edited,"deleted":row.deletion.is_some(),
-            "can_edit":own && view.can_post,
-            "can_reply":row.can_reply && view.can_post,
+            "can_edit":own && view.can_post && !view.roster.rules().shared_vault,
+            "can_reply":row.can_reply && view.can_post && !view.roster.rules().shared_vault,
             "can_react":row.can_react && view.ready_audience,
             "reaction_pending":row.reaction_pending,
             "reactions":row.reactions,
@@ -209,16 +209,22 @@ impl Client {
             .map_err(transport)
     }
 
-    fn with_group<T>(&self, id: Id, use_group: impl FnOnce(&mut Group) -> Result<T>) -> Result<T> {
+    pub(in crate::direct) fn with_group<T>(
+        &self,
+        id: Id,
+        vault: bool,
+        use_group: impl FnOnce(&mut Group) -> Result<T>,
+    ) -> Result<T> {
         let _lock = self.io.lock().map_err(|_| REOPEN)?;
         self.live()?;
-        let index = Catalogue::load(self, false)?;
+        let mut index = Catalogue::load(self, false)?;
+        index.vault = vault;
         use_group(&mut index.get(id)?.open(self)?)
     }
 
-    pub(super) fn group_poll(&self, id: Id) -> Result<()> {
+    pub(super) fn group_poll(&self, id: Id, vault: bool) -> Result<()> {
         let known = self.known();
-        let subscription = self.with_group(id, |group| {
+        let subscription = self.with_group(id, vault, |group| {
             let mut slots = self.group_inboxes.lock().map_err(|_| REOPEN)?;
             if slots.running.contains_key(&id) {
                 return Err(FULL);
@@ -248,7 +254,7 @@ impl Client {
             // the idle read. Only an authenticated durable result permits ACK.
             let mut failed = None;
             let block = inbox.receive_with(&known, subscriptions, |packet| {
-                self.with_group(id, |thread| packet.commit(thread).map_err(failure))
+                self.with_group(id, vault, |thread| packet.commit(thread).map_err(failure))
                     .map_err(|e| {
                         failed = Some(e);
                         durable::Failure::Unavailable

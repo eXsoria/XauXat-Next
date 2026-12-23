@@ -314,11 +314,18 @@ impl Session {
                 .is_some_and(|member| matches!(member.status, Status::Left | Status::Removed)),
             _ => false,
         };
-        let result = self.apply(source, author, input);
+        // A vault accepts ordinary notes only. Refuse an attached quote
+        // as a whole, without turning it into an unquoted new note.
+        let result = if self.roster.rules().shared_vault && quote.is_some() {
+            Err(Denied::Protected)
+        } else {
+            self.apply(source, author, input)
+        };
         if matches!(
             result,
             Ok(_)
                 | Err(Denied::Requires(_)
+                    | Denied::Protected
                     | Denied::DirectDisabled
                     | Denied::UnknownRole
                     | Denied::AlreadyKnown)
@@ -335,6 +342,20 @@ impl Session {
         author: MemberId,
         input: Input,
     ) -> Result<Received, Denied> {
+        // Direct vault notes are append-only. Membership removal revokes
+        // access to future notes without removing existing contributions.
+        if self.roster.rules().shared_vault
+            && matches!(
+                input,
+                Input::Edit(_)
+                    | Input::Delete(..)
+                    | Input::PrivateInvitation(_)
+                    | Input::GroupProfile(..)
+                    | Input::Preferences(..)
+            )
+        {
+            return Err(Denied::Protected);
+        }
         let received = match input {
             Input::MemberProfile(profile) => {
                 // A verified participant updates only their own profile.
@@ -436,7 +457,7 @@ impl Session {
                 match change {
                     Change::Remove(member) => Received::Removed {
                         member,
-                        requested_messages,
+                        requested_messages: requested_messages && !self.roster.rules().shared_vault,
                     },
                     _ => Received::Change(change),
                 }

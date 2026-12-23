@@ -423,6 +423,9 @@ impl Thread {
     /// selection cannot erase an intervening replacement.
     pub fn delete_local(&mut self, author: MemberId, id: MessageId, expected: &str) -> Result<()> {
         self.write(|s, ledger| {
+            if s.session.roster.rules().shared_vault {
+                return Err(Error::Denied(Denied::Protected).into());
+            }
             let index = s.index((author, id)).ok_or(Failure::Stale)?;
             let row = &s.rows[index];
             let visible = if row.deletion.is_none() {

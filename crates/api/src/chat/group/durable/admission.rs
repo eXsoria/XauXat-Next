@@ -2,8 +2,8 @@
 //! active, non-incognito direct contact. The direct agent owns authorization,
 //! ordering and delivery. A group never accepts a direct event via its queues.
 mod incoming;
-pub(crate) use incoming::describe;
 pub use incoming::{IncomingInvitation, Ticket};
+pub(crate) use incoming::{describe, invitation_vault};
 
 use super::*;
 use crate::{
@@ -60,8 +60,12 @@ fn encoded(id: MemberId) -> Result<String> {
     encode_id(MessageId(id.0)).map_err(|_| Failure::Invalid)
 }
 
-fn group_profile(name: &str) -> serde_json::Value {
-    json!({"displayName":name,"fullName":""})
+fn group_profile(name: &str, vault: bool) -> serde_json::Value {
+    let mut profile = json!({"displayName":name,"fullName":""});
+    if vault {
+        profile["groupPreferences"] = wire::vault::preferences();
+    }
+    profile
 }
 
 impl State {
@@ -136,7 +140,7 @@ impl Thread {
         name: &str,
     ) -> Result<(Self, MemberId)> {
         let local = MemberId(fresh_id().map_err(Error::from)?.0);
-        let thread = Self::create_reserved_group(path, scope, cipher, name, local, None)?;
+        let thread = Self::create_reserved_group(path, scope, cipher, name, local, None, false)?;
         Ok((thread, local))
     }
 
@@ -149,12 +153,19 @@ impl Thread {
         name: &str,
         local: MemberId,
         owner_name: Option<&str>,
+        shared_vault: bool,
     ) -> Result<Self> {
         if !Self::valid_owned_name(name) || owner_name.is_some_and(|s| !Self::valid_owned_name(s)) {
             return Err(Failure::Invalid);
         }
-        let roster = Group::create(local, Rules::default());
-        let raw = Zeroizing::new(group_profile(name).to_string());
+        let roster = Group::create(
+            local,
+            Rules {
+                shared_vault,
+                ..Rules::default()
+            },
+        );
+        let raw = Zeroizing::new(group_profile(name, shared_vault).to_string());
         let mut state = State::new(roster);
         state.publication = Some(Publication::default());
         state.session.profiles =
