@@ -28,6 +28,12 @@ O Next gera o convite por `invite`. A CLI usa `/_connect plan` e `/_connect` com
 
 Para repetir o caso com fotografia e porta omitida, executar `bash lab/interop/next_smp.sh target/debug/libxauxat_api.so --mixed next-invite-avatar 7.1.10`. O laboratório usa apenas endereços onion sintéticos. Os ensaios não verificam os nomes alternativos dos servidores públicos, a leitura do QR em iPhone, a reativação do Tor incorporado, a receção em segundo plano ou as notificações. A perda artificial de ACK e a duplicação no servidor são ensaiadas à parte em [test_direct.py](../mobile/test_direct.py).
 
+### CLI da versão 0.0.1 (370) do XauXat
+
+No [workflow de convites](../../.github/workflows/mixed.yml), ativar `original_370` ao iniciar manualmente o ensaio. A CLI de Linux é compilada a partir da [revisão da 370](https://github.com/eXsoria/XauXat/tree/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf) com GHC 9.6.3, Cabal 3.10.2.0 e o índice fixado no projeto. A [preparação](original_370.py) verifica as árvores, aplica as quatro alterações de `simplexmq` e a de SQLCipher indicadas em `flake.nix` e ativa os comandos de filas adicionais. As dependências originais ficam em `target/`, separadas da aplicação e do grafo Cargo.
+
+O caso `short-avatar` exercita um convite curto criado pela 0.0.1. Os três casos da tabela usam convites completos do Next. Cada um verifica a ligação e a troca de mensagens com perfis novos num espaço de rede local isolado. O ensaio cobre parte de [#8](https://github.com/eXsoria/XauXat-Next/issues/8) e [#15](https://github.com/eXsoria/XauXat-Next/issues/15). A CLI usa JSON de Linux e OpenSSL. A confirmação no iPhone, incluindo a leitura do QR e a interface Swift, continua a exigir um ensaio no dispositivo.
+
 ## Next com dois servidores SMP oficiais
 
 O [ensaio de referência](https://github.com/eXsoria/XauXat-Next/actions/runs/50912554039) usa a biblioteca Rust do Next através da ABI v3 e duas instâncias descartáveis de `smp-server` 7.1.0. Passaram o convite, a aceitação explícita, o envio e a leitura dos recibos de entrega nos dois sentidos. Os servidores fazem o encaminhamento PRXY. O SOCKS local só pode alcançar o serviço esperado em loopback. Este ensaio não mede a disponibilidade dos operadores públicos.
@@ -48,7 +54,37 @@ Esta execução usa o pacote Tor de Ubuntu dentro de um espaço de rede sem saí
 
 O ensaio [REF-01](https://github.com/eXsoria/XauXat-Next/actions/runs/50842897720) entregou texto nos dois sentidos em 21 de dezembro de 2026. Dois clientes CLI oficiais, [7.0.2](https://github.com/simplex-chat/simplex-chat/blob/v7.0.2/src/Simplex/Chat/Protocol.hs#L94) e [7.1.10](https://github.com/simplex-chat/simplex-chat/blob/v7.1.10/src/Simplex/Chat/Protocol.hs), declaram versões correntes do protocolo de chat 19 e 22. O servidor de referência é SMP 7.1.0 (versão do binário). A versão negociada no fio não foi medida. Cada lado criou um perfil novo, trocou um convite por memória e confirmou no destinatário um evento de receção direta com o marcador esperado.
 
-O primeiro binário representa a versão do SimpleX que serviu de base ao fork. Não é o cliente XauXat. Não houve ensaio do motor Next, das extensões exclusivas ou da rota Tor nesta prova. Os outros quatro cenários em [cases.json](cases.json) continuam pendentes.
+O primeiro binário representa a versão do SimpleX que serviu de base ao fork. A prova REF-01 não inclui XauXat, Next, extensões exclusivas ou a rota Tor.
+
+## Grupo entre clientes de referência
+
+O job `reference-group` cria dois perfis novos num espaço de rede isolado e usa as mesmas versões fixas da prova REF-01. Executar `bash lab/interop/run.sh --group` no ambiente Linux do workflow. A CLI 7.1.10 cria o grupo e convida a 7.0.2 como membro. Ambas têm de receber texto no grupo. Após passar a observador, o segundo cliente tem de receber a recusa específica de escrita e continuar a receber texto. A promoção a membro tem de repor o envio. No fim, conferir em ambos os históricos uma única cópia de cada mensagem permitida e a ausência da mensagem recusada.
+
+Esta execução independente fornece uma referência para [#20](https://github.com/eXsoria/XauXat-Next/issues/20). Não envolve o Next nem a 0.0.1. O cenário MIX-01 com três clientes permanece pendente.
+
+## Reinício da 0.0.1 e do SimpleX
+
+O caso [XX-02](https://github.com/eXsoria/XauXat-Next/actions/runs/51364720971/job/158693823465) juntou a CLI 7.0.2 e a CLI da 370. Depois de confirmar texto Unicode e recibos nos dois sentidos, o [ensaio](reference_original.py) terminou ambos os processos. Reabriu apenas o emissor, esperou a aceitação pelo SMP e arrancou o destinatário com a base de dados anterior. O destinatário recebeu sem ter de enviar primeiro. O ensaio repetiu o percurso na direção oposta e reabriu ambos para confirmar uma única cópia de cada texto, os recibos e a identidade do contacto em cada histórico.
+
+A 370 criou depois um grupo com o mesmo contacto. As duas partes receberam mensagens. Ao passar a observador, o membro continuou a receber, deixou de poder enviar e voltou a escrever quando o proprietário repôs o papel. Os dois históricos foram comparados. A prova de grupo é entre estas duas CLI, sem Next.
+
+Para repetir no Ubuntu 24.04, ativar `original_370` no [workflow de convites](../../.github/workflows/mixed.yml). Com a CLI já preparada, executar `bash lab/interop/run.sh --original-370 /caminho/cli-370`. O lançador cria uma rede local isolada para os dois executáveis e o SMP. Os dados são sintéticos e descartáveis.
+
+## Provas de conversa direta
+
+O [catálogo](cases.json) associa cada resultado ao cliente, ao transporte e às expectativas dessa execução. O [registo misto](mixed-results.json) fixa as revisões e os jobs públicos. A [revisão do Next ensaiada](https://github.com/eXsoria/XauXat-Next/commit/49513e0851b5f4089d5e8119b3af5e5a58dac2eb) é anterior à interface de edição de texto e à publicação da fotografia própria.
+
+| Caso | Participantes | Prova observada |
+|---|---|---|
+| XX-02 | CLI 7.0.2 e CLI da 370 | [Reinício dos dois processos e permissões de grupo](https://github.com/eXsoria/XauXat-Next/actions/runs/51364720971/job/158693823465) |
+| NEXT-01 | Next e CLI 7.1.10 | [Cinco casos](https://github.com/eXsoria/XauXat-Next/actions/runs/51251731801) com convites das duas origens |
+| NEXT-03 | Next e CLI 7.0.2 | [Três casos](https://github.com/eXsoria/XauXat-Next/actions/runs/51251731801) incluindo a recusa esperada do convite completo e a utilização posterior do curto pelo laboratório |
+| UPGRADE-01 | Motor 373, CLI 7.0.2 e motor atualizado | [Troca e retoma com o motor 373](https://github.com/eXsoria/XauXat-Next/actions/runs/51251731801/job/158312523120), seguida da reabertura do histórico e atualização do perfil no novo motor |
+| NEXT-04 | Next e CLI da [0.0.1 (370)](https://github.com/eXsoria/XauXat/commit/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf) | [Quatro casos no mesmo job](https://github.com/eXsoria/XauXat-Next/actions/runs/51251725089/job/158312510145) com convite curto da 370 e três convites completos do Next |
+
+Cada um dos 13 casos com o Next verificou receção nos dois sentidos, leitura da fila após reabrir sem enviar primeiro, recibos e uma única cópia de cada mensagem longa. A prova usa um espaço de rede isolado e rotas locais. Os cenários XX-01, NEXT-02 e MIX-01 da 368 continuam pendentes. A interface em iPhone, a rede pública, os ficheiros por XFTP e os grupos mistos com o Next exigem ensaios próprios.
+
+Executar `python3 lab/interop/check_result.py` e `python3 lab/interop/test_result.py` com jsonschema para verificar o catálogo local e a rejeição de provas incompletas ou trocadas. A opção manual `--github` consulta os metadados públicos dos jobs, confirmando o nome, a revisão e o sucesso. A execução normal dispensa rede e mantém as provas verificáveis localmente mesmo depois do prazo dos logs. Uma nova revisão ou um cenário novo exige observar a execução e rever o âmbito autorizado em `check_result.py`.
 
 ## Reprodução
 

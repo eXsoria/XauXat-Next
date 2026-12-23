@@ -24,7 +24,7 @@ struct XauXatConversationView: View {
     // The parent owns the profile, PIN and reactivation after a system prompt.
     // Never keep a copy of the contact or its messages after the engine locks.
     private var live: PairedSnapshot? {
-        guard scene == .active, chat.stage == .ready, chat.snapshot?.phase == .active else { return nil }
+        guard scene == .active, !chat.isArchived, chat.stage == .ready, chat.snapshot?.phase == .active else { return nil }
         return chat.snapshot
     }
 
@@ -50,27 +50,10 @@ struct XauXatConversationView: View {
                         }
                         .font(.footnote).padding(10).background(.regularMaterial)
                     }
-                    // Keep the original ScrollView alive underneath search so
-                    // iOS preserves even an offset inside a long message. Never
-                    // cache a snapshot or a message ID outside the live branch.
-                    ZStack {
-                        ConversationTimeline(rows: snapshot.rows, query: "", composing: composing,
-                                             covered: !query.isEmpty, dismissKeyboard: dismissKeyboard,
-                                             tail: reading ? chat.unreadTail : nil, unavailable: notImplemented)
-                            .onPreferenceChange(VisibleReadTail.self) { tail in
-                                guard reading, let tail else { return }
-                                chat.markVisible(tail)
-                            }
-                            .opacity(query.isEmpty ? 1 : 0)
-                            .allowsHitTesting(query.isEmpty)
-                            .accessibilityHidden(!query.isEmpty)
-                        if !query.isEmpty {
-                            ConversationTimeline(rows: snapshot.rows, query: query, composing: composing,
-                                                 covered: false, dismissKeyboard: dismissKeyboard,
-                                                 unavailable: notImplemented)
-                        }
-                    }
-                    .id(ObjectIdentifier(chat))
+                    ConversationHistory(chat: chat, bookmark: chat.bookmark, rows: snapshot.rows, query: query,
+                                        composing: composing, reading: reading, dismissKeyboard: dismissKeyboard,
+                                        closeSearch: clearSearch, unavailable: notImplemented)
+                        .id(ObjectIdentifier(chat.bookmark))
                     composer
                 }
                 .background(ConversationWallpaper(scheme: scheme))
@@ -109,6 +92,7 @@ struct XauXatConversationView: View {
         .navigationBarTitleDisplayMode(.inline)
         .onChange(of: scene) { if $0 != .active { clearPresentation() } }
         .onChange(of: chat.stage) { if $0 != .ready { clearPresentation() } }
+        .onChange(of: chat.isArchived) { if $0 { clearPresentation() } }
         .onChange(of: ObjectIdentifier(chat)) { _ in clearPresentation() }
     }
 
@@ -243,6 +227,51 @@ private struct VisibleReadTail: PreferenceKey {
     }
 }
 
+private struct ConversationHistory: View {
+    @ObservedObject var chat: PairedConversation
+    let bookmark: ConversationBookmark
+    let rows: [XauHistory.Message]
+    let query: String
+    let composing: Bool
+    let reading: Bool
+    let dismissKeyboard: () -> Void
+    let closeSearch: () -> Void
+    let unavailable: () -> Void
+    @State private var navigation = UUID()
+
+    var body: some View {
+        // Cancelling search keeps the original scroll view, including the
+        // offset inside a long bubble. Only an explicit result tap reopens it.
+        ZStack {
+            ConversationTimeline(rows: rows, query: "", composing: composing,
+                                 covered: !query.isEmpty, dismissKeyboard: dismissKeyboard,
+                                 tail: reading ? chat.unreadTail : nil, bookmark: bookmark,
+                                 unread: chat.unreadCount, unavailable: unavailable)
+                .id(navigation)
+                .onPreferenceChange(VisibleReadTail.self) { tail in
+                    guard reading, let tail else { return }
+                    chat.markVisible(tail)
+                }
+                .opacity(query.isEmpty ? 1 : 0)
+                .allowsHitTesting(query.isEmpty)
+                .accessibilityHidden(!query.isEmpty)
+            if !query.isEmpty {
+                ConversationTimeline(rows: rows, query: query, composing: composing,
+                                     covered: false, dismissKeyboard: dismissKeyboard,
+                                     openResult: openResult, unavailable: unavailable)
+            }
+        }
+    }
+
+    private func openResult(_ id: XauHistory.Message.RowID) {
+        guard chat.bookmark === bookmark, chat.stage == .ready, chat.snapshot?.phase == .active,
+              chat.snapshot?.rows.contains(where: { $0.rowID == id }) == true else { return }
+        bookmark.record(id, atEnd: false, covered: false)
+        navigation = UUID()
+        closeSearch()
+    }
+}
+
 private struct ConversationTimeline: View {
     let tail: ConversationReadMarker.Tail?
     let matches: [XauHistory.Message]
@@ -250,13 +279,19 @@ private struct ConversationTimeline: View {
     let composing: Bool
     let covered: Bool
     let dismissKeyboard: () -> Void
+    let bookmark: ConversationBookmark?
+    let unread: Int
+    let openResult: ((XauHistory.Message.RowID) -> Void)?
     let unavailable: () -> Void
     @Namespace private var viewport
     @State private var window: ConversationWindow
+    @State private var opening: XauHistory.Message.RowID?
     @State private var restoreTop: XauHistory.Message.RowID?
 
     init(rows: [XauHistory.Message], query: String, composing: Bool, covered: Bool,
          dismissKeyboard: @escaping () -> Void, tail: ConversationReadMarker.Tail? = nil,
+         bookmark: ConversationBookmark? = nil, unread: Int = 0,
+         openResult: ((XauHistory.Message.RowID) -> Void)? = nil,
          unavailable: @escaping () -> Void) {
         self.tail = tail
         let matches = ConversationWindow.matches(rows, query: query, text: \.text)
@@ -265,8 +300,13 @@ private struct ConversationTimeline: View {
         self.composing = composing
         self.covered = covered
         self.dismissKeyboard = dismissKeyboard
+        self.bookmark = bookmark
+        self.unread = unread
+        self.openResult = openResult
         self.unavailable = unavailable
-        _window = State(initialValue: ConversationWindow(count: matches.count))
+        let index = bookmark?.opening(in: matches, unread: unread)
+        _opening = State(initialValue: index.map { matches[$0].rowID })
+        _window = State(initialValue: ConversationWindow(count: matches.count, openingAt: index))
     }
 
     var body: some View {
@@ -290,15 +330,16 @@ private struct ConversationTimeline: View {
                                 .background(.thinMaterial, in: Capsule())
                         }
                         ForEach(visible, id: \.rowID) { message in
-                            bubble(message)
+                            row(message, height: area.size.height)
                         }
                         // Use the laid-out end of the last row, not the
                         // auto-scroll flag or the search result list.
                         Color.clear.frame(height: 1).id("end")
                             .background(GeometryReader { marker in
                                 let end = marker.frame(in: .named(viewport)).maxY
-                                Color.clear.preference(key: VisibleReadTail.self,
-                                                       value: tail?.visible(end: end, height: area.size.height))
+                                Color.clear
+                                    .preference(key: VisibleReadTail.self, value: tail?.visible(end: end, height: area.size.height))
+                                    .preference(key: Position.self, value: ConversationViewport(end: end, height: area.size.height))
                             })
                     }
                     .padding(.horizontal, 16)
@@ -306,14 +347,20 @@ private struct ConversationTimeline: View {
                     .frame(maxWidth: .infinity, minHeight: area.size.height, alignment: .bottom)
                     .contentShape(Rectangle())
                     .onTapGesture(perform: dismissKeyboard)
-                    .background(GeometryReader { content in
-                        let end = content.frame(in: .named(viewport)).maxY
-                        Color.clear.preference(key: AtEnd.self, value: end <= area.size.height + 16)
-                    })
                 }
                 .coordinateSpace(name: viewport)
-                .onPreferenceChange(AtEnd.self) { atEnd in window.setAtEnd(atEnd, covered: covered) }
-                .onAppear { reader.scrollTo("end", anchor: .bottom) }
+                .onPreferenceChange(Position.self) { position in
+                    window.setAtEnd(position.atEnd, covered: covered)
+                    bookmark?.record(position.first, atEnd: position.atEnd, covered: covered)
+                }
+                .onAppear {
+                    if let opening, matches.contains(where: { $0.rowID == opening }) {
+                        reader.scrollTo(opening, anchor: .top)
+                        self.opening = nil
+                    } else if window.followsTail(covered: covered) {
+                        reader.scrollTo("end", anchor: .bottom)
+                    }
+                }
                 .onChange(of: covered) { hidden in
                     if window.followsTail(covered: hidden) { reader.scrollTo("end", anchor: .bottom) }
                 }
@@ -345,8 +392,18 @@ private struct ConversationTimeline: View {
                         } label: {
                             Image(systemName: "arrow.down")
                                 .frame(width: 44, height: 44).background(.regularMaterial, in: Circle())
+                                .overlay(alignment: .topTrailing) {
+                                    if unread > 0 {
+                                        Text(verbatim: String(unread))
+                                            .font(.caption2.weight(.semibold))
+                                            .foregroundColor(.white)
+                                            .padding(.horizontal, 5).frame(minWidth: 18, minHeight: 18)
+                                            .background(Color.accentColor, in: Capsule())
+                                    }
+                                }
                         }
                         .accessibilityLabel("Ir para a última mensagem")
+                        .accessibilityValue(unread > 0 ? "\(unread) por ler" : "")
                         .accessibilityIdentifier("message.latest")
                         .padding(12)
                     }
@@ -355,9 +412,28 @@ private struct ConversationTimeline: View {
         }
     }
 
-    private struct AtEnd: PreferenceKey {
-        static let defaultValue = true
-        static func reduce(value: inout Bool, nextValue: () -> Bool) { value = nextValue() }
+    private struct Position: PreferenceKey {
+        static let defaultValue = ConversationViewport()
+        static func reduce(value: inout ConversationViewport, nextValue: () -> ConversationViewport) {
+            value.combine(nextValue())
+        }
+    }
+
+    @ViewBuilder private func row(_ message: XauHistory.Message, height: CGFloat) -> some View {
+        if let openResult {
+            bubble(message)
+                .onTapGesture { openResult(message.rowID) }
+                .accessibilityAddTraits(.isButton)
+                .accessibilityHint("Abrir mensagem na conversa")
+                .accessibilityAction { openResult(message.rowID) }
+        } else {
+            bubble(message)
+                .background(GeometryReader { proxy in
+                    let frame = proxy.frame(in: .named(viewport))
+                    Color.clear.preference(key: Position.self, value: ConversationViewport(
+                        row: message.rowID, minY: frame.minY, maxY: frame.maxY, height: height))
+                })
+        }
     }
 
     private func bubble(_ message: XauHistory.Message) -> some View {

@@ -1,0 +1,189 @@
+//! Roster and ledger share a single authenticated file and writer lock.
+//! The contact and standalone ledger formats have independent contexts.
+use super::{Failure, Group, MemberId, Result, STATE_BYTES, Secret, State};
+use crate::{
+    delivery::{
+        Checkpoint, Ledger, ReadFailure, WriteFailure,
+        files::{FileCheckpoint, FileError, MAX_SEALED, Protection, ProtectionFailure, Scope},
+    },
+    history::HistoryCipher,
+};
+use std::{cell::RefCell, path::Path, rc::Rc};
+use zeroize::Zeroizing;
+
+#[cfg(test)]
+#[path = "tests.rs"]
+mod tests;
+
+type Buffer = Rc<RefCell<Secret>>;
+
+struct Combined {
+    local: MemberId,
+    cipher: HistoryCipher,
+    state: Buffer,
+}
+
+impl Combined {
+    fn context(&self, scope: &[u8]) -> Vec<u8> {
+        [b"group/v2/".as_slice(), scope, &self.local.0].concat()
+    }
+}
+
+impl Protection for Combined {
+    const MAX_CHECKPOINT: usize = MAX_SEALED + STATE_BYTES;
+
+    fn seal(
+        &mut self,
+        scope: &[u8],
+        ledger: &[u8],
+    ) -> std::result::Result<Vec<u8>, ProtectionFailure> {
+        let state = self.state.borrow();
+        if state.is_empty() || state.len() + 4 > STATE_BYTES {
+            return Err(ProtectionFailure);
+        }
+        let mut plain = Zeroizing::new(Vec::with_capacity(state.len() + 4 + ledger.len()));
+        plain.extend((state.len() as u32).to_be_bytes());
+        plain.extend_from_slice(&state);
+        plain.extend(ledger);
+        self.cipher.seal(&self.context(scope), &plain)
+    }
+
+    fn open(
+        &mut self,
+        scope: &[u8],
+        sealed: &[u8],
+    ) -> std::result::Result<Vec<u8>, ProtectionFailure> {
+        let plain = Zeroizing::new(self.cipher.open(&self.context(scope), sealed)?);
+        let (len, rest) = plain.split_first_chunk().ok_or(ProtectionFailure)?;
+        let n = u32::from_be_bytes(*len) as usize;
+        if !(1..=STATE_BYTES - 4).contains(&n) {
+            return Err(ProtectionFailure);
+        }
+        let (state, ledger) = rest.split_at_checked(n).ok_or(ProtectionFailure)?;
+        *self.state.borrow_mut() = Zeroizing::new(state.to_vec());
+        Ok(ledger.to_vec())
+    }
+}
+
+// Ledger changes are tentative until the *combined* image has been replaced.
+pub(super) struct Scratch(Buffer);
+
+impl Checkpoint for Scratch {
+    fn load(&mut self) -> std::result::Result<Option<Vec<u8>>, ReadFailure> {
+        Ok(Some(self.0.borrow().to_vec()))
+    }
+
+    fn replace(&mut self, bytes: &[u8]) -> std::result::Result<(), WriteFailure> {
+        *self.0.borrow_mut() = Zeroizing::new(bytes.to_vec());
+        Ok(())
+    }
+}
+
+/// One exclusive writer. The caller supplies the protected, backup-excluded
+/// group directory, current environment key and authenticated local membership.
+pub struct Thread {
+    file: Box<dyn Checkpoint>,
+    state: Buffer,
+    local: MemberId,
+    indeterminate: bool,
+}
+
+impl Thread {
+    /// Fresh authenticated enrollment only. Existing files are never replaced.
+    pub fn create(path: &Path, scope: Scope, cipher: HistoryCipher, roster: Group) -> Result<Self> {
+        let local = roster.local_id();
+        let saved = State::new(roster).save()?;
+        State::read(&saved, local)?;
+        Self::open(path, scope, cipher, local, Some(saved))
+    }
+
+    pub fn reopen(
+        path: &Path,
+        scope: Scope,
+        cipher: HistoryCipher,
+        local: MemberId,
+    ) -> Result<Self> {
+        Self::open(path, scope, cipher, local, None)
+    }
+
+    fn open(
+        path: &Path,
+        scope: Scope,
+        cipher: HistoryCipher,
+        local: MemberId,
+        initial: Option<Secret>,
+    ) -> Result<Self> {
+        let create = initial.is_some();
+        let state = Rc::new(RefCell::new(initial.unwrap_or_default()));
+        let provider = Combined {
+            local,
+            cipher: cipher.for_group(),
+            state: state.clone(),
+        };
+        let file = if create {
+            FileCheckpoint::create(path, scope, provider)
+        } else {
+            FileCheckpoint::existing(path, scope, provider)
+        }
+        .map_err(|error| match error {
+            FileError::Indeterminate => Failure::Indeterminate,
+            _ => Failure::Unavailable,
+        })?;
+        let mut thread = Self {
+            file: Box::new(file),
+            state,
+            local,
+            indeterminate: false,
+        };
+        if !create {
+            thread.load()?;
+        }
+        Ok(thread)
+    }
+
+    fn load(&mut self) -> Result<(State, Ledger<Scratch>, Buffer)> {
+        if self.indeterminate {
+            return Err(Failure::Indeterminate);
+        }
+        let bytes = self
+            .file
+            .load()
+            .map_err(|_| Failure::Unavailable)?
+            .ok_or(Failure::Unavailable)?;
+        let buffer = Rc::new(RefCell::new(Zeroizing::new(bytes)));
+        let ledger = Ledger::open(Scratch(buffer.clone()))?;
+        let state = State::read(&self.state.take(), self.local)?;
+        state.check_ledger(&ledger)?;
+        Ok((state, ledger, buffer))
+    }
+
+    pub(super) fn read<T>(
+        &mut self,
+        op: impl FnOnce(State, &Ledger<Scratch>) -> Result<T>,
+    ) -> Result<T> {
+        let (state, ledger, _) = self.load()?;
+        op(state, &ledger)
+    }
+
+    pub(super) fn write<T>(
+        &mut self,
+        op: impl FnOnce(&mut State, &mut Ledger<Scratch>) -> Result<T>,
+    ) -> Result<T> {
+        let (mut state, mut ledger, bytes) = self.load()?;
+        let outcome = op(&mut state, &mut ledger)?;
+        // Never publish a checkpoint the next open could not recover.
+        let saved = state.save()?;
+        State::read(&saved, self.local)?.check_ledger(&ledger)?;
+        *self.state.borrow_mut() = saved;
+        let result = self.file.replace(&bytes.borrow());
+        self.state.take();
+        match result {
+            Ok(()) => Ok(outcome),
+            Err(WriteFailure::Unchanged) => Err(Failure::Unavailable),
+            Err(WriteFailure::Indeterminate) => {
+                self.indeterminate = true;
+                Err(Failure::Indeterminate)
+            }
+        }
+    }
+}
