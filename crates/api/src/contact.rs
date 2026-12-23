@@ -96,7 +96,7 @@ pub(crate) fn check(q: &Queue, known: &[KnownRouter<'_>]) -> Result<()> {
     }
     Ok(())
 }
-fn quote(s: &str) -> String {
+pub(crate) fn quote(s: &str) -> String {
     use std::fmt::Write;
     let mut out = String::new();
     for b in s.bytes() {
