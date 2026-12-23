@@ -315,6 +315,7 @@ final class PairedConversation: NSObject, ObservableObject {
     private var currentIdentity: DirectIdentity?
     private var aliasPermit: ContactAlias.Permit?
     private var verificationPermit: ContactAlias.Permit?
+    private var preferencesPermit: ProfilePermit?
     private var forwardPermit: ForwardPermit?
     private var sharePermit: ProfilePermit?
     private var codeWrite: (route: UUID, permit: ProfilePermit)?
@@ -334,6 +335,7 @@ final class PairedConversation: NSObject, ObservableObject {
         if value.hides(number: localNumber, identity: currentIdentity) {
             aliasPermit?.revoke()
             verificationPermit?.revoke()
+            preferencesPermit?.revoke()
             forwardPermit?.revoke()
             sharePermit?.revoke()
             codeWrite?.permit.revoke()
@@ -426,6 +428,7 @@ final class PairedConversation: NSObject, ObservableObject {
         if liveWriting?.route == route { pauseLive() }
         if codeWrite?.route == route { codeWrite?.permit.revoke() }
         cancelTimedReads(for: route)
+        preferencesPermit?.revoke()
         forwardPermit?.revoke()
         guard protection.route == route else { return }
         verificationPermit?.revoke()
@@ -1063,6 +1066,47 @@ final class PairedConversation: NSObject, ObservableObject {
         return view
     }
 
+    /// x.info carries the profile as well. A pending profile change must
+    /// finish on its own path before preferences can use the published bytes.
+    func preferenceProfile(in session: ConversationBookmark) -> [String: String]? {
+        guard let view = verificationView(in: session), view.preferences?.editable == true,
+              view.readyForProfileUpdate, !view.nameConfirmationRequired, !incognitoIssue, incognito == nil,
+              let account, let source = profileSource, let name = source.name,
+              let identity = currentIdentity, engine?.identity == identity,
+              let published = source.publication, ProfileName.same(published.name, name),
+              !published.destinations.contains(identity), !published.awaitingPreviousName.contains(identity)
+        else { return nil }
+        return published.command(for: account)
+    }
+
+    func savePreferences(_ edit: ContactPreferences.Edit, approved: [String: String],
+                         in session: ConversationBookmark) async throws {
+        guard !Task.isCancelled, canSelectMessage, let engine, let current = preferenceProfile(in: session),
+              ProfilePublication.authorized(current, approved: approved) else { throw PairedFailure.closed }
+        let request = try edit.command(current: verificationView(in: session)?.preferences, profile: current)
+        let permit = ProfilePermit()
+        preferencesPermit = permit
+        busy = true
+        defer {
+            if self.engine === engine, preferencesPermit === permit { preferencesPermit = nil; busy = false }
+        }
+        do {
+            try await withTaskCancellationHandler(operation: {
+                try await local.run {
+                    try permit.check()
+                    guard try engine.perform(request) == 0 else { throw PairedFailure.uncertain }
+                }
+            }, onCancel: { permit.revoke() })
+        } catch {
+            if self.engine === engine, (error as? PairedFailure) == .uncertain { fail(.uncertain) }
+            throw error
+        }
+        guard self.engine === engine, foreground else { return }
+        requestFlush = true
+        do { try await refresh(engine) }
+        catch { if self.engine === engine { fail(.uncertain) } }
+    }
+
     func readVerification(in session: ConversationBookmark) async throws -> ContactVerification {
         guard !Task.isCancelled, let engine, verificationView(in: session) != nil else {
             throw ContactVerification.Issue.closed
@@ -1387,6 +1431,8 @@ final class PairedConversation: NSObject, ObservableObject {
         aliasPermit = nil
         verificationPermit?.revoke()
         verificationPermit = nil
+        preferencesPermit?.revoke()
+        preferencesPermit = nil
         forwardPermit?.revoke()
         forwardPermit = nil
         stopWorkers()
