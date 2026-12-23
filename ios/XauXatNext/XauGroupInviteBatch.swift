@@ -164,6 +164,15 @@ struct XauGroupInviteBatch: View {
             if visible.isEmpty { Text("Não foram encontrados contactos disponíveis.").foregroundStyle(.secondary) }
         } header: {
             Text(queued ? "Estado dos convites" : "Contactos · \(status.plan.remaining) vagas")
+        } footer: {
+            if status.plan.occupied >= status.plan.memberLimit {
+                Text("O plano atual permite até \(status.plan.memberLimit) membros. Os membros atuais permanecem no grupo.")
+                if status.plan.queuedCount > 0 {
+                    Text("Os convites em espera só avançam quando houver vagas.")
+                }
+            } else {
+                Text("Lugares ocupados, incluindo convites enviados · \(status.plan.occupied) de \(status.plan.memberLimit)")
+            }
         }
     }
 
@@ -220,6 +229,11 @@ struct XauGroupInviteBatch: View {
                 snapshot = Status(people: people, plan: plan)
                 let eligible = zip(people, plan.states).filter { $0.1 == .eligible }.map { $0.0 }
                 selected.removeAll { !eligible.contains($0) }
+                if selected.count > plan.remaining {
+                    // A change of plan must never send a silent subset.
+                    selected = []
+                    confirm = nil
+                }
             } catch {
                 if !Task.isCancelled { issue = "Não foi possível consultar os convites." }
                 return

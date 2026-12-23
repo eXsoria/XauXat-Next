@@ -2,7 +2,7 @@
 //! authorizations atomically, then use the ordinary direct journal for delivery.
 use super::*;
 use crate::contact::durable::InvitationStatus;
-use durable::batch::{Candidate, Grant};
+use durable::batch::{Candidate, Grant, MemberLimit};
 use std::collections::BTreeSet;
 use xauxat_domain::group::MAX_MESH_MEMBERS;
 
@@ -12,6 +12,8 @@ pub(super) struct One {
     id: String,
     contact: i64,
     role: String,
+    #[serde(default)]
+    member_limit: MemberLimit,
     #[serde(default, deserialize_with = "durable::admission::deadline")]
     expires_at: Option<u64>,
     #[serde(default, deserialize_with = "reply_field")]
@@ -55,6 +57,7 @@ impl Client {
         handles: Vec<i64>,
         value: &str,
         expires_at: Option<u64>,
+        limit: MemberLimit,
     ) -> Result<()> {
         let role = role(value).map_err(|_| INVALID)?;
         let contacts = self.invite_contacts(handles)?;
@@ -64,7 +67,7 @@ impl Client {
         self.live()?;
         let ids = contacts.into_iter().map(|(id, _)| id).collect();
         group
-            .queue_invitations(ids, role, expires_at)
+            .queue_invitations(ids, role, expires_at, limit)
             .map_err(failure)
     }
 
@@ -73,10 +76,11 @@ impl Client {
         group: &mut Group,
         id: &str,
         handles: Vec<i64>,
+        limit: MemberLimit,
     ) -> Result<Secret> {
         let contacts = self.invite_contacts(handles)?;
         let ids: Vec<_> = contacts.iter().map(|(id, _)| *id).collect();
-        let plan = group.invite_plan(&ids).map_err(failure)?;
+        let plan = group.invite_plan(&ids, limit).map_err(failure)?;
         let mut states = Vec::new();
         let mut members = Vec::new();
         for (candidate, (_, contact)) in plan.candidates.into_iter().zip(contacts) {
@@ -123,6 +127,7 @@ impl Client {
         }
         self.live()?;
         encode(json!({
+            "member_limit":limit.seats(), "occupied":plan.occupied,
             "remaining":plan.remaining, "queued_count":plan.queued_count,
             "role":plan.role.and_then(|r| role_name(r).ok()),
             "expires_at":plan.expires_at, "batch":plan.batch.map(|id| STANDARD.encode(id)),
@@ -140,6 +145,7 @@ impl Client {
             id,
             contact,
             role: value,
+            member_limit,
             expires_at,
             batch,
             member,
@@ -186,7 +192,11 @@ impl Client {
                 t.retry_for_account(&mut group, &binding).map_err(store)
             })?
         } else {
-            let grant = Grant { batch, expires_at };
+            let grant = Grant {
+                batch,
+                expires_at,
+                limit: member_limit,
+            };
             group
                 .preflight_invite(binding.conversation, role, grant)
                 .map_err(failure)?;

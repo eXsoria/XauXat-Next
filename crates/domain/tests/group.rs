@@ -23,9 +23,9 @@ fn ordinary_group_capacity_includes_the_creator() {
         assert!(group.pending_invitation(peer));
         group.connected_peer(peer).unwrap();
     }
-    assert_eq!(group.members().len(), 64);
+    assert_eq!(group.members().len(), 100);
     assert_eq!(
-        group.invite_next(MemberId([65; 16]), Role::Member),
+        group.invite_next(MemberId([101; 16]), Role::Member),
         Err(Denied::Full)
     );
 }
@@ -112,6 +112,8 @@ fn an_administrator_can_set_the_invitation_role_without_changing_permissions() {
     let permissions = Permissions {
         members_can_send: false,
         reactions: true,
+        reports: true,
+        support: true,
         direct_messages: Some(Role::Author),
         full_delete: None,
     };

@@ -154,6 +154,14 @@ class Settings(unittest.TestCase):
 
 
 class PushPackaging(unittest.TestCase):
+    def test_support_contact_is_a_personal_link_only(self):
+        link = "https://smp4.simplex.im/a#" + "A" * 43
+        self.assertNotIn(push.SUPPORT_KEY, push.configuration({}))
+        for value in (link + "?h=x", link + "=", link[:-1] + "B", link.replace("/a#", "/i#"),
+                      link.replace(".im", ".im.invalid"), link.replace("https:", "http:")):
+            with self.assertRaises(ValueError):
+                push.configuration({push.SUPPORT_INPUT: base64.b64encode(value.encode()).decode()})
+
     def test_notification_service_has_separate_identity_and_no_access(self):
         bid = "test.app.notifications"
         with self.assertRaises(ValueError):
@@ -210,7 +218,8 @@ class PushPackaging(unittest.TestCase):
                 app = root / "Products/Applications/XauXatNext.app"
                 share = app / "PlugIns/Share.appex"
                 share.mkdir(parents=True)
-                env = {push.GROUP: group}
+                encoded = base64.b64encode(b"https://smp4.simplex.im/a#" + b"A" * 43).decode()
+                env = {push.GROUP: group, push.SUPPORT_INPUT: encoded}
                 if notifications:
                     env[push.SERVER] = uri
                 else:
@@ -229,6 +238,8 @@ class PushPackaging(unittest.TestCase):
                     self.assertNotIn(push.GROUP, env)
                     self.assertNotIn(push.SERVER, env)
                     self.assertNotIn(push.CALL_INPUT, env)
+                    self.assertNotIn(push.SUPPORT_INPUT, env)
+                    self.assertFalse(any(encoded in arg for arg in args))
                     self.assertFalse(any("calls.json" in arg or "fixture-only" in arg for arg in args))
                     self.assertTrue(all(group not in arg for arg in args))
                     cfg = dict(arg.split("=", 1) for arg in args if "=" in arg)
@@ -243,6 +254,7 @@ class PushPackaging(unittest.TestCase):
                     self.assertEqual(rights[str(share)], {push.GROUP_RIGHT: [group]})
                     self.assertEqual("aps-environment" in rights[str(app)], notifications)
                     plist = plistlib.loads((app / "Info.plist").read_bytes())
+                    self.assertEqual(plist[push.SUPPORT_KEY], encoded)
                     if notifications:
                         self.assertNotIn(push.CALL_KEY, plist)
                     else:

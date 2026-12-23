@@ -173,7 +173,7 @@ struct Content {
 
 // Struct deserializers also accept positional arrays. Protocol fields must be
 // named, including nested params and content, with no duplicate/extra fields.
-fn object<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Result<T, TextError> {
+pub(crate) fn object<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Result<T, TextError> {
     if bytes.iter().find(|b| !b.is_ascii_whitespace()) != Some(&b'{') {
         return Err(TextError::Invalid);
     }

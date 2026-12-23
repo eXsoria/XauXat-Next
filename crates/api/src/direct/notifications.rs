@@ -3,7 +3,7 @@
 //! notification keys and identifiers never appear in a view or diagnostic.
 use super::*;
 use base64::engine::general_purpose::{STANDARD_NO_PAD, URL_SAFE_NO_PAD};
-use journal::Journal;
+type Journal = journal::Journal<Account>;
 use serde::Serialize;
 use serde_json::json;
 use service::{Remote, Removal, Service};
@@ -11,7 +11,6 @@ use std::collections::VecDeque;
 use xauxat_transport::ntf;
 use zeroize::Zeroize;
 
-mod journal;
 mod service;
 mod subscriptions;
 #[cfg(test)]
@@ -114,7 +113,9 @@ struct Account {
     seen: VecDeque<[u8; 32]>,
 }
 
-impl Account {
+impl journal::AccountStore for Account {
+    const FOLDER: &'static str = "notifications";
+    const MAX_BYTES: usize = 262_144;
     fn valid(&self) -> bool {
         self.token.as_ref().is_none_or(Token::valid)
             && self.seen.len() <= subscriptions::RECENT
@@ -124,7 +125,9 @@ impl Account {
                     && !self.queues[..i].iter().any(|q| q.key == row.key)
             })
     }
+}
 
+impl Account {
     fn status(&self, endpoint: Option<&Router>) -> Result<Secret> {
         let available =
             endpoint.is_some_and(|r| self.token.as_ref().is_none_or(|t| t.pin == r.fingerprint));

@@ -4,6 +4,7 @@ use super::*;
 use crate::chat::group::durable::LocalQueue;
 use serde_json::Value;
 
+mod addresses;
 mod attachments;
 mod batch;
 

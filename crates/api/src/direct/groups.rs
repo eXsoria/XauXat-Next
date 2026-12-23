@@ -7,6 +7,7 @@ pub(super) mod info;
 mod invites;
 mod messaging;
 mod posts;
+mod reports;
 pub(super) use messaging::Inboxes;
 pub(super) use posts::now_ms;
 
@@ -85,11 +86,18 @@ enum Request {
         id: String,
         contacts: Vec<i64>,
         role: String,
+        #[serde(default)]
+        member_limit: durable::batch::MemberLimit,
         #[serde(default, deserialize_with = "durable::admission::deadline")]
         expires_at: Option<u64>,
     },
     #[serde(rename = "group_invite_plan")]
-    InvitePlan { id: String, contacts: Vec<i64> },
+    InvitePlan {
+        id: String,
+        contacts: Vec<i64>,
+        #[serde(default)]
+        member_limit: durable::batch::MemberLimit,
+    },
     #[serde(rename = "group_cancel_invite")]
     CancelInvite {
         id: String,
@@ -139,6 +147,18 @@ enum Request {
     },
     #[serde(rename = "group_mark_read", alias = "vault_mark_read")]
     MarkRead { id: String, through: String },
+    #[serde(rename = "group_report")]
+    Report {
+        id: String,
+        row: String,
+        expected: String,
+        reason: String,
+        comment: String,
+    },
+    #[serde(rename = "group_reports")]
+    Reports { id: String },
+    #[serde(rename = "group_archive_report")]
+    ArchiveReport { id: String, report: String },
     #[serde(rename = "group_message")]
     Message {
         id: String,
@@ -374,13 +394,21 @@ impl Client {
                 contacts,
                 role,
                 expires_at,
+                member_limit,
             } => {
                 let mut group = index.get(identifier(&id)?)?.open(self)?;
-                self.group_batch(&mut group, contacts, &role, expires_at)?;
+                self.group_batch(&mut group, contacts, &role, expires_at, member_limit)?;
             }
-            Request::InvitePlan { id, contacts } => {
+            Request::InvitePlan {
+                id,
+                contacts,
+                member_limit,
+            } => {
                 let mut group = index.get(identifier(&id)?)?.open(self)?;
-                return Ok((0, Some(self.group_plan(&mut group, &id, contacts)?)));
+                return Ok((
+                    0,
+                    Some(self.group_plan(&mut group, &id, contacts, member_limit)?),
+                ));
             }
             Request::CancelInvite { id, contact, batch } => {
                 let target = self.account_contact(contact)?;
@@ -497,6 +525,33 @@ impl Client {
             Request::MarkRead { id, through } => {
                 let mut thread = index.get(identifier(&id)?)?.open(self)?;
                 info::mark_read(&mut thread, &id, &through)?;
+            }
+            Request::Report {
+                id,
+                row,
+                expected,
+                reason,
+                comment,
+            } => {
+                let mut thread = index.get(identifier(&id)?)?.open(self)?;
+                let target = posts::selected(&mut thread, &id, &row, &expected)?;
+                thread
+                    .report(
+                        (target.author, target.id),
+                        &expected,
+                        &reason,
+                        &comment,
+                        now_ms()?,
+                    )
+                    .map_err(failure)?;
+            }
+            Request::Reports { id } => {
+                let mut thread = index.get(identifier(&id)?)?.open(self)?;
+                return Ok((0, Some(reports::list(&mut thread, &id)?)));
+            }
+            Request::ArchiveReport { id, report } => {
+                let mut thread = index.get(identifier(&id)?)?.open(self)?;
+                reports::archive(&mut thread, &id, &report)?;
             }
             Request::React {
                 id,

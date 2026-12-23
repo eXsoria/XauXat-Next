@@ -324,6 +324,7 @@ impl State {
             return Ok(Effect::Ignored);
         }
         self.remember(index, old)?;
+        self.cancel_reports_for(index);
         if replies::protected(text) {
             self.forget_reactions(index);
         }
@@ -382,6 +383,7 @@ impl State {
         row.file = None;
         self.forget_reactions(index);
         self.forget_quotes(index);
+        self.cancel_reports_for(index);
         self.deferred
             .retain(|a| a.action != Action::Edit || a.target() != Some(key));
         Ok(Effect::Applied)

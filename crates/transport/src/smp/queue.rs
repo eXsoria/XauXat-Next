@@ -1,5 +1,6 @@
 //! Single-owner messaging queues. Transport must authenticate the pinned
 //! router before supplying a Session or its responses. Never log queue state.
+mod contact;
 pub(crate) mod link;
 mod notifier;
 mod sender;
@@ -9,6 +10,8 @@ use super::{
     Authorization, Command, Correlation, Error, Event, MessageId, PublicKeyDer, Request, Response,
     Result, Session, byte, short, take, unpad, word,
 };
+pub(crate) use contact::ContactCreation;
+pub use contact::ContactRecipient;
 use crypto_secretbox::{Nonce, aead::Aead};
 pub use notifier::{NotificationMetadata, Notifier, NotifierKeys};
 use openssl::{
@@ -96,15 +99,29 @@ pub struct Creation {
 }
 impl Creation {
     pub fn new(session: &Session, password: Option<&[u8]>) -> Result<Self> {
+        Self::begin(session, password, false)
+    }
+
+    fn begin(session: &Session, password: Option<&[u8]>, contact: bool) -> Result<Self> {
         let sign = PKey::generate_ed25519().map_err(|_| Error::Authentication)?;
         let router = PKey::generate_x25519().map_err(|_| Error::Authentication)?;
+        let recipient_auth = &public(&sign)?;
+        let recipient_dh = &public(&router)?;
         let request = session.request(
             random()?,
             &[],
-            Command::New {
-                recipient_auth: &public(&sign)?,
-                recipient_dh: &public(&router)?,
-                password,
+            if contact {
+                Command::NewContact {
+                    recipient_auth,
+                    recipient_dh,
+                    password,
+                }
+            } else {
+                Command::New {
+                    recipient_auth,
+                    recipient_dh,
+                    password,
+                }
             },
             |bytes| authorize(&sign, bytes),
         )?;
@@ -118,14 +135,22 @@ impl Creation {
         &self.request
     }
     pub fn accept(self, session: &Session, response: &Response<'_>) -> Result<Recipient> {
+        self.finish(session, response)
+    }
+    fn finish(self, session: &Session, response: &Response<'_>) -> Result<Recipient> {
         if !session.owns(&self.request) || !response.matches(&self.request) {
             return Err(Error::BindingMismatch);
         }
-        let Event::Created {
+        let (Event::Created {
             recipient,
             sender,
             router_dh,
-        } = response.event()
+        }
+        | Event::ContactCreated {
+            recipient,
+            sender,
+            router_dh,
+        }) = response.event()
         else {
             return Err(Error::DestinationRejected);
         };
@@ -270,8 +295,11 @@ impl Recipient {
     /// Sensitive local bytes. Only pass to authenticated, encrypted storage.
     /// No network authorization or pending ACK survives a restart.
     pub fn export(&self) -> Result<Zeroizing<Vec<u8>>> {
+        self.export_kind(b"XQR1")
+    }
+    fn export_kind(&self, tag: &[u8; 4]) -> Result<Zeroizing<Vec<u8>>> {
         let mut out = Zeroizing::new(Vec::with_capacity(225));
-        out.extend(b"XQR1");
+        out.extend(tag);
         out.extend(self.fingerprint);
         out.extend(self.recipient);
         out.extend(self.sender);
@@ -285,8 +313,11 @@ impl Recipient {
         Ok(out)
     }
     /// Input must already be authenticated and bound to this conversation.
-    pub fn restore(mut input: &[u8]) -> Result<Self> {
-        if take(&mut input, 4)? != b"XQR1" {
+    pub fn restore(input: &[u8]) -> Result<Self> {
+        Self::restore_kind(input, b"XQR1")
+    }
+    fn restore_kind(mut input: &[u8], tag: &[u8; 4]) -> Result<Self> {
+        if take(&mut input, 4)? != tag {
             return Err(Error::Unsupported);
         }
         let fingerprint = take(&mut input, 32)?.try_into().unwrap();
@@ -365,6 +396,24 @@ impl Recipient {
         response: &Response<'_>,
         commit: impl FnOnce(&Self, Delivery) -> bool,
     ) -> Result<Update> {
+        self.process_wire(session, response, |queue, id, encrypted| {
+            let (delivery, peer) = queue.decrypt(id, encrypted)?;
+            let previous = queue.peer;
+            queue.peer = peer;
+            if !commit(queue, delivery) {
+                queue.peer = previous;
+                return Ok(false);
+            }
+            Ok(true)
+        })
+    }
+
+    fn process_wire(
+        &mut self,
+        session: &Session,
+        response: &Response<'_>,
+        receive: impl FnOnce(&mut Self, MessageId, &[u8]) -> Result<bool>,
+    ) -> Result<Update> {
         if !self
             .active
             .as_ref()
@@ -426,11 +475,7 @@ impl Recipient {
             }
             _ => return Err(Error::InvalidBlock),
         };
-        let (delivery, peer) = self.decrypt(*id, encrypted)?;
-        let previous = self.peer;
-        self.peer = peer;
-        if !commit(self, delivery) {
-            self.peer = previous;
+        if !receive(self, *id, encrypted)? {
             return Ok(Update::StorageFailed);
         }
         self.pending = Some(session.request(
@@ -445,26 +490,45 @@ impl Recipient {
 
     fn decrypt(&self, id: MessageId, encrypted: &[u8]) -> Result<(Delivery, Option<PublicKeyDer>)> {
         let bytes = open(&self.router, &id, encrypted, ROUTER)?;
+        let (seconds, notify, body) = Self::metadata(&bytes)?;
+        let (body, peer) = match body {
+            Some(raw) => {
+                let (body, peer) = self.open_body(raw)?;
+                (body, Some(peer))
+            }
+            None => (Body::Quota, self.peer),
+        };
+        Ok((
+            Delivery {
+                id,
+                seconds,
+                notify,
+                body,
+            },
+            peer,
+        ))
+    }
+
+    fn metadata(bytes: &[u8]) -> Result<(i64, bool, Option<&[u8]>)> {
         if let Some(time) = bytes.strip_prefix(b"QUOTA ") {
             let seconds = i64::from_be_bytes(time.try_into().map_err(|_| Error::InvalidBlock)?);
-            return Ok((
-                Delivery {
-                    id,
-                    seconds,
-                    notify: false,
-                    body: Body::Quota,
-                },
-                self.peer,
-            ));
+            return Ok((seconds, false, None));
         }
-        let mut raw = bytes.as_slice();
+        let mut raw = bytes;
         let seconds = i64::from_be_bytes(take(&mut raw, 8)?.try_into().unwrap());
         let notify = match byte(&mut raw)? {
             b'T' => true,
             b'F' => false,
             _ => return Err(Error::Unsupported),
         };
-        if byte(&mut raw)? != b' ' || word(&mut raw)? != 4 {
+        if byte(&mut raw)? != b' ' {
+            return Err(Error::Unsupported);
+        }
+        Ok((seconds, notify, Some(raw)))
+    }
+
+    fn open_body(&self, mut raw: &[u8]) -> Result<(Body, PublicKeyDer)> {
+        if word(&mut raw)? != 4 {
             return Err(Error::Unsupported);
         }
         let (peer, size) = match byte(&mut raw)? {
@@ -481,7 +545,7 @@ impl Recipient {
             _ => return Err(Error::InvalidBlock),
         };
         let nonce = take(&mut raw, 24)?;
-        let plain = open(&dh(&self.invitation, &peer)?, nonce, raw, size)?;
+        let plain = Zeroizing::new(open(&dh(&self.invitation, &peer)?, nonce, raw, size)?);
         let agent = plain
             .strip_prefix(b"_")
             .filter(|s| !s.is_empty())
@@ -492,14 +556,6 @@ impl Recipient {
         } else {
             Body::Message(agent)
         };
-        Ok((
-            Delivery {
-                id,
-                seconds,
-                notify,
-                body,
-            },
-            Some(peer),
-        ))
+        Ok((body, peer))
     }
 }

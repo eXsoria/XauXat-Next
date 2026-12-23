@@ -7,7 +7,9 @@ use std::collections::{BTreeMap, BTreeSet};
 pub const MAX_MEMBERS: usize = 4096;
 /// Total live participants, including the owner, in the ordinary full mesh.
 /// The wider historical roster bound is independent of queue provisioning.
-pub const MAX_MESH_MEMBERS: usize = 64;
+pub const MAX_MESH_MEMBERS: usize = 100;
+/// Limits new local invitations, never incoming membership or old history.
+pub const FREE_MESH_MEMBERS: usize = 20;
 
 /// Opaque to the UI. The session layer supplies authenticated member IDs.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -30,6 +32,9 @@ pub struct Permissions {
     pub members_can_send: bool,
     /// Independent of posting rights. Observers may react in ordinary groups.
     pub reactions: bool,
+    /// Member reports use the private support scope, independent of posting.
+    pub reports: bool,
+    pub support: bool,
     /// Minimum role for starting a private contact. None disables creation.
     /// Existing, independent direct conversations do not consult this policy.
     pub direct_messages: Option<Role>,
@@ -43,6 +48,8 @@ impl Default for Permissions {
         Self {
             members_can_send: true,
             reactions: true,
+            reports: true,
+            support: true,
             direct_messages: None,
             full_delete: None,
         }

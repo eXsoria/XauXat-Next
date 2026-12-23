@@ -31,8 +31,10 @@ use xauxat_transport::{
 };
 use zeroize::Zeroizing;
 mod abi;
+mod address;
 mod attachment;
 mod groups;
+mod journal;
 mod notifications;
 const INVALID: i64 = -1;
 const CLOSED: i64 = -2;
@@ -326,6 +328,7 @@ impl Credentials {
 struct Subscription {
     cancelled: bool,
     cached: Option<Inbox>,
+    address: Option<address::Subscription>,
 }
 
 enum Disconnect {
@@ -570,7 +573,21 @@ impl Client {
         link.link_key.zeroize();
         result
     }
+    fn allocate(&self, local: &Operator) -> Result<Recipient> {
+        self.worker()
+            .create_queue(&local.r, local.auth())
+            .map_err(network)
+    }
     fn create(&self, creation: Creation<'_>, expires_at: Option<u64>) -> Result<()> {
+        self.create_using(creation, expires_at, |op| self.allocate(op), || Ok(()))
+    }
+    fn create_using(
+        &self,
+        creation: Creation<'_>,
+        expires_at: Option<u64>,
+        allocate: impl FnOnce(&Operator) -> Result<Recipient>,
+        before_join: impl FnOnce() -> Result<()>,
+    ) -> Result<()> {
         let _send = self.send.lock().map_err(|_| REOPEN)?;
         self.live()?;
         if invitation_expired(expires_at) {
@@ -619,7 +636,11 @@ impl Client {
         } else {
             if let Creation::Contact(link, name, _) = creation {
                 crate::contact::checked_name(name).map_err(|_| INVALID)?;
-                invitation::parse_contact(link, &known).map_err(|_| INVALID)?;
+                if invitation::parse_contact(link, &known).is_err() {
+                    let short =
+                        invitation::parse_short_contact(link, &known).map_err(|_| INVALID)?;
+                    resolved = Some(self.resolve_contact(short)?);
+                }
             }
             None
         };
@@ -628,10 +649,7 @@ impl Client {
             return Err(REJECTED);
         }
         let local = &self.ops[0];
-        let recipient = self
-            .worker()
-            .create_queue(&local.r, local.auth())
-            .map_err(network)?;
+        let recipient = allocate(local)?;
         let q = recipient
             .invitation(&local.r.onion, local.r.port)
             .map_err(|_| INVALID)?;
@@ -650,20 +668,6 @@ impl Client {
                 self.scope(),
                 self.cipher(),
                 JoinRequest {
-                    link,
-                    name,
-                    reply: &q,
-                    known: &known,
-                },
-                &cred,
-                photo,
-                expires_at,
-            ),
-            Creation::Join(link, name, photo) => Thread::join_until(
-                &self.folder,
-                self.scope(),
-                self.cipher(),
-                JoinRequest {
                     link: resolved.as_ref().map_or(link, |s| s.as_str()),
                     name,
                     reply: &q,
@@ -673,6 +677,23 @@ impl Client {
                 photo,
                 expires_at,
             ),
+            Creation::Join(link, name, photo) => {
+                let commit = Thread::prepare_join(
+                    JoinRequest {
+                        link: resolved.as_ref().map_or(link, |s| s.as_str()),
+                        name,
+                        reply: &q,
+                        known: &known,
+                    },
+                    &cred,
+                    photo,
+                    expires_at,
+                )
+                .map_err(store)?;
+                self.live()?;
+                before_join()?;
+                commit(&self.folder, self.scope(), self.cipher())
+            }
             Creation::Invite => Thread::invite_until(
                 &self.folder,
                 self.scope(),
