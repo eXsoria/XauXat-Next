@@ -110,7 +110,7 @@ fn allocate(h: i64, command: Value, seed: u8, after: impl FnOnce()) -> Result<()
         after();
         Ok(LocalQueue::from_recipient(recipient, &c.known()[0]).unwrap())
     })?;
-    assert!(v.is_none());
+    assert!(v.0 == 0 && v.1.is_none());
     Ok(())
 }
 
@@ -151,6 +151,32 @@ fn catalogue_authenticates_the_account_and_never_replaces_missing_groups() {
         "member_count":1,"phase":"ready","can_post":false,"can_invite":true}])
     );
     assert_eq!(action(h, invite(h, 9)), REJECTED);
+    for (command, error) in [
+        (
+            json!({"op":"group_post","id":id(9),"text":"um","name":"Ana"}),
+            REJECTED,
+        ),
+        (
+            json!({"op":"group_post","id":id(9),"text":"um","name":"Ana","ttl":1}),
+            INVALID,
+        ),
+        (json!({"op":"group_poll","id":id(9),"peer":"x"}), INVALID),
+        (json!({"op":"group_flush","id":id(19)}), ABSENT),
+        (json!({"op":"group_flush","id":id(9)}), 0),
+        (json!({"op":"group_poll","id":id(9)}), 0),
+    ] {
+        assert_eq!(action(h, command), error);
+    }
+    let read = json!({"op":"group_snapshot","id":id(9)});
+    let required = action(h, read.clone());
+    assert!((2..8192).contains(&required));
+    let mut buffer = vec![55; required as usize];
+    assert_eq!(call(h, read.clone(), &mut buffer[1..]), required);
+    assert!(buffer.iter().all(|n| *n == 55));
+    assert_eq!(call(h, read, &mut buffer), required);
+    let group: Value = serde_json::from_slice(&buffer).unwrap();
+    assert_eq!(group["rows"], json!([]));
+    assert_eq!(group["can_post"], false);
     assert_eq!(xau_v3_close(h), 0);
     assert_eq!(create(h, 10), CLOSED);
     let image = fs::read(d.path().join("current")).unwrap();

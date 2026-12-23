@@ -250,6 +250,19 @@ impl State {
 }
 
 impl Thread {
+    // The mobile admission flow currently creates exactly one managed
+    // connection. An authenticated announcement alone is not a connection.
+    pub(crate) fn managed_peer(&mut self) -> Result<Option<(MemberId, MemberPhase)>> {
+        self.read(|s, _| {
+            let mut active = s.peers.links.into_iter().filter(|(_, l)| l.route.is_some());
+            let peer = active.next().map(|(id, l)| (id, l.phase()));
+            if active.next().is_some() {
+                return Err(Failure::RequiresTransport);
+            }
+            Ok(peer)
+        })
+    }
+
     /// Only closed links with a receiving credential are eligible. No
     /// queue address or key crosses the API boundary.
     pub fn pending_queue_deletions(&mut self) -> Result<Vec<MemberId>> {
@@ -365,6 +378,16 @@ impl Thread {
         worker: &Worker,
         known: &[KnownRouter<'_>],
     ) -> NetworkResult<MemberInbox> {
+        self.subscription(to, known)?.connect(worker)
+    }
+
+    // Copy only the authenticated local recipient while the writer is
+    // open. Connection establishment and idle waits need no writer lock.
+    pub(crate) fn subscription(
+        &mut self,
+        to: MemberId,
+        known: &[KnownRouter<'_>],
+    ) -> Result<Subscription> {
         let (local, recipient) = self.read(|s, _| {
             let link = s.peers.links.get(&to).ok_or(Failure::Stale)?;
             contact::check(&link.local, known).map_err(|_| Failure::RejectedPacket)?;
@@ -372,8 +395,41 @@ impl Thread {
             let recipient = Recipient::restore(&keys.recipient).map_err(|_| Failure::Invalid)?;
             Ok((copy_queue(&link.local), recipient))
         })?;
-        let inbox = worker.subscribe(&local.router, recipient)?;
-        Ok(MemberInbox { to, local, inbox })
+        Ok(Subscription {
+            to,
+            local,
+            recipient,
+        })
+    }
+}
+
+pub(crate) struct Subscription {
+    to: MemberId,
+    local: Queue,
+    recipient: Recipient,
+}
+
+impl Subscription {
+    pub(crate) fn connect(self, worker: &Worker) -> NetworkResult<MemberInbox> {
+        let inbox = worker.subscribe(&self.local.router, self.recipient)?;
+        Ok(MemberInbox {
+            to: self.to,
+            local: self.local,
+            inbox,
+        })
+    }
+}
+
+pub(crate) struct PendingDelivery<'a> {
+    to: MemberId,
+    queue: &'a Recipient,
+    message: BrokerDelivery,
+    known: &'a [KnownRouter<'a>],
+}
+
+impl PendingDelivery<'_> {
+    pub(crate) fn commit(self, thread: &mut Thread) -> Result<BrokerResult> {
+        thread.write(|s, ledger| s.deliver(ledger, self.to, self.queue, self.message, self.known))
     }
 }
 
@@ -394,12 +450,25 @@ impl MemberInbox {
         thread: &mut Thread,
         known: &[KnownRouter<'_>],
     ) -> NetworkResult<Vec<BrokerResult>> {
+        self.receive_with(known, |packet| packet.commit(thread))
+    }
+
+    pub(crate) fn receive_with(
+        &mut self,
+        known: &[KnownRouter<'_>],
+        mut commit: impl FnMut(PendingDelivery<'_>) -> Result<BrokerResult>,
+    ) -> NetworkResult<Vec<BrokerResult>> {
         contact::check(&self.local, known).map_err(|_| Failure::RejectedPacket)?;
         let mut outcomes = Vec::new();
         let mut failed = None;
         let to = self.to;
         let result = self.inbox.receive(|queue, message| {
-            match thread.write(|s, ledger| s.deliver(ledger, to, queue, message, known)) {
+            match commit(PendingDelivery {
+                to,
+                queue,
+                message,
+                known,
+            }) {
                 Ok(value) => {
                     outcomes.push(value);
                     true

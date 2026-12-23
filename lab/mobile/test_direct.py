@@ -418,7 +418,7 @@ class Device:
             assert code == expect, (op, code)
             return
         assert code >= 0, (op, code)
-        if op == "snapshot":
+        if op in ("snapshot", "group_invitations", "group_list", "group_snapshot"):
             return json.loads(self.buffer[:code])
         return code
 
@@ -1380,6 +1380,114 @@ def exercise(a, b, network):
     print("OK offline block, queue revocation, history retention and explicit local clear")
 
 
+def exercise_group_abi(a, b, network):
+    pair_for_removal(a, b)
+
+    def reopen(device):
+        device.close()
+        device.open()
+
+    def attach(device, owner, root):
+        device.close()
+        cfg = json.loads(device.args[-1])
+        cfg.update(group_root=root, local_owner=owner)
+        device.args = (*device.args[:3], json.dumps(cfg).encode())
+        device.open()
+
+    def poll(device, group):
+        device.call("group_poll", id=group, expect=0)
+        network.acked.get(timeout=5)
+        reopen(device)
+
+    roots = []
+    try:
+        for i, direct in enumerate((a, b)):
+            owner = base64.b64encode(secrets.token_bytes(16)).decode()
+            attach(direct, owner, False)
+            path = pathlib.Path(direct.args[0].decode()).with_name(f"catalogue-{i}")
+            root = Device(direct.dll, network, path, i)
+            roots.append(root)
+            attach(root, owner, True)
+            root.call("group_init", expect=0)
+        left, right = roots
+        x = base64.b64encode(secrets.token_bytes(16)).decode()
+        left.call("group_create", name="Grupo", id=x, expect=0)
+        left.call("group_invite", contact=a.handle, id=x, role="member", expect=0)
+        a.call("flush", expect=1)
+        b.receive()
+        b.call("flush", expect=1)
+        a.receive()
+        offer, = b.call("group_invitations")["invitations"]
+        assert offer["role"] == "member" and offer["name"] == "Grupo"
+        right.call("group_join", contact=b.handle, token=offer["token"], expect=0)
+        assert not b.call("group_invitations")["invitations"]
+        y = right.call("group_list")["groups"][0]["id"]
+        assert x != y
+        right.call("group_post", id=y, text="cedo", name="B", expect=-10)
+        for direct in (a, b):
+            assert direct.rows() == []
+            direct.close()
+        for device in roots:
+            reopen(device)
+        right.call("group_flush", id=y, expect=1)
+        poll(left, x)
+        left.call("group_flush", id=x, expect=1)
+        poll(right, y)
+        for device, group in [(left, x), (right, y)]:
+            state = device.call("group_snapshot", id=group)
+            assert state["can_post"] and state["phase"] == "connected" and not state["rows"]
+        print("OK ABI group joined with separate checkpoints and no active direct handles")
+
+        # A waiting subscription must not own the writer or delay a post.
+        started, release = network.delayed_sub = (threading.Event(), threading.Event())
+        with concurrent.futures.ThreadPoolExecutor(1) as pool:
+            request = json.dumps({"op": "group_poll", "id": x}).encode()
+            read = pool.submit(left.dll.xau_v3_call, left.handle, request, len(request), None, 0)
+            try:
+                assert started.wait(5)
+                left.call("group_poll", id=x, expect=-3)
+                left.call("group_post", id=x, text="um", name="Ana", expect=0)
+                row, = left.call("group_snapshot", id=x)["rows"]
+                assert row["text"] == "um" and row["state"] == "queued"
+            finally:
+                release.set()
+            assert read.result(timeout=5) == 0
+        network.delayed_sub = None
+        assert left.dll.xau_v3_route(left.handle, 0, 0) == 0
+        left.call("group_flush", id=x, expect=-9)
+        left.call("group_poll", id=x, expect=-9)
+        reopen(left)
+        assert left.call("group_snapshot", id=x)["rows"] == [row]
+
+        for i, (sender, source, receiver, target) in enumerate(((left, x, right, y), (right, y, left, x))):
+            if i:
+                sender.call("group_post", id=source, text="dois", name="Bruno", expect=0)
+                reopen(sender)
+            # A selected profile precedes the first post, never a text row.
+            for step in range(2):
+                sender.call("group_flush", id=source, expect=1)
+                network.drop_ack = i == 0 and step == 1
+                poll(receiver, target)
+                if i == 0 and step == 1:
+                    before = receiver.call("group_snapshot", id=target)
+                    poll(receiver, target)
+                    assert receiver.call("group_snapshot", id=target) == before
+            sender.call("group_flush", id=source, expect=0)
+            reopen(sender)
+        for i, (device, group) in enumerate(((left, x), (right, y))):
+            first, second = device.call("group_snapshot", id=group)["rows"]
+            assert [first["text"], second["text"]] == ["um", "dois"]
+            assert [first["name"], second["name"]] == ["Ana", "Bruno"]
+            assert first["author"] != second["author"] and first["id"] != second["id"]
+            own, remote = (first, second) if i == 0 else (second, first)
+            assert own["outgoing"] and own["state"] == "accepted" and own["created_ms"]
+            assert not remote["outgoing"] and remote["state"] is None and remote["broker_ms"]
+        print("OK ABI group posting during SUB, route loss, ACK loss and both text directions")
+    finally:
+        for device in roots:
+            device.close()
+
+
 def main():
     if not __debug__:
         raise RuntimeError("Run without -O so test assertions are enabled")
@@ -1392,6 +1500,7 @@ def main():
             dll = load(args.library)
     else:
         dll = load(args.library)
+    run_scenario(dll, exercise_group_abi)
     for scenario in (exercise, exercise_unicode_profiles, exercise_local_alias, exercise_peer_rename, exercise_publish_name, exercise_legacy_name_update, exercise_clear, exercise_delete_chat, exercise_delete_contact,
                      exercise_contact_races, exercise_cancellation, cancel_during_poll):
         run_scenario(dll, scenario)

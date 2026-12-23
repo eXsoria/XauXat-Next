@@ -406,6 +406,26 @@ impl Thread {
         })
     }
 
+    // Inspect the checkpoint once per snapshot, never once per row.
+    #[cfg(feature = "direct")]
+    pub(crate) fn post_deliveries(
+        &mut self,
+        peer: MemberId,
+    ) -> Result<BTreeMap<[u8; 16], Delivery>> {
+        self.read(|s, _| {
+            Ok(s.outbox
+                .0
+                .iter()
+                .filter_map(|e| {
+                    if !matches!(e.kind, Kind::Post { .. }) {
+                        return None;
+                    }
+                    Some((e.id.0, e.peers.get(&peer)?.status()))
+                })
+                .collect())
+        })
+    }
+
     /// One outstanding handoff per member. Request again immediately before
     /// transmission, also after a reconnect, to recheck the current policy.
     pub fn next_for(&mut self, to: MemberId) -> Result<Option<Dispatch>> {

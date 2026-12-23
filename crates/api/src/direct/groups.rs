@@ -2,6 +2,8 @@
 //! belong to an independent account catalogue. Only preview and refusal
 //! operate directly on an authenticated named contact.
 mod catalogue;
+mod messaging;
+pub(super) use messaging::Inboxes;
 
 use super::*;
 use crate::{
@@ -61,6 +63,19 @@ enum Request {
     },
     #[serde(rename = "group_join")]
     Join { contact: i64, token: String },
+    #[serde(rename = "group_snapshot")]
+    Snapshot { id: String },
+    #[serde(rename = "group_post")]
+    Post {
+        id: String,
+        text: String,
+        name: String,
+        image: Option<String>,
+    },
+    #[serde(rename = "group_flush")]
+    Flush { id: String },
+    #[serde(rename = "group_poll")]
+    Poll { id: String },
 }
 
 fn selection(
@@ -167,7 +182,7 @@ impl Client {
         LocalQueue::from_recipient(recipient, &self.known()[0]).map_err(failure)
     }
 
-    pub(super) fn call_group(&self, bytes: &[u8]) -> Result<Option<Secret>> {
+    pub(super) fn call_group(&self, bytes: &[u8]) -> Result<(i64, Option<Secret>)> {
         self.execute_group(bytes, || self.group_queue())
     }
 
@@ -175,8 +190,12 @@ impl Client {
         &self,
         bytes: &[u8],
         queue: impl FnOnce() -> Result<LocalQueue>,
-    ) -> Result<Option<Secret>> {
+    ) -> Result<(i64, Option<Secret>)> {
         let op: Request = serde_json::from_slice(bytes).map_err(|_| INVALID)?;
+        if let Request::Poll { id } = &op {
+            self.group_poll(identifier(id)?)?;
+            return Ok((0, None));
+        }
         // Fixed order: catalogue, then at most one direct contact. No direct
         // writer or client registry lock is held during Tor provisioning.
         let _lock = self.io.lock().map_err(|_| REOPEN)?;
@@ -195,7 +214,7 @@ impl Client {
                         })
                     }));
                 }
-                return encode(json!({"groups":groups})).map(Some);
+                return Ok((0, Some(encode(json!({"groups":groups}))?)));
             }
             Request::Create { id, name } => index.create(identifier(&id)?, &name)?,
             Request::Invite {
@@ -215,8 +234,26 @@ impl Client {
                 let contact = self.contact_for_group(contact)?;
                 self.group_join(&contact, &mut index, &token, queue)?;
             }
+            Request::Snapshot { id } => {
+                let mut thread = index.get(identifier(&id)?)?.open(self)?;
+                return Ok((0, Some(messaging::snapshot(&mut thread, &id)?)));
+            }
+            Request::Post {
+                id,
+                text,
+                name,
+                image,
+            } => {
+                let mut thread = index.get(identifier(&id)?)?.open(self)?;
+                messaging::post(&mut thread, &text, &name, image.as_deref())?;
+            }
+            Request::Flush { id } => {
+                let mut thread = index.get(identifier(&id)?)?.open(self)?;
+                return Ok((self.group_flush(&mut thread)?, None));
+            }
+            Request::Poll { .. } => unreachable!(),
         }
-        Ok(None)
+        Ok((0, None))
     }
 
     fn group_invite(
@@ -298,23 +335,24 @@ fn summary(group: &mut Group, id: &str) -> Result<Value> {
     let role = roster.member(local).ok_or(STORAGE)?.role;
     let profiles = group.profiles().map_err(failure)?;
     let name = profiles.group().ok_or(STORAGE)?.display_name();
-    let other = roster.members().keys().find(|&&id| id != local);
-    let phase = match other {
-        None => "ready",
-        Some(&peer) => match group.member_phase(peer).map_err(failure)? {
-            Some(MemberPhase::Offering) => "offering",
-            Some(MemberPhase::Joining) => "joining",
-            Some(MemberPhase::Confirming) => "confirming",
-            Some(MemberPhase::Connected) => "connected",
-            Some(MemberPhase::Rejected) => "rejected",
-            Some(MemberPhase::RequiresRecovery) => "recovery",
-            Some(MemberPhase::Closed) | None => "closed",
-        },
+    let phase = match group
+        .managed_peer()
+        .map_err(failure)?
+        .map(|(_, phase)| phase)
+    {
+        None if roster.members().len() == 1 => "ready",
+        Some(MemberPhase::Offering) => "offering",
+        Some(MemberPhase::Joining) => "joining",
+        Some(MemberPhase::Confirming) => "confirming",
+        Some(MemberPhase::Connected) => "connected",
+        Some(MemberPhase::Rejected) => "rejected",
+        Some(MemberPhase::RequiresRecovery) => "recovery",
+        Some(MemberPhase::Closed) | None => "closed",
     };
     Ok(json!({
         "id":id, "name":name, "role":role_name(role).unwrap_or("unknown"), "phase":phase,
         "member_count":roster.members().len(),
-        "can_post":phase=="connected" && roster.post(Source::Local).is_ok(),
+        "can_post":phase=="connected" && roster.members().len()==2 && roster.post(Source::Local).is_ok(),
         "can_invite":phase=="ready" && role==Role::Owner && roster.author(Source::Local).is_ok()
     }))
 }

@@ -83,6 +83,21 @@ O [motor](src/direct/groups.rs) só cria filas com a rota Tor validada. Se o con
 
 Os [testes da ponte](src/direct/abi/tests/groups.rs) cobrem duas conversas diretas emparelhadas, falhas de disco, recusas, tentativas entre contas e recuperação após fecho. Usam destinatários SMP sintéticos para a criação bem sucedida e verificam a recusa da ABI sem Tor. Esta etapa tem apenas o primeiro convite individual. A criação de uma fila no servidor seguida de uma interrupção antes da gravação local pode deixar uma fila sem referência. Faltam o acompanhamento dessa limpeza, as apresentações aos restantes membros, os códigos, as quotas por plano e os testes iOS.
 
+### Adesão e texto com a ABI v3
+
+Continuar o envio e a receção no catálogo enquanto o perfil estiver desbloqueado. A ligação do grupo é independente do contacto que entregou o convite. Usar cada chamada de rede fora da thread principal. Emitir `group_flush` após o pedido de adesão, cada alteração recebida e cada publicação, até devolver 0. Manter um `group_poll` por grupo com ligação e atualizar a vista no fim de cada operação. Revalidar a rota após mudar de rede e repetir com espera progressiva em caso de falha. Rever `phase` antes de retomar. Um grupo `ready` só tem o proprietário e ainda não recebe mensagens.
+
+| Pedido de exemplo no catálogo | Resultado |
+|---|---|
+| `{"op":"group_flush","id":"G"}` | 1 se enviou um pacote confirmado pelo servidor do destinatário. 0 se não havia nada a fazer. O primeiro perfil e o texto são eventos distintos. |
+| `{"op":"group_poll","id":"G"}` | 0 após um bloco, incluindo uma resposta sem novas mensagens. Uma segunda espera no mesmo grupo devolve -3. |
+| `{"op":"group_post","id":"G","text":"Olá","name":"Ana"}` | 0 após guardar o texto e a escolha do perfil localmente. O campo opcional `image` recebe a imagem explicitamente selecionada para esta adesão. Omitir ou passar nulo para publicar sem fotografia. |
+| `{"op":"group_snapshot","id":"G"}` | Os campos de um registo de `group_list` e `rows`. Exemplo de uma linha em fila, `{"id":"L","author":"A","outgoing":true,"text":"Olá","name":"Ana","state":"queued","created_ms":1000,"broker_ms":null,"edited":false,"deleted":false}`. |
+
+O nome pode estar ausente. As referências de autor e linha são opacas e locais ao grupo. Uma linha marcada devolve o texto vazio. O campo `state` de uma mensagem própria pode ser `queued`, `sending`, `accepted`, `uncertain` ou `cancelled`. A aceitação pelo servidor não comprova leitura. Nas mensagens recebidas é nulo. Os tempos locais e do servidor estão em milissegundos desde a época Unix.
+
+Esta versão da [ponte](src/direct/groups/messaging.rs) permite enviar em grupos de dois membros com a ligação híbrida verificada. A receção revê a identidade e grava o pacote antes do ACK, sem manter o ficheiro aberto durante a espera. O [cenário `exercise_group_abi`](../../lab/mobile/test_direct.py) usa duas sessões da ABI pública com SOCKS e operadores SMP simulados em loopback. Verifica a adesão com os contactos já fechados, envio durante SUB, perda de rota, reabertura, nova entrega após perda de ACK e os nomes e textos nos dois sentidos. A prova de rede Tor com o protocolo de grupos e a integração iOS são verificações separadas.
+
 ## Integração no agente
 
 1. Criar uma `durable::Thread` por adesão autenticada e reabri-la com o mesmo ambiente, perfil, grupo e membro local. O agente deve verificar a origem e a ordem antes de entregar um corpo. Obter o identificador do membro da ligação já associada ao grupo. Num reencaminhamento, entregar o corpo interno e os dois identificadores verificados. O nome visível nunca identifica o autor.
