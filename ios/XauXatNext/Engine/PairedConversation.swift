@@ -29,14 +29,15 @@ final class PairedConversation: NSObject, ObservableObject {
     @Published private(set) var unreadCount = 0
     private(set) var bookmark = ConversationBookmark()
     private var readMarker: ConversationReadMarker?
+    @Published private var erasing: XauHistory.Message.RowID?
 
     var unreadTail: ConversationReadMarker.Tail? {
-        guard stage == .ready, let snapshot, snapshot.phase == .active else { return nil }
+        guard stage == .ready, erasing == nil, let snapshot, snapshot.phase == .active else { return nil }
         return readMarker?.tail(in: snapshot.rows)
     }
 
     func markVisible(_ tail: ConversationReadMarker.Tail) {
-        guard foreground, stage == .ready, let snapshot, snapshot.phase == .active,
+        guard foreground, stage == .ready, erasing == nil, let snapshot, snapshot.phase == .active,
               readMarker?.mark(tail, in: snapshot.rows) == true else { return }
         unreadCount = 0
     }
@@ -191,12 +192,16 @@ final class PairedConversation: NSObject, ObservableObject {
     }
 
     var canSend: Bool {
-        guard stage == .ready, let snapshot, snapshot.phase == .active, !busy else { return false }
+        guard stage == .ready, let snapshot, snapshot.phase == .active, !busy, erasing == nil else { return false }
         if let messageEdit { return messageEdit.canSubmit }
         return input.canSubmit && (context.reply?.valid(in: snapshot.rows) ?? true)
     }
 
     var canSelectMessage: Bool {
+        erasing == nil && selectionAvailable
+    }
+
+    private var selectionAvailable: Bool {
         stage == .ready && snapshot?.phase == .active && !busy && !input.saving &&
         !hasRejectedDraft && messageEdit == nil
     }
@@ -208,7 +213,7 @@ final class PairedConversation: NSObject, ObservableObject {
     }
 
     func exportText(_ selection: ConversationExport, in session: ConversationBookmark) -> String? {
-        guard session === bookmark, foreground, stage == .ready,
+        guard session === bookmark, foreground, stage == .ready, erasing == nil,
               let snapshot, snapshot.phase == .active else { return nil }
         return selection.text(in: snapshot.rows)
     }
@@ -217,6 +222,34 @@ final class PairedConversation: NSObject, ObservableObject {
         guard session === bookmark, foreground, canSelectMessage, let snapshot,
               let command = change.command(in: snapshot.rows) else { return }
         await mutate(command)
+    }
+
+    func erase(_ selection: ConversationErasure, in session: ConversationBookmark) async {
+        guard session === bookmark, foreground, canSelectMessage, !Task.isCancelled else { return }
+        // A concurrent inbox refresh can supersede the refresh in mutate.
+        // Keep stale actions disabled until a snapshot omits the row.
+        erasing = selection.target
+        if let checkpoint = readMarker?.prepareToErase(selection.target, in: snapshot?.rows ?? []) {
+            let prepared = await checkpoint.persist()
+            guard session === bookmark, erasing == selection.target else { return }
+            guard let prepared else {
+                erasing = nil
+                notice = "Não foi possível guardar a posição de leitura. A mensagem foi mantida."
+                return
+            }
+            readMarker = prepared
+        }
+        guard foreground, selectionAvailable, !Task.isCancelled else {
+            erasing = nil
+            return
+        }
+        guard let command = selection.command(in: snapshot?.rows ?? []) else {
+            erasing = nil
+            notice = "A mensagem mudou ou já não está disponível."
+            return
+        }
+        let committed = await mutate(command)
+        if !committed, session === bookmark { erasing = nil }
     }
 
     func cancelReply(session: UUID) {
@@ -285,6 +318,7 @@ final class PairedConversation: NSObject, ObservableObject {
         }
         connected = false
         busy = false
+        erasing = nil
         sendingIssue = false
         receivingIssue = false
         context = ConversationContext()
@@ -469,13 +503,13 @@ final class PairedConversation: NSObject, ObservableObject {
         busy = true
         defer { if self.engine === engine { busy = false } }
         notice = nil
-        let lane = ["enqueue", "edit", "reply", "react"].contains(command["op"] ?? "") ? local : outbox
+        let lane = ["enqueue", "edit", "reply", "react", "erase"].contains(command["op"] ?? "") ? local : outbox
         do {
             _ = try await lane.run { try engine.perform(command) }
             guard self.engine === engine, foreground else { return true }
             invitation = ""
             name = ""
-            requestFlush = true
+            if command["op"] != "erase" { requestFlush = true }
             do { try await refresh(engine) }
             catch {
                 if self.engine === engine { fail(.uncertain) }
@@ -489,6 +523,7 @@ final class PairedConversation: NSObject, ObservableObject {
                 case "edit": notice = "Verifica o tamanho da mensagem e se ainda pode ser editada."
                 case "reply": notice = "Verifica o tamanho da resposta e se a citação ainda está disponível."
                 case "react": notice = "Já não é possível reagir a esta mensagem."
+                case "erase": notice = "A mensagem mudou ou já não está disponível."
                 case "enqueue": notice = "Verifica o tamanho da mensagem."
                 default: notice = "Confirma o nome e o convite."
                 }
@@ -501,6 +536,7 @@ final class PairedConversation: NSObject, ObservableObject {
                 case "edit": notice = "Não foi possível guardar a edição."
                 case "reply": notice = "Não foi possível guardar a resposta."
                 case "react": notice = "Não foi possível guardar a reação."
+                case "erase": notice = "Não foi possível eliminar a mensagem."
                 default: notice = "O pedido foi recusado. Confirma o convite e o operador."
                 }
             default:
@@ -521,8 +557,13 @@ final class PairedConversation: NSObject, ObservableObject {
             guard self.engine === engine, foreground, reading == sequence else { return }
             readMarker = marker
         }
+        if let previous = snapshot, result.phase == .active {
+            bookmark.reconcile(from: previous.rows, to: result.rows)
+            context.reconcile(in: result.rows)
+        }
         snapshot = result
         unreadCount = readMarker?.unread(in: result.rows) ?? 0
+        if let erasing, !result.rows.contains(where: { $0.rowID == erasing }) { self.erasing = nil }
         if result.phase == .invalidated {
             _ = engine.route(nil)
             connected = false

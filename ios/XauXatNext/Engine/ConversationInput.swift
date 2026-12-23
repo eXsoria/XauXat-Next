@@ -60,7 +60,7 @@ struct ConversationInput {
     }
 }
 
-/// The current snapshot is append-only. Pin the lower bound while reading,
+/// Pin the lower bound while reading,
 /// so a new message or receipt cannot evict the row at the top of the screen.
 struct ConversationWindow {
     static let batch = 48

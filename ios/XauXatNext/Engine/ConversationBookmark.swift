@@ -42,6 +42,24 @@ final class ConversationBookmark {
         }
         return nil
     }
+
+    // The top bubble can disappear while the timeline is covered by search.
+    // Keep the closest surviving row below it, or the one immediately above.
+    func reconcile(from old: [Row], to rows: [Row]) {
+        guard let first, !rows.contains(where: { $0.rowID == first }),
+              let index = old.firstIndex(where: { $0.rowID == first }) else { return }
+        let present = Set(rows.map(\.rowID))
+        self.first = old[(index + 1)...].first(where: { present.contains($0.rowID) })?.rowID
+            ?? old[..<index].last(where: { present.contains($0.rowID) })?.rowID
+    }
+
+    func visible(in rows: [Row], window: ConversationWindow) -> ArraySlice<Row> {
+        let visible = window.rows(in: rows)
+        guard !window.following, let first,
+              let earlier = rows[..<visible.startIndex].firstIndex(where: { $0.rowID == first })
+        else { return visible }
+        return rows[earlier...]
+    }
 }
 
 /// SwiftUI combines the geometry of the rows currently being laid out.

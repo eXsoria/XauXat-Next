@@ -7,6 +7,7 @@ struct MessageActionSet {
     let edit: ((RowID) -> Void)?
     let information: (RowID) -> Void
     let react: ((ConversationReactions.Change) -> Void)?
+    let erase: ((ConversationErasure) -> Void)?
     let reactionContact: () -> XauReactionContact
 }
 

@@ -71,6 +71,16 @@ Premir uma mensagem e escolher **Partilhar** ou **Copiar**. Em **Informação**,
 
 Para validar P04 e P05 (#18 e #19), usar apenas dados de teste. Copiar uma mensagem recebida e outra enviada, incluindo emoji, espaços, uma edição e uma citação. Conferir os bytes de cada seleção e a expiração. Abrir **Partilhar**, cancelar e repetir com a mensagem alterada ou a aplicação trancada antes da leitura. Confirmar que não aparecem opções de exportação em conteúdo protegido. Os testes de [seleção](HistoryTests/ConversationExportTests.swift) e [partilha](HistoryTests/MessageShareTests.swift) abrangem estas verificações sem escrever na área de transferência do aparelho nem enviar texto a terceiros. Confirmar a apresentação e a expiração em iPhone.
 
+## Eliminar uma mensagem neste iPhone
+
+Manter a mensagem premida, escolher **Apagar** e confirmar **Eliminar para mim**. A ação local funciona sem rede e só atua na conversa e na versão escolhidas. Quando a mensagem ainda está na fila e o envio não começou, a eliminação impede o envio. Se já chegou à outra pessoa, esta mantém a sua cópia. A opção local fica indisponível durante um envio por confirmar, uma edição pendente ou uma reação pendente.
+
+O Next envia ao motor o comando local `erase` com o identificador, a direção e o texto exato verificado no momento da confirmação. O menu guarda apenas o identificador, a direção, o prazo e um resumo do texto. Ao apagar a última mensagem recebida que ficou marcada como lida, a app aguarda que o Keychain guarde também o identificador da recebida anterior, quando existe. Se esta gravação falhar, a mensagem é mantida. Após a gravação, a app verifica de novo a sessão e a versão da mensagem antes de concluir a eliminação.
+
+Para validar P04 e P05 (#19), testar a eliminação durante uma pesquisa e com uma resposta em preparação. Verificar que o texto do rascunho continua disponível, a citação desaparece do editor e uma resposta existente apresenta **Mensagem indisponível**. Confirmar que as mensagens por ler continuam certas após trancar e reabrir. Repetir com uma mensagem local por enviar, outra já recebida pela outra pessoa e uma mensagem alterada enquanto o diálogo está aberto. A operação não remove cópias já partilhadas fora da app.
+
+A marcação para todos, disponível na referência em mensagens enviadas elegíveis, mantém a indicação de função por implementar. A seleção de várias mensagens é tratada separadamente. Os testes [ConversationErasureTests](HistoryTests/ConversationErasureTests.swift) e [ConversationReadMarkerTests](HistoryTests/ConversationReadMarkerTests.swift) cobrem o modelo e a reabertura. A interação com o diálogo e o transporte entre aparelhos requerem validação própria.
+
 ## Vários contactos
 
 1. Com uma conversa ativa, ler um segundo convite privado. Verificar os dois contactos em Conversas e Contactos. A pesquisa por nome deve abrir a conversa escolhida.
