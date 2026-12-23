@@ -66,6 +66,63 @@ struct XauWebPreview: Codable, Equatable, Sendable {
 
     func matches(_ text: String) -> Bool { safe && Target.candidate(in: text)?.id == uri }
 
+    /// Keep approval in this presentation only. A draft restored from the
+    /// encrypted store has its text but never permission to contact a site.
+    struct Selection: Identifiable {
+        let id = UUID()
+        let scope: ObjectIdentifier
+        let route: UUID
+        let reply: UUID?
+        let text: String
+        let target: Target
+
+        init?(scope: ObjectIdentifier, route: UUID, reply: UUID?, text: String) {
+            guard let target = Target.candidate(in: text) else { return nil }
+            self.scope = scope
+            self.route = route
+            self.reply = reply
+            self.text = text
+            self.target = target
+        }
+
+        func current(scope: ObjectIdentifier, route: UUID, reply: UUID?, text: String) -> Bool {
+            self.scope == scope && self.route == route && self.reply == reply &&
+            self.text.utf8.elementsEqual(text.utf8)
+        }
+    }
+
+    /// An older engine, a future preview type or a partial card must not
+    /// make the rest of the encrypted history unreadable.
+    struct Received: Decodable {
+        let value: XauWebPreview?
+        init(from decoder: Decoder) throws {
+            value = try? XauWebPreview(from: decoder)
+        }
+    }
+
+    struct Command: Encodable {
+        let op: String
+        let text: String
+        let id: String?
+        let expected: String?
+        let direction: String?
+        let preview: XauWebPreview
+
+        init?(_ fields: [String: String], preview: XauWebPreview) {
+            guard let op = fields["op"], let text = fields["text"],
+                  (op == "enqueue" && fields.count == 2) ||
+                    (op == "reply" && fields.count == 5 && fields["id"] != nil &&
+                     fields["direction"] != nil && fields["expected"] != nil),
+                  preview.matches(text) else { return nil }
+            self.op = op
+            self.text = text
+            self.id = fields["id"]
+            self.expected = fields["expected"]
+            self.direction = fields["direction"]
+            self.preview = preview
+        }
+    }
+
     // Only read a bounded head. Do not instantiate an HTML renderer, run
     // scripts, follow redirects or fetch favicons, images or stylesheets.
     static let maxBytes = 65_536
