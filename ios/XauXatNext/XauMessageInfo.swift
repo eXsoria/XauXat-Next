@@ -15,6 +15,8 @@ struct MessageActionSet {
     var openAttachment: ((RowID) -> Void)?
     var openCodeText: ((RowID) -> Void)?
     var report: (() -> Void)?
+    var selected: Set<RowID>?
+    var select: ((RowID) -> Void)?
 }
 
 private struct MessageActionKey: EnvironmentKey {

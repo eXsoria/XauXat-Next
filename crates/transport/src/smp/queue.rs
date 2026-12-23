@@ -260,6 +260,10 @@ pub struct Recipient {
     deferred: Option<(MessageId, Box<[u8]>)>,
 }
 impl Recipient {
+    pub fn belongs_to(&self, router: &Router) -> bool {
+        self.fingerprint == router.fingerprint
+    }
+
     /// Validate a local credential against its stored queue even after
     /// the first confirmation. No new invitation or peer key is exposed.
     pub fn matches_queue(&self, queue: &Queue) -> bool {
@@ -272,6 +276,44 @@ impl Recipient {
 
     pub fn peer_bound(&self) -> bool {
         self.peer.is_some()
+    }
+
+    /// Address reference for authenticated agent controls only. Never expose
+    /// this identifier through the connection details or application logs.
+    pub fn sender_id(&self) -> [u8; 24] {
+        self.sender
+    }
+
+    /// A replacement is not a new conversation. Bind its first message to
+    /// the authenticated QKEY instead of accepting an unsolicited CONF.
+    /// Consume an idle restored queue, and publish it only after KEY succeeds.
+    pub(crate) fn prepare_switch(
+        mut self,
+        session: &Session,
+        peer: PublicKeyDer,
+        sign: &PublicKeyDer,
+    ) -> Result<(Self, Request)> {
+        if self.fingerprint != session.fingerprint
+            || self.active.is_some()
+            || self.pending.is_some()
+            || self.deferred.is_some()
+            || self.peer_bound()
+        {
+            return Err(Error::BindingMismatch);
+        }
+        let auth = PKey::public_key_from_der(sign).map_err(|_| Error::Authentication)?;
+        if auth.id() != Id::ED25519 || auth.public_key_to_der().ok().as_deref() != Some(sign) {
+            return Err(Error::Authentication);
+        }
+        dh(&self.invitation, &peer)?;
+        let request = session.request(
+            random()?,
+            &self.recipient,
+            Command::RecipientKey(sign),
+            |bytes| authorize(&self.sign, bytes),
+        )?;
+        self.peer = Some(peer);
+        Ok((self, request))
     }
 
     /// Supply the onion endpoint from the trusted operator table.

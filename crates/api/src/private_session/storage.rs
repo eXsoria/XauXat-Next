@@ -46,6 +46,15 @@ fn read_secret(data: &mut &[u8]) -> Result<DecapsulationKey> {
 }
 
 impl Session {
+    #[cfg(feature = "direct")]
+    pub(crate) fn established_hybrid(&self) -> bool {
+        self.receive.is_some()
+            && self
+                .send
+                .as_ref()
+                .is_some_and(|tx| tx.params.len() == ACCEPTED)
+    }
+
     /// Established sessions always have both chains and current PQ parameters.
     pub(crate) fn checkpoint(&self, out: &mut Zeroizing<Vec<u8>>) -> Result<()> {
         let rx = self.receive.as_ref().ok_or(Error::Sequence)?;

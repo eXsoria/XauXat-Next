@@ -115,6 +115,33 @@ impl Worker {
         self.subscribe(router, queue.0).map(ContactInbox)
     }
 
+    /// Secure just the new receiving queue with the peer keys from QKEY.
+    /// A dedicated pinned session leaves the old SUB and any pending ACK
+    /// untouched. Any missing or mismatched reply keeps QUSE prohibited.
+    pub fn secure_replacement(
+        &self,
+        router: &Router,
+        queue: Recipient,
+        peer: [u8; 44],
+        sign: &[u8; 44],
+    ) -> Result<Recipient> {
+        if !queue.belongs_to(router) || queue.peer_bound() {
+            return Err(Failure::Invalid);
+        }
+        let mut c = self.dial(router)?;
+        let (bound, request) = queue.prepare_switch(c.session(), peer, sign)?;
+        let bytes = exchange(&mut c, &request)?;
+        let response = one(&c, &bytes)?;
+        if !response.matches(&request) {
+            return Err(Failure::Invalid);
+        }
+        match response.event() {
+            smp::Event::Ok => Ok(bound),
+            smp::Event::Rejected => Err(Failure::Rejected),
+            _ => Err(Failure::Invalid),
+        }
+    }
+
     /// NKEY runs on a separate Tor connection. Never issue SUB here or
     /// disturb the live receiver's pending MSG or ACK. Serialize NKEY with
     /// NDEL per queue and commit NID before attempting an NTF subscription.
@@ -200,6 +227,7 @@ impl Worker {
         write_pending(&mut c, &queue)?;
         Ok(Inbox {
             connection: Some(c),
+            subscribed: false,
             queue,
         })
     }
@@ -289,9 +317,15 @@ fn write_pending(c: &mut Connection, q: &Recipient) -> Result<()> {
 }
 pub struct Inbox {
     connection: Option<Connection>,
+    subscribed: bool,
     queue: Recipient,
 }
 impl Inbox {
+    /// A matching broker response completed SUB on this same listener.
+    /// A preceding unsolicited MSG alone does not confirm a subscription.
+    pub fn subscribed(&self) -> bool {
+        self.subscribed && !self.route_revoked()
+    }
     /// An idle subscription belongs to its original Tor listener, even if a
     /// replacement listener uses the same port. Checks revocation locally.
     pub fn route_revoked(&self) -> bool {
@@ -342,9 +376,11 @@ impl Inbox {
         let mut saved = 0;
         for response in c.session().responses(&block)? {
             match process(&mut self.queue, c.session(), &response)? {
-                Update::Ready | Update::AwaitingReply => (),
+                Update::Ready => self.subscribed = true,
+                Update::AwaitingReply => (),
                 Update::AckPending => {
                     write_pending(&mut c, &self.queue)?;
+                    self.subscribed = true;
                     saved += 1;
                 }
                 Update::Ended => return Err(Failure::Ended),

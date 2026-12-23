@@ -6,11 +6,15 @@ O tema das conversas diretas adapta em 23 de dezembro de 2026 [ChatWallpaperEdit
 
 ## Interface e extensão de partilha
 
+A 23 de dezembro de 2026 o editor de denúncias de grupo adaptou [ChatView e GroupReportDraft](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/apps/ios/Shared/Views/Chat/ChatView.swift#L3184-L3320) e os motivos de [ReportReason](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/apps/ios/SimpleXChat/ChatTypes.swift#L5596-L5620) da 370. Direitos de Evgeny Poberezkin e dos autores do XauXat e do SimpleX Chat, copyright © 2022 SimpleX Chat, [AGPLv3](LICENSE.reference). A [lista privada, a verificação de sessão e o arquivo local](Support.md#denúncias-nos-grupos) são do Next.
+
 O perfil de disfarce de 23 de dezembro de 2026 segue a seleção por PIN e o ecrã de [PrivacySettings da 370](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/apps/ios/Shared/Views/UserSettings/PrivacySettings.swift), sob [AGPLv3](LICENSE.reference). Direitos dos autores do SimpleX Chat e do XauXat. O registo V3 dos perfis no Porta‑chaves e o formato V4 da pausa pertencem ao Next.
 
 O seletor de identidades de 23 de dezembro de 2026 adapta [UserProfilesView](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/apps/ios/Shared/Views/UserSettings/UserProfilesView.swift) e [HiddenProfileView](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/apps/ios/Shared/Views/UserSettings/HiddenProfileView.swift) da 370, sob [AGPLv3](LICENSE.reference). Direitos de Avently, Evgeny e dos autores do XauXat e do SimpleX Chat, copyright © 2023 SimpleX Chat. O catálogo V5, a seleção temporária e o campo de palavra-passe separado são do Next.
 
 A 23 de dezembro de 2026 o plano Free e Plus adaptou [SimpleXApp](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/apps/ios/Shared/SimpleXApp.swift#L380), [AppGroup](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/apps/ios/SimpleXChat/AppGroup.swift#L13) e [SettingsView](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/apps/ios/Shared/Views/UserSettings/SettingsView.swift#L575) da 370. Direitos de Evgeny Poberezkin e dos autores do XauXat e do SimpleX Chat, copyright © 2022 SimpleX Chat, [AGPLv3](LICENSE.reference). O Next apresenta o acesso incluído e os direitos verificados em separado. [Comportamento e teste do plano](Plus.md).
+
+As secções de cifragem e servidores de contacto de 23 de dezembro de 2026 adaptam [ChatInfoView da 370](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/apps/ios/Shared/Views/Chat/ChatInfoView.swift#L305-L366), direitos dos autores do XauXat e do SimpleX Chat, [AGPLv3](LICENSE.reference). A consulta local da sessão e a validação das autoridades públicas são do Next.
 
 O seletor «Enviar confirmações» de 23 de dezembro de 2026 adapta [SendReceipts e ChatInfoView da 370](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/apps/ios/Shared/Views/Chat/ChatInfoView.swift#L605-L626), direitos dos autores do XauXat e do SimpleX Chat, [AGPLv3](LICENSE.reference). A alteração local é aplicada pelo motor próprio do Next.
 
@@ -106,6 +110,8 @@ Em 23 de dezembro de 2026 a resposta a mensagens de grupo passou a reutilizar o 
 O ecrã de preferências por contacto de 23 de dezembro de 2026 adapta a ordem, a apresentação das permissões e a confirmação de [ContactPreferencesView da 0.0.1](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/apps/ios/Shared/Views/Chat/ContactPreferencesView.swift). Direitos dos autores do XauXat e do SimpleX Chat, [AGPLv3](LICENSE.reference).
 
 ## Ecrãs da aplicação iOS
+
+A 23 de dezembro de 2026 a seleção múltipla nas conversas e as ações de reencaminhar ou apagar em lote adaptam as barras e os limites de [SelectableChatItemToolbars](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/apps/ios/Shared/Views/Chat/SelectableChatItemToolbars.swift) e [ChatView](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/apps/ios/Shared/Views/Chat/ChatView.swift) da 370. Stanislav Dmitrenko, copyright © 2024 SimpleX Chat e direitos dos autores do XauXat, [AGPLv3](LICENSE.reference). A gestão das versões, confirmações e interrupção por operação é do Next.
 
 Em 23 de dezembro de 2026 o endereço pessoal e as ações de gerir pedidos foram adaptados de [UserAddressView da 370](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/apps/ios/Shared/Views/UserSettings/UserAddressView.swift), direitos dos autores do SimpleX Chat e do XauXat, [AGPLv3](LICENSE.reference). A caixa de pedidos, a seleção do perfil por pedido e a ligação ao catálogo no iOS foram desenvolvidas para o Next.
 
