@@ -1,4 +1,5 @@
 //! Versioned local format, decoded only after file authentication.
+mod directory;
 mod outgoing;
 mod sessions;
 use super::*;
@@ -13,6 +14,8 @@ const VERSION3: &[u8] = b"XGR3";
 const VERSION4: &[u8] = b"XGR4";
 const MAGIC: &[u8] = b"XGR5";
 const ROUTED: &[u8] = b"XGR6";
+const PROFILED: &[u8] = b"XGR7";
+pub(super) const PROFILE_BYTES: usize = directory::LIMIT;
 const NO_DIRECT: u8 = 255;
 const ROLE_BYTES: usize = 512;
 
@@ -270,6 +273,7 @@ impl State {
         }
         let mut out = Zeroizing::new(Vec::with_capacity(
             48 + group.members().len() * 35
+                + self.session.profiles.encoded_size()
                 + self.session.seen.len() * 33
                 + self.terminal.len() * 32
                 + self.rows.len() * 88
@@ -285,7 +289,13 @@ impl State {
                 + self.pending_role.as_ref().map_or(0, |p| p.body.len()),
         ));
         let routed = self.peers.links.values().any(|link| link.route.is_some());
-        out.extend(if routed { ROUTED } else { MAGIC });
+        let profiled = !self.session.profiles.is_empty();
+        if profiled {
+            out.extend(PROFILED);
+            out.push(u8::from(routed));
+        } else {
+            out.extend(if routed { ROUTED } else { MAGIC });
+        }
         out.extend(group.local_id().0);
         out.push(u8::from(group.deleted()));
         out.push(u8::from(rules.permissions.members_can_send));
@@ -352,8 +362,11 @@ impl State {
         }
         self.outbox.put(&mut out)?;
         self.peers.put(&mut out, routed)?;
-        if out.len() + 4 > STATE_BYTES {
+        if out.len() + 4 > CORE_BYTES + usize::from(profiled) {
             return Err(Failure::Full);
+        }
+        if profiled {
+            self.session.profiles.put(&mut out)?;
         }
         Ok(out)
     }
@@ -362,7 +375,10 @@ impl State {
         if bytes.len() > STATE_BYTES - 4 {
             return Err(Failure::Invalid);
         }
-        let (legacy, mut data) = if let Some(d) = bytes.strip_prefix(LEGACY) {
+        let profiled = bytes.starts_with(PROFILED);
+        let (legacy, mut data) = if let Some(d) = bytes.strip_prefix(PROFILED) {
+            (false, Reader(d))
+        } else if let Some(d) = bytes.strip_prefix(LEGACY) {
             (true, Reader(d))
         } else if let Some(d) = bytes.strip_prefix(VERSION3) {
             (false, Reader(d))
@@ -375,6 +391,11 @@ impl State {
                 false,
                 Reader(bytes.strip_prefix(MAGIC).ok_or(Failure::Invalid)?),
             )
+        };
+        let routed = if profiled {
+            data.flag()?
+        } else {
+            bytes.starts_with(ROUTED)
         };
         let mut state = State::new(data.roster(local, legacy)?);
         let roster = &state.session.roster;
@@ -403,8 +424,7 @@ impl State {
         }
         let mut used = BTreeSet::new();
         let mut version_bytes = 0;
-        let routed = bytes.starts_with(ROUTED);
-        let current = routed || bytes.starts_with(MAGIC) || bytes.starts_with(VERSION4);
+        let current = profiled || routed || bytes.starts_with(MAGIC) || bytes.starts_with(VERSION4);
         let mut local_count = 0;
         let mut local_bytes = 0;
         let count = data.count(2 * delivery::LIMIT)?;
@@ -505,8 +525,14 @@ impl State {
         if current {
             state.outbox = data.outbox(roster, &state.rows)?;
         }
-        if routed || bytes.starts_with(MAGIC) {
+        if profiled || routed || bytes.starts_with(MAGIC) {
             state.peers = data.peers(roster, &state.outbox, routed)?;
+        }
+        if bytes.len() - data.0.len() + 4 > CORE_BYTES + usize::from(profiled) {
+            return Err(Failure::Invalid);
+        }
+        if profiled {
+            state.session.profiles = data.profiles(roster)?;
         }
         if !data.0.is_empty() {
             return Err(Failure::Invalid);

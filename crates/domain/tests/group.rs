@@ -12,6 +12,39 @@ fn announce(group: &mut Group, source: Source, id: MemberId, role: Role) {
 }
 
 #[test]
+fn an_administrator_can_set_the_invitation_role_without_changing_permissions() {
+    let mut group = Group::create(OWNER, Rules::default());
+    announce(&mut group, Source::Local, A, Role::Admin);
+    announce(&mut group, Source::Local, B, Role::Moderator);
+    let permissions = Permissions {
+        members_can_send: false,
+        direct_messages: Some(Role::Author),
+        full_delete: None,
+    };
+    group
+        .apply(Source::Local, Change::Preferences(permissions))
+        .unwrap();
+    assert_eq!(
+        group.apply(Source::Peer(B), Change::InviteRole(Role::Member)),
+        Err(Denied::Requires(Role::Admin))
+    );
+    assert_eq!(
+        group.apply(Source::Peer(A), Change::Profile(Rules::default())),
+        Err(Denied::Requires(Role::Owner))
+    );
+    group
+        .apply(Source::Peer(A), Change::InviteRole(Role::Member))
+        .unwrap();
+    assert_eq!(
+        group.rules(),
+        Rules {
+            invite_role: Role::Member,
+            permissions
+        }
+    );
+}
+
+#[test]
 fn private_invitations_and_posting_are_independent_across_all_roles() {
     use Role::*;
     let roles = [Observer, Author, Member, Moderator, Admin, Owner];
