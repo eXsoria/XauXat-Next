@@ -16,6 +16,14 @@ O script obtém as duas listas públicas de referência, confere os respetivos r
 
 O script não contacta os operadores nem envia o arquivo à Apple. Os dois JSON gerados ficam na cópia de trabalho, mesmo que a assinatura falhe. Não a reutilizar para outra build. Seguir o [ensaio autorizado](Paired.md#ensaio-autorizado) antes de distribuir. O workflow do GitHub testa o empacotamento com operadores sintéticos num arquivo descartável sem assinatura.
 
+## Notificações opcionais
+
+Para incluir notificações no arquivo local assinado, exportar `XAUXAT_NTF_SERVER` apenas no ambiente da preparação. Usar `ntf://<pin>@<onion>:443` ou `ntf://<pin>@<alias>,<onion>:443`. O pin corresponde ao SHA-256 em Base64 URL, com ou sem preenchimento. O destino é um endereço onion v3 válido. A porta é opcional e assume 443. A aplicação usa o destino onion. O valor não pode incluir credenciais, caminhos ou parâmetros.
+
+Escolher `XAUXAT_PUSH_ENVIRONMENT=development` para uma assinatura de desenvolvimento ou `production` para distribuição. Com servidor e sem escolha explícita, o valor é `production`. O perfil da aplicação principal tem de permitir as notificações nesse ambiente. O [preparador](../ci/prepare_ios_push.py) verifica a correspondência entre a assinatura e a configuração final do arquivo. Uma eventual nova assinatura para distribuição obriga a confirmar outra vez a correspondência.
+
+O arquivo inclui o endereço em Base64 no `Info.plist`. Essa codificação é legível por quem recebe a aplicação. Os ficheiros temporários são criados fora do checkout e removidos no fim da preparação. Para voltar a preparar sem notificações, executar `unset XAUXAT_NTF_SERVER XAUXAT_PUSH_ENVIRONMENT`. Os arquivos sem assinatura, o simulador e a extensão de partilha ficam sem esta configuração.
+
 ## Se os recursos já estiverem preparados
 
 1. Verificar os dois ficheiros de acesso revistos para esse commit e número de build conforme [o ensaio de conversa](Paired.md). Confirmar a disponibilidade das fontes, licença e termos. O número deve estar entre 1 e 9999.

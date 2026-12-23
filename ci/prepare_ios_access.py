@@ -12,7 +12,7 @@ import sys
 import tempfile
 
 sys.dont_write_bytecode = True  # Importing the validator must not dirty the checkout.
-from check_ios_access import check, read, require
+from check_ios_access import check, check_operator_fields, read, require
 
 ROOT = Path(__file__).resolve().parents[1]
 APP = Path("ios/XauXatNext")
@@ -84,7 +84,7 @@ def resources(root, operators, commit, version, build):
     require(not operators.resolve().is_relative_to(root))
     config = read(operators, 65536)
     # Reject unexpected fields, even if a decoder would simply ignore them.
-    require(set(config) in ({"enabled", "routers"}, {"enabled", "routers", "xftp"}))
+    check_operator_fields(config)
     for router in config["routers"]:
         require(set(router) <= {"onion", "pin", "port", "password"})
     for server in config.get("xftp", []):
