@@ -68,4 +68,54 @@ final class GroupModelTests: XCTestCase {
         XCTAssertEqual(result.rows.map(\.status), ["A enviar…", nil])
         XCTAssertEqual(result.rows.last?.date?.timeIntervalSince1970, 4)
     }
+
+    func testOwnerAndReadRequestSendOnlyTheChosenFields() throws {
+        let create = try GroupCommand.create(id: "group", title: "  Equipa ", as: "Eva 👩‍💻")
+        let start = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(create)) as? [String: String])
+        XCTAssertEqual(start, ["op":"group_create", "id":"group", "name":"Equipa", "owner_name":"Eva 👩‍💻"])
+        XCTAssertThrowsError(try GroupCommand.create(id: "group", title: "Equipa", as: ""))
+        let read = GroupCommand(op: "group_mark_read", id: "group", through: "row")
+        let fields = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(read)) as? [String: String])
+        XCTAssertEqual(fields, ["op":"group_mark_read", "id":"group", "through":"row"])
+    }
+
+    func testCountPreviewAndPendingRoleStayWithTheirGroup() throws {
+        let data = Data("""
+        {"groups":[
+          {"id":"G","role":"owner","phase":"connected","can_post":true,"can_invite":false,
+           "last_ms":3200,"last_name":"Ana","last_text":"Até logo","last_outgoing":false,"unread_count":2,"pending_count":1},
+          {"id":"H","role":"member","phase":"connected","can_post":true,"can_invite":false,
+           "last_text":"🔒 XauXat protected content. Update XauXat to unlock it.","last_outgoing":true}
+        ]}
+        """.utf8)
+        let list = try GroupResponse.read(GroupResponse.List.self) { bytes in
+            bytes.replaceSubrange(0..<data.count, with: data)
+            return Int64(data.count)
+        }
+        XCTAssertEqual(list.groups.map(\.preview), ["Ana: Até logo", "Tu: 🔒 Conteúdo protegido"])
+        XCTAssertEqual(list.groups.map(\.unread), [2, 0])
+        XCTAssertEqual(list.groups.first?.lastDate?.timeIntervalSince1970 ?? 0, 3.2, accuracy: 0.001)
+        let payload = Data("""
+        {"id":"G","members":[
+          {"id":"A","role":"owner","name":"Ana","phase":"local","is_me":true,"is_creator":true},
+          {"id":"B","role":"observer","phase":"offering","is_me":false,"is_creator":false}
+        ],"rows":[{"id":"R","author":"A","text":"Olá","outgoing":true,"edited":false,"deleted":false}]}
+        """.utf8)
+        let view = try GroupResponse.read(GroupResponse.History.self) { bytes in
+            bytes.replaceSubrange(0..<payload.count, with: payload)
+            return Int64(payload.count)
+        }
+        let members = try XCTUnwrap(view.members)
+        XCTAssertEqual(list.groups[0].pendingInvitation(in: members), .observer)
+        XCTAssertNil(list.groups[1].pendingInvitation(in: members))
+        XCTAssertEqual(members[0].displayName, "Ana (tu)")
+        XCTAssertEqual(members[1].displayName, "Convidado")
+        let account = UUID(), session = UUID()
+        let target = GroupResponse.ReadTarget(account: account, room: view.id, session: session, through: "R")
+        XCTAssertTrue(target.matches(account: account, room: view.id, session: session, rows: view.rows))
+        XCTAssertFalse(target.matches(account: UUID(), room: view.id, session: session, rows: view.rows))
+        XCTAssertFalse(target.matches(account: account, room: "H", session: session, rows: view.rows))
+        XCTAssertFalse(target.matches(account: account, room: view.id, session: UUID(), rows: view.rows))
+        XCTAssertFalse(target.matches(account: account, room: view.id, session: session, rows: []))
+    }
 }

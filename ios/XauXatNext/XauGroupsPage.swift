@@ -42,7 +42,9 @@ struct XauGroupsPage: View {
 
     var body: some View {
         let visible = requests.filter { source($0) != nil }
-        let rooms = groups.rooms.filter { query.isEmpty || $0.title.localizedCaseInsensitiveContains(query) }
+        let rooms = groups.rooms
+            .filter { query.isEmpty || $0.title.localizedCaseInsensitiveContains(query) }
+            .sorted { ($0.lastMs ?? 0) > ($1.lastMs ?? 0) }
         VStack(spacing: 0) {
             Text("Grupos")
                 .accessibilityAddTraits(.isHeader)
@@ -84,7 +86,8 @@ struct XauGroupsPage: View {
                             NavigationLink {
                                 XauGroupConversation(id: room.id, groups: groups, directory: directory, profile: profile)
                             } label: {
-                                GroupLabel(name: room.title, description: room.detail, palette: palette)
+                                GroupLabel(name: room.title, description: room.preview, palette: palette,
+                                           time: room.lastDate, unread: room.unread)
                             }
                         }
                         if rooms.isEmpty && !query.isEmpty { Text("Sem resultados").foregroundStyle(palette.muted) }
@@ -108,7 +111,11 @@ struct XauGroupsPage: View {
             Button("Cancelar", role: .cancel) {}
         } message: { item in
             if let name = item.profileName {
-                Text("Ao entrares em \(item.offer.name ?? "este grupo"), os membros vão ver o teu nome «\(name)».")
+                if item.offer.role == "observer" {
+                    Text("Vais entrar em \(item.offer.name ?? "este grupo") como observador. Podes ler as mensagens. Os membros vão ver o teu nome «\(name)».")
+                } else {
+                    Text("Ao entrares em \(item.offer.name ?? "este grupo"), os membros vão ver o teu nome «\(name)».")
+                }
             } else {
                 Text("Para entrares no grupo, define um nome de perfil válido com até 50 caracteres.")
             }
@@ -160,18 +167,38 @@ private struct GroupLabel: View {
     let description: String
     let palette: XauXatPalette
     var invite = false
+    var time: Date?
+    var unread = 0
 
     var body: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: 14) {
             Image(systemName: invite ? "envelope.circle.fill" : "person.2.circle.fill")
                 .resizable().scaledToFit().frame(width: 50, height: 50).foregroundStyle(palette.raised)
-            VStack(alignment: .leading, spacing: 5) {
-                Text(verbatim: name).font(.headline).foregroundStyle(palette.ink).lineLimit(1)
-                Text(verbatim: description).font(.subheadline)
-                    .foregroundStyle(invite ? palette.selectedTab : palette.muted).lineLimit(2)
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text(verbatim: name).font(.system(size: 16, weight: .semibold)).foregroundStyle(palette.ink).lineLimit(1)
+                    Spacer(minLength: 10)
+                    if let time {
+                        Text(time, style: Calendar.current.isDateInToday(time) ? .time : .date)
+                            .font(.system(size: 11)).foregroundStyle(palette.muted).lineLimit(1)
+                    }
+                }
+                HStack(spacing: 7) {
+                    Text(verbatim: description).font(.system(size: 13.5))
+                        .foregroundStyle(invite ? palette.selectedTab : palette.muted).lineLimit(1)
+                    if unread > 0 {
+                        Spacer(minLength: 8)
+                        XauUnreadBadge(unread: unread, palette: palette)
+                    }
+                }
             }
-            Spacer()
-        }.frame(minHeight: 65).contentShape(Rectangle()).accessibilityElement(children: .combine)
+        }
+        .padding(.vertical, 8)
+        .contentShape(Rectangle())
+        .overlay(alignment: .bottom) {
+            Rectangle().fill(palette.line.opacity(0.40)).frame(height: 0.5).padding(.leading, 64)
+        }
+        .accessibilityElement(children: .combine)
     }
 }
 
@@ -188,6 +215,7 @@ struct XauCreateGroup: View {
     @FocusState private var focus: Bool
 
     var body: some View {
+        let ownerName = profile.name.flatMap(GroupResponse.cleanName)
         Group {
             if let room {
                 XauInviteGroupMember(id: room, groups: groups, directory: directory, profile: profile, finish: finish)
@@ -208,7 +236,11 @@ struct XauCreateGroup: View {
                         Toggle("Incógnito", isOn: Binding(get: { false }, set: { _ in unavailable = true }))
                     } footer: {
                         VStack(alignment: .leading, spacing: 4) {
-                            Text("O teu nome ficará visível aos membros quando enviares uma mensagem.")
+                            if let ownerName {
+                                Text("Os membros vão ver o teu nome «\(ownerName)».")
+                            } else {
+                                Text("Define um nome de perfil válido com até 50 caracteres para criares o grupo.")
+                            }
                             Text("Totalmente descentralizado e visível apenas para os membros.")
                             if groups.owner == nil && !directory.restoring { Text("A ligação aos servidores está indisponível nesta versão.") }
                             if let issue { Text(verbatim: issue).foregroundStyle(.red) }
@@ -226,12 +258,14 @@ struct XauCreateGroup: View {
                 }
                 .safeAreaInset(edge: .bottom) {
                     XauXatPrimaryButton(label: "Criar grupo",
-                                        enabled: GroupResponse.cleanName(name) != nil && groups.owner != nil
+                                        enabled: ownerName != nil && GroupResponse.cleanName(name) != nil && groups.owner != nil
                                             && groups.owner == profile.slotID && !groups.busy && !groups.opening) {
-                        guard let owner = profile.slotID else { return }
+                        guard let owner = profile.slotID, let ownerName else { return }
+                        let title = name
                         issue = nil
                         Task {
-                            do { room = try await groups.create(name, as: owner) }
+                            guard owner == profile.slotID, ownerName == profile.name.flatMap(GroupResponse.cleanName) else { return }
+                            do { room = try await groups.create(title, ownerName: ownerName, as: owner) }
                             catch { if owner == profile.slotID { issue = groupFailure(error) } }
                         }
                     }
@@ -246,7 +280,15 @@ struct XauCreateGroup: View {
     }
 }
 
-private struct XauInviteGroupMember: View {
+struct XauInviteGroupMember: View {
+    private struct Choice {
+        let account: UUID
+        let subscription: UUID
+        let identity: DirectIdentity
+        let role: GroupResponse.InviteRole
+        let retry: Bool
+    }
+
     let id: String
     @ObservedObject var groups: XauGroups
     @ObservedObject var directory: XauConversations
@@ -255,9 +297,35 @@ private struct XauInviteGroupMember: View {
     @State private var issue: String?
     @State private var query = ""
     @State private var unavailable = false
+    @State private var role: GroupResponse.InviteRole = .member
+    @State private var confirmation: Choice?
+    @Environment(\.scenePhase) private var scene
+
+    private func contact(for choice: Choice) -> PairedConversation? {
+        guard scene == .active, profile.slotID == choice.account, groups.owner == choice.account else { return nil }
+        return directory.sessions.first {
+            $0.subscriptionID == choice.subscription && $0.groupContact(for: choice.account)?.identity == choice.identity
+        }
+    }
+
+    private func confirm(_ choice: Choice) {
+        issue = nil
+        Task {
+            guard let chat = contact(for: choice) else { return }
+            do {
+                try await groups.invite(chat, identity: choice.identity, to: id,
+                                        role: choice.role, retry: choice.retry, as: choice.account)
+                if choice.account == profile.slotID { finish() }
+            } catch {
+                if choice.account == profile.slotID { issue = groupFailure(error) }
+            }
+        }
+    }
 
     var body: some View {
         let owner = profile.slotID
+        let pending = groups.pendingInvite(in: id)
+        let choice = pending ?? role
         let contacts = directory.sessions.filter { chat in
             guard let owner, chat.groupContact(for: owner) != nil else { return false }
             return query.isEmpty || chat.snapshot?.contactName.localizedCaseInsensitiveContains(query) == true
@@ -267,17 +335,27 @@ private struct XauInviteGroupMember: View {
                 Button { unavailable = true } label: { Label("Criar ligação de grupo", systemImage: "link.badge.plus") }
             }
             Section {
+                if let pending {
+                    HStack { Text("Papel"); Spacer(); Text(verbatim: pending.title).foregroundStyle(.secondary) }
+                } else {
+                    Picker("Papel", selection: $role) {
+                        ForEach(GroupResponse.InviteRole.allCases) { role in
+                            Text(verbatim: role.title).tag(role)
+                        }
+                    }.disabled(groups.busy)
+                }
+            } footer: {
+                if pending != nil { Text("Retoma o convite com o mesmo contacto e papel.") }
+                else if role == .observer { Text("Um observador pode ler as mensagens do grupo, mas não pode escrever.") }
+                else if role == .owner { Text("A pessoa será também proprietária do grupo.") }
+            }
+            Section {
                 if let owner {
                     ForEach(contacts, id: \.subscriptionID) { chat in
                         if let endpoint = chat.groupContact(for: owner), let snapshot = chat.snapshot {
                             Button {
-                                let identity = endpoint.identity
-                                Task {
-                                    do {
-                                        try await groups.invite(chat, identity: identity, to: id, as: owner)
-                                        if owner == profile.slotID { finish() }
-                                    } catch { if owner == profile.slotID { issue = groupFailure(error) } }
-                                }
+                                confirmation = Choice(account: owner, subscription: chat.subscriptionID,
+                                                      identity: endpoint.identity, role: choice, retry: pending != nil)
                             } label: {
                                 HStack {
                                     Text(verbatim: snapshot.contactName)
@@ -287,13 +365,13 @@ private struct XauInviteGroupMember: View {
                                 }
                             }
                             .disabled(groups.busy || !groups.connected ||
-                                      (groups.room(id)?.mayInvite != true && groups.room(id)?.mayRetryInvite != true))
+                                      (groups.room(id)?.mayInvite != true && pending == nil))
                         }
                     }
                 }
                 if contacts.isEmpty { Text("Não foram encontrados contactos disponíveis.").foregroundStyle(.secondary) }
             } header: {
-                Text(groups.room(id)?.mayRetryInvite == true ? "Seleciona o contacto do convite anterior" : "Convidar membros")
+                Text(pending != nil ? "Seleciona o contacto do convite anterior" : "Convidar membros")
             } footer: {
                 if !groups.connected { Button("A ligar ao Tor… Tentar novamente") { Task { await groups.retry() } } }
                 if groups.busy { ProgressView() }
@@ -301,6 +379,18 @@ private struct XauInviteGroupMember: View {
             }
         }
         .searchable(text: $query, prompt: "Pesquisar contactos")
+        .confirmationDialog("Convite de grupo", isPresented: Binding(
+            get: { confirmation.flatMap(contact(for:)) != nil },
+            set: { if !$0 { confirmation = nil } }
+        ), titleVisibility: .visible, presenting: confirmation) { item in
+            Button(item.retry ? "Retomar convite" : "Enviar convite") { confirm(item) }
+            Button("Cancelar", role: .cancel) {}
+        } message: { item in
+            if let chat = contact(for: item), let name = chat.snapshot?.contactName {
+                Text("Convidar \(name) (#\(chat.localNumber)) para \(groups.room(id)?.title ?? "este grupo") com o papel de \(item.role.title.lowercased())?")
+            }
+        }
+        .onChange(of: scene) { if $0 != .active { confirmation = nil } }
         .navigationTitle("Adicionar membros")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -321,12 +411,23 @@ private struct XauGroupConversation: View {
     @State private var draft = ""
     @State private var issue: String?
     @State private var inviting = false
+    @State private var showingInfo = false
+    @State private var covered = false
+    @State private var visibleID: String?
+    @Namespace private var viewport
     @State private var unavailable = false
     @State private var submitting = false
     @State private var session: UUID?
     @FocusState private var composing: Bool
 
     private var room: GroupResponse.Room? { groups.room(id) }
+    private var canRetry: Bool { groups.pendingInvite(in: id) != nil }
+    private var readTarget: GroupResponse.ReadTarget? {
+        guard scene == .active, !showingInfo, !inviting, !unavailable, !covered,
+              let owner = profile.slotID, owner == groups.owner, let session, let visibleID,
+              groups.selected == id, let room, room.unread > 0 else { return nil }
+        return .init(account: owner, room: id, session: session, through: visibleID)
+    }
     private var canSend: Bool {
         scene == .active && room?.writable == true && groups.selected == id && !submitting && !groups.busy
             && draft.utf8.count <= 12_000 && !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -348,9 +449,11 @@ private struct XauGroupConversation: View {
                             Text(verbatim: room.detail)
                         }
                         .font(.subheadline).padding(10).background(.regularMaterial, in: Capsule())
-                        if room.mayRetryInvite {
-                            Button("Retomar convite") { inviting = true }
-                        }
+                    }
+                    if canRetry {
+                        Button("Retomar convite") { inviting = true }
+                            .disabled(groups.busy)
+                            .padding(8)
                     }
                     if groups.failed || (room.needsNetwork && !groups.connected) {
                         Button(groups.failed ? "Voltar a abrir o grupo" : "A ligar ao Tor… Tentar novamente") {
@@ -364,7 +467,8 @@ private struct XauGroupConversation: View {
                     }
                     if room.writable {
                         XauConversationComposer(draft: $draft, focus: $composing, canSend: canSend,
-                                                submit: submit, unavailable: { unavailable = true })
+                                                submit: submit, unavailable: { unavailable = true },
+                                                covering: { covered = $0 })
                             .background(.regularMaterial)
                     }
                 }
@@ -376,20 +480,24 @@ private struct XauGroupConversation: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .principal) {
-                VStack {
-                    Text(verbatim: room?.title ?? "Grupo").font(.headline).lineLimit(1)
-                    if let room, room.phase == .connected && !room.connectingMembers {
-                        Text(verbatim: room.detail).font(.caption)
+                Button { showingInfo = true } label: {
+                    VStack {
+                        Text(verbatim: room?.title ?? "Grupo").font(.headline).lineLimit(1)
+                        if let room, room.phase == .connected && !room.connectingMembers {
+                            Text(verbatim: room.detail).font(.caption)
+                        }
                     }
                 }
+                .buttonStyle(.plain)
+                .accessibilityHint("Informação do grupo")
             }
             ToolbarItem(placement: .navigationBarTrailing) {
                 Menu {
-                    Button("Adicionar membros") {
-                        if room?.mayInvite == true || room?.mayRetryInvite == true { inviting = true }
+                    Button(canRetry ? "Retomar convite" : "Adicionar membros") {
+                        if room?.mayInvite == true || canRetry { inviting = true }
                         else { unavailable = true }
                     }
-                    Button("Informação do grupo") { unavailable = true }
+                    Button("Informação do grupo") { showingInfo = true }
                     Button("Sair do grupo", role: .destructive) { unavailable = true }
                 } label: { Image(systemName: "ellipsis.circle") }
                     .accessibilityLabel("Opções do grupo")
@@ -397,6 +505,13 @@ private struct XauGroupConversation: View {
         }
         .privacySensitive()
         .xauUnavailable($unavailable)
+        .sheet(isPresented: $showingInfo) {
+            NavigationView {
+                XauGroupInformation(id: id, groups: groups, directory: directory, profile: profile) {
+                    showingInfo = false
+                }
+            }.navigationViewStyle(.stack)
+        }
         .sheet(isPresented: $inviting) {
             NavigationView {
                 XauInviteGroupMember(id: id, groups: groups, directory: directory, profile: profile) {
@@ -411,27 +526,43 @@ private struct XauGroupConversation: View {
         .onDisappear {
             if let session { groups.deselect(session) }
             session = nil
+            visibleID = nil
         }
     }
 
     private var messages: some View {
-        ScrollViewReader { reader in
-            ScrollView {
-                LazyVStack(spacing: 7) {
-                    if groups.selected == id {
-                        ForEach(groups.history) { row in
-                            bubble(row).id(row.id)
+        GeometryReader { bounds in
+            ScrollViewReader { reader in
+                ScrollView {
+                    LazyVStack(spacing: 7) {
+                        if groups.selected == id {
+                            ForEach(groups.history) { row in
+                                bubble(row).id(row.id)
+                                    .background(GeometryReader { proxy in
+                                        let bottom = proxy.frame(in: .named(viewport)).maxY
+                                        Color.clear.preference(key: GroupReadEdge.self,
+                                            value: GroupReadEdge.value(row.id, bottom: bottom, height: bounds.size.height))
+                                    })
+                            }
                         }
                     }
+                    .padding(.horizontal, 14).padding(.vertical, 10)
                 }
-                .padding(.horizontal, 14).padding(.vertical, 10)
+                .coordinateSpace(name: viewport)
+                .onPreferenceChange(GroupReadEdge.self) { visibleID = $0?.id }
+                .onChange(of: groups.history.last?.id) { latest in
+                    if let latest { reader.scrollTo(latest, anchor: .bottom) }
+                }
+                .onAppear {
+                    if let last = groups.history.last, groups.selected == id { reader.scrollTo(last.id, anchor: .bottom) }
+                }
             }
-            .onChange(of: groups.history.last?.id) { latest in
-                if let latest { reader.scrollTo(latest, anchor: .bottom) }
-            }
-            .onAppear {
-                if let last = groups.history.last, groups.selected == id { reader.scrollTo(last.id, anchor: .bottom) }
-            }
+        }
+        .task(id: readTarget) {
+            guard let target = readTarget else { return }
+            do { try await Task.sleep(nanoseconds: 160_000_000) } catch { return }
+            guard target == readTarget else { return }
+            await groups.markVisible(target)
         }
     }
 
@@ -469,5 +600,22 @@ private struct XauGroupConversation: View {
                 if owner == profile.slotID { issue = groupFailure(error) }
             }
         }
+    }
+}
+
+// LazyVStack prefetches off-screen rows. Only the lowest visible bottom
+// edge can advance the read marker, including in a very tall message.
+private struct GroupReadEdge: PreferenceKey {
+    struct Edge: Equatable {
+        let id: String
+        let y: CGFloat
+    }
+    static var defaultValue: Edge? { nil }
+    static func value(_ id: String, bottom: CGFloat, height: CGFloat) -> Edge? {
+        guard bottom > 0, bottom <= height else { return nil }
+        return Edge(id: id, y: bottom)
+    }
+    static func reduce(value: inout Edge?, nextValue: () -> Edge?) {
+        if let next = nextValue(), next.y > (value?.y ?? 0) { value = next }
     }
 }
