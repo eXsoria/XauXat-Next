@@ -1,6 +1,8 @@
 use super::*;
 use sha2::{Digest, Sha256};
 use xauxat_transport::smp::queue::{Notifier, NotifierKeys};
+mod receive;
+pub(super) const RECENT: usize = 96;
 
 // No queue owner credential is copied into notification storage. The stable
 // local slot is only a lookup key and never forms part of an NTF command.
@@ -87,6 +89,7 @@ impl Journal {
     }
 
     pub(super) fn stop_instant(&mut self, service: &mut impl Remote) -> Result<()> {
+        self.saved.seen.clear();
         if self.saved.queues.iter().any(|q| !q.removing) {
             for q in &mut self.saved.queues {
                 q.withdraw();

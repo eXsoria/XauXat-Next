@@ -7,6 +7,7 @@ use journal::Journal;
 use serde::Serialize;
 use serde_json::json;
 use service::{Remote, Removal, Service};
+use std::collections::VecDeque;
 use xauxat_transport::ntf;
 use zeroize::Zeroize;
 
@@ -109,11 +110,14 @@ struct Account {
     unconfirmed: bool,
     #[serde(default)]
     interrupted: Option<token::Interrupted>,
+    #[serde(default)]
+    seen: VecDeque<[u8; 32]>,
 }
 
 impl Account {
     fn valid(&self) -> bool {
         self.token.as_ref().is_none_or(Token::valid)
+            && self.seen.len() <= subscriptions::RECENT
             && self.queues.len() <= 128
             && self.queues.iter().enumerate().all(|(i, row)| {
                 row.valid(self.token.is_some())
@@ -159,12 +163,18 @@ enum Request {
     },
     #[serde(rename = "ntf_contact")]
     Contact { contact: i64, enabled: bool },
+    #[serde(rename = "ntf_notice")]
+    Notice {
+        nonce: String,
+        message: String,
+        contacts: Vec<i64>,
+    },
     #[serde(rename = "ntf_disable")]
     Disable {},
 }
 
 impl Client {
-    pub(super) fn call_ntf(&self, bytes: &[u8]) -> Result<(i64, Option<Secret>)> {
+    pub(super) fn call_ntf(&self, bytes: &[u8], capacity: usize) -> Result<(i64, Option<Secret>)> {
         if !self.group_root || self.local_owner.is_none() || bytes.len() > 8192 {
             return Err(REJECTED);
         }
@@ -225,6 +235,14 @@ impl Client {
                 j.verify(&mut service, &Zeroizing::new(device), &nonce, &verification)?;
             }
             Request::Disable {} => j.disable(&mut service)?,
+            Request::Notice {
+                nonce,
+                message,
+                contacts,
+            } => {
+                let result = j.notice(self, &nonce, &message, &contacts, capacity)?;
+                return Ok((0, Some(result)));
+            }
             Request::Contact { contact, enabled } => {
                 let direct = self.account_contact(contact)?;
                 j.contact(&mut service, &direct, enabled)?;
