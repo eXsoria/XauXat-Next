@@ -87,13 +87,22 @@ pub enum Source {
 
 #[derive(Clone, Copy)]
 pub enum Change {
-    Announce { id: MemberId, role: Role },
-    SetRole { id: MemberId, role: Role },
+    Announce {
+        id: MemberId,
+        role: Role,
+    },
+    SetRole {
+        id: MemberId,
+        role: Role,
+    },
     Remove(MemberId),
     Leave,
     Delete,
     Preferences(Permissions),
     Profile(Rules),
+    /// Dedicated transition for an authenticated update that changes
+    /// only the invitation threshold. Never replace the other rules here.
+    InviteRole(Role),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -419,6 +428,10 @@ impl Group {
             Change::Profile(rules) => {
                 Self::require(actor, Role::Owner)?;
                 self.rules = rules;
+            }
+            Change::InviteRole(role) => {
+                Self::require(actor, Role::Admin)?;
+                self.rules.invite_role = role;
             }
             Change::Announce { id, role } => {
                 Self::check_inviter(actor, role, self.rules)?;

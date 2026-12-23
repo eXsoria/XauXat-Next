@@ -20,6 +20,9 @@ mod outbox;
 #[path = "sessions.rs"]
 mod sessions;
 
+#[path = "profiles.rs"]
+mod profiles;
+
 fn scope() -> Scope {
     Scope {
         environment: [11; 16],
