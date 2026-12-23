@@ -27,16 +27,12 @@ struct XauXatAvatar: View {
         let size = placement.size
         Group {
             if let image {
-                // The original list is circular. The toolbar and more menu
-                // override the default corner percentage used by details.
-                let percent: CGFloat = placement == .details ? 22.5 : size
-                let edge = size * (0.935 + 0.065 * percent / 50)
+                // Preserve the original placement until the person chooses a shape.
+                let fallback = placement == .details ? XauChatShape.defaultPhoto : Double(size)
                 Image(decorative: image, scale: 1)
                     .renderingMode(.original)
                     .resizable().scaledToFill()
-                    .frame(width: edge, height: edge)
-                    .clipShape(RoundedRectangle(cornerRadius: edge * percent / 100,
-                                                style: placement == .row ? .circular : .continuous))
+                    .modifier(XauProfileImageFrame(size: size, fallback: fallback))
             } else {
                 Image(systemName: "person.crop.circle.fill")
                     .resizable().scaledToFit()
