@@ -186,6 +186,24 @@ final class XauGroups: ObservableObject {
         if target == departure { departure = nil }
     }
 
+    func memberChange(_ action: GroupResponse.MemberChange.Action, for member: GroupResponse.Member,
+                      in room: String, account: UUID) -> GroupResponse.MemberChange? {
+        guard !busy, !failed, foreground, selected == room, owner == account,
+              self.room(room)?.phase == .connected, members.contains(member) else { return nil }
+        return GroupResponse.MemberChange(account: account, room: room, session: selectionTicket,
+                                          member: member, action: action)
+    }
+
+    private func accepts(_ choice: GroupResponse.MemberChange) -> Bool {
+        !failed && room(choice.room)?.phase == .connected &&
+        choice.matches(account: owner, room: selected, session: selectionTicket, members: members)
+    }
+
+    func updateMember(_ choice: GroupResponse.MemberChange) async throws {
+        guard accepts(choice) else { throw PairedFailure.refused }
+        try await change(choice.command, as: choice.account, confirmation: choice)
+    }
+
     func markVisible(_ target: GroupResponse.ReadTarget) async {
         guard !Task.isCancelled, foreground, let engine = catalogue,
               target.matches(account: owner, room: selected, session: selectionTicket, rows: history),
@@ -267,13 +285,14 @@ final class XauGroups: ObservableObject {
     }
 
     private func change(_ request: GroupCommand, as account: UUID, chat: PairedConversation? = nil,
-                        contact: PairedEngine? = nil) async throws {
+                        contact: PairedEngine? = nil, confirmation: GroupResponse.MemberChange? = nil) async throws {
         guard owner == account, !busy, foreground else { throw PairedFailure.closed }
         busy = true
         let revision = generation
         defer { if revision == generation { busy = false } }
         try await open(create: true)
         guard revision == generation, let engine = catalogue, foreground else { throw PairedFailure.closed }
+        if let confirmation, !accepts(confirmation) { throw PairedFailure.refused }
         if let chat, chat.groupContact(for: account) !== contact { throw PairedFailure.refused }
         if contact != nil && !connected { throw PairedFailure.network }
         do {
@@ -284,7 +303,9 @@ final class XauGroups: ObservableObject {
         }
         guard engine === catalogue, foreground else { return }
         if let chat, let contact { await chat.groupChanged(on: contact) }
-        if let id = request.id, request.op == "group_post" || request.op == "group_invite" { flush(id) }
+        if let id = request.id, request.op == "group_post" || request.op == "group_invite" || confirmation != nil {
+            flush(id)
+        }
         // A read failure after a committed post cannot make the UI resend it.
         do { try await update(engine) }
         catch { if engine === catalogue { failed = true } }

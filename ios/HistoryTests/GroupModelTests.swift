@@ -3,6 +3,45 @@ import XCTest
 @testable import XauXatNext
 
 final class GroupModelTests: XCTestCase {
+    func testMemberActionsAreBoundToOneRosterAndSession() throws {
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        let json = """
+        {"id":"P","name":"Leo","role":"member","phase":"connected","is_me":false,"is_creator":false,
+         "assignable_roles":["observer","member","moderator","moderator","other"],"can_remove":true,
+         "removing":false,"action_token":"selection"}
+        """
+        func member(_ key: String = "unused", _ value: String = "") throws -> GroupResponse.Member {
+            let source = json.replacingOccurrences(of: key, with: value)
+            return try decoder.decode(GroupResponse.Member.self, from: Data(source.utf8))
+        }
+        let item = try member(), owner = UUID(), session = UUID()
+        typealias Change = GroupResponse.MemberChange
+        func request(_ action: Change.Action) -> Change? {
+            Change(account: owner, room: "G", session: session, member: item, action: action)
+        }
+        XCTAssertEqual(item.choices, [.observer, .moderator])
+        XCTAssertNil(request(.role(.owner)))
+        XCTAssertNil(request(.role(.member)))
+        let choice = try XCTUnwrap(request(.role(.moderator)))
+        let encoded = try JSONEncoder().encode(choice.command)
+        XCTAssertEqual(try JSONDecoder().decode([String: String].self, from: encoded),
+                       ["op": "group_set_role", "id": "G", "member": "P", "role": "moderator", "expected": "selection"])
+        XCTAssertTrue(choice.matches(account: owner, room: "G", session: session, members: [item]))
+        XCTAssertFalse(choice.matches(account: UUID(), room: "G", session: session, members: [item]))
+        XCTAssertFalse(choice.matches(account: owner, room: "G", session: UUID(), members: [item]))
+        XCTAssertFalse(choice.matches(account: owner, room: "G", session: session,
+                                      members: [try member("selection", "changed")]))
+        let remove = try XCTUnwrap(request(.remove))
+        XCTAssertEqual(remove.command.op, "group_remove")
+        XCTAssertNil(remove.command.role)
+        for blocked in [try member("is_me\":false", "is_me\":true"), try member("is_creator\":false", "is_creator\":true"),
+                        try member("removing\":false", "removing\":true"), try member("connected", "removed")] {
+            XCTAssertFalse(blocked.removable)
+            XCTAssertTrue(blocked.choices.isEmpty)
+        }
+    }
+
     func testLeavingAndClosingUseDistinctConfirmedActionsAndKeepOnlyCleanupActive() throws {
         let decoder = JSONDecoder()
         decoder.keyDecodingStrategy = .convertFromSnakeCase

@@ -51,6 +51,7 @@ A referência de 21 de dezembro de 2026 é a [build 368 do XauXat](https://githu
 A [demonstração de mensagens](Messages.md) usa as [vistas de conversa](https://github.com/eXsoria/XauXat/tree/141caa446145ad76b45135fc78409b5c1901362a/apps/ios/Shared/Views/Chat) como referência de aspeto e comportamento. Os cabeçalhos das vistas de referência identificam os seguintes autores e avisos.
 
 - ChatInfoView (Evgeny Poberezkin), ContactPreferencesView (Evgeny), GroupChatInfoView, AddGroupMembersView, GroupMemberInfoView e GroupLinkView (JRoberts). Copyright © 2022 SimpleX Chat. All rights reserved.
+- Em 23 de dezembro de 2026, a ficha do membro e as confirmações de mudança de função e remoção adaptam [GroupMemberInfoView da 0.0.1](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/apps/ios/Shared/Views/Chat/Group/GroupMemberInfoView.swift#L175-L194) e as traduções portuguesas da mesma revisão. JRoberts e tradutores do SimpleX Chat e XauXat, [AGPLv3](LICENSE.reference). O motor Next indica as operações disponíveis para cada participante.
 - NewChatView e ChatItemInfoView (spaced4ndy). Copyright © 2023 SimpleX Chat. All rights reserved.
 - ChatItemForwardingView (spaced4ndy). Copyright © 2024 SimpleX Chat. All rights reserved.
 
