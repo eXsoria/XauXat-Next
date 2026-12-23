@@ -93,7 +93,8 @@ final class ConversationEditTests: XCTestCase {
             let data = try JSONSerialization.data(withJSONObject: [
                 "phase": "active", "link": "", "name": "Pessoa", "rows": [raw]
             ])
-            return try XCTUnwrap(PairedSnapshot(data: data).rows.first)
+            let snapshot = try PairedSnapshot(data: data)
+            return try XCTUnwrap(snapshot.rows.first)
         }
         let received = try row(state: 0, pending: false)
         XCTAssertTrue(received.edited)
