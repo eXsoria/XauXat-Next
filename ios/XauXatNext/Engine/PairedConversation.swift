@@ -456,6 +456,7 @@ final class PairedConversation: NSObject, ObservableObject {
     private let local = PairedLane("local")
     private let inbox = PairedLane("inbox")
     private let outbox = PairedLane("outbox")
+    private let files = PairedLane("files")
 
     init(access: PairedAccess? = PairedAccess.bundled()) {
         self.access = access
@@ -483,6 +484,56 @@ final class PairedConversation: NSObject, ObservableObject {
     }
 
     var canReadTimed: Bool { erasing == nil }
+
+    var canAttach: Bool {
+        access?.fileTransfersEnabled == true && canSelectMessage && replySession == nil &&
+        content?.confirmationPending == false
+    }
+
+    // Sharing a file has a separate, explicit caption. The open text draft
+    // belongs to the composer and is never consumed by a file transfer.
+    func upload(_ file: XauPickedAttachment, caption: String, for route: UUID,
+                in session: ConversationBookmark) async throws {
+        guard !Task.isCancelled, bookmark === session, canAttach, let engine,
+              messages(for: route)?.phase == .active else { throw PairedFailure.closed }
+        guard connected else { throw PairedFailure.network }
+        busy = true
+        notice = nil
+        defer { if self.engine === engine { busy = false } }
+        do {
+            try await files.run { try engine.upload(file, caption: caption) }
+        } catch {
+            if self.engine === engine, (error as? PairedFailure) == .uncertain { fail(.uncertain) }
+            throw error
+        }
+        // After the commit the file is in the outbox. Never invite the user
+        // to send it twice just because a refresh or a dismissal raced it.
+        guard self.engine === engine, foreground else { return }
+        requestFlush = true
+        do { try await refresh(engine) }
+        catch { if self.engine === engine { fail(.uncertain) } }
+    }
+
+    func fileInfo(_ id: XauHistory.Message.RowID, for route: UUID,
+                  in session: ConversationBookmark) -> ConversationAttachment? {
+        guard bookmark === session, let view = messages(for: route),
+              let row = view.rows.first(where: { $0.rowID == id }),
+              !row.markedDeleted, row.timed == nil, !XauHistory.Message.protectedContent(row.text)
+        else { return nil }
+        return row.attachment
+    }
+
+    func readFile(_ id: XauHistory.Message.RowID, for route: UUID,
+                  in session: ConversationBookmark) async throws -> Data {
+        guard !Task.isCancelled, !busy, erasing == nil, let engine,
+              let file = fileInfo(id, for: route, in: session), file.available else { throw PairedFailure.refused }
+        busy = true
+        defer { if self.engine === engine { busy = false } }
+        let result = try await files.run { try engine.attachment(file, id: id) }
+        guard !Task.isCancelled, self.engine === engine,
+              fileInfo(id, for: route, in: session) == file else { throw PairedFailure.closed }
+        return result
+    }
 
     var canSendTimed: Bool {
         messageEdit == nil && replySession == nil && canSend &&

@@ -199,6 +199,7 @@ struct PairedSnapshot: Sendable {
             let marked_deleted: Bool?
             let delete_pending: Bool?
             let timed: ConversationTimed?
+            let attachment: ConversationAttachment?
         }
         let phase: Phase
         let confirmation_pending: Bool?
@@ -322,7 +323,8 @@ struct PairedSnapshot: Sendable {
                 quote: row.quote.map { ConversationQuote($0, earlier: earlier) },
                 forwarded: row.forwarded == true,
                 createdAt: XauHistory.Message.creationTime(row.created_at),
-                disconnected: raw.phase == .blocked
+                disconnected: raw.phase == .blocked,
+                attachment: XauHistory.Message.protectedContent(row.text) ? nil : row.attachment
             )
             if (state == .received || message.acceptedOriginal), !XauHistory.Message.protectedContent(row.text) {
                 message.reactions = ConversationReactions(
@@ -479,7 +481,10 @@ final class PairedEngine: Sendable {
     }
 
     private func invoke<Request: Encodable>(_ request: Request, output: inout Data) throws -> Int64 {
-        var input = try JSONEncoder().encode(request)
+        let encoder = JSONEncoder()
+        // A base64 upload can contain millions of slashes.
+        encoder.outputFormatting = .withoutEscapingSlashes
+        var input = try encoder.encode(request)
         defer { input.resetBytes(in: 0..<input.count) }
         let result = input.withUnsafeBytes { (src: UnsafeRawBufferPointer) in
             output.withUnsafeMutableBytes { (dst: UnsafeMutableRawBufferPointer) in
@@ -514,6 +519,23 @@ final class PairedEngine: Sendable {
         // Commands without an output body.
         var bytes = Data(count: 1)
         return try call(request, output: &bytes)
+    }
+
+    func upload(_ file: XauPickedAttachment, caption: String) throws {
+        let request = try ConversationAttachment.upload(file, caption: caption)
+        guard try perform(request) == 0 else { throw PairedFailure.uncertain }
+    }
+
+    func attachment(_ file: ConversationAttachment, id: XauHistory.Message.RowID) throws -> Data {
+        let request = try file.request(for: id)
+        var bytes = Data(count: Int(file.size))
+        do {
+            guard try call(request, output: &bytes) == Int64(file.size) else { throw PairedFailure.invalid }
+            return bytes
+        } catch {
+            bytes.resetBytes(in: 0..<bytes.count)
+            throw error
+        }
     }
 
     // Keep source handles private to the engine. A forward may also

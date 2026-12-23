@@ -2,7 +2,8 @@ import Foundation
 
 extension XauHistory.Message {
     var canReply: Bool {
-        timed == nil && (state == .received || acceptedOriginal) && !markedDeleted && !editPending && !Self.protectedContent(text)
+        attachment == nil && timed == nil && (state == .received || acceptedOriginal)
+            && !markedDeleted && !editPending && !Self.protectedContent(text)
     }
 
     static func creationTime(_ seconds: UInt64?) -> Date? {
@@ -28,7 +29,7 @@ struct ConversationQuote: Sendable {
         guard let bytes = Data(base64Encoded: reference.id), bytes.count == 16,
               let version = reference.version, (0...16).contains(version),
               let row = earlier[Row.RowID(outgoing: reference.outgoing, bytes: bytes)],
-              !row.markedDeleted, row.timed == nil, version <= row.previous.count else {
+              !row.markedDeleted, row.attachment == nil, row.timed == nil, version <= row.previous.count else {
             target = nil
             displayText = "Mensagem indisponível"
             return
