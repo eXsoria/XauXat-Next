@@ -1989,6 +1989,18 @@ final class PairedConversation: NSObject, ObservableObject {
         await mutate(command)
     }
 
+    func acceptAddress(_ approval: AddressApproval, name: String, approved: [String: String],
+                       session: ConversationBookmark) async -> Bool {
+        guard session === bookmark, account == approval.owner, profileSource?.slotID == approval.owner,
+              snapshot == nil, !busy, connected, !isArchived, !isConversationLocked,
+              !incognitoIssue, ProfileName.valid(name), (try? approval.permit.check()) != nil else { return false }
+        var command = pairingProfile(named: name)
+        guard ProfilePublication.authorized(command, approved: approved) else { return false }
+        command["op"] = "address_accept"
+        command["id"] = approval.request
+        return await mutate(command, address: approval)
+    }
+
     func confirm(approved: [String: String]? = nil) async {
         guard snapshot?.phase == .consent, snapshot?.contactRequest == false,
               connected, validName, !busy, !incognitoIssue else { return }
@@ -2150,7 +2162,7 @@ final class PairedConversation: NSObject, ObservableObject {
 
     @discardableResult
     private func mutate(_ command: [String: String], livePermit: ConversationLive.Permit? = nil,
-                        codePermit: ProfilePermit? = nil) async -> Bool {
+                        codePermit: ProfilePermit? = nil, address: AddressApproval? = nil) async -> Bool {
         guard let engine = engine, stage == .ready, !busy, foreground else { return false }
         busy = true
         defer { if self.engine === engine { busy = false } }
@@ -2165,6 +2177,7 @@ final class PairedConversation: NSObject, ObservableObject {
             _ = try await lane.run {
                 try livePermit?.begin()
                 try codePermit?.check()
+                if let address { return try engine.acceptAddress(command, approval: address) }
                 let result = try engine.perform(command)
                 if support { SupportReceipt(engine.identity).remember() }
                 return result
@@ -2207,6 +2220,7 @@ final class PairedConversation: NSObject, ObservableObject {
                 case "timed": notice = "Não foi possível enviar a mensagem temporária. Verifica o tamanho e a duração."
                 case "request_contact": notice = "Este endereço não é compatível. Pede um convite privado de utilização única."
                 case "confirm_contact": notice = "A resposta já não está disponível. Confirma o estado da ligação."
+                case "address_accept": notice = "O pedido já não está disponível. Verifica a lista de pedidos."
                 default: notice = "Confirma o nome e o convite."
                 }
             case .full:
