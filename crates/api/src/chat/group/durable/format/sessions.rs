@@ -6,7 +6,7 @@ use crate::{
     contact::{self, Queue, Router, Wire},
     private_session::{Offer, Session as Ratchet},
 };
-use peers::{Kind, Link, MAX_LINKS, PACKET_BYTES, Sealed, Stage};
+use peers::{CLOSED_BYTES, Kind, Link, MAX_ACTIVE_LINKS, MAX_RECORDS, PACKET_BYTES, Sealed, Stage};
 
 const LINK_BYTES: usize = 4096;
 const INFO_BYTES: usize = 1536;
@@ -31,20 +31,38 @@ fn put_bytes(out: &mut Vec<u8>, bytes: &[u8], limit: usize) -> Result<()> {
 }
 impl Peers {
     pub(super) fn size(&self) -> Result<usize> {
-        if self.links.len() > MAX_LINKS || self.seen.len() > MAX_SEEN {
+        if self.links.len() > MAX_RECORDS
+            || self.active_count() > MAX_ACTIVE_LINKS
+            || self.seen.len() > MAX_SEEN
+        {
             return Err(Failure::Full);
         }
         Ok(4 + self.seen.len() * 32
             + self
                 .links
                 .values()
-                .map(|l| 8192 + l.pending.as_ref().map_or(0, |p| p.bytes.len()))
+                .map(|l| {
+                    if matches!(l.stage, Stage::Closed) {
+                        CLOSED_BYTES
+                    } else {
+                        8192 + l.pending.as_ref().map_or(0, |p| p.bytes.len())
+                    }
+                })
                 .sum::<usize>())
     }
 
     pub(super) fn put(&self, out: &mut Secret, routed: bool) -> Result<()> {
-        put_count(out, self.links.len(), MAX_LINKS)?;
+        put_count(
+            out,
+            self.links.len(),
+            if routed {
+                MAX_RECORDS
+            } else {
+                MAX_ACTIVE_LINKS
+            },
+        )?;
         for (peer, l) in &self.links {
+            let start = out.len();
             out.extend(peer.0);
             out.push(match l.wire {
                 Wire::V7 => 7,
@@ -117,6 +135,9 @@ impl Peers {
                         out.extend(id);
                     }
                 }
+            }
+            if matches!(l.stage, Stage::Closed) && out.len() - start > CLOSED_BYTES {
+                return Err(Failure::Full);
             }
         }
         put_count(out, self.seen.len(), MAX_SEEN)?;
@@ -203,7 +224,14 @@ impl Reader<'_> {
 
     pub(super) fn peers(&mut self, group: &Group, outbox: &Outbox, routed: bool) -> Result<Peers> {
         let mut peers = Peers::default();
-        for _ in 0..self.count(MAX_LINKS)? {
+        let mut queues = BTreeSet::new();
+        let mut active = 0;
+        let limit = if routed {
+            MAX_RECORDS
+        } else {
+            MAX_ACTIVE_LINKS
+        };
+        for _ in 0..self.count(limit)? {
             let peer = MemberId(self.take()?);
             let wire = match self.byte()? {
                 7 => Wire::V7,
@@ -220,13 +248,21 @@ impl Reader<'_> {
                 pending: self.packet()?,
                 route: (routed && self.flag()?).then(|| self.route()).transpose()?,
             };
-            if peers.occupied(&link.local)
-                || link.target.as_ref().is_some_and(|target| {
-                    peers.occupied(target) || peers::same_queue(&link.local, target)
-                })
-                || !link.valid(group, peer, outbox)
-                || peers.links.insert(peer, link).is_some()
-            {
+            if !matches!(link.stage, Stage::Closed) {
+                active += 1;
+                if active > MAX_ACTIVE_LINKS {
+                    return Err(Failure::Full);
+                }
+            }
+            // Check each destination once, including retired queues. Scanning
+            // every preceding link for each record would make reopening a
+            // group quadratic in the number of people who have left it.
+            for queue in std::iter::once(&link.local).chain(link.target.as_ref()) {
+                if !queues.insert((queue.router.fingerprint, queue.sender_id)) {
+                    return Err(Failure::Invalid);
+                }
+            }
+            if !link.valid(group, peer, outbox) || peers.links.insert(peer, link).is_some() {
                 return Err(Failure::Invalid);
             }
         }

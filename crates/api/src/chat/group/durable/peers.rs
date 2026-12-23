@@ -14,7 +14,11 @@ use crate::{
 use std::collections::BTreeMap;
 use storage::Update;
 
-pub(super) const MAX_LINKS: usize = 64;
+pub(super) const MAX_ACTIVE_LINKS: usize = 64;
+// Retired queues retain only their receiving credentials so a repeated
+// terminal delivery can still be acknowledged. One per former member.
+pub(super) const MAX_RECORDS: usize = MAX_MEMBERS - 1;
+pub(super) const CLOSED_BYTES: usize = 512;
 pub(super) const PACKET_BYTES: usize = 15_985;
 pub(super) const JOIN_BYTES: usize = 15_817;
 pub(super) const CONFIRM_BYTES: usize = JOIN_BYTES - 2343;
@@ -180,6 +184,13 @@ pub(super) fn same_queue(a: &Queue, b: &Queue) -> bool {
 }
 
 impl Peers {
+    pub(super) fn active_count(&self) -> usize {
+        self.links
+            .values()
+            .filter(|l| !matches!(l.stage, Stage::Closed))
+            .count()
+    }
+
     pub(super) fn unbound(&self, to: MemberId) -> Result<()> {
         if self.links.contains_key(&to) {
             return Err(Failure::RequiresSession);

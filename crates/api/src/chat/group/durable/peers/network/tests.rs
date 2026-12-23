@@ -40,6 +40,73 @@ fn recipient(seed: u8) -> Recipient {
 fn local(seed: u8) -> LocalQueue {
     LocalQueue::from_recipient(recipient(seed), &known()[0]).unwrap()
 }
+
+#[test]
+fn closed_offers_leave_the_active_session_budget_after_a_restart() {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    let peer = |seed: u8| MemberId(STANDARD.encode([seed; 12]).into_bytes().try_into().unwrap());
+    let dir = Folder::new();
+    let mut group = Group::create(HOST, Rules::default());
+    let admin = peer(150);
+    group
+        .apply(
+            Source::Local,
+            Change::Announce {
+                id: admin,
+                role: Role::Admin,
+            },
+        )
+        .unwrap();
+    group.connected_peer(admin).unwrap();
+    for seed in 1..=129 {
+        group
+            .apply(
+                Source::Local,
+                Change::Announce {
+                    id: peer(seed),
+                    role: Role::Member,
+                },
+            )
+            .unwrap();
+    }
+    let mut a = Thread::create(&dir.0, scope(), cipher(), group).unwrap();
+    for seed in 1..=64 {
+        let id = peer(seed);
+        a.offer_member(id, local(seed), &known(), None).unwrap();
+        let event = crate::chat::encode_id(crate::chat::fresh_id().unwrap()).unwrap();
+        let target = crate::chat::encode_id(MessageId(id.0)).unwrap();
+        let removal = serde_json::json!({"v":"1-8","event":"x.grp.mem.del","msgId":event,"params":{"memberId":target}}).to_string();
+        assert!(matches!(
+            a.receive_authenticated_at(Source::Peer(admin), removal.as_bytes(), &[], 2000),
+            Ok(Committed::Accepted(Received::Removed { .. }))
+        ));
+    }
+    drop(a);
+    let mut a = dir.open(HOST);
+    assert_eq!(a.member_phase(peer(1)).unwrap(), Some(MemberPhase::Closed));
+    assert_eq!(a.read(|s, _| Ok(s.peers.active_count())).unwrap(), 0);
+    assert!(matches!(
+        a.offer_member(peer(65), local(1), &known(), None),
+        Err(Failure::Busy)
+    ));
+    for seed in 65..=128 {
+        a.offer_member(peer(seed), local(seed), &known(), None)
+            .unwrap();
+    }
+    drop(a);
+    let mut a = dir.open(HOST);
+    assert_eq!(a.read(|s, _| Ok(s.peers.active_count())).unwrap(), 64);
+    assert_eq!(a.member_phase(peer(64)).unwrap(), Some(MemberPhase::Closed));
+    assert_eq!(
+        a.member_phase(peer(65)).unwrap(),
+        Some(MemberPhase::Offering)
+    );
+    assert!(matches!(
+        a.offer_member(peer(129), local(129), &known(), None),
+        Err(Failure::Full)
+    ));
+}
+
 struct Folder(PathBuf);
 fn scope() -> Scope {
     Scope {

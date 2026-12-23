@@ -25,6 +25,8 @@ Um perfil anterior à opção de escrita permite publicar a partir de `author` e
 
 ## Transporte SMP gerido pelo motor
 
+Há espaço para 64 ligações simultâneas por grupo. Quando um membro sai ou é removido, a sessão deixa de ocupar um destes lugares. As filas geridas pelo motor conservam apenas os dados de receção necessários para confirmar a repetição de um pacote terminal. Cada registo encerrado ocupa no máximo 512 bytes no ficheiro. O total de registos por grupo é limitado pelos 4 095 outros membros, incluindo antigos membros. Uma fila encerrada continua reservada ao respetivo membro.
+
 O [adaptador de grupos](src/chat/group/durable/peers/network.rs) usa o mesmo [Worker](../transport/src/driver.rs) e a mesma proteção Tor das conversas diretas. A implementação está disponível com a funcionalidade Cargo `direct`, que ativa o transporte SMP com TLS. Não há alterações à ABI das conversas diretas.
 
 1. A plataforma valida o Tor e fornece o diretório local de confiança. Criar uma fila dedicada com `Worker::create_queue`. Passar o resultado a `LocalQueue::from_recipient` e fornecer essa fila a `offer_member` ou `join_member`. A fila, as credenciais e a negociação ficam no mesmo ficheiro cifrado. Não repetir automaticamente um pedido de criação com resultado desconhecido.

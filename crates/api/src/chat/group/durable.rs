@@ -35,7 +35,8 @@ const VERSION_BYTES: usize = 256 * 1024;
 const MAX_VERSIONS: usize = 16;
 // Separate budgets for local visible text, immutable outgoing bodies and
 // their delivery metadata. No traffic in one direction evicts the other.
-pub(crate) const STATE_BYTES: usize = 8 * 1024 * 1024 + VERSION_BYTES + 64 * 1024;
+pub(crate) const STATE_BYTES: usize =
+    8 * 1024 * 1024 + VERSION_BYTES + 64 * 1024 + peers::MAX_RECORDS * peers::CLOSED_BYTES;
 const MAX_ACTIONS: usize = 8;
 type Secret = Zeroizing<Vec<u8>>;
 

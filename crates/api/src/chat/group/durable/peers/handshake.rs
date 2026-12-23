@@ -106,7 +106,7 @@ impl State {
         if self.outbox.attempt(to).is_some() || self.peers.occupied(local) {
             return Err(Failure::Busy);
         }
-        if self.peers.links.len() >= MAX_LINKS {
+        if self.peers.active_count() >= MAX_ACTIVE_LINKS || self.peers.links.len() >= MAX_RECORDS {
             return Err(Failure::Full);
         }
         Ok(())
