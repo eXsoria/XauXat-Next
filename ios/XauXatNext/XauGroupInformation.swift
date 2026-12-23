@@ -45,7 +45,14 @@ struct XauGroupInformation: View {
                         TextField("Pesquisar membros", text: $query)
                     }
                     ForEach(members) { member in
-                        memberRow(member)
+                        if member.isMe {
+                            memberRow(member)
+                        } else {
+                            NavigationLink {
+                                XauGroupMemberInformation(room: id, peer: member.id, account: owner,
+                                                          groups: groups, profile: profile)
+                            } label: { memberRow(member) }
+                        }
                     }
                     if members.isEmpty {
                         Text(query.isEmpty ? "Sem informação dos membros." : "Sem resultados.")
