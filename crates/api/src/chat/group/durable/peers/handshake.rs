@@ -77,16 +77,36 @@ struct MemberInfo {
     profile: Box<RawValue>,
 }
 
-pub(super) fn verify(
-    mode: Mode,
-    answer: bool,
-    peer: MemberId,
-    data: &[u8],
-) -> Result<Option<Profile>> {
+pub(super) struct Verified {
+    profile: Option<Profile>,
+    updates: bool,
+}
+
+impl Verified {
+    pub(super) fn apply(self, state: &mut State, peer: MemberId, managed: bool) {
+        state.session.profiles.introduce(peer, self.profile);
+        if self.updates
+            && managed
+            && let Some(publication) = &mut state.publication
+        {
+            publication.0.entry(peer).or_insert(None);
+        }
+    }
+}
+
+pub(super) fn verify(mode: Mode, answer: bool, peer: MemberId, data: &[u8]) -> Result<Verified> {
     let bad = |_| Failure::RejectedPacket;
     let json = Body::Info.decode(data).map_err(bad)?;
     let env: Envelope = object(&json).map_err(bad)?;
     version(&env.v).map_err(bad)?;
+    // The authenticated chat envelope advertises support for x.info in
+    // groups from v7 onwards. Agent and SMP versions are unrelated.
+    let updates = env
+        .v
+        .rsplit('-')
+        .next()
+        .and_then(|v| v.parse::<u16>().ok())
+        .is_some_and(|max| max >= 7);
     let params = env.params.get().as_bytes();
     let matches = match (mode, answer, env.event.as_str()) {
         (Mode::Invite, false, "x.grp.acpt") => {
@@ -97,14 +117,18 @@ pub(super) fn verify(
         (Mode::Introduction, _, "x.grp.mem.info") => {
             let value: MemberInfo = object(params).map_err(bad)?;
             if member_id(&value.member_id) == Ok(peer) {
-                return Profile::read(&value.profile).map_err(|_| Failure::RejectedPacket);
+                let profile = Profile::read(&value.profile).map_err(|_| Failure::RejectedPacket)?;
+                return Ok(Verified { profile, updates });
             }
             false
         }
         _ => false,
     };
     if matches {
-        Ok(None)
+        Ok(Verified {
+            profile: None,
+            updates,
+        })
     } else {
         Err(Failure::RejectedPacket)
     }

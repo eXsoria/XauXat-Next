@@ -1,6 +1,7 @@
 //! Versioned local format, decoded only after file authentication.
 mod directory;
 mod outgoing;
+mod publication;
 mod sessions;
 use super::*;
 use crate::chat::encode_id;
@@ -15,7 +16,8 @@ const VERSION4: &[u8] = b"XGR4";
 const MAGIC: &[u8] = b"XGR5";
 const ROUTED: &[u8] = b"XGR6";
 const PROFILED: &[u8] = b"XGR7";
-pub(super) const PROFILE_BYTES: usize = directory::LIMIT;
+const PUBLISHING: &[u8] = b"XGR8";
+pub(super) const PROFILE_BYTES: usize = directory::LIMIT + publication::LIMIT + 1;
 const NO_DIRECT: u8 = 255;
 const ROLE_BYTES: usize = 512;
 
@@ -290,7 +292,11 @@ impl State {
         ));
         let routed = self.peers.links.values().any(|link| link.route.is_some());
         let profiled = !self.session.profiles.is_empty();
-        if profiled {
+        if self.publication.is_some() {
+            out.extend(PUBLISHING);
+            out.push(u8::from(routed));
+            out.push(u8::from(profiled));
+        } else if profiled {
             out.extend(PROFILED);
             out.push(u8::from(routed));
         } else {
@@ -362,8 +368,16 @@ impl State {
         }
         self.outbox.put(&mut out)?;
         self.peers.put(&mut out, routed)?;
-        if out.len() + 4 > CORE_BYTES + usize::from(profiled) {
+        let flags = if self.publication.is_some() {
+            2
+        } else {
+            usize::from(profiled)
+        };
+        if out.len() + 4 > CORE_BYTES + flags {
             return Err(Failure::Full);
+        }
+        if let Some(publication) = &self.publication {
+            publication.put(&mut out)?;
         }
         if profiled {
             self.session.profiles.put(&mut out)?;
@@ -375,8 +389,11 @@ impl State {
         if bytes.len() > STATE_BYTES - 4 {
             return Err(Failure::Invalid);
         }
-        let profiled = bytes.starts_with(PROFILED);
-        let (legacy, mut data) = if let Some(d) = bytes.strip_prefix(PROFILED) {
+        let publishing = bytes.starts_with(PUBLISHING);
+        let (legacy, mut data) = if let Some(d) = bytes
+            .strip_prefix(PUBLISHING)
+            .or_else(|| bytes.strip_prefix(PROFILED))
+        {
             (false, Reader(d))
         } else if let Some(d) = bytes.strip_prefix(LEGACY) {
             (true, Reader(d))
@@ -392,10 +409,15 @@ impl State {
                 Reader(bytes.strip_prefix(MAGIC).ok_or(Failure::Invalid)?),
             )
         };
-        let routed = if profiled {
+        let routed = if publishing || bytes.starts_with(PROFILED) {
             data.flag()?
         } else {
             bytes.starts_with(ROUTED)
+        };
+        let profiled = if publishing {
+            data.flag()?
+        } else {
+            bytes.starts_with(PROFILED)
         };
         let mut state = State::new(data.roster(local, legacy)?);
         let roster = &state.session.roster;
@@ -424,7 +446,11 @@ impl State {
         }
         let mut used = BTreeSet::new();
         let mut version_bytes = 0;
-        let current = profiled || routed || bytes.starts_with(MAGIC) || bytes.starts_with(VERSION4);
+        let current = publishing
+            || profiled
+            || routed
+            || bytes.starts_with(MAGIC)
+            || bytes.starts_with(VERSION4);
         let mut local_count = 0;
         let mut local_bytes = 0;
         let count = data.count(2 * delivery::LIMIT)?;
@@ -523,16 +549,23 @@ impl State {
             state.pending_role = Some(pending);
         }
         if current {
-            state.outbox = data.outbox(roster, &state.rows)?;
+            state.outbox = data.outbox(roster, &state.rows, publishing)?;
         }
-        if profiled || routed || bytes.starts_with(MAGIC) {
+        if publishing || profiled || routed || bytes.starts_with(MAGIC) {
             state.peers = data.peers(roster, &state.outbox, routed)?;
         }
-        if bytes.len() - data.0.len() + 4 > CORE_BYTES + usize::from(profiled) {
+        let flags = if publishing { 2 } else { usize::from(profiled) };
+        if bytes.len() - data.0.len() + 4 > CORE_BYTES + flags {
             return Err(Failure::Invalid);
+        }
+        if publishing {
+            state.publication = Some(data.publication(&state.peers)?);
         }
         if profiled {
             state.session.profiles = data.profiles(roster)?;
+        }
+        if let Some(publication) = &state.publication {
+            publication.check(&state)?;
         }
         if !data.0.is_empty() {
             return Err(Failure::Invalid);

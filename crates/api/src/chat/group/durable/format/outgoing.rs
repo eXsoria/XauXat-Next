@@ -29,6 +29,10 @@ impl Outbox {
             out.extend(event.id.0);
             match event.kind {
                 Kind::Post => out.push(0),
+                Kind::Profile(post) => {
+                    out.push(4);
+                    out.extend(post.0);
+                }
                 Kind::Edit(target) | Kind::Delete(target) => {
                     out.push(if matches!(event.kind, Kind::Edit(_)) {
                         2
@@ -73,7 +77,12 @@ impl Outbox {
 }
 
 impl Reader<'_> {
-    pub(super) fn outbox(&mut self, group: &Group, rows: &[Record]) -> Result<Outbox> {
+    pub(super) fn outbox(
+        &mut self,
+        group: &Group,
+        rows: &[Record],
+        publishing: bool,
+    ) -> Result<Outbox> {
         let mut ids = BTreeSet::new();
         let mut in_flight = BTreeSet::new();
         let mut pending_text = BTreeSet::new();
@@ -87,6 +96,7 @@ impl Reader<'_> {
             }
             let kind = match self.byte()? {
                 0 => Kind::Post,
+                4 if publishing => Kind::Profile(MessageId(self.take()?)),
                 2 => Kind::Edit(MessageId(self.take()?)),
                 3 => Kind::Delete(MessageId(self.take()?)),
                 1 => {
@@ -125,7 +135,7 @@ impl Reader<'_> {
                 if to == group.local_id() || group.member(to).is_none() {
                     return Err(Failure::Invalid);
                 }
-                let text = matches!(kind, Kind::Post | Kind::Edit(_));
+                let text = matches!(kind, Kind::Post | Kind::Edit(_) | Kind::Profile(_));
                 if (slot.live() && !current(group, to))
                     || (matches!(slot, Slot::InFlight(_))
                         && (!in_flight.insert(to) || (text && pending_text.contains(&to))))
@@ -223,7 +233,7 @@ fn check_posts(events: &[Event], rows: &[Record]) -> Result<()> {
                     item.deleted = true;
                 }
             }
-            Kind::Role { .. } => {}
+            Kind::Role { .. } | Kind::Profile(_) => {}
         }
     }
     if local.next().is_some() {
