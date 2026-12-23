@@ -3,6 +3,7 @@
 //! A complete description is not authority to fetch anything. Obtain a fresh
 //! plan under the current local XFTP policy before each transfer or resume.
 mod description;
+mod privacy;
 mod wire;
 
 use super::{MessageId, TextError, fresh_id};
@@ -14,6 +15,10 @@ use zeroize::Zeroizing;
 #[cfg(feature = "direct")]
 pub(crate) use description::check_directory;
 pub use description::{Chunk, Description, Plan, Redirect, Replica};
+pub use privacy::Mode;
+#[cfg(feature = "direct")]
+pub(crate) use privacy::PhotoKey;
+pub(crate) use privacy::Single;
 pub use wire::Packet;
 pub(crate) use wire::is_attachment;
 
@@ -62,6 +67,7 @@ pub struct Offer {
     pub caption: String,
     preview: Option<Zeroizing<String>>,
     duration: Option<u32>,
+    single: Option<Single>,
 }
 
 impl Offer {
@@ -92,6 +98,13 @@ impl Offer {
     }
 
     pub fn kind(&self) -> &'static str {
+        if let Some(single) = &self.single {
+            return if single.mode == Mode::ListenOnce {
+                "voice"
+            } else {
+                "image"
+            };
+        }
         match (self.preview.is_some(), self.duration.is_some()) {
             (false, false) => "file",
             (true, false) => "image",
@@ -101,6 +114,9 @@ impl Offer {
     }
 
     pub fn preview(&self) -> Option<&str> {
+        if self.single.is_some() {
+            return None;
+        }
         self.preview.as_ref().map(|s| s.as_str())
     }
 
@@ -118,28 +134,36 @@ impl Offer {
             caption: caption.to_owned(),
             preview: preview.map(|s| Zeroizing::new(s.to_owned())),
             duration,
+            single: None,
         };
         offer.invitation()?;
         Ok(offer)
     }
 
     fn validate(&self) -> Result<()> {
-        if self.protected() {
+        if self.unsupported() {
             return Err(Error::Unsupported);
         }
         self.validate_shape()
     }
 
-    // Build 370 signals listen-once on the file name. Code locks use the
-    // caption, including when a protected audio/video has duration zero.
-    // Never downgrade either variant to an ordinary downloadable file.
-    pub(crate) fn protected(&self) -> bool {
-        self.name.starts_with("xauxat-voice-once-")
+    // Code locks and mislabelled single-use files cannot be opened through
+    // either the ordinary or the single-use path.
+    pub(crate) fn unsupported(&self) -> bool {
+        (self.reserved() && self.single.is_none())
             || self.caption.contains("xauxat-code-lock-file:v1:")
             || self.caption.contains("xauxat-code-lock:v1:")
     }
 
     fn validate_shape(&self) -> Result<()> {
+        if let Some(single) = &self.single
+            && ((single.mode == Mode::ListenOnce) != self.duration.is_some()
+                || (single.mode != Mode::ViewOnce && single.allow_save)
+                || (single.photo.is_some() && self.size <= 16)
+                || (single.photo.is_some() && self.reserved()))
+        {
+            return Err(Error::Invalid);
+        }
         // The 370 video picker truncates fractional seconds. Zero is a
         // valid duration for a sub-second clip, never for a voice note.
         if self.preview.is_none() && self.duration.is_some_and(|s| !(1..=300).contains(&s)) {
@@ -182,10 +206,13 @@ pub struct Incoming {
 
 impl Incoming {
     pub fn open_authenticated(scope: Scope, body: &[u8]) -> Result<Self> {
-        Ok(Self {
-            scope,
-            transfer: Transfer::open(body)?,
-        })
+        let transfer = Transfer::open(body)?;
+        // The standalone codec has no durable access counter. Only the
+        // authenticated contact journal can admit a single-use transfer.
+        if transfer.offer.single().is_some() {
+            return Err(Error::Unsupported);
+        }
+        Ok(Self { scope, transfer })
     }
 
     pub fn offer(&self) -> &Offer {
@@ -222,7 +249,7 @@ pub(crate) struct Transfer {
 impl Transfer {
     pub(crate) fn open(body: &[u8]) -> Result<Self> {
         let transfer = Self::restore(body)?;
-        if transfer.offer.protected() {
+        if transfer.offer.unsupported() {
             return Err(Error::Unsupported);
         }
         Ok(transfer)
@@ -311,7 +338,7 @@ impl Transfer {
 
     /// The directory is local, enabled for XFTP and never taken from a message.
     pub fn plan(&self, directory: &[KnownRouter<'_>]) -> Result<Plan> {
-        if self.offer.protected() {
+        if self.offer.unsupported() {
             return Err(Error::Unsupported);
         }
         match self.state {

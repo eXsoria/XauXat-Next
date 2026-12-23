@@ -27,6 +27,8 @@ A opção Cargo `direct` liga a ABI v3 ao ficheiro de conversa, às filas SMP v4
 | enqueue | text | Guarda o texto localmente no estado ativo |
 | attach | name, kind, caption, data, preview e duration conforme o tipo | Carrega um anexo e guarda os eventos para flush |
 | attachment | id, direction | Devolve os bytes do ficheiro após autenticação |
+| prepare_attachment | id, direction, mode | Verifica e guarda a cópia cifrada de uso único, sem expor bytes |
+| open_attachment | id, direction, mode | Regista a abertura única e devolve os bytes preparados |
 | reply | id, direction, expected, text | Responde ao alvo local na direção `sent` ou `received`, após confirmar o texto selecionado |
 | forward | source, id, direction, expected | Guarda uma cópia do texto escolhido na sessão de destino da mesma conta |
 | edit | id, expected, text | Substitui o texto enviado apenas se a versão local ainda corresponder a `expected` |
@@ -99,6 +101,22 @@ A aplicação pode incluir `xftp` na configuração de `xau_v3_new`. A ausência
 - Executar ambos os pedidos num worker. O limite habitual de 128 KiB para JSON aumenta apenas em `attach`, pelo tamanho em Base64 de 8 MiB. Codificar sem escapar as barras. `name` é o nome visível, até 255 bytes UTF-8. `caption` pode ser vazia. `data` contém entre 1 byte e 8 MiB em Base64 padrão com preenchimento. Enviar a miniatura como data URI de até 6 KiB de imagem. A legenda, o nome, a pré-visualização e o restante envelope têm de caber em 13 380 bytes. Após o retorno 0, atualizar a conversa e executar `flush` até escoar a fila.
 - O campo opcional `row.attachment` inclui `name`, `size`, `kind`, `ready`, `cancelled` e os campos de miniatura e duração conforme a tabela. Validar dimensões antes de apresentar a miniatura. `ready` indica que a descrição chegou por inteiro. O motor só usa a rede por pedido explícito. Para abrir, indicar `id` e `direction` (`sent` ou `received`) da mesma linha e reservar `size` bytes de saída. O retorno positivo indica a quantidade de bytes binários copiados. O envio de voz e vídeo verifica a marca inicial `ftyp`. Cabe ao leitor da plataforma validar as faixas e a duração efetiva antes de reproduzir. Gerar um caminho seguro para exportar.
 - As cópias locais cifradas continuam acessíveis mesmo após bloqueio do contacto ou desativação do XFTP. A abertura de uma cópia em falta requer o contacto ativo e a política atual. Ao apagar a linha, o motor remove a chave da cópia local e limpa o ficheiro cifrado. Ver [XFTP](../../docs/XFTP.md) para os limites do protótipo.
+
+### Visualização e audição únicas
+
+Em `attach`, declarar `mode` apenas para uma modalidade de uso único. Omitir sempre `preview`. O motor escolhe o nome transmitido e envia um marcador neutro para a imagem. As fotografias protegidas admitem até 8 MiB menos 16 bytes, pois o ficheiro exterior inclui o autenticador do formato 370.
+
+| `kind` | `mode` | `allow_save` | Gesto para revelar |
+| --- | --- | --- | --- |
+| `image` | `view_once` | Opcional, falso por omissão | Abrir a fotografia |
+| `image` | `press_to_view` | Falso | Manter premido |
+| `voice` | `listen_once` | Falso | Iniciar reprodução |
+
+O objeto `row.attachment` inclui `mode`, `allow_save`, `prepared` e `open_count` apenas nestas modalidades. `size` indica o tamanho dos bytes que o leitor vai receber. Não há miniatura. Mostrar apenas o estado em envios próprios, após cancelamento e quando `open_count` vale 1. O pedido normal `attachment` recusa todos estes anexos.
+
+1. Por escolha explícita do destinatário, chamar `prepare_attachment` com `direction=received`, `id` e `mode` da linha. O retorno 0 indica que a cópia local foi verificada e cifrada. Esta operação não consome a abertura. Atualizar o histórico.
+2. No gesto de revelação, confirmar que a sessão e a linha continuam ativas e executar `open_attachment` com os mesmos campos e um buffer de `size` bytes. A operação é local. O motor persiste o consumo antes de devolver os bytes. Um buffer curto ou falha de leitura mantém a abertura disponível. Em resultado incerto, reabrir a conversa e consultar `open_count` antes de qualquer ação.
+3. Apresentar os bytes apenas durante a visualização ou reprodução autorizada. Limpar a apresentação ao fechar, trancar, mudar de conta ou passar a segundo plano. No modo de pressão, limpar também quando o dedo se levantar, inclusive se a resposta tiver chegado tarde. Só permitir guardar na visualização em curso se `mode=view_once` e `allow_save=true`. A permissão não autoriza uma segunda leitura.
 
 ## Reencaminhar texto direto
 

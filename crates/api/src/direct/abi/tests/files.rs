@@ -20,6 +20,142 @@ fn cache(folder: &Folder) -> Option<PathBuf> {
 }
 
 #[test]
+fn single_media_requires_an_explicit_durable_one_use_open() {
+    use crate::chat::xftp::{Mode, Transfer};
+    // A real 370 sender may put a recognizable thumbnail in its offer.
+    // Reading or re-encoding the offer must not publish that thumbnail.
+    let thumb = "data:image/jpg;base64,/9j/4P/Z";
+    let mut legacy = json!({"v":"9-22","event":"x.msg.new","msgId":URL_SAFE.encode([1;12]),
+        "params":{"content":{"type":"xauxat.image","text":"One-time photo - open with XauXat",
+            "caption":"x","image":thumb,"xauxat":{"version":1,"viewOnce":true,"allowSave":false,
+            "fileCrypto":{"fileKey":URL_SAFE.encode([241;32]),"fileNonce":URL_SAFE.encode([255;24])}}},
+            "file":{"fileName":"photo.xauxat","fileSize":42,"fileDescr":{"fileDescrText":"",
+            "fileDescrPartNo":0,"fileDescrComplete":false}}}});
+    let parse = |v: &serde_json::Value| Transfer::open(&serde_json::to_vec(v).unwrap());
+    let incoming = parse(&legacy).unwrap();
+    assert!(incoming.offer().preview().is_none() && incoming.offer().display_size() == 26);
+    let safe = incoming.offer().invitation().unwrap();
+    let safe: serde_json::Value = serde_json::from_slice(safe.plaintext()).unwrap();
+    assert!(
+        safe["params"]["content"]["image"] != thumb
+            && safe["params"]["content"]["type"] == "xauxat.image"
+    );
+    legacy["params"]["content"]["xauxat"]["viewOnce"] = json!(false);
+    assert!(parse(&legacy).is_err());
+    legacy["params"]["content"] = json!({"type":"image","text":"","image":thumb});
+    legacy["params"]["file"]["fileName"] = json!("XauXat-otv-ns-photo.jpg");
+    let old = parse(&legacy).unwrap();
+    assert!(old.offer().preview().is_none() && !old.offer().single().unwrap().allow_save);
+
+    let (_handles, a, b, h, k) = pair();
+    assert_eq!(xau_v3_close(h), 0);
+    assert_eq!(xau_v3_close(k), 0);
+    let mut profile: serde_json::Value = serde_json::from_slice(&config()).unwrap();
+    let mut op = entry('c', 3);
+    op["port"] = json!(443);
+    profile["xftp"] = json!([op]);
+    let cfg = serde_json::to_vec(&profile).unwrap();
+    let h = a.open(1, &cfg);
+    let mut k = b.open(2, &cfg);
+    let sender = client(h).unwrap();
+    let mut net = Broker {
+        chunks: Default::default(),
+        recipient: &b,
+        corrupt: false,
+        fail_put: false,
+    };
+    let photo = b"\xff\xd8\xffsynthetic\xff\xd9".as_slice();
+    let audio = b"\0\0\0\x10ftypM4A \0\0\0\0".as_slice();
+    let bad = json!({"op":"attach","name":"pic.jpg","kind":"image","mode":"press_to_view",
+        "allow_save":true,"caption":"x","data":STANDARD.encode(photo)});
+    assert_eq!(call(h, bad, &mut []), INVALID);
+    for (mode, save, bytes) in [
+        (Mode::ViewOnce, true, photo),
+        (Mode::PressToView, false, photo),
+        (Mode::ListenOnce, false, audio),
+    ] {
+        let receiver = client(k).unwrap();
+        let mut upload = json!({"op":"attach","name":"local","kind":"image","caption":"x",
+            "mode":mode,"allow_save":save,"data":STANDARD.encode(bytes)});
+        if mode == Mode::ListenOnce {
+            upload["kind"] = json!("voice");
+            upload["duration"] = json!(4);
+        }
+        let Operation::Attach(offer) = serde_json::from_value(upload).unwrap() else {
+            unreachable!()
+        };
+        sender.upload(offer, &mut net).unwrap();
+        assert!(cache(&a).is_none());
+        for _ in 0..2 {
+            let packet = sender
+                .db(|t| t.next_packet().map_err(store))
+                .unwrap()
+                .unwrap();
+            receiver.db(|t| t.receive(&packet).map_err(store)).unwrap();
+            sender.db(|t| t.accepted(&packet).map_err(store)).unwrap();
+        }
+        let row = &snapshot(k)["rows"][0];
+        let projected = &row["attachment"];
+        assert!(
+            projected["mode"] == json!(mode)
+                && projected["allow_save"] == save
+                && projected["size"] == bytes.len()
+                && projected["open_count"] == 0
+                && projected["prepared"] == false
+                && projected.get("preview").is_none()
+        );
+        let id = target_id(row["id"].as_str().unwrap().to_owned()).unwrap();
+        let normal = json!({"op":"attachment","direction":"received","id":row["id"]});
+        let prepare =
+            json!({"op":"prepare_attachment","direction":"received","id":row["id"],"mode":mode});
+        let open =
+            json!({"op":"open_attachment","direction":"received","id":row["id"],"mode":mode});
+        let mut out = vec![7; bytes.len()];
+        assert!(call(k, normal.clone(), &mut out) < 0 && call(k, open.clone(), &mut out) < 0);
+        receiver.prepare_single(id, mode, &mut net).unwrap();
+        assert!(cache(&b).is_some() && net.chunks.is_empty());
+        assert_eq!(xau_v3_close(k), 0);
+        k = b.open(2, &cfg);
+        assert_eq!(call(k, prepare.clone(), &mut []), 0);
+        assert!(call(k, normal, &mut out) < 0 && call(k, open.clone(), &mut [0; 1]) < 0);
+        fs::create_dir(b.0.join("pending")).unwrap();
+        assert_eq!(call(k, open.clone(), &mut out), STORAGE);
+        fs::remove_dir(b.0.join("pending")).unwrap();
+        assert!(
+            out.iter().all(|v| *v == 7) && snapshot(k)["rows"][0]["attachment"]["prepared"] == true
+        );
+        let reveal = || {
+            let mut out = vec![7; bytes.len()];
+            let n = call(k, open.clone(), &mut out);
+            if n > 0 {
+                assert!(out == bytes);
+            } else {
+                assert!(out.iter().all(|v| *v == 7));
+            }
+            n
+        };
+        let mut results = std::thread::scope(|s| {
+            let a = s.spawn(reveal);
+            let b = s.spawn(reveal);
+            [a.join().unwrap(), b.join().unwrap()]
+        });
+        results.sort_unstable();
+        assert_eq!(results, [REJECTED, bytes.len() as i64]);
+        assert!(cache(&b).is_none());
+        assert_eq!(xau_v3_close(k), 0);
+        k = b.open(2, &cfg);
+        assert_eq!(snapshot(k)["rows"][0]["attachment"]["open_count"], 1);
+        assert!(call(k, open, &mut out) < 0 && call(k, prepare, &mut []) < 0);
+        for (handle, direction) in [(h, "sent"), (k, "received")] {
+            let erase = json!({"op":"erase","direction":direction,"id":row["id"],"expected":"x"});
+            assert_eq!(call(handle, erase, &mut []), 0);
+        }
+    }
+    assert_eq!(xau_v3_close(h), 0);
+    assert_eq!(xau_v3_close(k), 0);
+}
+
+#[test]
 fn voice_and_video_use_build_370_fields_and_never_expose_protected_variants() {
     use crate::chat::xftp::Incoming;
     let (_handles, a, b, h, k) = pair();

@@ -2,6 +2,7 @@
 //! recipient description. File bytes move over the independent XFTP channel.
 mod cache;
 mod network;
+mod single;
 
 use super::{
     ABSENT, Client, Deserialize, Failure, HistoryCipher, INVALID, KnownRouter, NETWORK, Operator,
@@ -11,7 +12,7 @@ use super::{
 use crate::{
     chat::{
         ContactPhoto,
-        xftp::{Chunk, Description, Offer, Plan, Replica},
+        xftp::{Chunk, Description, Mode, Offer, Plan, Replica},
     },
     contact::durable::LocalFile,
     delivery::MessageId,
@@ -46,6 +47,9 @@ pub(super) struct Attach {
     data: String,
     preview: Option<String>,
     duration: Option<u32>,
+    #[serde(default, deserialize_with = "single::read_mode")]
+    mode: Option<Mode>,
+    allow_save: Option<bool>,
 }
 
 impl Drop for Attach {
@@ -79,6 +83,12 @@ impl Attach {
         // Native iOS recordings use M4A. The picker supplies MP4 or MOV.
         // Playback still requires the platform decoder to verify the tracks.
         if self.duration.is_some() && (bytes.len() < 16 || &bytes[4..8] != b"ftyp") {
+            return Err(INVALID);
+        }
+        if let Some(mode) = self.mode {
+            return self.prepare_once(mode, bytes);
+        }
+        if self.allow_save.is_some() {
             return Err(INVALID);
         }
         let offer = match (&self.kind, self.preview.as_deref(), self.duration) {
@@ -264,7 +274,7 @@ fn fetch<'a>(
     }
     let data = file::open(
         &file.name,
-        file.size,
+        file.wire_size,
         &description.digest,
         &description.key,
         &description.nonce,

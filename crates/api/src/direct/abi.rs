@@ -254,6 +254,23 @@ struct ReadTarget {
     direction: Direction,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SingleTarget {
+    id: String,
+    direction: Direction,
+    mode: crate::chat::xftp::Mode,
+}
+
+impl SingleTarget {
+    fn incoming(self) -> Result<(crate::delivery::MessageId, crate::chat::xftp::Mode)> {
+        if !matches!(self.direction, Direction::Received) {
+            return Err(REJECTED);
+        }
+        Ok((target_id(self.id)?, self.mode))
+    }
+}
+
 #[derive(Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
 enum Sharing {
@@ -327,6 +344,10 @@ enum Operation {
     Enqueue(Enqueue),
     Attach(attachment::Attach),
     Attachment(ReadTarget),
+    #[serde(rename = "prepare_attachment")]
+    PrepareAttachment(SingleTarget),
+    #[serde(rename = "open_attachment")]
+    OpenAttachment(SingleTarget),
     Timed(Timed),
     #[serde(rename = "open_timed")]
     OpenTimed(ReadTarget),
@@ -453,6 +474,10 @@ pub unsafe extern "C" fn xau_v3_call(
                 c.db(|t| t.enqueue(&text).map(|_| ()).map_err(store))?
             }
             Operation::Attach(request) => c.attach(request)?,
+            Operation::PrepareAttachment(target) => {
+                let (id, mode) = target.incoming()?;
+                c.prepare_attachment(id, mode)?;
+            }
             Operation::Timed(Timed { text, ttl }) => {
                 if ttl.starts_with('0') || !ttl.bytes().all(|b| b.is_ascii_digit()) {
                     return Err(INVALID);
@@ -530,6 +555,7 @@ pub unsafe extern "C" fn xau_v3_call(
             | Operation::SnapshotSized
             | Operation::SecurityCode(_)
             | Operation::Attachment(_)
+            | Operation::OpenAttachment(_)
             | Operation::Reveal { .. }
             | Operation::OpenTimed(_)) => {
                 let sized = matches!(read, Operation::SnapshotSized);
@@ -538,6 +564,9 @@ pub unsafe extern "C" fn xau_v3_call(
                 };
                 let bytes = if let Operation::Attachment(ReadTarget { id, direction }) = read {
                     c.attachment(matches!(direction, Direction::Sent), target_id(id)?, fits)?
+                } else if let Operation::OpenAttachment(target) = read {
+                    let (id, mode) = target.incoming()?;
+                    c.open_attachment(id, mode, fits)?
                 } else if let Operation::OpenTimed(ReadTarget { id, direction }) = read {
                     #[derive(serde::Serialize)]
                     struct View<'a> {
