@@ -241,6 +241,30 @@ Enviar o texto exato de `row.text` em `expected`. Cada participante pode manter 
 
 O evento [`x.msg.react` da 370](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/src/Simplex/Chat/Protocol.hs#L1502) identifica a mensagem pelo autor original e pelo identificador partilhado. A ligação autenticada determina quem reagiu. O pacote não contém o texto selecionado. Se a reação chegar antes da mensagem por uma ligação diferente, o motor conserva até 256 combinações de mensagem e participante em espera. O [ensaio local de três clientes](src/chat/group/durable/peers/network/tests/invitations/reactions.rs) cobre a ordem de chegada, a retoma de um pacote selado, a remoção, as permissões e a moderação com envio pendente.
 
+### Denunciar uma mensagem aos moderadores
+
+Tal como no [editor de denúncias da 370](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/apps/ios/Shared/Views/Chat/ChatView.swift#L3186-L3320), um membro ou observador pode denunciar uma mensagem recebida no grupo comum. O editor do comentário é separado do rascunho do grupo. Pedir confirmação explícita, explicando que quem modera verá o perfil de grupo, a mensagem, o motivo e o comentário. As denúncias dos membros nunca seguem para o apoio do XauXat.
+
+No `group_snapshot`, usar `rows[].can_report` para selecionar texto recebido, disponível e sem proteção por código. Excluir anexos e grupos com as preferências `reports` ou `support` desativadas. Se o autor já for moderador, administrador ou dono, `report_to_support` permite oferecer a conversa separada com o apoio, sem transferir conteúdo. Se o autor for promovido entretanto, descartar a seleção e reler o estado em vez de redirecionar o comentário.
+
+| Pedido no catálogo | Resultado |
+|---|---|
+| `{"op":"group_report","id":"G","row":"L","expected":"texto original","reason":"spam","comment":""}` | Confere o texto exato e os papéis no grupo. Aceita `spam`, `content`, `community`, `profile` ou `other`. Comentário até 1 024 bytes UTF-8, com conteúdo obrigatório para `other`. Zero confirma a gravação local. Executar `group_flush` para entregar. |
+| `{"op":"group_reports","id":"G"}` | Lê apenas as denúncias próprias e as recebidas enquanto moderador, administrador ou dono com essa permissão atual. O histórico e a prévia do grupo excluem estes registos. |
+| `{"op":"group_archive_report","id":"G","report":"R"}` | Arquiva a denúncia escolhida neste dispositivo, sem modificar a mensagem citada nem informar os outros moderadores. |
+
+Exemplo abreviado de uma resposta a `group_reports`, com identificadores locais opacos representados por letras.
+
+```json
+{"reports":[{"id":"R","row":"L","name":"Ana","author_name":"Eva","outgoing":false,"reason":"spam","comment":"","text":"texto original","time_ms":1710000000000,"state":null,"archived":false}]}
+```
+
+O nome de grupo de quem denuncia é `name`. O estado de envio usa os mesmos valores das mensagens normais. Os nomes, a hora e o estado podem ser nulos. O motor só mostra `row`, `author_name` e `text` quando a revisão coincide com a mensagem autenticada desse autor no grupo. Enquanto faltar o original ou se tiver sido alterado ou apagado, os três campos são nulos. Para moderar, reler a linha original, verificar `can_moderate` e confirmar `group_message` com `action="moderate"`. Arquivar é uma decisão separada.
+
+O [evento da 370](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/src/Simplex/Chat/Library/Commands.hs#L750-L755) é `x.msg.new` com conteúdo `report`, citação e âmbito do membro que denuncia. O motor congela os destinatários autorizados e revalida o papel antes de cada entrega. Uma despromoção retira esse destinatário. A promoção do autor ou a alteração da mensagem cancela envios pendentes. Não há revogação de cópias já entregues. A secção opcional `RP1` do ficheiro cifrado guarda no máximo 256 denúncias por grupo, incluindo arquivadas. A referência guarda o resumo da revisão, sem segunda cópia do texto depois de concluído o envio.
+
+O [cenário com três membros Next](src/chat/group/durable/peers/network/tests/invitations/reports.rs) verifica o papel de observador, a entrega após reabrir, a receção antes do original, o arquivo local, a promoção do autor e a moderação. A [seleção de moderadores da 370](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/src/Simplex/Chat/Library/Internal.hs#L1812-L1839) exige [chat v12](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/src/Simplex/Chat/Protocol.hs#L141-L143). O Next continua a anunciar até v8. A 370 pode por isso excluir moderadores Next. A negociação mista, o arquivo para todos os moderadores, anexos e a conversa geral de apoio entre membros continuam fora desta etapa.
+
 ### Alterar uma mensagem do grupo
 
 `group_message` recebe o identificador do grupo em `id`, a chave visível em `row`, o texto visível em `expected` e uma ação em `action`. A chave depende do grupo, do autor e da mensagem. As alterações recusam seleções antigas. O motor volta a verificar a autoria, a permissão e a janela de 24 horas para as ações sobre a própria publicação.

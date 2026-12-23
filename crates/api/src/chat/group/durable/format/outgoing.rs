@@ -54,6 +54,10 @@ impl Outbox {
                 Kind::Departure(Departure::Leave) => out.push(8),
                 Kind::Departure(Departure::Close) => out.push(9),
                 Kind::Policy => out.push(11),
+                Kind::Report(author) => {
+                    out.push(15);
+                    out.extend(author.0);
+                }
                 Kind::Reaction(position) => {
                     out.push(13);
                     put_count(out, position, 2 * delivery::LIMIT)?;
@@ -159,6 +163,7 @@ impl Reader<'_> {
                 13 if publishing => Kind::Reaction(self.count(rows.len())?),
                 4 if publishing => Kind::Profile(MessageId(self.take()?)),
                 14 if publishing => Kind::FilePart(MessageId(self.take()?)),
+                15 if publishing => Kind::Report(MemberId(self.take()?)),
                 2 => Kind::Edit(MessageId(self.take()?)),
                 3 => Kind::Delete(MessageId(self.take()?)),
                 1 => {
@@ -206,7 +211,7 @@ impl Reader<'_> {
                     kind,
                     Kind::Post { .. } | Kind::Edit(_) | Kind::Profile(_) | Kind::FilePart(_)
                 );
-                if (slot.live() && !current(group, to))
+                if (slot.live() && (!current(group, to) || !kind.permits(group, to)))
                     || (matches!(slot, Slot::InFlight(_))
                         && (!in_flight.insert(to) || (text && pending_text.contains(&to))))
                 {
@@ -371,6 +376,7 @@ fn check_posts(events: &[Event], rows: &[Record], actor: MemberId) -> Result<()>
                 }
             }
             Kind::Role { .. }
+            | Kind::Report(_)
             | Kind::Reaction(_)
             | Kind::Policy
             | Kind::Profile(_)

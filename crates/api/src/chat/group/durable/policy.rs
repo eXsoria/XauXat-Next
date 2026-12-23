@@ -28,6 +28,12 @@ impl Profile {
             if !p.reactions {
                 preferences["reactions"] = json!({"enable":"off"});
             }
+            if !p.reports {
+                preferences["reports"] = json!({"enable":"off"});
+            }
+            if !p.support {
+                preferences["support"] = json!({"enable":"off"});
+            }
             if let Some(role) = p.direct_messages {
                 preferences["directMessages"] =
                     json!({"enable":"on","role":wire::role_name(role)?});
