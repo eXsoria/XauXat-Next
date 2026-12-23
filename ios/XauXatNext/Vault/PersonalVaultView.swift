@@ -1,0 +1,290 @@
+// Adapted for local Next notes from VaultPINView and XauXatHomeView,
+// eXsoria/XauXat 370 (b69f3e3b). See ios/NOTICE.md and LICENSE.reference.
+import SwiftUI
+
+extension PersonalVault.Tint {
+    var color: Color {
+        switch self {
+        case .blue: return .blue
+        case .green: return .green
+        case .orange: return .orange
+        case .purple: return .purple
+        case .pink: return .pink
+        case .teal: return .teal
+        }
+    }
+
+    var label: LocalizedStringKey {
+        switch self {
+        case .blue: return "Azul"
+        case .green: return "Verde"
+        case .orange: return "Laranja"
+        case .purple: return "Roxo"
+        case .pink: return "Rosa"
+        case .teal: return "Verde-azulado"
+        }
+    }
+}
+
+@MainActor
+struct PersonalVaultView: View {
+    private enum Step: Equatable { case choose, app, unlock, create, confirm, edit, notes }
+    let request: VaultRequest
+    @ObservedObject var profile: XauProfile
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.scenePhase) private var phase
+    @Environment(\.dismiss) private var dismiss
+    @State private var step: Step
+    @State private var method: PersonalVault.Lock = .separate
+    @State private var pin = ""
+    @State private var first = ""
+    @State private var session: PersonalVault.Session?
+    @State private var authority: XauProfile.VaultAuthority?
+    @State private var title = ""
+    @State private var tint: PersonalVault.Tint?
+    @State private var working = false
+    @State private var unavailable = false
+    @State private var feedback: String?
+    @FocusState private var focused: Bool
+
+    init(request: VaultRequest, profile: XauProfile) {
+        self.request = request
+        self.profile = profile
+        _step = State(initialValue: request.header == nil ? .choose : .unlock)
+    }
+
+    private var palette: XauXatPalette { XauXatPalette(scheme) }
+    private var current: Bool {
+        phase == .active && profile.slotID == request.scope.owner && (try? request.scope.check()) != nil
+    }
+    private var prompt: LocalizedStringKey {
+        switch step {
+        case .choose: return "Como queres proteger o cofre?"
+        case .app: return "Introduz o PIN da aplicação"
+        case .unlock: return request.header?.method == .app ? "Introduz o PIN da aplicação" : "Introduz o PIN do cofre"
+        case .create: return "Novo PIN do cofre"
+        case .confirm: return "Confirma o PIN do cofre"
+        case .edit: return "Editar cofre"
+        case .notes: return "Cofre"
+        }
+    }
+
+    var body: some View {
+        NavigationView {
+            ZStack {
+                palette.background.ignoresSafeArea()
+                if current {
+                    if session != nil, step == .notes {
+                        VaultTimeline(session: $session, profile: profile)
+                    } else if step == .edit {
+                        editor
+                    } else {
+                        challenge
+                    }
+                }
+            }
+            .navigationTitle(Text(verbatim: session?.header.title ?? request.header?.title ?? "Cofre"))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button { close() } label: { Image(systemName: "xmark") }
+                        .accessibilityLabel("Fechar")
+                        .accessibilityIdentifier("vault.close")
+                }
+            }
+        }
+        .navigationViewStyle(.stack)
+        .interactiveDismissDisabled(working)
+        .privacySensitive()
+        .tint(palette.ink)
+        .xauUnavailable($unavailable)
+        .onChange(of: phase) { if $0 != .active { close() } }
+        .onChange(of: profile.slotID) { _ in close() }
+        .onDisappear(perform: clear)
+    }
+
+    private var challenge: some View {
+        ScrollView {
+            VStack(spacing: 20) {
+                Image(systemName: "lock.fill").font(.largeTitle).padding(.top, 30)
+                Text(prompt).font(.title2.bold())
+                if step == .choose {
+                    XauXatSettingsCard(palette: palette) {
+                        Button { method = .separate; step = .app } label: {
+                            XauXatSettingsRow(palette: palette, symbol: "number", title: "PIN próprio do cofre")
+                        }
+                        .accessibilityIdentifier("vault.separate")
+                        Button { method = .app; step = .app } label: {
+                            XauXatSettingsRow(palette: palette, symbol: "lock", title: "Usar o PIN da aplicação")
+                        }
+                        .accessibilityIdentifier("vault.app")
+                        Button { unavailable = true } label: {
+                            XauXatSettingsRow(palette: palette, symbol: "faceid", title: "Usar Face ID",
+                                              showSeparator: false)
+                        }
+                    }
+                    .buttonStyle(.plain)
+                } else {
+                    if step == .create {
+                        Text("Escolhe um PIN próprio de 6 dígitos. Se o esqueceres, não o podes recuperar.")
+                            .foregroundStyle(palette.muted)
+                    }
+                    ZStack {
+                        HStack(spacing: 16) {
+                            ForEach(0..<6, id: \.self) { i in
+                                Circle().fill(i < pin.count ? palette.ivory : Color.clear)
+                                    .overlay(Circle().stroke(palette.ivory, lineWidth: 1))
+                                    .frame(width: 21, height: 21)
+                            }
+                        }.accessibilityHidden(true)
+                        SecureField("", text: Binding(get: { pin }, set: { value in
+                            pin = String(value.filter { $0.isASCII && $0.isNumber }.prefix(6))
+                            feedback = nil
+                        }))
+                        .focused($focused)
+                        .keyboardType(.numberPad)
+                        .foregroundColor(.clear).tint(.clear)
+                        .frame(height: 44)
+                        .disabled(working)
+                        .accessibilityLabel("PIN de seis dígitos")
+                        .accessibilityIdentifier("vault.pin")
+                    }
+                    .contentShape(Rectangle())
+                    .onTapGesture { focused = true }
+                    .onAppear { focused = true }
+                    if let feedback { Text(verbatim: feedback).foregroundStyle(palette.danger) }
+                    XauXatPrimaryButton(label: "Continuar", enabled: pin.count == 6 && !working, action: submit)
+                        .accessibilityIdentifier("vault.submit")
+                    if working { ProgressView() }
+                }
+            }
+            .foregroundStyle(palette.ink).multilineTextAlignment(.center).padding(.horizontal, 22)
+        }
+    }
+
+    private var editor: some View {
+        VStack(spacing: 18) {
+            Text("Editar cofre").font(.title2.bold())
+            XauXatSettingsCard(palette: palette) {
+                TextField("Nome do cofre", text: $title)
+                    .autocorrectionDisabled().padding()
+                    .onChange(of: title) { title = String($0.prefix(40)) }
+                    .accessibilityIdentifier("vault.title")
+                Divider()
+                Picker("Cor do ícone", selection: $tint) {
+                    Text("Predefinida").tag(PersonalVault.Tint?.none)
+                    ForEach(PersonalVault.Tint.allCases, id: \.self) { option in
+                        Label { Text(option.label) } icon: {
+                            Image(systemName: "lock.square.fill").foregroundColor(option.color)
+                        }.tag(Optional(option))
+                    }
+                }.pickerStyle(.menu).padding()
+            }
+            if let feedback { Text(verbatim: feedback).foregroundStyle(palette.danger) }
+            Spacer()
+            XauXatPrimaryButton(label: "Guardar", enabled: !working && !title.isEmpty) { submit() }
+                .accessibilityIdentifier("vault.saveSettings")
+        }
+        .padding(22)
+    }
+
+    private func clear() {
+        request.scope.view.revoke()
+        focused = false
+        pin = ""
+        first = ""
+        title = ""
+        session = nil
+        authority = nil
+        feedback = nil
+    }
+
+    private func close() {
+        clear()
+        dismiss()
+    }
+
+    private func submit() {
+        guard current, !working else { return }
+        let candidate = pin
+        pin = ""
+        feedback = nil
+        if step == .create { first = candidate; step = .confirm; return }
+        if step == .confirm && first != candidate {
+            first = ""
+            feedback = "Os PIN não coincidem. Escolhe novamente o PIN do cofre."
+            step = .create
+            return
+        }
+        first = ""
+        working = true
+        Task { @MainActor in
+            defer { working = false }
+            do { try await proceed(candidate) }
+            catch {
+                guard current else { return }
+                if step == .confirm { step = .create }
+                if let issue = error as? PersonalVault.Failure { feedback = issue.message }
+                else if case let ConversationLock.Issue.denied(status) = error {
+                    feedback = status.message ?? "PIN incorreto."
+                } else { feedback = PersonalVault.Failure.unavailable.message }
+            }
+        }
+    }
+
+    private func proceed(_ pin: String) async throws {
+        guard current else { return }
+        let scope = request.scope
+        let store = VaultStore.shared
+        switch step {
+        case .app:
+            let grant = try await profile.vaultAuthority(pin, owner: scope.owner, vault: request.vault)
+            guard current else { return }
+            if method == .separate {
+                authority = grant
+                step = .create
+                return
+            }
+            accept(try await store.create(scope, id: request.vault, previous: request.previous,
+                                         authority: grant, pin: nil))
+        case .unlock:
+            guard let header = request.header else { throw PersonalVault.Failure.stale }
+            let result: PersonalVault.Session
+            if header.method == .app {
+                let grant = try await profile.vaultAuthority(pin, owner: scope.owner, vault: request.vault)
+                result = try await store.open(scope, header: header, authority: grant)
+            } else {
+                result = try await store.open(scope, header: header, pin: pin)
+            }
+            accept(result)
+        case .confirm:
+            guard let authority else { throw PersonalVault.Failure.stale }
+            if let session, request.action == .changePIN {
+                _ = try await store.changePIN(session, authority: authority, pin: pin)
+                close()
+            } else {
+                accept(try await store.create(scope, id: request.vault, previous: request.previous,
+                                             authority: authority, pin: pin))
+            }
+        case .edit:
+            guard let session else { throw PersonalVault.Failure.stale }
+            _ = try await store.rename(session, title: title, tint: tint)
+            close()
+        default: break
+        }
+    }
+
+    private func accept(_ result: PersonalVault.Session) {
+        guard current else { return }
+        authority = nil
+        session = result
+        switch request.action {
+        case .changePIN: method = .separate; step = .app
+        case .edit:
+            title = result.header.title
+            tint = result.header.tint
+            step = .edit
+        case .open: step = .notes
+        }
+    }
+}
