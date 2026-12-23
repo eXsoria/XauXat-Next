@@ -135,6 +135,9 @@ impl Thread {
             local.current = Zeroizing::new(text.to_owned());
             row.last_edit_ms = Some(now_ms);
             s.remember(index, expected.to_owned())?;
+            if replies::protected(text) {
+                s.forget_reactions(index);
+            }
             Ok(Some(event))
         })
     }

@@ -11,6 +11,7 @@ mod outbox;
 mod overview;
 mod peers;
 mod policy;
+mod reactions;
 mod replies;
 mod storage;
 
@@ -44,6 +45,7 @@ pub use peers::network;
 pub use peers::{LocalQueue, MemberPacket, MemberPhase, PacketResult};
 #[cfg(feature = "direct")]
 pub(crate) use policy::{PolicySelection, PolicyUpdate};
+pub use reactions::ReactionCount;
 pub use replies::Quote;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
@@ -67,7 +69,8 @@ const CORE_BYTES: usize = 8 * 1024 * 1024
     + 2 * delivery::LIMIT * replies::EXTRA;
 // Space for every roster name, a bounded member image pool and one group
 // image. The extra byte records the routing mode in profiled files.
-pub(crate) const STATE_BYTES: usize = CORE_BYTES + 1 + format::PROFILE_BYTES + format::LOCAL_BYTES;
+pub(crate) const STATE_BYTES: usize =
+    CORE_BYTES + 1 + format::PROFILE_BYTES + format::LOCAL_BYTES + reactions::EXTRA;
 const MAX_ACTIONS: usize = 8;
 type Secret = Zeroizing<Vec<u8>>;
 
@@ -134,6 +137,9 @@ pub struct Row {
     pub deletion: Option<Deletion>,
     pub quote: Option<Quote>,
     pub can_reply: bool,
+    pub can_react: bool,
+    pub reaction_pending: bool,
+    pub reactions: Vec<ReactionCount>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -259,6 +265,7 @@ impl PendingRole {
 struct State {
     session: Session,
     rows: Vec<Record>,
+    reactions: reactions::Reactions,
     outbox: Outbox,
     publication: Option<Publication>,
     introductions: introductions::Introductions,
@@ -277,6 +284,7 @@ impl State {
         Self {
             session: Session::new(roster),
             rows: Vec::new(),
+            reactions: reactions::Reactions::default(),
             outbox: Outbox::default(),
             publication: None,
             introductions: introductions::Introductions::default(),
@@ -335,6 +343,15 @@ impl State {
                         *text = changes::body(ledger, (author, id))?.to_string();
                     }
                 }
+                self.resolve_reactions(ledger, author, id)?;
+            }
+            Received::Reaction {
+                reactor,
+                target: Some(item),
+                emoji: Some(emoji),
+                add,
+            } => {
+                self.receive_reaction(ledger, *reactor, item.key(), emoji, *add)?;
             }
             Received::PrivateInvitation { .. }
             | Received::Edit { .. }

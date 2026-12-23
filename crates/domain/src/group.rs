@@ -28,6 +28,8 @@ pub enum Role {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Permissions {
     pub members_can_send: bool,
+    /// Independent of posting rights. Observers may react in ordinary groups.
+    pub reactions: bool,
     /// Minimum role for starting a private contact. None disables creation.
     /// Existing, independent direct conversations do not consult this policy.
     pub direct_messages: Option<Role>,
@@ -40,6 +42,7 @@ impl Default for Permissions {
     fn default() -> Self {
         Self {
             members_can_send: true,
+            reactions: true,
             direct_messages: None,
             full_delete: None,
         }
@@ -439,6 +442,14 @@ impl Group {
             return Err(Denied::UnknownRole);
         }
         Self::require(actor, rules.invite_role.max(assigned))
+    }
+
+    /// Reactions are a separate group feature. A known observer role is enough.
+    pub fn can_react(&self, source: Source) -> bool {
+        self.rules.permissions.reactions
+            && self
+                .author(source)
+                .is_ok_and(|actor| self.member(actor).is_some_and(|m| m.role != Role::Unknown))
     }
 
     /// Both new posts and edits require the author's current posting role.

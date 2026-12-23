@@ -108,6 +108,8 @@ pub(super) enum Kind {
     Profile(MessageId),
     /// Full group profile and policy, independent of the posting member.
     Policy,
+    /// Stable local row offset. The wire uses the original author and post id.
+    Reaction(usize),
     /// Ordered, one-recipient admission or introduction event.
     Introduction(Option<MemberId>),
     Departure(Departure),
@@ -132,6 +134,9 @@ impl Kind {
     }
 
     pub(super) fn valid_grant(&self, group: &Group) -> bool {
+        if matches!(self, Self::Reaction(_)) {
+            return group.can_react(Source::Local);
+        }
         if let Self::Moderate { author, erase, .. } = *self {
             let actor = group.local_id();
             return actor != author
@@ -190,6 +195,7 @@ impl Kind {
                     .map_err(Error::Denied)?;
             }
             Self::Policy
+            | Self::Reaction(_)
             | Self::Role { .. }
             | Self::Introduction(_)
             | Self::Departure(_)
@@ -200,6 +206,7 @@ impl Kind {
                 return Err(Failure::Stale);
             }
             Self::Policy
+            | Self::Reaction(_)
             | Self::Role { .. }
             | Self::Introduction(_)
             | Self::Departure(_)
@@ -334,6 +341,8 @@ impl Outbox {
             }
             event.release();
         }
+        self.0
+            .retain(|e| !matches!(e.kind, Kind::Reaction(_)) || !e.body.is_empty());
     }
 
     pub(super) fn attempt(&self, to: MemberId) -> Option<(MessageId, [u8; 16])> {
@@ -360,11 +369,15 @@ impl Outbox {
         }
         *slot = Slot::Accepted(token);
         event.release();
-        // A control packet has no visible row or profile publication to
-        // resolve later. Retire only the confirmed one-recipient control.
+        // Retire controls only after the last live recipient. Reactions
+        // have a separate projection and do not need a delivery record.
         // Keeping every pair's three events would fill MAX_EVENTS before
         // the 64th participant, even in a group with no chat history.
-        if matches!(event.kind, Kind::Introduction(_) | Kind::Policy) && event.body.is_empty() {
+        if matches!(
+            event.kind,
+            Kind::Introduction(_) | Kind::Policy | Kind::Reaction(_)
+        ) && event.body.is_empty()
+        {
             self.0.retain(|entry| entry.id != id);
         }
         Ok(())
@@ -457,6 +470,9 @@ impl Outbox {
             Slot::Queued
         };
         entry.release();
+        if matches!(entry.kind, Kind::Reaction(_)) && entry.body.is_empty() {
+            self.0.retain(|e| e.id != id);
+        }
         Ok(())
     }
 }

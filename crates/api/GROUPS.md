@@ -93,6 +93,7 @@ Continuar o envio e a receção no catálogo enquanto o perfil estiver desbloque
 | `{"op":"group_poll","id":"G"}` | 0 após um bloco, incluindo uma resposta sem novas mensagens. Uma segunda espera no mesmo grupo devolve -3. |
 | `{"op":"group_post","id":"G","text":"Olá","name":"Ana"}` | 0 após guardar o texto e a escolha do perfil localmente. O campo opcional `image` recebe a imagem explicitamente selecionada para esta adesão. Omitir ou passar nulo para publicar sem fotografia. |
 | `{"op":"group_post","id":"G","text":"Sim","name":"Ana","row":"L","expected":"Vamos?"}` | 0 após guardar uma resposta ao texto exato da linha selecionada. Usar `group_flush` para enviar. |
+| `{"op":"group_react","id":"G","row":"L","expected":"Vamos?","emoji":"👍","action":"add"}` | 0 após gravar a reação e as entregas pendentes. Usar `remove` para retirar uma reação própria e `group_flush` para enviar. |
 | `{"op":"group_snapshot","id":"G"}` | Os campos de um registo de `group_list`, `policy`, `members` e `rows`. Exemplo de uma linha em fila, `{"id":"L","author":"A","outgoing":true,"text":"Olá","name":"Ana","state":"queued","created_ms":1000,"broker_ms":null,"edited":false,"deleted":false}`. |
 | `{"op":"group_update_profile","id":"G","expected":"T","name":"Sala","short_description":"","welcome":"Bem-vindos","members_can_send":false,"direct_messages":"off"}` | 0 após gravar a atualização e as entregas pendentes. Chamar `group_flush` para as expedir. |
 | `{"op":"group_mark_read","id":"G","through":"L"}` | 0 após marcar como lidas as mensagens recebidas até à linha visível `L` deste grupo. Uma linha desconhecida devolve -10. |
@@ -139,6 +140,20 @@ Como na [370](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae054
 Em cada linha, `quote` nulo indica uma publicação sem citação. `quote.row` liga à linha original no mesmo grupo e `quote.text` tem até 240 valores escalares da revisão local. Resolver o autor nessa linha. Se os dois campos forem nulos, mostrar «Mensagem indisponível» sem salto. Uma cópia sem correspondência à chegada nunca passa a visível por uma edição posterior. A remoção ou moderação do original oculta as citações e cancela entregas pendentes que ainda contenham o texto. Uma tentativa já em trânsito pode ter chegado ao destinatário.
 
 O [ensaio local de três membros](src/chat/group/durable/peers/network/tests/invitations/replies.rs) cobre a divergência da cópia recebida, a edição do original durante o envio, a reabertura com entregas pendentes, a moderação e a alteração de participantes.
+
+### Reagir a uma mensagem do grupo
+
+Cada linha de `group_snapshot` inclui `can_react`, `reaction_pending` e `reactions`. Exemplo de uma reação local e outra de um participante ao mesmo texto com o mesmo símbolo.
+
+```json
+{"can_react":true,"reaction_pending":false,"reactions":[{"emoji":"👍","mine":true,"peer":true,"total":2}]}
+```
+
+`total` inclui a seleção local. `peer` indica pelo menos um outro participante. A lista não contém nomes nem identificadores de quem reagiu. Atualizar a vista após a gravação local e após cada entrega. Enquanto `reaction_pending` for verdadeiro, aguardar a entrega antes de voltar a reagir à mesma mensagem. Uma reação recebida não acrescenta uma linha nem incrementa as não lidas.
+
+Enviar o texto exato de `row.text` em `expected`. Cada participante pode manter até três símbolos diferentes por mensagem, escolhidos entre 👍 👎 😀 😂 😢 ❤️ 🚀 ✅. O motor rejeita adicionar em duplicado e retirar uma reação ausente. As mensagens apagadas, marcadas ou protegidas por código ficam excluídas. A permissão de reagir é independente da escrita, incluindo para observadores. A opção `reactions.enable` no perfil de grupo da 370 está ativa por omissão e o motor respeita `off`.
+
+O evento [`x.msg.react` da 370](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/src/Simplex/Chat/Protocol.hs#L1502) identifica a mensagem pelo autor original e pelo identificador partilhado. A ligação autenticada determina quem reagiu. O pacote não contém o texto selecionado. Se a reação chegar antes da mensagem por uma ligação diferente, o motor conserva até 256 combinações de mensagem e participante em espera. O [ensaio local de três clientes](src/chat/group/durable/peers/network/tests/invitations/reactions.rs) cobre a ordem de chegada, a retoma de um pacote selado, a remoção, as permissões e a moderação com envio pendente.
 
 ### Alterar uma mensagem do grupo
 

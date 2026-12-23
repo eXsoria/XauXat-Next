@@ -26,7 +26,7 @@ fn stamp(text: &str) -> [u8; 32] {
     Sha256::digest(text.as_bytes()).into()
 }
 
-fn protected(text: &str) -> bool {
+pub(super) fn protected(text: &str) -> bool {
     text.contains("xauxat-code-lock:v1:") || text.contains("xauxat-code-lock-file:v1:")
 }
 
@@ -62,7 +62,7 @@ impl Record {
                 .map_or(group.members().len() == 2, |prior| prior == current)
     }
 
-    fn visible_text<'a>(&'a self, ledger: &'a Ledger<Scratch>) -> Result<&'a str> {
+    pub(super) fn visible_text<'a>(&'a self, ledger: &'a Ledger<Scratch>) -> Result<&'a str> {
         if self.deletion.is_some() {
             return Err(Failure::Stale);
         }
