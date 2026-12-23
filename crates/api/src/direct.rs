@@ -1095,7 +1095,9 @@ impl Client {
             }
             if phase == "active" {
                 use crate::chat::TimedPreference;
-                let (allow, ttl) = match t.timed_preference().map_err(store)? {
+                let (timed, preferences) = t.contact_preferences().map_err(store)?;
+                view["preferences"] = preferences;
+                let (allow, ttl) = match timed {
                     TimedPreference::Allowed(ttl) => ("yes", ttl),
                     TimedPreference::Denied => ("no", None),
                     TimedPreference::Unknown => ("unknown", None),

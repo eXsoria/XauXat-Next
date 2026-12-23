@@ -233,7 +233,11 @@ impl<P: super::HistoryPeer> StateData<P> {
 
     pub(super) fn allows_reaction(&self, id: MessageId, state: Option<State>, text: &str) -> bool {
         P::ACTIVE
-            && self.peer.profile().allow_reactions
+            && self
+                .peer
+                .profile()
+                .reactions
+                .grants(self.preferences.reactions())
             && !self.is_live(state.is_some(), id)
             && !self.cleared.contains(id)
             && self.timers.get(state.is_some(), id).is_none()
@@ -258,7 +262,10 @@ impl StateData {
         // reaction window so a broker redelivery can be acknowledged.
         if !self.reactions.remember(hash, r.event)
             || self.groups.claimed(r.event)
-            || !self.peer.profile.allow_reactions
+            || !self
+                .preferences
+                .reactions()
+                .grants(self.peer.profile.reactions)
             || r.event == r.target
             || self.cleared.received(r.event)
             || self.cleared.contains(r.target)

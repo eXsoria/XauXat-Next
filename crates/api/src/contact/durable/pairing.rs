@@ -5,7 +5,9 @@ use super::{
     StateData, Thread, count, put_ref, reference, take,
 };
 use crate::{
-    chat::profile::{ContactPhoto, DIRECT_NAME_BYTES, MAX_BYTES, PeerProfile, TimedPreference},
+    chat::profile::{
+        ContactPhoto, DIRECT_NAME_BYTES, FeatureAllowed, MAX_BYTES, PeerProfile, TimedPreference,
+    },
     contact::{
         Accepted, Invite, Joining, KnownRouter, Queue, Router, SharedPhoto, check_shape,
         checked_name, publishing::Publication,
@@ -320,6 +322,7 @@ impl Thread {
             live.reactions.disconnect();
             s.stage = Stage::Blocked(Box::new(StateData {
                 peer: live.peer.profile,
+                preferences: Default::default(),
                 pending: vec![],
                 sent: vec![],
                 profiles: vec![],
@@ -481,6 +484,7 @@ impl Thread {
 fn active(peer: super::Contact) -> Stage {
     Stage::Active(Box::new(StateData {
         peer,
+        preferences: Default::default(),
         pending: vec![],
         sent: vec![],
         seen: vec![],
@@ -534,8 +538,10 @@ pub(super) fn put_profile(
         };
         out.extend(value.to_be_bytes());
     }
-    if !profile.allow_reactions {
-        out.extend(b"N1");
+    match profile.reactions {
+        FeatureAllowed::No => out.extend(b"N1"),
+        FeatureAllowed::Always => out.extend(b"N2"),
+        FeatureAllowed::Yes => (),
     }
     let image = profile.image.as_ref();
     if image.is_none() && events.is_empty() {
@@ -563,7 +569,7 @@ pub(super) fn read_profile(
     let mut profile = PeerProfile {
         name,
         image: None,
-        allow_reactions: true,
+        reactions: FeatureAllowed::Yes,
         timed: TimedPreference::Unknown,
     };
     if let Some(after) = input.strip_prefix(b"T1") {
@@ -577,7 +583,10 @@ pub(super) fn read_profile(
     }
     if let Some(after) = input.strip_prefix(b"N1") {
         *input = after;
-        profile.allow_reactions = false;
+        profile.reactions = FeatureAllowed::No;
+    } else if let Some(after) = input.strip_prefix(b"N2") {
+        *input = after;
+        profile.reactions = FeatureAllowed::Always;
     }
     if input.is_empty() {
         return Ok((profile, vec![]));
@@ -647,7 +656,7 @@ impl Stored {
 
     fn valid_publication(&self) -> bool {
         if let Stage::Active(state) = &self.stage
-            && state.groups.size() > 0
+            && (state.groups.size() > 0 || state.preferences.size() > 0)
             && !self.named_for_groups()
         {
             return false;
@@ -973,6 +982,7 @@ impl Stored {
                 let (peer, _) = read_profile(&mut d, 0, name)?;
                 Stage::Blocked(Box::new(StateData {
                     peer,
+                    preferences: Default::default(),
                     sent: vec![],
                     profiles: vec![],
                     groups: Default::default(),

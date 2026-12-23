@@ -3,7 +3,7 @@
 //! with the longest permitted name after JSON escaping. Never send a URL to
 //! fetch or put an image in a QR code.
 use super::{Error, Result, checked_name};
-use crate::chat::{self, ContactPhoto};
+use crate::chat::{self, ContactPhoto, FeatureAllowed};
 use serde_json::json;
 use sha2::{Digest, Sha256};
 
@@ -70,16 +70,29 @@ impl<'a> SharedPhoto<'a> {
     }
 
     pub(super) fn body(self, name: &str, update: bool) -> Result<Vec<u8>> {
+        self.profile_body(name, update, FeatureAllowed::Yes, true)
+    }
+
+    pub(super) fn profile_body(
+        self,
+        name: &str,
+        update: bool,
+        reactions: FeatureAllowed,
+        timed: bool,
+    ) -> Result<Vec<u8>> {
         // A legacy pairing name can be valid as the previous identity
         // even when a direct recipient would discard an update using it.
         // Reject that packet before advancing either publication digest.
         if update && !chat::profile::valid_direct_update(name) {
             return Err(Error::Invalid);
         }
-        // The build 370 direct default authorises per-message timers.
-        // Advertise the same support for aliases and later full updates.
+        // Keep the pairing profile byte-compatible. Every subsequent full
+        // update carries this contact's own grants, including a photo change.
         let mut profile = json!({"displayName": checked_name(name)?, "fullName": "",
-            "preferences":{"timedMessages":{"allow":"yes"}}});
+            "preferences":{"timedMessages":{"allow":if timed { "yes" } else { "no" }}}});
+        if update {
+            profile["preferences"]["reactions"] = json!({"allow": reactions});
+        }
         if let Some(image) = self.image {
             profile["image"] = json!(image);
         }

@@ -419,7 +419,7 @@ fn timed_preference_tracks_the_full_profile_and_ignores_replayed_events() {
     let check = |db: &mut Thread| db.run(false, |s, _| Ok(s.peer.profile.timed)).unwrap();
     assert_eq!(check(&mut db), Allowed(None));
     db.run(false, |s, _| {
-        assert!(!s.peer.profile.allow_reactions);
+        assert_eq!(s.peer.profile.reactions, chat::FeatureAllowed::No);
         Ok(())
     })
     .unwrap();
@@ -656,7 +656,7 @@ fn publication_rollback_replay_restart_and_removal_do_not_affect_text() {
             image: Some(got),
             event,
             name,
-            allow_reactions: true,
+            reactions: chat::FeatureAllowed::Yes,
             timed: chat::TimedPreference::Allowed(None),
         } if got.data_url() == image && name == "Bia" => event,
         _ => panic!(),
@@ -667,7 +667,7 @@ fn publication_rollback_replay_restart_and_removal_do_not_affect_text() {
     let remove = t.next_packet().unwrap().unwrap();
     t.accepted(&remove).unwrap();
     assert!(matches!(peer.receive(&remove).unwrap().content,
-        agent::Content::Profile { image: None, event: next, name, allow_reactions: true, timed: chat::TimedPreference::Allowed(None) } if next != event && name == "Bia"));
+        agent::Content::Profile { image: None, event: next, name, reactions: chat::FeatureAllowed::Yes, timed: chat::TimedPreference::Allowed(None) } if next != event && name == "Bia"));
     assert!(t.history().unwrap().is_empty());
     t.enqueue("Depois").unwrap();
     let packet = t.next_packet().unwrap().unwrap();

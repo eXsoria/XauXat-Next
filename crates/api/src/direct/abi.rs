@@ -452,6 +452,8 @@ enum Operation {
     Profile(Profile),
     #[serde(rename = "publish_name")]
     PublishName(PublishName),
+    #[serde(rename = "contact_preferences")]
+    ContactPreferences(crate::contact::durable::PreferenceUpdate),
     #[serde(rename = "local_alias")]
     LocalAlias(AliasRequest),
     Enqueue(Enqueue),
@@ -626,6 +628,9 @@ pub unsafe extern "C" fn xau_v3_call(
                         .map(|_| ())
                         .map_err(store)
                 })?;
+            }
+            Operation::ContactPreferences(request) => {
+                c.db(|t| t.update_preferences(&request).map_err(store))?
             }
             Operation::LocalAlias(request) => c.db(|t| {
                 t.set_local_alias(&request.expected, &request.alias)

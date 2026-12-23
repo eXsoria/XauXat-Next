@@ -426,7 +426,7 @@ impl Accepted {
                 profile: PeerProfile {
                     name: self.profile.name.clone(),
                     image: self.profile.image.take(),
-                    allow_reactions: self.profile.allow_reactions,
+                    reactions: self.profile.reactions,
                     timed: self.profile.timed,
                 },
             },
