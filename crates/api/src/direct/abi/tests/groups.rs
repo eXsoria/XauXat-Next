@@ -4,6 +4,8 @@ use super::*;
 use crate::chat::group::durable::LocalQueue;
 use serde_json::Value;
 
+mod attachments;
+
 struct Root(Folder);
 
 impl Root {

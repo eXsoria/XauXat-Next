@@ -99,9 +99,10 @@ pub(super) fn snapshot(group: &mut Group, id: &str, tokens: &mut GroupTokens) ->
             "id":STANDARD.encode(key), "author":STANDARD.encode(member),
             "outgoing":outgoing, "name":profiles.member(row.author).map(|p| p.display_name()),
             "text":if row.deletion.is_some() {""} else {&row.text}, "state":state,
+            "attachment":row.attachment,
             "created_ms":row.created_ms,"broker_ms":row.broker_ms,
             "edited":row.edited,"deleted":row.deletion.is_some(),
-            "can_edit":own && view.can_post && !row.forwarded && !view.roster.rules().shared_vault,
+            "can_edit":own && view.can_post && row.attachment.is_none() && !row.forwarded && !view.roster.rules().shared_vault,
             "forwarded":row.forwarded,
             "can_forward":row.can_forward,
             "can_reply":row.can_reply && view.can_post && !view.roster.rules().shared_vault,
@@ -217,11 +218,21 @@ impl Client {
         vault: bool,
         use_group: impl FnOnce(&mut Group) -> Result<T>,
     ) -> Result<T> {
+        self.with_group_cache(id, vault, |group, _| use_group(group))
+    }
+
+    pub(in crate::direct) fn with_group_cache<T>(
+        &self,
+        id: Id,
+        vault: bool,
+        use_group: impl FnOnce(&mut Group, &std::path::Path) -> Result<T>,
+    ) -> Result<T> {
         let _lock = self.io.lock().map_err(|_| REOPEN)?;
         self.live()?;
         let mut index = Catalogue::load(self, false)?;
         index.vault = vault;
-        use_group(&mut index.get(id)?.open(self)?)
+        let selected = index.get(id)?;
+        use_group(&mut selected.open(self)?, &selected.path(self))
     }
 
     pub(super) fn group_poll(&self, id: Id, vault: bool) -> Result<()> {

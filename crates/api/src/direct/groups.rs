@@ -3,10 +3,11 @@
 //! operate directly on an authenticated named contact.
 mod catalogue;
 mod forward;
-mod info;
+pub(super) mod info;
 mod messaging;
 mod posts;
 pub(super) use messaging::Inboxes;
+pub(super) use posts::now_ms;
 
 use super::*;
 use crate::{
@@ -37,7 +38,7 @@ impl GroupTokens {
     }
 }
 
-fn identifier(s: &str) -> Result<Id> {
+pub(super) fn identifier(s: &str) -> Result<Id> {
     STANDARD
         .decode(s)
         .ok()
@@ -46,7 +47,7 @@ fn identifier(s: &str) -> Result<Id> {
         .ok_or(INVALID)
 }
 
-fn failure(e: durable::Failure) -> i64 {
+pub(super) fn failure(e: durable::Failure) -> i64 {
     use durable::Failure::*;
     match e {
         Indeterminate => REOPEN,
@@ -366,7 +367,9 @@ impl Client {
             }
             Request::Snapshot { id } => {
                 let key = identifier(&id)?;
-                let mut thread = index.get(key)?.open(self)?;
+                let selected = index.get(key)?;
+                let mut thread = selected.open(self)?;
+                self.sweep_group_files(&mut thread, &selected.path(self));
                 let confirmation = lock.groups.entry(key).or_default();
                 return Ok((
                     0,

@@ -3,6 +3,7 @@
 mod cache;
 mod code;
 mod forward;
+mod group;
 mod network;
 mod progress;
 mod single;
@@ -205,44 +206,66 @@ impl Client {
         job: &Progress,
         commit: impl FnOnce(&Description) -> Result<()>,
     ) -> Result<()> {
+        self.upload_targets(offer, bytes, 1, net, job, |descriptions| {
+            commit(descriptions.first().ok_or(REJECTED)?)
+        })
+    }
+
+    // One independently encrypted reservation per member. No recipient can
+    // use its FACK to retire another member's download credentials.
+    fn upload_targets(
+        &self,
+        offer: &Offer,
+        bytes: &[u8],
+        recipients: usize,
+        net: &mut (impl Transfer + ?Sized),
+        job: &Progress,
+        commit: impl FnOnce(&[Description]) -> Result<()>,
+    ) -> Result<()> {
         job.check()?;
         let op = self.xftp.choose()?;
-        let encrypted = Encrypted::seal(&offer.name, bytes).map_err(|_| INVALID)?;
-        job.start(encrypted.chunks().len())?;
         let mut reserved = Vec::new();
         let result = (|| {
-            let mut chunks = Vec::new();
-            for (spec, data) in encrypted.chunks() {
+            let mut descriptions = Vec::with_capacity(recipients);
+            for index in 0..recipients {
                 job.check()?;
-                let slot = net.reserve(op, spec)?;
-                reserved.push(slot);
-                job.check()?;
-                let slot = reserved.last().ok_or(REJECTED)?;
-                net.put(&op.r, slot, data)?;
-                job.completed()?;
-                let recipient = &slot.recipient;
-                chunks.push(Chunk {
-                    size: spec.size,
-                    digest: spec.digest,
-                    replicas: vec![Replica {
-                        destination: Router {
-                            onion: op.r.onion.clone(),
-                            fingerprint: op.r.fingerprint,
-                            port: op.r.port,
-                        },
-                        id: recipient.id(),
-                        key_der: recipient.key_der().map_err(|_| REJECTED)?,
-                    }],
+                let encrypted = Encrypted::seal(&offer.name, bytes).map_err(|_| INVALID)?;
+                if index == 0 {
+                    job.start(encrypted.chunks().len() * recipients)?;
+                }
+                let mut chunks = Vec::new();
+                for (spec, data) in encrypted.chunks() {
+                    job.check()?;
+                    let slot = net.reserve(op, spec)?;
+                    reserved.push(slot);
+                    job.check()?;
+                    let slot = reserved.last().ok_or(REJECTED)?;
+                    net.put(&op.r, slot, data)?;
+                    job.completed()?;
+                    let recipient = &slot.recipient;
+                    chunks.push(Chunk {
+                        size: spec.size,
+                        digest: spec.digest,
+                        replicas: vec![Replica {
+                            destination: Router {
+                                onion: op.r.onion.clone(),
+                                fingerprint: op.r.fingerprint,
+                                port: op.r.port,
+                            },
+                            id: recipient.id(),
+                            key_der: recipient.key_der().map_err(|_| REJECTED)?,
+                        }],
+                    });
+                }
+                descriptions.push(Description {
+                    key: encrypted.key,
+                    nonce: encrypted.nonce,
+                    digest: encrypted.digest,
+                    chunks,
+                    redirect: None,
                 });
             }
-            let description = Description {
-                key: encrypted.key,
-                nonce: encrypted.nonce,
-                digest: encrypted.digest,
-                chunks,
-                redirect: None,
-            };
-            commit(&description)
+            commit(&descriptions)
         })();
         // An uncertain checkpoint may already have published the offer. Never
         // invalidate its replicas until reopening has resolved the outcome.
@@ -344,7 +367,7 @@ impl Client {
 type Fetched<'a> = Vec<(&'a Router, Credential<Recipient>)>;
 
 fn fetch<'a>(
-    net: &mut impl Transfer,
+    net: &mut (impl Transfer + ?Sized),
     file: &LocalFile,
     plan: &'a Plan,
     job: &Progress,

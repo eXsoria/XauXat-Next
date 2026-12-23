@@ -4,7 +4,7 @@ use super::*;
 use durable::Overview;
 use xauxat_domain::group::Status;
 
-pub(super) fn member_key(id: &str, member: MemberId) -> [u8; 32] {
+pub(in crate::direct) fn member_key(id: &str, member: MemberId) -> [u8; 32] {
     Sha256::new()
         .chain_update(b"group/mobile/member/v1/")
         .chain_update(id.as_bytes())
@@ -13,7 +13,7 @@ pub(super) fn member_key(id: &str, member: MemberId) -> [u8; 32] {
         .into()
 }
 
-pub(super) fn row_key(member: [u8; 32], row: [u8; 16]) -> [u8; 32] {
+pub(in crate::direct) fn row_key(member: [u8; 32], row: [u8; 16]) -> [u8; 32] {
     Sha256::new()
         .chain_update(b"group/mobile/row/v1/")
         .chain_update(member)

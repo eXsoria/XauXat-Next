@@ -106,6 +106,8 @@ pub(super) enum Kind {
     },
     /// A named member update preceding this particular post.
     Profile(MessageId),
+    /// A single member's descriptor, following the original group post.
+    FilePart(MessageId),
     /// Full group profile and policy, independent of the posting member.
     Policy,
     /// Stable local row offset. The wire uses the original author and post id.
@@ -186,7 +188,7 @@ impl Kind {
 
     fn authorize(&self, group: &Group) -> Result<()> {
         match self {
-            Self::Post { .. } | Self::Edit(_) | Self::Profile(_) => {
+            Self::Post { .. } | Self::Edit(_) | Self::Profile(_) | Self::FilePart(_) => {
                 group.post(Source::Local).map_err(Error::Denied)?;
             }
             Self::Delete(_) => {
@@ -311,7 +313,9 @@ impl Outbox {
 
     pub(super) fn cancel_text(&mut self, id: MessageId) {
         for event in &mut self.0 {
-            if event.id == id || matches!(event.kind, Kind::Edit(target) if target == id) {
+            if event.id == id
+                || matches!(event.kind, Kind::Edit(target) | Kind::FilePart(target) if target == id)
+            {
                 for peer in event.peers.values_mut() {
                     peer.cancel();
                 }
@@ -375,7 +379,7 @@ impl Outbox {
         // the 64th participant, even in a group with no chat history.
         if matches!(
             event.kind,
-            Kind::Introduction(_) | Kind::Policy | Kind::Reaction(_)
+            Kind::Introduction(_) | Kind::Policy | Kind::Reaction(_) | Kind::FilePart(_)
         ) && event.body.is_empty()
         {
             self.0.retain(|entry| entry.id != id);
@@ -503,25 +507,30 @@ impl Thread {
     #[cfg(feature = "direct")]
     pub(crate) fn post_deliveries(&mut self) -> Result<BTreeMap<[u8; 16], Delivery>> {
         self.read(|s, _| {
-            Ok(s.outbox
-                .0
-                .iter()
-                .filter_map(|e| {
-                    if !matches!(e.kind, Kind::Post { .. }) {
-                        return None;
+            let priority = |state: Delivery| match state {
+                Delivery::Accepted => 0,
+                Delivery::Queued => 1,
+                Delivery::InFlight => 2,
+                Delivery::Cancelled => 3,
+                Delivery::Uncertain => 4,
+            };
+            let mut deliveries = BTreeMap::new();
+            for event in &s.outbox.0 {
+                let post = match event.kind {
+                    Kind::Post { .. } => event.id,
+                    Kind::FilePart(post) => post,
+                    _ => continue,
+                };
+                // A file remains pending until this recipient's description
+                // has also been accepted. No later member joins its audience.
+                let current = deliveries.entry(post.0).or_insert(Delivery::Accepted);
+                for status in event.peers.values().map(Slot::status) {
+                    if priority(status) > priority(*current) {
+                        *current = status;
                     }
-                    // Report accepted only when every original recipient accepted.
-                    // A later admission never changes an old post's audience.
-                    let state = e.peers.values().map(Slot::status).max_by_key(|s| match s {
-                        Delivery::Accepted => 0,
-                        Delivery::Queued => 1,
-                        Delivery::InFlight => 2,
-                        Delivery::Cancelled => 3,
-                        Delivery::Uncertain => 4,
-                    })?;
-                    Some((e.id.0, state))
-                })
-                .collect())
+                }
+            }
+            Ok(deliveries)
         })
     }
 
