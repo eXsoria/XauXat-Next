@@ -181,7 +181,11 @@ final class PairedConversation: NSObject, ObservableObject {
     }
 
     var canSelectMessage: Bool {
-        stage == .ready && snapshot?.phase == .active && !busy && erasing == nil && !input.saving &&
+        erasing == nil && selectionAvailable
+    }
+
+    private var selectionAvailable: Bool {
+        stage == .ready && snapshot?.phase == .active && !busy && !input.saving &&
         !hasRejectedDraft && messageEdit == nil
     }
 
@@ -204,15 +208,29 @@ final class PairedConversation: NSObject, ObservableObject {
     }
 
     func erase(_ selection: ConversationErasure, in session: ConversationBookmark) async {
-        guard session === bookmark, foreground, canSelectMessage, let snapshot else { return }
-        guard let command = selection.command(in: snapshot.rows) else {
-            notice = "A mensagem mudou ou já não está disponível."
-            return
-        }
+        guard session === bookmark, foreground, canSelectMessage, !Task.isCancelled else { return }
         // A concurrent inbox refresh can supersede the refresh in mutate.
         // Keep stale actions disabled until a snapshot omits the row.
         erasing = selection.target
-        readMarker?.prepareToErase(selection.target, in: snapshot.rows)
+        if let checkpoint = readMarker?.prepareToErase(selection.target, in: snapshot?.rows ?? []) {
+            let prepared = await checkpoint.persist()
+            guard session === bookmark, erasing == selection.target else { return }
+            guard let prepared else {
+                erasing = nil
+                notice = "Não foi possível guardar a posição de leitura. A mensagem foi mantida."
+                return
+            }
+            readMarker = prepared
+        }
+        guard foreground, selectionAvailable, !Task.isCancelled else {
+            erasing = nil
+            return
+        }
+        guard let command = selection.command(in: snapshot?.rows ?? []) else {
+            erasing = nil
+            notice = "A mensagem mudou ou já não está disponível."
+            return
+        }
         let committed = await mutate(command)
         if !committed, session === bookmark { erasing = nil }
     }

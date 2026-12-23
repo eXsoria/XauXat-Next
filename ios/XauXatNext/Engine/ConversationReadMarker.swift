@@ -23,17 +23,33 @@ struct ConversationReadMarker: Sendable {
     private var predecessor: Data?
     private static let fallbackTag = Data("XRM2".utf8)
 
-    // Record a fallback before the engine runs. A failed operation still
-    // finds the original marker first when scanning from the newest row.
-    // A lock or restart immediately after commit finds its predecessor.
-    mutating func prepareToErase(_ target: XauHistory.Message.RowID, in rows: [XauHistory.Message]) {
+    // Keep only identifiers across the Keychain call. A failed erasure
+    // still finds the original marker first when scanning from the end.
+    struct ErasureCheckpoint: Sendable {
+        fileprivate let marker: ConversationReadMarker
+        fileprivate let value: Data
+
+        func persist(write: @escaping @Sendable (ConversationReadMarker, Data) -> OSStatus = {
+            $0.write($1)
+        }) async -> ConversationReadMarker? {
+            await withCheckedContinuation { continuation in
+                ConversationReadMarker.queue.async {
+                    let result = write(marker, value)
+                    continuation.resume(returning: result == errSecSuccess ? marker : nil)
+                }
+            }
+        }
+    }
+
+    func prepareToErase(_ target: XauHistory.Message.RowID, in rows: [XauHistory.Message]) -> ErasureCheckpoint? {
         guard !target.outgoing, let index = rows.lastIndex(where: {
             $0.state == .received && ($0.id == through || $0.id == predecessor)
         }), rows[index].rowID == target,
-              let earlier = rows[..<index].last(where: { $0.state == .received }) else { return }
-        through = target.bytes
-        predecessor = earlier.id
-        save(Self.fallbackTag + target.bytes + earlier.id)
+              let earlier = rows[..<index].last(where: { $0.state == .received }) else { return nil }
+        var proposed = self
+        proposed.through = target.bytes
+        proposed.predecessor = earlier.id
+        return ErasureCheckpoint(marker: proposed, value: Self.fallbackTag + target.bytes + earlier.id)
     }
 
     private init(identity: DirectIdentity) {
@@ -60,7 +76,7 @@ struct ConversationReadMarker: Sendable {
         guard displayed == tail(in: rows) else { return false }
         through = displayed.incoming
         predecessor = nil
-        save(displayed.incoming)
+        Self.queue.async { [self] in _ = write(displayed.incoming) }
         return true
     }
 
@@ -98,17 +114,14 @@ struct ConversationReadMarker: Sendable {
         }
     }
 
-    private func save(_ id: Data) {
-        Self.queue.async {
-            let item = query
-            let value = [kSecValueData as String: id]
-            if SecItemUpdate(item as CFDictionary, value as CFDictionary) == errSecItemNotFound {
-                var entry = item
-                entry[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
-                entry[kSecValueData as String] = id
-                // Failure is conservative on reopen. Never weaken protection.
-                SecItemAdd(entry as CFDictionary, nil)
-            }
-        }
+    private func write(_ data: Data) -> OSStatus {
+        let item = query
+        let value = [kSecValueData as String: data]
+        let updated = SecItemUpdate(item as CFDictionary, value as CFDictionary)
+        guard updated == errSecItemNotFound else { return updated }
+        var entry = item
+        entry[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+        entry[kSecValueData as String] = data
+        return SecItemAdd(entry as CFDictionary, nil)
     }
 }

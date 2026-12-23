@@ -84,21 +84,46 @@ final class ConversationReadMarkerTests: XCTestCase {
         let seen = try XCTUnwrap(marker.tail(in: read))
         XCTAssertTrue(marker.mark(seen, in: read))
         let rows = read + [row(4)]
-        marker.prepareToErase(row(3, .accepted).rowID, in: rows)
-        marker.prepareToErase(row(4).rowID, in: rows)
+        XCTAssertNil(marker.prepareToErase(row(3, .accepted).rowID, in: rows))
+        XCTAssertNil(marker.prepareToErase(row(4).rowID, in: rows))
         XCTAssertEqual(marker.unread(in: rows), 1)
-        marker.prepareToErase(row(3).rowID, in: rows)
+        let checkpoint = try XCTUnwrap(marker.prepareToErase(row(3).rowID, in: rows))
+        let prepared = await checkpoint.persist()
+        XCTAssertNotNil(prepared)
         let failed = await ConversationReadMarker.load(identity)
         XCTAssertEqual(failed.unread(in: rows), 1)
         XCTAssertNil(failed.tail(in: read))
         let after = [row(1), row(2), row(3, .accepted), row(4)]
-        var reopened = await ConversationReadMarker.load(identity)
+        let reopened = await ConversationReadMarker.load(identity)
         XCTAssertEqual(reopened.unread(in: after), 1)
         XCTAssertNil(reopened.tail(in: Array(after.dropLast())))
-        reopened.prepareToErase(row(2).rowID, in: after)
+        let second = try XCTUnwrap(reopened.prepareToErase(row(2).rowID, in: after))
+        let persisted = await second.persist()
+        XCTAssertNotNil(persisted)
         let final = await ConversationReadMarker.load(identity)
         XCTAssertEqual(final.unread(in: [row(1), row(4), row(5)]), 2)
         XCTAssertEqual(final.unread(in: [row(4), row(5)]), 2)
         XCTAssertNil(final.tail(in: [row(1), row(3, .accepted)]))
+    }
+
+    func testLockedKeychainDoesNotAuthorizeErasureAndCanBeRetried() async throws {
+        var marker = await ConversationReadMarker.load(identity)
+        defer { SecItemDelete(marker.query as CFDictionary) }
+        let read = [row(1), row(2), row(3)]
+        XCTAssertTrue(marker.mark(try XCTUnwrap(marker.tail(in: read)), in: read))
+        let rows = read + [row(4)]
+        let checkpoint = try XCTUnwrap(marker.prepareToErase(row(3).rowID, in: rows))
+        let denied = await checkpoint.persist { _, _ in errSecInteractionNotAllowed }
+        XCTAssertNil(denied)
+        let retained = await ConversationReadMarker.load(identity)
+        XCTAssertEqual(retained.unread(in: rows), 1)
+        let after = [row(1), row(2), row(4)]
+        // The rejected write must not become an in-memory authorization.
+        XCTAssertEqual(marker.unread(in: after), 3)
+        XCTAssertEqual(retained.unread(in: after), 3)
+        let authorized = await checkpoint.persist()
+        XCTAssertEqual(authorized?.unread(in: after), 1)
+        let reopened = await ConversationReadMarker.load(identity)
+        XCTAssertEqual(reopened.unread(in: after), 1)
     }
 }
