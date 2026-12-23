@@ -29,6 +29,8 @@ pub(crate) struct ContactSelection([u8; 32]);
 
 pub struct HistorySnapshot {
     #[cfg(feature = "direct")]
+    pub(crate) receipts: Option<super::receipts::Choice>,
+    #[cfg(feature = "direct")]
     pub(crate) retention: super::retention::View,
     pub rows: Vec<Row>,
     /// Local display preference, never passed to the chat protocol.
@@ -97,6 +99,8 @@ impl Thread {
     pub fn history_snapshot(&mut self) -> Result<HistorySnapshot> {
         self.transaction_with_selection(false, |s, l, selection| {
             let active = s.active().ok().map(|a| a.cleared.chat_deleted);
+            #[cfg(feature = "direct")]
+            let receipts = s.active().ok().map(|a| a.receipts);
             let name_confirmation_required = s.name_confirmation_required();
             let verified = s.verified.is_some();
             let local = s.local()?;
@@ -119,6 +123,8 @@ impl Thread {
             let clear =
                 (ready && (!rows.is_empty() || !name_changes.is_empty())).then_some(selection);
             Ok(HistorySnapshot {
+                #[cfg(feature = "direct")]
+                receipts,
                 #[cfg(feature = "direct")]
                 retention: local.retention_view(l)?,
                 rows,
@@ -212,6 +218,16 @@ impl Cleared {
 
     pub(super) fn acknowledges(&self, r: Reference) -> bool {
         self.receipts.contains(&(r.sequence(), *r.digest()))
+    }
+
+    // Like erased text, a sent call invitation has no visible delivery
+    // target. A matching late receipt is valid even after the call ends.
+    pub(super) fn remember_control(&mut self, r: Reference) -> Result<()> {
+        if self.receipts.len() >= MAX_SEEN {
+            return Err(Failure::Full);
+        }
+        self.receipts.insert((r.sequence(), *r.digest()));
+        Ok(())
     }
 
     pub(super) fn archive(

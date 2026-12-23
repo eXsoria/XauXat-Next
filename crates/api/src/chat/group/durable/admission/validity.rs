@@ -76,7 +76,13 @@ impl State {
     ) -> Result<bool> {
         if let Some((peer, end)) = self.reservation()
             && only.is_none_or(|id| id == peer)
-            && expired(end)
+            && (expired(end)
+                || (self.batch.is_some() || self.publishing_invite.is_some())
+                    && self
+                        .peers
+                        .links
+                        .get(&peer)
+                        .is_some_and(|link| matches!(link.stage, Stage::Rejected)))
         {
             self.retire_reservation(peer)?;
             return Ok(true);
@@ -88,7 +94,8 @@ impl State {
 impl Thread {
     pub(in crate::chat::group::durable) fn expire_reservation(&mut self) -> Result<()> {
         self.update(|s, _| {
-            if s.expire_reservation(None)? {
+            let retired = s.expire_reservation(None)?;
+            if s.prune_batch() || retired {
                 Ok(storage::Update::Commit(()))
             } else {
                 Ok(storage::Update::Unchanged(()))

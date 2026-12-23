@@ -1,0 +1,284 @@
+import Combine
+import Foundation
+import UIKit
+
+/// The current account can present one call. An incoming signal by itself
+/// never starts WebRTC or asks for microphone access.
+@MainActor
+final class XauVoiceCalls: ObservableObject {
+    @Published private(set) var current: XauVoiceCall?
+    private weak var directory: XauConversations?
+    private var owner: UUID?
+    private var dismissed: [UUID: String] = [:]
+
+    func activate(_ directory: XauConversations, owner: UUID) {
+        if self.owner != owner || self.directory !== directory { lock() }
+        self.directory = directory
+        self.owner = owner
+        changed()
+    }
+
+    func lock() {
+        owner = nil
+        directory = nil
+        current?.stop()
+        current = nil
+        dismissed.removeAll()
+    }
+
+    func outgoing(_ chat: PairedConversation, bookmark: ConversationBookmark) {
+        guard current == nil, let owner, directory?.sessions.contains(where: { $0 === chat }) == true,
+              bookmark === chat.bookmark, let view = chat.callView(for: owner, in: bookmark) else { return }
+        if view.call?.phase == .incoming { changed(); return }
+        let call = XauVoiceCall(owner: owner, chat: chat, center: self)
+        current = call
+        if view.preferences?.calls?.forUser != true {
+            call.report("As preferências desta conversa não permitem iniciar chamadas.")
+        } else if view.call != nil || chat.busy {
+            call.report("Aguarda que a operação anterior termine e tenta novamente.")
+        } else if !chat.connected {
+            call.report("Aguarda a ligação ao Tor para iniciar a chamada.")
+        }
+    }
+
+    func changed() {
+        guard UIApplication.shared.applicationState == .active, let directory, let owner else { return }
+        if let current { current.checkAccess(); return }
+        for chat in directory.sessions {
+            guard let signal = chat.callView(for: owner, in: chat.bookmark)?.call,
+                  signal.phase == .incoming, signal.valid(), dismissed[chat.subscriptionID] != signal.id else { continue }
+            current = XauVoiceCall(owner: owner, chat: chat, center: self, incoming: signal.id)
+            break
+        }
+    }
+
+    fileprivate func close(_ call: XauVoiceCall) {
+        guard current === call else { return }
+        if let id = call.remoteID { dismissed[call.chat.subscriptionID] = id }
+        call.stop()
+        current = nil
+        changed()
+    }
+}
+
+@MainActor
+final class XauVoiceCall: ObservableObject, Identifiable {
+    enum Stage: Equatable {
+        case confirming, incoming, preparing, ringing, negotiating, connected, reconnecting
+        case missingRelays, error(String)
+    }
+
+    let id = UUID()
+    let chat: PairedConversation
+    let owner: UUID
+    let bookmark: ConversationBookmark
+    let outgoing: Bool
+    @Published private(set) var stage: Stage
+    @Published private(set) var muted = false
+    @Published private(set) var speaker = false
+    @Published private(set) var connectedAt: Date?
+    private(set) var remoteID: String?
+    private weak var center: XauVoiceCalls?
+    private let permit = ProfilePermit()
+    private var audio: XauCallAudio?
+    private var task: Task<Void, Never>?
+    private var pendingICE: [String] = []
+    private var handled = 0
+    private var stopped = false
+    private var closing = false
+    private var endRequested = false
+    private var remoteReady = false
+
+    init(owner: UUID, chat: PairedConversation, center: XauVoiceCalls, incoming: String? = nil) {
+        self.owner = owner
+        self.chat = chat
+        self.bookmark = chat.bookmark
+        self.center = center
+        self.remoteID = incoming
+        outgoing = incoming == nil
+        stage = incoming == nil ? .confirming : .incoming
+    }
+
+    var view: PairedSnapshot? { chat.callView(for: owner, in: bookmark) }
+
+    func checkAccess() {
+        guard let view else { center?.close(self); return }
+        if let remoteID, !stopped {
+            guard let call = view.call, call.id == remoteID, call.outgoing == outgoing, call.valid() else {
+                center?.close(self)
+                return
+            }
+        }
+    }
+
+    func confirm() {
+        guard task == nil, !stopped, view != nil,
+              stage == .confirming || stage == .incoming || stage == .missingRelays else { return }
+        stage = .preparing
+        task = Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer { self.task = nil }
+            do { try await self.start() }
+            catch {
+                guard !Task.isCancelled, !self.stopped else { return }
+                switch error as? XauCallError {
+                case .permission:
+                    self.report("Permite o acesso ao microfone nas Definições do iPhone.")
+                case .configuration:
+                    self.stage = .missingRelays
+                default:
+                    self.report("Não foi possível manter a chamada por relay. Verifica a ligação e volta a ligar.")
+                }
+            }
+        }
+    }
+
+    private func start() async throws {
+        let relay = try await XauCallOptions.relays(for: owner)
+        try ensureCurrent()
+        guard !relay.isEmpty else { stage = .missingRelays; return }
+        let audio = XauCallAudio(relays: relay)
+        self.audio = audio
+        audio.onICE = { [weak self] value in
+            guard let self, !self.stopped else { return }
+            self.pendingICE.append(value)
+        }
+        if outgoing {
+            guard view?.preferences?.calls?.forUser == true, chat.connected else { throw PairedFailure.refused }
+            try await send(.invite)
+            // The motor assigns the id during the write. A simultaneous
+            // history refresh may publish it slightly later.
+            for _ in 0..<20 {
+                if let signal = view?.call, signal.outgoing {
+                    remoteID = signal.id
+                    if stopped || Task.isCancelled {
+                        notifyEnd()
+                        return
+                    }
+                    break
+                }
+                try await Task.sleep(nanoseconds: 50_000_000)
+            }
+            guard remoteID != nil else { throw PairedFailure.uncertain }
+            stage = .ringing
+        } else {
+            guard view?.call?.phase == .incoming, view?.preferences?.calls?.forContact == true,
+                  chat.connected else { throw PairedFailure.refused }
+            stage = .negotiating
+            let session = try await audio.offer()
+            try ensureCurrent()
+            try await send(.offer(session.rtcSession, session.rtcIceCandidates))
+            try ensureCurrent()
+            audio.sentSession()
+        }
+        while !Task.isCancelled, !stopped {
+            if UIApplication.shared.applicationState == .active {
+                try await advance(audio)
+            }
+            try await Task.sleep(nanoseconds: 200_000_000)
+        }
+    }
+
+    private func ensureCurrent() throws {
+        try permit.check()
+        guard !Task.isCancelled, !stopped, center?.current === self, let view else { throw PairedFailure.closed }
+        if let remoteID {
+            guard let signal = view.call, signal.id == remoteID, signal.outgoing == outgoing,
+                  signal.valid() else { throw PairedFailure.closed }
+        }
+    }
+
+    private func send(_ action: CallSignal.Action) async throws {
+        try ensureCurrent()
+        try await chat.signalCall(action, id: remoteID, owner: owner, in: bookmark, permit: permit)
+    }
+
+    private func advance(_ audio: XauCallAudio) async throws {
+        try ensureCurrent()
+        guard let signal = view?.call, signal.id == remoteID else { throw PairedFailure.closed }
+        let install = !remoteReady && (outgoing ? signal.phase == .offerReceived : signal.phase == .answered)
+        if install || (remoteReady && signal.extras > handled) {
+            let peer = try await chat.remoteCall(signal.id, owner: owner, in: bookmark)
+            try ensureCurrent()
+            if install {
+                guard let session = peer.session, let candidates = peer.candidates else { throw PairedFailure.invalid }
+                let description = XauCallSession(rtcSession: session, rtcIceCandidates: candidates)
+                stage = .negotiating
+                if outgoing {
+                    let response = try await audio.answer(description)
+                    try await send(.answer(response.rtcSession, response.rtcIceCandidates))
+                    try ensureCurrent()
+                    audio.sentSession()
+                } else {
+                    try await audio.accept(description)
+                }
+                remoteReady = true
+            }
+            for extra in try peer.additions(after: handled) {
+                try ensureCurrent()
+                try await audio.addICE(extra)
+                handled += 1
+            }
+        }
+        if let extra = pendingICE.first, let latest = view?.call, latest.phase == .answered || latest.phase == .offered {
+            try await send(.extra(extra))
+            try ensureCurrent()
+            pendingICE.removeFirst()
+        }
+        switch audio.state {
+        case .connected:
+            if connectedAt == nil { connectedAt = Date() }
+            if stage != .connected { stage = .connected }
+        case .reconnecting:
+            if stage != .reconnecting { stage = .reconnecting }
+        case .ended, .failed: throw XauCallError.ended
+        case .idle, .negotiating: break
+        }
+    }
+
+    func toggleMute() {
+        guard stage == .connected, let audio, view != nil else { return }
+        audio.setMuted(!audio.muted)
+        muted = audio.muted
+    }
+
+    func toggleSpeaker() {
+        guard stage == .connected, let audio, view != nil else { return }
+        do {
+            try audio.setSpeaker(!audio.speaker)
+            speaker = audio.speaker
+        } catch { report("Não foi possível mudar a saída de áudio.") }
+    }
+
+    func hangUp() {
+        guard !closing else { return }
+        closing = true
+        stop()
+        notifyEnd()
+        center?.close(self)
+    }
+
+    fileprivate func report(_ message: String) {
+        stop()
+        notifyEnd()
+        stage = .error(message)
+    }
+
+    fileprivate func stop() {
+        stopped = true
+        permit.revoke()
+        task?.cancel()
+        audio?.onICE = nil
+        audio?.end()
+        audio = nil
+        pendingICE.removeAll()
+    }
+
+    private func notifyEnd() {
+        guard !endRequested, let remoteID, view?.call?.id == remoteID else { return }
+        endRequested = true
+        Task { @MainActor [chat, owner, bookmark] in
+            try? await chat.signalCall(.end, id: remoteID, owner: owner, in: bookmark, permit: ProfilePermit())
+        }
+    }
+}

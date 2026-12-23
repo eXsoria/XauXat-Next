@@ -72,6 +72,7 @@ struct XauConversationDetails: View {
     @ObservedObject var chat: PairedConversation
     let bookmark: ConversationBookmark
     let search: () -> Void
+    let startCall: () -> Void
     @Binding var alias: ContactAlias.Editor
     let saveAlias: () -> Void
     @Environment(\.scenePhase) private var scene
@@ -147,7 +148,10 @@ struct XauConversationDetails: View {
                     dismiss()
                     search()
                 }
-                quickAction("Áudio", icon: "phone.fill") { unavailable = true }
+                quickAction("Áudio", icon: "phone.fill") {
+                    guard live?.phase == .active else { unavailable = true; return }
+                    startCall()
+                }
                 quickAction(LocalizedStringKey(chat.mute.title), icon: chat.mute.icon + ".fill",
                             action: chat.toggleMute)
                     .disabled(chat.changingMute)
@@ -237,7 +241,12 @@ struct XauConversationDetails: View {
             }
             .disabled(alias.saving || chat.busy)
             .accessibilityIdentifier("people.preferences")
-            row("Enviar confirmações", "checkmark.message")
+            if let value = live?.deliveryReceipts {
+                XauDeliveryReceipts(chat: chat, bookmark: bookmark, value: value)
+                    .disabled(alias.saving || chat.busy)
+            } else {
+                Label("Enviar confirmações", systemImage: "checkmark.message").foregroundColor(.secondary)
+            }
             XauConversationThemeButton(chat: chat, bookmark: bookmark) { aliasFocused = false }
                 .disabled(alias.saving)
         }
@@ -334,6 +343,46 @@ struct XauConversationDetails: View {
         Button(role: destructive ? .destructive : nil) { unavailable = true } label: {
             Label(title, systemImage: symbol)
                 .foregroundColor(destructive ? palette.danger : palette.ink)
+        }
+    }
+}
+
+// XauXat 370 ChatInfoView.sendReceiptsOption. See ios/NOTICE.md.
+@MainActor
+private struct XauDeliveryReceipts: View {
+    @ObservedObject var chat: PairedConversation
+    let bookmark: ConversationBookmark
+    let value: ContactReceipts
+    @State private var task: Task<Void, Never>?
+    @State private var failed = false
+    @Environment(\.scenePhase) private var scene
+
+    var body: some View {
+        Picker(selection: Binding(get: { value.choice }, set: change)) {
+            ForEach(ContactReceipts.Choice.allCases, id: \.self) { choice in
+                Text(verbatim: value.title(choice)).tag(choice)
+            }
+        } label: {
+            Label("Enviar confirmações", systemImage: "checkmark.message")
+        }
+        .pickerStyle(.menu)
+        .disabled(task != nil || scene != .active)
+        .accessibilityIdentifier("people.deliveryReceipts")
+        .accessibilityHint("Confirma a entrega das próximas mensagens. A leitura permanece privada.")
+        .alert("Não foi possível guardar a preferência", isPresented: $failed) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text("Verifica a conversa e tenta novamente.")
+        }
+        .onDisappear { task?.cancel() }
+    }
+
+    private func change(_ choice: ContactReceipts.Choice) {
+        guard task == nil, choice != value.choice, scene == .active else { return }
+        task = Task { @MainActor in
+            defer { task = nil }
+            do { try await chat.saveReceipts(choice, approved: value, in: bookmark) }
+            catch { if !Task.isCancelled { failed = true } }
         }
     }
 }

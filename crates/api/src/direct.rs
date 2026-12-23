@@ -994,6 +994,7 @@ impl Client {
             let mut verified = false;
             let mut clear = None;
             let mut retention = None;
+            let mut receipts = None;
             let mut delete = None;
             let mut contact = None;
             let mut chat_deleted = false;
@@ -1001,6 +1002,7 @@ impl Client {
             if matches!(phase, "active" | "blocked") {
                 let history = t.history_snapshot().map_err(store)?;
                 retention = Some(history.retention);
+                receipts = history.receipts;
                 clear = history.clear;
                 delete = history.delete;
                 contact = Some(history.contact);
@@ -1118,6 +1120,10 @@ impl Client {
                 });
             } else {
                 slot.retention = None;
+            }
+            if let Some(choice) = receipts {
+                view["delivery_receipts"] =
+                    serde_json::json!({"choice":choice,"enabled":choice.enabled()});
             }
             if let Some(token) = Confirmation::publish(&mut slot.clear, clear)? {
                 view["clear_token"] = token.into();

@@ -14,7 +14,8 @@ push_server=${XAUXAT_NTF_SERVER:-}
 push_environment=${XAUXAT_PUSH_ENVIRONMENT:-}
 share_group=${XAUXAT_SHARE_APP_GROUP:-}
 service_id=${XAUXAT_NSE_ID:-}
-unset XAUXAT_NTF_SERVER XAUXAT_PUSH_ENVIRONMENT XAUXAT_SHARE_APP_GROUP XAUXAT_NSE_ID
+call_relays_file=${XAUXAT_CALL_RELAYS_FILE:-}
+unset XAUXAT_NTF_SERVER XAUXAT_PUSH_ENVIRONMENT XAUXAT_SHARE_APP_GROUP XAUXAT_NSE_ID XAUXAT_CALL_RELAYS_FILE
 if [[ -e "$4" || -L "$4" ]]; then
     echo "Choose a new directory outside the checkout" >&2
     exit 1
@@ -25,7 +26,7 @@ out="$parent/$leaf"
 cd "$(dirname "$0")/.."
 root=$(pwd -P)
 XAUXAT_NTF_SERVER="$push_server" XAUXAT_PUSH_ENVIRONMENT="$push_environment" XAUXAT_SHARE_APP_GROUP="$share_group" XAUXAT_NSE_ID="$service_id" \
-    APP_ID="$APP_ID" SHARE_ID="$SHARE_ID" python3 -B ci/prepare_ios_push.py --check
+    XAUXAT_CALL_RELAYS_FILE="$call_relays_file" APP_ID="$APP_ID" SHARE_ID="$SHARE_ID" python3 -B ci/prepare_ios_push.py --check
 if [[ "$out" == "$root"/* || "$(git rev-parse HEAD)" != "$2" ]]; then
     echo "Check the output directory and revision" >&2
     exit 1
@@ -39,5 +40,5 @@ curl -fsS "https://raw.githubusercontent.com/simplex-chat/simplexmq/$mq/src/Simp
 python3 -B ci/simplex_presets.py "$out/Presets.hs" "$out/operators.json" --release-order --xftp-source "$out/Files.hs"
 python3 -B ci/prepare_ios_access.py --commit "$2" --operators "$out/operators.json" --build "$3" --confirm-reviewed
 XAUXAT_NTF_SERVER="$push_server" XAUXAT_PUSH_ENVIRONMENT="$push_environment" XAUXAT_SHARE_APP_GROUP="$share_group" XAUXAT_NSE_ID="$service_id" \
-    bash ios/verify-device.sh "$out" --candidate "$TEAM_ID" "$APP_ID" "$SHARE_ID" "$3"
+    XAUXAT_CALL_RELAYS_FILE="$call_relays_file" bash ios/verify-device.sh "$out" --candidate "$TEAM_ID" "$APP_ID" "$SHARE_ID" "$3"
 printf 'Validated local archive at %s/XauXatNext.xcarchive\n' "$out"

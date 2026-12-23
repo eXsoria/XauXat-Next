@@ -5,6 +5,7 @@ use crate::chat::group::durable::LocalQueue;
 use serde_json::Value;
 
 mod attachments;
+mod batch;
 
 struct Root(Folder);
 
@@ -58,7 +59,11 @@ fn view(h: i64, name: &str) -> Value {
     assert_eq!(call(h, request.clone(), &mut out[1..]), size);
     assert!(out.iter().all(|n| *n == 37));
     assert_eq!(call(h, request, &mut out), size);
-    let text = std::str::from_utf8(&out).unwrap();
+    // The local work counter is public. Keep scanning the value and every
+    // other field for any disclosure of the managed queue itself.
+    let text = std::str::from_utf8(&out)
+        .unwrap()
+        .replace("\"queued_invites\":", "\"count\":");
     for hidden in [
         "x.grp.",
         ".onion",

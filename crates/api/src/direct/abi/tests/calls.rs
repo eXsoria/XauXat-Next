@@ -73,6 +73,8 @@ fn direct_audio_signals_bind_consent_order_deadlines_and_app_session() {
     assert_eq!(action(h, start()), 0);
     transfer(h, k, false);
     assert_eq!(action(k, end(&snapshot(k)["call"]["id"])), 0);
+    transfer(k, h, false); // delivery, no acceptance
+    assert_eq!(snapshot(h)["call"]["phase"], "inviting");
     transfer(k, h, false);
     assert!(snapshot(h).get("call").is_none());
 
@@ -86,6 +88,8 @@ fn direct_audio_signals_bind_consent_order_deadlines_and_app_session() {
     assert_eq!(action(h, offer.clone()), INVALID);
     transfer(h, k, false);
     assert_eq!(snapshot(k)["call"]["phase"], "incoming");
+    transfer(k, h, false);
+    assert_eq!(snapshot(h)["call"]["phase"], "inviting");
     assert!(next(k).is_none());
     // The pending invitation may survive a relaunch until explicit consent.
     assert_eq!(xau_v3_close(k), 0);
@@ -160,6 +164,7 @@ fn direct_audio_signals_bind_consent_order_deadlines_and_app_session() {
     transfer(h, k, false);
     transfer(h, k, false);
     assert!(snapshot(k).get("call").is_none());
+    transfer(k, h, false); // late receipt after closure
     assert!(next(h).is_none());
     assert_eq!(action(h, json!({"op":"enqueue","text":"depois"})), 0);
     transfer(h, k, false);

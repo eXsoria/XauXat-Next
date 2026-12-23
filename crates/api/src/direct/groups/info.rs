@@ -163,6 +163,9 @@ pub(super) fn summary(view: &Overview, id: &str) -> Result<Value> {
         "unread_count":view.unread_count
     });
     if !roster.rules().shared_vault {
+        if view.queued_invites > 0 {
+            value["queued_invites"] = json!(view.queued_invites);
+        }
         let last = view.last.as_ref();
         value["last_text"] = json!(last.map(|row| &row.text));
         value["last_ms"] = json!(last.and_then(|row| row.time_ms));
