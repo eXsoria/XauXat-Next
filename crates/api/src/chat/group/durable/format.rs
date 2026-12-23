@@ -1,5 +1,6 @@
 //! Versioned local format, decoded only after file authentication.
 mod outgoing;
+mod sessions;
 use super::*;
 use crate::chat::encode_id;
 use std::collections::BTreeMap;
@@ -9,7 +10,8 @@ use xauxat_domain::group::{Member, Permissions, Rules, Status};
 // previous role. That authority cannot be reconstructed safely.
 const LEGACY: &[u8] = b"XGR2";
 const VERSION3: &[u8] = b"XGR3";
-const MAGIC: &[u8] = b"XGR4";
+const VERSION4: &[u8] = b"XGR4";
+const MAGIC: &[u8] = b"XGR5";
 const NO_DIRECT: u8 = 255;
 const ROLE_BYTES: usize = 512;
 
@@ -272,6 +274,7 @@ impl State {
                 + self.rows.len() * 88
                 + bytes
                 + self.outbox.size()?
+                + self.peers.size()?
                 + versions
                 + self
                     .deferred
@@ -346,6 +349,7 @@ impl State {
             out.extend(0u16.to_be_bytes());
         }
         self.outbox.put(&mut out)?;
+        self.peers.put(&mut out)?;
         if out.len() + 4 > STATE_BYTES {
             return Err(Failure::Full);
         }
@@ -359,6 +363,8 @@ impl State {
         let (legacy, mut data) = if let Some(d) = bytes.strip_prefix(LEGACY) {
             (true, Reader(d))
         } else if let Some(d) = bytes.strip_prefix(VERSION3) {
+            (false, Reader(d))
+        } else if let Some(d) = bytes.strip_prefix(VERSION4) {
             (false, Reader(d))
         } else {
             (
@@ -393,7 +399,7 @@ impl State {
         }
         let mut used = BTreeSet::new();
         let mut version_bytes = 0;
-        let current = bytes.starts_with(MAGIC);
+        let current = bytes.starts_with(MAGIC) || bytes.starts_with(VERSION4);
         let mut local_count = 0;
         let mut local_bytes = 0;
         let count = data.count(2 * delivery::LIMIT)?;
@@ -493,6 +499,9 @@ impl State {
         }
         if current {
             state.outbox = data.outbox(roster, &state.rows)?;
+        }
+        if bytes.starts_with(MAGIC) {
+            state.peers = data.peers(roster, &state.outbox)?;
         }
         if !data.0.is_empty() {
             return Err(Failure::Invalid);

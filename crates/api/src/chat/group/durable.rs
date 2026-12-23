@@ -3,6 +3,7 @@
 mod changes;
 mod format;
 mod outbox;
+mod peers;
 mod storage;
 
 use super::{
@@ -18,6 +19,8 @@ pub use changes::{Deletion, Effect};
 use changes::{Record, Request};
 use outbox::Outbox;
 pub use outbox::{Delivery, Dispatch};
+use peers::Peers;
+pub use peers::{MemberPacket, MemberPhase, PacketResult};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 use storage::Scratch;
@@ -30,7 +33,7 @@ const VERSION_BYTES: usize = 256 * 1024;
 const MAX_VERSIONS: usize = 16;
 // Separate budgets for local visible text, immutable outgoing bodies and
 // their delivery metadata. No traffic in one direction evicts the other.
-pub(crate) const STATE_BYTES: usize = 5 * 1024 * 1024 + VERSION_BYTES + 64 * 1024;
+pub(crate) const STATE_BYTES: usize = 8 * 1024 * 1024 + VERSION_BYTES + 64 * 1024;
 const MAX_ACTIONS: usize = 8;
 type Secret = Zeroizing<Vec<u8>>;
 
@@ -45,6 +48,9 @@ pub enum Failure {
     Busy,
     Stale,
     NoRecipients,
+    RequiresSession,
+    RequiresRecovery,
+    RejectedPacket,
     MissingBrokerTime,
     Event(Error),
 }
@@ -211,6 +217,7 @@ struct State {
     session: Session,
     rows: Vec<Record>,
     outbox: Outbox,
+    peers: Peers,
     terminal: BTreeSet<[u8; 32]>,
     deferred: Vec<Deferred>,
     pending_role: Option<PendingRole>,
@@ -222,6 +229,7 @@ impl State {
             session: Session::new(roster),
             rows: Vec::new(),
             outbox: Outbox::default(),
+            peers: Peers::default(),
             terminal: BTreeSet::new(),
             deferred: Vec::new(),
             pending_role: None,
@@ -330,7 +338,10 @@ impl Thread {
 
     /// The caller must have verified this peer's connection in this group.
     pub fn connected_peer(&mut self, peer: MemberId) -> Result<()> {
-        self.write(|s, _| Ok(s.session.connected_peer(peer)?))
+        self.write(|s, _| {
+            s.peers.unbound(peer)?;
+            Ok(s.session.connected_peer(peer)?)
+        })
     }
 
     /// The body and original sender must both have been authenticated by the
@@ -342,7 +353,10 @@ impl Thread {
         bytes: &[u8],
         directory: &[KnownRouter<'_>],
     ) -> Result<Committed> {
-        self.write(|s, ledger| s.receive(ledger, source, bytes, directory, None))
+        self.write(|s, ledger| {
+            s.peers.check_route(source)?;
+            s.receive(ledger, source, bytes, directory, None)
+        })
     }
 
     /// Use the original verified broker timestamp in milliseconds since Unix
@@ -354,7 +368,10 @@ impl Thread {
         directory: &[KnownRouter<'_>],
         broker_ms: u64,
     ) -> Result<Committed> {
-        self.write(|s, ledger| s.receive(ledger, source, bytes, directory, Some(broker_ms)))
+        self.write(|s, ledger| {
+            s.peers.check_route(source)?;
+            s.receive(ledger, source, bytes, directory, Some(broker_ms))
+        })
     }
 
     /// Persist one intent and its original inner event. The previous role

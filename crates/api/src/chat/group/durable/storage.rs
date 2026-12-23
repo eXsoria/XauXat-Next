@@ -186,6 +186,7 @@ impl Thread {
             Update::Unchanged(value) => return Ok(value),
             Update::Commit(value) => value,
         };
+        state.peers.reconcile(&state.session.roster, &state.outbox);
         // Never publish a checkpoint the next open could not recover.
         let saved = state.save()?;
         State::read(&saved, self.local)?.check_ledger(&ledger)?;

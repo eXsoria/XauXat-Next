@@ -1,4 +1,4 @@
-//! Private SimpleX agent message format for established direct connections.
+//! Private SimpleX agent messages for established duplex connections.
 //! These bytes are INSIDE the ratchet. Decode only after authentication.
 //! This module does not implement a ratchet, hold keys or authorize I/O.
 use crate::chat::{Control, DirectText, Dispatch, MAX_BODY, TextError, TextEvent};
@@ -162,7 +162,7 @@ fn hash(input: &mut &[u8]) -> Result<Option<[u8; 32]>, Error> {
     }
 }
 
-fn read_receipts(mut input: &[u8]) -> Result<Vec<Reference>, Error> {
+pub(crate) fn read_receipts(mut input: &[u8]) -> Result<Vec<Reference>, Error> {
     let [count] = take(&mut input)?;
     if count == 0 {
         return Err(Error::Invalid);
@@ -203,10 +203,12 @@ fn classify(last: Option<Reference>, current: Reference, previous: Option<[u8; 3
     Order::Next
 }
 
-/// Caller must reconcile gaps, older messages and replays before committing.
-/// Do not apply a receipt without matching both sequence and digest to an
-/// outstanding message from this exact conversation and direction.
-pub fn decode_authenticated(bytes: &[u8], last: Option<Reference>) -> Result<Incoming, Error> {
+/// The application payload must be decoded according to the authenticated
+/// connection type. Group payloads must never become direct chat events.
+pub(crate) fn frame(
+    bytes: &[u8],
+    last: Option<Reference>,
+) -> Result<(Reference, Order, u8, &[u8]), Error> {
     if bytes.len() > MAX_FRAME {
         return Err(Error::TooLarge);
     }
@@ -218,7 +220,15 @@ pub fn decode_authenticated(bytes: &[u8], last: Option<Reference>) -> Result<Inc
     let reference = Reference::from_stored(sequence, Sha256::digest(bytes).into())?;
     let previous = hash(&mut input)?;
     let order = classify(last, reference, previous);
-    let content = match take::<1>(&mut input)?[0] {
+    Ok((reference, order, take::<1>(&mut input)?[0], input))
+}
+
+/// Caller must reconcile gaps, older messages and replays before committing.
+/// Do not apply a receipt without matching both sequence and digest to an
+/// outstanding message from this exact conversation and direction.
+pub fn decode_authenticated(bytes: &[u8], last: Option<Reference>) -> Result<Incoming, Error> {
+    let (reference, order, kind, input) = frame(bytes, last)?;
+    let content = match kind {
         b'H' if input.is_empty() => Content::Hello,
         b'M' => {
             let json = crate::compressed::Body::Message

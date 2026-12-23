@@ -60,7 +60,7 @@ impl Slot {
 pub struct Dispatch {
     to: MemberId,
     id: MessageId,
-    token: Token,
+    pub(super) token: Token,
     body: Secret,
 }
 
@@ -226,6 +226,77 @@ impl Outbox {
         }
     }
 
+    pub(super) fn attempt(&self, to: MemberId) -> Option<(MessageId, [u8; 16])> {
+        self.0.iter().find_map(|e| match e.peers.get(&to) {
+            Some(Slot::InFlight(token)) => Some((e.id, *token)),
+            _ => None,
+        })
+    }
+
+    pub(super) fn accepted_packet(
+        &mut self,
+        to: MemberId,
+        id: MessageId,
+        token: [u8; 16],
+    ) -> Result<()> {
+        let event = self
+            .0
+            .iter_mut()
+            .find(|e| e.id == id)
+            .ok_or(Failure::Stale)?;
+        let slot = event.peers.get_mut(&to).ok_or(Failure::Stale)?;
+        if !matches!(slot,Slot::InFlight(t) if *t==token) {
+            return Err(Failure::Stale);
+        }
+        *slot = Slot::Accepted(token);
+        event.release();
+        Ok(())
+    }
+
+    pub(super) fn dispatch(
+        &mut self,
+        group: &Group,
+        to: MemberId,
+    ) -> Result<storage::Update<Option<Dispatch>>> {
+        use storage::Update;
+        group.author(Source::Peer(to)).map_err(Error::Denied)?;
+        // Resume the same attempt first. Never overtake an ambiguous
+        // handoff, even if its authorization is temporarily suspended.
+        for event in &self.0 {
+            if let Some(Slot::InFlight(token)) = event.peers.get(&to) {
+                event.kind.authorize(group)?;
+                return Ok(Update::Unchanged(Some(Dispatch {
+                    to,
+                    id: event.id,
+                    token: *token,
+                    body: event.body.clone(),
+                })));
+            }
+        }
+        let mut denied = None;
+        for event in &mut self.0 {
+            let Some(slot @ Slot::Queued) = event.peers.get_mut(&to) else {
+                continue;
+            };
+            // A suspended post cannot block an independently permitted
+            // deletion. Posts and edits share the same authorization.
+            if let Err(error) = event.kind.authorize(group) {
+                denied.get_or_insert(error);
+                continue;
+            }
+            let mut token = [0; 16];
+            getrandom::fill(&mut token).map_err(|_| Failure::Unavailable)?;
+            *slot = Slot::InFlight(token);
+            return Ok(Update::Commit(Some(Dispatch {
+                to,
+                id: event.id,
+                token,
+                body: event.body.clone(),
+            })));
+        }
+        denied.map_or(Ok(Update::Unchanged(None)), Err)
+    }
+
     fn finish(&mut self, attempt: &Dispatch, accepted: bool) -> Result<()> {
         let entry = self
             .0
@@ -285,45 +356,9 @@ impl Thread {
     /// One outstanding handoff per member. Request again immediately before
     /// transmission, also after a reconnect, to recheck the current policy.
     pub fn next_for(&mut self, to: MemberId) -> Result<Option<Dispatch>> {
-        use storage::Update;
         self.update(|s, _| {
-            let group = &s.session.roster;
-            group.author(Source::Peer(to)).map_err(Error::Denied)?;
-            // Resume the same attempt first. Never overtake an ambiguous
-            // handoff, even if its authorization is temporarily suspended.
-            for event in &s.outbox.0 {
-                if let Some(Slot::InFlight(token)) = event.peers.get(&to) {
-                    event.kind.authorize(group)?;
-                    return Ok(Update::Unchanged(Some(Dispatch {
-                        to,
-                        id: event.id,
-                        token: *token,
-                        body: event.body.clone(),
-                    })));
-                }
-            }
-            let mut denied = None;
-            for event in &mut s.outbox.0 {
-                let Some(slot @ Slot::Queued) = event.peers.get_mut(&to) else {
-                    continue;
-                };
-                // A suspended post cannot block an independently permitted
-                // deletion. Posts and edits share the same authorization.
-                if let Err(error) = event.kind.authorize(group) {
-                    denied.get_or_insert(error);
-                    continue;
-                }
-                let mut token = [0; 16];
-                getrandom::fill(&mut token).map_err(|_| Failure::Unavailable)?;
-                *slot = Slot::InFlight(token);
-                return Ok(Update::Commit(Some(Dispatch {
-                    to,
-                    id: event.id,
-                    token,
-                    body: event.body.clone(),
-                })));
-            }
-            denied.map_or(Ok(Update::Unchanged(None)), Err)
+            s.peers.unbound(to)?;
+            s.outbox.dispatch(&s.session.roster, to)
         })
     }
 

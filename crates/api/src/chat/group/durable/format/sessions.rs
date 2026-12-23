@@ -1,0 +1,209 @@
+//! Member sessions are inside the authenticated group image. Never return
+//! this local representation to a transport or an application client.
+use super::*;
+use crate::{
+    agent::Reference,
+    contact::{self, Queue, Router, Wire},
+    private_session::{Offer, Session as Ratchet},
+};
+use peers::{Kind, Link, MAX_LINKS, PACKET_BYTES, Sealed, Stage};
+
+const LINK_BYTES: usize = 4096;
+const INFO_BYTES: usize = 1536;
+
+fn put_queue(out: &mut Vec<u8>, q: &Queue) -> Result<()> {
+    contact::check_shape(q).map_err(|_| Failure::Invalid)?;
+    out.extend(q.router.onion.as_bytes());
+    out.extend(q.router.port.to_be_bytes());
+    out.extend(q.router.fingerprint);
+    out.extend(q.sender_id);
+    out.extend(q.recipient_spki);
+    Ok(())
+}
+fn put_ref(out: &mut Vec<u8>, reference: Reference) {
+    out.extend(reference.sequence().to_be_bytes());
+    out.extend(reference.digest());
+}
+fn put_bytes(out: &mut Vec<u8>, bytes: &[u8], limit: usize) -> Result<()> {
+    put_count(out, bytes.len(), limit)?;
+    out.extend(bytes);
+    Ok(())
+}
+impl Peers {
+    pub(super) fn size(&self) -> Result<usize> {
+        if self.links.len() > MAX_LINKS || self.seen.len() > MAX_SEEN {
+            return Err(Failure::Full);
+        }
+        Ok(4 + self.seen.len() * 32
+            + self
+                .links
+                .values()
+                .map(|l| 8192 + l.pending.as_ref().map_or(0, |p| p.bytes.len()))
+                .sum::<usize>())
+    }
+
+    pub(super) fn put(&self, out: &mut Secret) -> Result<()> {
+        put_count(out, self.links.len(), MAX_LINKS)?;
+        for (peer, l) in &self.links {
+            out.extend(peer.0);
+            out.push(match l.wire {
+                Wire::V7 => 7,
+                Wire::V8 => 8,
+            });
+            put_queue(out, &l.local)?;
+            out.push(u8::from(l.target.is_some()));
+            if let Some(target) = &l.target {
+                put_queue(out, target)?;
+            }
+            match &l.stage {
+                Stage::Offering {
+                    secret,
+                    link,
+                    response,
+                } => {
+                    out.push(0);
+                    secret.checkpoint(out);
+                    put_bytes(out, link.as_bytes(), LINK_BYTES)?;
+                    put_bytes(out, response, INFO_BYTES)?;
+                }
+                Stage::Joining { session, sent } => {
+                    out.push(1);
+                    session
+                        .checkpoint_joining(out)
+                        .map_err(|_| Failure::Invalid)?;
+                    put_ref(out, *sent);
+                }
+                Stage::Active {
+                    session,
+                    sent,
+                    received,
+                    blocked,
+                } => {
+                    out.push(2);
+                    session.checkpoint(out).map_err(|_| Failure::Invalid)?;
+                    put_ref(out, *sent);
+                    put_ref(out, *received);
+                    out.push(u8::from(*blocked));
+                }
+                Stage::Rejected => out.push(3),
+            }
+            if let Some(packet) = &l.pending {
+                match packet.kind {
+                    Kind::Join => out.push(1),
+                    Kind::Confirm => out.push(2),
+                    Kind::Message(id, token) => {
+                        out.push(3);
+                        out.extend(id.0);
+                        out.extend(token);
+                    }
+                }
+                put_bytes(out, &packet.bytes, PACKET_BYTES)?;
+            } else {
+                out.push(0);
+            }
+        }
+        put_count(out, self.seen.len(), MAX_SEEN)?;
+        for marker in &self.seen {
+            out.extend(marker);
+        }
+        Ok(())
+    }
+}
+impl Reader<'_> {
+    fn queue(&mut self) -> Result<Queue> {
+        let q = Queue {
+            router: Router {
+                onion: String::from_utf8(self.take::<62>()?.to_vec())
+                    .map_err(|_| Failure::Invalid)?,
+                port: u16::from_be_bytes(self.take()?),
+                fingerprint: self.take()?,
+            },
+            sender_id: self.take()?,
+            recipient_spki: self.take()?,
+            client_version: 4,
+            sender_can_secure: true,
+        };
+        contact::check_shape(&q).map_err(|_| Failure::Invalid)?;
+        Ok(q)
+    }
+    fn reference(&mut self) -> Result<Reference> {
+        Reference::from_stored(i64::from_be_bytes(self.take()?), self.take()?)
+            .map_err(|_| Failure::Invalid)
+    }
+    fn stage(&mut self) -> Result<Stage> {
+        Ok(match self.byte()? {
+            0 => Stage::Offering {
+                secret: Box::new(Offer::restore(&mut self.0).map_err(|_| Failure::Invalid)?),
+                link: Zeroizing::new(
+                    std::str::from_utf8(self.bytes(LINK_BYTES)?)
+                        .map_err(|_| Failure::Invalid)?
+                        .to_string(),
+                ),
+                response: Zeroizing::new(self.bytes(INFO_BYTES)?.to_vec()),
+            },
+            1 => Stage::Joining {
+                session: Box::new(
+                    Ratchet::restore_joining(&mut self.0).map_err(|_| Failure::Invalid)?,
+                ),
+                sent: self.reference()?,
+            },
+            2 => Stage::Active {
+                session: Box::new(Ratchet::restore(&mut self.0).map_err(|_| Failure::Invalid)?),
+                sent: self.reference()?,
+                received: self.reference()?,
+                blocked: self.flag()?,
+            },
+            3 => Stage::Rejected,
+            _ => return Err(Failure::Invalid),
+        })
+    }
+    fn packet(&mut self) -> Result<Option<Sealed>> {
+        let kind = match self.byte()? {
+            0 => return Ok(None),
+            1 => Kind::Join,
+            2 => Kind::Confirm,
+            3 => Kind::Message(MessageId(self.take()?), self.take()?),
+            _ => return Err(Failure::Invalid),
+        };
+        Ok(Some(Sealed {
+            kind,
+            bytes: Zeroizing::new(self.bytes(PACKET_BYTES)?.to_vec()),
+        }))
+    }
+
+    pub(super) fn peers(&mut self, group: &Group, outbox: &Outbox) -> Result<Peers> {
+        let mut peers = Peers::default();
+        for _ in 0..self.count(MAX_LINKS)? {
+            let peer = MemberId(self.take()?);
+            let wire = match self.byte()? {
+                7 => Wire::V7,
+                8 => Wire::V8,
+                _ => return Err(Failure::Invalid),
+            };
+            let local = self.queue()?;
+            let target = self.flag()?.then(|| self.queue()).transpose()?;
+            let link = Link {
+                wire,
+                local,
+                target,
+                stage: self.stage()?,
+                pending: self.packet()?,
+            };
+            if peers.occupied(&link.local)
+                || link.target.as_ref().is_some_and(|target| {
+                    peers.occupied(target) || peers::same_queue(&link.local, target)
+                })
+                || !link.valid(group, peer, outbox)
+                || peers.links.insert(peer, link).is_some()
+            {
+                return Err(Failure::Invalid);
+            }
+        }
+        for _ in 0..self.count(MAX_SEEN)? {
+            if !peers.seen.insert(self.take()?) {
+                return Err(Failure::Invalid);
+            }
+        }
+        Ok(peers)
+    }
+}

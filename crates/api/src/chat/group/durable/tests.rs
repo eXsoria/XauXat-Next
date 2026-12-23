@@ -229,7 +229,7 @@ fn xgr2_ledger_and_deferred_edit_upgrade_then_full_moderation_erases_all_copies(
     let mut group = Thread::reopen(&path, scope(), cipher(), LOCAL).unwrap();
     let ledger = group.file.load().ok().flatten().unwrap();
     let data = group.state.borrow();
-    assert!(data.starts_with(b"XGR4"));
+    assert!(data.starts_with(b"XGR5"));
     for part in [ledger.as_slice(), data.as_slice()] {
         for secret in [original, replacement] {
             assert!(!part.windows(secret.len()).any(|w| w == secret.as_bytes()));
@@ -329,7 +329,7 @@ fn xgr3_upgrade_and_corrupt_outgoing_bindings() {
     {
         let mut saved = group.state.borrow_mut();
         saved[..4].copy_from_slice(b"XGR3");
-        let end = saved.len() - 2;
+        let end = saved.len() - 6;
         saved.truncate(end);
     }
     assert!(group.file.replace(&ledger).is_ok());
@@ -428,6 +428,32 @@ fn erasing_a_local_post_scrubs_history_and_outstanding_edits_from_the_saved_imag
         }
     }
     drop(data);
+    drop(group);
+    fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn xgr4_plain_outbox_stays_unbound_until_all_previous_handoffs_settle() {
+    let path =
+        std::env::temp_dir().join(format!("xau-group-upgrade-{:x}", getrandom::u64().unwrap()));
+    fs::create_dir(&path).unwrap();
+    let mut group = Thread::create(&path, scope(), cipher(), joined()).unwrap();
+    let id = group.enqueue_at("anterior", 1).unwrap();
+    let attempt = group.next_for(HOST).unwrap().unwrap();
+    let ledger = group.file.load().ok().flatten().unwrap();
+    {
+        let mut data = group.state.borrow_mut();
+        data[..4].copy_from_slice(b"XGR4");
+        let end = data.len() - 4;
+        data.truncate(end);
+    }
+    assert!(group.file.replace(&ledger).is_ok());
+    drop(group);
+    let mut group = Thread::reopen(&path, scope(), cipher(), LOCAL).unwrap();
+    assert_eq!(group.member_phase(HOST).unwrap(), None);
+    assert!(group.next_for(HOST).unwrap().unwrap().id() == id);
+    group.accepted(&attempt).unwrap();
+    assert_eq!(group.history().unwrap()[0].text, "anterior");
     drop(group);
     fs::remove_dir_all(path).unwrap();
 }
