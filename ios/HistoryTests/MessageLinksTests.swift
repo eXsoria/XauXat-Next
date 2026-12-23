@@ -29,6 +29,8 @@ final class MessageLinksTests: XCTestCase {
             XCTAssertEqual(MessageLinks.target(raw), .invitation(raw))
         }
         for raw in ["https://site.invalid/a?xau_invite=test", "https://site.invalid/?next=simplex%253A%252Ftest",
+                    "https://site.invalid/?next=simplex%25253A%25252Ftest",
+                    "https://site.invalid/?next=simplex%2525253A%2525252Ftest",
                     "https://simplex.chat@site.invalid", "file:///test", "http://simplex.chat/invitation#/?q=1",
                     "https://site.invalid/x?next=https%3A%2F%2Fserver.invalid%2Fi%23key",
                     "https://site.invalid/?next=smp%3A%2F%2Fq"] {

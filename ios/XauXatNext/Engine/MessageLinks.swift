@@ -57,14 +57,16 @@ enum MessageLinks {
             return .invitation(raw)
         }
         var check = raw.lowercased()
-        for _ in 0..<3 {
+        for depth in 0...3 {
             if ["xau_invite", "xau_group", "simplex:/", "smp://", "simplex.chat/invitation",
                 "simplex.chat/contact", "/i#", "/c#", "xauxat.app/group-access"].contains(where: { check.contains($0) }) {
                 return nil
             }
-            guard let decoded = check.removingPercentEncoding, decoded != check else { break }
+            guard let decoded = check.removingPercentEncoding else { return nil }
+            if decoded == check { return .web(url) }
+            guard depth < 3 else { return nil }
             check = decoded.lowercased()
         }
-        return .web(url)
+        return nil
     }
 }
