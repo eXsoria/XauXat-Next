@@ -154,6 +154,47 @@ class Settings(unittest.TestCase):
 
 
 class PushPackaging(unittest.TestCase):
+    def test_notification_service_has_separate_identity_and_no_access(self):
+        bid = "test.app.notifications"
+        with self.assertRaises(ValueError):
+            push.configuration({push.SERVICE_ID: bid})
+        flags = ["DEVELOPMENT_TEAM=ABCDEFGHIJ", "CURRENT_PROJECT_VERSION=1",
+                 "XAU_APP_ID=test.app", "XAU_SHARE_ID=test.app.share"]
+        with tempfile.TemporaryDirectory() as output:
+            path = Path(output)
+            for other in ("unrelated.app.notifications", "test.app.share"):
+                with self.assertRaises(ValueError):
+                    push.build_service(path, flags, other, {})
+
+            def build(args, *, check, env):
+                self.assertTrue(check)
+                self.assertEqual(args[args.index("-target")+1], "NotificationService")
+                self.assertIn("XAU_NSE_ID=" + bid, args)
+                self.assertFalse(any("ENTITLEMENTS=" in arg for arg in args))
+                (path / "NotificationProducts/NotificationService.appex").mkdir(parents=True)
+
+            with patch.object(subprocess, "run", side_effect=build):
+                product = Path(push.build_service(path, flags, bid, {}))
+            app = path / "XauXatNext.app"
+            plugins = app / "PlugIns"
+            plugins.mkdir(parents=True)
+            service = plugins / product.name
+            service.mkdir()
+            parent = {"CFBundleVersion": "1", "CFBundleShortVersionString": "2.0"}
+            info = {**parent, "CFBundleIdentifier": bid, "NSExtension": {
+                "NSExtensionPrincipalClass": "NotificationService.NotificationService",
+                "NSExtensionPointIdentifier": "com.apple.usernotifications.service"}}
+            (app / "Info.plist").write_bytes(plistlib.dumps(parent))
+            (service / "Info.plist").write_bytes(plistlib.dumps(info))
+            with patch.object(subprocess, "run"), patch.object(
+                    subprocess, "check_output", return_value=plistlib.dumps({})):
+                push.verify_service(app, bid, {})
+                with self.assertRaises(ValueError):
+                    push.verify_service(app, None, {})
+                (service / "XauAccess.json").touch()
+                with self.assertRaises(ValueError):
+                    push.verify_service(app, bid, {})
+
     def test_share_group_does_not_transfer_app_credentials(self):
         group = "group.example.local"
         for value in ("example", "group.", group + "/tmp", group + "\n", "group..example"):

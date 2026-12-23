@@ -22,10 +22,14 @@ GROUP_KEY = "XauShareAppGroup"
 GROUP_RIGHT = "com.apple.security.application-groups"
 SHARE_PLIST = "XAU_SHARE_PLIST"
 SHARE_RIGHTS = "XAU_SHARE_ENTITLEMENTS"
+SERVICE_ID = "XAUXAT_NSE_ID"
+SERVICE_PRODUCT = "XAU_NSE_PRODUCT"
 SHARE_TEMPLATE = Path(__file__).resolve().parents[1] / "ios" / "Share-Info.plist"
 
 
 def configuration(env):
+    if env.get(SERVICE_ID):
+        require(env.get(SERVER) and re.fullmatch(r"[A-Za-z0-9-]+(?:[.][A-Za-z0-9-]+)+", env[SERVICE_ID]))
     group = env.get(GROUP, "")
     values = {}
     if group:
@@ -82,12 +86,56 @@ def verify(bundle, expected, signed, env):
         require(rights.get(GROUP_RIGHT, []) == groups)
 
 
+def build_service(directory, command, service_id, env):
+    # Build just the extension target, with no app group or push environment.
+    # The app archive embeds its signed product before the app is signed.
+    settings = dict(arg.split("=", 1) for arg in command if "=" in arg)
+    require(service_id.startswith(settings.get("XAU_APP_ID", "") + "."))
+    require(service_id != settings.get("XAU_SHARE_ID"))
+    team = settings.get("DEVELOPMENT_TEAM", "")
+    build = settings.get("CURRENT_PROJECT_VERSION", "")
+    require(re.fullmatch(r"[A-Z0-9]{10}", team) and re.fullmatch(r"[1-9][0-9]{0,3}", build))
+    products = directory / "NotificationProducts"
+    product = products / "NotificationService.appex"
+    subprocess.run([
+        "xcodebuild", "-project", "XauXatNext.xcodeproj", "-target", "NotificationService",
+        "-configuration", "Release", "-sdk", "iphoneos",
+        "CODE_SIGNING_ALLOWED=YES", "CODE_SIGNING_REQUIRED=YES",
+        "DEVELOPMENT_TEAM=" + team, "CURRENT_PROJECT_VERSION=" + build,
+        "XAU_NSE_ID=" + service_id, "CONFIGURATION_BUILD_DIR=" + str(products),
+        "OBJROOT=" + str(directory / "Intermediates"),
+        "SYMROOT=" + str(directory / "Products"), "build",
+    ], check=True, env=env)
+    require(product.is_dir() and not product.is_symlink())
+    return str(product)
+
+
+def verify_service(app, service_id, env):
+    service = app / "PlugIns/NotificationService.appex"
+    if not service_id:
+        require(not os.path.lexists(service))
+        return
+    verify(service, {}, True, env)
+    info = plistlib.loads((service / "Info.plist").read_bytes())
+    parent = plistlib.loads((app / "Info.plist").read_bytes())
+    require(info.get("CFBundleIdentifier") == service_id)
+    for key in ("CFBundleVersion", "CFBundleShortVersionString"):
+        require(info.get(key) and info[key] == parent.get(key))
+    ext = info.get("NSExtension", {})
+    require(ext.get("NSExtensionPointIdentifier") == "com.apple.usernotifications.service")
+    require(ext.get("NSExtensionPrincipalClass") == "NotificationService.NotificationService")
+    require(not any((service / name).exists() for name in ("XauAccess.json", "XauOperators.json",
+                                                          "Frameworks/TorRuntime.framework")))
+    subprocess.run(["codesign", "--verify", "--strict", str(service)], check=True, env=env)
+
+
 def archive(path, command, env):
     require(command[0] == "xcodebuild" and command[-1] == "archive")
     signed = "CODE_SIGNING_ALLOWED=YES" in command
     info = configuration(env) if signed else {}
+    service_id = env.get(SERVICE_ID) if signed else None
     clean = {k: v for k, v in env.items() if k not in
-             (SERVER, ENVIRONMENT, PLIST, RIGHTS, GROUP, SHARE_PLIST, SHARE_RIGHTS)}
+             (SERVER, ENVIRONMENT, PLIST, RIGHTS, GROUP, SHARE_PLIST, SHARE_RIGHTS, SERVICE_ID, SERVICE_PRODUCT)}
     shared = {GROUP_KEY: info[GROUP_KEY]} if GROUP_KEY in info else {}
     # The target uses generated Info.plist by default. Override only its
     # iPhone Release inputs. No generated files in synchronized source groups.
@@ -95,6 +143,7 @@ def archive(path, command, env):
         plist = entitlements = ""
         share_plist = "Share-Info.plist"
         share_rights = ""
+        service_product = ""
         if info:
             folder = Path(tmp).resolve()
             require(not folder.is_relative_to(Path(__file__).resolve().parents[1]))
@@ -109,13 +158,17 @@ def archive(path, command, env):
                 share_rights = write(folder, "Share.entitlements", capabilities)
             if PROVIDER in info:
                 capabilities["aps-environment"] = info[PROVIDER]
+            if service_id:
+                service_product = build_service(folder, command, service_id, clean)
             entitlements = write(folder, "Push.entitlements", capabilities)
         args = [*command[:-1], PLIST + "=" + plist, RIGHTS + "=" + entitlements,
-                SHARE_PLIST + "=" + share_plist, SHARE_RIGHTS + "=" + share_rights, "archive"]
+                SHARE_PLIST + "=" + share_plist, SHARE_RIGHTS + "=" + share_rights,
+                SERVICE_PRODUCT + "=" + service_product, "archive"]
         subprocess.run(args, check=True, env=clean)
     app = path / "Products/Applications/XauXatNext.app"
     verify(app, info, signed, clean)
     verify(app / "PlugIns/Share.appex", shared, signed, clean)
+    verify_service(app, service_id, clean)
 
 
 if __name__ == "__main__":
