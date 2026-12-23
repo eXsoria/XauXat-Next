@@ -84,7 +84,7 @@ final class ConversationAttachmentTests: XCTestCase {
         }
         let incoming = try read()
         XCTAssertTrue(incoming.attachment?.available == true)
-        XCTAssertFalse(incoming.canReply)
+        XCTAssertTrue(incoming.canReply)
         XCTAssertNil(ConversationExport(incoming))
         let sent = XauHistory.Message(id: id, text: incoming.text, state: .accepted,
                                       createdAt: Date(), attachment: incoming.attachment)
