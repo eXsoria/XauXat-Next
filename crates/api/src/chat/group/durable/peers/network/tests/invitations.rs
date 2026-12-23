@@ -14,6 +14,7 @@ mod reactions;
 mod reinvite;
 mod replies;
 mod reports;
+mod support;
 
 const NAME: &str = "Sala 🦊";
 fn sender() -> Scope {

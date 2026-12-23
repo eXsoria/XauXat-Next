@@ -8,6 +8,7 @@ mod invites;
 mod messaging;
 mod posts;
 mod reports;
+mod support;
 pub(super) use messaging::Inboxes;
 pub(super) use posts::now_ms;
 
@@ -30,6 +31,7 @@ type Id = [u8; 16];
 pub(super) struct GroupTokens {
     departure: Option<Confirmation<durable::DepartureSelection>>,
     policy: Option<Confirmation<durable::PolicySelection>>,
+    support: Option<Confirmation<durable::SupportSelection>>,
     members: std::collections::BTreeMap<[u8; 32], Confirmation<durable::MemberSelection>>,
 }
 
@@ -163,6 +165,27 @@ enum Request {
     Reports { id: String },
     #[serde(rename = "group_archive_report")]
     ArchiveReport { id: String, report: String },
+    #[serde(rename = "group_support")]
+    Support { id: String, member: Option<String> },
+    #[serde(rename = "group_support_post")]
+    SupportPost {
+        id: String,
+        member: String,
+        expected: String,
+        text: String,
+    },
+    #[serde(rename = "group_support_read")]
+    SupportRead {
+        id: String,
+        member: String,
+        through: String,
+    },
+    #[serde(rename = "group_support_delete")]
+    SupportDelete {
+        id: String,
+        member: String,
+        through: String,
+    },
     #[serde(rename = "group_message")]
     Message {
         id: String,
@@ -568,6 +591,52 @@ impl Client {
             Request::ArchiveReport { id, report } => {
                 let mut thread = index.get(identifier(&id)?)?.open(self)?;
                 reports::archive(&mut thread, &id, &report)?;
+            }
+            Request::Support { id, member } => {
+                let key = identifier(&id)?;
+                let mut thread = index.get(key)?.open(self)?;
+                let tokens = lock.groups.entry(key).or_default();
+                return Ok((
+                    0,
+                    Some(support::show(&mut thread, &id, member.as_deref(), tokens)?),
+                ));
+            }
+            Request::SupportPost {
+                id,
+                member,
+                expected,
+                text,
+            } => {
+                let key = identifier(&id)?;
+                let mut thread = index.get(key)?.open(self)?;
+                let selected = Confirmation::consume(
+                    &mut lock.groups.get_mut(&key).ok_or(INVALID)?.support,
+                    confirmation_token(&expected)?,
+                )?;
+                if info::member_key(&id, selected.member) != confirmation_token(&member)? {
+                    return Err(REJECTED);
+                }
+                thread
+                    .support_post(selected, &text, now_ms()?)
+                    .map_err(failure)?;
+            }
+            Request::SupportRead {
+                ref id,
+                ref member,
+                ref through,
+            }
+            | Request::SupportDelete {
+                ref id,
+                ref member,
+                ref through,
+            } => {
+                let key = identifier(id)?;
+                let mut thread = index.get(key)?.open(self)?;
+                let delete = matches!(op, Request::SupportDelete { .. });
+                support::read(&mut thread, id, member, through, delete)?;
+                if delete && let Some(tokens) = lock.groups.get_mut(&key) {
+                    tokens.support = None
+                }
             }
             Request::React {
                 id,

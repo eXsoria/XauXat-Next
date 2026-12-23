@@ -3,6 +3,24 @@ import XCTest
 @testable import XauXatNext
 
 final class ConversationThemeTests: XCTestCase {
+    func testProfileDefaultsNeverCopyPhotosIntoConversationsAndResetPerMode() throws {
+        var profile = ConversationTheme()
+        profile.light.wallpaper = .photograph(Data(repeating: 3, count: 40))
+        profile.dark.wallpaper = .solid
+        let reopened = try ConversationTheme.decode(profile.encoded())
+        var chat = ConversationTheme()
+        chat.apply(to: .dark) { $0.sent = .init(red: 17, green: 19, blue: 21) }
+        XCTAssertEqual(chat.style(dark: false, inheriting: reopened), profile.light)
+        XCTAssertEqual(chat.style(dark: true, inheriting: reopened), chat.dark)
+        XCTAssertEqual(try ConversationTheme.decode(chat.encoded()).light, .init())
+        chat.light.explicitArtwork = true
+        XCTAssertEqual(chat.style(dark: false, inheriting: reopened).wallpaper, .artwork)
+        chat.apply(to: .light) { $0 = .init() }
+        XCTAssertEqual(chat.style(dark: false, inheriting: reopened), profile.light)
+        XCTAssertEqual(chat.style(dark: false, inheriting: nil), ConversationTheme.Style())
+        XCTAssertNotNil(chat.dark.sent)
+    }
+
     func testModesRoundTripResetAndConversationScope() throws {
         let owner = UUID()
         let history = [UInt8](repeating: 4, count: 48)

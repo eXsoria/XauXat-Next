@@ -113,6 +113,11 @@ final class PairedConversation: NSObject, ObservableObject {
               lockScope?.owner == owner, let identity = currentIdentity else { return nil }
         return .init(owner: owner, identity: identity, permit: themePermit)
     }
+
+    func profileTheme(in session: ConversationBookmark) -> ConversationTheme? {
+        guard let access = themeAccess(in: session) else { return nil }
+        return profileSource?.theme(for: access.owner)
+    }
     private var readMarker: ConversationReadMarker?
     @Published private var erasing: ConversationErasure.Pending?
 
