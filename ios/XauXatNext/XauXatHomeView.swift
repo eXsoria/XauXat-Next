@@ -123,7 +123,7 @@ private struct XauXatHomeView: View {
                 profile.lock(automatic: false)
             }
         case .notes:
-            XauXatVaultView()
+            XauXatVaultView(directory: directory)
         case .groups:
             XauGroupsPage(groups: directory.groups, directory: directory, profile: profile,
                           palette: palette, create: { addingGroup = true })
