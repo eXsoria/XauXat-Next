@@ -27,6 +27,7 @@ final class PairedConversation: NSObject, ObservableObject {
     @Published private(set) var stage: Stage = .permission
     @Published private(set) var snapshot: PairedSnapshot?
     @Published private(set) var unreadCount = 0
+    private(set) var bookmark = ConversationBookmark()
     private var readMarker: ConversationReadMarker?
 
     var unreadTail: ConversationReadMarker.Tail? {
@@ -239,6 +240,7 @@ final class PairedConversation: NSObject, ObservableObject {
         edit = nil
         draftStore = nil
         snapshot = nil
+        bookmark = ConversationBookmark()
         readMarker = nil
         unreadCount = 0
         input = ConversationInput()
