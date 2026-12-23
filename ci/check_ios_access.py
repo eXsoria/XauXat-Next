@@ -38,8 +38,10 @@ def check(app, commit):
         "version": info["CFBundleShortVersionString"],
         "build": info["CFBundleVersion"],
     })
-    config = read(app / "XauOperators.json", 65536)
+    # Keep the 64 KiB native input limit after binding the local session.
+    config = read(app / "XauOperators.json", 65536 - 64)
     require(isinstance(config, dict) and config["enabled"] is True)
+    require("local_owner" not in config and "group_root" not in config)
     routers = config["routers"]
     require(isinstance(routers, list) and 2 <= len(routers) <= 64)
     hosts, pins = set(), set()

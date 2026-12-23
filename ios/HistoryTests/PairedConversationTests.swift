@@ -21,7 +21,8 @@ final class PairedConversationTests: XCTestCase {
 
     private func access(enabled: Bool = true,
                         source: String = "https://github.com/eXsoria/XauXat-Next/tree/0123456789abcdef0123456789abcdef01234567",
-                        duplicate: Bool = false, release: String = "2.0", build: String = "1") throws -> PairedAccess? {
+                        duplicate: Bool = false, release: String = "2.0", build: String = "1",
+                        extra: [String: Any] = [:], paddedTo length: Int = 0) throws -> PairedAccess? {
         let rules: [String: String] = ["version": "2.0", "build": "1", "source": source,
                                       "terms": "https://simplex.chat/privacy/"]
         let hosts: [[String: Any]] = ["a", duplicate ? "a" : "b"].enumerated().map { index, letter in
@@ -29,7 +30,13 @@ final class PairedConversationTests: XCTestCase {
              "pin": Data(repeating: UInt8(index + 1), count: 32).base64EncodedString(),
              "password": "fixture-only"]
         }
-        let config = try JSONSerialization.data(withJSONObject: ["enabled": enabled, "routers": hosts])
+        var fields = extra
+        fields["enabled"] = enabled
+        fields["routers"] = hosts
+        var config = try JSONSerialization.data(withJSONObject: fields)
+        if length > config.count {
+            config = Data(repeating: 32, count: length - config.count) + config
+        }
         let policy = try JSONEncoder().encode(rules)
         return PairedAccess(config: config, policy: policy, version: release, build: build)
     }
@@ -62,6 +69,36 @@ final class PairedConversationTests: XCTestCase {
         let policy = try XCTUnwrap(access())
         XCTAssertNil(policy.operatorName)
         XCTAssertEqual(policy.destinations, ["a", "b"].map { String(repeating: $0, count: 56) + ".onion:5223" })
+    }
+
+    func testSessionAccountOnlyEntersNativeOpeningAndPreservesOperatorBytes() throws {
+        let account = try XCTUnwrap(UUID(uuidString: "00010203-0405-0607-0809-0A0B0C0D0E0F"))
+        let policy = try XCTUnwrap(access())
+        let original = policy.config
+        let issued = try policy.sessionConfig(owner: account)
+        let fields = try XCTUnwrap(JSONSerialization.jsonObject(with: issued) as? [String: Any])
+        XCTAssertEqual(fields["local_owner"] as? String, "AAECAwQFBgcICQoLDA0ODw==")
+        XCTAssertNil(fields["group_root"])
+        XCTAssertTrue(issued.suffix(original.count - 1).elementsEqual(original.dropFirst()))
+        XCTAssertEqual(try policy.sessionConfig(owner: account), issued)
+        XCTAssertNotEqual(try policy.sessionConfig(owner: UUID()), issued)
+        XCTAssertEqual(policy.config, original)
+        let empty = try XCTUnwrap(UUID(uuidString: "00000000-0000-0000-0000-000000000000"))
+        XCTAssertThrowsError(try policy.sessionConfig(owner: empty))
+    }
+
+    func testBuildCannotChooseLocalAccountOrSessionType() throws {
+        for key in ["local_owner", "group_root"] {
+            XCTAssertNil(try access(extra: [key: NSNull()]))
+            XCTAssertNil(try access(extra: [key: false]))
+            XCTAssertNil(try access(extra: [key: "AAECAwQFBgcICQoLDA0ODw=="]))
+        }
+        let limit = 65_536 - 64
+        let policy = try XCTUnwrap(access(paddedTo: limit))
+        let bytes = try policy.sessionConfig(owner: UUID())
+        XCTAssertNotNil(try JSONSerialization.jsonObject(with: bytes) as? [String: Any])
+        XCTAssertLessThanOrEqual(bytes.count, 65_536)
+        XCTAssertNil(try access(paddedTo: limit + 1))
     }
 
     @MainActor
@@ -360,8 +397,15 @@ final class PairedConversationTests: XCTestCase {
             try? FileManager.default.removeItem(at: path)
         }
         let policy = try XCTUnwrap(access())
-        let engine = try PairedEngine(identity: identity, access: policy)
+        let account = UUID()
+        let engine = try PairedEngine(identity: identity, owner: account, access: policy)
         defer { engine.close() }
+        XCTAssertThrowsError(try PairedEngine(identity: identity, owner: UUID(), access: policy)) { error in
+            XCTAssertEqual(error as? PairedFailure, .refused)
+        }
+        XCTAssertThrowsError(try PairedEngine(identity: identity, owner: account, access: policy)) { error in
+            XCTAssertEqual(error as? PairedFailure, .full)
+        }
         XCTAssertFalse(engine.existing)
         XCTAssertFalse(engine.route(nil))
         XCTAssertThrowsError(try engine.perform(["op": "invite"])) { error in
