@@ -388,7 +388,13 @@ pub(super) fn pair_with_timed(folder: &Folder, timed: serde_json::Value) -> (Thr
             "reactions":{"allow":"no"}, "timedMessages":timed
         }
     }}});
-    pair_with_profile(folder, Some(PNG), data, profile.to_string().into_bytes())
+    pair_with_profile(
+        folder,
+        "Ana",
+        Some(PNG),
+        data,
+        profile.to_string().into_bytes(),
+    )
 }
 
 pub(super) fn update_timed(peer: &mut Contact, id: u8, timed: serde_json::Value) -> Vec<u8> {
