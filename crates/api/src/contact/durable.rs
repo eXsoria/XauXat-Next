@@ -3,6 +3,8 @@
 #[cfg(test)]
 mod edit_tests;
 mod pairing;
+#[cfg(test)]
+mod profile_tests;
 use super::{Contact, Reference, agent, checked_name};
 use crate::{
     chat,
@@ -25,6 +27,7 @@ const MAGIC: &[u8] = b"XDC1";
 const SIZE: usize = 15985;
 const MAX_PENDING: usize = 8;
 const MAX_SEEN: usize = delivery::LIMIT * 2;
+const RESERVED: usize = 180_000;
 #[derive(Debug, PartialEq, Eq)]
 pub enum Failure {
     Unavailable,
@@ -58,8 +61,9 @@ struct StateData {
     pending: Vec<Packet>,
     sent: Vec<(MessageId, Reference)>,
     seen: Vec<[u8; 32]>,
+    profiles: Vec<MessageId>,
 }
-// Keep the build 371 checkpoint format. Markers are scoped to this contact
+// Keep the build 371 edit markers. They are scoped to this contact
 // and stored inside the encrypted checkpoint alongside packet digests.
 fn marker(domain: &[u8], id: MessageId, body: &str) -> [u8; 32] {
     Sha256::new()
@@ -102,11 +106,21 @@ impl StateData {
         if self.pending.len() > MAX_PENDING
             || self.sent.len() > delivery::LIMIT
             || self.seen.len() > MAX_SEEN
+            || self.profiles.len() > self.seen.len()
         {
             return Err(Failure::Full);
         }
         let mut out = Zeroizing::new(Vec::with_capacity(
-            6000 + self.pending.len() * (SIZE + 17) + self.sent.len() * 56 + self.seen.len() * 32,
+            6000 + self.pending.len() * (SIZE + 17)
+                + self.sent.len() * 56
+                + self.seen.len() * 32
+                + self.profiles.len() * 16
+                + self
+                    .peer
+                    .profile
+                    .image
+                    .as_ref()
+                    .map_or(0, |p| p.parts().1.len()),
         ));
         out.extend(match self.peer.wire {
             super::Wire::V8 => MAGIC,
@@ -118,8 +132,8 @@ impl StateData {
             .map_err(|_| Failure::Invalid)?;
         put_ref(&mut out, self.peer.sent);
         put_ref(&mut out, self.peer.received);
-        out.extend((self.peer.name.len() as u16).to_be_bytes());
-        out.extend(self.peer.name.as_bytes());
+        out.extend((self.peer.profile.name.len() as u16).to_be_bytes());
+        out.extend(self.peer.profile.name.as_bytes());
         out.extend((self.sent.len() as u16).to_be_bytes());
         for (id, r) in &self.sent {
             out.extend(id.0);
@@ -140,6 +154,7 @@ impl StateData {
             }
             out.extend(&p.bytes)
         }
+        pairing::put_profile(&mut out, self.peer.profile.image.as_ref(), &self.profiles)?;
         Ok(out)
     }
     fn read(bytes: &[u8]) -> Result<Self> {
@@ -152,20 +167,13 @@ impl StateData {
             )
         };
         let session = Session::restore(&mut d).map_err(|_| Failure::Invalid)?;
-        let sent = reference(&mut d)?;
+        let sent_reference = reference(&mut d)?;
         let received = reference(&mut d)?;
         let len = count(&mut d, 128)?;
         let name = std::str::from_utf8(d.split_off(..len).ok_or(Failure::Invalid)?)
             .map_err(|_| Failure::Invalid)?
             .to_string();
         checked_name(&name).map_err(|_| Failure::Invalid)?;
-        let peer = Contact {
-            wire,
-            session,
-            sent,
-            received,
-            name,
-        };
         let mut sent = vec![];
         for _ in 0..count(&mut d, delivery::LIMIT)? {
             sent.push((MessageId(take(&mut d)?), reference(&mut d)?))
@@ -184,15 +192,45 @@ impl StateData {
             let bytes = d.split_off(..SIZE).ok_or(Failure::Invalid)?.to_vec();
             pending.push(Packet { id, bytes })
         }
+        let (image, profiles) = pairing::read_profile(&mut d, seen.len())?;
         if !d.is_empty() {
             return Err(Failure::Invalid);
         }
         Ok(Self {
-            peer,
+            peer: Contact {
+                wire,
+                session,
+                sent: sent_reference,
+                received,
+                profile: chat::profile::PeerProfile { name, image },
+            },
             sent,
             seen,
+            profiles,
             pending,
         })
+    }
+}
+
+impl Stored {
+    fn save_for_ledger(mut self, ledger_bytes: usize) -> Result<Secret> {
+        // Keep the 373 ledger limit. The reserve fits all packet hashes
+        // and profile IDs, or a full photo with up to 256 profile changes.
+        if ledger_bytes > delivery::MAX_SNAPSHOT_BYTES - RESERVED {
+            return Err(Failure::Full);
+        }
+        let available = delivery::MAX_SNAPSHOT_BYTES - ledger_bytes - 4;
+        let mut bytes = self.save()?;
+        if bytes.len() > available {
+            // Only the optional image can be omitted. Never trade away an
+            // acknowledgement, text row or replay marker to save a photo.
+            self.active()?.peer.profile.image = None;
+            bytes = self.save()?;
+            if bytes.len() > available {
+                return Err(Failure::Full);
+            }
+        }
+        Ok(bytes)
     }
 }
 
@@ -257,6 +295,7 @@ impl Thread {
             sent: vec![],
             pending: vec![],
             seen: vec![],
+            profiles: vec![],
         };
         let saved = data.save();
         *slot = Some(data.peer);
@@ -322,12 +361,7 @@ impl Thread {
         let mut state = Stored::read(&self.state.borrow())?;
         let result = op(&mut state, &mut ledger)?;
         if write {
-            // Reserve enough room for both full reference tables and all
-            // pending packets, even if the user fills the ledger offline.
-            if buffer.borrow().len() > delivery::MAX_SNAPSHOT_BYTES - 180_000 {
-                return Err(Failure::Full);
-            }
-            *self.state.borrow_mut() = state.save()?;
+            *self.state.borrow_mut() = state.save_for_ledger(buffer.borrow().len())?;
             self.file.replace(&buffer.borrow()).map_err(|e| match e {
                 WriteFailure::Indeterminate => Failure::Indeterminate,
                 WriteFailure::Unchanged => Failure::Unavailable,
@@ -458,6 +492,14 @@ impl Thread {
                             .0;
                         l.receipt(id, Receipt::Delivered)?;
                         s.pending.retain(|p| p.id != Some(id));
+                    }
+                }
+                agent::Content::Profile { event, image } => {
+                    // A retry in another envelope must not restore an old
+                    // photo. A full profile without an image removes it.
+                    if !s.profiles.contains(&event) && !l.incoming()?.contains(&event) {
+                        s.peer.profile.image = image;
+                        s.profiles.push(event);
                     }
                 }
                 agent::Content::Control => {}

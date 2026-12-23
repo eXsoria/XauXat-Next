@@ -3,7 +3,7 @@
 //! module never fetches a host or discloses a profile to an unknown router.
 use crate::{
     agent::{self, Reference},
-    chat::Dispatch,
+    chat::{Dispatch, profile::PeerProfile},
     private_session::{Body, Offer, Proposal, Session},
 };
 use base64::{Engine, engine::general_purpose::URL_SAFE};
@@ -114,7 +114,7 @@ fn profile(name: &str) -> Result<Vec<u8>> {
     // confirmation budget. Chat v9 would also negotiate direct batches.
     serde_json::to_vec(&serde_json::json!({"v":"1-8","event":"x.info","params":{"profile":{"displayName":name,"fullName":""}}})).map_err(|_|Error::Invalid)
 }
-fn read_profile(data: &[u8]) -> Result<String> {
+fn read_profile(data: &[u8]) -> Result<PeerProfile> {
     #[derive(Deserialize)]
     struct Info {
         v: String,
@@ -123,12 +123,7 @@ fn read_profile(data: &[u8]) -> Result<String> {
     }
     #[derive(Deserialize)]
     struct Params {
-        profile: Profile,
-    }
-    #[derive(Deserialize)]
-    struct Profile {
-        #[serde(rename = "displayName")]
-        name: String,
+        profile: Box<serde_json::value::RawValue>,
     }
     let json = crate::compressed::Body::Info
         .decode(data)
@@ -137,8 +132,9 @@ fn read_profile(data: &[u8]) -> Result<String> {
     if info.event != "x.info" || crate::chat::version(&info.v).is_err() {
         return Err(Error::Unsupported);
     }
-    checked_name(&info.params.profile.name)?;
-    Ok(info.params.profile.name)
+    let profile = PeerProfile::read(&info.params.profile).map_err(|_| Error::Invalid)?;
+    checked_name(&profile.name)?;
+    Ok(profile)
 }
 fn first(data: &[u8]) -> Result<Reference> {
     Reference::from_stored(1, Sha256::digest(data).into()).map_err(|_| Error::Invalid)
@@ -162,7 +158,7 @@ fn field<'a>(input: &mut &'a [u8]) -> Result<&'a [u8]> {
     let n = input.split_off_first().ok_or(Error::Invalid)?;
     input.split_off(..*n as usize).ok_or(Error::Invalid)
 }
-fn read_duplex(data: &[u8], known: &[KnownRouter<'_>]) -> Result<(Queue, String)> {
+fn read_duplex(data: &[u8], known: &[KnownRouter<'_>]) -> Result<(Queue, PeerProfile)> {
     let mut d = data
         .strip_prefix(b"D\x01\0\x04\x01")
         .ok_or(Error::Unsupported)?;
@@ -204,14 +200,14 @@ pub struct Accepted {
     session: Option<Session>,
     received: Reference,
     queue: Queue,
-    name: String,
+    profile: PeerProfile,
 }
 pub struct Contact {
     wire: Wire,
     session: Session,
     sent: Reference,
     received: Reference,
-    name: String,
+    profile: PeerProfile,
 }
 impl Invite {
     /// Share the returned link only out of band with the intended peer.
@@ -248,12 +244,12 @@ impl Invite {
         let (params, sealed) = rest.split_at_checked(2343).ok_or(Error::Invalid)?;
         let (session, plain) =
             Offer::accept(&mut self.0, params, sealed).map_err(|_| Error::Encryption)?;
-        let (queue, name) = read_duplex(&plain, known)?;
+        let (queue, profile) = read_duplex(&plain, known)?;
         Ok(Accepted {
             session: Some(session),
             received: first(&plain)?,
             queue,
-            name,
+            profile,
         })
     }
 }
@@ -309,7 +305,7 @@ impl Joining {
     }
     pub fn finish(&mut self, bytes: &[u8]) -> Result<Contact> {
         let session = self.session.as_mut().ok_or(Error::Sequence)?;
-        let (name, received) = session
+        let (profile, received) = session
             .open_checked(
                 Body::Confirmation,
                 bytes
@@ -318,9 +314,9 @@ impl Joining {
                 None,
                 |plain| {
                     let invalid = || crate::private_session::Error::Invalid;
-                    let name = read_profile(plain.strip_prefix(b"I").ok_or_else(invalid)?)
+                    let profile = read_profile(plain.strip_prefix(b"I").ok_or_else(invalid)?)
                         .map_err(|_| invalid())?;
-                    Ok((name, first(&plain).map_err(|_| invalid())?))
+                    Ok((profile, first(&plain).map_err(|_| invalid())?))
                 },
             )
             .map_err(|_| Error::Encryption)?;
@@ -329,13 +325,13 @@ impl Joining {
             session: self.session.take().ok_or(Error::Sequence)?,
             sent: self.sent,
             received,
-            name,
+            profile,
         })
     }
 }
 impl Accepted {
     pub fn peer_name(&self) -> &str {
-        &self.name
+        &self.profile.name
     }
     pub fn reply_queue(&self) -> &Queue {
         &self.queue
@@ -358,7 +354,10 @@ impl Accepted {
                 session: self.session.take().ok_or(Error::Sequence)?,
                 sent: first(&info)?,
                 received: self.received,
-                name: self.name.clone(),
+                profile: PeerProfile {
+                    name: self.profile.name.clone(),
+                    image: self.profile.image.take(),
+                },
             },
             bytes,
         ))
@@ -374,7 +373,7 @@ fn profile_version_ranges() {
     );
     let mut wrapped = vec![b'X', 1, b'0', u8::try_from(outgoing.len()).unwrap()];
     wrapped.extend(&outgoing);
-    assert_eq!(read_profile(&wrapped).unwrap(), "Porto");
+    assert_eq!(read_profile(&wrapped).unwrap().name, "Porto");
     wrapped.push(0);
     assert!(read_profile(&wrapped).is_err());
     for (v, valid) in [
@@ -391,7 +390,7 @@ fn profile_version_ranges() {
 }
 impl Contact {
     pub fn peer_name(&self) -> &str {
-        &self.name
+        &self.profile.name
     }
     fn seal(&mut self, out: agent::Outgoing) -> Result<(Reference, Vec<u8>)> {
         let mut bytes = self.wire.message().to_vec();

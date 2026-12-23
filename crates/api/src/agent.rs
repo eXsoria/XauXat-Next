@@ -1,7 +1,7 @@
 //! Private SimpleX agent message format for established direct connections.
 //! These bytes are INSIDE the ratchet. Decode only after authentication.
 //! This module does not implement a ratchet, hold keys or authorize I/O.
-use crate::chat::{DirectText, Dispatch, MAX_BODY, TextError, TextEvent};
+use crate::chat::{Control, DirectText, Dispatch, MAX_BODY, TextError, TextEvent};
 use crate::delivery::MessageId;
 use sha2::{Digest, Sha256};
 
@@ -50,6 +50,10 @@ pub enum Order {
 pub enum Content {
     Hello,
     Control,
+    Profile {
+        event: MessageId,
+        image: Option<crate::chat::ContactPhoto>,
+    },
     Text(DirectText),
     Edit {
         event: MessageId,
@@ -210,13 +214,13 @@ pub fn decode_authenticated(bytes: &[u8], last: Option<Reference>) -> Result<Inc
             let json = crate::compressed::Body::Message
                 .decode(input)
                 .map_err(Error::InvalidText)?;
-            if crate::chat::is_control(&json) {
-                Content::Control
-            } else {
-                match TextEvent::from_json(&json).map_err(Error::InvalidText)? {
+            match crate::chat::control(&json) {
+                Some(Control::Other) => Content::Control,
+                Some(Control::Profile { event, image }) => Content::Profile { event, image },
+                None => match TextEvent::from_json(&json).map_err(Error::InvalidText)? {
                     TextEvent::New(t) => Content::Text(t),
                     TextEvent::Edit { event, replacement } => Content::Edit { event, replacement },
-                }
+                },
             }
         }
         b'V' => Content::Receipts(read_receipts(input)?),

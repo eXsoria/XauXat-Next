@@ -4,7 +4,7 @@ use base64::{Engine, engine::general_purpose::URL_SAFE};
 use serde_json::json;
 use std::fs;
 
-fn queue(n: u8) -> Queue {
+pub(super) fn queue(n: u8) -> Queue {
     let mut der = [n; 44];
     der[..12].copy_from_slice(&[0x30, 0x2a, 0x30, 5, 6, 3, 0x2b, 0x65, 0x6e, 3, 0x21, 0]);
     Queue {
@@ -21,7 +21,7 @@ fn queue(n: u8) -> Queue {
 }
 
 // Only the synthetic peer emits edits. Use the real session in both directions.
-fn packet(peer: &mut Contact, event: u8, target: Option<String>, text: &str) -> Vec<u8> {
+pub(super) fn packet(peer: &mut Contact, event: u8, target: Option<String>, text: &str) -> Vec<u8> {
     let mut params = json!({"content":{"type":"text","text":text}});
     let kind = if let Some(id) = target {
         params["msgId"] = json!(id);
@@ -30,10 +30,14 @@ fn packet(peer: &mut Contact, event: u8, target: Option<String>, text: &str) -> 
         "x.msg.new"
     };
     let body = json!({"event":kind,"msgId":URL_SAFE.encode([event;12]),"params":params});
+    seal(peer, body.to_string().as_bytes())
+}
+
+pub(super) fn seal(peer: &mut Contact, body: &[u8]) -> Vec<u8> {
     let mut plaintext = agent::hello(Some(peer.sent)).unwrap().plaintext;
     plaintext.pop();
     plaintext.push(b'M');
-    plaintext.extend(body.to_string().as_bytes());
+    plaintext.extend(body);
     let reference =
         Reference::from_stored(peer.sent.sequence() + 1, Sha256::digest(&plaintext).into())
             .unwrap();

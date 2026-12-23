@@ -77,7 +77,7 @@ fn expand(frame: &[u8], limit: usize) -> Result<Vec<u8>, TextError> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::agent::{self, Content, Order};
     use sha2::{Digest, Sha256};
@@ -99,13 +99,17 @@ mod tests {
         bytes
     }
 
+    pub(crate) fn compressed_json(json: &[u8]) -> Vec<u8> {
+        wrap(&frame(json))
+    }
+
     #[test]
     fn a_single_message_keeps_the_wire_reference() {
         let json = br#"{"v":"1-19","event":"x.msg.new","msgId":"QUFFQ0F3UUZCZ2NJQ1FvTA==","params":{"content":{"type":"text","text":"Lima"}}}"#;
         let mut packet = agent::hello(None).unwrap().plaintext;
         packet.pop();
         packet.push(b'M');
-        packet.extend(wrap(&frame(json)));
+        packet.extend(compressed_json(json));
         let message = agent::decode_authenticated(&packet, None).unwrap();
         assert!(matches!(message.content, Content::Text(t) if t.text() == "Lima"));
         assert_eq!(message.reference.digest()[..], Sha256::digest(&packet)[..]);

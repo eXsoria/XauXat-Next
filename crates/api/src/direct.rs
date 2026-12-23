@@ -558,8 +558,7 @@ impl Client {
     }
     fn snapshot(&self) -> Result<Vec<u8>> {
         self.db(|t| {
-            let (phase, confirmation_pending) =
-                t.phase_and_confirmation_pending().map_err(store)?;
+            let (phase, confirmation_pending, image) = t.snapshot_state().map_err(store)?;
             let (phase, name, link) = match phase {
                 Phase::Active { name } => ("active", name, String::new()),
                 Phase::Inviting { link } => ("inviting", String::new(), link),
@@ -590,6 +589,7 @@ impl Client {
             serde_json::to_vec(&serde_json::json!({
                 "phase": phase,
                 "name": name,
+                "image": image.map(|photo| photo.data_url()),
                 "link": link,
                 "rows": rows,
                 "confirmation_pending": confirmation_pending,

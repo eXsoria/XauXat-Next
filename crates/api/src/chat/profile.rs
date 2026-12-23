@@ -1,0 +1,122 @@
+//! A contact photo is optional in both the invitation and later full profiles.
+//! Never interpret a peer-supplied string as a location to open or fetch.
+use super::{RawValue, TextError, object};
+use base64::{Engine, engine::general_purpose::STANDARD};
+use serde::Deserialize;
+use zeroize::Zeroizing;
+
+const MAX_IMAGE: usize = 12_500;
+pub(crate) const MAX_BYTES: usize = (MAX_IMAGE - "data:image/jpg;base64,".len()) / 4 * 3;
+
+struct Format {
+    tag: u8,
+    prefix: &'static str,
+    signature: &'static [u8],
+}
+const FORMATS: &[Format] = &[
+    Format {
+        tag: b'P',
+        prefix: "data:image/png;base64,",
+        signature: b"\x89PNG\r\n\x1a\n",
+    },
+    Format {
+        tag: b'J',
+        prefix: "data:image/jpg;base64,",
+        signature: b"\xff\xd8\xff",
+    },
+    Format {
+        tag: b'E',
+        prefix: "data:image/jpeg;base64,",
+        signature: b"\xff\xd8\xff",
+    },
+];
+
+/// Bounded, inline data only. The platform image reader still verifies
+/// the actual format, dimensions and frame count before display.
+pub struct ContactPhoto {
+    format: &'static Format,
+    bytes: Zeroizing<Vec<u8>>,
+}
+
+impl ContactPhoto {
+    pub(crate) fn parse(s: &str) -> Option<Self> {
+        if s.len() > MAX_IMAGE {
+            return None;
+        }
+        let format = FORMATS.iter().find(|f| s.starts_with(f.prefix))?;
+        let bytes = STANDARD.decode(s.strip_prefix(format.prefix)?).ok()?;
+        Self::from_bytes(format.tag, bytes)
+    }
+
+    pub(crate) fn from_bytes(tag: u8, data: Vec<u8>) -> Option<Self> {
+        let format = FORMATS.iter().find(|f| f.tag == tag)?;
+        let bytes = Zeroizing::new(data);
+        (bytes.len() <= MAX_BYTES && bytes.starts_with(format.signature))
+            .then_some(Self { format, bytes })
+    }
+
+    pub(crate) fn parts(&self) -> (u8, &[u8]) {
+        (self.format.tag, &self.bytes)
+    }
+
+    pub fn data_url(&self) -> String {
+        let mut s = self.format.prefix.to_owned();
+        STANDARD.encode_string(&*self.bytes, &mut s);
+        s
+    }
+}
+
+pub(crate) struct PeerProfile {
+    pub name: String,
+    pub image: Option<ContactPhoto>,
+}
+
+impl PeerProfile {
+    pub fn read(raw: &RawValue) -> Result<Self, TextError> {
+        #[derive(Deserialize)]
+        struct Name {
+            #[serde(rename = "displayName")]
+            name: String,
+        }
+        #[derive(Deserialize)]
+        struct Photo {
+            image: String,
+        }
+        let bytes = raw.get().as_bytes();
+        let name = object::<Name>(bytes)?.name;
+        // Keep malformed, null or repeated image fields from invalidating
+        // the name, the authenticated confirmation or the next message.
+        let image = object::<Photo>(bytes)
+            .ok()
+            .and_then(|p| ContactPhoto::parse(&p.image));
+        Ok(Self { name, image })
+    }
+}
+
+#[test]
+fn inline_images_are_bounded_and_optional() {
+    for format in FORMATS {
+        let mut bytes = format.signature.to_vec();
+        bytes.resize(MAX_BYTES, 0);
+        let mut url = format.prefix.to_owned();
+        STANDARD.encode_string(&bytes, &mut url);
+        assert_eq!(ContactPhoto::parse(&url).unwrap().data_url(), url);
+        url.push_str("AAAA");
+        assert!(ContactPhoto::parse(&url).is_none());
+    }
+    for extra in [
+        "",
+        r#","image":null"#,
+        r#","image":"https://example.invalid/a.png""#,
+        r#","image":"data:image/svg+xml;base64,QQ==""#,
+        r#","image":"data:image/png;base64,??""#,
+        r#","image":"data:image/png;base64,/9j/""#,
+        r#","image":"data:image/jpg;base64,/9j/","image":42"#,
+        r#","image":{"url":"file:///private"}"#,
+    ] {
+        let raw = RawValue::from_string(format!(r#"{{"displayName":"A"{extra}}}"#)).unwrap();
+        let p = PeerProfile::read(&raw).unwrap();
+        assert_eq!(p.name, "A");
+        assert!(p.image.is_none());
+    }
+}
