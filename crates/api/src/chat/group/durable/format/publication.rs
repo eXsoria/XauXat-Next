@@ -26,6 +26,9 @@ impl Publication {
         if outstanding != 0 && selected.is_none_or(|p| p.image_omitted()) {
             return Err(Failure::Invalid);
         }
+        if !state.outbox.unneeded_updates().is_empty() {
+            return Err(Failure::Invalid);
+        }
         let events = &state.outbox.0;
         for (index, event) in events.iter().enumerate() {
             let Kind::Profile(post) = event.kind else {
@@ -33,12 +36,12 @@ impl Publication {
             };
             let next = events
                 .get(index + 1)
-                .filter(|e| e.id == post && matches!(e.kind, Kind::Post))
+                .filter(|e| e.id == post && matches!(e.kind, Kind::Post { selected: true }))
                 .ok_or(Failure::Invalid)?;
             for (to, slot) in &event.peers {
                 let text = next.peers.get(to).ok_or(Failure::Invalid)?;
                 let marked = self.0.get(to) == Some(&Some(event.id));
-                if slot.live() && (!marked || !matches!(text, Slot::Queued)) {
+                if slot.live() && (!marked || !matches!(text, Slot::Queued | Slot::Cancelled)) {
                     return Err(Failure::Invalid);
                 }
                 if marked {

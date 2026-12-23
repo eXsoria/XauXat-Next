@@ -36,7 +36,7 @@ impl State {
             .outbox
             .0
             .iter()
-            .find(|e| e.id == id && matches!(e.kind, Kind::Post))
+            .find(|e| e.id == id && matches!(e.kind, Kind::Post { .. }))
             .ok_or(Failure::Invalid)?;
         let mut recipients = BTreeMap::new();
         for (to, slot) in &post.peers {

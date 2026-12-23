@@ -102,6 +102,37 @@ pub(in crate::chat::group::durable) fn body(profile: &Profile, id: MessageId) ->
     Ok(bytes)
 }
 
+impl Outbox {
+    /// Walk each recipient's queue backwards. A queued explicit selection
+    /// belongs to the nearest earlier profile event for that recipient.
+    /// Crossing that event ends the selection, even after supersession.
+    /// Plain posts and other recipients must never prolong an old choice.
+    pub(in crate::chat::group::durable) fn unneeded_updates(&self) -> Vec<(usize, MemberId)> {
+        let mut needed = BTreeSet::new();
+        let mut unneeded = Vec::new();
+        for (index, event) in self.0.iter().enumerate().rev() {
+            match event.kind {
+                Kind::Post { selected: true } => {
+                    for (to, slot) in &event.peers {
+                        if matches!(slot, Slot::Queued) {
+                            needed.insert(*to);
+                        }
+                    }
+                }
+                Kind::Profile(_) => {
+                    for (to, slot) in &event.peers {
+                        if !needed.remove(to) && slot.live() {
+                            unneeded.push((index, *to));
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        unneeded
+    }
+}
+
 impl Publication {
     pub(in crate::chat::group::durable) fn reconcile(&mut self, group: &Group, outbox: &Outbox) {
         self.0.retain(|to, _| current(group, *to));
@@ -128,6 +159,9 @@ impl Publication {
     ) -> Result<Option<MessageId>> {
         let local = session.roster.local_id();
         let profile = choice.checked()?;
+        // Validate the actual escaped wire size even when no session has
+        // advertised v7 yet or the same choice has already been accepted.
+        let bytes = body(&profile, fresh_id().map_err(Error::from)?)?;
         if !session
             .profiles
             .member(local)
@@ -160,7 +194,6 @@ impl Publication {
         if peers.is_empty() {
             return Ok(None);
         }
-        let bytes = body(&profile, fresh_id().map_err(Error::from)?)?;
         // Never silently send a photo or name that cannot be represented
         // in our own encrypted directory, or display a different selection.
         let full = profile.full_name().len();
@@ -189,6 +222,7 @@ impl State {
     ) -> Result<Submitted> {
         let post = self.session.compose(text)?;
         let (author, id) = post.item.key();
+        let selected = choice.is_some();
         let profile = if let Some(choice) = choice {
             self.publication
                 .as_mut()
@@ -198,7 +232,8 @@ impl State {
             None
         };
         let peers = audience(&self.session.roster);
-        self.outbox.append(peers, Kind::Post, post.body)?;
+        self.outbox
+            .append(peers, Kind::Post { selected }, post.body)?;
         let mut row = Record::new(author, id, None);
         row.local = Some(LocalText {
             created_ms,
