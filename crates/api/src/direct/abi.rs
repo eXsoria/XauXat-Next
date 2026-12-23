@@ -126,6 +126,19 @@ struct HistoryRequest {
     expected: String,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Verification {
+    code: String,
+}
+
+impl Drop for Verification {
+    fn drop(&mut self) {
+        use zeroize::Zeroize;
+        self.code.zeroize();
+    }
+}
+
 #[derive(Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
 enum Sharing {
@@ -166,6 +179,10 @@ impl Profile {
 #[serde(tag = "op", rename_all = "lowercase")]
 enum Operation {
     Invite,
+    #[serde(rename = "security_code")]
+    SecurityCode(LocalQueue),
+    Verify(Verification),
+    Unverify(Verification),
     Cancel(LocalQueue),
     Block(LocalQueue),
     Revoke(LocalQueue),
@@ -247,6 +264,12 @@ pub unsafe extern "C" fn xau_v3_call(
         c.live()?;
         match op {
             Operation::Invite => c.create(None)?,
+            Operation::Verify(request) => {
+                c.db(|t| t.set_verified(&request.code, true).map_err(store))?
+            }
+            Operation::Unverify(request) => {
+                c.db(|t| t.set_verified(&request.code, false).map_err(store))?
+            }
             Operation::Join { link, profile } => {
                 c.create(Some((&link, &profile.name, profile.photo()?)))?
             }
@@ -334,8 +357,12 @@ pub unsafe extern "C" fn xau_v3_call(
                 let outgoing = matches!(direction, Direction::Sent);
                 c.db(|t| t.erase_marked(id, outgoing).map_err(store))?;
             }
-            read @ (Operation::Snapshot | Operation::Reveal { .. }) => {
-                let bytes = if let Operation::Reveal { id, direction } = read {
+            read
+            @ (Operation::Snapshot | Operation::Reveal { .. } | Operation::SecurityCode(_)) => {
+                let bytes = if matches!(read, Operation::SecurityCode(_)) {
+                    let code = c.db(|t| t.security_code().map_err(store))?;
+                    Zeroizing::new(code.as_bytes().to_vec())
+                } else if let Operation::Reveal { id, direction } = read {
                     let id = target_id(id)?;
                     let outgoing = matches!(direction, Direction::Sent);
                     let body = c.db(|t| t.reveal(id, outgoing).map_err(store))?;

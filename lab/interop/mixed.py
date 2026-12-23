@@ -47,6 +47,43 @@ async def set_profile(peer, image):
     assert result["type"] == "userProfileUpdated" and result["toProfile"].get("image") == image
 
 
+def connection_code(device):
+    size = device.call("security_code")
+    assert 0 < size <= 93
+    return bytes(device.buffer[:size]).decode("ascii")
+
+
+async def exercise_verification(peer, device, target):
+    """Compare live endpoints without printing or exporting either code."""
+    reply = await peer.command(f"/_get code @{target}")
+    expected = reply["connectionCode"]
+    actual = connection_code(device)
+    assert expected == actual
+    assert "verified" not in device.call("snapshot")
+    wrong = ("1" if expected[0] == "0" else "0") + expected[1:]
+    device.call("verify", code=wrong, expect=-10)
+    assert "verified" not in device.call("snapshot")
+    device.call("verify", code=expected.replace(" ", ""), expect=0)
+    result = await peer.command(f"/_verify code @{target} {actual}")
+    assert result["verified"] is True and result["expectedCode"] == actual
+    device.close()
+    device.open()
+    assert device.call("snapshot")["verified"] is True
+    assert connection_code(device) == expected
+
+
+async def finish_verification(peer, device, target):
+    current = (await peer.command(f"/_get code @{target}"))["connectionCode"]
+    assert current == connection_code(device)
+    assert device.call("snapshot")["verified"] is True
+    device.call("unverify", code=current, expect=0)
+    device.close()
+    device.open()
+    assert "verified" not in device.call("snapshot")
+    assert connection_code(device) == current
+    print("Both clients compared the same code across updates and restart, local mark cleared")
+
+
 async def exercise_photos(peer, device, target, original, upgrade):
     """Keep the contact, its key and its history across an actual engine upgrade."""
     before = device.call("snapshot")
@@ -657,6 +694,7 @@ async def run(root, library, invitation, reference, previous):
             await exercise_offline(a, b, target)
             if image:
                 await exercise_photos(a, b, target, image, library if previous else None)
+            await exercise_verification(a, b, target)
             await exercise_edit(a, b, target, reply["chatItems"][0]["chatItem"]["meta"]["itemId"])
             await exercise_outgoing_edit(a, b, target)
             await exercise_reactions(a, b, target)
@@ -665,6 +703,7 @@ async def run(root, library, invitation, reference, previous):
             if image:
                 await exercise_publication(a, b, target, bool(previous))
                 await exercise_compressed_text(a, b, target)
+            await finish_verification(a, b, target)
             for listener in [client, *forward]:
                 listener.check()
             assert client.used.is_set() and all(s.used.is_set() for s in forward)

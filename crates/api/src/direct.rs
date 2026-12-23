@@ -812,6 +812,7 @@ impl Client {
             let mut rows = vec![];
             let mut name_changes = vec![];
             let mut name_confirmation_required = false;
+            let mut verified = false;
             let mut clear = None;
             let mut delete = None;
             let mut contact = None;
@@ -823,6 +824,7 @@ impl Client {
                 contact = Some(history.contact);
                 chat_deleted = history.chat_deleted;
                 name_confirmation_required = history.name_confirmation_required;
+                verified = history.verified;
                 for event in history.name_changes {
                     name_changes.push(serde_json::json!({
                         "id": STANDARD.encode(event.id.0),
@@ -882,6 +884,9 @@ impl Client {
             }
             if name_confirmation_required {
                 view["name_confirmation_required"] = true.into();
+            }
+            if verified {
+                view["verified"] = true.into();
             }
             if profile_private {
                 view["profile_private"] = true.into();
