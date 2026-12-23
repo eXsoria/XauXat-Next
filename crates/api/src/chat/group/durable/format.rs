@@ -345,6 +345,51 @@ fn put_record(out: &mut Vec<u8>, row: &Record) -> Result<()> {
 }
 
 impl State {
+    // The confirmation is local to this handle. Bind the exact row bodies,
+    // including stored versions, received file descriptors and reactions.
+    // Read cursors and independent support traffic must not invalidate it.
+    pub(super) fn history_selection(&self, ledger: &Ledger<Scratch>) -> Result<Option<[u8; 32]>> {
+        use outbox::Kind;
+        if self.session.roster.rules().shared_vault
+            || self
+                .rows
+                .iter()
+                .all(|row| row.deletion == Some(Deletion::Erased))
+            || self.outbox.0.iter().any(|e| {
+                !e.body.is_empty()
+                    && matches!(
+                        e.kind,
+                        Kind::Post { .. }
+                            | Kind::Profile(_)
+                            | Kind::FilePart(_)
+                            | Kind::Edit(_)
+                            | Kind::Delete(_)
+                            | Kind::Moderate { .. }
+                            | Kind::Reaction(_)
+                            | Kind::Report(_)
+                    )
+            })
+        {
+            return Ok(None);
+        }
+        let mut digest = Sha256::new().chain_update(b"group/local-clear/v1/");
+        digest.update((self.rows.len() as u64).to_be_bytes());
+        for row in &self.rows {
+            let mut record = Zeroizing::new(Vec::new());
+            put_record(&mut record, row)?;
+            digest.update(record.as_slice());
+        }
+        for row in ledger.history()? {
+            digest.update(row.id.0);
+            digest.update((row.text.len() as u64).to_be_bytes());
+            digest.update(row.text.as_bytes());
+        }
+        let mut reactions = Zeroizing::new(Vec::new());
+        self.reactions.put(&mut reactions)?;
+        digest.update(reactions.as_slice());
+        Ok(Some(digest.finalize().into()))
+    }
+
     pub(super) fn save(&self) -> Result<Secret> {
         let group = &self.session.roster;
         let rules = group.rules();

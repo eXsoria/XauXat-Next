@@ -349,6 +349,12 @@ A moderação publica `x.msg.del` com `msgId` e `memberId` do original. A altera
 
 O cenário `exercise_group_abi` de `lab/mobile/test_direct.py` altera uma publicação num grupo de duas contas, reabre o catálogo, recusa a edição pelo destinatário e verifica a moderação, a revelação explícita e a eliminação de uma só cópia.
 
+### Limpar a conversa neste dispositivo
+
+Nos grupos normais Next e clássicos, `group_snapshot` devolve `clear_token` apenas se houver histórico e estiverem concluídos os envios relativos às mensagens. Após confirmação explícita, enviar `{"op":"group_clear_history","id":"G","expected":"T"}` com o identificador local e o token dessa captura. A autorização só pode ser usada uma vez nesse catálogo e nessa sala. Alterações às mensagens invalidam a confirmação. Uma transferência em curso impede a operação. Em caso de recusa, reler a captura e pedir nova confirmação.
+
+Como na [limpeza local da 370](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/src/Simplex/Chat/Library/Commands.hs#L1376-L1398), a operação não envia nada aos restantes membros. Retorna zero após gravar a remoção local dos textos, versões, citações, reações e referências a anexos. A cache desses anexos é limpa após a gravação e na próxima leitura se necessário. Mantém o grupo, os membros, as sessões, os tópicos de apoio e os registos de denúncia. Os identificadores de repetição e as posições já usadas continuam a contar para os limites locais. Não existe comando equivalente para cofres.
+
 ### Informação do grupo e não lidas
 
 Cada elemento de `members` tem a forma `{"id":"A","name":"Ana","role":"owner","phase":"local","is_me":true,"is_creator":true}`. O [motor](src/direct/groups/info.rs) usa em `id` a mesma referência opaca de `rows[].author`, limitada ao grupo. O nome só aparece quando o perfil dessa adesão o fornece e pode ser nulo durante o convite. O papel atual é independente de quem criou o grupo. As fases de membro são `local`, `offering`, `joining`, `confirming`, `announced`, `connected`, `rejected`, `recovery`, `closed`, `left` e `removed`. A contagem `pending_count` inclui as ligações conhecidas em preparação, inclusive quando outra ligação já permite a fase de grupo `connected`.

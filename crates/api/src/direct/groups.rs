@@ -30,6 +30,7 @@ type Id = [u8; 16];
 
 #[derive(Default)]
 pub(super) struct GroupTokens {
+    clear: Option<Confirmation<[u8; 32]>>,
     departure: Option<Confirmation<durable::DepartureSelection>>,
     policy: Option<Confirmation<durable::PolicySelection>>,
     support: Option<Confirmation<durable::SupportSelection>>,
@@ -125,6 +126,8 @@ enum Request {
     },
     #[serde(rename = "group_snapshot", alias = "vault_snapshot")]
     Snapshot { id: String },
+    #[serde(rename = "group_clear_history")]
+    ClearHistory { id: String, expected: String },
     #[serde(rename = "group_update_profile")]
     UpdateProfile {
         id: String,
@@ -398,6 +401,13 @@ impl Client {
                 .preview_group_link(Zeroizing::new(link))
                 .map(|view| (0, Some(view)));
         }
+        // Never race a group transfer writing to or reading from the local cache.
+        // As for group_file, take this reservation before the catalogue lock.
+        let _transfer = if matches!(op, Request::ClearHistory { .. }) {
+            Some(self.send.try_lock().map_err(|_| FULL)?)
+        } else {
+            None
+        };
         // Fixed order: catalogue, then at most one direct contact. No direct
         // writer or client registry lock is held during Tor provisioning.
         let mut lock = self.io.lock().map_err(|_| REOPEN)?;
@@ -498,6 +508,16 @@ impl Client {
                     0,
                     Some(messaging::snapshot(&mut thread, &id, confirmation)?),
                 ));
+            }
+            Request::ClearHistory { id, expected } => {
+                let key = identifier(&id)?;
+                let selected = index.get(key)?;
+                let tokens = lock.groups.get_mut(&key).ok_or(INVALID)?;
+                let selection =
+                    Confirmation::consume(&mut tokens.clear, confirmation_token(&expected)?)?;
+                let mut thread = selected.open(self)?;
+                thread.clear_history(selection).map_err(failure)?;
+                self.sweep_group_files(&mut thread, &selected.path(self));
             }
             Request::UpdateProfile {
                 id,

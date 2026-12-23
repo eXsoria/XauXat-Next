@@ -433,6 +433,15 @@ fn vault_admission_and_notes_have_no_ordinary_group_fallback() {
                 && row["can_react"] == false
                 && row["can_moderate"] == false
         );
+        assert!(host.get("clear_token").is_none());
+        for op in ["group_clear_history", "vault_clear_history"] {
+            assert!(
+                action(
+                    ga,
+                    json!({"op":op,"id":owner,"expected":host["leave_token"]})
+                ) < 0
+            );
+        }
         for op in ["group_forward_to_contact", "vault_forward_to_contact"] {
             let copy =
                 json!({"op":op,"id":owner,"contact":h,"row":row["id"],"expected":row["text"]});

@@ -60,6 +60,54 @@ fn member_support_scope_needs_a_one_time_selection_and_no_catalogue_leaks() {
         !snap.to_string().contains("pedido interno")
             && groups(ga)[0].get("support_unread").is_none()
     );
+    // Nothing to clear while only a support message exists. Normal
+    // history is local, bound to the reviewed revision and independent.
+    let history = || read(ga, json!({"op":"group_snapshot","id":id(19)}));
+    let clear =
+        |v: &Value| json!({"op":"group_clear_history","id":id(19),"expected":v["clear_token"]});
+    assert!(snap.get("clear_token").is_none());
+    assert_eq!(
+        action(
+            ga,
+            json!({"op":"group_post","id":id(19),"name":"Bia","text":"um"})
+        ),
+        0
+    );
+    assert!(history().get("clear_token").is_none());
+    relay(ga, [19; 16], gb, key, 12);
+    let stale = clear(&history());
+    assert!(stale["expected"].is_string());
+    assert_eq!(
+        action(
+            gb,
+            json!({"op":"group_post","id":room,"name":"Ana","text":"dois"})
+        ),
+        0
+    );
+    relay(gb, key, ga, [19; 16], 10);
+    assert_eq!(action(ga, stale), REJECTED);
+    let before = history();
+    assert_eq!(before["rows"].as_array().unwrap().len(), 2);
+    let command = clear(&before);
+    assert_eq!(action(ga, command.clone()), 0);
+    assert!(action(ga, command) < 0);
+    let after = history();
+    assert_eq!(after["rows"], json!([]));
+    assert_eq!(after["members"], before["members"]);
+    assert_eq!(after["support_unread"], 1);
+    assert_eq!(after["unread_count"], 0);
+    assert!(after["last_text"].is_null());
+    let remote = read(gb, json!({"op":"group_snapshot","id":room}));
+    assert_eq!(remote["rows"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        action(
+            gb,
+            json!({"op":"group_post","id":room,"name":"Ana","text":"depois"})
+        ),
+        0
+    );
+    relay(gb, key, ga, [19; 16], 10);
+    assert_eq!(history()["rows"][0]["text"], "depois");
     let list = read(ga, json!({"op":"group_support","id":id(19)}));
     let topic = &list["topics"][0];
     assert!(topic["member"] != *me && topic["unread_count"] == 1);
