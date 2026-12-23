@@ -52,8 +52,9 @@ struct XauBackupPackage: Codable, Equatable, Sendable {
     static let header = Data("XauXat-Next/transfer/v1\n".utf8)
 
     static func safePath(_ path: String) -> Bool {
+        guard path.utf8.count <= 256 else { return false }
         let pieces = path.split(separator: "/", omittingEmptySubsequences: false)
-        return path.utf8.count <= 256 && (1...6).contains(pieces.count) && pieces.allSatisfy {
+        return (1...6).contains(pieces.count) && pieces.allSatisfy {
             !$0.isEmpty && $0.first != "." && $0.utf8.count <= 128 &&
                 $0.utf8.allSatisfy { ascii($0) || $0 == 45 || $0 == 46 || $0 == 95 }
         }
@@ -64,11 +65,11 @@ struct XauBackupPackage: Codable, Equatable, Sendable {
     }
 
     func validate() throws {
-        guard !owners.isEmpty, Set(owners).count == owners.count,
-              !profile.isEmpty, profile.count <= 1_048_576 else { throw XauBackupIssue.incomplete }
         guard owners.count <= Self.maxCount, credentials.count + files.count <= Self.maxCount else {
             throw XauBackupIssue.tooLarge
         }
+        guard !owners.isEmpty, Set(owners).count == owners.count,
+              !profile.isEmpty, profile.count <= 1_048_576 else { throw XauBackupIssue.incomplete }
         var count = profile.count
         var keys = Set<String>()
         var paths = Set<String>()
