@@ -118,6 +118,11 @@ fn three_clients_publish_once_per_managed_recipient_and_resume_the_exact_packet(
     accept_profile(&mut b, &rb, &update, true);
     ok(&mut a, &update);
     accept_text(&mut a, &mut b, LOCAL, &rb, first.post);
+    assert_eq!(a.managed_peers().unwrap().len(), 2);
+    assert_eq!(
+        a.post_deliveries().unwrap()[&first.post.0],
+        Delivery::Queued
+    );
     assert!(
         a.deliveries(profile_id).unwrap()
             == vec![(LOCAL, Delivery::Accepted), (THIRD, Delivery::Queued)]
@@ -142,6 +147,10 @@ fn three_clients_publish_once_per_managed_recipient_and_resume_the_exact_packet(
     accept_profile(&mut c, &rc, &resumed, true);
     ok(&mut a, &resumed);
     accept_text(&mut a, &mut c, THIRD, &rc, first.post);
+    assert_eq!(
+        a.post_deliveries().unwrap()[&first.post.0],
+        Delivery::Accepted
+    );
     accept_text(&mut a, &mut c, THIRD, &rc, repeated.post);
     accept_text(&mut a, &mut b, LOCAL, &rb, repeated.post);
     assert_eq!(a.history().unwrap().len(), 2);

@@ -250,16 +250,15 @@ impl State {
 }
 
 impl Thread {
-    // The mobile admission flow currently creates exactly one managed
-    // connection. An authenticated announcement alone is not a connection.
-    pub(crate) fn managed_peer(&mut self) -> Result<Option<(MemberId, MemberPhase)>> {
+    // An authenticated announcement alone is not a connection.
+    pub(crate) fn managed_peers(&mut self) -> Result<Vec<(MemberId, MemberPhase)>> {
         self.read(|s, _| {
-            let mut active = s.peers.links.into_iter().filter(|(_, l)| l.route.is_some());
-            let peer = active.next().map(|(id, l)| (id, l.phase()));
-            if active.next().is_some() {
-                return Err(Failure::RequiresTransport);
-            }
-            Ok(peer)
+            Ok(s.peers
+                .links
+                .into_iter()
+                .filter(|(_, l)| l.route.is_some())
+                .map(|(id, l)| (id, l.phase()))
+                .collect())
         })
     }
 
@@ -450,19 +449,25 @@ impl MemberInbox {
         thread: &mut Thread,
         known: &[KnownRouter<'_>],
     ) -> NetworkResult<Vec<BrokerResult>> {
-        self.receive_with(known, |packet| packet.commit(thread))
+        self.receive_with(known, false, |packet| packet.commit(thread))
     }
 
     pub(crate) fn receive_with(
         &mut self,
         known: &[KnownRouter<'_>],
+        multiplex: bool,
         mut commit: impl FnMut(PendingDelivery<'_>) -> Result<BrokerResult>,
     ) -> NetworkResult<Vec<BrokerResult>> {
         contact::check(&self.local, known).map_err(|_| Failure::RejectedPacket)?;
         let mut outcomes = Vec::new();
         let mut failed = None;
         let to = self.to;
-        let result = self.inbox.receive(|queue, message| {
+        let idle = if multiplex {
+            std::time::Duration::from_millis(400)
+        } else {
+            std::time::Duration::MAX
+        };
+        let result = self.inbox.receive_for(idle, |queue, message| {
             match commit(PendingDelivery {
                 to,
                 queue,

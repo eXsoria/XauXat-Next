@@ -408,10 +408,7 @@ impl Thread {
 
     // Inspect the checkpoint once per snapshot, never once per row.
     #[cfg(feature = "direct")]
-    pub(crate) fn post_deliveries(
-        &mut self,
-        peer: MemberId,
-    ) -> Result<BTreeMap<[u8; 16], Delivery>> {
+    pub(crate) fn post_deliveries(&mut self) -> Result<BTreeMap<[u8; 16], Delivery>> {
         self.read(|s, _| {
             Ok(s.outbox
                 .0
@@ -420,7 +417,16 @@ impl Thread {
                     if !matches!(e.kind, Kind::Post { .. }) {
                         return None;
                     }
-                    Some((e.id.0, e.peers.get(&peer)?.status()))
+                    // Report accepted only when every original recipient accepted.
+                    // A later admission never changes an old post's audience.
+                    let state = e.peers.values().map(Slot::status).max_by_key(|s| match s {
+                        Delivery::Accepted => 0,
+                        Delivery::Queued => 1,
+                        Delivery::InFlight => 2,
+                        Delivery::Cancelled => 3,
+                        Delivery::Uncertain => 4,
+                    })?;
+                    Some((e.id.0, state))
                 })
                 .collect())
         })

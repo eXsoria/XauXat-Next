@@ -249,7 +249,7 @@ impl Client {
             }
             Request::Flush { id } => {
                 let mut thread = index.get(identifier(&id)?)?.open(self)?;
-                return Ok((self.group_flush(&mut thread)?, None));
+                return Ok((self.group_flush(identifier(&id)?, &mut thread)?, None));
             }
             Request::Poll { .. } => unreachable!(),
         }
@@ -335,10 +335,12 @@ fn summary(group: &mut Group, id: &str) -> Result<Value> {
     let role = roster.member(local).ok_or(STORAGE)?.role;
     let profiles = group.profiles().map_err(failure)?;
     let name = profiles.group().ok_or(STORAGE)?.display_name();
-    let phase = match group
-        .managed_peer()
-        .map_err(failure)?
-        .map(|(_, phase)| phase)
+    let links = group.managed_peers().map_err(failure)?;
+    let phase = match links
+        .iter()
+        .map(|(_, phase)| *phase)
+        .find(|p| *p == MemberPhase::Connected)
+        .or_else(|| links.first().map(|p| p.1))
     {
         None if roster.members().len() == 1 => "ready",
         Some(MemberPhase::Offering) => "offering",
