@@ -72,6 +72,33 @@ fn local_retention_confirms_one_history_and_preserves_receipts_and_shared_expiry
     transfer(k, h, now);
     assert_eq!(snapshot(k)["chat_deleted"], true);
 
+    // The final live update must still find the row during the grace period.
+    // A sender who never finishes cannot keep the row indefinitely.
+    for (age, waiting) in [(1200, true), (1900, false)] {
+        let message = client(h)
+            .unwrap()
+            .db(|t| t.live_start("draft").map_err(store))
+            .unwrap();
+        transfer(h, k, now - age);
+        transfer(k, h, now);
+        let incoming = snapshot(k);
+        if waiting {
+            assert_eq!(incoming["rows"][0]["live"], true);
+            assert_eq!(incoming["local_retention"]["next_at"], now - age + 1800);
+        } else {
+            assert_eq!(incoming["rows"], json!([]));
+        }
+        client(h)
+            .unwrap()
+            .db(|t| {
+                t.live_update(message, "draft", "final", true)
+                    .map_err(store)
+            })
+            .unwrap();
+        transfer(h, k, now);
+        assert_eq!(snapshot(k)["rows"], json!([]));
+    }
+
     assert_eq!(
         call(
             h,

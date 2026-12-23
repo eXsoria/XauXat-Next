@@ -300,6 +300,8 @@ O resultado zero confirma a gravação da regra e a remoção das linhas elegív
 
 A idade conta desde a criação local ou a hora original de receção no servidor. Mensagens antigas sem hora conhecida conservam-se. No contacto ativo, o envio, a edição, a reação ou a transferência pendente mantêm os dados necessários até à resolução. As mensagens temporárias conservam em separado a sua própria expiração. O prazo local não inicia a leitura de uma mensagem temporária. Esta escolha não envia comandos ao par, dispensa `flush` e não altera as regras de grupos ou cofres.
 
+Uma mensagem recebida em direto ou um anexo à espera da continuação da descrição XFTP têm uma margem fixa de 15 minutos após o prazo local num contacto ativo. A conclusão ou cancelamento repõe imediatamente o prazo original. A margem termina mesmo sem a última parte, sem renovação por cada atualização. Este limite aplica-se à montagem da descrição e não depende de o utilizador descarregar o ficheiro.
+
 ## Limpar a conversa
 
 A aplicação deve avisar que esta ação é irreversível e afeta apenas este aparelho. A ação preserva o contacto, a fotografia, a ligação ativa ou o bloqueio e qualquer remoção pendente da fila. Não exige rede. Uma mensagem por enviar, sem tentativa anterior, também é eliminada.

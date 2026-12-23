@@ -64,29 +64,60 @@ impl Choice {
     }
 }
 
+#[derive(Clone, Copy)]
+enum Clock {
+    Settled,
+    PendingSend,
+    Receiving,
+}
+
+impl Clock {
+    fn deadline(self, start: u64, age: u64) -> Option<u64> {
+        let until = start.checked_add(age)?;
+        match self {
+            Self::Settled => Some(until),
+            Self::PendingSend => None,
+            // A sender can disappear without ever completing the stream.
+            // Allow one fixed 15-minute window beyond the original deadline.
+            // Updates never prolong it. Completion restores the original time.
+            Self::Receiving => until.checked_add(900),
+        }
+    }
+}
+
 impl<P: HistoryPeer> StateData<P> {
-    fn eligible(&self, id: MessageId, state: Option<State>, seen: &HashSet<&[u8; 32]>) -> bool {
+    fn clock(&self, id: MessageId, state: Option<State>, seen: &HashSet<&[u8; 32]>) -> Clock {
         if !P::ACTIVE {
-            return true;
+            return Clock::Settled;
         }
         let sent = state.is_some();
         if self.reaction_pending(sent, id) {
-            return false;
+            return Clock::PendingSend;
         }
         if !sent {
-            return true;
+            return if live::visible(seen, false, id) || self.attachments.waiting_for_description(id)
+            {
+                Clock::Receiving
+            } else {
+                Clock::Settled
+            };
         }
-        !matches!(
+        if matches!(
             state,
             Some(State::Queued | State::Sending | State::Uncertain)
-        ) && !live::visible(seen, true, id)
-            && !self.pending.iter().any(|packet| match packet.kind {
+        ) || live::visible(seen, true, id)
+            || self.pending.iter().any(|packet| match packet.kind {
                 Pending::Text(target)
                 | Pending::Edit(target)
                 | Pending::Delete(target)
                 | Pending::FilePart(target) => target == id,
                 Pending::Reaction(..) | Pending::Invitation(_) | Pending::Control => false,
             })
+        {
+            Clock::PendingSend
+        } else {
+            Clock::Settled
+        }
     }
 
     pub(super) fn due_rows(
@@ -106,9 +137,8 @@ impl<P: HistoryPeer> StateData<P> {
             // broker time. Edits and read receipts must not move this deadline.
             if self
                 .created_at(row.id, sent)
-                .and_then(|t| t.checked_add(age))
+                .and_then(|t| self.clock(row.id, row.state, &seen).deadline(t, age))
                 .is_none_or(|t| now < t)
-                || !self.eligible(row.id, row.state, &seen)
             {
                 continue;
             }
@@ -166,14 +196,14 @@ mod mobile {
             for row in ledger.history()? {
                 let sent = row.state.is_some();
                 let created = self.created_at(row.id, sent);
-                let eligible = self.eligible(row.id, row.state, &seen);
+                let clock = self.clock(row.id, row.state, &seen);
                 let marked = seen.contains(&deletions::flag(sent, row.id));
-                stamp.update([u8::from(sent), u8::from(eligible), u8::from(marked)]);
+                stamp.update([u8::from(sent), clock as u8, u8::from(marked)]);
                 stamp.update(row.id.0);
                 stamp.update(created.unwrap_or(0).to_be_bytes());
                 stamp.update((row.text.len() as u64).to_be_bytes());
                 stamp.update(row.text.as_bytes());
-                if eligible && let Some(n) = created.zip(age).and_then(|(t, a)| t.checked_add(a)) {
+                if let Some(n) = created.zip(age).and_then(|(t, a)| clock.deadline(t, a)) {
                     next_at = Some(n.min(next_at.unwrap_or(n)));
                 }
             }

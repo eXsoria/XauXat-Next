@@ -122,6 +122,12 @@ pub(super) struct Table {
 }
 
 impl Table {
+    pub(super) fn waiting_for_description(&self, id: MessageId) -> bool {
+        self.live
+            .get(&(false, id.0))
+            .is_some_and(|entry| entry.transfer.state() == State::Waiting)
+    }
+
     pub(super) fn quotable(&self, sent: bool, id: MessageId) -> Option<&Offer> {
         let record = self.live.get(&(sent, id.0))?;
         let offer = record.transfer.offer();
@@ -603,6 +609,17 @@ impl Thread {
 
 #[test]
 fn attachment_survives_an_early_receipt_and_restart_between_parts() {
+    receive_in_parts(false);
+}
+
+#[cfg(feature = "direct")]
+#[test]
+fn local_retention_waits_for_the_last_description_part_across_reopen() {
+    receive_in_parts(true);
+}
+
+#[cfg(test)]
+fn receive_in_parts(retain_until_complete: bool) {
     use super::profile_tests::{Folder, pair};
     use base64::{Engine, engine::general_purpose::STANDARD};
     use xftp::{Chunk, Replica, Router};
@@ -656,7 +673,19 @@ fn attachment_survives_an_early_receipt_and_restart_between_parts() {
         .unwrap();
     let initial = sender.next_packet().unwrap().unwrap();
     sender.accepted(&initial).unwrap();
-    assert!(receiver.receive(&initial).unwrap());
+    let start = super::changes::now() - 1200;
+    assert!(receiver.receive_at(&initial, start).unwrap());
+    #[cfg(feature = "direct")]
+    if retain_until_complete {
+        let token = receiver.history_snapshot().unwrap().retention.selection;
+        receiver
+            .set_retention("900".to_owned().try_into().unwrap(), token)
+            .unwrap();
+        assert_eq!(
+            receiver.history_snapshot().unwrap().retention.next_at,
+            Some(start + 1800)
+        );
+    }
     assert!(
         !receiver.history().unwrap()[0]
             .attachment
@@ -679,6 +708,10 @@ fn attachment_survives_an_early_receipt_and_restart_between_parts() {
     assert!(!receiver.receive(&part).unwrap());
     assert!(receiver.next_packet().unwrap().is_none());
     let history = receiver.history().unwrap();
+    if retain_until_complete {
+        assert!(history.is_empty());
+        return;
+    }
     let attachment = history[0].attachment.as_ref().unwrap();
     assert!(attachment.ready && attachment.kind == "image" && attachment.name == "foto.jpg");
     assert!(attachment.preview.as_deref() == Some(preview.as_str()));
