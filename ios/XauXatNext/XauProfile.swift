@@ -33,6 +33,8 @@ final class XauProfile: ObservableObject {
     private var generation = UUID()
     private var approval: Approval?
     private var pending: Session?
+    private var pushSession: Session?
+    var pushIntent: XauPushIntent? { pushSession?.user.notifications }
     private var photoFile: ProfilePhotoFile?
     private(set) var expressions: XauExpressionScope?
     private var profilePermit = ProfilePermit()
@@ -62,6 +64,7 @@ final class XauProfile: ObservableObject {
         profileNeedsAttention = false
         archiveManager = nil
         pending = nil
+        pushSession = nil
         photoFile = nil
         expressions = nil
         publication = nil
@@ -115,8 +118,10 @@ final class XauProfile: ObservableObject {
         }
     }
 
-    func submit(displayName: String, pin: String, access: PairedAccess?, agreed: Bool) async {
-        await authenticate(displayName: displayName, pin: pin, access: access, agreed: agreed, using: nil)
+    func submit(displayName: String, pin: String, access: PairedAccess?, agreed: Bool,
+                notifications: XauPushMode = .off) async {
+        await authenticate(displayName: displayName, pin: pin, access: access, agreed: agreed,
+                           using: nil, notifications: notifications)
     }
 
     func biometricUnlock(access: PairedAccess?, automatic: Bool) async {
@@ -127,7 +132,7 @@ final class XauProfile: ObservableObject {
     }
 
     private func authenticate(displayName: String, pin: String, access: PairedAccess?, agreed: Bool,
-                              using biometric: UUID?) async {
+                              using biometric: UUID?, notifications: XauPushMode = .off) async {
         guard !busy else { return }
         busy = true
         defer { finishRequest() }
@@ -138,7 +143,8 @@ final class XauProfile: ObservableObject {
             switch stage {
             case .create:
                 guard PairedConversation.validName(displayName), access == nil || agreed else { return }
-                session = try await store.create(name: displayName, pin: pin, approval: requested)
+                let intent = notifications == .off ? nil : access?.pushIntent(notifications)
+                session = try await store.create(name: displayName, pin: pin, approval: requested, notifications: intent)
             case .unlock:
                 automaticUnlock = false
                 if let biometric {
@@ -177,6 +183,7 @@ final class XauProfile: ObservableObject {
             }
             pending = nil
             approval = session.user.approval
+            pushSession = session
             archive = session.user.archive ?? ConversationArchive()
             slotID = session.user.slotID
             photoFile = file
@@ -198,6 +205,14 @@ final class XauProfile: ObservableObject {
                 warning = (error as? ProfileIssue)?.message ?? ProfileIssue.storage.message
             }
         }
+    }
+
+    func choosePush(_ intent: XauPushIntent, owner: UUID) async throws {
+        guard foreground(), slotID == owner, name != nil, let pushSession else { throw ProfileIssue.storage }
+        let current = generation
+        let updated = try await store.updatePush(pushSession, to: intent, permit: profilePermit)
+        guard current == generation, slotID == owner else { throw ProfileIssue.storage }
+        self.pushSession = updated
     }
 
     func prepareProfile(name updated: String, photo: ProfilePhoto?, recipients: Set<DirectIdentity>?,
@@ -359,6 +374,7 @@ private struct UserProfile: Codable, Sendable {
     // Missing in older profiles. An unreadable value fails authentication
     // rather than exposing archived conversations as normal contacts.
     var archive: ConversationArchive?
+    var notifications: XauPushIntent?
 }
 
 private struct Session: Sendable {
@@ -481,11 +497,12 @@ private actor ProfileStore {
         return Record(salt: session.salt, sealed: sealed, biometric: session.biometric)
     }
 
-    func create(name: String, pin: String, approval: Approval?) throws -> Session {
+    func create(name: String, pin: String, approval: Approval?, notifications: XauPushIntent?) throws -> Session {
         var bytes = [UInt8](repeating: 0, count: 16)
         guard SecRandomCopyBytes(kSecRandomDefault, 16, &bytes) == errSecSuccess else { throw ProfileIssue.storage }
         let salt = Data(bytes)
-        let session = Session(user: UserProfile(slotID: UUID(), name: name, approval: approval),
+        let session = Session(user: UserProfile(slotID: UUID(), name: name, approval: approval,
+                                                notifications: notifications),
                               key: try Self.derive(pin, salt: salt), salt: salt)
         try save(record(session), create: true)
         return session
@@ -582,6 +599,17 @@ private actor ProfileStore {
         }
         next.user.archive = archive
         let updated = try record(next)
+        try Task.checkCancellation()
+        try save(updated)
+        return next
+    }
+
+    func updatePush(_ session: Session, to intent: XauPushIntent, permit: ProfilePermit) throws -> Session {
+        var next = try latest(session)
+        guard next.user.notifications == session.user.notifications else { throw ProfileIssue.storage }
+        next.user.notifications = intent
+        let updated = try record(next)
+        try permit.check()
         try Task.checkCancellation()
         try save(updated)
         return next

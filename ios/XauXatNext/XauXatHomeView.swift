@@ -4,6 +4,7 @@ import SwiftUI
 
 @main
 struct XauXatNextApp: App {
+    @UIApplicationDelegateAdaptor(XauNotificationDelegate.self) private var notifications
     @StateObject private var profile = XauProfile()
     @StateObject private var directory = XauConversations()
     @AppStorage("XauXatTheme") private var theme: XauXatThemeMode = .system
@@ -19,6 +20,7 @@ struct XauXatNextApp: App {
                 }
             }
             .preferredColorScheme(theme.scheme)
+            .onAppear { notifications.coordinator = directory.notifications }
             .overlay { if phase != .active { Color(uiColor: .systemBackground).ignoresSafeArea() } }
             .onChange(of: phase) { phase in
                 if phase == .background { directory.lock(); profile.lock() }

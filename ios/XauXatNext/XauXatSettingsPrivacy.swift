@@ -151,16 +151,60 @@ private struct XauSettingsLock: View {
     }
 }
 
+@MainActor
 struct XauSettingsNotifications: View {
+    @ObservedObject var push: XauNotifications
     @Environment(\.colorScheme) private var scheme
+
+    private var state: String {
+        guard push.available else { return "As notificações push estão indisponíveis nesta versão." }
+        if push.mode == .off {
+            if let status = push.status, status.state != .off {
+                return "A remoção do registo no servidor ainda está pendente."
+            }
+            return "Abre o XauXat para receber mensagens."
+        }
+        guard let status = push.status else { return "A ativação ainda não foi confirmada." }
+        switch status.state {
+        case .registering: return "O servidor está a registar o dispositivo."
+        case .verifying: return "A aguardar a verificação da Apple. Mantém o XauXat aberto e desbloqueado."
+        case .active where status.mode == push.mode:
+            return push.mode == .instant
+                ? "Notificações instantâneas ativas. Conversas subscritas no servidor · \(status.subscriptions)"
+                : "Registo periódico ativo. Abre o XauXat para sincronizar as mensagens."
+        case .deleting: return "A remover o registo anterior."
+        case .invalid: return "O registo expirou. Repete a verificação."
+        default: return "A alteração ainda não foi confirmada."
+        }
+    }
 
     var body: some View {
         XauXatSettingsPage(spacing: 0) {
             XauXatSectionTitle("ENTREGA", palette: XauXatPalette(scheme))
-            XauNotificationChoices(off: true)
+            XauNotificationChoices(mode: push.mode, available: push.available, choose: push.choose)
+                .disabled(push.busy || !push.available)
             VStack(alignment: .leading, spacing: 10) {
-                Text("As notificações estão desativadas por predefinição. A ativação utiliza o serviço de notificações push da Apple, mesmo com o conteúdo das mensagens cifrado.")
-                Text("As notificações estão desativadas. Abre o XauXat para receber mensagens.")
+                if push.busy { ProgressView("A atualizar…") }
+                Text(verbatim: push.message ?? state)
+                    .accessibilityIdentifier("notifications.status")
+                if push.status?.unconfirmed == true {
+                    Text("Não foi possível confirmar a remoção no servidor.")
+                        .accessibilityIdentifier("notifications.unconfirmed")
+                }
+                if push.contactIssue {
+                    Text("Há conversas com a atualização das notificações pendente. Tenta novamente com o Tor ligado.")
+                }
+                if push.denied, let url = URL(string: UIApplication.openSettingsURLString) {
+                    Button("Abrir Definições do iOS") { UIApplication.shared.open(url) }
+                        .buttonStyle(.bordered)
+                }
+                if push.available && (push.mode != .off || push.message != nil || push.contactIssue ||
+                                      push.status?.state == .deleting) {
+                    Button(push.mode == .off ? "Tentar novamente" : "Repetir verificação", action: push.retry)
+                        .buttonStyle(.bordered).disabled(push.busy)
+                        .accessibilityIdentifier("notifications.retry")
+                }
+                Text("A ativação usa o serviço de notificações da Apple. As mensagens só são sincronizadas com a aplicação aberta e desbloqueada.")
             }
             .font(.system(size: 11))
             .foregroundStyle(XauXatPalette(scheme).muted)
