@@ -2,7 +2,9 @@
 //! roster. Neither a profile nor an image can allocate a new member.
 use super::*;
 use crate::chat::{ContactPhoto, profile::MAX_BYTES};
-use profiles::{Comparison, DISPLAY_BYTES, FULL_BYTES, MEMBER_FULL_BYTES, MEMBER_IMAGES};
+use profiles::{
+    Comparison, DISPLAY_BYTES, FULL_BYTES, MEMBER_FULL_BYTES, MEMBER_IMAGES, SHORT_BYTES,
+};
 
 const ENTRY: usize = 16 + 2 + DISPLAY_BYTES + 2 + 1 + 2;
 pub(super) const LIMIT: usize = 1
@@ -10,6 +12,9 @@ pub(super) const LIMIT: usize = 1
     + 64
     + 2
     + (MAX_MEMBERS + 1) * ENTRY
+    + FULL_BYTES
+    + 4
+    + SHORT_BYTES
     + FULL_BYTES
     + MEMBER_FULL_BYTES
     + MAX_BYTES
@@ -22,6 +27,14 @@ fn put_bytes(out: &mut Secret, bytes: &[u8], max: usize) -> Result<()> {
 }
 
 impl Profile {
+    fn group_text_size(&self) -> usize {
+        if self.short.is_empty() && self.welcome.is_empty() {
+            0
+        } else {
+            4 + self.short.len() + self.welcome.len()
+        }
+    }
+
     fn encoded_size(&self) -> usize {
         5 + self.display.len()
             + self.full.len()
@@ -44,7 +57,10 @@ impl Profile {
 
 impl Profiles {
     pub(super) fn encoded_size(&self) -> usize {
-        3 + self.group.as_ref().map_or(0, |p| p.encoded_size() + 1 + 64)
+        3 + self
+            .group
+            .as_ref()
+            .map_or(0, |p| p.encoded_size() + p.group_text_size() + 1 + 64)
             + self
                 .members
                 .values()
@@ -56,14 +72,23 @@ impl Profiles {
         if self.encoded_size() > LIMIT {
             return Err(Failure::Full);
         }
-        out.push(u8::from(self.group.is_some()));
+        // Keep the original absent (0) and basic (1) directory encodings.
+        // A group with extra text uses tag 2. Member entries never change.
         if let Some(profile) = &self.group {
+            let detailed = profile.group_text_size() != 0;
+            out.push(if detailed { 2 } else { 1 });
             profile.put(out)?;
+            if detailed {
+                put_bytes(out, profile.short.as_bytes(), SHORT_BYTES)?;
+                put_bytes(out, profile.welcome.as_bytes(), FULL_BYTES)?;
+            }
             out.push(u8::from(self.comparison.is_some()));
             if let Some(comparison) = self.comparison {
                 out.extend(comparison.group);
                 out.extend(comparison.preferences);
             }
+        } else {
+            out.push(0);
         }
         put_count(out, self.members.len(), MAX_MEMBERS)?;
         for (id, profile) in &self.members {
@@ -96,8 +121,24 @@ impl Reader<'_> {
             return Err(Failure::Invalid);
         }
         let mut profiles = Profiles::default();
-        if self.flag()? {
-            let group = self.profile()?;
+        let tag = self.byte()?;
+        if tag > 2 {
+            return Err(Failure::Invalid);
+        }
+        if tag != 0 {
+            let mut group = self.profile()?;
+            if tag == 2 {
+                let short = String::from_utf8(self.bytes(SHORT_BYTES)?.to_vec())
+                    .map_err(|_| Failure::Invalid)?;
+                let welcome = String::from_utf8(self.bytes(FULL_BYTES)?.to_vec())
+                    .map_err(|_| Failure::Invalid)?;
+                group
+                    .set_group_text(short, welcome)
+                    .map_err(|_| Failure::Invalid)?;
+                if group.group_text_size() == 0 {
+                    return Err(Failure::Invalid);
+                }
+            }
             if group.image_omitted() {
                 return Err(Failure::Invalid);
             }

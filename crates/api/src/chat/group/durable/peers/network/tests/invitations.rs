@@ -6,6 +6,7 @@ use admission::{IncomingInvitation, Ticket};
 use serde_json::{Value, json};
 mod direct;
 mod management;
+mod policy;
 mod reinvite;
 
 const NAME: &str = "Sala 🦊";
