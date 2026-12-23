@@ -130,6 +130,8 @@ O [trabalho de integração ecf631b](https://github.com/eXsoria/XauXat-Next/tree
   A coleção inicial usa emoji renderizados pelo iOS e tons sintetizados no dispositivo.
   A distribuição não inclui ficheiros gráficos ou sonoros dessa coleção.
 
+As reações de grupo de 23 de dezembro de 2026 reutilizam a seleção das conversas privadas e adaptam os totais de [ChatView da 0.0.1](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/apps/ios/Shared/Views/Chat/ChatView.swift). Direitos dos autores do XauXat e do SimpleX Chat, [AGPLv3](LICENSE.reference). No Next a autorização de reagir é independente da de publicar.
+
 ## Recursos gráficos e marcas
 
 Os ícones claro e escuro, a máscara e os dois fundos em [Assets.xcassets](XauXatNext/Assets.xcassets/) provêm do [catálogo do XauXat](https://github.com/eXsoria/XauXat/tree/141caa446145ad76b45135fc78409b5c1901362a/apps/ios/Shared/Assets.xcassets). A revisão de integração também inclui as variantes `DarkAppIcon` e `LightAppIcon` desse catálogo.

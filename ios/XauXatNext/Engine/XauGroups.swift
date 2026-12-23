@@ -347,6 +347,14 @@ final class XauGroups: ObservableObject {
         return detail
     }
 
+    func react(_ emoji: ConversationReactions.Emoji, to target: GroupResponse.MessageTarget) async throws {
+        // A read-only member can still react if the group permits it.
+        guard !busy, !Task.isCancelled, let live = message(target), let engine = catalogue,
+              let room = room(target.room), room.phase == .connected else { throw PairedFailure.refused }
+        let request = try target.reaction(emoji, live: live)
+        try await writeMessage(request, engine: engine, room: room)
+    }
+
     func changeMessage(_ target: GroupResponse.MessageTarget,
                        action: GroupResponse.MessageTarget.Action, text: String? = nil) async throws {
         guard !busy, !Task.isCancelled, action != .versions, action != .reveal,
@@ -355,6 +363,10 @@ final class XauGroups: ObservableObject {
               action != .moderate || room.mayModerateMessages,
               action != .deleteEveryone || !room.departing else { throw PairedFailure.refused }
         let request = try target.command(action, live: live, text: text)
+        try await writeMessage(request, engine: engine, room: room)
+    }
+
+    private func writeMessage(_ request: GroupCommand, engine: PairedEngine, room: GroupResponse.Room) async throws {
         let permit = messagePermit
         let revision = generation
         busy = true
@@ -370,7 +382,7 @@ final class XauGroups: ObservableObject {
         }
         // A subsequent snapshot failure cannot undo the committed change.
         guard engine === catalogue, foreground else { return }
-        if room.needsNetwork { flush(target.room) }
+        if room.needsNetwork { flush(room.id) }
         do { try await update(engine) }
         catch { if catalogue === engine { failed = true } }
     }

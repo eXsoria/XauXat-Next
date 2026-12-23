@@ -850,6 +850,23 @@ private struct XauGroupConversation: View {
     }
 
     private func bubble(_ row: GroupResponse.Row, reader: ScrollViewProxy) -> some View {
+        let reactions = GroupResponse.ReactionList(row)
+        return VStack(alignment: row.outgoing ? .trailing : .leading, spacing: 3) {
+            groupMessage(row, reader: reader)
+            if !reactions.badges.isEmpty || reactions.pending, let session, let account = profile.slotID {
+                let target = Target(account: account, room: id, session: session, row: row)
+                XauGroupReactionStrip(reactions: reactions, outgoing: row.outgoing) { emoji in
+                    perform(.react(emoji), on: target)
+                }
+                .disabled(groups.busy || submitting)
+            }
+        }
+        .modifier(XauReplyGesture(outgoing: row.outgoing, reply: replyAction(row)))
+        .padding(row.outgoing ? .leading : .trailing, 46)
+        .frame(maxWidth: .infinity, alignment: row.outgoing ? .trailing : .leading)
+    }
+
+    private func groupMessage(_ row: GroupResponse.Row, reader: ScrollViewProxy) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             if !row.outgoing {
                 Text(verbatim: row.name ?? "Membro").font(.subheadline.weight(.semibold))
@@ -887,9 +904,6 @@ private struct XauGroupConversation: View {
                 }
             }
         }
-        .modifier(XauReplyGesture(outgoing: row.outgoing, reply: replyAction(row)))
-        .padding(row.outgoing ? .leading : .trailing, 46)
-        .frame(maxWidth: .infinity, alignment: row.outgoing ? .trailing : .leading)
     }
 
     private func perform(_ action: XauGroupMessageMenu.Action, on target: Target) {
@@ -897,6 +911,15 @@ private struct XauGroupConversation: View {
         issue = nil
         switch action {
         case .unavailable: unavailable = true
+        case .react(let emoji):
+            guard (try? target.reaction(emoji, live: row)) != nil else { return }
+            submitting = true
+            Task {
+                defer { submitting = false }
+                guard current(target) != nil else { return }
+                do { try await groups.react(emoji, to: target) }
+                catch { if current(target) != nil { issue = groupFailure(error) } }
+            }
         case .reply:
             guard editing == nil, room?.writable == true, row.replyable else { return }
             interruptedReply = false
