@@ -11,21 +11,32 @@ final class XauProfile: ObservableObject {
     @Published private(set) var name: String?
     @Published private(set) var publication: ProfilePublication?
     @Published private(set) var busy = false
+    @Published private(set) var pinStatus: PINStatus = .ready
     @Published var warning: String?
     private(set) var slotID: UUID?
+    @Published private(set) var archive = ConversationArchive()
+    private var archiveManager: (id: UUID, session: Session)?
     private var generation = UUID()
     private var approval: Approval?
     private var pending: Session?
     private var photoFile: ProfilePhotoFile?
-    private let store = ProfileStore()
+    private let store: ProfileStore
+
+    init() { store = ProfileStore() }
+
+    #if DEBUG
+    init(testProfile id: UUID) { store = ProfileStore(account: "test-\(id.uuidString)") }
+    #endif
 
     func lock() {
         generation = UUID()
+        archiveManager = nil
         pending = nil
         photoFile = nil
         publication = nil
         approval = nil
         slotID = nil
+        archive = ConversationArchive()
         if name != nil || stage == .approve { stage = .unlock }
         name = nil
         warning = nil
@@ -37,8 +48,38 @@ final class XauProfile: ObservableObject {
 
     func load() async {
         guard stage == .checking || stage == .unavailable else { return }
-        do { stage = try await store.exists() ? .unlock : .create }
-        catch { stage = .unavailable }
+        do {
+            if let state = try await store.pinStatus() {
+                pinStatus = state.status
+                stage = .unlock
+            } else {
+                stage = .create
+            }
+        } catch { stage = .unavailable }
+    }
+
+    // The visible challenge owns this task. Refresh the Keychain on entry,
+    // return from suspension and expiry. Only the countdown ticks in memory.
+    func watchPIN() async {
+        let current = generation
+        while !Task.isCancelled, current == generation, !busy {
+            do {
+                guard let state = try await store.pinStatus() else { throw ProfileIssue.storage }
+                guard !Task.isCancelled, current == generation, !busy else { return }
+                pinStatus = state.status
+                guard let delay = state.delay else { return }
+                while !Task.isCancelled, current == generation, !busy {
+                    let remaining = delay.remaining(at: .now)
+                    if remaining <= 0 { break }
+                    pinStatus = .waiting(Int(ceil(remaining)))
+                    try await Task.sleep(nanoseconds: 1_000_000_000)
+                }
+            } catch {
+                guard !Task.isCancelled, current == generation, !busy else { return }
+                if name == nil { stage = .unavailable }
+                return
+            }
+        }
     }
 
     func submit(displayName: String, pin: String, access: PairedAccess?, agreed: Bool) async {
@@ -65,6 +106,7 @@ final class XauProfile: ObservableObject {
                 stage = .unlock
                 return
             }
+            pinStatus = .ready
             if let requested, session.user.approval != requested {
                 pending = session
                 stage = .approve
@@ -80,13 +122,18 @@ final class XauProfile: ObservableObject {
             }
             pending = nil
             approval = session.user.approval
+            archive = session.user.archive ?? ConversationArchive()
             slotID = session.user.slotID
             photoFile = file
             publication = loaded
             name = session.user.name
         } catch {
             guard generation == current else { return }
-            warning = (error as? ProfileIssue)?.message ?? ProfileIssue.storage.message
+            if case let ProfileIssue.denied(status) = error {
+                pinStatus = status
+            } else {
+                warning = (error as? ProfileIssue)?.message ?? ProfileIssue.storage.message
+            }
         }
     }
 
@@ -123,12 +170,12 @@ private struct Approval: Codable, Equatable, Sendable {
 }
 
 private enum ProfileIssue: Error {
-    case storage, wrong, wait(Int)
+    case storage, wrong, denied(PINStatus)
     var message: String {
         switch self {
         case .storage: return "Não foi possível aceder ao perfil neste dispositivo. Tenta novamente."
         case .wrong: return "PIN incorreto."
-        case let .wait(seconds): return "Aguarda \(seconds) segundos antes de voltares a tentar."
+        case let .denied(status): return status.message ?? "PIN incorreto."
         }
     }
 }
@@ -137,6 +184,9 @@ private struct UserProfile: Codable, Sendable {
     let slotID: UUID
     let name: String
     var approval: Approval?
+    // Missing in older profiles. An unreadable value fails authentication
+    // rather than exposing archived conversations as normal contacts.
+    var archive: ConversationArchive?
 }
 
 private struct Session: Sendable {
@@ -155,16 +205,14 @@ private actor ProfileStore {
         try file.write(photo)
     }
 
-    struct Record: Codable {
-        let salt: Data
-        let sealed: Data
-        var attempts = 0
-        var nextAttempt = Date.distantPast
-    }
+    private let account: String
+    init(account: String = "primary") { self.account = account }
+
+    private typealias Record = ProfilePINRecord
 
     private var query: [String: Any] {
         [kSecClass as String: kSecClassGenericPassword,
-         kSecAttrAccount as String: "primary",
+         kSecAttrAccount as String: account,
          kSecAttrService as String: "pt.exsoria.xauxat.next.profile.v1",
          kSecAttrSynchronizable as String: false]
     }
@@ -177,11 +225,17 @@ private actor ProfileStore {
         if status == errSecItemNotFound { return nil }
         guard status == errSecSuccess, let bytes = value as? Data else { throw ProfileIssue.storage }
         let record = try JSONDecoder().decode(Record.self, from: bytes)
-        guard record.salt.count == 16, (0...12).contains(record.attempts) else { throw ProfileIssue.storage }
+        guard record.valid else { throw ProfileIssue.storage }
         return record
     }
 
-    func exists() throws -> Bool { try read() != nil }
+    func pinStatus() throws -> (status: PINStatus, delay: ProfilePINRecord.Delay?)? {
+        guard let original = try read() else { return nil }
+        var stored = original
+        let status = stored.status(at: .now)
+        if stored != original { try save(stored) }
+        return (status, stored.delay)
+    }
 
     private func save(_ record: Record, create: Bool = false) throws {
         let bytes = try JSONEncoder().encode(record)
@@ -231,28 +285,121 @@ private actor ProfileStore {
     }
 
     func unlock(_ pin: String) throws -> Session {
-        guard var stored = try read() else { throw ProfileIssue.storage }
-        let delay = stored.nextAttempt.timeIntervalSinceNow
-        if delay > 0 { throw ProfileIssue.wait(Int(min(3600, ceil(delay)))) }
-        // Persist before trying the PIN. Terminating the app cannot reset the counter.
-        stored.attempts = min(12, stored.attempts + 1)
-        if stored.attempts >= 3 {
-            stored.nextAttempt = Date(timeIntervalSinceNow: min(3600, 5 * pow(2, Double(stored.attempts - 3))))
+        guard let original = try read() else { throw ProfileIssue.storage }
+        var stored = original
+        let now = PINClock.now
+        guard let failure = stored.reserve(at: now) else {
+            if stored != original { try save(stored) }
+            throw ProfileIssue.denied(stored.status(at: now))
         }
+        // Persist before trying the PIN. Terminating the app cannot reset the counter.
         try save(stored)
         let key = try derive(pin, salt: stored.salt)
         let box = try AES.GCM.SealedBox(combined: stored.sealed)
-        guard let bytes = try? AES.GCM.open(box, using: key) else { throw ProfileIssue.wrong }
+        guard let bytes = try? AES.GCM.open(box, using: key) else { throw ProfileIssue.denied(failure) }
         let user = try JSONDecoder().decode(UserProfile.self, from: bytes)
+        guard user.archive?.valid != false else { throw ProfileIssue.storage }
         try save(Record(salt: stored.salt, sealed: stored.sealed))
         return Session(user: user, key: key, salt: stored.salt)
     }
 
-    func approve(_ authenticated: Session, approval: Approval) throws -> Session {
-        guard try read()?.salt == authenticated.salt else { throw ProfileIssue.storage }
+    // Both updates must preserve the latest sealed values and must never
+    // clear a failure recorded after this authentication.
+    private func latest(_ authenticated: Session) throws -> Session {
+        guard let current = try read(), current.salt == authenticated.salt, current.attempts == 0 else {
+            throw ProfileIssue.storage
+        }
+        let box = try AES.GCM.SealedBox(combined: current.sealed)
+        let bytes = try AES.GCM.open(box, using: authenticated.key)
+        let user = try JSONDecoder().decode(UserProfile.self, from: bytes)
+        guard user.slotID == authenticated.user.slotID, user.archive?.valid != false else {
+            throw ProfileIssue.storage
+        }
         var session = authenticated
+        session.user = user
+        return session
+    }
+
+    func approve(_ authenticated: Session, approval: Approval) throws -> Session {
+        var session = try latest(authenticated)
         session.user.approval = approval
         try save(record(session))
         return session
+    }
+
+    func changeArchive(_ session: Session, to archive: ConversationArchive) throws -> Session {
+        var next = try latest(session)
+        guard archive.valid, next.user.archive == session.user.archive else {
+            throw ProfileIssue.storage
+        }
+        next.user.archive = archive
+        let updated = try record(next)
+        try Task.checkCancellation()
+        try save(updated)
+        return next
+    }
+}
+
+extension XauProfile {
+    enum ArchiveAccess {
+        case archived
+        case management(UUID)
+        case failure(String)
+    }
+
+    /// Direct chats use App Lock. A request to hide one row does not grant
+    /// access to the list or to any other conversation.
+    func authenticateArchive(pin: String, hiding target: ConversationArchive.Entry?,
+                             current: @MainActor () -> Bool) async -> ArchiveAccess {
+        let failed = ArchiveAccess.failure(ProfileIssue.storage.message)
+        guard let owner = slotID, name != nil, !busy, current(), !Task.isCancelled else { return failed }
+        archiveManager = nil
+        busy = true
+        defer { busy = false }
+        let start = generation
+        do {
+            let session = try await store.unlock(pin)
+            guard start == generation, owner == session.user.slotID, owner == slotID,
+                  (session.user.archive ?? ConversationArchive()) == archive,
+                  current(), !Task.isCancelled else { return failed }
+            pinStatus = .ready
+            if let target {
+                guard let next = archive.changing(target, archived: true) else { return failed }
+                _ = try await store.changeArchive(session, to: next)
+                guard start == generation else { return failed }
+                archive = next
+                return .archived
+            }
+            let grant = UUID()
+            archiveManager = (grant, session)
+            return .management(grant)
+        } catch {
+            if start == generation, case let ProfileIssue.denied(status) = error { pinStatus = status }
+            return .failure((error as? ProfileIssue)?.message ?? ProfileIssue.storage.message)
+        }
+    }
+
+    func managesArchive(_ grant: UUID) -> Bool {
+        guard let manager = archiveManager else { return false }
+        return manager.id == grant && slotID == manager.session.user.slotID && name != nil
+    }
+
+    func closeArchive(_ grant: UUID) {
+        if archiveManager?.id == grant { archiveManager = nil }
+    }
+
+    func unarchive(_ target: ConversationArchive.Entry, grant: UUID) async -> Bool {
+        guard !busy, managesArchive(grant), let manager = archiveManager, !Task.isCancelled,
+              let next = archive.changing(target, archived: false) else { return false }
+        busy = true
+        defer { busy = false }
+        let start = generation
+        do {
+            let updated = try await store.changeArchive(manager.session, to: next)
+            guard start == generation else { return false }
+            archive = next
+            if managesArchive(grant) { archiveManager = (grant, updated) }
+            return true
+        } catch { return false }
     }
 }

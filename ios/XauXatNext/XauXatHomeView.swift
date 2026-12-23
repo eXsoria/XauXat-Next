@@ -68,6 +68,8 @@ private struct XauXatHomeView: View {
             .navigationBarHidden(true)
         }
         .navigationViewStyle(.stack)
+        .environmentObject(profile)
+        .environmentObject(directory)
         .tint(palette.ink)
         .sheet(item: $route) { target in
             XauNewChat(name: name, chat: target.chat, directory: directory, scan: target.scan)
@@ -210,9 +212,9 @@ private struct XauThreadList: View {
                 Button("Selecionar tudo") { selection = Set(ids) }
                 Spacer()
                 Button(role: .destructive) { unavailable = true } label: {
-                    Label("Apagar (\(selected.count))", systemImage: "trash")
+                    Label("Apagar (\(selected.intersection(ids).count))", systemImage: "trash")
                 }
-                .disabled(selected.isEmpty)
+                .disabled(selected.isDisjoint(with: ids))
             }
             .font(.subheadline)
             .padding(.horizontal, 22)

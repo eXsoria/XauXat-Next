@@ -19,11 +19,11 @@ final class XauXatNextUITests: XCTestCase {
             // tab bar's transient selected trait or sending a second tap.
             XCTAssertTrue(destination.waitForExistence(timeout: 25), label)
         }
-        func enterPIN(_ id: String) {
+        func enterPIN(_ id: String, candidate: String? = nil) {
             let field = app.secureTextFields[id].firstMatch
             XCTAssertTrue(field.waitForExistence(timeout: 10), id)
             field.tap()
-            field.typeText(pin)
+            field.typeText(candidate ?? pin)
         }
         func unlock() {
             enterPIN("profile.pin")
@@ -148,10 +148,17 @@ final class XauXatNextUITests: XCTestCase {
         }
         capture("Apoio")
         tap("settings.lock")
+        enterPIN("profile.pin", candidate: "000000")
+        tap("profile.unlock")
+        let feedback = app.staticTexts["profile.pinStatus"]
+        XCTAssertTrue(feedback.waitForExistence(timeout: 10))
+        XCTAssertEqual(feedback.label, "PIN incorreto. Restam 2 tentativas.")
         unlock()
         XCTAssertTrue(app.staticTexts["Ainda não tens conversas."].waitForExistence(timeout: 10))
         app.terminate()
         app.launch()
+        XCTAssertTrue(app.secureTextFields["profile.pin"].waitForExistence(timeout: 10))
+        XCTAssertFalse(feedback.exists)
         unlock()
         XCTAssertTrue(app.staticTexts["Ainda não tens conversas."].waitForExistence(timeout: 10))
     }

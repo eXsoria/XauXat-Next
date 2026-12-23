@@ -167,6 +167,23 @@ final class PairedConversation: NSObject, ObservableObject {
     }
 
     private var currentIdentity: DirectIdentity?
+    private var archive = ConversationArchive()
+
+    var isArchived: Bool {
+        archive.hides(number: localNumber, identity: currentIdentity)
+    }
+
+    var archiveTarget: ConversationArchive.Entry? {
+        guard stage == .ready, snapshot?.phase == .active, let currentIdentity else { return nil }
+        return ConversationArchive.Entry(number: localNumber, identity: currentIdentity)
+    }
+
+    func applyArchive(_ value: ConversationArchive) {
+        guard archive != value else { return }
+        objectWillChange.send()
+        archive = value
+    }
+
     private var inboxTask: Task<Void, Never>?
     private var inboxBackoff: Task<Void, Never>?
     private var outboxTask: Task<Void, Never>?

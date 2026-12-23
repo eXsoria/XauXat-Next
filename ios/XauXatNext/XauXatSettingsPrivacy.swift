@@ -19,9 +19,10 @@ struct XauSettingsPrivacy: View {
                                       title: "Bloqueio da aplicação", value: "PIN")
                 }
                 .accessibilityIdentifier("account.appLock")
-                Button { unavailable = true } label: {
+                NavigationLink { XauArchivePage() } label: {
                     XauXatSettingsRow(palette: palette, symbol: "archivebox", title: "Conversas arquivadas")
                 }
+                .accessibilityIdentifier("xauxat.settings.archive")
                 Button { unavailable = true } label: {
                     XauXatSettingsRow(palette: palette, symbol: "number", title: "PIN dos grupos arquivados")
                 }
@@ -57,7 +58,7 @@ private struct XauSettingsLock: View {
             XauXatSettingsSection {
                 lockOption("Apagar todos os dados do XauXat neste dispositivo")
             } header: { Text("Após 3 PINs incorretos") } footer: {
-                Text("O XauXat aumenta o tempo de espera após tentativas falhadas. Os dados são preservados.")
+                Text("Após três PINs incorretos, tens de esperar uma hora para voltar a tentar. Os dados são preservados.")
             }
             XauXatSettingsSection {
                 lockOption("Permitir partilha com o bloqueio da aplicação ativo")
