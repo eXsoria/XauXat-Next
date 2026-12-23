@@ -16,7 +16,8 @@ struct XauAccountImage: View {
         Group {
             if let photo {
                 Image(decorative: photo.thumbnail, scale: 1)
-                    .renderingMode(.original).resizable().scaledToFill().clipShape(Circle())
+                    .renderingMode(.original).resizable().scaledToFill()
+                    .modifier(XauProfileImageFrame(size: size, fallback: 50))
             } else {
                 Image(systemName: "person.crop.circle.fill")
                     .resizable().scaledToFit().foregroundStyle(XauXatPalette(scheme).raised)
