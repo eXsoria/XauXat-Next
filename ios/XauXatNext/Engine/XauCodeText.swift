@@ -70,7 +70,7 @@ extension XauHistory.Message {
 
 extension GroupResponse.Row {
     var codeText: String? {
-        guard !hidden, XauHistory.Message.protectedContent(text) else { return nil }
+        guard !hidden, attachment == nil, XauHistory.Message.protectedContent(text) else { return nil }
         return text
     }
 }

@@ -14,7 +14,7 @@ extension GroupResponse.Row {
     var moderatable: Bool { !outgoing && !hidden && canModerate == true }
     var placeholder: String { moderated == true ? "Mensagem moderada" : "Mensagem apagada" }
     var normalText: String? {
-        guard !hidden, !text.isEmpty, !XauHistory.Message.protectedContent(text) else { return nil }
+        guard !hidden, attachment == nil, !text.isEmpty, !XauHistory.Message.protectedContent(text) else { return nil }
         return text
     }
     var editable: Bool { outgoing && canEdit == true && forwarded != true && normalText != nil }
@@ -28,7 +28,7 @@ extension GroupResponse.Row {
     func sameRevision(as row: Self) -> Bool {
         id == row.id && author == row.author && outgoing == row.outgoing &&
         edited == row.edited && forwarded == row.forwarded && deleted == row.deleted && marked == row.marked &&
-        moderated == row.moderated && text.utf8.elementsEqual(row.text.utf8)
+        moderated == row.moderated && attachment == row.attachment && text.utf8.elementsEqual(row.text.utf8)
     }
 }
 

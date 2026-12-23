@@ -269,6 +269,7 @@ enum GroupResponse {
         let reactions: [GroupReaction]?
         let canForward: Bool?
         let forwarded: Bool?
+        var attachment: Attachment?
         var date: Date? {
             (createdMs ?? brokerMs).map { Date(timeIntervalSince1970: Double($0) / 1000) }
         }
