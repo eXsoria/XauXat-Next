@@ -6,6 +6,23 @@ final class InviteGuardTests: XCTestCase {
     let owner = UUID()
     let now = Date(timeIntervalSince1970: 1_800_000_000)
 
+    func testProtectedIssuerUsesSeparateCodeAndRecognizesTheSameShortLink() throws {
+        let code = try XauInviteGuard.displayCode(Array(UInt8(0)..<12))
+        XCTAssertEqual(code, "2345-6789-ABCD")
+        XCTAssertEqual(try XauInviteGuard.normalize(code), "23456789ABCD")
+        XCTAssertThrowsError(try XauInviteGuard.displayCode([1]))
+        let link = "simplex:/i#id/key?h=lab.invalid&c=pin"
+        let request = XauInviteGuard.Outbound(owner: owner, position: 1, material: link, expiresAt: 1_800_000_001)
+        try request.check(now: now)
+        XCTAssertThrowsError(try request.check(now: now.addingTimeInterval(1)))
+        XCTAssertEqual(XauInviteGuard.shortIdentity(link), "id/key")
+        XCTAssertEqual(XauInviteGuard.shortIdentity(link), XauInviteGuard.shortIdentity("https://lab.invalid/i#id/key="))
+        XCTAssertNil(XauInviteGuard.shortIdentity("simplex:/i#id/"))
+        let alreadyWrapped = XauInviteGuard.Outbound(owner: owner, position: 1,
+                                                     material: link + "?xau_invite=x", expiresAt: nil)
+        XCTAssertThrowsError(try alreadyWrapped.check(now: now))
+    }
+
     func testBoundedSignedInviteChallengeAndLocalThrottle() throws {
         func encoded(_ version: Int = 2, rounds: Int = 310_000, bytes: Int = 16) throws -> String {
             try XauInviteGuard.Envelope(version: version, kdf: "pbkdf2-sha256", iterations: rounds,
