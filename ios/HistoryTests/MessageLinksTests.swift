@@ -23,7 +23,7 @@ final class MessageLinksTests: XCTestCase {
     func testNoExternalDestinationForProtectedOrEmbeddedInvitations() {
         let locked = "🔒 XauXat protected content. Update XauXat to unlock it.\nxauxat-code-lock:v1:https://example.invalid"
         XCTAssertTrue(MessageLinks.parse(locked).compactMap(\.target).isEmpty)
-        for raw in ["https://simplex.chat/invitation#/?q=1", "simplex:/contact#/?q=1",
+        for raw in ["https://simplex.chat/invitation#/?q=1", "simplex:/contact#/?q=1", "https://server.invalid/a#synthetic",
                     "https://server.invalid/i#synthetic", "https://xauxat.app/group-access?xau_group=test",
                     "https://server.invalid/i?xau_invite=test"] {
             XCTAssertEqual(MessageLinks.target(raw), .invitation(raw))
@@ -33,6 +33,7 @@ final class MessageLinksTests: XCTestCase {
                     "https://site.invalid/?next=simplex%2525253A%2525252Ftest",
                     "https://simplex.chat@site.invalid", "file:///test", "http://simplex.chat/invitation#/?q=1",
                     "https://site.invalid/x?next=https%3A%2F%2Fserver.invalid%2Fi%23key",
+                    "https://site.invalid/x?next=https%3A%2F%2Fserver.invalid%2Fa%23key",
                     "https://site.invalid/?next=smp%3A%2F%2Fq"] {
             XCTAssertNil(MessageLinks.target(raw))
         }

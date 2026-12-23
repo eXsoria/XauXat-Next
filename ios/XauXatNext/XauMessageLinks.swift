@@ -14,19 +14,62 @@ extension EnvironmentValues {
 
 struct XauMessageLinks: View {
     let text: String
+    var allowsLinks = true
     @Environment(\.xauOpenChatInvite) private var invite
     @Environment(\.openURL) private var browser
     @Environment(\.scenePhase) private var scene
     @State private var choice: URL?
     @State private var failed = false
+    @State private var shown = Set<Int>()
+
+    private enum Action {
+        case destination(MessageLinks.Target)
+        case toggle(Int)
+    }
 
     // Text receives short, opaque action URLs only. iOS never sees a tap
     // target containing an invitation or a site it could preview on its own.
     private struct Rendering {
         var value = AttributedString()
-        var actions: [URL: MessageLinks.Target] = [:]
+        var actions: [URL: Action] = [:]
+        var hasSecrets = false
 
-        init(_ text: String) {
+        init(_ text: String, shown: Set<Int>, allowsLinks: Bool) {
+            let parts = MessageFormatting.parse(text)
+            guard parts.count <= 512 else {
+                value = AttributedString(MessageFormatting.preview(text))
+                return
+            }
+            for (index, part) in parts.enumerated() {
+                var span = AttributedString(part.text)
+                switch part.style {
+                case .plain:
+                    if allowsLinks { appendLinks(part.text); continue }
+                case .secret:
+                    hasSecrets = true
+                    if !shown.contains(index) { span = AttributedString(MessageFormatting.mask) }
+                    if let key = URL(string: "xau-message-action:/\(UUID().uuidString)") {
+                        span.link = key
+                        span.underlineStyle = .single
+                        actions[key] = .toggle(index)
+                    }
+                case .bold: span.inlinePresentationIntent = .stronglyEmphasized
+                case .italic: span.inlinePresentationIntent = .emphasized
+                case .strike: span.strikethroughStyle = .single
+                case .snippet: span.font = .body.monospaced()
+                case .small: span.font = .footnote
+                case .red: span.foregroundColor = .red
+                case .green: span.foregroundColor = .green
+                case .blue: span.foregroundColor = .blue
+                case .yellow: span.foregroundColor = .yellow
+                case .cyan: span.foregroundColor = .cyan
+                case .magenta: span.foregroundColor = Color(uiColor: .magenta)
+                }
+                value += span
+            }
+        }
+
+        private mutating func appendLinks(_ text: String) {
             for part in MessageLinks.parse(text) {
                 if let target = part.target,
                    let key = URL(string: "xau-message-action:/\(UUID().uuidString)") {
@@ -38,7 +81,7 @@ struct XauMessageLinks: View {
                     fragment.link = key
                     fragment.underlineStyle = .single
                     value += fragment
-                    actions[key] = target
+                    actions[key] = .destination(target)
                 } else {
                     value += AttributedString(part.text)
                 }
@@ -47,16 +90,19 @@ struct XauMessageLinks: View {
     }
 
     var body: some View {
-        let content = Rendering(text)
+        let content = Rendering(text, shown: scene == .active ? shown : [], allowsLinks: allowsLinks)
         if content.actions.isEmpty {
-            Text(verbatim: text)
+            Text(content.value)
         } else {
             Text(content.value)
+                .accessibilityHint(content.hasSecrets ? "Toca nos pontos para mostrar ou ocultar o texto." : "")
                 .environment(\.openURL, OpenURLAction { key in
                     guard scene == .active, let action = content.actions[key] else { return .discarded }
                     switch action {
-                    case .invitation(let raw): invite(raw)
-                    case .web(let url): choice = url
+                    case .destination(.invitation(let raw)): invite(raw)
+                    case .destination(.web(let url)): choice = url
+                    case .toggle(let index):
+                        if !shown.insert(index).inserted { shown.remove(index) }
                     }
                     return .handled
                 })
@@ -65,7 +111,10 @@ struct XauMessageLinks: View {
                 ), presenting: choice) { url in
                     Button("Cancelar", role: .cancel) {}
                     Button("Abrir") {
-                        guard scene == .active, MessageLinks.parse(text).contains(where: { $0.target == .web(url) })
+                        guard scene == .active, allowsLinks, content.actions.values.contains(where: {
+                            if case .destination(.web(let value)) = $0 { return value == url }
+                            return false
+                        })
                         else { return }
                         browser(url) { opened in if !opened { failed = true } }
                     }
@@ -75,8 +124,11 @@ struct XauMessageLinks: View {
                 .alert("Não foi possível abrir a ligação.", isPresented: $failed) {
                     Button("OK", role: .cancel) {}
                 }
-                .onChange(of: text) { _ in choice = nil }
-                .onChange(of: scene) { if $0 != .active { choice = nil } }
+                .onChange(of: text) { _ in reset() }
+                .onChange(of: scene) { if $0 != .active { reset() } }
+                .onDisappear { reset() }
         }
     }
+
+    private func reset() { choice = nil; shown.removeAll() }
 }

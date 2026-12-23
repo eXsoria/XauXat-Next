@@ -37,7 +37,7 @@ struct XauTimedMessage: View {
         let deadline = exposure.deadline
         VStack(alignment: .trailing, spacing: 3) {
             if enabled, let text = exposure.text(for: timer) {
-                Text(verbatim: text).fixedSize(horizontal: false, vertical: true)
+                XauMessageLinks(text: text, allowsLinks: false).fixedSize(horizontal: false, vertical: true)
             } else {
                 Text(verbatim: failed ? "Mensagem indisponível" : ConversationTimed.placeholder)
                     .italic().foregroundColor(.secondary)

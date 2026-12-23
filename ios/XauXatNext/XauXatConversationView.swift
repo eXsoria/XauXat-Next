@@ -940,7 +940,8 @@ private struct ConversationTimeline: View {
                    message.attachment?.restricted != true {
                     XauMessageLinks(text: message.displayText).fixedSize(horizontal: false, vertical: true)
                 } else {
-                    Text(verbatim: message.displayText).fixedSize(horizontal: false, vertical: true)
+                    Text(verbatim: MessageFormatting.preview(message.displayText, truncated: message.live))
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
             if message.edited || message.createdAt != nil || message.state != .received {
