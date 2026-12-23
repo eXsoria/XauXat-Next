@@ -3,6 +3,21 @@ import Foundation
 /// SimpleX inline formatting is line-based. A marker inside a URL, a
 /// filename or a word is not an opening delimiter. No HTML is interpreted.
 enum MessageFormatting {
+    struct Reveal {
+        private var source: String?
+        private var indices = Set<Int>()
+
+        func visible(in text: String) -> Set<Int> {
+            source?.utf8.elementsEqual(text.utf8) == true ? indices : []
+        }
+
+        mutating func toggle(_ index: Int, in text: String) {
+            indices = visible(in: text)
+            if !indices.insert(index).inserted { indices.remove(index) }
+            source = indices.isEmpty ? nil : text
+        }
+    }
+
     enum Style: Equatable {
         case plain, bold, italic, strike, snippet, secret, small
         case red, green, blue, yellow, cyan, magenta

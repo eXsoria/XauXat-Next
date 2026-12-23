@@ -20,7 +20,7 @@ struct XauMessageLinks: View {
     @Environment(\.scenePhase) private var scene
     @State private var choice: URL?
     @State private var failed = false
-    @State private var shown = Set<Int>()
+    @State private var reveal = MessageFormatting.Reveal()
 
     private enum Action {
         case destination(MessageLinks.Target)
@@ -90,7 +90,7 @@ struct XauMessageLinks: View {
     }
 
     var body: some View {
-        let content = Rendering(text, shown: scene == .active ? shown : [], allowsLinks: allowsLinks)
+        let content = Rendering(text, shown: scene == .active ? reveal.visible(in: text) : [], allowsLinks: allowsLinks)
         if content.actions.isEmpty {
             Text(content.value)
         } else {
@@ -102,7 +102,7 @@ struct XauMessageLinks: View {
                     case .destination(.invitation(let raw)): invite(raw)
                     case .destination(.web(let url)): choice = url
                     case .toggle(let index):
-                        if !shown.insert(index).inserted { shown.remove(index) }
+                        reveal.toggle(index, in: text)
                     }
                     return .handled
                 })
@@ -130,5 +130,5 @@ struct XauMessageLinks: View {
         }
     }
 
-    private func reset() { choice = nil; shown.removeAll() }
+    private func reset() { choice = nil; reveal = MessageFormatting.Reveal() }
 }
