@@ -6,6 +6,8 @@ use openssl::rand::rand_bytes;
 use sha2::{Digest, Sha256, Sha512};
 use zeroize::Zeroizing;
 
+pub mod stream;
+
 const MIB: usize = 1024 * 1024;
 /// Foreground prototype limit. The descriptor codec has larger protocol limits.
 pub const LIMIT: usize = 8 * MIB;
