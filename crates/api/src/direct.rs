@@ -31,6 +31,7 @@ use xauxat_transport::{
 };
 use zeroize::Zeroizing;
 mod abi;
+mod address;
 mod attachment;
 mod groups;
 mod notifications;
@@ -619,7 +620,11 @@ impl Client {
         } else {
             if let Creation::Contact(link, name, _) = creation {
                 crate::contact::checked_name(name).map_err(|_| INVALID)?;
-                invitation::parse_contact(link, &known).map_err(|_| INVALID)?;
+                if invitation::parse_contact(link, &known).is_err() {
+                    let short =
+                        invitation::parse_short_contact(link, &known).map_err(|_| INVALID)?;
+                    resolved = Some(self.resolve_contact(short)?);
+                }
             }
             None
         };
@@ -650,7 +655,7 @@ impl Client {
                 self.scope(),
                 self.cipher(),
                 JoinRequest {
-                    link,
+                    link: resolved.as_ref().map_or(link, |s| s.as_str()),
                     name,
                     reply: &q,
                     known: &known,

@@ -2,6 +2,63 @@ use super::*;
 use serde_json::Value;
 
 #[test]
+fn short_contact_reuses_the_private_request_only_for_personal_metadata() {
+    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    use xauxat_transport::driver::ResolvedContact;
+    let f = Folder::new();
+    let h = f.open(2, &config());
+    let c = client(h).unwrap();
+    let short = format!(
+        "https://{}/a#{}",
+        queue(8).router.onion,
+        URL_SAFE_NO_PAD.encode([7; 32])
+    );
+    let request = |link: &str| {
+        call(
+            h,
+            json!({"op":"request_contact","link":link,"name":"Alias","sharing":"private"}),
+            &mut [],
+        )
+    };
+    assert_eq!(request(&short), OFFLINE);
+    assert_eq!(request(&short.replace("/a#", "/g#")), INVALID);
+    assert!(!f.0.join("current").exists());
+    let resolved = |data: &[u8]| {
+        let mut target = queue(8);
+        target.sender_can_secure = false;
+        crate::direct::address::canonical_address(
+            ResolvedContact {
+                agent_version: 7,
+                queue: target,
+                user_data: Zeroizing::new(data.to_vec()),
+            },
+            &c.known(),
+        )
+    };
+    let raw =
+        br#"{"profile":{"displayName":"Preview"},"message":{"text":"hidden"},"business":false}"#;
+    let mut compressed = vec![b'X'];
+    compressed.extend(&crate::compressed::tests::compressed_json(raw)[5..]);
+    let link = resolved(&compressed).unwrap();
+    assert_eq!(link, resolved(raw).unwrap());
+    assert!(!link.contains("Preview") && !link.contains("hidden"));
+    let target = invitation::parse_contact(&link, &c.known()).unwrap();
+    assert_eq!(target.agent_version(), 7);
+    assert_eq!(target.queue().sender_id, [8; 24]);
+    assert_eq!(request(&link), OFFLINE);
+    compressed.push(0);
+    for data in [
+        br#"{"profile":{"displayName":"Group"},"business":true}"#.as_slice(),
+        br#"{"groupProfile":{"displayName":"Room"},"business":false}"#,
+        br#"{"relayProfile":{"displayName":"Channel"}}"#,
+        &compressed,
+    ] {
+        assert_eq!(resolved(data).err(), Some(REJECTED));
+    }
+    assert_eq!(xau_v3_close(h), 0);
+}
+
+#[test]
 fn public_contact_request_preserves_consent_and_private_return_across_restart() {
     let q = queue(8);
     let link = format!(
