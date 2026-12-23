@@ -619,6 +619,15 @@ final class PairedEngine: Sendable {
         else { throw PairedFailure.network }
     }
 
+    func writeCall(_ request: [String: String], permit: ProfilePermit, operation: ProfilePermit) throws {
+        var buffer = Data(count: 1)
+        let written = try invoke(request, output: &buffer, verify: {
+            try permit.check()
+            try operation.check()
+        })
+        guard written == 0 else { throw PairedFailure.uncertain }
+    }
+
     func remoteCall(_ id: String) throws -> CallSignal.Remote {
         var buffer = Data(count: 48 * 1024)
         defer { buffer.resetBytes(in: 0..<buffer.count) }

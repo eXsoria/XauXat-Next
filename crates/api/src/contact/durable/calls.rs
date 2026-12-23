@@ -234,14 +234,15 @@ impl StateData {
                 current.phase = Phase::Answered;
                 current.expires_at = now.saturating_add(DURATION);
             }
-            Signal::Extra(ice) if current.remote.is_some() && current.extra.len() < MAX_EXTRA => {
-                if !current
-                    .extra
-                    .iter()
-                    .any(|e| e.rtc_ice_candidates == ice.rtc_ice_candidates)
-                {
-                    current.extra.push(ice);
-                }
+            Signal::Extra(ice)
+                if current.remote.is_some()
+                    && current.extra.len() < MAX_EXTRA
+                    && !current
+                        .extra
+                        .iter()
+                        .any(|e| e.rtc_ice_candidates == ice.rtc_ice_candidates) =>
+            {
+                current.extra.push(ice);
             }
             _ => {}
         }

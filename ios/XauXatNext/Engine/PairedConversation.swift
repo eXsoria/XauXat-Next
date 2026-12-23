@@ -316,6 +316,7 @@ final class PairedConversation: NSObject, ObservableObject {
     private var aliasPermit: ContactAlias.Permit?
     private var verificationPermit: ContactAlias.Permit?
     private var preferencesPermit: ProfilePermit?
+    private var callWrites: [UUID: ProfilePermit] = [:]
     private var forwardPermit: ForwardPermit?
     private var sharePermit: ProfilePermit?
     private var codeWrite: (route: UUID, permit: ProfilePermit)?
@@ -336,6 +337,7 @@ final class PairedConversation: NSObject, ObservableObject {
             aliasPermit?.revoke()
             verificationPermit?.revoke()
             preferencesPermit?.revoke()
+            revokeCallWrites()
             forwardPermit?.revoke()
             sharePermit?.revoke()
             codeWrite?.permit.revoke()
@@ -385,6 +387,7 @@ final class PairedConversation: NSObject, ObservableObject {
         guard token == request.session, self.engine === engine else { throw ConversationLock.Issue.unavailable }
         switch request.action {
         case .setup:
+            revokeCallWrites()
             protection = ConversationProtection(stamp: next)
             discardProtectedContent()
             snapshot = snapshot?.withoutMessages()
@@ -1124,6 +1127,11 @@ final class PairedConversation: NSObject, ObservableObject {
         catch { if self.engine === engine { fail(.uncertain) } }
     }
 
+    private func revokeCallWrites() {
+        for permit in callWrites.values { permit.revoke() }
+        callWrites.removeAll()
+    }
+
     func callView(for owner: UUID, in session: ConversationBookmark) -> PairedSnapshot? {
         guard account == owner, !isArchived, !isConversationLocked, let view = verificationView(in: session),
               !view.contactDeleted, view.confirmationPending == false else { return nil }
@@ -1148,11 +1156,16 @@ final class PairedConversation: NSObject, ObservableObject {
             guard current.preferences?.calls?.forUser == true, connected else { throw PairedFailure.refused }
         }
         let request = try action.command(id: id, current: current.call)
+        let token = UUID()
+        let write = ProfilePermit()
+        callWrites[token] = write
+        defer { callWrites.removeValue(forKey: token) }
         do {
-            try await local.run {
-                try permit.check()
-                guard try engine.perform(request) == 0 else { throw PairedFailure.uncertain }
-            }
+            try await withTaskCancellationHandler(operation: {
+                try await local.run {
+                    try engine.writeCall(request, permit: permit, operation: write)
+                }
+            }, onCancel: { write.revoke() })
         } catch {
             if self.engine === engine, (error as? PairedFailure) == .uncertain { fail(.uncertain) }
             throw error
@@ -1495,6 +1508,7 @@ final class PairedConversation: NSObject, ObservableObject {
         verificationPermit = nil
         preferencesPermit?.revoke()
         preferencesPermit = nil
+        revokeCallWrites()
         forwardPermit?.revoke()
         forwardPermit = nil
         stopWorkers()
