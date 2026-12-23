@@ -901,7 +901,12 @@ private struct ConversationTimeline: View {
             if openResult == nil, message.codeText != nil, let open = actions?.openCodeText {
                 XauCodeTextButton { open(message.rowID) }
             } else if (message.attachment?.name != message.text && message.attachment?.code_lock == nil) || openResult != nil {
-                Text(verbatim: message.displayText).fixedSize(horizontal: false, vertical: true)
+                if openResult == nil, !message.live, !message.markedDeleted, message.timed == nil,
+                   message.attachment?.restricted != true {
+                    XauMessageLinks(text: message.displayText).fixedSize(horizontal: false, vertical: true)
+                } else {
+                    Text(verbatim: message.displayText).fixedSize(horizontal: false, vertical: true)
+                }
             }
             if message.edited || message.createdAt != nil || message.state != .received {
                 HStack(spacing: 4) {

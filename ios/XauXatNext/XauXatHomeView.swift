@@ -86,6 +86,10 @@ private struct XauXatHomeView: View {
         .navigationViewStyle(.stack)
         .environmentObject(profile)
         .environmentObject(directory)
+        .environment(\.xauOpenChatInvite) { raw in
+            guard phase == .active, let owner = profile.slotID, profile.name != nil else { return }
+            invitations.receiveFromChat(raw, owner: owner)
+        }
         .modifier(XauReceiveShares(shares: directory.shares, directory: directory))
         .tint(palette.ink)
         .sheet(isPresented: $addingGroup) {
