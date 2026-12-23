@@ -14,10 +14,14 @@ extension XauHistory.Message {
 
     static var deletedPlaceholder: String { "Mensagem eliminada" }
 
-    var displayText: String { markedDeleted ? Self.deletedPlaceholder : Self.visibleText(text) }
+    var displayText: String {
+        if markedDeleted { return Self.deletedPlaceholder }
+        return timed == nil ? Self.visibleText(text) : ConversationTimed.placeholder
+    }
 
     func displayText(forVersionAt index: Int) -> String {
         guard !markedDeleted else { return Self.deletedPlaceholder }
+        guard timed == nil else { return ConversationTimed.placeholder }
         return Self.visibleText(previous[index])
     }
 
@@ -26,7 +30,7 @@ extension XauHistory.Message {
     }
 
     func canEdit(at now: Date = Date()) -> Bool {
-        guard acceptedOriginal, !markedDeleted, !editPending, !reactions.pending,
+        guard timed == nil, acceptedOriginal, !markedDeleted, !editPending, !reactions.pending,
               !Self.protectedContent(text), let editableUntil else { return false }
         let remaining = editableUntil.timeIntervalSince(now)
         return remaining > 0 && remaining <= 86_400

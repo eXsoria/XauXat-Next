@@ -3,7 +3,7 @@ import Foundation
 extension ConversationWindow {
     static func matches(_ rows: [XauHistory.Message], query: String) -> [XauHistory.Message] {
         guard !query.isEmpty else { return rows }
-        return rows.filter { !$0.markedDeleted && $0.displayText.localizedStandardContains(query) }
+        return rows.filter { $0.timed == nil && !$0.markedDeleted && $0.displayText.localizedStandardContains(query) }
     }
 }
 
@@ -36,12 +36,13 @@ final class ConversationBookmark {
             return index
         }
         guard unread > 0 else { return nil }
-        var remaining = unread
-        for index in rows.indices.reversed() where rows[index].state == .received {
+        let unopened = rows.indices.filter { rows[$0].unopenedTimer }
+        var remaining = unread - unopened.count
+        for index in rows.indices.reversed() where rows[index].state == .received && rows[index].timed == nil {
             remaining -= 1
-            if remaining == 0 { return index }
+            if remaining == 0 { return min(index, unopened.first ?? index) }
         }
-        return nil
+        return unopened.first
     }
 
     // The top bubble can disappear while the timeline is covered by search.

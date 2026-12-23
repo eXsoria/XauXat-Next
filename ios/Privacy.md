@@ -4,6 +4,7 @@ O [manifesto da aplicação](XauXatNext/PrivacyInfo.xcprivacy) declara os motivo
 
 | API e motivo | Utilização local |
 | --- | --- |
+| Preferências da app · `CA92.1` | [XauXatHomeView](XauXatNext/XauXatHomeView.swift) conserva o tema visual e [XauTimedOptions](XauXatNext/XauTimedOptions.swift) conserva a última duração personalizada em segundos. Ambos usam o armazenamento local da aplicação. Esta preferência de duração não guarda texto, contacto, prazo de expiração nem identificadores de mensagens. |
 | `lstat` · `C617.1` | [DirectIdentity](XauXatNext/Engine/DirectIdentity.swift) distingue uma pasta ausente de um erro de acesso. [PairedEngine](XauXatNext/Engine/PairedEngine.swift) verifica se o ficheiro atual é regular antes de escolher entre criar e reabrir. [HistoryKeychain](XauXatNext/Engine/HistoryKeychain.swift) delimita estas operações à pasta Application Support da app. |
 | `systemUptime` e tempo desde o arranque · `35F9.1` | [TorControl](XauXatNext/Engine/TorControl.swift) limita a espera pelas respostas no canal de controlo local. [ProfilePIN](XauXatNext/Engine/ProfilePIN.swift) usa `clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW)` para contar o intervalo de bloqueio. Os valores ficam no dispositivo. |
 

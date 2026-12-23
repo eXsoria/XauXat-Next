@@ -9,6 +9,7 @@ struct MessageActionSet {
     let react: ((ConversationReactions.Change) -> Void)?
     let erase: ((ConversationErasure) -> Void)?
     let reveal: ((RowID) async -> String?)?
+    let openTimed: ((RowID, ConversationTimed.ReadPermit) async -> ConversationTimed.Opened?)?
     let reactionContact: () -> XauReactionContact
 }
 
@@ -59,14 +60,24 @@ struct XauMessageInfo: View {
                                 .foregroundColor(.secondary)
                             }
                         }
-                        if !row.markedDeleted, let quote = row.quote {
+                        if let timer = row.timed {
+                            Section("Mensagem temporária") {
+                                Label(TimedUnit.duration(timer.ttl), systemImage: "timer")
+                                if let deadline = timer.expiresAt {
+                                    Text("Desaparecerá a \(deadline.formatted(date: .abbreviated, time: .standard))")
+                                } else {
+                                    Text("O prazo começa quando a mensagem for lida.")
+                                }
+                            }
+                        }
+                        if row.timed == nil, !row.markedDeleted, let quote = row.quote {
                             let export = ConversationExport(row, part: .quote)
                             Section("Mensagem citada") {
                                 XauQuotedText(quote: quote)
                                     .contextMenu { XauExportActions(selection: export) }
                             }
                         }
-                        if !row.markedDeleted { history(row) }
+                        if row.timed == nil, !row.markedDeleted { history(row) }
                     }
                     .accessibilityIdentifier("message.info")
                     .privacySensitive()
@@ -83,7 +94,9 @@ struct XauMessageInfo: View {
             }
         }
         .navigationViewStyle(.stack)
-        .modifier(MessageExportHost(chat: chat, sharing: $sharing, enabled: message?.markedDeleted == false))
+        .modifier(MessageExportHost(chat: chat, sharing: $sharing,
+                                    enabled: message?.markedDeleted == false && message?.timed == nil))
+        .onChange(of: message?.rowID) { if $0 == nil { dismiss() } }
     }
 
     private func history(_ row: XauHistory.Message) -> some View {

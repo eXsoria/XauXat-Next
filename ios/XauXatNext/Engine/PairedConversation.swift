@@ -61,7 +61,7 @@ final class PairedConversation: NSObject, ObservableObject {
     func markVisible(_ tail: ConversationReadMarker.Tail, in session: ConversationBookmark) {
         guard erasing == nil, let snapshot = messages(in: session),
               readMarker?.mark(tail, in: snapshot.rows) == true else { return }
-        unreadCount = 0
+        unreadCount = readMarker?.unread(in: snapshot.rows) ?? 0
     }
 
     @Published private(set) var connected = false
@@ -207,6 +207,7 @@ final class PairedConversation: NSObject, ObservableObject {
         guard archive != value else { return }
         objectWillChange.send()
         archive = value
+        if isArchived { cancelTimedReads() }
         if isArchived, let route = protection.route { closeMessages(for: route) }
     }
 
@@ -278,6 +279,7 @@ final class PairedConversation: NSObject, ObservableObject {
                 else { input = ConversationInput(); notice = nil; unsavedDraft = nil }
                 protection.open(route, snapshot: full)
                 snapshot = full.withoutMessages()
+                scheduleExpiry(full.nextExpiry, on: engine)
                 unreadCount = readMarker?.unread(in: full.rows) ?? 0
                 return
             }
@@ -288,6 +290,7 @@ final class PairedConversation: NSObject, ObservableObject {
     // Popping the destination must not leave the conversation unlocked in
     // another tab, sheet, shortcut or future navigation to the same contact.
     func closeMessages(for route: UUID) {
+        cancelTimedReads(for: route)
         guard protection.route == route else { return }
         if busy && input.saving {
             // Hide this route immediately. The in-flight enqueue must still
@@ -304,6 +307,7 @@ final class PairedConversation: NSObject, ObservableObject {
     }
 
     private func concealDestination() {
+        cancelTimedReads()
         protection.close()
         bookmark = ConversationBookmark()
         context = ConversationContext()
@@ -359,6 +363,9 @@ final class PairedConversation: NSObject, ObservableObject {
     private var outboxTask: Task<Void, Never>?
     private var requestFlush = false
     private var reading: UInt64 = 0
+    private var expiryTask: Task<Void, Never>?
+    private var expiringAt: Date?
+    private var timedReads: [UUID: (route: UUID, permit: ConversationTimed.ReadPermit)] = [:]
     private let local = PairedLane("local")
     private let inbox = PairedLane("inbox")
     private let outbox = PairedLane("outbox")
@@ -370,6 +377,8 @@ final class PairedConversation: NSObject, ObservableObject {
                       UIApplication.protectedDataWillBecomeUnavailableNotification] {
             NotificationCenter.default.addObserver(self, selector: #selector(lock), name: event, object: nil)
         }
+        NotificationCenter.default.addObserver(self, selector: #selector(timeChanged),
+                                               name: UIApplication.significantTimeChangeNotification, object: nil)
     }
 
     private var foreground: Bool {
@@ -384,6 +393,18 @@ final class PairedConversation: NSObject, ObservableObject {
 
     var canSelectMessage: Bool {
         canEraseMessage && snapshot?.phase == .active
+    }
+
+    var canReadTimed: Bool { erasing == nil }
+
+    var canSendTimed: Bool {
+        messageEdit == nil && replySession == nil && canSend &&
+        content?.timedMessages?.enabled == true && !XauHistory.Message.protectedContent(input.text)
+    }
+
+    func selectTimed(for route: UUID) -> ConversationTimed.Selection? {
+        guard canSendTimed, messages(for: route)?.phase == .active else { return nil }
+        return .init(route: route, bookmark: bookmark, text: input.text)
     }
 
     var canEraseMessage: Bool {
@@ -514,6 +535,57 @@ final class PairedConversation: NSObject, ObservableObject {
         context.cancel(session)
     }
 
+    private func cancelTimedReads(for route: UUID? = nil) {
+        for pending in timedReads.values where route == nil || pending.route == route {
+            pending.permit.cancel()
+        }
+    }
+
+    /// Only a visible timeline row owns a permit. The data returned here
+    /// must never become part of a shared snapshot, selection or draft.
+    func openTimed(_ id: XauHistory.Message.RowID, for route: UUID, in session: ConversationBookmark,
+                   permit: ConversationTimed.ReadPermit) async -> ConversationTimed.Opened? {
+        guard let engine else { return nil }
+        func current() -> ConversationTimed? {
+            guard self.engine === engine, session === bookmark, !Task.isCancelled,
+                  erasing == nil, !permit.isCancelled,
+                  let row = messages(for: route)?.rows.first(where: { $0.rowID == id }),
+                  !row.markedDeleted, let timer = row.timed, timer.available(at: Date()) else { return nil }
+            return timer
+        }
+        guard let timer = current() else { return nil }
+        let key = UUID()
+        timedReads[key] = (route, permit)
+        defer { timedReads[key] = nil }
+        do {
+            let opened = try await withTaskCancellationHandler(operation: {
+                try await local.run { try engine.openTimed(id, timer: timer, permit: permit) }
+            }, onCancel: { permit.cancel() })
+            // Opening an unread row changes only the redacted snapshot.
+            // Even a cancelled view may have already committed the read.
+            if timer.expiresAt == nil, self.engine === engine, foreground {
+                try await refresh(engine)
+            }
+            guard let latest = current(), latest.ttl == timer.ttl,
+                  latest.expiresAt == nil || latest.expiresAt == opened.expiresAt,
+                  opened.expiresAt > Date() else { return nil }
+            return opened
+        } catch is CancellationError {
+            return nil
+        } catch {
+            guard self.engine === engine, foreground else { return nil }
+            switch error as? PairedFailure {
+            case .invalid, .refused:
+                // A short timer can expire between reading the row and
+                // opening it. Refresh even if the contact is blocked.
+                await refreshTimers(engine)
+            default:
+                fail(.uncertain)
+            }
+            return nil
+        }
+    }
+
     func beginEditing(_ id: XauHistory.Message.RowID) -> Bool {
         guard id.outgoing, foreground, canSelectMessage, let snapshot = content,
               let row = snapshot.rows.first(where: { $0.rowID == id }),
@@ -576,6 +648,10 @@ final class PairedConversation: NSObject, ObservableObject {
     }
 
     @objc func lock() {
+        cancelTimedReads()
+        expiryTask?.cancel()
+        expiryTask = nil
+        expiringAt = nil
         let stay = stage == .permission || stage == .uncertain
         token = UUID()
         stopWorkers()
@@ -975,6 +1051,17 @@ final class PairedConversation: NSObject, ObservableObject {
     }
 
     func enqueue(reply session: UUID? = nil) {
+        submit(reply: session, timed: nil)
+    }
+
+    func enqueueTimed(_ selection: ConversationTimed.Selection, seconds: Int) {
+        guard canSendTimed,
+              selection.command(seconds: seconds, text: input.text, snapshot: messages(for: selection.route),
+                                bookmark: bookmark) != nil else { return }
+        submit(reply: nil, timed: (selection, seconds))
+    }
+
+    private func submit(reply session: UUID?, timed: (ConversationTimed.Selection, Int)?) {
         guard messageEdit == nil, replySession == session, canSend, foreground else { return }
         guard input.submit() != nil else {
             notice = "Verifica o tamanho da mensagem."
@@ -983,7 +1070,14 @@ final class PairedConversation: NSObject, ObservableObject {
         let generation = token
         Task { @MainActor in
             guard token == generation, let submitted = input.takeSubmission() else { return }
-            guard let rows = content?.rows, let command = context.command(text: submitted, session: session, rows: rows) else {
+            let command: [String: String]?
+            if let (selection, seconds) = timed {
+                command = selection.command(seconds: seconds, text: submitted,
+                                            snapshot: messages(for: selection.route), bookmark: bookmark)
+            } else {
+                command = content.flatMap { context.command(text: submitted, session: session, rows: $0.rows) }
+            }
+            guard let command else {
                 input.complete(rejecting: submitted)
                 return
             }
@@ -1011,7 +1105,7 @@ final class PairedConversation: NSObject, ObservableObject {
         notice = nil
         let clearing = command["op"] == "clear_history" || command["op"] == "delete_chat"
         let onlyHere = clearing || command["op"] == "erase" || command["op"] == "erase_marked"
-        let localCommand = onlyHere || ["enqueue", "edit", "reply", "react", "retract"].contains(command["op"] ?? "")
+        let localCommand = onlyHere || ["enqueue", "timed", "edit", "reply", "react", "retract"].contains(command["op"] ?? "")
         let lane = localCommand ? local : outbox
         do {
             _ = try await lane.run { try engine.perform(command) }
@@ -1045,6 +1139,7 @@ final class PairedConversation: NSObject, ObservableObject {
                 case "clear_history", "delete_chat": notice = ConversationClear.changed
                 case "retract": notice = "Já não é possível marcar esta mensagem como eliminada."
                 case "enqueue": notice = "Verifica o tamanho da mensagem."
+                case "timed": notice = "Não foi possível enviar a mensagem temporária. Verifica o tamanho e a duração."
                 default: notice = "Confirma o nome e o convite."
                 }
             case .full:
@@ -1055,6 +1150,7 @@ final class PairedConversation: NSObject, ObservableObject {
                 switch command["op"] {
                 case "edit": notice = "Não foi possível guardar a edição."
                 case "reply": notice = "Não foi possível guardar a resposta."
+                case "timed": notice = "Não foi possível guardar a mensagem temporária."
                 case "react": notice = "Não foi possível guardar a reação."
                 case "erase", "erase_marked": notice = "Não foi possível eliminar a mensagem."
                 case "clear_history", "delete_chat": notice = ConversationClear.unavailable
@@ -1081,6 +1177,7 @@ final class PairedConversation: NSObject, ObservableObject {
             readMarker = marker
         }
         if result.phase == .blocked, snapshot?.phase != .blocked {
+            cancelTimedReads()
             unsavedDraft = nil
             draftTask?.cancel()
             draftTask = nil
@@ -1096,6 +1193,7 @@ final class PairedConversation: NSObject, ObservableObject {
         }
         let justDeleted = result.contactDeleted && snapshot?.contactDeleted != true
         snapshot = protection.receive(result)
+        scheduleExpiry(result.nextExpiry, on: engine)
         if justDeleted {
             try await finishLocalDeletion(engine)
             guard self.engine === engine, foreground, reading == sequence else { return nil }
@@ -1108,6 +1206,35 @@ final class PairedConversation: NSObject, ObservableObject {
             EmbeddedTor.shared.unsubscribe(subscriptionID)
         }
         return result
+    }
+
+    // This local timer is independent of Tor and inbox workers. It must
+    // keep removing expired rows from a blocked contact's history too.
+    private func scheduleExpiry(_ deadline: Date?, on current: PairedEngine) {
+        guard expiringAt != deadline else { return }
+        expiryTask?.cancel()
+        expiryTask = nil
+        expiringAt = deadline
+        guard let deadline else { return }
+        expiryTask = Task { @MainActor [weak self, weak current] in
+            do { try await ConversationTimed.wait(until: deadline) } catch { return }
+            guard let self, let current, self.engine === current, self.expiringAt == deadline else { return }
+            self.expiryTask = nil
+            self.expiringAt = nil
+            await self.refreshTimers(current)
+        }
+    }
+
+    @objc private func timeChanged() {
+        guard let engine, expiringAt != nil else { return }
+        scheduleExpiry(nil, on: engine)
+        Task { @MainActor [weak self] in await self?.refreshTimers(engine) }
+    }
+
+    private func refreshTimers(_ current: PairedEngine) async {
+        guard engine === current, foreground else { return }
+        do { try await refresh(current) }
+        catch { if engine === current { fail(.uncertain) } }
     }
 
     private func startWorkers(_ current: PairedEngine) {

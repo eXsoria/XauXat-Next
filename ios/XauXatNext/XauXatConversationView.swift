@@ -17,6 +17,9 @@ struct XauXatConversationView: View {
     @State private var messageInfo: MessageSelection?
     @State private var sharing: MessageShare?
     @State private var deletion: PendingErasure?
+    @State private var timedPrompt: ConversationTimed.Selection?
+    @State private var customTime: ConversationTimed.Selection?
+    @State private var attaching = false
     @State private var unavailable = false
     @State private var presented = false
     @State private var query = ""
@@ -35,7 +38,7 @@ struct XauXatConversationView: View {
 
     private var reading: Bool {
         presented && !searching && !details && messageInfo == nil && sharing == nil &&
-        deletion == nil && !unavailable && live != nil
+        deletion == nil && !unavailable && !attaching && timedPrompt == nil && customTime == nil && live != nil
     }
 
     var body: some View {
@@ -133,6 +136,7 @@ struct XauXatConversationView: View {
         .onDisappear {
             presented = false
             deletion = nil
+            clearTimedPresentation()
             if chat.isConversationLocked { clearPresentation() }
             chat.closeMessages(for: route)
         }
@@ -237,6 +241,7 @@ struct XauXatConversationView: View {
     }
 
     private func clearPresentation() {
+        clearTimedPresentation()
         details = false
         messageInfo = nil
         sharing?.cancel()
@@ -244,6 +249,12 @@ struct XauXatConversationView: View {
         deletion = nil
         unavailable = false
         clearSearch()
+    }
+
+    private func clearTimedPresentation() {
+        timedPrompt = nil
+        customTime = nil
+        attaching = false
     }
 
     private var connectionStatus: String {
@@ -318,12 +329,18 @@ struct XauXatConversationView: View {
             let value = await chat.reveal(id, in: bookmark)
             return reading && chat.bookmark === bookmark ? value : nil
         }
+        func openTimed(_ id: XauHistory.Message.RowID, _ permit: ConversationTimed.ReadPermit) async -> ConversationTimed.Opened? {
+            guard reading, chat.bookmark === bookmark else { return nil }
+            let result = await chat.openTimed(id, for: route, in: bookmark, permit: permit)
+            return reading && chat.bookmark === bookmark ? result : nil
+        }
         return MessageActionSet(
             reply: canSelect ? replyTo : nil,
             edit: canSelect ? editMessage : nil, information: showInformation,
             react: canSelect ? react : nil,
             erase: chat.canEraseMessage ? erase : nil,
             reveal: reading && !chat.busy ? reveal : nil,
+            openTimed: reading && chat.canReadTimed ? openTimed : nil,
             reactionContact: {
                 XauReactionContact(chat: chat, bookmark: bookmark) {
                     guard presented, live != nil, chat.bookmark === bookmark, messageInfo == nil else { return }
@@ -369,15 +386,31 @@ struct XauXatConversationView: View {
                                        original: chat.messageEdit?.original,
                                        cancelEdit: { if let session { chat.cancelEdit(session: session) } },
                                        reply: chat.replyPreview,
-                                       cancelReply: { if let reply { chat.cancelReply(session: reply) } })
+                                       cancelReply: { if let reply { chat.cancelReply(session: reply) } },
+                                       timed: chat.canSendTimed ? selectTimed : nil,
+                                       covering: { attaching = $0 })
             // Replace the editor as well as its binding. Undo and marked
             // text must not cross from an edit to the restored draft.
             .id(session)
             .disabled(chat.messageEdit?.saving == true || chat.savingReply)
+            .modifier(XauTimedOptions(prompt: $timedPrompt, custom: $customTime,
+                                      suggestion: live?.timedMessages?.ttl, enabled: chat.canSendTimed,
+                                      send: sendTimed))
+    }
+
+    private func selectTimed() {
+        guard presented, live != nil, let selection = chat.selectTimed(for: route) else { return }
+        clearSearch()
+        timedPrompt = selection
+    }
+
+    private func sendTimed(_ selection: ConversationTimed.Selection, _ seconds: Int) {
+        guard presented, live != nil, route == selection.route else { return }
+        chat.enqueueTimed(selection, seconds: seconds)
     }
 
     private func submit(session: UUID?, reply: UUID?) {
-        guard live != nil, chat.messageEdit?.session == session,
+        guard timedPrompt == nil, customTime == nil, live != nil, chat.messageEdit?.session == session,
               chat.replySession == reply, chat.canSend else { return }
         if searching { clearSearch() }
         if let session { chat.saveEdit(session: session) }
@@ -598,9 +631,9 @@ private struct ConversationTimeline: View {
 
     @ViewBuilder private func row(_ message: XauHistory.Message, height: CGFloat) -> some View {
         if openResult != nil {
-            bubble(message)
+            if message.timed == nil { bubble(message, height: height) }
         } else {
-            bubble(message)
+            bubble(message, height: height)
                 .background(GeometryReader { proxy in
                     let frame = proxy.frame(in: .named(viewport))
                     Color.clear.preference(key: Position.self, value: ConversationViewport(
@@ -609,9 +642,11 @@ private struct ConversationTimeline: View {
         }
     }
 
-    @ViewBuilder private func bubble(_ message: XauHistory.Message) -> some View {
+    @ViewBuilder private func bubble(_ message: XauHistory.Message, height: CGFloat) -> some View {
         if message.markedDeleted {
             XauMarkedMessage(row: message, unavailable: unavailable)
+        } else if let timer = message.timed {
+            XauTimedMessage(row: message, timer: timer, viewport: viewport, height: height)
         } else {
             ordinaryBubble(message)
         }
@@ -691,7 +726,6 @@ struct ConversationWallpaper: View {
 }
 
 struct ChatBubbleStyle: ViewModifier {
-    @Environment(\.colorScheme) private var scheme
     @Environment(\.messageActions) private var actions
     let outgoing: Bool
     let unavailable: () -> Void
@@ -724,20 +758,9 @@ struct ChatBubbleStyle: ViewModifier {
     }
 
     func body(content: Content) -> some View {
-        let fill = bubbleColor(outgoing: outgoing)
-        return VStack(alignment: outgoing ? .trailing : .leading, spacing: 0) {
+        VStack(alignment: outgoing ? .trailing : .leading, spacing: 0) {
             content
-                .foregroundColor(XauXatPalette(scheme).ink)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 7)
-                .background(fill, in: RoundedRectangle(cornerRadius: 15, style: .continuous))
-                .background(alignment: outgoing ? .bottomTrailing : .bottomLeading) {
-                    BubbleTip()
-                        .fill(fill)
-                        .frame(width: 16, height: 13)
-                        .scaleEffect(x: outgoing ? 1 : -1, y: 1)
-                        .offset(x: outgoing ? 5 : -5)
-                }
+                .modifier(ChatBubbleFace(outgoing: outgoing))
                 .contextMenu {
                     if let marked {
                         Button(action: marked.toggle) {
@@ -770,8 +793,30 @@ struct ChatBubbleStyle: ViewModifier {
         .padding(outgoing ? .leading : .trailing, 46)
         .frame(maxWidth: .infinity, alignment: outgoing ? .trailing : .leading)
     }
+}
 
-    private func bubbleColor(outgoing: Bool) -> Color {
+/// Keep the same shape and colours for a disappearing text without
+/// attaching a contextual preview of its contents.
+struct ChatBubbleFace: ViewModifier {
+    @Environment(\.colorScheme) private var scheme
+    let outgoing: Bool
+
+    func body(content: Content) -> some View {
+        content
+            .foregroundColor(XauXatPalette(scheme).ink)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 7)
+            .background(fill, in: RoundedRectangle(cornerRadius: 15, style: .continuous))
+            .background(alignment: outgoing ? .bottomTrailing : .bottomLeading) {
+                BubbleTip()
+                    .fill(fill)
+                    .frame(width: 16, height: 13)
+                    .scaleEffect(x: outgoing ? 1 : -1, y: 1)
+                    .offset(x: outgoing ? 5 : -5)
+            }
+    }
+
+    private var fill: Color {
         switch (scheme == .dark, outgoing) {
         case (true, true): return Color(red: 48 / 255, green: 41 / 255, blue: 33 / 255)
         case (true, false): return Color(red: 38 / 255, green: 38 / 255, blue: 39 / 255)

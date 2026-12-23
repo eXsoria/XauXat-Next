@@ -102,6 +102,7 @@ struct PairedSnapshot: Sendable {
     private(set) var contactToken: String?
     let chatDeleted: Bool
     let contactDeleted: Bool
+    let timedMessages: ConversationTimed.Policy?
 
     func listedInChats(locked: Bool) -> Bool {
         // A locked contact is absent from Contacts. Keep its only unlock
@@ -150,6 +151,7 @@ struct PairedSnapshot: Sendable {
             let reaction_pending: Bool?
             let marked_deleted: Bool?
             let delete_pending: Bool?
+            let timed: ConversationTimed?
         }
         let phase: Phase
         let confirmation_pending: Bool?
@@ -159,6 +161,7 @@ struct PairedSnapshot: Sendable {
         let chat_deleted: Bool?
         let contact_token: String?
         let contact_deleted: Bool?
+        let timed_messages: ConversationTimed.Policy?
         let name: String
         let image: ContactPhoto.Field?
         let link: String
@@ -199,6 +202,7 @@ struct PairedSnapshot: Sendable {
         guard received <= XauHistory.rowsPerDirection,
               raw.rows.count - received <= XauHistory.rowsPerDirection else { throw PairedFailure.invalid }
         phase = raw.phase
+        timedMessages = raw.phase == .active ? raw.timed_messages : nil
         confirmationPending = raw.confirmation_pending
         revocationPending = raw.revocation_pending
         name = raw.name
@@ -232,6 +236,18 @@ struct PairedSnapshot: Sendable {
                 return message
             }
             guard row.delete_pending != true else { throw PairedFailure.invalid }
+            if let timed = row.timed {
+                guard state == .received || timed.expiresAt != nil else { throw PairedFailure.invalid }
+                // Never trust displayable fields in a mixed-version snapshot.
+                let message = XauHistory.Message(
+                    id: row.id, text: ConversationTimed.placeholder, state: state,
+                    createdAt: XauHistory.Message.creationTime(row.created_at),
+                    disconnected: raw.phase == .blocked, timed: timed
+                )
+                guard earlier[message.rowID] == nil else { throw PairedFailure.invalid }
+                earlier[message.rowID] = message
+                return message
+            }
             var message = XauHistory.Message(
                 id: row.id, text: row.text, state: state,
                 edited: row.edited ?? false, editPending: row.edit_pending ?? false,
@@ -410,6 +426,15 @@ final class PairedEngine: Sendable {
         let size = try call(ConversationReveal.request(id), output: &bytes)
         guard let value = ConversationReveal.decode(bytes, size: size) else { throw PairedFailure.refused }
         return value
+    }
+
+    func openTimed(_ id: XauHistory.Message.RowID, timer: ConversationTimed,
+                   permit: ConversationTimed.ReadPermit) throws -> ConversationTimed.Opened {
+        var bytes = Data(count: ConversationTimed.limit)
+        defer { bytes.resetBytes(in: 0..<bytes.count) }
+        try permit.check()
+        let size = try call(ConversationTimed.request(id), output: &bytes)
+        return try timer.decode(bytes, size: size)
     }
 
     func snapshot(reusing photo: ContactPhoto? = nil) throws -> PairedSnapshot {
