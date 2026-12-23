@@ -78,6 +78,12 @@ O caso seguinte verifica que o Next recusa enviar com duração zero e consegue 
 
 Para repetir no ambiente Linux preparado pelo workflow, usar `bash lab/interop/next_smp.sh target/debug/libxauxat_api.so --original-370 short-avatar "$RUNNER_TEMP/cli-370"`. Os outros convites são `next-invite`, `next-invite-avatar` e `next-explicit-avatar`. Estes passos descrevem o ensaio e não acrescentam resultados ao registo de execuções.
 
+### Nome confirmado e fotografia de contactos anteriores
+
+Nos casos com fotografia, o laboratório lê o perfil pelo identificador do contacto na CLI. Altera o nome de apresentação duas vezes, reabre o motor e repete cada decisão. Exige um único pacote por mudança, a mesma fotografia no outro extremo e o histórico de texto intacto. Seguem-se a substituição e a remoção da fotografia.
+
+O caso `upgrade-avatar` cria primeiro a ligação com a 373. Depois da atualização, uma fotografia local diferente deve ficar por publicar, inclusive depois de reabrir. A confirmação explícita do nome anterior guarda a decisão sem emitir uma mensagem. Só depois se ensaiam a edição do nome e da fotografia.
+
 ## Next com dois servidores SMP oficiais
 
 O [ensaio de referência](https://github.com/eXsoria/XauXat-Next/actions/runs/50912554039) usa a biblioteca Rust do Next através da ABI v3 e duas instâncias descartáveis de `smp-server` 7.1.0. Passaram o convite, a aceitação explícita, o envio e a leitura dos recibos de entrega nos dois sentidos. Os servidores fazem o encaminhamento PRXY. O SOCKS local só pode alcançar o serviço esperado em loopback. Este ensaio não mede a disponibilidade dos operadores públicos.

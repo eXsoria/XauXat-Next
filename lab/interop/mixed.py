@@ -109,19 +109,51 @@ async def exercise_photos(peer, device, target, original, upgrade):
 
 async def exercise_publication(peer, device, target, upgraded):
     """Verify the contact stored by the reference after an edit and restart."""
-    async def verify(image):
+    async def verify(image, name="Porto"):
         for _ in range(60):
             reply = await peer.command(f"/_get chat @{target} count=1")
             assert reply["type"] == "apiChat"
             contact = reply["chat"]["chatInfo"]["contact"]
             assert contact["contactId"] == target
-            if contact["profile"].get("image") == image:
+            profile = contact["profile"]
+            if profile.get("image") == image and profile["displayName"] == name:
                 return
             await asyncio.sleep(.15)
         raise TimeoutError
 
-    rows = device.call("snapshot")["rows"]
-    await verify(None if upgraded else profile_picture())
+    view = device.call("snapshot")
+    rows = view["rows"]
+    initial = None if upgraded else profile_picture()
+    await verify(initial)
+    if upgraded:
+        # A 373 contact predates per-contact name consent. A local photo
+        # alone cannot authorise an update. Reopen before explicit consent.
+        assert view["name_confirmation_required"] is True
+        device.call("profile", name="Porto", image=profile_picture(white=True))
+        device.close()
+        device.open()
+        assert device.call("flush") == 0
+        assert device.call("snapshot")["name_confirmation_required"] is True
+        await verify(None)
+        device.call("publish_name", expected="Porto", name="Porto")
+        device.close()
+        device.open()
+        assert device.call("flush") == 0
+        assert "name_confirmation_required" not in device.call("snapshot")
+        print("373 profile remained local until explicit name confirmation")
+    else:
+        assert "name_confirmation_required" not in view
+
+    for previous, name in (("Porto", "Douro"), ("Douro", "Porto")):
+        device.call("publish_name", expected=previous, name=name, image=initial)
+        device.close()
+        device.open()
+        device.call("publish_name", expected=previous, name=name, image=initial)
+        assert device.call("flush") == 1
+        assert device.call("flush") == 0
+        await verify(initial, name)
+        assert device.call("snapshot")["rows"] == rows
+    print("Reference persisted authorised name changes without changing the shared image")
     for image in (profile_picture(white=True), None):
         device.call("profile", name="Porto", image=image)
         device.close()
