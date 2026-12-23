@@ -70,7 +70,7 @@ impl NotifierKeys {
         })
     }
 
-    pub(crate) fn matches(&self, router: &Router, queue: &Recipient) -> bool {
+    pub fn matches(&self, router: &Router, queue: &Recipient) -> bool {
         router.fingerprint == self.fingerprint
             && queue.fingerprint == self.fingerprint
             && queue.recipient == self.recipient

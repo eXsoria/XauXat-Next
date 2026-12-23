@@ -52,8 +52,12 @@ pub enum Order {
 pub struct GroupPacket(pub(crate) zeroize::Zeroizing<Vec<u8>>);
 pub struct FilePacket(pub(crate) zeroize::Zeroizing<Vec<u8>>);
 pub struct CallPacket(pub(crate) crate::chat::call::Event);
+#[cfg(feature = "direct")]
+pub struct QueuePacket(pub(crate) zeroize::Zeroizing<Vec<u8>>);
 
 pub enum Content {
+    #[cfg(feature = "direct")]
+    Queue(QueuePacket),
     Hello,
     Control,
     Call(CallPacket),
@@ -143,6 +147,13 @@ pub fn text(previous: Option<Reference>, dispatch: &Dispatch) -> Result<Outgoing
 pub(crate) fn message(previous: Option<Reference>, body: &[u8]) -> Result<Outgoing, Error> {
     let (sequence, mut bytes) = header(previous, b'M')?;
     bytes.extend(body);
+    finish(sequence, bytes)
+}
+
+#[cfg(feature = "direct")]
+pub(crate) fn queue_change(previous: Reference, command: &[u8]) -> Result<Outgoing, Error> {
+    let (sequence, mut bytes) = header(Some(previous), b'Q')?;
+    bytes.extend(command);
     finish(sequence, bytes)
 }
 
@@ -293,6 +304,10 @@ pub(crate) fn decode_for_contact(bytes: &[u8], last: Option<Reference>) -> Resul
             }
         }
         b'V' => Content::Receipts(read_receipts(input)?),
+        #[cfg(feature = "direct")]
+        b'Q' if matches!(input.first(), Some(b'A' | b'K' | b'U' | b'T')) && input.len() <= 1024 => {
+            Content::Queue(QueuePacket(zeroize::Zeroizing::new(input.to_vec())))
+        }
         _ => return Err(Error::Unsupported),
     };
     Ok(Incoming {

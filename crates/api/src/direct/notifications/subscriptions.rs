@@ -38,6 +38,17 @@ fn lookup(direct: &Client) -> [u8; 32] {
 }
 
 impl Queue {
+    // The local contact slot survives a queue migration. Neither a stale
+    // notice nor an existing subscription authorizes its replacement.
+    fn current(&self, direct: &Client, data: &Credentials) -> Result<bool> {
+        if self.pin != data.local {
+            return Ok(false);
+        }
+        let keys = NotifierKeys::restore(&self.keys).map_err(|_| STORAGE)?;
+        let recipient = Recipient::restore(&data.recipient).map_err(|_| STORAGE)?;
+        Ok(keys.matches(&direct.operator(data.local)?.r, &recipient))
+    }
+
     pub(super) fn valid(&self, has_token: bool) -> bool {
         if self.pin == [0; 32] {
             return false;
@@ -108,27 +119,30 @@ impl Journal {
         if !self.saved.queues[i].detached {
             let pin = self.saved.queues[i].pin;
             let router = &direct.operator(pin)?.r;
-            let phase =
-                direct.db(|t| match t.phase().map_err(store)? {
-                    Phase::Active { .. } => {
-                        let data = Credentials::load(t)?;
-                        if data.local != pin {
-                            return Err(REJECTED);
-                        }
-                        Ok(Some(Ok(
-                            Recipient::restore(&data.recipient).map_err(|_| STORAGE)?
-                        )))
+            let phase = direct.db(|t| match t.phase().map_err(store)? {
+                Phase::Active { .. } => {
+                    let data = Credentials::load(t)?;
+                    if data.local != pin {
+                        // The old queue has its own durable DEL. Never
+                        // send its NDEL against the replacement.
+                        return Ok(None);
                     }
-                    Phase::Cancelled { pending: true, .. }
-                    | Phase::Blocked { pending: true, .. } => Ok(Some(Err(Deletion::restore(
-                        &t.credentials().map_err(store)?,
-                    )
-                    .map_err(|_| STORAGE)?))),
-                    // DEL already completed, so the notifier no longer exists.
-                    Phase::Cancelled { pending: false, .. }
-                    | Phase::Blocked { pending: false, .. } => Ok(None),
-                    _ => Err(REJECTED),
-                })?;
+                    Ok(Some(Ok(
+                        Recipient::restore(&data.recipient).map_err(|_| STORAGE)?
+                    )))
+                }
+                Phase::Cancelled { pending: true, .. } | Phase::Blocked { pending: true, .. } => {
+                    Ok(Credentials::deletions(&t.credentials().map_err(store)?)?
+                        .into_iter()
+                        .find(|q| q.fingerprint() == pin)
+                        .map(Err))
+                }
+                // DEL already completed, so the notifier no longer exists.
+                Phase::Cancelled { pending: false, .. } | Phase::Blocked { pending: false, .. } => {
+                    Ok(None)
+                }
+                _ => Err(REJECTED),
+            })?;
             let result = match phase {
                 Some(Ok(recipient)) => direct
                     .worker()
@@ -183,6 +197,13 @@ impl Journal {
         })?;
         let router = &direct.operator(data.local)?.r;
         let recipient = Recipient::restore(&data.recipient).map_err(|_| STORAGE)?;
+        if let Some(i) = index
+            && !self.saved.queues[i].current(direct, &data)?
+        {
+            self.saved.queues[i].detached = true;
+            self.remove(service, direct, i)?;
+            index = None;
+        }
         let i = if let Some(i) = index {
             let q = &self.saved.queues[i];
             if q.pin != data.local {
@@ -227,9 +248,13 @@ impl Journal {
         }
         let notifier = Notifier::restore(&self.saved.queues[i].notifier).map_err(|_| STORAGE)?;
         let der = keys.notifier_der().map_err(|_| STORAGE)?;
-        direct.db(|t| match t.phase().map_err(store)? {
-            Phase::Active { .. } => Ok(()),
-            _ => Err(REJECTED),
+        direct.db(|t| {
+            if !matches!(t.phase().map_err(store)?, Phase::Active { .. })
+                || !self.saved.queues[i].current(direct, &Credentials::load(t)?)?
+            {
+                return Err(REJECTED);
+            }
+            Ok(())
         })?;
         let id = service.subscribe(self.token()?, router, notifier.id(), &der)?;
         self.saved.queues[i].subscription = id;

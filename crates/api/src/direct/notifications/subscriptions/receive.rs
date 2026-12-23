@@ -85,7 +85,12 @@ impl Journal {
             }
             // Silencing, blocking or closing can race a late push. Even if
             // the service still knows the notifier, do not wake that chat.
-            if !contact.db(|t| Ok(matches!(t.phase().map_err(store)?, Phase::Active { .. })))? {
+            if !contact.db(|t| {
+                if !matches!(t.phase().map_err(store)?, Phase::Active { .. }) {
+                    return Ok(false);
+                }
+                queue.current(&contact, &Credentials::load(t)?)
+            })? {
                 continue;
             }
             matches.push(handle);
