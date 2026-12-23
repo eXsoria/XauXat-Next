@@ -1,7 +1,9 @@
 // Adapted from eXsoria/XauXat 141caa446 (368), ComposeView,
 // SendMessageView, NativeTextEditor and VoiceRecordingControls. See ios/NOTICE.md.
 import SwiftUI
+import AVFoundation
 
+@MainActor
 struct XauConversationComposer: View {
     @Binding var draft: String
     let focus: FocusState<Bool>.Binding
@@ -15,7 +17,10 @@ struct XauConversationComposer: View {
     var timed: (() -> Void)?
     var covering: (Bool) -> Void = { _ in }
     var pickAttachment: ((XauPickedAttachment) -> Void)? = nil
+    var sendVoice: ((XauPickedAttachment) async throws -> Void)? = nil
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.scenePhase) private var scene
+    @StateObject private var voice = XauVoiceCapture()
     @State private var attaching = false
     @State private var selection: XauAttachmentPicker.Request?
 
@@ -51,7 +56,28 @@ struct XauConversationComposer: View {
                 .background(Color(uiColor: .tertiarySystemBackground))
                 Divider()
             }
-            controls
+            ZStack(alignment: .trailing) {
+                controls.opacity(voice.visible ? 0 : 1)
+                    .allowsHitTesting(!voice.visible)
+                    .accessibilityHidden(voice.visible)
+                if voice.visible { voiceStatus }
+                // Keep the touch surface in place while the composer changes
+                // around it, so releasing a long press still reaches UIKit.
+                if voice.gesture.active || (!voice.visible && canRecord) {
+                    VoiceRecordingButton(
+                        interaction: voice.gesture, color: champagne,
+                        begin: { locked in
+                            guard canRecord, scene == .active else { return }
+                            focus.wrappedValue = false
+                            voice.begin(locked: locked)
+                        },
+                        move: { voice.move(x: $0, y: $1) }, release: voice.release,
+                        cancelTouch: { _ in
+                            if voice.gesture.phase == .holding { voice.cancelSegment() }
+                        }, pause: { voice.finish(send: false) }
+                    ).padding(.trailing, 12)
+                }
+            }
         }
         .background(.regularMaterial)
         .disabled(selection != nil)
@@ -66,8 +92,71 @@ struct XauConversationComposer: View {
             }
         }
         .onChange(of: canPick) { if !$0 { selection = nil } }
-        .onChange(of: attaching || selection != nil) { covering($0) }
-        .onDisappear { if attaching || selection != nil { covering(false) } }
+        .onChange(of: attaching || selection != nil || voice.visible) { covering($0) }
+        .onChange(of: scene) { if $0 != .active { voice.discard() } }
+        .onDisappear {
+            if attaching || selection != nil || voice.visible { covering(false) }
+            voice.discard()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.interruptionNotification)) { _ in
+            voice.interrupted()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.routeChangeNotification)) { note in
+            if (note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt)
+                == AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue { voice.interrupted() }
+        }
+        .onChange(of: voice.submission) { ticket in
+            guard let ticket, let clip = voice.clip else { return }
+            guard let sendVoice else { voice.complete(ticket, error: PairedFailure.unavailable); return }
+            Task { @MainActor in
+                guard voice.submission == ticket else { return }
+                do {
+                    try await sendVoice(clip)
+                    voice.complete(ticket, error: nil)
+                } catch { voice.complete(ticket, error: error) }
+            }
+        }
+        .alert("Mensagem de voz", isPresented: Binding(get: { voice.problem != nil },
+                                                      set: { if !$0 { voice.problem = nil } })) {
+            Button("OK") { voice.problem = nil }
+        } message: { Text(verbatim: voice.problem ?? "") }
+    }
+
+    private var canRecord: Bool {
+        draft.isEmpty && original == nil && reply == nil && sendVoice != nil && selection == nil && !attaching
+    }
+
+    @ViewBuilder private var voiceStatus: some View {
+        if voice.gesture.active {
+            VoiceRecordingStatus(interaction: voice.gesture, time: voice.elapsed, levels: voice.levels,
+                                 color: champagne, deleteRecording: voice.discard,
+                                 listenOnce: unavailable)
+                .padding(.leading, 14).padding(.trailing, 64)
+        } else if let clip = voice.clip {
+            HStack(spacing: 2) {
+                if voice.submission != nil {
+                    ProgressView("A enviar…").frame(maxWidth: .infinity)
+                } else {
+                    Button(action: voice.discard) {
+                        Image(systemName: "trash").frame(width: 42, height: 44)
+                    }.accessibilityLabel("Apagar gravação")
+                    XauVoicePlayer(data: clip.data, seconds: clip.duration ?? 1, speeds: false)
+                    if voice.elapsed + 0.3 < XauVoiceCapture.maximum {
+                        Button {
+                            // Let the preview release its player before activating the input.
+                            voice.resumeAfterPreview()
+                        } label: { Image(systemName: "mic.fill").frame(width: 40, height: 44) }
+                        .accessibilityLabel("Retomar gravação")
+                    }
+                    Button(action: voice.requestSend) {
+                        Image(systemName: "arrow.up.circle.fill").font(.title).frame(width: 44, height: 44)
+                    }
+                    .accessibilityLabel("Enviar mensagem de voz")
+                    .accessibilityIdentifier("voice.send")
+                }
+            }
+            .padding(.horizontal, 12).buttonStyle(.plain).foregroundColor(champagne)
+        }
     }
 
     private var controls: some View {
@@ -212,15 +301,19 @@ struct XauConversationComposer: View {
         }
         .accessibilityLabel("Câmara")
         .accessibilityIdentifier("composer.camera")
-        Button(action: unavailable) {
-            Image(systemName: "mic.fill")
-                .font(.system(size: 21, weight: .medium))
-                .foregroundColor(Color(uiColor: .systemBackground))
-                .frame(width: 44, height: 44)
-                .background(champagne, in: Circle())
+        if canRecord || voice.visible {
+            Color.clear.frame(width: 44, height: 44).allowsHitTesting(false).accessibilityHidden(true)
+        } else {
+            Button(action: unavailable) {
+                Image(systemName: "mic.fill")
+                    .font(.system(size: 21, weight: .medium))
+                    .foregroundColor(Color(uiColor: .systemBackground))
+                    .frame(width: 44, height: 44)
+                    .background(champagne, in: Circle())
+            }
+            .accessibilityLabel("Gravar mensagem de voz")
+            .accessibilityIdentifier("composer.voice")
         }
-        .accessibilityLabel("Gravar mensagem de voz")
-        .accessibilityIdentifier("composer.voice")
     }
 
     @ViewBuilder private var send: some View {

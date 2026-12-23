@@ -447,6 +447,12 @@ struct XauXatConversationView: View {
         let session = chat.messageEdit?.session
         let reply = chat.replySession
         let bookmark = chat.bookmark
+        let voice: ((XauPickedAttachment) async throws -> Void)? = chat.access?.fileTransfersEnabled == true ? { file in
+            guard presented, live?.phase == .active, chat.bookmark === bookmark, fileSheet == nil,
+                  !details, !searching else { throw PairedFailure.closed }
+            guard chat.canAttach else { throw PairedFailure.full }
+            try await chat.upload(file, caption: "", for: route, in: bookmark)
+        } : nil
         let pick: ((XauPickedAttachment) -> Void)? = chat.canAttach ? { file in
             guard presented, live?.phase == .active, chat.bookmark === bookmark, chat.canAttach,
                   fileSheet == nil, !details, !searching else { return }
@@ -469,7 +475,7 @@ struct XauXatConversationView: View {
                                        reply: chat.replyPreview,
                                        cancelReply: { if let reply { chat.cancelReply(session: reply) } },
                                        timed: chat.canSendTimed ? selectTimed : nil,
-                                       covering: { attaching = $0 }, pickAttachment: pick)
+                                       covering: { attaching = $0 }, pickAttachment: pick, sendVoice: voice)
             // Replace the editor as well as its binding. Undo and marked
             // text must not cross from an edit to the restored draft.
             .id(session)

@@ -129,6 +129,8 @@ private struct XauReceivedFile: View {
             if let data, file.kind == "image" {
                 XauAttachmentImage(data: data, pixels: 2560)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if let data, file.kind == "voice", let seconds = file.duration {
+                XauVoicePlayer(data: data, seconds: seconds)
             } else {
                 Image(systemName: "doc.fill").font(.system(size: 60)).foregroundStyle(.secondary)
             }

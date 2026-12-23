@@ -523,7 +523,8 @@ final class PairedEngine: Sendable {
 
     func upload(_ file: XauPickedAttachment, caption: String) throws {
         let request = try ConversationAttachment.upload(file, caption: caption)
-        guard try perform(request) == 0 else { throw PairedFailure.uncertain }
+        var buffer = Data(count: 1)
+        guard try invoke(request, output: &buffer) == 0 else { throw PairedFailure.uncertain }
     }
 
     func attachment(_ file: ConversationAttachment, id: XauHistory.Message.RowID) throws -> Data {
