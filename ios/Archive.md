@@ -1,12 +1,22 @@
-# Arquivo de conversas diretas
+# Arquivo de conversas e grupos
 
 P04 e P09 · [#18](https://github.com/eXsoria/XauXat-Next/issues/18) · [#27](https://github.com/eXsoria/XauXat-Next/issues/27) · [#59](https://github.com/eXsoria/XauXat-Next/issues/59) · R065
 
 O utilizador pode arquivar uma conversa ativa por deslize, em **Mais** ou na ficha do contacto. A confirmação pede o PIN da aplicação. Para voltar a mostrá-la, abrir **Definições → Privacidade e segurança → Conversas arquivadas**, confirmar o PIN e tocar em **Mostrar**. A lista protegida apresenta apenas nome e avatar. Se o histórico estiver indisponível, a ação devolve a conversa à lista para a recuperação habitual.
 
-O Next usa a mesma verificação e espera entre tentativas da abertura da aplicação. Uma autorização para arquivar uma conversa específica não abre a lista. A autorização de gestão dura até sair do ecrã, interromper a aplicação ou bloquear o perfil. O PIN próprio do arquivo da referência aplica-se a grupos. A proteção individual de **Trancar**, o PIN de grupos, a biometria e a verificação de direitos Plus ficam nas tarefas respetivas. A referência 370 inclui Plus na beta. A gestão e reposição das conversas existentes deve continuar disponível após perder esse acesso.
+O Next usa a mesma verificação e espera entre tentativas da abertura da aplicação. Uma autorização para arquivar uma conversa específica não abre a lista. A autorização de gestão dura até sair do ecrã, interromper a aplicação ou bloquear o perfil.
 
-## Persistência e alcance
+## Grupos
+
+Em **Grupos**, deslizar para a esquerda, manter premida uma linha ou abrir o menu da conversa. **Arquivar** retira o grupo da lista, da pesquisa e dos contadores. A receção continua pelo Tor. Na primeira utilização, escolher entre o PIN da aplicação e um PIN próprio de seis dígitos para o arquivo deste perfil. **Definições → Privacidade e segurança → PIN dos grupos arquivados** permite alterar o método após confirmar o anterior.
+
+Para consultar o arquivo, tocar no botão de arquivo ao lado da pesquisa de grupos. Tanto o PIN da aplicação como o PIN próprio são introduzidos exclusivamente no formulário protegido. A pesquisa só filtra nomes. Três erros bloqueiam o acesso durante uma hora. Para devolver um grupo à lista, escolher **Mostrar** e autenticar novamente.
+
+**Trancar** protege um grupo individual com o PIN da aplicação ou outro PIN próprio. O nome continua pesquisável e a linha mostra o indicador local de mensagens por ler. A prévia passa a **Conversa trancada** e o contador do separador exclui o grupo. Para abrir a conversa trancada ou remover a proteção é necessário o respetivo PIN. Um PIN próprio esquecido não é recuperável. Mostrar um grupo arquivado mantém o trinco. Sair da conversa ou interromper a aplicação encerra o acesso protegido.
+
+O Keychain local conserva o índice do arquivo por perfil, com identificadores derivados da conta e do grupo. Os trincos individuais e o PIN do arquivo têm âmbitos separados. Esta proteção é local à interface. As mensagens continuam na base de dados cifrada do motor. Evitar instalar versões anteriores que desconheçam o arquivo ou os trincos de grupo.
+
+## Persistência e alcance das conversas diretas
 
 O perfil cifrado no Keychain contém uma lista opcional com a posição local e o identificador do âmbito de histórico de cada conversa. O âmbito deriva do ambiente, do perfil e da conversa. Uma posição ainda sem identidade fica reservada durante o restauro. Um perfil antigo começa com a lista vazia. Uma lista inválida impede a abertura do perfil. Nunca substituir um perfil ilegível por um novo.
 
