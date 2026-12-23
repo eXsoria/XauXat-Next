@@ -1,4 +1,6 @@
-use super::{Description, Error, KnownRouter, MessageId, Offer, Result, fresh_id};
+use super::{
+    Description, Error, KnownRouter, MessageId, Offer, Result, Single, fresh_id, privacy::Privacy,
+};
 use crate::{
     chat::{DirectDelete, Envelope, MAX_BODY, decode_id, encode_id, object, version},
     compressed::Body,
@@ -75,7 +77,25 @@ struct Content {
     image: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     duration: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    caption: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "read_privacy",
+        skip_serializing_if = "Option::is_none"
+    )]
+    xauxat: Option<Privacy>,
 }
+
+// An explicit but malformed policy (including null) is never an ordinary image.
+fn read_privacy<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<Option<Privacy>, D::Error> {
+    Privacy::deserialize(d).map(Some)
+}
+
+// A constant one-pixel image. Protected media never sends a real thumbnail.
+const HIDDEN: &str = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQYV2NgYPj/HwADAgH/ybKt7gAAAABJRU5ErkJggg==";
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
@@ -87,15 +107,28 @@ struct Continuation<D> {
 impl Offer {
     pub fn invitation(&self) -> Result<Packet> {
         self.validate()?;
+        let privacy = self.single().and_then(Privacy::encode);
+        let typed = privacy.is_some();
+        let image = if self.single().is_some() && self.kind() == "image" {
+            Some(HIDDEN.to_owned())
+        } else {
+            self.preview().map(str::to_owned)
+        };
         Packet::new(
             self.id,
             "x.msg.new",
             New {
                 content: Content {
-                    kind: self.kind().to_owned(),
-                    text: self.caption.clone(),
-                    image: self.preview().map(str::to_owned),
+                    kind: if typed { "xauxat.image" } else { self.kind() }.to_owned(),
+                    text: if typed {
+                        "One-time photo - open with XauXat".to_owned()
+                    } else {
+                        self.caption.clone()
+                    },
+                    image,
                     duration: self.duration(),
+                    caption: typed.then(|| self.caption.clone()),
+                    xauxat: privacy,
                 },
                 file: File {
                     file_name: self.name.clone(),
@@ -202,37 +235,61 @@ pub(super) fn open(body: &[u8]) -> Result<(Offer, Part)> {
     }
     let (id, event, raw) = read(body)?;
     let params = raw.get().as_bytes();
-    let (kind, caption, preview, duration, file) = match event.as_str() {
+    let (mut content, file) = match event.as_str() {
         "x.msg.new" => {
             let p: New<Raw, Raw> = object(params)?;
             let content: Content = object(p.content.get().as_bytes())?;
-            (
-                content.kind,
-                content.text,
-                content.image.map(Zeroizing::new),
-                content.duration,
-                p.file,
-            )
+            (content, p.file)
         }
         "x.file" => (
-            "file".to_owned(),
-            String::new(),
-            None,
-            None,
+            Content {
+                kind: "file".to_owned(),
+                text: String::new(),
+                image: None,
+                duration: None,
+                caption: None,
+                xauxat: None,
+            },
             object::<Legacy>(params)?.file,
         ),
         _ => return Err(Error::Unsupported),
     };
     let file: File<Raw> = object(file.get().as_bytes())?;
+    let mut preview = content.image.map(Zeroizing::new);
+    let single = if content.kind == "xauxat.image" {
+        let policy = content.xauxat.ok_or(Error::Unsupported)?.decode()?;
+        if content.text.contains("xauxat-code-lock") {
+            return Err(Error::Unsupported);
+        }
+        content.text = content.caption.unwrap_or_default();
+        content.kind = "image".to_owned();
+        Some(policy)
+    } else {
+        if content.xauxat.is_some() || content.caption.is_some() {
+            return Err(Error::Unsupported);
+        }
+        Single::legacy(&content.kind, &file.file_name)
+    };
+    if single.is_some() {
+        if (content.kind == "image") != preview.is_some()
+            || preview.as_ref().is_some_and(|s| s.len() > 14_000)
+        {
+            return Err(Error::Invalid);
+        }
+        // A 370 sender may provide the real image here. Never expose it
+        // in snapshots, invitation re-encoding or viewer metadata.
+        preview = None;
+    }
     let offer = Offer {
         id,
         name: file.file_name,
         size: file.file_size,
-        caption,
+        caption: content.text,
         preview,
-        duration,
+        duration: content.duration,
+        single,
     };
-    if kind != offer.kind() {
+    if content.kind != offer.kind() {
         return Err(Error::Unsupported);
     }
     offer.validate_shape()?;
