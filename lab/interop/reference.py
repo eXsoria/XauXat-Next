@@ -6,7 +6,7 @@ import socket
 import subprocess
 import sys
 import tempfile
-from contextlib import ExitStack
+from contextlib import ExitStack, asynccontextmanager
 from pathlib import Path
 
 import websockets
@@ -70,7 +70,7 @@ async def expect(ws, kind, token=None):
                     return
 
 
-async def run(root, scenario=None):
+async def run(root, scenario=None, *, resume=None):
     if os.getuid() == 0 or {n for _, n in socket.if_nameindex()} != {"lo"}:
         raise RuntimeError("expected isolated namespace")
     with tempfile.TemporaryDirectory(dir=root) as tmp, ExitStack() as processes:
@@ -89,31 +89,43 @@ async def run(root, scenario=None):
             p = subprocess.Popen(args, **QUIET)
             processes.callback(stop, p)
             await wait_ready(p, port)
+            return p
+
+        @asynccontextmanager
+        async def client(app):
+            port, profile = {"old": (8525, "Lima"), "new": (8526, "Porto")}[app]
+            process = await launch(port, root/app, "-d", str(home/app), "--user-display-name", profile,
+                                   "-p", str(port), "-s", uri, "--smp-proxy", "never")
+            try:
+                async with websockets.connect(f"ws://127.0.0.1:{port}", ping_interval=None) as ws:
+                    yield Peer(ws)
+            finally:
+                stop(process)
+                if process.poll() is None:
+                    raise RuntimeError("client did not stop")
 
         print("relay", flush=True)
         await launch(5223, relay, "start")
-        for app, port, profile in [("old", 8525, "Lima"), ("new", 8526, "Porto")]:
-            print(app, flush=True)
-            await launch(port, root/app, "-d", str(home/app), "--user-display-name", profile,
-                         "-p", str(port), "-s", uri, "--smp-proxy", "never")
-        async with websockets.connect("ws://127.0.0.1:8525") as a, websockets.connect("ws://127.0.0.1:8526") as b:
+        async with client("old") as a, client("new") as b:
             print("invite", flush=True)
-            a, b = Peer(a), Peer(b)
             result = await a.command("/connect")
             invitation = result["connLinkInvitation"]["connFullLink"]
             print("connect", flush=True)
             await b.command("/connect " + invitation)
             await asyncio.gather(expect(a, "contactConnected"), expect(b, "contactConnected"))
             if scenario is not None:
-                await scenario(a, b)
+                state = await scenario(a, b)
+            else:
+                for sender, peer, to, marker in [(a, b, "Porto", "ola-A"), (b, a, "Lima", "ola-B")]:
+                    print("send", flush=True)
+                    reply = await sender.command("@" + to + " " + marker)
+                    if reply["type"] != "newChatItems":
+                        raise RuntimeError("unexpected send response")
+                    await expect(peer, "newChatItems", marker)
+                    print("directRcv OK", flush=True)
                 return
-            for sender, peer, to, marker in [(a, b, "Porto", "ola-A"), (b, a, "Lima", "ola-B")]:
-                print("send", flush=True)
-                reply = await sender.command("@" + to + " " + marker)
-                if reply["type"] != "newChatItems":
-                    raise RuntimeError("unexpected send response")
-                await expect(peer, "newChatItems", marker)
-                print("directRcv OK", flush=True)
+        if resume is not None:
+            await resume(client, state)
 
 
 if __name__ == "__main__":

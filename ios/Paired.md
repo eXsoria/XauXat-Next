@@ -1,5 +1,15 @@
 # XauXat 2.0 para duas pessoas
 
+## Comparar o código de segurança
+
+Abrir uma conversa ativa, tocar no nome e em **Verificar código de segurança**. O código decimal e o QR são lidos localmente. Comparar os números em pessoa ou por outro canal de confiança antes de escolher **Marcar como verificado**. Em alternativa, tocar em **Ler código** e usar a câmara, uma imagem selecionada ou o texto que o outro dispositivo partilhou. Um QR de convite nunca serve para verificar uma ligação. A verificação só altera a marca neste dispositivo.
+
+Após reiniciar, confirmar o escudo na ficha do contacto. **Ver código de segurança → Limpar verificação** remove a marca. A lista protegida e o histórico não recebem o código. A comparação termina ao trancar a conversa ou ao sair da sessão. As duas partes podem confirmar independentemente e sem rede. Bloquear ou apagar o contacto remove a marca.
+
+Os testes `ContactVerificationTests` e `QRPhotoSelectionTests` cobrem a apresentação por grupos, formatos inválidos, a separação de convites e códigos, a leitura de imagem e o estado protegido. Num iPhone, verificar ainda a leitura do QR de outro aparelho, a partilha pelo painel do sistema e a saída durante a câmara.
+
+## Conversas e convites
+
 O percurso **Conversas → Nova conversa** depende da ABI v3 do motor Rust e do gestor Tor embebido. Usa uma pasta própria em `Application Support/XauPaired`, uma identidade aleatória e um serviço Keychain separados da demonstração e do histórico local. O nome visível vem do contacto e não prova a sua identidade. Usar apenas texto de ensaio. Há até oito conversas ou convites em simultâneo por perfil. É o limite atual da ABI v3. Cada conversa tem pasta, chave e sessão próprias. Todas partilham a ligação Tor, sem partilhar o conteúdo nem os recibos.
 
 ## Antes de ligar
@@ -50,6 +60,27 @@ Para validar P04 e P05 (#18, #15), receber duas mensagens numa conversa e outra 
 Como na abertura do ChatView da 0.0.1 (revisão b69f3e3b), ao entrar com mensagens por ler o histórico inclui a primeira recebida por ler, mesmo antes da última página. A posição de leitura manual tem precedência enquanto a conversa estiver desbloqueada. Guarda apenas o identificador e o tipo da primeira linha visível, incluindo a direção se for uma mensagem. Perde-se ao trancar. O marcador de leitura no Keychain continua independente. A paginação da vista usa as linhas disponíveis na memória do motor e mantém o limite atual do histórico.
 
 Ensaiar com mais de 48 mensagens sintéticas. Tocar num resultado de pesquisa da primeira página, voltar à lista e reabrir a conversa. Confirmar que se vê o contexto da mensagem escolhida. Cancelar uma nova pesquisa sem escolher um resultado deve conservar a posição. Receber mais mensagens sem saltar para o fim, verificar o contador no botão de descida e tocar nesse botão. Confirmar que o fim visível limpa o contador. Os [testes da posição de leitura](HistoryTests/ConversationBookmarkTests.swift) cobrem páginas, direções, alterações ao histórico, geometria e bloqueio. Não simulam os gestos de um iPhone.
+
+## Enviar e ler mensagens temporárias
+
+Escrever uma mensagem de texto numa conversa direta. Manter **Enviar** premido e escolher **Mensagem temporária**. Com VoiceOver, usar a ação com o mesmo nome. Escolher **30 segundos**, **1 minuto**, **5 minutos** ou **Horário personalizado**. As rodas permitem escolher segundos, minutos, horas, dias, semanas e meses de 30 dias. A app conserva só a última duração personalizada em segundos nas preferências do dispositivo. Pode sugerir a duração anunciada pelo contacto se ainda não existir uma escolha local.
+
+A opção requer que o contacto tenha anunciado suporte. A 0.0.1 (370) permite mensagens temporárias por omissão. Um contacto antigo com suporte por confirmar precisa de enviar uma atualização do perfil. Uma recusa, uma resposta com citação ou uma edição impedem o envio com duração. Cancelar mantém o rascunho. Confirmar volta a verificar a conversa, a autorização e o texto antes de enfileirar o comando `timed`. A app nunca repete esse pedido como mensagem normal. Um toque normal em **Enviar** mantém o comportamento habitual e não ativa uma duração para a conversa.
+
+No dispositivo de envio, o prazo começa quando o motor aceita a mensagem localmente. A cópia recebida inicia o seu prazo na primeira leitura. A app pede `open_timed` depois de o balão estar pelo menos 600 ms na conversa visível, autorizada, em primeiro plano e fora da pesquisa. Para mensagens curtas tem de estar visível pelo menos metade do balão. Para as que excedem o ecrã, pelo menos metade da área da conversa. A receção, a lista e o marcador no Keychain não iniciam a contagem. Cada temporária recebida por abrir conta como uma não lida, mesmo quando se chega ao fim do histórico. O marcador das mensagens normais continua ancorado a uma linha sem prazo.
+
+O balão inclui o temporizador e a duração. Tocar nesse rodapé abre **Informação**, com o prazo de expiração quando conhecido, e **Apagar** quando for possível eliminar localmente. A prévia usa «Mensagem temporária». A lista, a ficha e o menu não recebem o corpo. Também não é possível pesquisar, editar, citar, copiar, partilhar, reagir ou marcar esse texto como eliminado para todos.
+
+O balão descarta o texto ao sair da área visível, abrir outra apresentação, trancar, mudar de perfil, passar a app para segundo plano ou atingir o prazo. O motor guarda o prazo absoluto. A sessão pede um novo histórico no primeiro vencimento, mesmo sem ligação ou com o contacto bloqueado. Se o sistema suspender a app, o motor aplica a expiração no acesso seguinte. Estas regras não impedem que o destinatário mantenha uma cópia externa.
+
+Para validar em dois dispositivos com texto de ensaio, confirmar os dois sentidos com a 370 e o Next.
+
+1. Deixar o destinatário na lista por mais de 30 segundos. Confirmar que a prévia continua oculta e a mensagem por ler. Abrir a conversa e confirmar que o texto desaparece no prazo contado a partir da leitura.
+2. Repetir com a mensagem fora do ecrã, pesquisa aberta, conversa arquivada e conversa trancada. Sair rapidamente antes dos 600 ms. Confirmar que o prazo só arranca depois de a mensagem estar à vista e a conversa autorizada.
+3. Após ler, sair e voltar a abrir antes do vencimento. Verificar que o prazo não reinicia. Bloquear o contacto e verificar a remoção sem rede. Confirmar que reabrir após o vencimento não recupera o conteúdo.
+4. Cancelar a escolha de duração, editar uma mensagem normal e responder a outra. Confirmar que o texto anterior e a fotografia continuam disponíveis. Ensaiar o seletor com VoiceOver, texto grande e teclado físico.
+
+Os [testes do modelo](HistoryTests/ConversationTimedTests.swift), [do marcador de leitura](HistoryTests/ConversationReadMarkerTests.swift) e [da interface compacta](HistoryTests/ConversationComposerTests.swift) cobrem a política de envio, o tratamento dos dados filtrados, a visibilidade, a perda de acesso e a disposição dos controlos.
 
 ## Editar mensagens de texto
 

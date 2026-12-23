@@ -1,11 +1,12 @@
 //! Blocking SMP worker API. An external lifecycle owner revokes the Tor
 //! gate without acquiring a worker lock. No public socket or plain SEND.
+pub use crate::smp::relay::provider::SenderClaim;
 use crate::{
     Dial, TorGate,
     block_cipher::ClientCipher,
     smp::{
         self, Request, Response,
-        queue::{Creation, Delivery, Recipient, Sender, Update},
+        queue::{Creation, Deletion, Delivery, Recipient, Sender, Update},
         relay::provider::{Pending, Route, Transfer},
     },
     tls::SmpConnection,
@@ -72,6 +73,40 @@ impl Worker {
         let creation = Creation::new(c.session(), password)?;
         let bytes = exchange(&mut c, creation.request())?;
         Ok(creation.accept(c.session(), &one(&c, &bytes)?)?)
+    }
+    /// Only after saving the user's decision to abandon the local queue.
+    /// AUTH, a terminal notification and loss of the reply are not an OK.
+    /// Retain the durable cancellation until the caller can reconcile it.
+    pub fn delete_queue(&self, router: &Router, deletion: Deletion) -> Result<()> {
+        if router.fingerprint != deletion.fingerprint() {
+            return Err(Failure::Invalid);
+        }
+        let mut c = self.dial(router)?;
+        let request = deletion.request(c.session())?;
+        let bytes = exchange(&mut c, &request)?;
+        let response = one(&c, &bytes)?;
+        if !response.matches(&request) {
+            return Err(Failure::Invalid);
+        }
+        match response.event() {
+            smp::Event::Ok => Ok(()),
+            smp::Event::Rejected => Err(Failure::Rejected),
+            _ => Err(Failure::Invalid),
+        }
+    }
+    /// One SUB exchange on a disposable empty queue. The laboratory
+    /// cannot consume or acknowledge an unexpected delivery here.
+    #[cfg(feature = "onion-lab")]
+    pub fn lab_subscription(
+        &self,
+        router: &Router,
+        mut queue: Recipient,
+    ) -> Result<smp::LabSubscription> {
+        let mut c = self.dial(router)?;
+        queue.subscribe(c.session())?;
+        let request = queue.pending().ok_or(Failure::Invalid)?;
+        let bytes = exchange(&mut c, request)?;
+        Ok(c.session().lab_subscription_reply(request, &bytes)?)
     }
     pub fn subscribe(&self, router: &Router, mut queue: Recipient) -> Result<Inbox> {
         let mut c = self.dial(router)?;
@@ -243,7 +278,22 @@ impl Outbox {
     }
     /// Persist the sender before the first SKEY. Never regenerate credentials on retry.
     pub fn secure(&mut self, sender: &Sender) -> Result<()> {
-        self.transmit(|route, s| route.secure(s, sender))
+        match self.claim_sender(sender)? {
+            SenderClaim::Secured => Ok(()),
+            SenderClaim::Denied => Err(Failure::Rejected),
+        }
+    }
+    /// Like secure, but distinguish a definitive AUTH on a one-use queue
+    /// from a transport or proxy error that leaves the claim unresolved.
+    pub fn claim_sender(&mut self, sender: &Sender) -> Result<SenderClaim> {
+        let mut c = self.connection.take().ok_or(Failure::Disconnected)?;
+        let transfer = self.route.secure(c.session(), sender)?;
+        let bytes = exchange(&mut c, transfer.request())?;
+        let claim = transfer.finish_claim(c.session(), &one(&c, &bytes)?)?;
+        if claim == SenderClaim::Secured {
+            self.connection = Some(c);
+        }
+        Ok(claim)
     }
     pub fn confirmation(&mut self, sender: &Sender, agent: &[u8]) -> Result<()> {
         let envelope = sender.seal_confirmation(agent)?;

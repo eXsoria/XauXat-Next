@@ -1,9 +1,39 @@
 //! Single-writer contact checkpoints. Every change reloads the committed
 //! image into a disposable stage. No network bytes escape a failed change.
 mod changes;
+mod clear;
+#[cfg(feature = "direct")]
+pub(crate) use clear::ContactSelection;
+pub use clear::{DeleteSelection, HistorySelection, HistorySnapshot};
+mod alias;
+#[cfg(test)]
+mod clear_tests;
+#[cfg(test)]
+mod delete_chat_tests;
+#[cfg(all(test, feature = "direct"))]
+mod delete_contact_tests;
+mod deletions;
 #[cfg(test)]
 mod edit_tests;
+#[cfg(test)]
+mod erase_tests;
+mod groups;
+pub use groups::{GroupConsent, GroupInvitation, GroupOffer, InvitationStatus};
+mod local;
+mod names;
+pub use names::NameChange;
 mod pairing;
+#[cfg(test)]
+mod reaction_tests;
+mod reactions;
+mod replies;
+mod timed;
+pub use timed::{Opened, Timed};
+#[cfg(test)]
+mod reply_tests;
+mod verification;
+pub use reactions::ReactionState;
+pub use replies::Quote;
 #[cfg(test)]
 mod profile_tests;
 mod publishing;
@@ -17,10 +47,15 @@ use crate::{
     history::HistoryCipher,
     private_session::Session,
 };
+use local::{HistoryPeer, LocalHistory};
 use pairing::Stored;
 pub use pairing::{JoinRequest, Phase};
 use sha2::{Digest, Sha256};
-use std::{cell::RefCell, path::Path, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    path::Path,
+    rc::Rc,
+};
 use zeroize::Zeroizing;
 type Secret = Zeroizing<Vec<u8>>;
 type Buffer = Rc<RefCell<Secret>>;
@@ -28,9 +63,29 @@ const LEGACY: &[u8] = b"XDC7";
 const MAGIC: &[u8] = b"XDC1";
 const SIZE: usize = 15985;
 const MAX_PENDING: usize = 8;
-const MAX_SEEN: usize = delivery::LIMIT * 2;
-const RESERVED: usize = 180_000;
-pub(crate) const EDIT_BYTES: usize = 256 * 1024;
+// Incoming messages, receipts, edit markers and profile updates share
+// this append-only table. Allow controls in addition to two full tables.
+const MAX_SEEN: usize = delivery::LIMIT * 16;
+const _: () = assert!(MAX_SEEN <= u16::MAX as usize);
+// Session, queue credentials, eight pending packets, confirmation and
+// photo. Each outgoing reference costs 56 bytes. Each received digest
+// can also require a 16-byte profile event identifier.
+const RESERVED: usize = 192 * 1024
+    + delivery::LIMIT * 56
+    + MAX_SEEN * (32 + 16)
+    + alias::MAX_BYTES
+    + 4
+    + verification::MAX_BYTES;
+const ROW_METADATA: usize = changes::MAX_BYTES
+    + replies::MAX_BYTES
+    + reactions::MAX_BYTES
+    + clear::MAX_BYTES
+    + names::MAX_BYTES
+    + timed::MAX_BYTES
+    + groups::MAX_BYTES
+    + 2
+    + 6;
+pub(crate) const CONTACT_METADATA: usize = RESERVED + ROW_METADATA;
 #[derive(Debug, PartialEq, Eq)]
 pub enum Failure {
     Unavailable,
@@ -52,8 +107,16 @@ impl From<delivery::Error> for Failure {
 }
 pub struct Row {
     pub id: MessageId,
+    pub marked_deleted: bool,
+    pub delete_pending: bool,
     pub state: Option<State>,
     pub text: String,
+    pub created_at: Option<u64>,
+    pub timed: Option<Timed>,
+    pub quote: Option<Quote>,
+    pub reactions: Vec<ReactionState>,
+    pub can_react: bool,
+    pub reaction_pending: bool,
     pub edited: bool,
     pub edit_pending: bool,
     pub previous_truncated: bool,
@@ -64,20 +127,31 @@ pub struct Row {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Pending {
     Control,
+    Invitation(MessageId),
+    Delete(MessageId),
     Text(MessageId),
     Edit(MessageId),
+    Reaction(bool, MessageId),
 }
 struct Packet {
     kind: Pending,
     bytes: Vec<u8>,
 }
-struct StateData {
-    peer: Contact,
+// Only the live variant can contain a session or make network progress.
+// The blocked variant has the peer's public profile in place of a Contact.
+struct StateData<P = Contact> {
+    peer: P,
     pending: Vec<Packet>,
     sent: Vec<(MessageId, Reference)>,
     seen: Vec<[u8; 32]>,
     profiles: Vec<MessageId>,
+    groups: groups::Journal,
+    names: names::Changes,
     changes: changes::Changes,
+    replies: replies::References,
+    reactions: reactions::Reactions,
+    cleared: clear::Cleared,
+    timers: timed::Timers,
 }
 // Keep the build 371 edit markers. They are scoped to this contact
 // and stored inside the encrypted checkpoint alongside packet digests.
@@ -91,6 +165,12 @@ fn marker(domain: &[u8], id: MessageId, body: &str) -> [u8; 32] {
 }
 fn edited(id: MessageId) -> [u8; 32] {
     marker(b"edited/v1/", id, "")
+}
+fn edit_event(id: MessageId) -> [u8; 32] {
+    marker(b"x.msg.update/v1/", id, "")
+}
+fn unsupported_duration(id: MessageId) -> [u8; 32] {
+    marker(b"unsupported-duration/v1/", id, "")
 }
 fn original(id: MessageId, body: &str) -> [u8; 32] {
     marker(b"original/v1/", id, body)
@@ -128,7 +208,7 @@ impl StateData {
         }
         let mut out = Zeroizing::new(Vec::with_capacity(
             6000 + self.pending.len() * (SIZE + 17)
-                + self.changes.size()
+                + self.metadata_size()
                 + self.sent.len() * 56
                 + self.seen.len() * 32
                 + self.profiles.len() * 16
@@ -167,6 +247,14 @@ impl StateData {
             }
             match p.kind {
                 Pending::Control => out.push(0),
+                Pending::Invitation(id) => {
+                    out.push(6);
+                    out.extend(id.0);
+                }
+                Pending::Delete(id) => {
+                    out.push(5);
+                    out.extend(id.0);
+                }
                 Pending::Text(id) => {
                     out.push(1);
                     out.extend(id.0);
@@ -175,11 +263,21 @@ impl StateData {
                     out.push(2);
                     out.extend(id.0);
                 }
+                Pending::Reaction(outgoing, id) => {
+                    out.push(if outgoing { 4 } else { 3 });
+                    out.extend(id.0);
+                }
             }
             out.extend(&p.bytes)
         }
         self.changes.save(&mut out)?;
-        pairing::put_profile(&mut out, self.peer.profile.image.as_ref(), &self.profiles)?;
+        self.replies.save(&mut out)?;
+        self.reactions.save(&mut out)?;
+        self.cleared.save(&mut out)?;
+        self.timers.save(&mut out)?;
+        self.names.save(&mut out)?;
+        self.groups.save(&mut out, &self.pending)?;
+        pairing::put_profile(&mut out, &self.peer.profile, &self.profiles)?;
         Ok(out)
     }
     fn read(bytes: &[u8]) -> Result<Self> {
@@ -194,7 +292,7 @@ impl StateData {
         let session = Session::restore(&mut d).map_err(|_| Failure::Invalid)?;
         let sent_reference = reference(&mut d)?;
         let received = reference(&mut d)?;
-        let len = count(&mut d, 128)?;
+        let len = count(&mut d, chat::profile::DIRECT_NAME_BYTES)?;
         let name = std::str::from_utf8(d.split_off(..len).ok_or(Failure::Invalid)?)
             .map_err(|_| Failure::Invalid)?
             .to_string();
@@ -213,14 +311,24 @@ impl StateData {
                 [0] => Pending::Control,
                 [1] => Pending::Text(MessageId(take(&mut d)?)),
                 [2] => Pending::Edit(MessageId(take(&mut d)?)),
+                [3] => Pending::Reaction(false, MessageId(take(&mut d)?)),
+                [4] => Pending::Reaction(true, MessageId(take(&mut d)?)),
+                [5] => Pending::Delete(MessageId(take(&mut d)?)),
+                [6] => Pending::Invitation(MessageId(take(&mut d)?)),
                 _ => return Err(Failure::Invalid),
             };
             let bytes = d.split_off(..SIZE).ok_or(Failure::Invalid)?.to_vec();
             pending.push(Packet { kind, bytes })
         }
         let changes = changes::Changes::read(&mut d)?;
-        let (image, profiles) = pairing::read_profile(&mut d, seen.len())?;
-        if !d.is_empty() {
+        let replies = replies::References::read(&mut d)?;
+        let reactions = reactions::Reactions::read(&mut d)?;
+        let cleared = clear::Cleared::read(&mut d)?;
+        let timers = timed::Timers::read(&mut d)?;
+        let names = names::Changes::read(&mut d, &name)?;
+        let groups = groups::Journal::read(&mut d, &pending, sent_reference)?;
+        let (profile, profiles) = pairing::read_profile(&mut d, seen.len(), name)?;
+        if !d.is_empty() || !names.recorded_in(&profiles) {
             return Err(Failure::Invalid);
         }
         Ok(Self {
@@ -229,37 +337,34 @@ impl StateData {
                 session,
                 sent: sent_reference,
                 received,
-                profile: chat::profile::PeerProfile { name, image },
+                profile,
             },
             sent,
             seen,
             profiles,
+            groups,
+            names,
             pending,
             changes,
+            replies,
+            reactions,
+            cleared,
+            timers,
         })
     }
 }
 
 impl Stored {
     fn save_for_ledger(mut self, ledger_bytes: usize) -> Result<Secret> {
-        // Keep the 373 ledger limit. The reserve fits all packet hashes
-        // and profile IDs, or a full photo with up to 256 profile changes.
-        let versions = self.active().map_or(0, |s| s.changes.size());
-        if ledger_bytes > delivery::MAX_SNAPSHOT_BYTES - RESERVED || versions > EDIT_BYTES {
+        // Session and replay data have a separate allowance. Filling the
+        // ledger can no longer consume space needed to commit a receipt.
+        let metadata = self.local().map_or(0, |s| s.metadata_size());
+        if ledger_bytes > delivery::MAX_SNAPSHOT_BYTES || metadata > ROW_METADATA {
             return Err(Failure::Full);
         }
-        // Only edit history receives this extra space. The allowance for
-        // pending packets, replay markers and the profile stays unchanged.
-        let available = delivery::MAX_SNAPSHOT_BYTES - ledger_bytes - 4 + versions;
-        let mut bytes = self.save()?;
-        if bytes.len() > available {
-            // Only the optional image can be omitted. Never trade away an
-            // acknowledgement, text row or replay marker to save a photo.
-            self.active()?.peer.profile.image = None;
-            bytes = self.save()?;
-            if bytes.len() > available {
-                return Err(Failure::Full);
-            }
+        let bytes = self.save()?;
+        if bytes.len() + 4 > RESERVED + metadata {
+            return Err(Failure::Full);
         }
         Ok(bytes)
     }
@@ -270,12 +375,13 @@ impl Stored {
 struct Combined {
     cipher: HistoryCipher,
     state: Buffer,
+    capture: Rc<Cell<clear::Capture>>,
 }
 fn context(scope: &[u8]) -> Vec<u8> {
     [b"contact/v1/".as_slice(), scope].concat()
 }
 impl Protection for Combined {
-    const MAX_CHECKPOINT: usize = delivery::files::MAX_SEALED + EDIT_BYTES;
+    const MAX_CHECKPOINT: usize = delivery::files::MAX_SEALED + CONTACT_METADATA;
 
     fn seal(
         &mut self,
@@ -287,7 +393,14 @@ impl Protection for Combined {
         plain.extend((state.len() as u32).to_be_bytes());
         plain.extend_from_slice(&state);
         plain.extend(ledger);
-        self.cipher.seal(&context(scope), &plain)
+        let sealed = self.cipher.seal(&context(scope), &plain)?;
+        // Expiry can commit after load, before comparing a selection. Bind
+        // the transaction to the new envelope, never to the removed rows.
+        if matches!(self.capture.take(), clear::Capture::Loaded(_)) {
+            self.capture
+                .set(clear::Capture::Loaded(HistorySelection::of(&sealed)));
+        }
+        Ok(sealed)
     }
     fn open(
         &mut self,
@@ -299,6 +412,10 @@ impl Protection for Combined {
         let n = u32::from_be_bytes(take(&mut d).map_err(|_| ProtectionFailure)?) as usize;
         let stage = d.split_off(..n).ok_or(ProtectionFailure)?;
         *self.state.borrow_mut() = Zeroizing::new(stage.to_vec());
+        if matches!(self.capture.take(), clear::Capture::Requested) {
+            self.capture
+                .set(clear::Capture::Loaded(HistorySelection::of(bytes)));
+        }
         Ok(d.to_vec())
     }
 }
@@ -313,10 +430,23 @@ impl Checkpoint for Scratch {
     }
 }
 pub struct Thread {
+    scope: Scope,
     file: FileCheckpoint<Combined>,
     state: Buffer,
+    capture: Rc<Cell<clear::Capture>>,
+}
+fn copy_scope(scope: &Scope) -> Scope {
+    Scope {
+        environment: scope.environment,
+        profile: scope.profile,
+        conversation: scope.conversation,
+    }
 }
 impl Thread {
+    fn identity(&self) -> Scope {
+        copy_scope(&self.scope)
+    }
+
     pub fn create(
         path: &Path,
         scope: Scope,
@@ -329,7 +459,13 @@ impl Thread {
             pending: vec![],
             seen: vec![],
             profiles: vec![],
+            groups: Default::default(),
+            names: Default::default(),
             changes: changes::Changes::default(),
+            replies: replies::References::default(),
+            reactions: reactions::Reactions::default(),
+            cleared: Default::default(),
+            timers: timed::Timers::default(),
         };
         let saved = data.save();
         *slot = Some(data.peer);
@@ -342,12 +478,14 @@ impl Thread {
 
     fn initialize(path: &Path, scope: Scope, cipher: HistoryCipher, saved: Secret) -> Result<Self> {
         let state = Rc::new(RefCell::new(saved));
+        let capture = Rc::new(Cell::default());
         let file = match FileCheckpoint::create(
             path,
-            scope,
+            copy_scope(&scope),
             Combined {
                 cipher: cipher.for_contact(),
                 state: state.clone(),
+                capture: capture.clone(),
             },
         ) {
             Ok(file) => file,
@@ -356,20 +494,32 @@ impl Thread {
             }
             Err(_) => return Err(Failure::Unavailable),
         };
-        Ok(Self { file, state })
+        Ok(Self {
+            scope,
+            file,
+            state,
+            capture,
+        })
     }
     pub fn reopen(path: &Path, scope: Scope, cipher: HistoryCipher) -> Result<Self> {
         let state = Rc::new(RefCell::new(Zeroizing::new(vec![])));
+        let capture = Rc::new(Cell::default());
         let file = FileCheckpoint::existing(
             path,
-            scope,
+            copy_scope(&scope),
             Combined {
                 cipher: cipher.for_contact(),
                 state: state.clone(),
+                capture: capture.clone(),
             },
         )
         .map_err(|_| Failure::Unavailable)?;
-        let mut thread = Self { file, state };
+        let mut thread = Self {
+            scope,
+            file,
+            state,
+            capture,
+        };
         thread.transaction(false, |_, _| Ok(()))?;
         Ok(thread)
     }
@@ -393,25 +543,59 @@ impl Thread {
         let buffer = Rc::new(RefCell::new(Zeroizing::new(bytes)));
         let mut ledger = Ledger::open(Scratch(buffer.clone()))?;
         let mut state = Stored::read(&self.state.borrow())?;
+        // Expire before ANY operation, including a reopen or a checkpoint
+        // read. A read-only callback may take fields out of its disposable
+        // stage. Never write those incidental changes or return uncommitted
+        // history if retiring the expired rows failed.
+        if let Ok(local) = state.local()
+            && local.expire(&mut ledger, changes::now())?
+        {
+            self.commit(state, &buffer)?;
+            state = Stored::read(&self.state.borrow())?;
+        }
         let result = op(&mut state, &mut ledger)?;
         if write {
-            *self.state.borrow_mut() = state.save_for_ledger(buffer.borrow().len())?;
-            self.file.replace(&buffer.borrow()).map_err(|e| match e {
-                WriteFailure::Indeterminate => Failure::Indeterminate,
-                WriteFailure::Unchanged => Failure::Unavailable,
-            })?;
+            // Reappearance is part of the very first commit with a new
+            // body, even if it is erased before the UI reads another view.
+            if let Ok(active) = state.active()
+                && active.cleared.chat_deleted
+                && ledger.history()?.next().is_some()
+            {
+                active.cleared.chat_deleted = false;
+            }
+            self.commit(state, &buffer)?;
         }
         Ok(result)
     }
-    pub fn history(&mut self) -> Result<Vec<Row>> {
-        self.run(false, |s, l| Ok(l.history()?.map(|m| s.row(m)).collect()))
+
+    fn commit(&mut self, state: Stored, buffer: &Buffer) -> Result<()> {
+        *self.state.borrow_mut() = state.save_for_ledger(buffer.borrow().len())?;
+        self.file.replace(&buffer.borrow()).map_err(|e| match e {
+            WriteFailure::Indeterminate => Failure::Indeterminate,
+            WriteFailure::Unchanged => Failure::Unavailable,
+        })
     }
+    pub fn history(&mut self) -> Result<Vec<Row>> {
+        self.transaction(false, |s, l| s.local()?.rows(l))
+    }
+    /// Local erasure. Never ask a peer to change or remove their copy.
+    /// A sealed pending frame cannot simply be dropped from the agent chain.
+    pub fn erase(&mut self, id: MessageId, outgoing: bool, expected: &str) -> Result<()> {
+        self.erase_local(id, outgoing, Some(expected))
+    }
+    fn erase_local(&mut self, id: MessageId, outgoing: bool, expected: Option<&str>) -> Result<()> {
+        self.transaction(true, |s, l| s.local()?.erase(l, id, outgoing, expected))
+    }
+
     pub fn enqueue(&mut self, text: &str) -> Result<MessageId> {
         self.run(true, |s, l| {
             let id = chat::enqueue(l, text).map_err(|e| match e {
                 chat::ChatError::Storage(delivery::Error::Full) => Failure::Full,
                 _ => Failure::Invalid,
             })?;
+            if s.cleared.contains(id) {
+                return Err(Failure::Invalid);
+            }
             s.changes.created(id);
             Ok(id)
         })
@@ -436,13 +620,8 @@ impl Thread {
         let Some(id) = id else { return Ok(None) };
         self.run(true, |s, l| {
             let d = chat::prepare(l, id).map_err(|_| Failure::Invalid)?;
-            let (r, bytes) = s.peer.text(&d).map_err(|_| Failure::Rejected)?;
-            s.sent.push((id, r));
-            s.pending.push(Packet {
-                kind: Pending::Text(id),
-                bytes: bytes.clone(),
-            });
-            Ok(Some(bytes))
+            s.stage_text(id, d)?;
+            Ok(s.pending.last().map(|p| p.bytes.clone()))
         })
     }
     /// Call only after a correlated, authenticated destination OK via relay.
@@ -463,26 +642,108 @@ impl Thread {
     }
     /// Only an Ok result permits an SMP ACK. False is durable redelivery.
     pub fn receive(&mut self, packet: &[u8]) -> Result<bool> {
+        self.receive_at(packet, changes::now())
+    }
+    pub(crate) fn receive_at(&mut self, packet: &[u8], broker_time: u64) -> Result<bool> {
+        self.receive_routed(packet, broker_time, None)
+    }
+    /// Pass the trusted directory used for this profile on connections
+    /// that can receive group invitations. Only Ok permits a broker ACK.
+    pub fn receive_with_routers(
+        &mut self,
+        packet: &[u8],
+        known: &[super::KnownRouter<'_>],
+    ) -> Result<bool> {
+        self.receive_routed(packet, changes::now(), Some(known))
+    }
+
+    pub(crate) fn receive_routed(
+        &mut self,
+        packet: &[u8],
+        broker_time: u64,
+        known: Option<&[super::KnownRouter<'_>]>,
+    ) -> Result<bool> {
         if packet.len() != SIZE {
             return Err(Failure::Rejected);
         }
         let hash: [u8; 32] = Sha256::digest(packet).into();
+        let scope = self.identity();
         self.transaction(true, |stored, l| {
+            let named = stored.named_for_groups();
             let s = stored.active()?;
-            if s.seen.contains(&hash) {
+            if s.seen.contains(&hash) || s.reactions.seen(&hash) {
                 return Ok(false);
             }
             let incoming = s.peer.receive(packet).map_err(|_| Failure::Rejected)?;
+            let is_reaction = matches!(incoming.content, agent::Content::Reaction(_));
             match incoming.content {
+                agent::Content::GroupInvitation(body) => {
+                    if named {
+                        s.receive_invitation(
+                            &scope,
+                            body.0,
+                            known
+                                .filter(|routers| !routers.is_empty())
+                                .ok_or(Failure::Stale)?,
+                            incoming.reference,
+                            l,
+                        )?;
+                    }
+                }
+                agent::Content::UnsupportedDuration(event) => {
+                    // This authenticated, in-order frame can be ACKed after
+                    // commit. Never claim delivery or accept a later retry
+                    // of the event as non-expiring text.
+                    let key = unsupported_duration(event);
+                    if !s.groups.claimed(event)
+                        && !s.seen.contains(&key)
+                        && !l.incoming()?.contains(&event)
+                    {
+                        s.seen.push(key);
+                    }
+                }
+                agent::Content::Text(t)
+                    if s.groups.claimed(t.id())
+                        || s.seen.contains(&unsupported_duration(t.id())) => {}
                 agent::Content::Text(t) => {
-                    if s.seen.contains(&edited(t.id())) {
+                    let erased = s.cleared.received(t.id())
+                        || (l.incoming()?.contains(&t.id())
+                            && !l.history()?.any(|m| m.state.is_none() && m.id == t.id()));
+                    if erased || s.marked(false, t.id()) {
+                        // Consume a retry in a fresh authenticated frame without
+                        // resurrecting locally erased text or stalling the chain.
+                    } else if s.seen.contains(&edited(t.id())) {
                         // A retry can carry the original chat event in a new
                         // authenticated frame. Never roll the edited row back.
                         if !s.seen.contains(&original(t.id(), t.text())) {
                             return Err(Failure::Rejected);
                         }
-                    } else {
-                        l.receive_text(t.id(), t.text())?;
+                    } else if l.receive_text(t.id(), t.text())? {
+                        // The authenticated per-item request must survive even
+                        // on an upgraded contact whose profile predates T1.
+                        // A retry can never restart or remove the timer.
+                        if let Some(ttl) = t.ttl() {
+                            s.timers.received(t.id(), ttl);
+                        }
+                        let verified = if let Some(q) = &t.quote {
+                            t.ttl().is_none()
+                                && s.timers.get(q.outgoing, q.id).is_none()
+                                && !s.marked(q.outgoing, q.id)
+                                && (q.outgoing || q.id != t.id())
+                                && l.history()?.any(|m| {
+                                    m.id == q.id
+                                        && m.state.is_some() == q.outgoing
+                                        && (m.text == q.text || s.changes.contains_previous(q))
+                                })
+                        } else {
+                            false
+                        };
+                        s.replies.received(&t, verified, broker_time);
+                        if t.ttl().is_some() {
+                            s.reactions.erase(false, t.id());
+                        } else {
+                            s.reactions.received_text(&t);
+                        }
                     }
                     let bytes = s
                         .peer
@@ -496,29 +757,51 @@ impl Thread {
                 agent::Content::Edit { event, replacement } => {
                     // Track the chat event as well as the exact packet. A peer
                     // retry in a new agent frame must not undo a later edit.
-                    let event_marker = marker(b"x.msg.update/v1/", event, "");
-                    if !s.seen.contains(&event_marker) && !l.incoming()?.contains(&event) {
+                    let event_marker = edit_event(event);
+                    if !s.groups.claimed(event)
+                        && !s.seen.contains(&event_marker)
+                        && !s.cleared.received(event)
+                        && !s.seen.contains(&unsupported_duration(event))
+                        && !l.incoming()?.contains(&event)
+                    {
                         let target = replacement.id();
+                        let timed = s.timers.get(false, target).is_some();
                         let flag = edited(target);
-                        if let Some(row) =
-                            l.history()?.find(|r| r.state.is_none() && r.id == target)
+                        // An edit may repeat a TTL, but cannot create or
+                        // reset one. Never copy timed bodies into versions.
+                        let previous = l.history()?.find(|r| r.state.is_none() && r.id == target);
+                        if !s.marked(false, target)
+                            && (replacement.ttl().is_none() || timed)
+                            && let Some(row) = previous
                             && row.text != replacement.text()
                         {
                             if !s.seen.contains(&flag) {
                                 s.seen.extend([flag, original(target, row.text)]);
-                            } else {
+                            } else if !timed {
                                 s.changes.already_edited(target);
                             }
-                            s.changes.remember(false, target, row.text);
+                            if !timed {
+                                s.changes.remember(false, target, row.text);
+                            }
+                            l.edit_received_text(target, replacement.text())?;
                         }
-                        l.edit_received_text(target, replacement.text())?;
                         s.seen.push(event_marker);
                     }
                     // No delivery receipt for edits. Advance the authenticated
                     // chain even for an unknown or outgoing-only target.
                 }
+                agent::Content::Delete { event, target } => {
+                    s.received_delete(l, event, target, broker_time)?;
+                }
                 agent::Content::Receipts(list) => {
                     for r in list {
+                        if let Some(id) = s.groups.delivered(r) {
+                            s.pending.retain(|p| p.kind != Pending::Invitation(id));
+                            continue;
+                        }
+                        if s.cleared.acknowledges(r) {
+                            continue;
+                        }
                         let id = s
                             .sent
                             .iter()
@@ -529,18 +812,39 @@ impl Thread {
                         s.pending.retain(|p| p.kind != Pending::Text(id));
                     }
                 }
-                agent::Content::Profile { event, image } => {
+                agent::Content::Reaction(r) => s.received_reaction(l, r, hash)?,
+                agent::Content::Profile {
+                    event,
+                    name,
+                    image,
+                    allow_reactions,
+                    timed,
+                } => {
                     // A retry in another envelope must not restore an old
-                    // photo. A full profile without an image removes it.
-                    if !s.profiles.contains(&event) && !l.incoming()?.contains(&event) {
+                    // name or photo. The local alias and publication policy
+                    // belong to this device and never come from the peer.
+                    if !s.groups.claimed(event)
+                        && !s.profiles.contains(&event)
+                        && !s.cleared.received(event)
+                        && !l.incoming()?.contains(&event)
+                    {
+                        if s.peer.profile.name != name {
+                            let previous = std::mem::replace(&mut s.peer.profile.name, name);
+                            s.names
+                                .record(event, previous, broker_time, l.history()?.len());
+                        }
                         s.peer.profile.image = image;
+                        s.peer.profile.allow_reactions = allow_reactions;
+                        s.peer.profile.timed = timed;
                         s.profiles.push(event);
                     }
                 }
                 agent::Content::Control => {}
                 agent::Content::Hello => return Err(Failure::Rejected),
             }
-            s.seen.push(hash);
+            if !is_reaction {
+                s.seen.push(hash);
+            }
             // The first authenticated reply proves receipt of our confirmation,
             // even when a relay OK was lost or has yet to arrive.
             stored.confirmation = None;

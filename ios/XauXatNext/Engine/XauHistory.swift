@@ -5,6 +5,10 @@ import UIKit
 /// own message strings on lock, logout and profile changes.
 @MainActor
 final class XauHistory: NSObject {
+    // Both direct snapshots and the v2 bridge read the same two bounded
+    // XDL tables. A snapshot can include all the rows in both directions.
+    nonisolated static let rowsPerDirection = 1_024
+    nonisolated static let maximumRows = 2 * rowsPerDirection
     enum State: UInt8, Sendable {
         case received = 0, queued, sending, uncertain, rejected, accepted, delivered, read
     }
@@ -25,6 +29,7 @@ final class XauHistory: NSObject {
         var markedDeleted = false
         var deletePending = false
         var disconnected = false
+        var timed: ConversationTimed?
     }
 
     enum Failure: Error, Equatable {
@@ -196,7 +201,7 @@ private actor HistoryWorker {
 
     private func read(_ handle: Int64, token: HistoryAccess) throws -> [XauHistory.Message] {
         let count = xau_v2_count(handle)
-        guard (0...512).contains(count) else { throw Failure(code: count) }
+        guard (0...Int64(XauHistory.maximumRows)).contains(count) else { throw Failure(code: count) }
         var rows: [XauHistory.Message] = []
         var bytes = [UInt8](repeating: 0, count: Int(XAU_V2_ROW_CAPACITY))
         defer { bytes.withUnsafeMutableBufferPointer { $0.update(repeating: 0) } }

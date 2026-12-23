@@ -12,6 +12,8 @@ struct XauConversationComposer: View {
     var cancelEdit: () -> Void = {}
     var reply: String?
     var cancelReply: () -> Void = {}
+    var timed: (() -> Void)?
+    var covering: (Bool) -> Void = { _ in }
     @Environment(\.colorScheme) private var scheme
     @State private var attaching = false
 
@@ -41,6 +43,8 @@ struct XauConversationComposer: View {
             controls
         }
         .background(.regularMaterial)
+        .onChange(of: attaching) { covering($0) }
+        .onDisappear { if attaching { covering(false) } }
     }
 
     private var controls: some View {
@@ -204,7 +208,15 @@ struct XauConversationComposer: View {
         }
     }
 
-    private var sendButton: some View {
+    @ViewBuilder private var sendButton: some View {
+        if original == nil, reply == nil, let timed {
+            sendControl.accessibilityAction(named: Text("Mensagem temporária")) { timed() }
+        } else {
+            sendControl
+        }
+    }
+
+    private var sendControl: some View {
         Button(action: submit) {
             Image(systemName: original == nil ? "arrow.up.circle.fill" : "checkmark.circle.fill")
                 .resizable().frame(width: 29, height: 29)
@@ -219,8 +231,11 @@ struct XauConversationComposer: View {
                 Button(action: unavailable) {
                     Label("Enviar mensagem em direto", systemImage: "bolt.fill")
                 }
-                Button(action: unavailable) {
-                    Label("Mensagem temporária", systemImage: "stopwatch")
+                if reply == nil, let timed {
+                    Button(action: timed) {
+                        Label("Mensagem temporária", systemImage: "stopwatch")
+                    }
+                    .accessibilityIdentifier("composer.timed")
                 }
             }
         }

@@ -10,6 +10,7 @@ import socket
 import struct
 import subprocess
 import sys
+import time
 import traceback
 from urllib.parse import urlsplit, parse_qs
 import zlib
@@ -47,6 +48,43 @@ async def set_profile(peer, image):
     assert result["type"] == "userProfileUpdated" and result["toProfile"].get("image") == image
 
 
+def connection_code(device):
+    size = device.call("security_code")
+    assert 0 < size <= 93
+    return bytes(device.buffer[:size]).decode("ascii")
+
+
+async def exercise_verification(peer, device, target):
+    """Compare live endpoints without printing or exporting either code."""
+    reply = await peer.command(f"/_get code @{target}")
+    expected = reply["connectionCode"]
+    actual = connection_code(device)
+    assert expected == actual
+    assert "verified" not in device.call("snapshot")
+    wrong = ("1" if expected[0] == "0" else "0") + expected[1:]
+    device.call("verify", code=wrong, expect=-10)
+    assert "verified" not in device.call("snapshot")
+    device.call("verify", code=expected.replace(" ", ""), expect=0)
+    result = await peer.command(f"/_verify code @{target} {actual}")
+    assert result["verified"] is True and result["expectedCode"] == actual
+    device.close()
+    device.open()
+    assert device.call("snapshot")["verified"] is True
+    assert connection_code(device) == expected
+
+
+async def finish_verification(peer, device, target):
+    current = (await peer.command(f"/_get code @{target}"))["connectionCode"]
+    assert current == connection_code(device)
+    assert device.call("snapshot")["verified"] is True
+    device.call("unverify", code=current, expect=0)
+    device.close()
+    device.open()
+    assert "verified" not in device.call("snapshot")
+    assert connection_code(device) == current
+    print("Both clients compared the same code across updates and restart, local mark cleared")
+
+
 async def exercise_photos(peer, device, target, original, upgrade):
     """Keep the contact, its key and its history across an actual engine upgrade."""
     before = device.call("snapshot")
@@ -57,8 +95,9 @@ async def exercise_photos(peer, device, target, original, upgrade):
         device.dll = load(upgrade)
         # Older builds did not persist creation times or earlier versions.
         # The upgrade must not manufacture a new editing window for old text.
-        before["rows"] = [dict(edited=False, edit_pending=False, editable_until=None,
-                               previous_truncated=False, previous=[], **row)
+        before["rows"] = [dict(edited=False, edit_pending=False, editable_until=None, created_at=None, quote=None,
+                               previous_truncated=False, previous=[], reactions=[], can_react=True,
+                               reaction_pending=False, marked_deleted=False, delete_pending=False, **row)
                           for row in before["rows"]]
     device.open()
 
@@ -86,8 +125,15 @@ async def exercise_photos(peer, device, target, original, upgrade):
         cmd = f"/_set prefs @{target} "
         reply = await peer.command(cmd + '{"reactions":{"allow":"no"}}')
         assert reply["type"] == "contactPrefsUpdated"
+        for row in before["rows"]:
+            row["can_react"] = False
         receive_photo(original)
+        row = next(r for r in before["rows"] if r["state"] == 0)
+        device.call("react", direction="received", id=row["id"], expected=row["text"],
+                    emoji="👍", action="add", expect=-1)
         assert (await peer.command(cmd + "{}"))["type"] == "contactPrefsUpdated"
+        for row in before["rows"]:
+            row["can_react"] = True
         print("373 history reopened, existing contact photo restored by direct profile refresh")
     replacement = large_image(61)
     assert replacement != original
@@ -100,19 +146,51 @@ async def exercise_photos(peer, device, target, original, upgrade):
 
 async def exercise_publication(peer, device, target, upgraded):
     """Verify the contact stored by the reference after an edit and restart."""
-    async def verify(image):
+    async def verify(image, name="Porto"):
         for _ in range(60):
             reply = await peer.command(f"/_get chat @{target} count=1")
             assert reply["type"] == "apiChat"
             contact = reply["chat"]["chatInfo"]["contact"]
             assert contact["contactId"] == target
-            if contact["profile"].get("image") == image:
+            profile = contact["profile"]
+            if profile.get("image") == image and profile["displayName"] == name:
                 return
             await asyncio.sleep(.15)
         raise TimeoutError
 
-    rows = device.call("snapshot")["rows"]
-    await verify(None if upgraded else profile_picture())
+    view = device.call("snapshot")
+    rows = view["rows"]
+    initial = None if upgraded else profile_picture()
+    await verify(initial)
+    if upgraded:
+        # A 373 contact predates per-contact name consent. A local photo
+        # alone cannot authorise an update. Reopen before explicit consent.
+        assert view["name_confirmation_required"] is True
+        device.call("profile", name="Porto", image=profile_picture(white=True))
+        device.close()
+        device.open()
+        assert device.call("flush") == 0
+        assert device.call("snapshot")["name_confirmation_required"] is True
+        await verify(None)
+        device.call("publish_name", expected="Porto", name="Porto")
+        device.close()
+        device.open()
+        assert device.call("flush") == 0
+        assert "name_confirmation_required" not in device.call("snapshot")
+        print("373 profile remained local until explicit name confirmation")
+    else:
+        assert "name_confirmation_required" not in view
+
+    for previous, name in (("Porto", "Douro"), ("Douro", "Porto")):
+        device.call("publish_name", expected=previous, name=name, image=initial)
+        device.close()
+        device.open()
+        device.call("publish_name", expected=previous, name=name, image=initial)
+        assert device.call("flush") == 1
+        assert device.call("flush") == 0
+        await verify(initial, name)
+        assert device.call("snapshot")["rows"] == rows
+    print("Reference persisted authorised name changes without changing the shared image")
     for image in (profile_picture(white=True), None):
         device.call("profile", name="Porto", image=image)
         device.close()
@@ -210,15 +288,160 @@ async def exercise_outgoing_edit(peer, device, target):
     assert device.call("edit", id=row["id"], expected=original, text=edited) == 0
     device.close()
     device.open()
-    expected = rows[:-1] + [dict(row, text=edited, previous=[original], edited=True, edit_pending=True)]
+    expected = rows[:-1] + [dict(row, text=edited, previous=[original], edited=True,
+                                 edit_pending=True, can_react=False)]
     assert device.call("snapshot")["rows"] == expected
     assert device.call("flush") == 1
     assert device.call("flush") == 0
     expected[-1]["edit_pending"] = False
+    expected[-1]["can_react"] = True
     assert device.call("snapshot")["rows"] == expected
     after = await reference_status(peer, target, edited, "directRcv", {"rcvNew", "rcvRead"})
     assert after["itemId"] == before["itemId"] and after["itemEdited"]
     print("Next edit updated the same reference item after restart")
+
+
+async def exercise_reactions(peer, device, target):
+    """Two independent authors, including an edited item and the single-scalar heart."""
+    for original, direction, emoji in (("Lima-04", "received", "❤️"),
+                                        ("Porto-10 corrigida 📝", "sent", "👍")):
+        rows = device.call("snapshot")["rows"]
+        index, = [i for i, row in enumerate(rows) if row["text"] == original]
+        row = rows[index]
+        assert row["can_react"] and not row["reactions"] and not row["reaction_pending"]
+        wire = emoji.removesuffix("\ufe0f")
+        reaction = {"type": "emoji", "emoji": wire}
+
+        async def reference_item():
+            response = await peer.command(f"/_get chat @{target} count=40")
+            item, = [i for i in response["chat"]["chatItems"] if i["meta"]["itemText"] == original]
+            return item
+
+        item_id = (await reference_item())["meta"]["itemId"]
+        for mine, theirs, sender in [(True, False, "next"), (True, True, "reference"),
+                                     (False, True, "next"), (False, False, "reference")]:
+            states = [dict(emoji=emoji, mine=mine, peer=theirs)] if mine or theirs else []
+            if sender == "next":
+                assert device.call("react", direction=direction, id=row["id"], expected=original, emoji=emoji,
+                                   action="add" if mine else "remove") == 0
+                device.close()
+                device.open()
+                pending = device.call("snapshot")["rows"][index]
+                assert pending == dict(row, reactions=states, reaction_pending=True, can_react=False)
+                assert device.call("flush") == 1
+            else:
+                cmd = f"/_reaction @{target} {item_id} {'on' if theirs else 'off'} "
+                result = await peer.command(cmd + json.dumps(reaction, ensure_ascii=False))
+                assert result["type"] == "chatItemReaction" and result["added"] == theirs
+                for _ in range(6):
+                    device.call("poll")
+                    if device.call("snapshot")["rows"][index]["reactions"] == states:
+                        break
+            device.close()
+            device.open()
+            rows[index] = dict(row, reactions=states)
+            assert device.call("snapshot")["rows"] == rows
+            assert device.call("flush") == 0
+            expected = [dict(reaction=reaction, userReacted=theirs, totalReacted=int(mine) + int(theirs))] if states else []
+            for _ in range(60):
+                item = await reference_item()
+                assert item["meta"]["itemId"] == item_id
+                if item["reactions"] == expected:
+                    break
+                await asyncio.sleep(.15)
+            assert item["reactions"] == expected
+    print("Both clients added and removed direct reactions on both authors' messages after restart")
+
+
+async def exercise_next_quote(peer, device, target):
+    """Verify both quote directions against the reference's local item IDs."""
+    for outgoing, original, reply in ((False, "Lima-04", "Porto-11"),
+                                      (True, "Porto-01", "Porto-12")):
+        rows = device.call("snapshot")["rows"]
+        row, = [r for r in rows if r["text"] == original]
+        assert bool(row["state"]) == outgoing
+        direction = "sent" if outgoing else "received"
+        assert device.call("reply", id=row["id"], direction=direction,
+                           expected=original, text=reply) == 0
+        device.close()
+        device.open()
+        quoted = device.call("snapshot")["rows"][-1]
+        assert quoted["quote"] == {"id": row["id"], "outgoing": outgoing, "version": 0}
+        assert quoted["created_at"] > 0
+        assert device.call("flush") == 1
+        await reference_status(peer, target, reply, "directRcv", {"rcvNew", "rcvRead"})
+        response = await peer.command(f"/_get chat @{target} count=40")
+        items = response["chat"]["chatItems"]
+        source, = [item for item in items if item["meta"]["itemText"] == original]
+        item, = [item for item in items if item["meta"]["itemText"] == reply]
+        quote = item["quotedItem"]
+        assert quote["itemId"] == source["meta"]["itemId"]
+        assert quote["chatDir"]["type"] == ("directRcv" if outgoing else "directSnd")
+        assert quote["content"]["text"] == original
+        for _ in range(8):
+            device.call("poll")
+            if (reply, 6) in device.rows():
+                break
+        assert device.rows().count((reply, 6)) == 1
+    print("Both reply directions linked to the exact reference item across restarts")
+
+
+async def exercise_marked(peer, device, target):
+    """The default policy keeps a visible mark. No original text in a normal Next snapshot."""
+    # Use a text received after the upgrade. A 373 checkpoint has no
+    # trustworthy arrival time and must never acquire a fresh time window.
+    incoming, outgoing = "Lima-07", "Porto-10 corrigida 📝"
+    before = device.call("snapshot")["rows"]
+    received, = [r for r in before if r["text"] == incoming]
+    sent, = [r for r in before if r["text"] == outgoing]
+    cli = await peer.command(f"/_get chat @{target} count=40")
+    items = [row["meta"] for row in cli["chat"]["chatItems"]]
+    rcv, = [m for m in items if m["itemText"] == incoming]
+    snd, = [m for m in items if m["itemText"] == outgoing]
+    print("Requesting direct deletion from reference")
+    device.close()
+    result = await peer.command(f"/_delete item @{target} {rcv['itemId']} broadcast")
+    assert result["type"] == "chatItemsDeleted"
+    device.open()
+    for _ in range(8):
+        device.call("poll")
+        rows = device.call("snapshot")["rows"]
+        row, = [r for r in rows if r["id"] == received["id"]]
+        if row["marked_deleted"]:
+            break
+    assert row["marked_deleted"] and not row["delete_pending"]
+    assert row["text"] == "Mensagem eliminada" and not row["can_react"]
+    assert device.call("flush") == 0
+    print("Reference marked the original received text in Next")
+    device.call("retract", id=sent["id"], expected=outgoing, expect=0)
+    device.close()
+    device.open()
+    pending, = [r for r in device.call("snapshot")["rows"] if r["id"] == sent["id"]]
+    assert pending["marked_deleted"] and pending["delete_pending"]
+    assert not pending["previous"] and not pending["reactions"] and not pending["can_react"]
+    assert device.call("flush") == 1
+    for _ in range(60):
+        chat = await peer.command(f"/_get chat @{target} count=40")
+        metadata = {item["meta"]["itemId"]: item["meta"] for item in chat["chat"]["chatItems"]}
+        if all((metadata[original["itemId"]].get("itemDeleted") or {}).get("type") == "deleted"
+               for original in [rcv, snd]):
+            break
+        await asyncio.sleep(.15)
+    for original in (rcv, snd):
+        assert metadata[original["itemId"]]["itemDeleted"]["type"] == "deleted"
+    device.close()
+    device.open()
+    snapshot = device.call("snapshot")
+    assert len(snapshot["rows"]) == len(before)
+    assert all(value not in str(snapshot) for value in (incoming, outgoing, "Porto-10"))
+    assert sum(r["marked_deleted"] for r in snapshot["rows"]) == 2
+    assert not any(r["delete_pending"] for r in snapshot["rows"])
+    for prior, direction in ((received, "received"), (sent, "sent")):
+        n = device.call("reveal", direction=direction, id=prior["id"])
+        assert device.buffer[:n].decode() == prior["text"]
+        assert device.call("snapshot") == snapshot
+    assert device.call("flush") == 0
+    print("Both clients marked direct messages, retained local reveal and avoided replay")
 
 
 async def exercise_compressed_text(peer, device, target):
@@ -304,6 +527,182 @@ async def exercise_offline(peer, device, target):
     assert device.call("flush") == 0
     await reference_status(peer, target, outgoing, "directRcv", {"rcvNew", "rcvRead"})
     print("Queued, accepted and delivered across restarts, one Unicode item on each side OK")
+
+
+async def reference_expired(peer, target, *item_ids):
+    """Wait for the 370 cleanup thread. Require a complete, nonempty history."""
+    for _ in range(40):
+        response = await peer.command(f"/_get chat @{target} count=100")
+        assert response["type"] == "apiChat"
+        items = response["chat"]["chatItems"]
+        assert 0 < len(items) < 100
+        if all(item["meta"]["itemId"] not in item_ids for item in items):
+            return
+        await asyncio.sleep(.15)
+    raise TimeoutError
+
+
+async def send_reference_timed(peer, target, ttl, text):
+    reply = await peer.command(f"/_send @{target} live=off ttl={ttl} text {text}")
+    assert reply["type"] == "newChatItems"
+    entry, = reply["chatItems"]
+    assert entry["chatInfo"]["contact"]["contactId"] == target
+    item = entry["chatItem"]
+    assert item["chatDir"]["type"] == "directSnd"
+    meta = item["meta"]
+    assert meta["itemText"] == text and meta["itemTimed"]["ttl"] == ttl
+    assert meta["itemTimed"]["deleteAt"]
+    return meta["itemId"]
+
+
+def open_received_timer(device, row, expected):
+    size = device.call("open_timed", id=row["id"], direction="received")
+    assert 0 < size <= len(device.buffer)
+    try:
+        opened = json.loads(device.buffer[:size])
+    finally:
+        device.buffer[:size] = bytes(size)
+    assert opened["text"] == expected
+    return opened["expires_at"]
+
+
+def check_reopened_snapshot(before, current):
+    """Keep the entire payload comparison except for fresh consent handles."""
+    expected = before.copy()
+    tokens = ("clear_token", "delete_token", "contact_token")
+    previous = {before[field] for field in tokens if field in before}
+    renewed = set()
+    for field in tokens:
+        if field in before:
+            value = current[field]
+            assert isinstance(value, str) and value not in previous and value not in renewed
+            raw = base64.b64decode(value, validate=True)
+            assert len(raw) == 32 and base64.b64encode(raw).decode() == value
+            renewed.add(value)
+            expected[field] = value
+    assert current == expected
+
+
+async def exercise_timed(peer, device, target, checkpoint):
+    """Exercise both real clocks with the 370 WebSocket API, which does not auto-read."""
+    ttl = 6
+    outgoing, incoming = "Porto-13", "Lima-14"
+    before = device.call("snapshot")
+    assert before["timed_messages"] == {"allow": "yes", "ttl": None}
+    assert device.call("flush") == 0
+
+    def rows():
+        view = device.call("snapshot")
+        assert all(text not in str(view) for text in (outgoing, incoming))
+        assert view["rows"][:len(before["rows"])] == before["rows"]
+        added = view["rows"][len(before["rows"]):]
+        for row in added:
+            assert row["text"] == "Mensagem temporária" and row["timed"]["ttl"] == ttl
+            assert row["quote"] is None and not row["previous"] and not row["can_react"]
+        return added
+
+    # Next starts its own deadline at creation, before the relay OK.
+    device.call("timed", text=outgoing, ttl=str(ttl), expect=0)
+    sent, = rows()
+    assert sent["timed"]["expires_at"] == sent["created_at"] + ttl
+    device.close()
+    device.open()
+    assert rows() == [sent]
+    assert device.call("flush") == 1
+    other = await reference_status(peer, target, outgoing, "directRcv", {"rcvNew"})
+    assert other["itemTimed"]["ttl"] == ttl and not other["itemTimed"].get("deleteAt")
+    for _ in range(8):
+        device.call("poll")
+        delivered, = rows()
+        if delivered["state"] == 6:
+            break
+    assert delivered["state"] == 6 and delivered["timed"] == sent["timed"]
+
+    # The 370 sends a per-item TTL without changing this contact's preferences.
+    sender_id = await send_reference_timed(peer, target, ttl, incoming)
+    for _ in range(8):
+        device.call("poll")
+        if len(rows()) == 2:
+            break
+    _, received = rows()
+    assert received["state"] == 0 and received["timed"]["expires_at"] is None
+    assert device.call("flush") == 1 and device.call("flush") == 0
+    receipt = await reference_status(peer, target, incoming, "directSnd", {"sndRcvd"})
+    assert receipt["itemId"] == sender_id and receipt["itemTimed"]["ttl"] == ttl
+    device.close()
+    await asyncio.sleep(ttl + .2)
+    await reference_expired(peer, target, sender_id)
+    device.open()
+    assert rows() == [received]
+    device.call("open_timed", id=sent["id"], direction="sent", expect=-1)
+    unread = await reference_status(peer, target, outgoing, "directRcv", {"rcvNew"})
+    assert unread["itemId"] == other["itemId"] and not unread["itemTimed"].get("deleteAt")
+    print("Both sent copies expired while both received copies stayed unread")
+
+    # Only an explicit read starts each recipient's independent deadline.
+    read = await peer.command(f"/_read chat items @{target} {other['itemId']}")
+    assert read["type"] == "itemsReadForChat"
+    opened = await reference_status(peer, target, outgoing, "directRcv", {"rcvRead"})
+    assert opened["itemId"] == other["itemId"] and opened["itemTimed"]["deleteAt"]
+    start = int(time.time())
+    deadline = open_received_timer(device, received, incoming)
+    assert start + ttl <= deadline <= int(time.time()) + ttl
+    device.close()
+    # Cross a whole second so restarting a second-resolution deadline fails.
+    await asyncio.sleep(1.05)
+    device.open()
+    active, = rows()
+    assert active["id"] == received["id"] and active["timed"]["expires_at"] == deadline
+    assert open_received_timer(device, received, incoming) == deadline
+    assert device.call("flush") == 0
+    device.close()
+    await asyncio.sleep(ttl + .2)
+    device.open()
+    assert not rows()
+    device.call("open_timed", id=received["id"], direction="received", expect=-1)
+    await reference_expired(peer, target, sender_id, other["itemId"])
+    print("Both explicit reads expired, Next kept its deadline across a reopen")
+
+    # A zero-duration packet has no visible row. Check the atomic checkpoint
+    # replacement, without reading or logging any checkpoint bytes.
+    device.call("timed", text="Porto-15", ttl="0", expect=-1)
+    assert device.call("flush") == 0
+    prior = checkpoint.stat()
+    await send_reference_timed(peer, target, 0, "Lima-15")
+    for _ in range(8):
+        device.call("poll")
+        if not os.path.samestat(prior, checkpoint.stat()):
+            break
+    assert not os.path.samestat(prior, checkpoint.stat())
+    device.close()
+    device.open()
+    check_reopened_snapshot(before, device.call("snapshot"))
+    assert device.call("flush") == 0
+    following = "Lima-16"
+    assert (await peer.command("@Porto " + following))["type"] == "newChatItems"
+    for _ in range(8):
+        device.call("poll")
+        if (following, 0) in device.rows():
+            break
+    final = device.call("snapshot")["rows"]
+    assert final[:-1] == before["rows"] and final[-1]["text"] == following
+    assert final[-1]["state"] == 0 and not final[-1].get("timed")
+    assert device.call("flush") == 1 and device.call("flush") == 0
+    await reference_status(peer, target, following, "directSnd", {"sndRcvd"})
+    answer = "Porto-17"
+    device.call("enqueue", text=answer, expect=0)
+    assert device.call("flush") == 1
+    meta = await reference_status(peer, target, answer, "directRcv", {"rcvNew", "rcvRead"})
+    assert not meta.get("itemTimed")
+    for _ in range(8):
+        device.call("poll")
+        if (answer, 6) in device.rows():
+            break
+    device.close()
+    device.open()
+    assert device.rows()[-2:] == [(following, 0), (answer, 6)]
+    assert device.call("flush") == 0
+    print("Zero TTL consumed without a row or delivery receipt, subsequent texts delivered both ways")
 
 
 async def next_invites(peer, device, image):
@@ -462,17 +861,32 @@ async def run(root, library, invitation, reference, previous):
                     break
             assert b.rows().count(("Lima-03", 0)) == 1
             assert b.rows().count(("Lima-04", 0)) == 1
+            if not previous:
+                direct = b.call("snapshot")["rows"]
+                assert direct[2]["quote"] == {"id": direct[0]["id"], "outgoing": True, "version": 0}
+                assert direct[3]["quote"] is None
             print("Quoted reply followed by plain text OK")
             target = reply["chatItems"][0]["chatInfo"]["contact"]["contactId"]
             assert isinstance(target, int) and target > 0
             await exercise_offline(a, b, target)
             if image:
                 await exercise_photos(a, b, target, image, library if previous else None)
+            await exercise_verification(a, b, target)
             await exercise_edit(a, b, target, reply["chatItems"][0]["chatItem"]["meta"]["itemId"])
             await exercise_outgoing_edit(a, b, target)
+            await exercise_reactions(a, b, target)
+            await exercise_next_quote(a, b, target)
+            await exercise_marked(a, b, target)
             if image:
                 await exercise_publication(a, b, target, bool(previous))
                 await exercise_compressed_text(a, b, target)
+            if reference == "xauxat-370":
+                if image:
+                    # The compressed text exercise ends with one receipt pending.
+                    assert b.call("flush") == 1
+                    await reference_status(a, target, "Lima-09", "directSnd", {"sndRcvd"})
+                await exercise_timed(a, b, target, root / "B" / "current")
+            await finish_verification(a, b, target)
             for listener in [client, *forward]:
                 listener.check()
             assert client.used.is_set() and all(s.used.is_set() for s in forward)
@@ -486,6 +900,7 @@ if __name__ == "__main__":
         print("Stopped", type(e).__name__, [(f.name, f.lineno) for f in traceback.extract_tb(e.__traceback__)[-5:]])
         if isinstance(e, AssertionError) and e.args and isinstance(e.args[0], tuple):
             op, code = e.args[0]
-            if op in ("invite", "join", "confirm", "profile", "flush", "poll", "snapshot", "enqueue", "edit") and type(code) is int:
+            if op in ("invite", "join", "confirm", "profile", "flush", "poll", "snapshot", "enqueue",
+                      "edit", "reply", "timed", "open_timed") and type(code) is int:
                 print(op, code)
         sys.exit(1)

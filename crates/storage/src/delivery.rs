@@ -33,6 +33,18 @@ pub enum Receipt {
     Read,
 }
 
+/// Policy for a single local history reset. Only discard delivery records
+/// when their replay and receipt information survives in the same commit
+/// or the contact's session has been permanently destroyed.
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub enum ClearHistory {
+    Live {
+        archived_incoming: bool,
+        archived_outgoing: bool,
+    },
+    Disconnected,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Error {
     StorageUnavailable,
@@ -79,8 +91,8 @@ struct Snapshot {
     history: Vec<Body>,
 }
 
-/// Index into the append-only per-direction tables. A receipt updates the
-/// original entry, so the timeline cannot show a stale copy of its state.
+/// Index into the per-direction tables. Discarding an unattempted enqueue
+/// updates later indexes atomically. Dispatched entries keep stable IDs.
 #[derive(Clone, Copy, Eq, PartialEq)]
 enum Slot {
     Outgoing(usize),
@@ -100,12 +112,13 @@ pub struct TextMessage<'a> {
     pub state: Option<State>,
 }
 
-/// Until retention is implemented, apply backpressure instead of evicting
-/// records and losing the ability to recognise a duplicate.
-pub const LIMIT: usize = 256;
+/// Apply backpressure instead of evicting records automatically.
+pub const LIMIT: usize = 1024;
+// Indices and the total count across both tables are stored as u16.
+const _: () = assert!(LIMIT * 2 <= u16::MAX as usize);
 /// Storage limits in UTF-8 bytes. Protocol limits are enforced separately.
 pub const MAX_TEXT_BYTES: usize = 16 * 1024;
-pub const MAX_DIRECTION_BYTES: usize = 512 * 1024;
+pub const MAX_DIRECTION_BYTES: usize = 1024 * 1024;
 
 fn validate_text(text: &str) -> Result<(), Error> {
     if text.is_empty() || text.len() > MAX_TEXT_BYTES {
@@ -391,6 +404,144 @@ impl<C: Checkpoint> Ledger<C> {
             s.check_capacity(slot, text)?;
             s.history[row].text = Arc::from(text);
             Ok(true)
+        })
+    }
+
+    /// Drop only the selected local body. Keep delivery metadata so a late
+    /// receipt still advances its original entry. The only removable queue
+    /// entry is one whose very first dispatch has not begun.
+    pub fn erase_text(
+        &mut self,
+        id: MessageId,
+        outgoing: bool,
+        expected: &str,
+    ) -> Result<(), Error> {
+        self.erase_body(id, outgoing, expected, false)
+    }
+
+    /// Only for a permanently disconnected contact whose session and
+    /// retry packets have already been discarded. An uncertain attempt
+    /// cannot settle now. Keep its number and outcome, drop only the text.
+    pub fn erase_sent_after_disconnect(
+        &mut self,
+        id: MessageId,
+        expected: &str,
+    ) -> Result<(), Error> {
+        self.erase_body(id, true, expected, true)
+    }
+
+    /// An attempted send in a live session must settle before its body
+    /// can go away. This includes retries returned to the queued state.
+    pub fn can_clear_history(&self) -> Result<bool, Error> {
+        Ok(self.current()?.outgoing.iter().all(|e| match e.state {
+            State::Sending | State::Uncertain => false,
+            State::Queued => e.number == 0,
+            State::Rejected | State::Accepted | State::Delivered | State::Read => true,
+        }))
+    }
+
+    /// One replacement irrespective of the number of messages. In the
+    /// retained case, forget only queue entries that never left the device.
+    pub fn clear_history(&mut self, policy: ClearHistory) -> Result<(), Error> {
+        let (forget_in, forget_out) = match policy {
+            ClearHistory::Live {
+                archived_incoming,
+                archived_outgoing,
+            } => {
+                if !self.can_clear_history()? {
+                    return Err(Error::InvalidTransition);
+                }
+                (archived_incoming, archived_outgoing)
+            }
+            ClearHistory::Disconnected => (true, true),
+        };
+        self.update(|s| {
+            s.history.clear();
+            if forget_in {
+                s.incoming.clear();
+            }
+            if forget_out {
+                s.outgoing.clear();
+            } else {
+                s.outgoing.retain(|e| e.state != State::Queued);
+            }
+            Ok(())
+        })
+    }
+
+    /// Retire the expired bodies in one transaction. Each key is scoped
+    /// by direction (true for sent). The caller has already sealed every
+    /// pending timed send and must keep that exact retry packet. A queued
+    /// plaintext needed to construct a future packet cannot be expired.
+    pub fn expire_texts(&mut self, keys: &[(bool, MessageId)]) -> Result<(), Error> {
+        let mut selected: std::collections::BTreeSet<_> =
+            keys.iter().map(|(sent, id)| (*sent, id.0)).collect();
+        if selected.is_empty() || selected.len() != keys.len() {
+            return Err(Error::InvalidTransition);
+        }
+        self.update(|s| {
+            s.history.retain(|row| match row.slot {
+                Slot::Outgoing(i) => {
+                    s.outgoing[i].state == State::Queued
+                        || !selected.remove(&(true, s.outgoing[i].id.0))
+                }
+                Slot::Incoming(i) => !selected.remove(&(false, s.incoming[i].0)),
+            });
+            if !selected.is_empty() {
+                return Err(Error::InvalidTransition);
+            }
+            Ok(())
+        })
+    }
+
+    fn erase_body(
+        &mut self,
+        id: MessageId,
+        outgoing: bool,
+        expected: &str,
+        disconnected: bool,
+    ) -> Result<(), Error> {
+        self.update(|s| {
+            let mut unsent = None;
+            let slot = if outgoing {
+                let i = s
+                    .outgoing
+                    .iter()
+                    .position(|e| e.id == id)
+                    .ok_or(Error::InvalidTransition)?;
+                let entry = &s.outgoing[i];
+                match entry.state {
+                    State::Queued if entry.number == 0 => unsent = Some(i),
+                    State::Sending | State::Uncertain | State::Queued if disconnected => {}
+                    State::Accepted | State::Delivered | State::Read | State::Rejected => {}
+                    _ => return Err(Error::InvalidTransition),
+                }
+                Slot::Outgoing(i)
+            } else {
+                let i = s
+                    .incoming
+                    .iter()
+                    .position(|key| *key == id)
+                    .ok_or(Error::InvalidTransition)?;
+                Slot::Incoming(i)
+            };
+            let index = s
+                .history
+                .iter()
+                .position(|b| b.slot == slot && &*b.text == expected)
+                .ok_or(Error::InvalidTransition)?;
+            s.history.remove(index);
+            if let Some(removed) = unsent {
+                s.outgoing.remove(removed);
+                for item in &mut s.history {
+                    if let Slot::Outgoing(i) = &mut item.slot
+                        && *i > removed
+                    {
+                        *i -= 1;
+                    }
+                }
+            }
+            Ok(())
         })
     }
 
