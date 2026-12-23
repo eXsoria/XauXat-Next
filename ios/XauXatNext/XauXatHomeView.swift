@@ -384,7 +384,12 @@ private struct XauThreadList: View {
         switch thread.phase {
         case .consent: "Pedido de contacto"
         case .joining: LocalizedStringKey(thread.joiningTitle)
-        case .invalidated: "Convite inválido"
+        case .invalidated:
+            switch thread.revocationPending {
+            case true?: "Cancelamento pendente"
+            case false?: "Convite cancelado"
+            case nil: "Convite inválido"
+            }
         default: "Código QR privado"
         }
     }

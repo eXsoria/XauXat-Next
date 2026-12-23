@@ -19,13 +19,27 @@ Estes ficheiros não são fornecidos por convites, utilizadores ou respostas de 
 4. Trocar textos distintivos nos dois sentidos. Conferir os recibos. A aceitação pelo servidor é diferente de entrega ao contacto.
 5. Colocar um iPhone em segundo plano, enviar uma mensagem no outro e reabrir a conversa. Confirmar a recuperação sem duplicação e o recibo no remetente. Repetir com troca de Wi-Fi para dados móveis. Confirmar que a lista apresenta apenas o contacto real.
 
-O ciclo de receção usa uma fila de execução independente do envio e do histórico. A perda de Tor revoga a rota. A app descarta chaves em uso, textos em memória da vista e o handle ao bloquear. Reabrir exige primeiro plano e dados protegidos disponíveis. Não há receção em segundo plano nem notificações neste percurso. Uma operação de resultado incerto exige reabrir e conferir o histórico antes de repetir. Para abandonar um convite pendente usar o menu e confirmar a mudança de identidade. Esta ação local não elimina filas no servidor.
+O ciclo de receção usa uma fila de execução independente do envio e do histórico. A perda de Tor revoga a rota. A app descarta chaves em uso, textos em memória da vista e o handle ao bloquear. Reabrir exige primeiro plano e dados protegidos disponíveis. Não há receção em segundo plano nem notificações neste percurso. Uma operação de resultado incerto exige reabrir e conferir o histórico antes de repetir.
 
 ## Convite pendente
 
 Após ler o QR, **A enviar pedido…** significa que o motor ainda tem a primeira confirmação por enviar ou por confirmar no servidor. **A aguardar confirmação** significa que o servidor já aceitou o pedido e falta receber a resposta do outro dispositivo. A ligação ao Tor, por si só, não prova que a outra pessoa já respondeu.
 
 Com o convite aberto e o Tor ligado, **Voltar a ligar** renova a receção apenas desse convite. Não é preciso cancelar nem voltar a ler o QR. Para testar, manter uma conversa ativa, ler um convite num segundo lugar e aguardar a aceitação pelo servidor. Tocar em **Voltar a ligar** e aceitar o pedido do outro lado. Confirmar que não aparece um segundo pedido e que ambas as conversas funcionam. Repetir depois de trancar e desbloquear.
+
+## Cancelar um convite
+
+Em **Conversas**, abrir o convite, tocar em **Cancelar convite** e confirmar. A app verifica novamente a fase na mesma sessão. Um contacto que entretanto ficou ativo mantém a conversa. A operação `cancel` invalida o convite neste dispositivo mesmo sem rede. Com o Tor ligado, a app pede ao servidor a remoção da sua própria fila de receção com `revoke`. O pedido não apaga dados do outro dispositivo.
+
+Até o motor guardar a confirmação do servidor, a linha **Cancelamento pendente** conserva o lugar e permite **Tentar novamente** por Tor. Reabrir a app ou restabelecer a ligação não repete o pedido por si só. **Remover deste dispositivo** exige uma segunda confirmação. Liberta o lugar sem garantir a remoção da fila no servidor e perde-se a opção de repetir o pedido. Um convite inválido sem registo de cancelamento continua a mostrar o erro original.
+
+Para validar #13 em aparelho, manter outra conversa ativa e ensaiar os dois sentidos do QR com perfis de teste.
+
+1. Abrir o aviso, voltar atrás e confirmar que o convite funciona. Repetir com a aceitação do contacto enquanto o aviso está aberto. A conversa ativa deve sobreviver.
+2. Desligar a rede, confirmar o cancelamento e reiniciar a app. Verificar que o QR desapareceu e que o cancelamento continua pendente. Ligar o Tor e tocar em **Tentar novamente**. Uma confirmação guardada liberta só esse lugar, mesmo se a app fechar antes da mudança de identidade.
+3. Noutro convite, cancelar sem rede e escolher **Remover deste dispositivo**. Verificar que **Voltar** mantém a opção de repetir e que confirmar liberta apenas o lugar escolhido. Verificar as mensagens e os recibos na conversa inicial.
+
+Os [testes do modelo](HistoryTests/InvitationCancellationTests.swift) usam respostas sintéticas e cobrem a aceitação concorrente, bloqueio, falha de leitura, ausência de rede e perda da resposta do servidor.
 
 ## Não lidas em Conversas
 
@@ -86,7 +100,7 @@ A marcação para todos, disponível na referência em mensagens enviadas elegí
 1. Com uma conversa ativa, ler um segundo convite privado. Verificar os dois contactos em Conversas e Contactos. A pesquisa por nome deve abrir a conversa escolhida.
 2. Enviar textos diferentes para cada contacto. Deixar ambos responder com a outra conversa aberta e conferir mensagens e recibos em cada histórico.
 3. Criar e cancelar um convite pendente. Trancar a app, desbloquear e confirmar que os dois históricos continuam separados. Repetir depois de reiniciar o processo. Não utilizar conteúdo sensível.
-4. Preencher os oito lugares com contactos ou convites. Confirmar que adicionar outro não substitui qualquer contacto e que cancelar um convite liberta um lugar.
+4. Preencher os oito lugares com contactos ou convites. Confirmar que adicionar outro não substitui qualquer contacto e que um cancelamento confirmado pelo servidor liberta um lugar.
 
 O teste de integração em lab/interop/next_smp.py verifica duas sessões simultâneas atrás do mesmo proxy SOCKS de ensaio. Fecha e reabre uma enquanto a outra recebe mensagens. Os testes de iOS verificam as oito entradas de Keychain e a separação por perfil. A validação num iPhone com mudanças físicas de rede continua necessária.
 
