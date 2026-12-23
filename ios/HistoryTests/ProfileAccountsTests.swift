@@ -2,6 +2,45 @@ import XCTest
 @testable import XauXatNext
 
 final class ProfileAccountsTests: XCTestCase {
+    func testDuressOnlyEligibleForExplicitUnmatchedAppPINAndNeverForRetries() throws {
+        let clock = PINClock(wall: Date(timeIntervalSince1970: 1_000), elapsed: 200)
+        func item(_ n: UInt8) -> ProfilePINStorage {
+            .init(lock: ProfilePINRecord(salt: Data(repeating: n, count: 16), sealed: Data([n])), rotated: true)
+        }
+        let ordinary = ProfileAccounts(primary: item(1), alternate: item(2))
+        var stored = ordinary
+        XCTAssertNil(stored.emergencyCredential(for: nil, explicitUnlock: true, matched: false))
+        let gate = ProfileAccounts.Duress(salt: Data(repeating: 3, count: 16), sealed: Data(repeating: 4, count: 36))
+        stored.duress = gate
+        let encoder = JSONEncoder(), decoder = JSONDecoder()
+        stored = try decoder.decode(ProfileAccounts.self, from: encoder.encode(stored))
+        XCTAssertNil(stored.emergencyCredential(for: nil, explicitUnlock: false, matched: false))
+        XCTAssertNil(stored.emergencyCredential(for: nil, explicitUnlock: true, matched: true))
+        for target in [ProfileAccounts.Scope.primary, .alternate] {
+            XCTAssertNil(stored.emergencyCredential(for: target, explicitUnlock: true, matched: false))
+        }
+        XCTAssertEqual(stored.emergencyCredential(for: nil, explicitUnlock: true, matched: false), gate)
+        for expected in [PINStatus.retry(2), .retry(1), .waiting(3600)] {
+            XCTAssertEqual(stored.reserve(at: clock, for: nil), expected)
+            XCTAssertNotNil(stored.duress)
+            XCTAssertNil(stored.retirement)
+            XCTAssertEqual(stored.primary.lock.sealed, ordinary.primary.lock.sealed)
+            XCTAssertEqual(stored.alternate?.lock.sealed, ordinary.alternate?.lock.sealed)
+        }
+        XCTAssertNil(stored.reserve(at: clock, for: nil))
+        let main = UUID(), kept = UUID(), fresh = UUID()
+        let pending = ProfileAccounts.Retirement(owners: [main], preserved: [kept], replacement: fresh)
+        stored.retirement = pending
+        XCTAssertFalse(stored.valid)
+        var next = ProfileAccounts(primary: item(4), alternate: item(5))
+        next.retirement = pending
+        next = try decoder.decode(ProfileAccounts.self, from: encoder.encode(next))
+        XCTAssertNil(next.duress)
+        XCTAssertEqual(next.retirement, pending)
+        XCTAssertFalse(ProfileAccounts.Retirement(owners: [main], preserved: [main], replacement: fresh).valid)
+        XCTAssertFalse(ProfileAccounts.Retirement(owners: [main], preserved: [kept], replacement: main).valid)
+    }
+
     func testTransferredReceiptSurvivesPrimaryAndAlternatePINReservations() throws {
         let clock = PINClock(wall: Date(timeIntervalSince1970: 1_000), elapsed: 200)
         func account(_ n: UInt8) -> ProfilePINStorage {

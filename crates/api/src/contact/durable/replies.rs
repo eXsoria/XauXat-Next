@@ -6,13 +6,14 @@ use super::{
 };
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
+mod previews;
 
 const TAG: &[u8] = b"Q1";
 const FORWARDED: &[u8] = b"F1";
 const SLOTS: usize = 2 * delivery::LIMIT;
 // A row is a quote (66 bytes) or a forward (17 bytes). Even one forward
 // leaves room for the four-byte extension header in the existing budget.
-pub(super) const MAX_BYTES: usize = 6 + delivery::LIMIT * 24 + SLOTS * 66;
+pub(super) const MAX_BYTES: usize = 6 + delivery::LIMIT * 24 + SLOTS * 66 + previews::MAX_BYTES;
 type Key = (bool, [u8; 16]);
 
 /// Version zero is the current text. Versions 1..n select previous[n-1]
@@ -36,6 +37,7 @@ pub(super) struct References {
     links: BTreeMap<Key, Target>,
     // Destination row only. Never persist the source chat, author or ID.
     forwarded: BTreeSet<Key>,
+    cards: previews::Cards,
 }
 
 fn read_key(input: &mut &[u8]) -> Result<Key> {
@@ -59,6 +61,7 @@ impl References {
             self.arrival.remove(&id.0);
         }
         self.links.remove(&key);
+        self.remove_preview(outgoing, id);
         self.forwarded.remove(&key);
         for target in self.links.values_mut().filter(|target| target.key == key) {
             target.digest = None;
@@ -87,6 +90,9 @@ impl References {
         broker_time: u64,
     ) {
         self.arrival.insert(text.id().0, broker_time);
+        if let Some(card) = &text.preview {
+            self.record_card(false, text.id(), card.as_ref().clone());
+        }
         if let Some(quoted) = &text.quote {
             self.link((false, text.id().0), quoted, verified);
         } else if text.forwarded() {
@@ -110,6 +116,7 @@ impl References {
     }
 
     pub(super) fn validate(&self, ledger: &super::Ledger<super::Scratch>) -> Result<()> {
+        self.validate_cards(ledger)?;
         if !self.forwarded.is_empty()
             && ledger
                 .history()?
@@ -158,13 +165,18 @@ impl References {
     }
 
     pub(super) fn size(&self) -> usize {
-        if self.arrival.is_empty() && self.links.is_empty() && self.forwarded.is_empty() {
+        if self.arrival.is_empty()
+            && self.links.is_empty()
+            && self.forwarded.is_empty()
+            && self.cards.size() == 0
+        {
             return 0;
         }
         6 + self.arrival.len() * 24
             + self.links.len() * 66
             + usize::from(!self.forwarded.is_empty()) * 4
             + self.forwarded.len() * 17
+            + self.cards.size()
     }
 
     pub(super) fn save(&self, out: &mut Vec<u8>) -> Result<()> {
@@ -194,7 +206,7 @@ impl References {
                 write_key(out, *key);
             }
         }
-        Ok(())
+        self.cards.save(out)
     }
 
     pub(super) fn read(input: &mut &[u8]) -> Result<Self> {
@@ -245,6 +257,7 @@ impl References {
                 }
             }
         }
+        refs.cards.read(input)?;
         if refs.size() == 0 {
             return Err(Failure::Invalid);
         }
@@ -389,6 +402,37 @@ pub(super) fn protected(text: &str) -> bool {
 }
 
 impl Thread {
+    /// Stage the exact selected card alongside its text, so a restart or
+    /// retry neither fetches metadata nor silently sends an ordinary row.
+    #[cfg(feature = "direct")]
+    pub(crate) fn enqueue_link(
+        &mut self,
+        text: &str,
+        card: chat::LinkPreview,
+    ) -> Result<MessageId> {
+        self.run(true, |s, l| {
+            let id = chat::DirectText::compose(text)
+                .map_err(|_| Failure::Invalid)?
+                .id();
+            if s.cleared.contains(id) {
+                return Err(Failure::Invalid);
+            }
+            let plaintext = card.body(id, text, None).map_err(|_| Failure::Invalid)?;
+            s.stage_earlier(l)?;
+            l.enqueue_text(id, text)?;
+            s.changes.created(id);
+            s.replies.record_card(true, id, card);
+            s.stage_text(
+                id,
+                chat::Dispatch {
+                    attempt: l.begin(id)?,
+                    plaintext,
+                },
+            )?;
+            Ok(id)
+        })
+    }
+
     /// Freeze the exact approved quote before a later edit or app restart.
     /// Pending plaintext is not duplicated in the history. Stage earlier
     /// queued texts first, or fail the entire transaction without sending.
@@ -398,6 +442,17 @@ impl Thread {
         outgoing: bool,
         expected: &str,
         text: &str,
+    ) -> Result<MessageId> {
+        self.reply_with_preview(target, outgoing, expected, text, None)
+    }
+
+    pub(crate) fn reply_with_preview(
+        &mut self,
+        target: MessageId,
+        outgoing: bool,
+        expected: &str,
+        text: &str,
+        preview: Option<chat::LinkPreview>,
     ) -> Result<MessageId> {
         self.run(true, |s, l| {
             let selected = s.selected_row(l, target, outgoing, expected)?;
@@ -418,8 +473,16 @@ impl Thread {
             // The wire field is mandatory. For pre-timestamp rows use the
             // instant of quotation only on the wire, never in the old row.
             let time = s.created_at(target, outgoing).unwrap_or_else(changes::now);
-            let plaintext =
-                chat::reply_body(msg.id(), text, &quote, time).map_err(|_| Failure::Invalid)?;
+            let plaintext = if let Some(card) = preview {
+                let context = quote.wire(time).map_err(|_| Failure::Invalid)?;
+                let body = card
+                    .body(msg.id(), text, Some(context))
+                    .map_err(|_| Failure::Invalid)?;
+                s.replies.record_card(true, msg.id(), card);
+                body
+            } else {
+                chat::reply_body(msg.id(), text, &quote, time).map_err(|_| Failure::Invalid)?
+            };
             s.stage_earlier(l)?;
             let id = msg.id();
             l.enqueue_text(id, text)?;

@@ -241,6 +241,7 @@ struct XauXatAppearanceView: View {
             XauXatSettingsFooter {
                 Text("Ícones escuro, claro e automático, conforme o aspeto do sistema.")
             }
+            XauChatShapeSettings(palette: palette)
         }
         .onAppear { iconName = UIApplication.shared.alternateIconName }
         .onChange(of: scene) { if $0 == .active { iconName = UIApplication.shared.alternateIconName } }

@@ -27,6 +27,8 @@ struct XauXatConversationView: View {
     @State private var deletion: PendingErasure?
     @State private var timedPrompt: ConversationTimed.Selection?
     @State private var livePrompt: ConversationLive.Offer?
+    @State private var loadingPreview: XauWebPreview.Selection?
+    @State private var approvedPreview: (selection: XauWebPreview.Selection, card: XauWebPreview)?
     @AppStorage("XauXatNext.live.warned") private var liveWarningSeen = false
     @State private var customTime: ConversationTimed.Selection?
     @State private var attaching = false
@@ -53,7 +55,7 @@ struct XauXatConversationView: View {
         presented && selection == nil && !searching && !details && !showingRetention && !showingReport && directory.calls.current == nil &&
         messageInfo == nil && forwarding == nil && sharing == nil &&
         deletion == nil && !unavailable && !attaching && fileSheet == nil && codeText == nil &&
-        timedPrompt == nil && customTime == nil && live != nil
+        timedPrompt == nil && customTime == nil && loadingPreview == nil && live != nil
     }
 
     var body: some View {
@@ -210,6 +212,7 @@ struct XauXatConversationView: View {
             selection = nil
             removingSelection = false
             livePrompt = nil
+            clearWebPreview()
             alias = ContactAlias.Editor()
             deletion = nil
             forwarding = nil
@@ -385,6 +388,7 @@ struct XauXatConversationView: View {
     }
 
     private func clearPresentation() {
+        clearWebPreview()
         livePrompt = nil
         chat.pauseLive(for: route)
         clearTimedPresentation()
@@ -581,6 +585,53 @@ struct XauXatConversationView: View {
         messageInfo = MessageSelection(conversation: chat.subscriptionID, bookmark: chat.bookmark, row: id)
     }
 
+    private func clearWebPreview() {
+        loadingPreview = nil
+        approvedPreview = nil
+    }
+
+    private func currentPreview(_ selection: XauWebPreview.Selection) -> Bool {
+        presented && live?.phase == .active && chat.messageEdit == nil && chat.liveWriting == nil &&
+        selection.current(scope: ObjectIdentifier(chat.bookmark), route: route,
+                          reply: chat.replySession, text: chat.draft)
+    }
+
+    private var includedPreview: XauWebPreview? {
+        guard let approvedPreview, currentPreview(approvedPreview.selection) else { return nil }
+        return approvedPreview.card
+    }
+
+    @available(iOS 17.0, *)
+    @ViewBuilder private var previewBar: some View {
+        if let card = includedPreview {
+            HStack {
+                XauWebCard(value: card)
+                Button { clearWebPreview() } label: {
+                    Image(systemName: "xmark.circle.fill").font(.title2)
+                }
+                .accessibilityLabel("Remover prévia")
+            }
+            .padding(.horizontal, 12).privacySensitive()
+        } else if chat.messageEdit == nil, let choice = XauWebPreview.Selection(
+            scope: ObjectIdentifier(chat.bookmark), route: route, reply: chat.replySession, text: chat.draft
+        ) {
+            Button {
+                guard reading, livePrompt == nil, currentPreview(choice) else { return }
+                dismissKeyboard()
+                loadingPreview = choice
+            } label: {
+                HStack {
+                    Label("Pré-visualizar pelo Tor", systemImage: "link")
+                    Spacer()
+                    Text(verbatim: choice.target.host).lineLimit(1).truncationMode(.middle)
+                }
+                .font(.footnote).padding(10).background(.regularMaterial)
+            }
+            .privacySensitive()
+            .accessibilityIdentifier("linkPreview.request")
+        }
+    }
+
     private var idleComposer: some View {
         let offer = chat.liveOffer(for: route)
         return VStack(spacing: 0) {
@@ -593,8 +644,22 @@ struct XauXatConversationView: View {
                 }
                 .font(.footnote).padding(10).background(.regularMaterial)
             }
+            if #available(iOS 17.0, *) { previewBar }
             composer(liveOffer: offer)
         }
+        .sheet(item: $loadingPreview) { choice in
+            if #available(iOS 17.0, *), currentPreview(choice), loadingPreview?.id == choice.id {
+                XauWebPreviewSheet(target: choice.target) { card in
+                    guard currentPreview(choice), loadingPreview?.id == choice.id,
+                          choice.target.id == card.uri, card.matches(choice.text) else { return }
+                    approvedPreview = (choice, card)
+                }
+            }
+        }
+        .onChange(of: chat.draft) { _ in clearWebPreview() }
+        .onChange(of: chat.replySession) { _ in clearWebPreview() }
+        .onChange(of: chat.messageEdit?.session) { _ in clearWebPreview() }
+        .onDisappear { clearWebPreview() }
         .alert("Mensagem em direto", isPresented: Binding(
             get: { livePrompt != nil }, set: { if !$0 { livePrompt = nil } }
         ), presenting: livePrompt) { selection in
@@ -660,6 +725,7 @@ struct XauXatConversationView: View {
                                        protectText: { showCodeText(in: bookmark) },
                                        expressions: chat.expressions(for: route), transfers: chat.transfers,
                                        sendExpression: upload,
+                                       allowSounds: live?.preferences?.voice?.forUser != false,
                                        covering: { attaching = $0 }, pickAttachment: pick,
                                        sendVoice: live?.preferences?.voice?.forUser == false ? nil : upload,
                                        protectVoice: { clip in
@@ -694,11 +760,14 @@ struct XauXatConversationView: View {
     }
 
     private func submit(session: UUID?, reply: UUID?) {
-        guard timedPrompt == nil, customTime == nil, live != nil, chat.messageEdit?.session == session,
+        guard timedPrompt == nil, customTime == nil, loadingPreview == nil, live != nil, chat.messageEdit?.session == session,
               chat.replySession == reply, chat.canSend else { return }
         if searching { clearSearch() }
         if let session { chat.saveEdit(session: session) }
-        else { chat.enqueue(reply: reply) }
+        else {
+            chat.enqueue(reply: reply, preview: includedPreview)
+            clearWebPreview()
+        }
     }
 }
 
@@ -1026,6 +1095,9 @@ private struct ConversationTimeline: View {
                 if openResult == nil, !message.live, !message.markedDeleted, message.timed == nil,
                    message.attachment?.restricted != true {
                     XauMessageLinks(text: message.displayText).fixedSize(horizontal: false, vertical: true)
+                    if let preview = message.webPreview {
+                        XauWebCard(value: preview).accessibilityIdentifier("linkPreview.message")
+                    }
                 } else {
                     Text(verbatim: MessageFormatting.preview(message.displayText, truncated: message.live))
                         .fixedSize(horizontal: false, vertical: true)
@@ -1046,18 +1118,6 @@ private struct ConversationTimeline: View {
                 .font(.caption2).foregroundColor(.secondary)
             }
         }
-    }
-}
-
-private struct BubbleTip: Shape {
-    func path(in rect: CGRect) -> Path {
-        var path = Path()
-        path.move(to: .zero)
-        path.addLine(to: CGPoint(x: rect.midX + 2, y: 0))
-        path.addQuadCurve(to: CGPoint(x: rect.maxX, y: rect.maxY),
-                          control: CGPoint(x: rect.midX + 2, y: rect.maxY - 2))
-        path.addQuadCurve(to: .zero, control: CGPoint(x: 0, y: rect.maxY))
-        return path
     }
 }
 
@@ -1167,6 +1227,8 @@ struct ChatBubbleStyle: ViewModifier {
 struct ChatBubbleFace: ViewModifier {
     @Environment(\.colorScheme) private var scheme
     @Environment(\.xauChatStyle) private var style
+    @AppStorage(XauChatShape.roundnessKey) private var roundness = XauChatShape.defaultRoundness
+    @AppStorage(XauChatShape.tailKey) private var tail = true
     let outgoing: Bool
 
     func body(content: Content) -> some View {
@@ -1178,13 +1240,6 @@ struct ChatBubbleFace: ViewModifier {
             .foregroundColor(XauXatPalette(ink).ink)
             .padding(.horizontal, 12)
             .padding(.vertical, 7)
-            .background(fill, in: RoundedRectangle(cornerRadius: 15, style: .continuous))
-            .background(alignment: outgoing ? .bottomTrailing : .bottomLeading) {
-                BubbleTip()
-                    .fill(fill)
-                    .frame(width: 16, height: 13)
-                    .scaleEffect(x: outgoing ? 1 : -1, y: 1)
-                    .offset(x: outgoing ? 5 : -5)
-            }
+            .background(fill, in: XauChatBubbleShape(outgoing: outgoing, roundness: roundness, tail: tail))
     }
 }

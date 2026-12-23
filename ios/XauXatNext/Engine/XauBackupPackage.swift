@@ -2,7 +2,7 @@ import Foundation
 
 enum XauBackupIssue: Error {
     case invalid, tooLarge, incomplete, space, unavailable, occupied, unsupported, interrupted
-    case protected, pause, services
+    case protected, pause, services, duress
 }
 
 struct XauBackupReceipt: Codable, Equatable, Sendable {

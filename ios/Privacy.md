@@ -42,9 +42,25 @@ No perfil principal, usar **Alterar PIN de disfarce** para confirmar os dois có
 
 Para suspender o acesso pelo segundo código, escolher **Pausar perfil de disfarce**, confirmar o PIN da aplicação e aceitar a pausa. O ecrã de entrada passa a consultar apenas o perfil principal. Os dados e o contador de tentativas do outro perfil ficam guardados. O formato V4 da pausa impede que uma versão anterior abra o perfil suspenso. Para voltar a usar os dois perfis, escolher **Reativar perfil de disfarce** e confirmar os dois PINs. Esta operação recupera o formato V3. Perder o código de disfarce impede a reativação.
 
-As notificações do iOS e o destino de partilha das outras aplicações continuam associados exclusivamente ao perfil principal. Um aviso genérico do sistema pode chegar enquanto o outro perfil estiver aberto. As preferências de aspeto e reprodução do dispositivo continuam comuns. A presença de dois perfis é detetável no formato de armazenamento. A gestão dos PINs pertence ao perfil principal. A remoção do perfil de disfarce e as ações de coação ficam fora desta etapa.
+As notificações do iOS e o destino de partilha das outras aplicações continuam associados exclusivamente ao perfil principal. Um aviso genérico do sistema pode chegar enquanto o outro perfil estiver aberto. As preferências de aspeto e reprodução do dispositivo continuam comuns. A presença de dois perfis é detetável no formato de armazenamento. A gestão dos PINs pertence ao perfil principal. A remoção manual do perfil de disfarce fica fora desta etapa.
 
 Os [testes do registo](HistoryTests/ProfileAccountsTests.swift) usam perfis sintéticos para testar a compatibilidade, o prazo de espera e a separação de tentativas. O cenário `testAlternatePINOpensOnlyItsOwnProfileAndVaultAfterRelaunch` dos [testes de iOS](HistoryTests/AppBiometricTests.swift) exercita o Porta‑chaves de ensaio, a troca do PIN principal, a recusa da biometria, os cofres e a reabertura do arquivo em cada ambiente. Não usa contas de produção.
+
+## PIN de coação
+
+**Desativado por predefinição. Não experimentar com dados reais.** A introdução deste código no desbloqueio da app elimina de forma irreversível a conta principal deste iPhone sem pedir outra confirmação. O PIN do perfil de disfarce e o PIN de coação são opções distintas.
+
+No perfil principal, abrir **Definições → Privacidade e segurança → Bloqueio da aplicação → Ativar PIN de coação**. A ativação e a mudança exigem Plus. Configurar primeiro um PIN de disfarce e reativar esse ambiente caso esteja em pausa. Em cada identidade principal, desligar as notificações e a partilha de outras apps. Em **Perfis protegidos**, usar a respetiva palavra-passe e **Tornar visível** nas identidades principais que estejam ocultas.
+
+Ler o aviso, introduzir os PINs da aplicação e do disfarce, escolher um terceiro código distinto, repeti-lo, assinalar a declaração e confirmar a configuração. Esta operação conserva ambas as contas. Para voltar a alterar os outros PINs, pausar o disfarce, criar ou ocultar identidades principais, transferir a conta ou configurar notificações e partilha, usar **Desativar PIN de coação** e confirmar com o PIN principal. Mudar de plano não aciona nem desativa uma opção existente. A desativação continua disponível sem Plus.
+
+O código só é considerado no desbloqueio geral quando nenhum dos dois PINs normais corresponde. Os desafios de cofres, arquivo, definições e conversas protegidas não o aceitam para promover uma conta. Três tentativas erradas mantêm o bloqueio temporário de uma hora e não eliminam dados. O PIN de coação também fica indisponível durante o bloqueio.
+
+Uma utilização válida promove o disfarce atual com as suas identidades, conversas e cofres. O PIN de coação passa a ser o PIN principal. O PIN do disfarce abre um ambiente vazio com um identificador e uma chave novos. A função desliga-se. A preparação guarda no Porta-chaves um registo V7 com uma autorização cifrada para abrir a versão mais recente do disfarce e o registo cifrado do seu substituto. Os PINs em claro e a chave de acesso principal ficam fora dessa autorização. As versões antigas da app não sabem abrir V7.
+
+A app valida o novo acesso antes de substituir os dois registos numa única operação do Porta-chaves. A remoção usa apenas os espaços de armazenamento associados às identidades principais confirmadas na configuração. Os índices são retirados depois dos dados dependentes. Se houver uma interrupção após a promoção, o próximo desbloqueio válido retoma a limpeza. Uma avaria persistente no armazenamento pode impedir a conclusão e o acesso.
+
+Não há garantia de apagamento físico. Cópias externas, dados de contactos, filas de operadores, notificações já entregues, preferências comuns e conteúdos ainda cifrados da extensão de partilha podem persistir. Contadores ou marcadores antigos sem associação segura a uma conta podem permanecer no Porta-chaves. O formato de armazenamento permite detetar que a opção está configurada. O ensaio de promoção em [AppBiometricTests](HistoryTests/AppBiometricTests.swift) usa registos descartáveis e não executa a remoção dos ficheiros nem das chaves de conversas da instalação.
 
 ## Alterar PIN
 

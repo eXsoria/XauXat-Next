@@ -32,6 +32,16 @@ enum PersonalVault {
     }
 
     enum Lock: String, Codable, Sendable { case app, separate }
+    enum LockChange: Equatable, Sendable {
+        case use(Lock)
+        case renewPIN
+        case individual(Bool)
+
+        static func individual(in headers: [Header]) -> Bool {
+            headers.count > 1 || headers.first?.individual == true
+        }
+    }
+
     enum Tint: String, Codable, CaseIterable, Sendable { case blue, green, orange, purple, pink, teal }
 
     struct Header: Codable, Equatable, Identifiable, Sendable {
@@ -40,6 +50,9 @@ enum PersonalVault {
         var title: String
         var tint: Tint?
         var method: Lock
+        // Older vaults have no explicit display preference. Multiple
+        // vaults always have independent credentials, including after import.
+        var individual: Bool?
 
         var valid: Bool {
             !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
@@ -54,6 +67,54 @@ enum PersonalVault {
             guard next.valid else { throw Failure.invalid }
             next.version = UUID()
             self = next
+        }
+
+        func changing(_ change: LockChange, among headers: [Header]) throws -> Self {
+            guard headers.first(where: { $0.id == id }) == self else { throw Failure.stale }
+            var next = self
+            switch change {
+            case .use(let target):
+                guard target != method else { throw Failure.stale }
+                next.method = target
+            case .renewPIN:
+                guard method == .separate else { throw Failure.stale }
+            case .individual(let enabled):
+                guard headers.count == 1, LockChange.individual(in: headers) != enabled
+                else { throw Failure.stale }
+                next.individual = enabled
+            }
+            next.version = UUID()
+            return next
+        }
+    }
+
+    /// Only personal vault headers can be part of a bulk clear. Equal
+    /// names are allowed. The identity and revision must match exactly.
+    struct Selection: Identifiable, Sendable {
+        let id = UUID()
+        let owner: UUID
+        let previous: [Header]
+        let targets: [Header]
+
+        init?(owner: UUID, headers: [Header], selected: Set<UUID>) {
+            guard !selected.isEmpty, headers.allSatisfy(\.valid),
+                  Set(headers.map(\.id)).count == headers.count else { return nil }
+            let targets = headers.filter { selected.contains($0.id) }
+            guard targets.count == selected.count else { return nil }
+            self.owner = owner
+            previous = headers
+            self.targets = targets
+        }
+
+        func current(owner: UUID?, headers: [Header]?, selected: Set<UUID>?, completed: Int) -> Bool {
+            guard owner == self.owner, headers == previous, targets.indices.contains(completed)
+            else { return false }
+            return selected == Set(targets.dropFirst(completed).map(\.id))
+        }
+
+        var warning: String {
+            let names = targets.map { "«\($0.title)»" }.joined(separator: "\n")
+            return "Todas as notas e os ficheiros destes cofres serão apagados definitivamente. Os cofres e os seus bloqueios mantêm-se. A limpeza começa depois de confirmares todos os PINs.\n\n" + names
         }
     }
 

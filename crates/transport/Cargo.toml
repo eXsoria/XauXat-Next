@@ -13,12 +13,13 @@ tokio = { version = "1", default-features = false, features = ["rt", "net", "tim
 tokio-openssl = { version = "0.6", default-features = false, optional = true }
 openssl = { version = "0.10.83", features = ["vendored"], optional = true }
 crypto_secretbox = { version = "0.1.1", default-features = false, features = ["alloc", "salsa20"] }
-salsa20 = "0.10.2"
+salsa20 = { version = "0.10.2", features = ["zeroize"] }
+poly1305 = { version = "0.8.0", default-features = false, features = ["zeroize"], optional = true }
 hkdf = "0.13"
 sha2 = { version = "0.11", default-features = false }
 zeroize = { version = "1.9", default-features = false }
 xauxat-domain.workspace = true
 
 [features]
-smp-tls = ["dep:openssl", "zeroize/alloc", "dep:bytes", "dep:h2", "dep:http", "dep:tokio", "dep:tokio-openssl"]
+smp-tls = ["dep:openssl", "dep:poly1305", "zeroize/alloc", "dep:bytes", "dep:h2", "dep:http", "dep:tokio", "dep:tokio-openssl"]
 onion-lab = []

@@ -47,6 +47,7 @@ impl<P: super::HistoryPeer> StateData<P> {
         let delete_pending = outgoing && self.delete_pending(m.id);
         Row {
             attachment: None,
+            preview: None,
             id: m.id,
             live: false,
             live_finishing: false,
@@ -139,6 +140,7 @@ impl StateData {
                 self.expire_rows(ledger, vec![(false, target)])?;
             } else {
                 self.seen.push(flag(false, target));
+                self.replies.remove_preview(false, target);
                 self.attachments.erase(false, target);
             }
         }
@@ -186,6 +188,7 @@ impl Thread {
                 s.expire_rows(ledger, vec![(true, id)])?;
             } else {
                 s.seen.push(flag(true, id));
+                s.replies.remove_preview(true, id);
             }
             s.pending.push(Packet {
                 kind: Pending::Delete(id),

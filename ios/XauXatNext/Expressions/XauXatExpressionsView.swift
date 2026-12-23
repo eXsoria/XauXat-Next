@@ -10,6 +10,7 @@ import PhotosUI
 struct XauXatExpressionsView: View {
     @ObservedObject var library: XauXatExpressionLibrary
     @Binding var kind: XauXatExpressionKind
+    let allowSounds: Bool
     let send: ((XauPickedAttachment) async throws -> Void)?
     let close: () -> Void
     let choose: (XauExpressionSound) -> Void
@@ -108,7 +109,7 @@ struct XauXatExpressionsView: View {
             Divider()
             HStack(spacing: 24) {
                 kindButton(.sticker, "square.on.square", "Autocolantes")
-                kindButton(.sound, "waveform", "Sons")
+                if allowSounds { kindButton(.sound, "waveform", "Sons") }
             }
             .frame(maxWidth: .infinity).padding(.vertical, 8)
         }
@@ -232,7 +233,7 @@ struct XauXatExpressionsView: View {
     }
 
     private func select(_ item: XauXatExpression) {
-        guard !busy, !sending, scene == .active, let send else { return }
+        guard !busy, !sending, scene == .active, item.kind != .sound || allowSounds, let send else { return }
         stop()
         do {
             let file = try item.attachment(data: library.data(for: item))

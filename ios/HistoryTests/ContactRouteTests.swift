@@ -27,6 +27,28 @@ final class ContactRouteTests: XCTestCase {
         XCTAssertThrowsError(try view(["tor_ready": false]))
     }
 
+    func testRecoveryNeverReusesSwitchConsentOrStartsASecondSession() throws {
+        let token = Data(repeating: 7, count: 32).base64EncodedString()
+        let recovering = try view(["recovery_state": "interrupted", "can_recover": true, "recovery_token": token])
+        XCTAssertEqual(try recovering.command(.recover), ["op":"recover_connection", "expected":token])
+        XCTAssertThrowsError(try recovering.command(.start))
+        XCTAssertThrowsError(try recovering.command(.abort))
+        let offline = try view(["recovery_state":"interrupted", "tor_ready":false, "subscribed":false])
+        XCTAssertFalse(offline.offerRecovery)
+        XCTAssertThrowsError(try offline.command(.recover))
+        let retry = try view(["recovery_state":"retrying"])
+        XCTAssertTrue(retry.needsRefresh)
+        XCTAssertThrowsError(try retry.command(.recover))
+        let closed = try view(["recovery_state":"new_invitation"])
+        XCTAssertNotNil(closed.status)
+        XCTAssertThrowsError(try closed.command(.recover))
+        XCTAssertThrowsError(try view(["can_recover":true, "recovery_state":"ok", "recovery_token":token]))
+        XCTAssertThrowsError(try view(["can_recover":true, "recovery_state":"interrupted", "recovery_token":token,
+                                       "switch_state":"waiting_test"]))
+        XCTAssertThrowsError(try view(["can_recover":true, "recovery_state":"interrupted",
+                                       "recovery_token":token, "switch_token":token]))
+    }
+
     func testSwitchConsentUsesOnlyTheAuthorizedQueueAndPhase() throws {
         let token = Data(repeating: 3, count: 32).base64EncodedString()
         let start = try view(["can_switch": true, "switch_token": token])
