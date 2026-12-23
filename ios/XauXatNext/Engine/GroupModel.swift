@@ -13,9 +13,10 @@ struct GroupCommand: Encodable, Sendable {
     var action: String?
     var expected: String?
     var member: String?
+    var row: String?
 
     private enum CodingKeys: String, CodingKey {
-        case op, id, name, contact, role, token, text, through, action, expected, member
+        case op, id, name, contact, role, token, text, through, action, expected, member, row
         case ownerName = "owner_name"
     }
 
@@ -177,6 +178,10 @@ enum GroupResponse {
         let state: String?
         let edited: Bool
         let deleted: Bool
+        let canEdit: Bool?
+        let canDeleteEveryone: Bool?
+        let marked: Bool?
+        let moderated: Bool?
         var date: Date? {
             (createdMs ?? brokerMs).map { Date(timeIntervalSince1970: Double($0) / 1000) }
         }
