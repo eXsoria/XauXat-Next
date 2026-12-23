@@ -36,6 +36,42 @@ final class ConversationAttachmentTests: XCTestCase {
         XCTAssertEqual(ConversationAttachment.previewBytes("data:image/jpg;base64," + thumb.base64EncodedString()), thumb)
     }
 
+    func testOneTimeMediaNeverUsesTheOrdinaryFileOrThumbnailPath() throws {
+        let payload = Data([1, 2, 3])
+        var image = XauPickedAttachment(name: "exemplo.jpg", kind: "image", data: payload,
+                                        preview: "data:image/jpg;base64,AQID", single: .pressToView)
+        var body = try JSONEncoder().encode(ConversationAttachment.upload(image, caption: "Olá"))
+        var fields = try XCTUnwrap(JSONSerialization.jsonObject(with: body) as? [String: Any])
+        XCTAssertEqual(fields["mode"] as? String, "press_to_view")
+        XCTAssertNil(fields["preview"])
+        image.allowSave = true
+        XCTAssertThrowsError(try ConversationAttachment.upload(image, caption: ""))
+        image.single = .viewOnce
+        body = try JSONEncoder().encode(ConversationAttachment.upload(image, caption: ""))
+        fields = try XCTUnwrap(JSONSerialization.jsonObject(with: body) as? [String: Any])
+        XCTAssertEqual(fields["allow_save"] as? Bool, true)
+        XCTAssertNil(fields["preview"])
+        let row = XauHistory.Message.RowID(outgoing: false, bytes: Data(repeating: 3, count: 16))
+        var audio = ConversationAttachment(name: "xauxat-voice-once-demo.m4a", kind: "voice", size: 3,
+                                            ready: true, cancelled: false, preview: nil, duration: 2)
+        XCTAssertFalse(audio.available)
+        XCTAssertFalse(audio.canPresent(row))
+        audio.mode = "listen_once"
+        audio.open_count = 0
+        XCTAssertTrue(audio.canPresent(row))
+        XCTAssertFalse(audio.canPresent(.init(outgoing: true, bytes: row.bytes)))
+        XCTAssertThrowsError(try audio.request(for: row))
+        XCTAssertThrowsError(try audio.singleRequest(row, opening: true))
+        XCTAssertEqual(try audio.singleRequest(row, opening: false)["op"], "prepare_attachment")
+        audio.prepared = true
+        XCTAssertEqual(try audio.singleRequest(row, opening: true)["op"], "open_attachment")
+        audio.open_count = 1
+        XCTAssertThrowsError(try audio.singleRequest(row, opening: true))
+        XCTAssertFalse(audio.canPresent(row))
+        audio.mode = "unknown"
+        XCTAssertFalse(audio.available)
+    }
+
     func testFileCannotBeSentAsAPlainTextName() throws {
         let id = Data(repeating: 3, count: 16)
         let attachment = ["name": "a.pdf", "size": 6, "kind": "file", "ready": true, "cancelled": false] as [String: Any]

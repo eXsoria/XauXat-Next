@@ -418,7 +418,7 @@ struct XauXatConversationView: View {
                 }
             },
             openAttachment: { id in
-                guard reading, !chat.busy, chat.fileInfo(id, for: route, in: bookmark)?.available == true else { return }
+                guard reading, !chat.busy, chat.fileInfo(id, for: route, in: bookmark)?.canPresent(id) == true else { return }
                 dismissKeyboard()
                 fileSheet = XauAttachmentSelection(route: route, bookmark: bookmark, action: .open(id))
             }
@@ -791,7 +791,7 @@ private struct ConversationTimeline: View {
             if let file = message.attachment, openResult == nil {
                 XauFileBubble(file: file, id: message.rowID)
             }
-            if message.attachment?.name != message.displayText || openResult != nil {
+            if message.attachment?.name != message.text || openResult != nil {
                 Text(verbatim: message.displayText).fixedSize(horizontal: false, vertical: true)
             }
             if message.edited || message.createdAt != nil || message.state != .received {
