@@ -31,6 +31,7 @@ pub enum Phase {
     Consent { name: String, target: Queue },
     Active { name: String },
     Invalidated,
+    Cancelled { pending: bool },
 }
 
 enum Stage {
@@ -39,6 +40,7 @@ enum Stage {
     Consent(Box<Accepted>),
     Active(Box<StateData>),
     Invalidated,
+    Cancelled,
 }
 pub(super) struct Stored {
     stage: Stage,
@@ -113,6 +115,9 @@ impl Thread {
                     }
                 }
                 Stage::Invalidated => Phase::Invalidated,
+                Stage::Cancelled => Phase::Cancelled {
+                    pending: !s.credentials.is_empty(),
+                },
             };
             Ok((phase, s.confirmation.is_some(), image))
         })
@@ -124,7 +129,42 @@ impl Thread {
     /// Persist sender material before SKEY. Never replace keys on a timeout.
     pub fn set_credentials(&mut self, credentials: &[u8]) -> Result<()> {
         self.transaction(true, |s, _| {
+            if matches!(s.stage, Stage::Cancelled) {
+                return Err(Failure::Stale);
+            }
             s.credentials = secret(credentials)?;
+            Ok(())
+        })
+    }
+
+    /// Cancel only an unestablished invitation. A simultaneous acceptance
+    /// that already committed an active contact wins. Keep only the material
+    /// for the local queue DEL, never a sender or a ratchet.
+    #[cfg(feature = "direct")]
+    pub(crate) fn cancel_invitation(&mut self, deletion: &[u8]) -> Result<()> {
+        self.transaction(true, |s, _| {
+            if deletion.is_empty() || matches!(s.stage, Stage::Active(_) | Stage::Cancelled) {
+                return Err(Failure::Stale);
+            }
+            s.stage = Stage::Cancelled;
+            s.credentials = secret(deletion)?;
+            s.received = None;
+            s.confirmation = None;
+            Ok(())
+        })
+    }
+
+    /// Only after a matching OK for the exact saved DEL credential.
+    #[cfg(feature = "direct")]
+    pub(crate) fn finish_revocation(&mut self, deletion: &[u8]) -> Result<()> {
+        self.transaction(true, |s, _| {
+            if deletion.is_empty()
+                || !matches!(s.stage, Stage::Cancelled)
+                || s.credentials.as_slice() != deletion
+            {
+                return Err(Failure::Stale);
+            }
+            s.credentials = Zeroizing::default();
             Ok(())
         })
     }
@@ -379,6 +419,7 @@ impl Stored {
                 out.extend_from_slice(&active.ok_or(Failure::Invalid)?);
             }
             Stage::Invalidated => out.push(b'X'),
+            Stage::Cancelled => out.push(b'Z'),
         }
         Ok(out)
     }
@@ -455,6 +496,7 @@ impl Stored {
                 Stage::Active(Box::new(data))
             }
             [b'X'] if packet.is_empty() && received.is_some() => Stage::Invalidated,
+            [b'Z'] if packet.is_empty() && received.is_none() => Stage::Cancelled,
             _ => return Err(Failure::Invalid),
         };
         if !d.is_empty() {

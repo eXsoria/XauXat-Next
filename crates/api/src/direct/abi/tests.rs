@@ -90,6 +90,52 @@ fn snapshot(handle: i64) -> serde_json::Value {
 }
 
 #[test]
+fn declining_a_request_survives_late_confirmation_and_lost_storage() {
+    let f = Folder::new();
+    let h = f.open(2, &config());
+    let c = client(h).unwrap();
+    let known = c.known();
+    let mut t = Thread::invite(&f.0, c.scope(), c.cipher(), &queue(5), &known, b"before").unwrap();
+    let Phase::Inviting { link } = t.phase().unwrap() else {
+        panic!()
+    };
+    let (_, _, join) = crate::contact::Joining::start(&link, &queue(6), "Ana", &known).unwrap();
+    t.receive_confirmation(&join, &known, b"after").unwrap();
+    assert!(matches!(t.phase(), Ok(Phase::Consent { .. })));
+    let saved = b"synthetic-pending-delete";
+    assert_eq!(t.cancel_invitation(b""), Err(Failure::Stale));
+    t.cancel_invitation(saved).unwrap();
+    drop(t);
+    let mut t = Thread::reopen(&f.0, c.scope(), c.cipher()).unwrap();
+    assert!(matches!(t.phase(), Ok(Phase::Cancelled { pending: true })));
+    assert_eq!(
+        t.receive_confirmation(&join, &known, b"late"),
+        Err(Failure::Stale)
+    );
+    assert_eq!(t.set_credentials(b"late update"), Err(Failure::Stale));
+    assert_eq!(t.confirm("Bia", b"no"), Err(Failure::Stale));
+    assert_eq!(t.finish_revocation(b"other"), Err(Failure::Stale));
+    fs::create_dir(f.0.join("pending")).unwrap();
+    assert_eq!(t.finish_revocation(saved), Err(Failure::Unavailable));
+    fs::remove_dir(f.0.join("pending")).unwrap();
+    drop(t);
+    let mut t = Thread::reopen(&f.0, c.scope(), c.cipher()).unwrap();
+    assert_eq!(t.credentials().unwrap().as_slice(), saved);
+    t.finish_revocation(saved).unwrap();
+    assert!(t.credentials().unwrap().is_empty());
+    assert_eq!(t.cancel_invitation(saved), Err(Failure::Stale));
+    drop(t);
+    drop(c);
+    let final_state = snapshot(h);
+    assert_eq!(final_state["revocation_pending"], false);
+    assert_eq!(final_state["phase"], "invalidated");
+    assert_eq!(final_state["link"], "");
+    assert_eq!(final_state["name"], "");
+    assert!(final_state["image"].is_null());
+    assert_eq!(xau_v3_close(h), 0);
+}
+
+#[test]
 fn joining_reports_durable_confirmation_progress_across_reopens() {
     let f = Folder::new();
     let h = f.open(2, &config());
@@ -145,6 +191,10 @@ fn joining_reports_durable_confirmation_progress_across_reopens() {
     let active = snapshot(h);
     assert_eq!(active["phase"], "active");
     assert_eq!(active["confirmation_pending"], false);
+    // The local UI could still be showing the pre-confirmation state.
+    assert_eq!(call(h, json!({"op":"cancel"}), &mut []), REJECTED);
+    assert_eq!(call(h, json!({"op":"revoke"}), &mut []), REJECTED);
+    assert_eq!(snapshot(h), active);
     assert_eq!(xau_v3_close(h), 0);
 }
 

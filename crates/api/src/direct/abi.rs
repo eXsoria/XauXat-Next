@@ -91,10 +91,17 @@ pub extern "C" fn xau_v3_close(handle: i64) -> i64 {
         Ok(0)
     })
 }
+// Queue identity comes only from the encrypted invitation for this handle.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LocalInvitation {}
+
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "lowercase")]
 enum Operation {
     Invite,
+    Cancel(LocalInvitation),
+    Revoke(LocalInvitation),
     Join {
         link: String,
         name: String,
@@ -146,6 +153,8 @@ pub unsafe extern "C" fn xau_v3_call(
                         .map_err(store)
                 })?;
             }
+            Operation::Cancel(_) => c.cancel()?,
+            Operation::Revoke(_) => c.revoke()?,
             Operation::Snapshot => {
                 let bytes = Zeroizing::new(c.snapshot()?);
                 if output.is_null()

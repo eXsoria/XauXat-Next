@@ -21,6 +21,10 @@ Usar `contact::durable::Thread` para persistir o convite, a sessão e até 2048 
 4. Dar prioridade a `pending_confirmation` mesmo em `Active`. Reenviar os mesmos bytes de agente com nova caixa exterior. Após o OK do destino, usar `confirmation_accepted` com os bytes exatos. Uma resposta autenticada que chegue primeiro também retira a confirmação pendente. Um OK posterior devolve `Stale`.
 5. Em caso de gravação incerta, reabrir com `Thread::reopen` e conferir fase, credenciais e pendentes antes de repetir. O ficheiro aceita contactos já estabelecidos no formato XDC1. A primeira alteração guarda o formato XDP1.
 
+## Cancelamento antes do emparelhamento
+
+O estado terminal de cancelamento substitui o estado de emparelhamento na gravação autenticada. Até à confirmação da remoção conserva apenas a identificação do operador, o identificador do destinatário e a chave de assinatura necessária ao comando SMP `DEL`. Não conserva chaves de leitura, o pedido ou os dados do perfil. O cliente só descarta o material de remoção depois de receber um `OK` com a correlação e a fila esperadas. Uma falha ao gravar exige consultar de novo o estado persistido. O cancelamento não elimina a fila criada pela outra pessoa.
+
 ## Retoma após o emparelhamento
 
 `contact::durable::Thread` guarda uma conversa estabelecida numa pasta exclusiva com uma chave própria do Keychain. O estado da sessão, as referências, o histórico, os identificadores de pacotes processados e os envelopes cifrados pendentes são autenticados e publicados na mesma substituição atómica. O limite do ficheiro reserva 180 000 bytes para os metadados e até oito pacotes pendentes. Se a fila de recibos encher, escoar a saída antes de retomar a receção.

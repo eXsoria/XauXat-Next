@@ -135,7 +135,7 @@ def main(root, library):
     if not __debug__ or os.getuid() == 0 or {n for _, n in socket.if_nameindex()} != {"lo"}:
         raise RuntimeError
     sys.path[:0] = [str(Path(__file__).resolve().parent), str(Path(__file__).resolve().parents[1] / "mobile")]
-    from next_smp import Relay, exercise
+    from next_smp import Relay, cancel_invitation, exercise
     from test_direct import Device, load
 
     print("Creating three private directory authorities")
@@ -190,6 +190,7 @@ def main(root, library):
             stack.callback(device.close)
             devices.append(device)
         exercise(*devices)
+        cancel_invitation(root, dll, *clients)
         for node in nodes:
             node.check()
         print("OK isolated Next / Tor / SMP exchange")
