@@ -451,7 +451,7 @@ class Device:
             assert code == expect, (op, code)
             return
         assert code >= 0, (op, code)
-        if op in ("snapshot", "group_invitations", "group_list", "group_snapshot"):
+        if op in ("snapshot", "group_invitations", "group_list", "group_snapshot", "group_message") and code > 0:
             return json.loads(self.buffer[:code])
         return code
 
@@ -1666,7 +1666,16 @@ def exercise_group_abi(a, b, network):
                 if i == 0 and step == 1:
                     before = receiver.call("group_snapshot", id=target)
                     poll(receiver, target)
-                    assert receiver.call("group_snapshot", id=target) == before
+                    after = receiver.call("group_snapshot", id=target)
+                    # poll reopens the catalogue. Action confirmations are
+                    # local to the old handle and must rotate on reopen.
+                    def rotated(a, b, field):
+                        old, new = a.pop(field), b.pop(field)
+                        assert (old is None and new is None) or (old and new and old != new)
+                    rotated(before, after, "leave_token")
+                    for old, new in zip(before["members"], after["members"], strict=True):
+                        rotated(old, new, "action_token")
+                    assert after == before
             sender.call("group_flush", id=source, expect=0)
             reopen(sender)
         for i, (device, group) in enumerate(((left, x), (right, y))):
@@ -1678,6 +1687,48 @@ def exercise_group_abi(a, b, network):
             assert own["outgoing"] and own["state"] == "accepted" and own["created_ms"]
             assert not remote["outgoing"] and remote["state"] is None and remote["broker_ms"]
         print("OK ABI group posting during SUB, route loss, ACK loss and both text directions")
+
+        def change(device, room, row, action, **args):
+            return device.call("group_message", id=room, row=row["id"], expected=row["text"],
+                               action=action, **args)
+
+        one, two = left.call("group_snapshot", id=x)["rows"]
+        remote, _ = right.call("group_snapshot", id=y)["rows"]
+        assert one["can_edit"] and one["can_delete_everyone"] and not remote["can_edit"]
+        change(right, y, remote, "edit", text="forjada", expect=-10)
+        change(right, y, remote, "delete_everyone", expect=-10)
+        change(left, x, remote, "edit", text="outra conversa", expect=-10)
+        change(left, x, one, "edit", text="corrigida", expect=0)
+        reopen(left)
+        change(left, x, one, "delete_everyone", expect=-10)
+        left.call("group_flush", id=x, expect=1)
+        poll(right, y)
+        for device, room in ((left, x), (right, y)):
+            changed, other = device.call("group_snapshot", id=room)["rows"]
+            assert changed["text"] == "corrigida" and changed["edited"]
+            assert "previous" not in changed and other["text"] == "dois"
+            assert change(device, room, changed, "versions") == {
+                "text": "corrigida", "previous": ["um"], "truncated": False, "marked": False}
+            change(device, room, changed, "reveal", expect=-10)
+        current = left.call("group_snapshot", id=x)["rows"][0]
+        change(left, x, current, "delete_everyone", expect=0)
+        left.call("group_flush", id=x, expect=1)
+        poll(right, y)
+        for device, room in ((left, x), (right, y)):
+            rows = device.call("group_snapshot", id=room)["rows"]
+            assert rows[-1]["text"] == "dois"
+            if len(rows) == 2:
+                marker = rows[0]
+                assert marker["deleted"] and marker["marked"] and marker["text"] == ""
+                change(device, room, marker, "versions", expect=-10)
+                assert change(device, room, marker, "reveal") == {
+                    "text": "corrigida", "previous": [], "truncated": False, "marked": True}
+                change(device, room, marker, "delete_local", expect=0)
+        change(left, x, two, "delete_local", expect=0)
+        reopen(left)
+        assert not left.call("group_snapshot", id=x)["rows"]
+        assert right.call("group_snapshot", id=y)["rows"][0]["text"] == "dois"
+        print("OK group row binding, editing, explicit history and local vs shared deletion")
     finally:
         for device in roots:
             device.close()
