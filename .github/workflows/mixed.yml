@@ -85,6 +85,11 @@ jobs:
             echo "::endgroup::"
           done
           exit "$failed"
+      - name: Testar convites das duas origens e retoma do Next com a 370 por Tor isolado
+        if: ${{ !cancelled() && steps.build_reference.outcome == 'success' }}
+        run: |
+          sudo apt-get install -y --no-install-recommends libevent-2.1-7t64 libseccomp2
+          bash lab/interop/next_smp.sh target/debug/libxauxat_api.so --reference-onion xauxat-370 "$RUNNER_TEMP/cli-370"
 
   mixed-invitation:
     if: github.event_name != 'workflow_dispatch' || !inputs.original_370

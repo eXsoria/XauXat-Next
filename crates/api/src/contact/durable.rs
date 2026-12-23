@@ -1,8 +1,11 @@
 //! Single-writer contact checkpoints. Every change reloads the committed
 //! image into a disposable stage. No network bytes escape a failed change.
 mod changes;
+mod deletions;
 #[cfg(test)]
 mod edit_tests;
+#[cfg(test)]
+mod erase_tests;
 mod pairing;
 #[cfg(test)]
 mod reaction_tests;
@@ -67,6 +70,8 @@ impl From<delivery::Error> for Failure {
 }
 pub struct Row {
     pub id: MessageId,
+    pub marked_deleted: bool,
+    pub delete_pending: bool,
     pub state: Option<State>,
     pub text: String,
     pub created_at: Option<u64>,
@@ -84,6 +89,7 @@ pub struct Row {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Pending {
     Control,
+    Delete(MessageId),
     Text(MessageId),
     Edit(MessageId),
     Reaction(bool, MessageId),
@@ -197,6 +203,10 @@ impl StateData {
             }
             match p.kind {
                 Pending::Control => out.push(0),
+                Pending::Delete(id) => {
+                    out.push(5);
+                    out.extend(id.0);
+                }
                 Pending::Text(id) => {
                     out.push(1);
                     out.extend(id.0);
@@ -251,6 +261,7 @@ impl StateData {
                 [2] => Pending::Edit(MessageId(take(&mut d)?)),
                 [3] => Pending::Reaction(false, MessageId(take(&mut d)?)),
                 [4] => Pending::Reaction(true, MessageId(take(&mut d)?)),
+                [5] => Pending::Delete(MessageId(take(&mut d)?)),
                 _ => return Err(Failure::Invalid),
             };
             let bytes = d.split_off(..SIZE).ok_or(Failure::Invalid)?.to_vec();
@@ -445,10 +456,44 @@ impl Thread {
             let markers = s.seen.iter().collect();
             let mut rows: Vec<_> = l.history()?.map(|m| s.row(m, &markers)).collect();
             s.replies.resolve(&mut rows);
-            reactions::disable_ambiguous(&mut rows);
+            reactions::disable_ambiguous(&mut rows, l)?;
             Ok(rows)
         })
     }
+    /// Local erasure. Never ask a peer to change or remove their copy.
+    /// A sealed pending frame cannot simply be dropped from the agent chain.
+    pub fn erase(&mut self, id: MessageId, outgoing: bool, expected: &str) -> Result<()> {
+        self.erase_local(id, outgoing, Some(expected))
+    }
+    fn erase_local(&mut self, id: MessageId, outgoing: bool, expected: Option<&str>) -> Result<()> {
+        self.run(true, |s, ledger| {
+            if s.marked(outgoing, id) != expected.is_none()
+                || (outgoing && (s.edit_pending(id) || s.delete_pending(id)))
+                || s.reaction_pending(outgoing, id)
+            {
+                return Err(Failure::Stale);
+            }
+            let hidden;
+            let expected = match expected {
+                Some(text) => text,
+                None => {
+                    hidden = s.marked_body(ledger, outgoing, id)?;
+                    &hidden
+                }
+            };
+            ledger
+                .erase_text(id, outgoing, expected)
+                .map_err(|e| match e {
+                    delivery::Error::InvalidTransition => Failure::Stale,
+                    _ => e.into(),
+                })?;
+            s.changes.erase(outgoing, id);
+            s.replies.erase(outgoing, id);
+            s.reactions.erase(outgoing, id);
+            Ok(())
+        })
+    }
+
     pub fn enqueue(&mut self, text: &str) -> Result<MessageId> {
         self.run(true, |s, l| {
             let id = chat::enqueue(l, text).map_err(|e| match e {
@@ -501,6 +546,9 @@ impl Thread {
     }
     /// Only an Ok result permits an SMP ACK. False is durable redelivery.
     pub fn receive(&mut self, packet: &[u8]) -> Result<bool> {
+        self.receive_at(packet, changes::now())
+    }
+    pub(crate) fn receive_at(&mut self, packet: &[u8], broker_time: u64) -> Result<bool> {
         if packet.len() != SIZE {
             return Err(Failure::Rejected);
         }
@@ -514,7 +562,12 @@ impl Thread {
             let is_reaction = matches!(incoming.content, agent::Content::Reaction(_));
             match incoming.content {
                 agent::Content::Text(t) => {
-                    if s.seen.contains(&edited(t.id())) {
+                    let erased = l.incoming()?.contains(&t.id())
+                        && !l.history()?.any(|m| m.state.is_none() && m.id == t.id());
+                    if erased || s.marked(false, t.id()) {
+                        // Consume a retry in a fresh authenticated frame without
+                        // resurrecting locally erased text or stalling the chain.
+                    } else if s.seen.contains(&edited(t.id())) {
                         // A retry can carry the original chat event in a new
                         // authenticated frame. Never roll the edited row back.
                         if !s.seen.contains(&original(t.id(), t.text())) {
@@ -522,7 +575,8 @@ impl Thread {
                         }
                     } else if l.receive_text(t.id(), t.text())? {
                         let verified = if let Some(q) = &t.quote {
-                            (q.outgoing || q.id != t.id())
+                            !s.marked(q.outgoing, q.id)
+                                && (q.outgoing || q.id != t.id())
                                 && l.history()?.any(|m| {
                                     m.id == q.id
                                         && m.state.is_some() == q.outgoing
@@ -531,7 +585,7 @@ impl Thread {
                         } else {
                             false
                         };
-                        s.replies.received(&t, verified);
+                        s.replies.received(&t, verified, broker_time);
                         s.reactions.received_text(&t);
                     }
                     let bytes = s
@@ -547,7 +601,10 @@ impl Thread {
                     // Track the chat event as well as the exact packet. A peer
                     // retry in a new agent frame must not undo a later edit.
                     let event_marker = marker(b"x.msg.update/v1/", event, "");
-                    if !s.seen.contains(&event_marker) && !l.incoming()?.contains(&event) {
+                    if !s.seen.contains(&event_marker)
+                        && !l.incoming()?.contains(&event)
+                        && !s.marked(false, replacement.id())
+                    {
                         let target = replacement.id();
                         let flag = edited(target);
                         if let Some(row) =
@@ -566,6 +623,9 @@ impl Thread {
                     }
                     // No delivery receipt for edits. Advance the authenticated
                     // chain even for an unknown or outgoing-only target.
+                }
+                agent::Content::Delete { event, target } => {
+                    s.received_delete(l, event, target, broker_time)?;
                 }
                 agent::Content::Receipts(list) => {
                     for r in list {

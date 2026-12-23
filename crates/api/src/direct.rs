@@ -533,7 +533,8 @@ impl Client {
                     Ok(())
                 }
                 Body::Message(packet) => {
-                    t.receive(&packet).map_err(store)?;
+                    t.receive_at(&packet, u64::try_from(msg.seconds).unwrap_or_default())
+                        .map_err(store)?;
                     Ok(())
                 }
                 // This notification belongs to the broker, not the agent
@@ -591,6 +592,8 @@ impl Client {
                             "version": q.version,
                         })),
                         "edited": r.edited,
+                        "marked_deleted": r.marked_deleted,
+                        "delete_pending": r.delete_pending,
                         "reactions": r.reactions,
                         "can_react": r.can_react,
                         "reaction_pending": r.reaction_pending,

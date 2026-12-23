@@ -84,6 +84,22 @@ class Coverage(unittest.TestCase):
         result["jobs"]["full"] = self.records[1]["jobs"]["full"]
         self.reject()
 
+    def test_onion_proof_requires_tor_and_both_receipts(self):
+        record = next(r for r in self.records if r["case"] == "TOR-01")
+        receipts = record.pop("receipts")
+        self.reject()
+        record["receipts"] = receipts
+        record["network"] = "isolated-loopback"
+        self.reject()
+        record["network"] = "isolated-tor-lab"
+        self.records[0]["receipts"] = receipts
+        self.reject()
+
+    def test_do_not_extend_short_only_coverage(self):
+        record = next(r for r in self.records if r["case"] == "TOR-01")
+        record["jobs"]["next-invite"] = record["jobs"]["short"]
+        self.reject()
+
     def test_skipped_job_is_not_a_pass(self):
         # Exercise every job before removing or skipping one. The order of
         # entries in the proof list must not mask a mismatch in the test.
@@ -96,6 +112,9 @@ class Coverage(unittest.TestCase):
                     name = "referencia"
                 elif record["versions"][-1] == "xauxat-cli-370":
                     name = "original-370"
+                elif record["network"] == "isolated-tor-lab":
+                    version = record["versions"][1].removeprefix("simplex-cli-")
+                    name = f"reference-onion ({version})"
                 else:
                     version = record["versions"][1].removeprefix("simplex-cli-")
                     name = f"mixed-invitation ({version}, {scenario})"

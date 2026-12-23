@@ -110,6 +110,16 @@ struct PairedSnapshot: Sendable {
             let id: Data
             let state: UInt8
             let text: String
+            let edited: Bool?
+            let edit_pending: Bool?
+            let editable_until: UInt64?
+            let previous: [String]?
+            let previous_truncated: Bool?
+            let quote: ConversationQuote.Reference?
+            let created_at: UInt64?
+            let reactions: [ConversationReactions.Wire]?
+            let can_react: Bool?
+            let reaction_pending: Bool?
         }
         let phase: Phase
         let confirmation_pending: Bool?
@@ -134,13 +144,33 @@ struct PairedSnapshot: Sendable {
         name = raw.name
         self.photo = raw.phase == .active ? ContactPhoto(raw.image, reusing: photo) : nil
         link = raw.link
-        var ids = Set<XauHistory.Message.RowID>()
+        var earlier: [XauHistory.Message.RowID: XauHistory.Message] = [:]
         rows = try raw.rows.map { row -> XauHistory.Message in
             guard row.id.count == 16, let state = XauHistory.State(rawValue: row.state) else {
                 throw PairedFailure.invalid
             }
-            let message = XauHistory.Message(id: row.id, text: row.text, state: state)
-            guard ids.insert(message.rowID).inserted else { throw PairedFailure.invalid }
+            var message = XauHistory.Message(
+                id: row.id, text: row.text, state: state,
+                edited: row.edited ?? false, editPending: row.edit_pending ?? false,
+                editableUntil: row.editable_until.map { Date(timeIntervalSince1970: TimeInterval($0)) },
+                previous: row.previous ?? [], previousTruncated: row.previous_truncated ?? false,
+                quote: row.quote.map { ConversationQuote($0, earlier: earlier) },
+                createdAt: XauHistory.Message.creationTime(row.created_at)
+            )
+            if (state == .received || message.acceptedOriginal), !XauHistory.Message.protectedContent(row.text) {
+                message.reactions = ConversationReactions(
+                    row.reactions ?? [], enabled: row.can_react == true && !message.editPending,
+                    pending: row.reaction_pending == true
+                )
+            }
+            guard earlier[message.rowID] == nil,
+                  state != .received || message.editableUntil == nil,
+                  !message.editPending || (message.edited && message.acceptedOriginal),
+                  message.edited || (message.previous.isEmpty && !message.previousTruncated),
+                  message.previous.allSatisfy({ !$0.isEmpty && $0.utf8.count <= 16_384 }) else {
+                throw PairedFailure.invalid
+            }
+            earlier[message.rowID] = message
             return message
         }
     }

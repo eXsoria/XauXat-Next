@@ -53,6 +53,22 @@ Como na 370, `reaction` exige um objeto com `type` textual. Uma modalidade desco
 
 Os testes `contact::durable::reaction_tests` e `direct_reactions_commit_once_with_packets_and_recover_after_failed_writes` usam contactos sintéticos. Cobrem falhas de escrita, recuperação, limites, preferências e repetição. O [laboratório misto](../../lab/interop/README.md) verifica os estados na CLI e no Next.
 
+## Eliminar para mim · P04 e P05
+
+A operação `erase` exige o identificador, o sentido e o texto exato da linha selecionada. Elimina o texto, as versões anteriores, a hora e as reações locais na mesma gravação. As respostas perdem a prévia da citação e mantêm o seu próprio texto. A interface tem de voltar a consultar o histórico, a pesquisa e os contadores. Um erro de gravação não autoriza ocultar a linha como eliminada.
+
+Uma mensagem ainda na fila, sem tentativa de envio, pode ser retirada antes de qualquer tráfego. Uma que já tenha um pacote em trânsito, edição ou reação própria pendente aguarda confirmação. Um envio aceite pode ser apagado antes do recibo. O registo cifrado conserva identificadores, referências de envio e marcas de repetição para reconhecer recibos tardios e evitar repor o texto. Por isso, apagar uma linha liberta espaço para texto, mas pode não libertar um identificador dos limites do histórico. Esta operação não promete limpeza física de cópias antigas do armazenamento nem altera mensagens no dispositivo de outra pessoa.
+
+Referência funcional da 370 em [CIDMInternal](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/src/Simplex/Chat/Library/Commands.hs#L837-L853). Implementação independente. A marcação para todos e a eliminação negociada são operações distintas.
+
+## Marcar como eliminada para todos · P04 e P05
+
+A política inicial da [370](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/src/Simplex/Chat/Types/Preferences.hs#L520) mantém o texto disponível por decisão explícita. O pedido direto `x.msg.del` identifica a mensagem partilhada pelo autor. Só se pode marcar uma mensagem própria aceite, durante as primeiras 24 horas, com o texto esperado e sem ação pendente. Um pacote preparado e a respetiva marca são gravados juntos. Uma falha de ligação conserva o mesmo pacote para retoma.
+
+Como na [receção da referência](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/src/Simplex/Chat/Library/Subscriber.hs#L2055-L2076), um pedido do contacto só pode marcar texto desse contacto. Comparam-se os segundos das duas entregas SMP com o limite de 78 horas. Um pedido com tempo desconhecido, anterior ao texto, fora do prazo ou sem alvo não se aplica. Registos anteriores podem ter apenas o instante local de receção. A repetição de um pedido sem alvo não o faz passar a valer no futuro. A marca bloqueia respostas, reações e edições. As linhas de conversa e as citações deixam de expor texto e versões anteriores. Se a mensagem contiver conteúdo protegido, `reveal` não disponibiliza o corpo.
+
+Os testes `deletions`, `retract_and_reveal` e `lab/mobile/test_direct.py` cobrem as duas cópias, erros de gravação e retoma. A negociação da preferência de eliminação completa e a moderação de grupos ficam separadas.
+
 ## Edições de texto · P04 e P05
 
 A operação `edit` usa o identificador original, o texto que estava à vista no início da edição e o novo texto. Só admite mensagens próprias aceites pelo servidor, dentro das primeiras 24 horas desde a criação registada pelo motor. As linhas de versões anteriores à gravação da data continuam legíveis sem receber uma janela artificial de edição. Um `x.msg.update` enviado guarda a alteração e o pacote pendente numa única operação. Uma correção recebida afeta apenas a direção recebida. Os recibos tardios do original preservam a correção.

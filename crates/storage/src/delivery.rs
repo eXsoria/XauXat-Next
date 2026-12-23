@@ -79,8 +79,8 @@ struct Snapshot {
     history: Vec<Body>,
 }
 
-/// Index into the append-only per-direction tables. A receipt updates the
-/// original entry, so the timeline cannot show a stale copy of its state.
+/// Index into the per-direction tables. Discarding an unattempted enqueue
+/// updates later indexes atomically. Dispatched entries keep stable IDs.
 #[derive(Clone, Copy, Eq, PartialEq)]
 enum Slot {
     Outgoing(usize),
@@ -393,6 +393,58 @@ impl<C: Checkpoint> Ledger<C> {
             s.check_capacity(slot, text)?;
             s.history[row].text = Arc::from(text);
             Ok(true)
+        })
+    }
+
+    /// Drop only the selected local body. Keep delivery metadata so a late
+    /// receipt still advances its original entry. The only removable queue
+    /// entry is one whose very first dispatch has not begun.
+    pub fn erase_text(
+        &mut self,
+        id: MessageId,
+        outgoing: bool,
+        expected: &str,
+    ) -> Result<(), Error> {
+        self.update(|s| {
+            let mut unsent = None;
+            let slot = if outgoing {
+                let i = s
+                    .outgoing
+                    .iter()
+                    .position(|e| e.id == id)
+                    .ok_or(Error::InvalidTransition)?;
+                let entry = &s.outgoing[i];
+                match entry.state {
+                    State::Queued if entry.number == 0 => unsent = Some(i),
+                    State::Accepted | State::Delivered | State::Read | State::Rejected => {}
+                    _ => return Err(Error::InvalidTransition),
+                }
+                Slot::Outgoing(i)
+            } else {
+                let i = s
+                    .incoming
+                    .iter()
+                    .position(|key| *key == id)
+                    .ok_or(Error::InvalidTransition)?;
+                Slot::Incoming(i)
+            };
+            let index = s
+                .history
+                .iter()
+                .position(|b| b.slot == slot && &*b.text == expected)
+                .ok_or(Error::InvalidTransition)?;
+            s.history.remove(index);
+            if let Some(removed) = unsent {
+                s.outgoing.remove(removed);
+                for item in &mut s.history {
+                    if let Slot::Outgoing(i) = &mut item.slot
+                        && *i > removed
+                    {
+                        *i -= 1;
+                    }
+                }
+            }
+            Ok(())
         })
     }
 
