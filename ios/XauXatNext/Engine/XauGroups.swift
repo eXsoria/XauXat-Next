@@ -561,12 +561,12 @@ final class XauGroups: ObservableObject {
         await loadHistory(engine)
     }
 
-    func create(_ input: String, ownerName: String, as account: UUID) async throws -> String {
+    func create(_ input: String, ownerName: String, as account: UUID, classic: Bool = false) async throws -> String {
         guard owner == account, !busy, foreground else {
             throw PairedFailure.invalid
         }
         let id = GroupResponse.groupID()
-        try await change(GroupCommand.create(id: id, title: input, as: ownerName), as: account)
+        try await change(GroupCommand.create(id: id, title: input, as: ownerName, classic: classic), as: account)
         return id
     }
 
@@ -603,7 +603,8 @@ final class XauGroups: ObservableObject {
                       pending: GroupResponse.Member?, account: UUID) -> GroupInvitation.Selection? {
         guard !busy, foreground, let current = room(id) else { return nil }
         let selection = GroupInvitation.Selection(account: account, session: selectionTicket, room: id,
-                                                  title: current.title, role: role, pending: pending, expiresAt: expiresAt)
+                                                  title: current.title, role: role, pending: pending,
+                                                  expiresAt: expiresAt, classic: current.textOnly)
         guard (try? invitationCommand(selection)) != nil else { return nil }
         return selection
     }

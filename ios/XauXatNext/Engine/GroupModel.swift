@@ -29,10 +29,11 @@ struct GroupCommand: Encodable, Sendable {
     var comment: String?
     var report: String?
     var acceptClassic: Bool?
+    var classic: Bool?
 
     private enum CodingKeys: String, CodingKey {
         case op, id, name, contact, role, token, text, through, action, expected, member, row, emoji
-        case contacts, batch, reason, comment, report
+        case contacts, batch, reason, comment, report, classic
         case acceptClassic = "accept_classic"
         case memberLimit = "member_limit"
         case ownerName = "owner_name"
@@ -45,10 +46,10 @@ struct GroupCommand: Encodable, Sendable {
         case expiresAt = "expires_at"
     }
 
-    static func create(id: String, title: String, as name: String?) throws -> Self {
+    static func create(id: String, title: String, as name: String?, classic: Bool = false) throws -> Self {
         guard let name, let owner = GroupResponse.cleanName(name),
               let title = GroupResponse.cleanName(title) else { throw PairedFailure.invalid }
-        return Self(op: "group_create", id: id, name: title, ownerName: owner)
+        return Self(op: "group_create", id: id, name: title, ownerName: owner, classic: classic ? true : nil)
     }
 
     static func join(token: String, as name: String?) throws -> Self {
@@ -336,7 +337,9 @@ enum GroupResponse {
         }
         var title: String { name ?? "Grupo indisponível" }
         var writable: Bool { phase == .connected && canPost && postingRestricted != true }
-        var mayInvite: Bool { !textOnly && canInvite && (phase == .ready || phase == .connected) }
+        var mayInvite: Bool {
+            (!textOnly || role == "owner") && canInvite && (phase == .ready || phase == .connected)
+        }
         func pendingInvitation(in members: [Member]) -> InviteRole? {
             guard let offering = pendingMember(in: members) else { return nil }
             return InviteRole(rawValue: offering.role)
