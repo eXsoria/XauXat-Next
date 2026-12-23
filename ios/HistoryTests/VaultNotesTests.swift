@@ -1,0 +1,146 @@
+import XCTest
+import Security
+#if DEBUG
+import CryptoKit
+#endif
+@testable import XauXatNext
+
+final class VaultNotesTests: XCTestCase {
+    func testPlanGatesOnlyCreatingAdditionalVaults() {
+        XCTAssertTrue(PersonalVault.Plan.free.canCreate(existing: 0))
+        XCTAssertFalse(PersonalVault.Plan.free.canCreate(existing: 1))
+        XCTAssertTrue(PersonalVault.Plan.plus.canCreate(existing: 1))
+    }
+
+    func testRestartAndStaleSelectionsAcrossVaults() throws {
+        let account = UUID()
+        var first = PersonalVault.Document(owner: account, vault: UUID())
+        var second = PersonalVault.Document(owner: account, vault: UUID())
+        try first.apply(.save(nil, "Teste α"))
+        try second.apply(.save(nil, "Teste α"))
+        let old = try XCTUnwrap(first.notes.first)
+        let version = first.version
+        try first.apply(.save(old, "Alteração"))
+        XCTAssertNotEqual(first.version, version)
+        let loaded = try JSONDecoder().decode(PersonalVault.Document.self, from: JSONEncoder().encode(first))
+        XCTAssertEqual(first, loaded)
+        XCTAssertTrue(loaded.matches(owner: account, id: first.vault))
+        XCTAssertFalse(loaded.matches(owner: UUID(), id: first.vault))
+        XCTAssertFalse(loaded.matches(owner: account, id: second.vault))
+        XCTAssertTrue(try XCTUnwrap(loaded.notes.first).edited)
+        XCTAssertThrowsError(try first.apply(.delete([old])))
+        XCTAssertThrowsError(try first.apply(.save(old, "Alteração antiga")))
+        XCTAssertEqual(first, loaded)
+        XCTAssertEqual(second.notes.first?.text, "Teste α")
+    }
+
+    func testBatchConfirmationRequiresTheExactNotes() throws {
+        var doc = PersonalVault.Document(owner: UUID(), vault: UUID())
+        for value in ["Um", "Dois", "Três"] { try doc.apply(.save(nil, value)) }
+        let expected = doc
+        let chosen = [doc.notes[0], doc.notes[2]]
+        XCTAssertThrowsError(try doc.apply(.delete([chosen[0], chosen[0]])))
+        XCTAssertThrowsError(try doc.apply(.delete([])))
+        XCTAssertEqual(doc, expected)
+        try doc.apply(.delete(chosen))
+        XCTAssertEqual(doc.notes.map(\.text), ["Dois"])
+        XCTAssertEqual(try JSONDecoder().decode(PersonalVault.Document.self, from: JSONEncoder().encode(doc)).notes,
+                       [expected.notes[1]])
+    }
+
+    func testMetadataHasNoNotePreview() throws {
+        var item = PersonalVault.Header(id: UUID(), title: "Cofre", method: .separate)
+        let start = item
+        XCTAssertThrowsError(try item.rename("  ", tint: .blue))
+        XCTAssertThrowsError(try item.rename(String(repeating: "a", count: 41), tint: .blue))
+        XCTAssertEqual(item, start)
+        try item.rename(" A  ", tint: .teal)
+        XCTAssertEqual(item.title, "A")
+        XCTAssertNotEqual(start.version, item.version)
+        let json = try JSONEncoder().encode(item)
+        let fields = try XCTUnwrap(JSONSerialization.jsonObject(with: json) as? [String: Any])
+        XCTAssertEqual(Set(fields.keys), ["id", "version", "title", "tint", "method"])
+    }
+
+    func testRejectsEmptyAndOversizedTextWithoutChangingTheDocument() throws {
+        var doc = PersonalVault.Document(owner: UUID(), vault: UUID())
+        let before = doc
+        for text in ["", "  \n", String(repeating: "🚲", count: 16_385)] {
+            XCTAssertThrowsError(try doc.apply(.save(nil, text)))
+        }
+        XCTAssertEqual(doc, before)
+        try doc.apply(.save(nil, String(repeating: "🚲", count: 16_384)))
+        XCTAssertEqual(doc.notes.count, 1)
+    }
+
+    #if DEBUG
+    @MainActor
+    func testSeparateAndAppPINReopenAndRevocation() async throws {
+        let id = UUID()
+        let app = String(Int.random(in: 100_000...299_999))
+        let pin = String(Int.random(in: 400_000...599_999))
+        let nextPIN = String(Int.random(in: 600_000...799_999))
+        let vault = UUID()
+        let second = UUID()
+        let profile = XauProfile(testProfile: id)
+        await profile.load()
+        await profile.submit(displayName: "Teste", pin: app, access: nil, agreed: true)
+        let owner = try XCTUnwrap(profile.slotID)
+        let access = try PersonalVault.Scope(owner: owner, account: profile.vaultPermit(for: owner))
+        let store = VaultStore()
+        let support = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask,
+                                                   appropriateFor: nil, create: true)
+        let folder = support.appendingPathComponent("XauPersonalVaults", isDirectory: true)
+        let files = [vault, second].map { item in
+            let context = Data("pt.exsoria.xauxat.next.personal-vault.v1/\(owner)/\(item)".utf8)
+            let name = SHA256.hash(data: context).map { String(format: "%02x", $0) }.joined()
+            return folder.appendingPathComponent(name)
+        }
+        defer {
+            for url in files { try? FileManager.default.removeItem(at: url) }
+            var query: [String: Any] = [
+                kSecClass as String: kSecClassGenericPassword,
+                kSecAttrAccount as String: "test-\(id.uuidString)",
+                kSecAttrService as String: "pt.exsoria.xauxat.next.profile.v1",
+                kSecAttrSynchronizable as String: false
+            ]
+            SecItemDelete(query as CFDictionary)
+            query[kSecAttrAccount as String] = owner.uuidString
+            query[kSecAttrService as String] = "pt.exsoria.xauxat.next.personal-vault.v1"
+            SecItemDelete(query as CFDictionary)
+        }
+        let first = try await profile.vaultAuthority(app, owner: owner, vault: vault)
+        do {
+            _ = try await store.create(access, id: vault, previous: [], authority: first, pin: app)
+            XCTFail("Accepted the app PIN as a separate PIN")
+        } catch PersonalVault.Failure.samePIN {}
+        let created = try await store.create(access, id: vault, previous: [], authority: first, pin: pin)
+        let session = try await store.mutate(created, .save(nil, "Nota sintética"))
+        do {
+            _ = try await store.mutate(created, .save(nil, "Antiga"))
+            XCTFail("Accepted an out-of-date revision")
+        } catch PersonalVault.Failure.stale {}
+        let ciphertext = try Data(contentsOf: files[0])
+        XCTAssertNil(ciphertext.range(of: Data("Nota sintética".utf8)))
+        XCTAssertTrue(try folder.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup == true)
+        let grant = try await profile.vaultAuthority(app, owner: owner, vault: second)
+        let other = try await store.create(access, id: second, previous: [session.header], authority: grant, pin: nil)
+        let changed = try await store.changePIN(session, authority: first, pin: nextPIN)
+        XCTAssertEqual(try Data(contentsOf: files[0]), ciphertext)
+        let resumed = VaultStore()
+        do {
+            _ = try await resumed.open(access, header: changed.header, pin: pin)
+            XCTFail("Accepted the old PIN")
+        } catch PersonalVault.Failure.rejected(.retry(2)) {}
+        let opened = try await resumed.open(access, header: changed.header, pin: nextPIN)
+        XCTAssertEqual(opened.document.notes, session.document.notes)
+        let reopenedOther = try await resumed.open(access, header: other.header, authority: grant)
+        XCTAssertTrue(reopenedOther.document.notes.isEmpty)
+        profile.lock()
+        do {
+            _ = try await resumed.mutate(opened, .delete(opened.document.notes))
+            XCTFail("Accepted a write after locking the account")
+        } catch is CancellationError {}
+    }
+    #endif
+}
