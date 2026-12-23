@@ -78,6 +78,13 @@ enum XauVoiceAmbience: String, CaseIterable, Sendable {
             }
         }
 
+        mutating func liveSample(_ ambience: XauVoiceAmbience) -> Float {
+            let fade = Float(min(320, position)) / 320
+            let sample = min(0.10, max(-0.10, next(ambience))) * fade
+            position += 1
+            return sample
+        }
+
         mutating func mix(_ buffer: UnsafeMutableBufferPointer<Float>,
                           ambience: XauVoiceAmbience, framesRemaining: Int64) {
             guard ambience != .off, framesRemaining > 0 else { return }

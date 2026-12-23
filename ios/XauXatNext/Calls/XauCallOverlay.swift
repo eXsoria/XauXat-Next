@@ -20,6 +20,7 @@ private struct XauAudioScreen: View {
     @ObservedObject var call: XauVoiceCall
     @ObservedObject var chat: PairedConversation
     @State private var settings = false
+    @State private var masking = false
     @State private var alerted = false
 
     var body: some View {
@@ -40,6 +41,15 @@ private struct XauAudioScreen: View {
                         .font(.footnote)
                         .foregroundColor(Color.white.opacity(0.78))
                         .fixedSize(horizontal: false, vertical: true)
+                    if call.stage == .connected || call.stage == .reconnecting {
+                        maskButton(call.voice.effect.name, selected: call.voice != .original) {
+                            masking = true
+                        }
+                        .disabled(call.stage != .connected)
+                    } else if call.voice != .original {
+                        Label(call.voice.effect.name, systemImage: "waveform")
+                            .font(.footnote)
+                    }
                     controls
                     Spacer(minLength: 14)
                 }
@@ -53,6 +63,10 @@ private struct XauAudioScreen: View {
             }
         }
         .privacySensitive()
+        .sheet(isPresented: $masking) {
+            XauCallVoiceSettings(call: call)
+        }
+        .onChange(of: call.stage) { if $0 != .connected { masking = false } }
         .accessibilityElement(children: .contain)
         .onAppear {
             if !alerted, call.stage == .incoming, chat.mute == .audible {
@@ -105,6 +119,9 @@ private struct XauAudioScreen: View {
             case .incoming, .confirming:
                 action(call.outgoing ? "Cancelar" : "Recusar", "phone.down.fill", .red, call.hangUp)
                 action(call.outgoing ? "Ligar" : "Atender", "phone.fill", .green, call.confirm)
+                maskButton("Stealth", selected: true, call.confirmMasked)
+                    .accessibilityLabel(call.outgoing ? "Ligar com máscara de voz" : "Atender com máscara de voz")
+                    .accessibilityIdentifier("call.stealth.answer")
             case .missingRelays:
                 action("Fechar", "xmark", .red, call.hangUp)
                 action("Definições", "gearshape.fill", .gray) { settings = true }
@@ -121,6 +138,21 @@ private struct XauAudioScreen: View {
                     .disabled(call.stage != .connected)
             }
         }
+    }
+
+    private func maskButton(_ label: String, selected: Bool, _ tap: @escaping () -> Void) -> some View {
+        Button(action: tap) {
+            VStack(spacing: 8) {
+                Image("xauxat-mask").renderingMode(.template).resizable().scaledToFit()
+                    .padding(13).frame(width: 62, height: 62)
+                    .foregroundStyle(selected ? Color.black : Color.white)
+                    .background(selected ? Color(red: 0.87, green: 0.81, blue: 0.69) : .gray, in: Circle())
+                Text(verbatim: label).font(.caption).lineLimit(1).minimumScaleFactor(0.7)
+            }
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Máscara de voz")
+        .accessibilityValue(Text(verbatim: label))
     }
 
     private func action(_ label: String, _ symbol: String, _ color: Color, _ tap: @escaping () -> Void) -> some View {
