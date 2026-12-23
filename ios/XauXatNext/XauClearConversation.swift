@@ -7,14 +7,18 @@ struct DeleteChatPrompt: Identifiable {
     let id = UUID()
     let request: ConversationClear?
     let explanation: String
+    let removingContact: Bool
 
     @MainActor
-    init(_ chat: PairedConversation) {
-        request = chat.clearRequest(in: chat.bookmark, purpose: .chat)
-        if chat.isConversationLocked {
+    init(_ chat: PairedConversation, contact: Bool = false, details: ConversationBookmark? = nil) {
+        removingContact = contact || chat.snapshot?.phase == .blocked
+        let protectedList = chat.isConversationLocked && details == nil
+        request = protectedList ? nil : chat.clearRequest(in: details ?? chat.bookmark,
+                                                          purpose: removingContact ? .contact : .chat)
+        if protectedList {
             explanation = "Destranca a conversa antes de a apagar."
-        } else if chat.snapshot?.phase == .blocked {
-            explanation = "not implemented"
+        } else if removingContact {
+            explanation = "Não é possível apagar o contacto neste momento. Verifica a conversa."
         } else {
             explanation = "Não é possível apagar a conversa enquanto houver alterações por confirmar."
         }
@@ -31,13 +35,16 @@ struct DeleteChatCover: ViewModifier {
         content
             .alert(item: $prompt) { item in
                 guard let request = item.request else {
-                    return Alert(title: Text("Apagar conversa"), message: Text(verbatim: item.explanation),
+                    return Alert(title: Text(item.removingContact ? "Apagar contacto" : "Apagar conversa"),
+                                 message: Text(verbatim: item.explanation),
                                  dismissButton: .default(Text("OK")))
                 }
                 return Alert(
-                    title: Text("Apagar conversa?"),
-                    message: Text("A conversa e as mensagens por enviar serão apagadas apenas neste dispositivo. O contacto continuará em Contactos. Esta ação é irreversível."),
-                    primaryButton: .destructive(Text("Apagar conversa")) {
+                    title: Text(item.removingContact ? "Apagar contacto?" : "Apagar conversa?"),
+                    message: Text(item.removingContact
+                        ? "O contacto, a conversa e o rascunho serão apagados definitivamente deste dispositivo. A outra pessoa não será avisada."
+                        : "A conversa e as mensagens por enviar serão apagadas apenas neste dispositivo. O contacto continuará em Contactos. Esta ação é irreversível."),
+                    primaryButton: .destructive(Text(item.removingContact ? "Apagar contacto" : "Apagar conversa")) {
                         if scene == .active { challenge = request }
                     },
                     secondaryButton: .cancel(Text("Cancelar"))

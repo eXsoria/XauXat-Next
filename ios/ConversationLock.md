@@ -33,6 +33,16 @@ Em Conversas, deslizar para «Apagar» ou escolher «Mais → Apagar conversa».
 
 Esta ação distingue-se de «Limpar conversa» na ficha. As duas opções têm confirmações independentes e exigem o PIN da aplicação. Para retirar uma conversa trancada da lista, remover primeiro a sua proteção. A eliminação integral do contacto é uma ação distinta.
 
+## Apagar um contacto
+
+Na ficha do contacto ou em «Mais → Apagar contacto», confirmar com o PIN da aplicação. No caso de um contacto bloqueado, apagar pela lista também pede a remoção integral. Para contactos trancados, abrir a conversa protegida e usar a ficha ou destrancar antes de usar a lista. A confirmação refere-se a esse contacto e à versão local apresentada. O outro dispositivo mantém a sua cópia das mensagens.
+
+Depois de o motor confirmar a remoção local, a aplicação elimina o rascunho, o marcador de leitura e a proteção individual daquele contacto. Uma interrupção antes de terminar estes passos faz com que sejam retomados na reabertura. A app exige um estado terminal válido antes de remover estes dados. Não reutiliza a identidade anterior.
+
+Se estiver online, o Next tenta remover pelo Tor a sua própria fila. Enquanto faltar confirmação, «Contacto apagado · remoção pendente» permite repetir o pedido. A alternativa «Remover deste dispositivo» exige nova confirmação, descarta a credencial local e desiste da remoção remota. Não há garantia de que o servidor tenha eliminado a fila nesse caso.
+
+Para validar, testar com um contacto ativo, um bloqueado e um cuja conversa já saiu da lista. Interromper a ligação, apagar, reabrir e voltar a ligar. Conferir que os dados locais não reaparecem, que o outro dispositivo não recebe aviso e que o espaço só é libertado após o resultado final ou desistência explícita.
+
 ## Verificação
 
 Os [testes](HistoryTests/ConversationLockTests.swift) cobrem o isolamento dos âmbitos e dos destinos, a ocultação de versões anteriores das mensagens, o cancelamento, a substituição do trinco, o arquivo independente e a persistência das tentativas. Os testes do Keychain usam contas de ensaio aleatórias.

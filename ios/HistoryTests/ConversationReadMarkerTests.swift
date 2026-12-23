@@ -9,6 +9,27 @@ final class ConversationReadMarkerTests: XCTestCase {
         XauHistory.Message(id: Data(repeating: number, count: 16), text: "Olá", state: state)
     }
 
+    func testContactRetirementIsSerializedAfterPendingMarksAndScopedToOneAccount() async throws {
+        let next = DirectIdentity(environment: identity.environment, profile: identity.profile, conversation: UUID())
+        var first = await ConversationReadMarker.load(identity)
+        var second = await ConversationReadMarker.load(next)
+        defer {
+            SecItemDelete(first.query as CFDictionary)
+            SecItemDelete(second.query as CFDictionary)
+        }
+        let rows = [row(3)]
+        let tail = try XCTUnwrap(first.tail(in: rows))
+        let other = try XCTUnwrap(second.tail(in: rows))
+        XCTAssertTrue(first.mark(tail, in: rows))
+        XCTAssertTrue(second.mark(other, in: rows))
+        try await ConversationReadMarker.discardForDeletedContact(identity)
+        try await ConversationReadMarker.discardForDeletedContact(identity)
+        let removed = await ConversationReadMarker.load(identity)
+        let retained = await ConversationReadMarker.load(next)
+        XCTAssertEqual(removed.unread(in: rows), 1)
+        XCTAssertEqual(retained.unread(in: rows), 0)
+    }
+
     func testCountsOnlyIncomingAndPersistsAcrossImmediateReopen() async throws {
         var marker = await ConversationReadMarker.load(identity)
         defer { SecItemDelete(marker.query as CFDictionary) }

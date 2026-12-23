@@ -3,7 +3,7 @@ import Foundation
 /// This request carries no text, PIN, or reusable proof of authorization.
 /// The engine also checks its opaque selection under the checkpoint lock.
 struct ConversationClear: Identifiable {
-    enum Purpose: Equatable { case history, chat }
+    enum Purpose: String { case history = "clear_history", chat = "delete_chat", contact = "delete_contact" }
     let purpose: Purpose
     let id = UUID()
     let scope: ConversationLock.Scope
@@ -26,6 +26,10 @@ struct ConversationClear: Identifiable {
             guard !protection.locked, snapshot.phase == .active, !snapshot.chatDeleted,
                   let value = snapshot.deleteToken else { return nil }
             token = value
+        case .contact:
+            guard !protection.locked || protection.route != nil,
+                  snapshot.phase.hasHistory, let value = snapshot.contactToken else { return nil }
+            token = value
         }
         self.purpose = purpose
         self.scope = scope
@@ -41,7 +45,7 @@ struct ConversationClear: Identifiable {
         guard let current, purpose == current.purpose, scope == current.scope, session == current.session,
               bookmark == current.bookmark, protection == current.protection, route == current.route,
               phase == current.phase, expected == current.expected else { return nil }
-        return ["op": purpose == .chat ? "delete_chat" : "clear_history", "expected": expected]
+        return ["op": purpose.rawValue, "expected": expected]
     }
 
     static let changed = "A conversa mudou. Volta a verificar as mensagens antes de apagar."
