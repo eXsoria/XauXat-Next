@@ -1124,6 +1124,50 @@ final class PairedConversation: NSObject, ObservableObject {
         catch { if self.engine === engine { fail(.uncertain) } }
     }
 
+    func callView(for owner: UUID, in session: ConversationBookmark) -> PairedSnapshot? {
+        guard account == owner, !isArchived, !isConversationLocked, let view = verificationView(in: session),
+              !view.contactDeleted, view.confirmationPending == false else { return nil }
+        return view
+    }
+
+    func remoteCall(_ id: String, owner: UUID, in session: ConversationBookmark) async throws -> CallSignal.Remote {
+        guard let engine, !Task.isCancelled, let signal = callView(for: owner, in: session)?.call,
+              signal.id == id, signal.valid() else { throw PairedFailure.closed }
+        let remote = try await local.run { try engine.remoteCall(id) }
+        guard self.engine === engine, !Task.isCancelled, let current = callView(for: owner, in: session)?.call,
+              current.id == id, current.valid() else { throw PairedFailure.closed }
+        return remote
+    }
+
+    func signalCall(_ action: CallSignal.Action, id: String?, owner: UUID,
+                    in session: ConversationBookmark, permit: ProfilePermit) async throws {
+        guard let engine, !Task.isCancelled, let current = callView(for: owner, in: session) else {
+            throw PairedFailure.closed
+        }
+        if case .invite = action {
+            guard current.preferences?.calls?.forUser == true, connected else { throw PairedFailure.refused }
+        }
+        let request = try action.command(id: id, current: current.call)
+        do {
+            try await local.run {
+                try permit.check()
+                guard try engine.perform(request) == 0 else { throw PairedFailure.uncertain }
+            }
+        } catch {
+            if self.engine === engine, (error as? PairedFailure) == .uncertain { fail(.uncertain) }
+            throw error
+        }
+        guard self.engine === engine, foreground else { throw PairedFailure.closed }
+        requestFlush = true
+        // A concurrent inbox read may supersede this one. The observer
+        // consumes the newest snapshot instead of resending the command.
+        do { try await refresh(engine) }
+        catch {
+            if self.engine === engine { fail(.uncertain) }
+            throw error
+        }
+    }
+
     func readVerification(in session: ConversationBookmark) async throws -> ContactVerification {
         guard !Task.isCancelled, let engine, verificationView(in: session) != nil else {
             throw ContactVerification.Issue.closed
@@ -2161,6 +2205,7 @@ final class PairedConversation: NSObject, ObservableObject {
             context.reconcile(in: result.rows)
         }
         let justDeleted = result.contactDeleted && snapshot?.contactDeleted != true
+        if snapshot?.call != nil && result.call == nil { requestFlush = true }
         snapshot = protection.receive(result)
         scheduleExpiry(result.inviteExpiresAt ?? result.nextExpiry, on: engine)
         if !result.acceptsAccountProfile, let publication = profileSource?.publication {

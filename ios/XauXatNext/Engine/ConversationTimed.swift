@@ -165,7 +165,7 @@ struct ConversationTimed: Equatable, Sendable, Decodable {
 extension PairedSnapshot {
     var nextExpiry: Date? {
         let shared = rows.compactMap { $0.timed?.expiresAt }.min()
-        return [shared, localRetention?.next].compactMap { $0 }.min()
+        return [shared, localRetention?.next, call?.expiresAt].compactMap { $0 }.min()
     }
 }
 
