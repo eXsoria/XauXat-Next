@@ -13,6 +13,7 @@ struct XauIssuedInvite: View {
     @State private var failed = false
     @State private var permit: ProfilePermit?
     @State private var copied: String?
+    @State private var showingCode = false
 
     private var current: Bool {
         scene == .active && profile.slotID == request.owner &&
@@ -23,23 +24,29 @@ struct XauIssuedInvite: View {
         VStack(spacing: 16) {
             if current, let share {
                 Label("Convite com código", systemImage: "lock.fill").font(.headline)
-                XauInviteCode(link: share.link)
-                    .padding()
-                    .background(Color(uiColor: .secondarySystemGroupedBackground),
-                                in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                Button(copied == "link" ? "Link copiado" : "Copiar link") {
-                    copy(share.link, kind: "link")
-                }.accessibilityIdentifier("invite.code.copyLink")
-                if let code {
+                if showingCode, let code {
                     Text("Partilha o código em separado. Só aparece durante a criação.")
                         .font(.footnote).foregroundStyle(.secondary)
                     Text(verbatim: code).font(.title3.monospaced().bold())
                     Button(copied == "code" ? "Código copiado" : "Copiar código") {
                         copy(code, kind: "code")
                     }.accessibilityIdentifier("invite.code.copyCode")
+                    Button("Voltar ao QR") { showingCode = false }
                 } else {
-                    Text("Usa o código que guardaste ao criar este convite. Se o perdeste, cancela o convite e cria outro.")
-                        .font(.footnote).foregroundStyle(.secondary)
+                    XauInviteCode(link: share.link)
+                        .padding()
+                        .background(Color(uiColor: .secondarySystemGroupedBackground),
+                                    in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    Button(copied == "link" ? "Link copiado" : "Copiar link") {
+                        copy(share.link, kind: "link")
+                    }.accessibilityIdentifier("invite.code.copyLink")
+                    if code != nil {
+                        Button("Mostrar código de convite") { showingCode = true }
+                            .accessibilityIdentifier("invite.code.reveal")
+                    } else {
+                        Text("Usa o código que guardaste ao criar este convite. Se o perdeste, cancela o convite e cria outro.")
+                            .font(.footnote).foregroundStyle(.secondary)
+                    }
                 }
             } else if failed {
                 Text("Não foi possível abrir o QR protegido. Cancela este convite e cria outro.")
@@ -50,11 +57,14 @@ struct XauIssuedInvite: View {
         }
         .multilineTextAlignment(.center)
         .privacySensitive()
+        .transaction { $0.disablesAnimations = true }
+        .onChange(of: scene) { if $0 != .active { showingCode = false } }
         .task(id: request.material) {
             guard current else { return }
             let active = ProfilePermit()
             permit?.revoke()
             permit = active
+            showingCode = false
             share = nil
             failed = false
             do {
@@ -68,6 +78,7 @@ struct XauIssuedInvite: View {
         .onDisappear {
             permit?.revoke()
             permit = nil
+            showingCode = false
             copied = nil
             share = nil
         }
