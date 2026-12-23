@@ -9,6 +9,7 @@ enum XauLegacyInvite {
     struct Invitation: Equatable, Sendable {
         let link: String
         let expiresAt: Int64?
+        var isAddress: Bool { PersonalAddress.matches(link) }
     }
 
     private struct Envelope: Codable {
@@ -33,10 +34,12 @@ enum XauLegacyInvite {
 
     static func read(_ input: String, now: Date = Date()) throws -> Invitation {
         guard printable(input) else { throw Failure.invalid }
-        if !input.contains("?xau_invite="), validLink(input) {
+        if !input.contains("?xau_invite="), validLink(input) || PersonalAddress.matches(input) {
             return Invitation(link: input, expiresAt: nil)
         }
-        if input.hasPrefix("simplex:/contact#") { throw Failure.unsupported }
+        if input.hasPrefix("simplex:/contact#") || input.hasPrefix("https://simplex.chat/contact#") {
+            throw Failure.unsupported
+        }
         if input.hasPrefix("https://xauxat.app/group-access?") { throw Failure.unsupported }
 
         let parts = input.components(separatedBy: "?xau_invite=")
@@ -126,5 +129,53 @@ enum XauLegacyInvite {
         guard let data = Data(base64Encoded: encoded),
               encode(data) == value else { return nil }
         return data
+    }
+}
+
+/// Dispatch only. The engine validates the version, queue and operator
+/// against the local catalogue. Never decode or rebuild the nested SMP URI.
+enum PersonalAddress {
+    static func matches(_ text: String) -> Bool {
+        guard text.utf8.count <= 16_384, text.utf8.allSatisfy({ (33...126).contains($0) }),
+              !text.contains("?xau_invite=") else { return false }
+        let pieces = text.components(separatedBy: "#")
+        guard pieces.count == 2 else { return false }
+        let base = pieces[0], fragment = pieces[1]
+        if ["simplex:/contact", "simplex:/contact/", "https://simplex.chat/contact",
+            "https://simplex.chat/contact/"].contains(base), fragment.hasPrefix("/?") {
+            let query = fragment.dropFirst(2).split(separator: "&", omittingEmptySubsequences: false)
+            guard query.count == 2 else { return false }
+            return query.contains { $0.hasPrefix("v=") && $0.count > 2 } &&
+                query.contains { $0.hasPrefix("smp=") && $0.count > 4 }
+        }
+        let endpoint = base.hasSuffix("/") ? String(base.dropLast()) : base
+        let parts = fragment.components(separatedBy: "?")
+        let key = parts[0]
+        guard parts.count <= 2, key.utf8.count == 43,
+              key.allSatisfy({ $0.isLetter || $0.isNumber || "-_".contains($0) }) else { return false }
+        var fields = Set<String>()
+        if parts.count == 2 {
+            for entry in parts[1].components(separatedBy: "&") {
+                let pair = entry.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
+                guard pair.count == 2, !pair[1].isEmpty, ["h", "p", "c"].contains(String(pair[0])),
+                      fields.insert(String(pair[0])).inserted else { return false }
+            }
+        }
+        if endpoint == "simplex:/a" {
+            guard fields.contains("h") else { return false }
+        } else {
+            guard endpoint.hasPrefix("https://"), endpoint.hasSuffix("/a") else { return false }
+            let host = endpoint.dropFirst("https://".count).dropLast(2)
+            guard !host.isEmpty, host.utf8.count <= 253,
+                  host.allSatisfy({ $0.isLetter || $0.isNumber || $0 == "-" || $0 == "." }) else { return false }
+        }
+        let value = key.replacingOccurrences(of: "-", with: "+")
+            .replacingOccurrences(of: "_", with: "/") + "="
+        guard let data = Data(base64Encoded: value) else { return false }
+        return data.count == 32 && data.base64EncodedString() == value
+    }
+
+    static func operation(for link: String) -> String {
+        matches(link) ? "request_contact" : "join"
     }
 }

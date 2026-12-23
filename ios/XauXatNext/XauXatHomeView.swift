@@ -498,7 +498,7 @@ private struct XauThreadList: View {
 
     private func pendingTitle(_ thread: PairedSnapshot) -> LocalizedStringKey {
         switch thread.phase {
-        case .consent: "Pedido de contacto"
+        case .consent: thread.contactRequest ? "Confirmar ligação" : "Pedido de contacto"
         case .joining: LocalizedStringKey(thread.joiningTitle)
         case .invalidated:
             switch (thread.contactDeleted, thread.revocationPending) {
