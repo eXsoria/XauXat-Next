@@ -589,7 +589,7 @@ impl Client {
             serde_json::to_vec(&serde_json::json!({
                 "phase": phase,
                 "name": name,
-                "image": image,
+                "image": image.map(|photo| photo.data_url()),
                 "link": link,
                 "rows": rows,
                 "confirmation_pending": confirmation_pending,

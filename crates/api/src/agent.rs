@@ -52,7 +52,7 @@ pub enum Content {
     Control,
     Profile {
         event: MessageId,
-        image: Option<String>,
+        image: Option<crate::chat::ContactPhoto>,
     },
     Text(DirectText),
     Edit {

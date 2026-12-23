@@ -9,6 +9,7 @@ use base64::{
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 pub(crate) mod profile;
+pub use profile::ContactPhoto;
 
 /// Conservative limit for one uncompressed body, including JSON escaping.
 pub const MAX_BODY: usize = 13_380;
@@ -201,7 +202,7 @@ pub(crate) enum Control {
     Other,
     Profile {
         event: MessageId,
-        image: Option<String>,
+        image: Option<ContactPhoto>,
     },
 }
 

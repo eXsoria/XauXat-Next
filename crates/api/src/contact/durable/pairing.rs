@@ -1,11 +1,11 @@
 //! Pairing and its queue credentials share the ledger's encrypted transaction.
 //! No caller-visible operation can export a raw ratchet or offer.
 use super::{
-    Failure, HistoryCipher, Path, Result, Scope, Secret, Session, StateData, Thread, count,
-    put_ref, reference, take,
+    Failure, HistoryCipher, MessageId, Path, Result, Scope, Secret, Session, StateData, Thread,
+    count, put_ref, reference, take,
 };
 use crate::{
-    chat::profile::{MAX_IMAGE, PeerProfile, valid_image},
+    chat::profile::{ContactPhoto, MAX_BYTES, PeerProfile},
     contact::{Accepted, Invite, Joining, KnownRouter, Queue, Router, check_shape, checked_name},
     private_session::Offer,
 };
@@ -92,7 +92,7 @@ impl Thread {
     }
 
     /// Read the phase, pending flag and optional image from one checkpoint.
-    pub(crate) fn snapshot_state(&mut self) -> Result<(Phase, bool, Option<String>)> {
+    pub(crate) fn snapshot_state(&mut self) -> Result<(Phase, bool, Option<ContactPhoto>)> {
         self.transaction(false, |s, _| {
             // Read-only stages are disposable. Move the public fields out.
             let mut image = None;
@@ -202,6 +202,7 @@ fn active(peer: super::Contact) -> Stage {
         pending: vec![],
         sent: vec![],
         seen: vec![],
+        profiles: vec![],
     }))
 }
 fn secret(data: &[u8]) -> Result<Secret> {
@@ -227,28 +228,53 @@ fn string(input: &mut &[u8], limit: usize) -> Result<String> {
 }
 // Optional, versioned tail inside the encrypted consent or active stage.
 // Checkpoints through build 373 end immediately before this field.
-pub(super) fn put_image(out: &mut Vec<u8>, image: Option<&str>) -> Result<()> {
-    if let Some(s) = image {
-        if s.len() > MAX_IMAGE {
-            return Err(Failure::Invalid);
-        }
-        out.extend(b"I1");
-        put(out, s.as_bytes())?;
+pub(super) fn put_profile(
+    out: &mut Vec<u8>,
+    image: Option<&ContactPhoto>,
+    events: &[MessageId],
+) -> Result<()> {
+    if image.is_none() && events.is_empty() {
+        return Ok(());
+    }
+    out.extend(b"P1");
+    out.extend((events.len() as u16).to_be_bytes());
+    for event in events {
+        out.extend(event.0);
+    }
+    if let Some(photo) = image {
+        let (tag, bytes) = photo.parts();
+        out.push(tag);
+        put(out, bytes)?;
+    } else {
+        out.push(0);
     }
     Ok(())
 }
-pub(super) fn read_image(input: &mut &[u8]) -> Result<Option<String>> {
+pub(super) fn read_profile(
+    input: &mut &[u8],
+    limit: usize,
+) -> Result<(Option<ContactPhoto>, Vec<MessageId>)> {
     if input.is_empty() {
-        return Ok(None);
+        return Ok((None, vec![]));
     }
-    if take::<2>(input)? != *b"I1" {
+    if take::<2>(input)? != *b"P1" {
         return Err(Failure::Invalid);
     }
-    let s = string(input, MAX_IMAGE)?;
-    if !valid_image(&s) {
-        return Err(Failure::Invalid);
+    let mut events = vec![];
+    for _ in 0..count(input, limit)? {
+        events.push(MessageId(take(input)?));
     }
-    Ok(Some(s))
+    let [tag] = take(input)?;
+    let image = if tag == 0 {
+        if events.is_empty() {
+            return Err(Failure::Invalid);
+        }
+        None
+    } else {
+        let bytes = blob(input, MAX_BYTES)?;
+        Some(ContactPhoto::from_bytes(tag, bytes.to_vec()).ok_or(Failure::Invalid)?)
+    };
+    Ok((image, events))
 }
 fn write_queue(out: &mut Vec<u8>, q: &Queue) -> Result<()> {
     put(out, q.router.onion.as_bytes())?;
@@ -293,6 +319,11 @@ impl Stored {
         };
         let mut out = Zeroizing::new(Vec::with_capacity(
             10240
+                + if matches!(self.stage, Stage::Consent(_)) {
+                    MAX_BYTES
+                } else {
+                    0
+                }
                 + self.confirmation.as_ref().map_or(0, Vec::len)
                 + active.as_ref().map_or(0, |v| v.len()),
         ));
@@ -340,7 +371,7 @@ impl Stored {
                 put_ref(&mut out, accepted.received);
                 write_queue(&mut out, &accepted.queue)?;
                 put(&mut out, accepted.profile.name.as_bytes())?;
-                put_image(&mut out, accepted.profile.image.as_deref())?;
+                put_profile(&mut out, accepted.profile.image.as_ref(), &[])?;
             }
             Stage::Active(_) => {
                 out.push(b'A');
@@ -404,7 +435,7 @@ impl Stored {
                 let queue = read_queue(&mut d)?;
                 let name = string(&mut d, 128)?;
                 checked_name(&name).map_err(|_| Failure::Invalid)?;
-                let image = read_image(&mut d)?;
+                let (image, _) = read_profile(&mut d, 0)?;
                 Stage::Consent(Box::new(Accepted {
                     session: Some(session),
                     received,
