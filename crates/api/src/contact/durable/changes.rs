@@ -50,6 +50,15 @@ impl Changes {
         self.0.entry((true, id.0)).or_default().created = now();
     }
 
+    // Older builds stored the replay marker for an edit but no previous
+    // bodies. Keep the gap visible when the first new edit adds an E1 row.
+    pub(super) fn already_edited(&mut self, id: MessageId) {
+        self.0.entry((false, id.0)).or_insert_with(|| Versions {
+            truncated: true,
+            ..Versions::default()
+        });
+    }
+
     pub(super) fn remember(&mut self, outgoing: bool, id: MessageId, text: &str) {
         let history = self.0.entry((outgoing, id.0)).or_default();
         history.previous.push(text.to_owned());
