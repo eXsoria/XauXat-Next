@@ -44,7 +44,7 @@ struct XauAttachmentSheet: View {
                                 XauSinglePreview(chat: chat, route: selection.route, bookmark: selection.bookmark,
                                                  row: id, mode: single, file: file)
                             } else if file.available {
-                                XauReceivedFile(file: file) {
+                                XauReceivedFile(file: file, transfers: chat.transfers) {
                                     try await chat.readFile(id, for: selection.route, in: selection.bookmark)
                                 }
                             } else { unavailable }
@@ -96,7 +96,7 @@ struct XauAttachmentSheet: View {
                 }
                 if let problem { Text(verbatim: problem).foregroundStyle(.red).font(.footnote) }
                 if loading {
-                    ProgressView("A enviar…")
+                    XauTransferStatus(transfers: chat.transfers, pending: "A enviar…")
                 } else {
                     XauXatPrimaryButton(label: "Enviar", enabled: chat.canAttach &&
                                          ConversationAttachment.validCaption(caption)) {
@@ -143,6 +143,7 @@ struct XauAttachmentSheet: View {
 }
 
 private func attachmentIssue(_ error: Error, sending: Bool) -> String {
+    if error is CancellationError { return sending ? "Envio cancelado." : "Transferência cancelada." }
     switch error as? PairedFailure {
     case .network, .blocked: return "Não foi possível ligar ao servidor de ficheiros pelo Tor. Tenta novamente."
     case .full: return "Não há espaço disponível para este anexo."
@@ -154,6 +155,7 @@ private func attachmentIssue(_ error: Error, sending: Bool) -> String {
 
 private struct XauReceivedFile: View {
     let file: ConversationAttachment
+    let transfers: XauFileTransfers
     let fetch: () async throws -> Data
     @State private var data: Data?
     @State private var problem: String?
@@ -183,7 +185,7 @@ private struct XauReceivedFile: View {
             } else if problem != nil {
                 Button("Tentar novamente") { retry = UUID() }
             } else {
-                ProgressView("A abrir…")
+                XauTransferStatus(transfers: transfers, pending: "A abrir…")
             }
         }
         .padding(22)

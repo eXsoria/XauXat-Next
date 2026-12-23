@@ -480,7 +480,8 @@ final class PairedEngine: Sendable {
         try invoke(request, output: &output)
     }
 
-    private func invoke<Request: Encodable>(_ request: Request, output: inout Data) throws -> Int64 {
+    private func invoke<Request: Encodable>(_ request: Request, output: inout Data,
+                                            memoryOnly: Bool = false) throws -> Int64 {
         let encoder = JSONEncoder()
         // A base64 upload can contain millions of slashes.
         encoder.outputFormatting = .withoutEscapingSlashes
@@ -492,8 +493,9 @@ final class PairedEngine: Sendable {
                             dst.bindMemory(to: UInt8.self).baseAddress, dst.count)
             }
         }
+        if result == -11 { throw CancellationError() }
         guard result >= 0 else { throw PairedFailure(result) }
-        try protectCurrent()
+        if !memoryOnly { try protectCurrent() }
         return result
     }
 
@@ -521,15 +523,39 @@ final class PairedEngine: Sendable {
         return try call(request, output: &bytes)
     }
 
-    func upload(_ file: XauPickedAttachment, caption: String) throws {
-        let request = try ConversationAttachment.upload(file, caption: caption)
+    // The control operations use only Rust's in-memory transfer registry.
+    // They never touch the history or race protection of a replacement file.
+    func beginTransfer(_ id: UUID) throws {
+        var buffer = Data(count: 1)
+        let command = ["op": "transfer_begin", "transfer": id.uuidString]
+        guard try invoke(command, output: &buffer, memoryOnly: true) == 0 else { throw PairedFailure.refused }
+    }
+
+    func cancelTransfer(_ id: UUID) throws -> Bool {
+        var buffer = Data(count: 1)
+        let command = ["op": "transfer_cancel", "transfer": id.uuidString]
+        return try invoke(command, output: &buffer, memoryOnly: true) == 1
+    }
+
+    func transferProgress(_ id: UUID) throws -> AttachmentProgress.Report {
+        var buffer = Data(count: 192)
+        let command = ["op": "transfer_progress", "transfer": id.uuidString]
+        let n = try invoke(command, output: &buffer, memoryOnly: true)
+        guard n > 0, n <= Int64(buffer.count) else { throw PairedFailure.invalid }
+        return try JSONDecoder().decode(AttachmentProgress.Report.self, from: buffer.prefix(Int(n)))
+    }
+
+    func upload(_ file: XauPickedAttachment, caption: String, transfer: UUID) throws {
+        var request = try ConversationAttachment.upload(file, caption: caption)
+        request.transfer = transfer
         var buffer = Data(count: 1)
         guard try invoke(request, output: &buffer) == 0 else { throw PairedFailure.uncertain }
     }
 
     func attachment(_ file: ConversationAttachment, id: XauHistory.Message.RowID,
-                    single: Bool = false) throws -> Data {
-        let request = try single ? file.singleRequest(id, opening: true) : file.request(for: id)
+                    single: Bool = false, transfer: UUID? = nil) throws -> Data {
+        var request = try single ? file.singleRequest(id, opening: true) : file.request(for: id)
+        if !single { request["transfer"] = transfer?.uuidString }
         var bytes = Data(count: Int(file.size))
         do {
             guard try call(request, output: &bytes) == Int64(file.size) else { throw PairedFailure.invalid }

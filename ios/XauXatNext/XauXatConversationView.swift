@@ -78,6 +78,7 @@ struct XauXatConversationView: View {
                     if snapshot.phase == .blocked {
                         blockedFooter(pending: snapshot.revocationPending == true)
                     } else {
+                        if fileSheet == nil { XauTransferStatus(transfers: chat.transfers) }
                         composer
                     }
                 }
@@ -475,7 +476,8 @@ struct XauXatConversationView: View {
                                        reply: chat.replyPreview,
                                        cancelReply: { if let reply { chat.cancelReply(session: reply) } },
                                        timed: chat.canSendTimed ? selectTimed : nil,
-                                       expressions: chat.expressions(for: route), sendExpression: upload,
+                                       expressions: chat.expressions(for: route), transfers: chat.transfers,
+                                       sendExpression: upload,
                                        covering: { attaching = $0 }, pickAttachment: pick, sendVoice: upload)
             // Replace the editor as well as its binding. Undo and marked
             // text must not cross from an edit to the restored draft.

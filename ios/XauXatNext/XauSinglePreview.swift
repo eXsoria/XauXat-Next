@@ -38,7 +38,7 @@ struct XauSinglePreview: View {
             if !authorized {
                 Text("A visualização privada não está disponível.")
             } else if preparing {
-                ProgressView("A preparar…")
+                XauTransferStatus(transfers: chat.transfers, pending: "A preparar…")
             } else if mode == .pressToView && problem == nil {
                 holdSurface
             } else if let image, mode == .viewOnce {
@@ -82,6 +82,8 @@ struct XauSinglePreview: View {
             defer { preparing = false }
             do {
                 try await chat.prepareSingle(row, for: route, in: bookmark, mode: mode)
+            } catch is CancellationError {
+                problem = "Transferência cancelada. O anexo continua por abrir."
             } catch {
                 problem = "Não foi possível preparar o anexo. Verifica a ligação."
             }

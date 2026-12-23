@@ -36,6 +36,7 @@ extension XauXatExpression {
     }
 
     static func sendError(_ error: Error) -> String {
+        if error is CancellationError { return "Envio cancelado." }
         switch error as? PairedFailure {
         case .network, .blocked: return "Não foi possível ligar ao servidor de ficheiros pelo Tor."
         case .uncertain: return "Volta a abrir a conversa e verifica o histórico antes de repetir."
