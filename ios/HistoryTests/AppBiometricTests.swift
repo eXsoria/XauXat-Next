@@ -105,6 +105,33 @@ final class AppBiometricTests: XCTestCase {
     }
 
     @MainActor
+    func testManualLockSurvivesRepeatedBackgroundEventsUntilAnExplicitUnlock() async {
+        let owner = await enrolled()
+        let id = owner.slotID
+        owner.lock(automatic: false)
+        for _ in 0..<3 {
+            owner.lock()
+            await owner.biometricUnlock(access: nil, automatic: true)
+            XCTAssertNil(owner.name)
+            XCTAssertEqual(fixture.prompts, 1)
+        }
+        fixture.decline = true
+        await owner.biometricUnlock(access: nil, automatic: false)
+        fixture.decline = false
+        owner.lock()
+        await owner.biometricUnlock(access: nil, automatic: true)
+        XCTAssertEqual(fixture.prompts, 2)
+        XCTAssertNil(owner.slotID)
+        await owner.submit(displayName: "", pin: pin, access: nil, agreed: true)
+        XCTAssertEqual(owner.slotID, id)
+        owner.lock()
+        owner.lock()
+        await owner.biometricUnlock(access: nil, automatic: true)
+        XCTAssertEqual(owner.slotID, id)
+        XCTAssertEqual(fixture.prompts, 3)
+    }
+
+    @MainActor
     func testManualLockDoesNotAutoUnlockAndADeclineNeverLoops() async {
         let owner = await enrolled()
         let profileID = owner.slotID

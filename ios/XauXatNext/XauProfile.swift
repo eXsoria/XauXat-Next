@@ -45,7 +45,10 @@ final class XauProfile: ObservableObject {
 
     func lock(automatic: Bool = true) {
         generation = UUID()
-        automaticUnlock = automatic && request == nil && !busy
+        // Duplicate lifecycle notifications for an already locked profile
+        // cannot undo a manual lock or a cancelled prompt. Only access to a
+        // newly authenticated profile can arm automatic opening again.
+        automaticUnlock = automatic && (name != nil || automaticUnlock) && request == nil && !busy
         request?.cancel()
         request = nil
         archiveManager = nil
