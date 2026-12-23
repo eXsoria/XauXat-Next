@@ -247,7 +247,8 @@ struct XauConversationDetails: View {
             } else {
                 Label("Enviar confirmações", systemImage: "checkmark.message").foregroundColor(.secondary)
             }
-            row("Tema da conversa", "photo")
+            XauConversationThemeButton(chat: chat, bookmark: bookmark) { aliasFocused = false }
+                .disabled(alias.saving)
         }
         Section {
             Button { lockRequest = chat.lockRequest() } label: {
