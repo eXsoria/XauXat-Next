@@ -12,6 +12,8 @@ pub(super) struct Queue {
     keys: Vec<u8>,
     notifier: Vec<u8>,
     subscription: Vec<u8>,
+    #[serde(default)]
+    delete_requested: bool,
     removing: bool,
     detached: bool,
 }
@@ -68,7 +70,16 @@ impl Queue {
 impl Journal {
     fn unsubscribe(&mut self, service: &mut impl Remote, i: usize) -> Result<()> {
         if !self.saved.queues[i].subscription.is_empty() {
-            service.unsubscribe(self.token()?, &self.saved.queues[i].subscription)?;
+            let retry = self.saved.queues[i].delete_requested;
+            if !retry {
+                self.saved.queues[i].delete_requested = true;
+                self.save()?;
+            }
+            if service.unsubscribe(self.token()?, &self.saved.queues[i].subscription, retry)?
+                == Removal::Unconfirmed
+            {
+                self.saved.unconfirmed = true;
+            }
             self.saved.queues[i].retire();
             self.save()?;
         }
@@ -192,6 +203,7 @@ impl Journal {
                 keys: keys.to_vec(),
                 notifier: vec![],
                 subscription: vec![],
+                delete_requested: false,
                 removing: false,
                 detached: false,
             });

@@ -12,6 +12,8 @@ Só o catálogo de grupos inicializado com `group_root` e `local_owner` pode rec
 - `ntf_contact` recebe o handle direto em `contact` e o booleano `enabled`. O modo instantâneo permite subscrever conversas ativas da mesma conta. Enviar falso ao silenciar, arquivar, trancar ou remover o contacto. O estado local da fila sobrevive ao reinício entre NKEY e SNEW.
 - `ntf_disable` persiste o pedido antes de remover o registo e as subscrições no serviço. Uma falha mantém a operação pendente. Depois da confirmação, passar `ntf_contact` com falso para retirar os notificadores SMP das filas disponíveis. A passagem a periódico também dispensa as subscrições de conversa.
 
+Se a resposta a uma remoção se perder, a repetição pode receber uma recusa de autorização. Uma segunda consulta que receba a mesma recusa permite marcar a remoção local com o aviso `unconfirmed`. A app deve indicar que faltou a confirmação do servidor. Cancelar um registo antes de receber o identificador também mostra esse aviso. Neste caso, o motor conserva as chaves cifradas para uma futura adesão explícita do mesmo dispositivo. Nunca repete o registo para o desativar.
+
 O ficheiro cifrado `notifications/current` usa o contexto da conta e um único escritor. Não incluir os comandos ou avisos em registos de diagnóstico. O teste `notification_enrollment_survives_lost_replies_and_consent_revocation` exercita perda de resposta, reabertura e revogação com um serviço local simulado.
 
 ## Ciclo de vida

@@ -32,17 +32,18 @@ impl Remote for DemoService {
         self.schedules += 1;
         Ok(())
     }
-    fn delete(&mut self, _: &Token) -> Result<()> {
+    fn delete(&mut self, _: &Token, retry: bool) -> Result<Removal> {
         self.deletes += 1;
         if self.lost {
             return Err(NETWORK);
         }
-        Ok(())
+        assert!(retry);
+        Ok(Removal::Unconfirmed)
     }
     fn subscribe(&mut self, _: &Token, _: &Router, _: &[u8], _: &[u8; 48]) -> Result<Vec<u8>> {
         panic!("no implicit queue enrolment")
     }
-    fn unsubscribe(&mut self, _: &Token, _: &[u8]) -> Result<()> {
+    fn unsubscribe(&mut self, _: &Token, _: &[u8], _: bool) -> Result<Removal> {
         panic!("no subscriptions")
     }
 }
@@ -124,6 +125,13 @@ fn notification_enrollment_survives_lost_replies_and_consent_revocation() {
     );
     let reopen = || Journal::open(&client, false).unwrap().unwrap();
     let mut j = reopen();
+    j.disable(&mut server).unwrap();
+    assert_eq!(server.registrations, 1);
+    assert_eq!(server.deletes, 0);
+    drop(j);
+    assert_eq!(view(&client)["state"], "off");
+    assert_eq!(view(&client)["unconfirmed"], true);
+    let mut j = reopen();
     server.lost = false;
     register(&mut j, &mut server).unwrap();
     assert_eq!(auth, j.token().unwrap().auth);
@@ -166,6 +174,7 @@ fn notification_enrollment_survives_lost_replies_and_consent_revocation() {
     assert_eq!(server.deletes, 2);
     drop(j);
     assert_eq!(view(&client)["state"], "off");
+    assert_eq!(view(&client)["unconfirmed"], true);
     assert_eq!(abi::xau_v3_close(handle), 0);
     let other = open(2, router('c', 3));
     assert_eq!(

@@ -6,7 +6,7 @@ use base64::engine::general_purpose::{STANDARD_NO_PAD, URL_SAFE_NO_PAD};
 use journal::Journal;
 use serde::Serialize;
 use serde_json::json;
-use service::{Remote, Service};
+use service::{Remote, Removal, Service};
 use xauxat_transport::ntf;
 use zeroize::Zeroize;
 
@@ -105,6 +105,10 @@ impl Drop for Token {
 struct Account {
     token: Option<Token>,
     queues: Vec<subscriptions::Queue>,
+    #[serde(default)]
+    unconfirmed: bool,
+    #[serde(default)]
+    interrupted: Option<token::Interrupted>,
 }
 
 impl Account {
@@ -120,13 +124,16 @@ impl Account {
     fn status(&self, endpoint: Option<&Router>) -> Result<Secret> {
         let available =
             endpoint.is_some_and(|r| self.token.as_ref().is_none_or(|t| t.pin == r.fingerprint));
-        let result = if let Some(t) = &self.token {
+        let mut result = if let Some(t) = &self.token {
             let state = if available { t.stage } else { Stage::Invalid };
             let count = self.queues.iter().filter(|q| q.subscribed()).count();
             json!({"available":available,"mode":t.mode,"state":state,"subscriptions":count})
         } else {
             json!({"available":available,"mode":"off","state":"off","subscriptions":0})
         };
+        if self.unconfirmed || self.interrupted.is_some() {
+            result["unconfirmed"] = json!(true);
+        }
         Ok(Zeroizing::new(
             serde_json::to_vec(&result).map_err(|_| INVALID)?,
         ))

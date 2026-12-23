@@ -1,5 +1,36 @@
 use super::*;
 use ntf::TokenStatus;
+use sha2::{Digest, Sha256};
+
+// An interrupted TNEW might have reached NTF without returning an id.
+// Never issue TNEW on opt-out. Retain the encrypted keys without the APNs
+// token, usable only after fresh consent for that same device and service.
+#[derive(Serialize, Deserialize)]
+pub(super) struct Interrupted {
+    binding: [u8; 32],
+    auth: [u8; 32],
+    dh: [u8; 32],
+}
+
+impl Drop for Interrupted {
+    fn drop(&mut self) {
+        self.binding.zeroize();
+        self.auth.zeroize();
+        self.dh.zeroize();
+    }
+}
+
+impl Token {
+    fn binding(&self) -> [u8; 32] {
+        Sha256::new()
+            .chain_update(b"ntf/pending/v1/")
+            .chain_update(self.pin)
+            .chain_update([u8::from(self.provider == Provider::Production)])
+            .chain_update(self.device.as_bytes())
+            .finalize()
+            .into()
+    }
+}
 
 pub(super) fn device_ok(text: &str) -> bool {
     (2..=254).contains(&text.len())
@@ -88,7 +119,16 @@ impl Journal {
         } else {
             // TNEW can be safely retried with the identical key pair after a
             // lost reply. Never generate fresh keys after a transport error.
-            self.saved.token = Some(Token::new(pin, mode, provider, &device)?);
+            let mut t = Token::new(pin, mode, provider, &device)?;
+            if let Some(keys) = self.saved.interrupted.take() {
+                if keys.binding == t.binding() {
+                    t.auth = keys.auth;
+                    t.dh = keys.dh;
+                } else {
+                    self.saved.unconfirmed = true;
+                }
+            }
+            self.saved.token = Some(t);
             self.save()?;
         }
         if mode == Mode::Periodic {
@@ -164,11 +204,18 @@ impl Journal {
             return Ok(());
         };
         if !t.id.is_empty() {
+            let retry = t.stage == Stage::Deleting;
             self.edit()?.stage = Stage::Deleting;
             self.save()?;
             // TDEL removes all subscriptions at the push service. Remember
             // which direct queues still need NDEL without retaining keys.
-            service.delete(self.token()?)?;
+            self.saved.unconfirmed = service.delete(self.token()?, retry)? == Removal::Unconfirmed;
+        } else {
+            self.saved.interrupted = Some(Interrupted {
+                binding: t.binding(),
+                auth: t.auth,
+                dh: t.dh,
+            });
         }
         for row in &mut self.saved.queues {
             row.retire();

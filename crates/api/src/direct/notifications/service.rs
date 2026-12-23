@@ -1,13 +1,38 @@
 use super::*;
 use std::time::Duration;
 
+#[derive(PartialEq, Eq)]
+pub(super) enum Removal {
+    Confirmed,
+    Unconfirmed,
+}
+
+// An authenticated service can answer AUTH for both an already removed
+// identifier and a request that does not own it. Only a retry can reach
+// this branch. A second lookup must also find the identity unavailable.
+fn reconcile<T>(
+    response: ntf::Result<()>,
+    retry: bool,
+    lookup: impl FnOnce() -> Result<ntf::Result<T>>,
+) -> Result<Removal> {
+    match response {
+        Ok(()) => Ok(Removal::Confirmed),
+        Err(ntf::Error::Auth) if retry => match lookup()? {
+            Err(ntf::Error::Auth) => Ok(Removal::Unconfirmed),
+            Err(e) => Err(status(e)),
+            Ok(_) => Err(REJECTED),
+        },
+        Err(e) => Err(status(e)),
+    }
+}
+
 pub(super) trait Remote {
     fn register(&mut self, t: &Token) -> Result<(Vec<u8>, [u8; 44])>;
     fn check(&mut self, t: &Token) -> Result<ntf::TokenStatus>;
     fn replace(&mut self, t: &Token, device: &str) -> Result<()>;
     fn verify(&mut self, t: &Token, code: &[u8]) -> Result<()>;
     fn schedule(&mut self, t: &Token) -> Result<()>;
-    fn delete(&mut self, t: &Token) -> Result<()>;
+    fn delete(&mut self, t: &Token, retry: bool) -> Result<Removal>;
     fn subscribe(
         &mut self,
         t: &Token,
@@ -15,7 +40,7 @@ pub(super) trait Remote {
         id: &[u8],
         key: &[u8; 48],
     ) -> Result<Vec<u8>>;
-    fn unsubscribe(&mut self, t: &Token, id: &[u8]) -> Result<()>;
+    fn unsubscribe(&mut self, t: &Token, id: &[u8], retry: bool) -> Result<Removal>;
 }
 
 impl From<Provider> for ntf::Provider {
@@ -102,8 +127,11 @@ impl Remote for Service<'_> {
         self.session()?.cron(&t.auth, &t.id, 20).map_err(status)
     }
 
-    fn delete(&mut self, t: &Token) -> Result<()> {
-        self.session()?.delete(&t.auth, &t.id).map_err(status)
+    fn delete(&mut self, t: &Token, retry: bool) -> Result<Removal> {
+        let response = self.session()?.delete(&t.auth, &t.id);
+        reconcile(response, retry, || {
+            Ok(self.session()?.check(&t.auth, &t.id))
+        })
     }
 
     fn subscribe(
@@ -118,9 +146,37 @@ impl Remote for Service<'_> {
             .map_err(status)
     }
 
-    fn unsubscribe(&mut self, t: &Token, id: &[u8]) -> Result<()> {
-        self.session()?
-            .delete_subscription(&t.auth, id)
-            .map_err(status)
+    fn unsubscribe(&mut self, t: &Token, id: &[u8], retry: bool) -> Result<Removal> {
+        let response = self.session()?.delete_subscription(&t.auth, id);
+        reconcile(response, retry, || {
+            self.check(t)?;
+            Ok(self.session()?.check_subscription(&t.auth, id))
+        })
     }
+}
+
+#[cfg(test)]
+#[test]
+fn notification_enrollment_distinguishes_auth_from_confirmation() {
+    use ntf::Error::Auth;
+    assert!(matches!(
+        reconcile(Err(Auth), false, || Ok(Ok(()))),
+        Err(REJECTED)
+    ));
+    assert!(matches!(
+        reconcile(Err(Auth), true, || Ok(Ok(()))),
+        Err(REJECTED)
+    ));
+    assert!(matches!(
+        reconcile(Err(Auth), true, || Ok(Err::<(), _>(Auth))),
+        Ok(Removal::Unconfirmed)
+    ));
+    assert!(matches!(
+        reconcile(Err(Auth), true, || Err::<ntf::Result<()>, _>(NETWORK)),
+        Err(NETWORK)
+    ));
+    assert!(matches!(
+        reconcile(Ok(()), false, || Ok(Ok(()))),
+        Ok(Removal::Confirmed)
+    ));
 }
