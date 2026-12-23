@@ -4,6 +4,8 @@ O código do XauXat Next está sob a [GNU Affero General Public License, versão
 
 ## Interface e extensão de partilha
 
+A opção Incógnito adapta em 23 de dezembro de 2026 a confirmação de perfil de [NewChatView da 0.0.1](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/apps/ios/Shared/Views/NewChat/NewChatView.swift#L901-L969). Direitos dos autores do XauXat e do SimpleX Chat, [AGPLv3](LICENSE.reference). A geração de pseudónimos e a persistência por convite são do Next.
+
 A criação de grupos adapta em 23 de dezembro de 2026 a disposição de [AddGroupView](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/apps/ios/Shared/Views/NewChat/AddGroupView.swift#L72-L144) e a navegação de [XauXatHomeView](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/apps/ios/Shared/Views/XauXatHomeView.swift#L4079-L4089) da 0.0.1. Direitos dos autores do XauXat e do SimpleX Chat, [AGPLv3](LICENSE.reference). O catálogo e as operações de conversa de grupo são do Next.
 
 A seleção múltipla em Conversas e Contactos adapta em 23 de dezembro de 2026 a [barra de eliminação e as regras da 0.0.1 (370)](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/apps/ios/Shared/Views/XauXatHomeView.swift#L1818-L1994). Direitos dos autores do XauXat e do SimpleX Chat, [AGPLv3](LICENSE.reference). A verificação de cada sessão e o aviso de eliminações parciais são do Next.
