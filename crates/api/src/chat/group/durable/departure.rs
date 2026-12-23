@@ -72,7 +72,7 @@ impl State {
         // Never overtake an outstanding delivery or silently abandon a
         // guest who is still being admitted to this membership.
         if self.publication.is_none()
-            || group.members().len() > MAX_MESH_MEMBERS
+            || group.participant_count() > MAX_MESH_MEMBERS
             || self.pending_role.is_some()
             || self.outbox.0.iter().any(|e| !e.body.is_empty())
             || matches!(
@@ -186,7 +186,7 @@ pub(super) fn validate_event(
 ) -> Result<()> {
     let packet = wire::envelope(&event.body).map_err(|_| Failure::Invalid)?;
     if !action.allowed(group)
-        || group.members().len() > MAX_MESH_MEMBERS
+        || group.participant_count() > MAX_MESH_MEMBERS
         || prior.iter().any(|e| !e.body.is_empty())
         || packet.id.as_deref().and_then(|v| decode_id(v).ok()) != Some(event.id)
         || packet.event != action.wire()

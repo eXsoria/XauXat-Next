@@ -115,7 +115,7 @@ pub(super) fn summary(view: &Overview, id: &str) -> Result<Value> {
     let last = view.last.as_ref();
     Ok(json!({
         "id":id, "name":name, "role":role_name(role).unwrap_or("unknown"), "phase":connection,
-        "member_count":roster.members().values().filter(|m| !matches!(m.status,Status::Left | Status::Removed)).count(),
+        "member_count":roster.participant_count(),
         "pending_count":pending,
         "can_post":view.can_post, "can_invite":view.can_invite,
         "cleanup_pending":view.links.values().any(|v| *v == MemberPhase::Closed),

@@ -437,7 +437,7 @@ private struct XauGroupConversation: View {
     var body: some View {
         VStack(spacing: 0) {
             if let room, groups.owner == profile.slotID {
-                if room.phase == .ready && room.mayInvite {
+                if room.phase == .ready && room.mayInvite && groups.history.isEmpty {
                     Spacer()
                     Label("Convidar membros", systemImage: "person.2.circle.fill").font(.title2.bold())
                     Spacer()
