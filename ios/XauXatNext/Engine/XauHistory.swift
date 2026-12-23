@@ -21,6 +21,7 @@ final class XauHistory: NSObject {
         var previousTruncated = false
         var quote: ConversationQuote?
         var createdAt: Date?
+        var reactions = ConversationReactions()
     }
 
     enum Failure: Error, Equatable {

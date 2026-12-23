@@ -35,6 +35,8 @@ Os controlos de edição de texto e o histórico de versões de 23 de dezembro d
 
 Em 23 de dezembro de 2026, `XauXatAvatar` passou a adaptar os recortes de [ImageUtils.swift](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/apps/ios/SimpleXChat/ImageUtils.swift#L648-L665) e de [ProfileImage.swift](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/apps/ios/Shared/Views/Helpers/ProfileImage.swift) da 0.0.1 (Evgeny, copyright © 2022 SimpleX Chat. All rights reserved.). As dimensões seguem XauXatHomeView, ChatInfoToolbar e ChatInfoView. A leitura limitada da fotografia e a atualização por conversa são do Next.
 
+O menu e os indicadores de reações em conversas individuais de 23 de dezembro de 2026 adaptam [ChatView](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/apps/ios/Shared/Views/Chat/ChatView.swift) da 0.0.1 (Evgeny Poberezkin, copyright © 2022 SimpleX Chat. All rights reserved.). A ordem dos oito símbolos segue [MREmojiChar](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/apps/ios/SimpleXChat/ChatTypes.swift). XauReactionStrip usa os autores, as permissões e a fila do motor Next.
+
 ## Outras revisões da interface
 
 O [trabalho de integração ecf631b](https://github.com/eXsoria/XauXat-Next/tree/ecf631b33a845dc096e02b3702c7c918b10a4ea4/ios) inclui outras adaptações de 21 de dezembro de 2026. Confirmar quais entram na revisão de cada build.

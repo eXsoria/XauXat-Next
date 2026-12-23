@@ -9,10 +9,16 @@ struct XauMessageActions: View {
     let edit: (() -> Void)?
     let information: () -> Void
 
-    private let emoji = ["👍", "👎", "😀", "😂", "😢", "❤️", "🚀", "✅"]
+    let rowID: XauHistory.Message.RowID?
+    let reactions: ConversationReactions
+    let react: ((ConversationReactions.Change) -> Void)?
 
     var body: some View {
-        reactions
+        if let rowID, let react, !reactions.available.isEmpty {
+            reactionMenu(reactions.available) { emoji in
+                react(.init(target: rowID, emoji: emoji, add: true))
+            }
+        }
         if let reply {
             Button(action: reply) { Label("Responder", systemImage: "arrowshape.turn.up.left") }
                 .accessibilityIdentifier("message.reply")
@@ -32,15 +38,16 @@ struct XauMessageActions: View {
         Button(action: unavailable) { Label("Selecionar", systemImage: "checkmark.circle") }
     }
 
-    @ViewBuilder private var reactions: some View {
+    @ViewBuilder private func reactionMenu(_ emoji: [ConversationReactions.Emoji],
+                                           add: @escaping (ConversationReactions.Emoji) -> Void) -> some View {
         if #available(iOS 16.4, *) {
             ControlGroup {
                 ForEach(emoji.prefix(3), id: \.self) { icon in
-                    Button(icon, action: unavailable)
+                    Button(icon.glyph) { add(icon) }
                 }
                 Menu {
                     ForEach(emoji.dropFirst(3), id: \.self) { icon in
-                        Button(icon, action: unavailable)
+                        Button(icon.glyph) { add(icon) }
                     }
                 } label: { Image(systemName: "ellipsis") }
             }
@@ -48,7 +55,7 @@ struct XauMessageActions: View {
         } else {
             Menu {
                 ForEach(emoji, id: \.self) { icon in
-                    Button(icon, action: unavailable)
+                    Button(icon.glyph) { add(icon) }
                 }
             } label: { Label("Reagir…", systemImage: "face.smiling") }
         }

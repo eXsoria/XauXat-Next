@@ -43,6 +43,31 @@ final class ConversationComposerTests: XCTestCase {
     private let paragraphs = String(repeating: "Olá 👋\nLinha seguinte\n\n", count: 15)
 
     @MainActor
+    func testSixReactionsAndPendingStatusFitCompactBubbles() async {
+        if #available(iOS 16, *) {
+            let size = CGSize(width: 320, height: 640)
+            let entries = ConversationReactions.Emoji.allCases.prefix(6).enumerated().map { index, icon in
+                ConversationReactions.Wire(emoji: icon.glyph, mine: index < 3, peer: index >= 3)
+            }
+            let reactions = ConversationReactions(entries, enabled: true, pending: true)
+            XCTAssertEqual(reactions.entries.count, 6)
+            for outgoing in [true, false] {
+                let id = XauHistory.Message.RowID(outgoing: outgoing, bytes: Data(repeating: 3, count: 16))
+                for category in [ContentSizeCategory.large, .accessibilityLarge] {
+                    let sample = Text("Olá")
+                        .modifier(ChatBubbleStyle(outgoing: outgoing, unavailable: {}, rowID: id, reactions: reactions))
+                        .padding(.horizontal, 16)
+                        .environment(\.sizeCategory, category)
+                    let fit = UIHostingController(rootView: sample).sizeThatFits(in: size)
+                    XCTAssertGreaterThan(fit.height, 60)
+                    XCTAssertLessThanOrEqual(fit.height, size.height + 1)
+                    XCTAssertLessThanOrEqual(fit.width, size.width + 1)
+                }
+            }
+        }
+    }
+
+    @MainActor
     func testReplyContextAndQuoteFitACompactConversation() async {
         if #available(iOS 16, *) {
             let size = CGSize(width: 320, height: 330)

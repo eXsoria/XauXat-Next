@@ -55,10 +55,7 @@ struct XauXatConversationView: View {
                                         composing: composing, reading: reading, dismissKeyboard: dismissKeyboard,
                                         closeSearch: clearSearch, unavailable: notImplemented)
                         .id(ObjectIdentifier(chat.bookmark))
-                        .environment(\.messageActions, MessageActionSet(
-                            reply: chat.canSelectMessage ? replyTo : nil,
-                            edit: chat.canSelectMessage ? editMessage : nil, information: showInformation
-                        ))
+                        .environment(\.messageActions, messageActions(for: chat.bookmark))
                     composer
                 }
                 .background(ConversationWallpaper(scheme: scheme))
@@ -210,6 +207,28 @@ struct XauXatConversationView: View {
         }
         .padding(12)
         .background(.regularMaterial)
+    }
+
+    private func messageActions(for bookmark: ConversationBookmark) -> MessageActionSet {
+        let canSelect = chat.canSelectMessage
+        func react(_ change: ConversationReactions.Change) {
+            Task { @MainActor in
+                guard presented, live != nil, !details, messageInfo == nil, !unavailable else { return }
+                await chat.react(change, in: bookmark)
+            }
+        }
+        return MessageActionSet(
+            reply: canSelect ? replyTo : nil,
+            edit: canSelect ? editMessage : nil, information: showInformation,
+            react: canSelect ? react : nil,
+            reactionContact: {
+                XauReactionContact(chat: chat, bookmark: bookmark) {
+                    guard presented, live != nil, chat.bookmark === bookmark, messageInfo == nil else { return }
+                    dismissKeyboard()
+                    details = true
+                }
+            }
+        )
     }
 
     private func replyTo(_ id: XauHistory.Message.RowID) {
@@ -434,6 +453,9 @@ private struct ConversationTimeline: View {
                 .onChange(of: matches.last?.rowID) { _ in
                     if window.followsTail(covered: covered) { reader.scrollTo("end", anchor: .bottom) }
                 }
+                .onChange(of: matches.last?.reactions) { _ in
+                    if window.followsTail(covered: covered) { reader.scrollTo("end", anchor: .bottom) }
+                }
                 .onChange(of: area.size.height) { _ in
                     if composing && window.followsTail(covered: covered) { reader.scrollTo("end", anchor: .bottom) }
                 }
@@ -504,8 +526,8 @@ private struct ConversationTimeline: View {
             }
         }
         .modifier(ChatBubbleStyle(outgoing: id.outgoing, unavailable: unavailable, rowID: id,
-                                  editable: message.canEdit(), replyable: message.canReply))
-        .accessibilityIdentifier("message.bubble")
+                                  editable: message.canEdit(), replyable: message.canReply,
+                                  reactions: message.reactions))
     }
 
     private func messageText(_ message: XauHistory.Message) -> some View {
@@ -566,6 +588,7 @@ struct ChatBubbleStyle: ViewModifier {
     var rowID: XauHistory.Message.RowID?
     var editable = false
     var replyable = false
+    var reactions = ConversationReactions()
 
     private var replyAction: (() -> Void)? {
         guard replyable, let rowID, let reply = actions?.reply else { return nil }
@@ -584,26 +607,34 @@ struct ChatBubbleStyle: ViewModifier {
 
     func body(content: Content) -> some View {
         let fill = bubbleColor(outgoing: outgoing)
-        return content
-            .foregroundColor(XauXatPalette(scheme).ink)
-            .padding(.horizontal, 12)
-            .padding(.vertical, 7)
-            .background(fill, in: RoundedRectangle(cornerRadius: 15, style: .continuous))
-            .background(alignment: outgoing ? .bottomTrailing : .bottomLeading) {
-                BubbleTip()
-                    .fill(fill)
-                    .frame(width: 16, height: 13)
-                    .scaleEffect(x: outgoing ? 1 : -1, y: 1)
-                    .offset(x: outgoing ? 5 : -5)
+        return VStack(alignment: outgoing ? .trailing : .leading, spacing: 0) {
+            content
+                .foregroundColor(XauXatPalette(scheme).ink)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 7)
+                .background(fill, in: RoundedRectangle(cornerRadius: 15, style: .continuous))
+                .background(alignment: outgoing ? .bottomTrailing : .bottomLeading) {
+                    BubbleTip()
+                        .fill(fill)
+                        .frame(width: 16, height: 13)
+                        .scaleEffect(x: outgoing ? 1 : -1, y: 1)
+                        .offset(x: outgoing ? 5 : -5)
+                }
+                .contextMenu {
+                    XauMessageActions(outgoing: outgoing, unavailable: unavailable, reply: replyAction,
+                                      edit: editAction, information: information, rowID: rowID,
+                                      reactions: reactions, react: actions?.react)
+                }
+                .accessibilityElement(children: .combine)
+                .accessibilityIdentifier("message.bubble")
+            if let rowID, !reactions.entries.isEmpty || reactions.pending {
+                XauReactionStrip(target: rowID, reactions: reactions)
+                    .padding(.bottom, 4)
             }
-            .contextMenu {
-                XauMessageActions(outgoing: outgoing, unavailable: unavailable, reply: replyAction,
-                                  edit: editAction, information: information)
-            }
-            .modifier(XauReplyGesture(outgoing: outgoing, reply: replyAction))
-            .padding(outgoing ? .leading : .trailing, 46)
-            .frame(maxWidth: .infinity, alignment: outgoing ? .trailing : .leading)
-            .accessibilityElement(children: .combine)
+        }
+        .modifier(XauReplyGesture(outgoing: outgoing, reply: replyAction))
+        .padding(outgoing ? .leading : .trailing, 46)
+        .frame(maxWidth: .infinity, alignment: outgoing ? .trailing : .leading)
     }
 
     private func bubbleColor(outgoing: Bool) -> Color {
