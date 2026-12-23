@@ -12,11 +12,13 @@ O [workflow Next com Tor e SMP](../../.github/workflows/next-onion.yml) mantém 
 
 ### Eliminação de filas num grupo separado
 
-O [ensaio de remoção](../../crates/api/examples/group_onion/cleanup.rs) usa outros identificadores, ficheiros, chaves e filas. Dois membros negociam uma ligação num grupo com um proprietário externo. O laboratório guarda em memória uma cópia temporária da credencial de cada fila de receção. A prova exige uma subscrição bem-sucedida com cada uma das duas credenciais antes da remoção.
+O [ensaio de remoção](../../crates/api/examples/group_onion/cleanup.rs) usa outros identificadores, ficheiros, chaves e filas. Dois membros negociam uma ligação num grupo com um proprietário externo. O laboratório guarda em memória uma cópia temporária da credencial de cada fila de receção. Antes da remoção, cada `SUB` tem de obter uma única resposta `SOK 0` ou `OK` associada à sessão, à fila e ao pedido exatos. Uma mensagem antecipada deixa o pedido em espera na receção normal e não satisfaz esta prova.
 
 O cenário local fornece os eventos autenticados `x.grp.mem.del` do proprietário. O primeiro membro recebe a sua remoção. O segundo recebe essa decisão e depois a sua própria remoção. Apenas as filas encerradas passam a aguardar eliminação. Com o Tor suspenso a tentativa tem de falhar e manter a tarefa pendente.
 
-Após reabrir cada perfil, o transporte envia `DEL` ao respetivo servidor através do Tor e exige a resposta correspondente. Outra reabertura tem de mostrar a lista vazia e a ausência da ligação encerrada. Uma nova subscrição com cada credencial anterior tem de obter uma recusa do servidor. Um erro de ligação ou de tempo limite impede a validação.
+Após reabrir cada perfil, o transporte envia `DEL` ao respetivo servidor através do Tor e exige a resposta correspondente. Outra reabertura tem de mostrar a lista vazia e a ausência da ligação encerrada. Uma nova subscrição com cada credencial anterior tem de obter uma única resposta `ERR AUTH` associada ao pedido. Qualquer outra recusa, desconexão ou tempo limite impede a validação.
+
+A dependência de desenvolvimento ativa `onion-lab` nos ensaios. A compilação normal da app com `direct` mantém o tratamento genérico das recusas. O verificador não guarda nem apresenta o texto enviado pelo servidor.
 
 ### Execução
 

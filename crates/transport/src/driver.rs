@@ -93,6 +93,20 @@ impl Worker {
             _ => Err(Failure::Invalid),
         }
     }
+    /// One SUB exchange on a disposable empty queue. The laboratory
+    /// cannot consume or acknowledge an unexpected delivery here.
+    #[cfg(feature = "onion-lab")]
+    pub fn lab_subscription(
+        &self,
+        router: &Router,
+        mut queue: Recipient,
+    ) -> Result<smp::LabSubscription> {
+        let mut c = self.dial(router)?;
+        queue.subscribe(c.session())?;
+        let request = queue.pending().ok_or(Failure::Invalid)?;
+        let bytes = exchange(&mut c, request)?;
+        Ok(c.session().lab_subscription_reply(request, &bytes)?)
+    }
     pub fn subscribe(&self, router: &Router, mut queue: Recipient) -> Result<Inbox> {
         let mut c = self.dial(router)?;
         queue.subscribe(c.session())?;

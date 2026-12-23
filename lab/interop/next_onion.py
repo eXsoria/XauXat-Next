@@ -143,7 +143,7 @@ def exercise_group(root, executable):
         (b"verified", "exact group histories and drained outboxes after restart"),
         (b"subscribed", "two fresh subscriptions in a separate disposable group"),
         (b"retired", "local owner removals and offline queue deletion pending"),
-        (b"deleted", "both DEL acknowledgements and refused subscriptions after restart"),
+        (b"deleted", "both DEL acknowledgements and exact ERR AUTH replies after restart"),
     )
     run = subprocess.run([executable], cwd=root, stdin=subprocess.DEVNULL,
                          stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=330)

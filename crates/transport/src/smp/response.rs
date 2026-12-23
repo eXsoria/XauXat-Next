@@ -35,6 +35,8 @@ pub struct Response<'a> {
     correlation: Option<&'a Correlation>,
     queue: &'a [u8],
     event: Event<'a>,
+    #[cfg(all(feature = "smp-tls", feature = "onion-lab"))]
+    exact_auth_error: bool,
 }
 
 impl<'a> Response<'a> {
@@ -76,6 +78,29 @@ impl Session {
     pub fn responses<'a>(&self, decrypted: &'a [u8]) -> Result<Vec<Response<'a>>> {
         self.decode_batch(decrypted, INNER)
     }
+    /// A zero delivery count is ambiguous for an ordinary subscription.
+    /// For an empty lab queue require one answer to this exact SUB.
+    #[cfg(all(feature = "smp-tls", feature = "onion-lab"))]
+    pub(crate) fn lab_subscription_reply(
+        &self,
+        request: &Request,
+        decrypted: &[u8],
+    ) -> Result<super::LabSubscription> {
+        use super::LabSubscription;
+        let replies = self.responses(decrypted)?;
+        let [answer] = replies.as_slice() else {
+            return Err(Error::InvalidBlock);
+        };
+        if !matches!(request.kind, Kind::Subscribe) || !answer.matches(request) {
+            return Err(Error::BindingMismatch);
+        }
+        match answer.event() {
+            Event::Subscribed | Event::Ok => Ok(LabSubscription::Subscribed),
+            Event::Rejected if answer.exact_auth_error => Ok(LabSubscription::AuthRejected),
+            _ => Err(Error::InvalidBlock),
+        }
+    }
+
     pub(super) fn decode_batch<'a>(
         &self,
         decrypted: &'a [u8],
@@ -111,6 +136,8 @@ impl Session {
                 correlation,
                 queue,
                 event,
+                #[cfg(all(feature = "smp-tls", feature = "onion-lab"))]
+                exact_auth_error: raw == b"ERR AUTH",
             });
         }
         if !batch.is_empty() {
