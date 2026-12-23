@@ -495,6 +495,8 @@ def exercise(a, b, network):
     b.call("poll", expect=-9)
     assert b.rows() == [(text, 0), (answer, 6)]
     print("OK network disabled after route revocation; history available locally")
+    peer_copy = a.call("snapshot")["rows"]
+    assert len(peer_copy) == 2
     b.call("enqueue", text="não enviar")
     before = b.call("snapshot")["rows"]
     for row in before:
@@ -504,7 +506,7 @@ def exercise(a, b, network):
     b.close()
     b.open()
     assert b.rows() == [] and b.call("flush") == 0
-    assert a.rows() == [(text, 6), (answer, 0)]
+    assert a.call("snapshot")["rows"] == peer_copy
     for op in network.storage:
         assert not any(q.pending for q in op.queues.values())
     print("OK offline local erasure survives restart, cancels unsent text and preserves peer copy")
@@ -532,7 +534,7 @@ def exercise(a, b, network):
         n = who.call("reveal", direction=direction, id=sent["id"])
         assert who.buffer[:n].decode() == original and who.call("snapshot") == state
         who.call("erase_marked", direction=direction, id=sent["id"], expect=0)
-    assert a.rows() == [(text, 6), (answer, 0)] and not b.rows()
+    assert a.call("snapshot")["rows"] == peer_copy and not b.rows()
     print("OK direct marking, cold restart, explicit reveal and local removal")
 
 

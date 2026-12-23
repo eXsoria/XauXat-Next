@@ -59,7 +59,7 @@ async def exercise_photos(peer, device, target, original, upgrade):
         # The upgrade must not manufacture a new editing window for old text.
         before["rows"] = [dict(edited=False, edit_pending=False, editable_until=None, created_at=None, quote=None,
                                previous_truncated=False, previous=[], reactions=[], can_react=True,
-                               reaction_pending=False, **row)
+                               reaction_pending=False, marked_deleted=False, delete_pending=False, **row)
                           for row in before["rows"]]
     device.open()
 
@@ -291,7 +291,9 @@ async def exercise_next_quote(peer, device, target):
 
 async def exercise_marked(peer, device, target):
     """The default policy keeps a visible mark. No original text in a normal Next snapshot."""
-    incoming, outgoing = "Lima-04", "Porto-10 corrigida 📝"
+    # Use a text received after the upgrade. A 373 checkpoint has no
+    # trustworthy arrival time and must never acquire a fresh time window.
+    incoming, outgoing = "Lima-07", "Porto-10 corrigida 📝"
     before = device.call("snapshot")["rows"]
     received, = [r for r in before if r["text"] == incoming]
     sent, = [r for r in before if r["text"] == outgoing]

@@ -294,6 +294,30 @@ mod tests {
     }
 
     #[test]
+    fn unsupported_event_or_target_cannot_change_a_row_or_block_the_next_text() {
+        let folder = Folder::new();
+        let (mut db, mut peer) = pair(&folder, None);
+        db.receive_at(&packet(&mut peer, 1, None, "primeira"), 10)
+            .unwrap();
+        for (outer, target) in [
+            (URL_SAFE.encode([2; 12]), URL_SAFE.encode([3; 16])),
+            (URL_SAFE.encode([4; 16]), URL_SAFE.encode([1; 12])),
+        ] {
+            let event = json!({"event":"x.msg.del","msgId":outer,"params":{"msgId":target}});
+            let bytes = seal(&mut peer, event.to_string().as_bytes());
+            assert!(db.receive_at(&bytes, 12).unwrap());
+            assert!(!db.receive_at(&bytes, 12).unwrap());
+        }
+        drop(db);
+        let mut db = folder.reopen();
+        db.receive_at(&packet(&mut peer, 5, None, "segunda"), 14)
+            .unwrap();
+        let rows = db.history().unwrap();
+        assert_eq!(rows.len(), 2);
+        assert!(rows.iter().all(|row| !row.marked_deleted));
+    }
+
+    #[test]
     fn windows_are_strict_and_do_not_accept_unknown_or_reversed_time() {
         for limit in [SEND_WINDOW, RECEIVE_WINDOW] {
             assert!(!within(0, 10, limit));
