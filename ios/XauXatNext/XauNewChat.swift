@@ -60,6 +60,7 @@ struct XauNewChat: View {
     @State private var unavailable = false
     @State private var help = false
     @State private var candidate: XauLegacyInvite.Invitation?
+    @State private var locked: XauInviteGuard?
     @State private var inbound: String?
     @State private var copyFailed = false
     @State private var issue: String?
@@ -87,7 +88,7 @@ struct XauNewChat: View {
                     palette.background.ignoresSafeArea().onAppear { dismiss() }
                 } else if chat.stage == .unavailable || chat.stage == .uncertain || chat.stage == .missing {
                     XauConnectionStatus(chat: chat).padding()
-                } else if chat.snapshot == nil && candidate == nil && issue == nil {
+                } else if chat.snapshot == nil && candidate == nil && issue == nil && locked == nil {
                     if section == .menu {
                         menu
                     } else {
@@ -102,6 +103,22 @@ struct XauNewChat: View {
                             } else if let issue {
                                 Text(verbatim: issue)
                                 retry
+                            } else if let challenge = locked {
+                                XauUnlockInvite(request: challenge) { value in
+                                    guard scene == .active, locked?.id == challenge.id, challenge.owner == profile.slotID,
+                                          !directory.restoring, chat.snapshot == nil else { return }
+                                    locked = nil
+                                    if directory.owns(value.link) {
+                                        issue = "Este convite é teu. Lê o código de outra pessoa."
+                                    } else {
+                                        candidate = value
+                                    }
+                                } cancel: {
+                                    guard locked?.id == challenge.id else { return }
+                                    locked = nil
+                                    section = .scan
+                                }
+                                .id(challenge.id)
                             } else if let candidate {
                                 let pairing = chat.pairingProfile(named: name)
                                 XauContactNumber(number: chat.localNumber)
@@ -195,11 +212,17 @@ struct XauNewChat: View {
         .onChange(of: chat.snapshot?.phase) { phase in
             if phase == nil || phase == .active { confirmation = nil }
             if phase == .active { dismiss() }
-            if phase != nil { candidate = nil; section = .menu }
+            if phase != nil { candidate = nil; locked = nil; section = .menu }
+        }
+        .onChange(of: profile.slotID) { _ in
+            locked = nil
+            candidate = nil
+            dismiss()
         }
         .onChange(of: scene) { if $0 != .active { confirmation = nil } }
         .onDisappear {
             confirmation = nil
+            locked = nil
             candidate = nil
             chat.invitation = ""
             chat.name = ""
@@ -435,6 +458,11 @@ struct XauNewChat: View {
 
     private func checked(_ raw: String) -> XauLegacyInvite.Invitation? {
         do {
+            if raw.hasPrefix(XauInviteGuard.prefix) {
+                guard let owner = profile.slotID else { throw XauInviteGuard.Failure.unavailable }
+                locked = try XauInviteGuard(raw, owner: owner)
+                return nil
+            }
             let invitation = try XauLegacyInvite.read(raw)
             guard !directory.owns(invitation.link) else {
                 issue = "Este convite é teu. Lê o código de outra pessoa."

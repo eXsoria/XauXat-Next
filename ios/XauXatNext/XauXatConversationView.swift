@@ -1053,6 +1053,8 @@ private struct ConversationTimeline: View {
 
     private func ordinaryBubble(_ message: XauHistory.Message) -> some View {
         let id = message.rowID
+        let sticker = openResult == nil && !message.forwarded && message.quote == nil &&
+            message.attachment?.inlineSticker(caption: message.text) == true
         return VStack(alignment: .leading, spacing: 5) {
             if message.forwarded {
                 Label("Reencaminhada", systemImage: "arrowshape.turn.up.forward")
@@ -1062,14 +1064,14 @@ private struct ConversationTimeline: View {
                 XauQuotedText(quote: quote, open: { openQuote(id, $0) })
             }
             if let openResult {
-                messageText(message)
+                messageText(message, sticker: sticker)
                     .contentShape(Rectangle())
                     .onTapGesture { openResult(id) }
                     .accessibilityAddTraits(.isButton)
                     .accessibilityHint("Abrir mensagem na conversa")
                     .accessibilityAction { openResult(id) }
             } else {
-                messageText(message)
+                messageText(message, sticker: sticker)
             }
         }
         .modifier(ChatBubbleStyle(outgoing: id.outgoing, unavailable: unavailable, rowID: id,
@@ -1077,10 +1079,10 @@ private struct ConversationTimeline: View {
                                   selection: ConversationReactions.Selection(message),
                                   export: ConversationExport(message),
                                   attachmentForward: ConversationExport(message, part: .attachment),
-                                  erasure: ConversationErasure(message)))
+                                  erasure: ConversationErasure(message), sticker: sticker))
     }
 
-    private func messageText(_ message: XauHistory.Message) -> some View {
+    private func messageText(_ message: XauHistory.Message, sticker: Bool) -> some View {
         VStack(alignment: .trailing, spacing: 3) {
             if message.live {
                 Label("Em direto", systemImage: "bolt.fill")
@@ -1088,7 +1090,7 @@ private struct ConversationTimeline: View {
                     .accessibilityIdentifier("message.live")
             }
             if let file = message.attachment, openResult == nil {
-                XauFileBubble(file: file, id: message.rowID)
+                XauFileBubble(file: file, id: message.rowID, caption: message.text)
             }
             if openResult == nil, message.codeText != nil, let open = actions?.openCodeText {
                 XauCodeTextButton { open(message.rowID) }
@@ -1117,6 +1119,7 @@ private struct ConversationTimeline: View {
                     }
                 }
                 .font(.caption2).foregroundColor(.secondary)
+                .modifier(XauStickerLabel(active: sticker))
             }
         }
     }
@@ -1151,6 +1154,7 @@ struct ChatBubbleStyle: ViewModifier {
     var attachmentForward: ConversationExport?
     var erasure: ConversationErasure?
     var marked: XauMarkedMessage.Action?
+    var sticker = false
 
     private var eraseAction: (() -> Void)? {
         guard let erasure, let erase = actions?.erase else { return nil }
@@ -1185,7 +1189,7 @@ struct ChatBubbleStyle: ViewModifier {
     func body(content: Content) -> some View {
         VStack(alignment: outgoing ? .trailing : .leading, spacing: 0) {
             content
-                .modifier(ChatBubbleFace(outgoing: outgoing))
+                .modifier(XauBubbleFrame(outgoing: outgoing, sticker: sticker))
                 .contextMenu {
                     if let marked {
                         Button(action: marked.toggle) {

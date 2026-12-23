@@ -66,6 +66,10 @@ struct ConversationAttachment: Codable, Equatable, Sendable {
 
     var available: Bool { ready && !cancelled && supported && !restricted }
 
+    func sticker(caption: String) -> Bool {
+        XauXatExpression.sticker(name: name, kind: kind, caption: caption, available: available)
+    }
+
     func canPresent(_ id: XauHistory.Message.RowID) -> Bool {
         guard code_lock == nil else { return false }
         guard restricted else { return available }

@@ -1,6 +1,7 @@
 //! Two synthetic contacts exchange the real authenticated SMP events. Only
 //! the encrypted-chunk store is in memory. No real operator is configured.
 use super::*;
+mod documents;
 use std::collections::BTreeMap;
 use xauxat_transport::xftp::{Credential, Recipient, Reservation, Sender, Spec};
 
