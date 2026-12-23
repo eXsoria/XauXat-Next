@@ -41,6 +41,21 @@ final class ContactBlockTests: XCTestCase {
         XCTAssertThrowsError(try snapshot("active", pending: false))
     }
 
+    func testRouteReceivedDuringAnErasureIsEligibleOnceTheSessionBecomesIdle() throws {
+        let pending = try snapshot("blocked", pending: true)
+        func eligible(_ value: PairedSnapshot?, connected: Bool = true, occupied: Bool = false,
+                      attempted: Bool = false) -> Bool {
+            ContactBlock.resumeRemoval(value, connected: connected, occupied: occupied, attempted: attempted)
+        }
+        XCTAssertFalse(eligible(pending, connected: false))
+        XCTAssertFalse(eligible(pending, occupied: true))
+        XCTAssertTrue(eligible(pending))
+        XCTAssertFalse(eligible(pending, attempted: true))
+        XCTAssertFalse(eligible(try snapshot("blocked", pending: false)))
+        XCTAssertFalse(eligible(try snapshot("active")))
+        XCTAssertFalse(eligible(nil))
+    }
+
     func testOnlyDisconnectedUncertainTextCanBeErasedAndNeverRetracted() throws {
         let live = try snapshot("active", state: 3)
         let blocked = try snapshot("blocked", pending: true, state: 3)
