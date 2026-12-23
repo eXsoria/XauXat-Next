@@ -66,6 +66,14 @@ No [workflow de convites](../../.github/workflows/mixed.yml), ativar `original_3
 
 O caso `short-avatar` exercita um convite curto criado pela 0.0.1. Os três casos da tabela usam convites completos do Next. Cada um verifica a ligação e a troca de mensagens com perfis novos num espaço de rede local isolado. O ensaio cobre parte de [#8](https://github.com/eXsoria/XauXat-Next/issues/8) e [#15](https://github.com/eXsoria/XauXat-Next/issues/15). A CLI usa JSON de Linux e OpenSSL. A confirmação no iPhone, incluindo a leitura do QR e a interface Swift, continua a exigir um ensaio no dispositivo.
 
+### Mensagens temporárias com a 370
+
+Os quatro casos de `original_370` acrescentam uma troca de texto com prazo individual de seis segundos no fim do percurso anterior. A 370 envia com `/_send` e recebe a mensagem do Next pela API WebSocket, que permite adiar a leitura. O ensaio espera que as cópias enviadas desapareçam dos dois históricos enquanto as recebidas continuam por ler. Confirma então a leitura explícita com `/_read chat items` e `open_timed`, a preservação do prazo após reabrir o Next e a expiração das duas cópias recebidas. Verifica as prévias filtradas e a conservação das linhas anteriores do Next.
+
+O caso seguinte verifica que o Next recusa enviar com duração zero e consegue consumir um envio real da 370 com essa duração. Compara a identidade do ficheiro de estado antes e depois da gravação atómica, sem ler o seu conteúdo. Exige que não surja uma linha ou um recibo de entrega e que a comunicação habitual funcione nos dois sentidos depois de reabrir a conversa.
+
+Para repetir no ambiente Linux preparado pelo workflow, usar `bash lab/interop/next_smp.sh target/debug/libxauxat_api.so --original-370 short-avatar "$RUNNER_TEMP/cli-370"`. Os outros convites são `next-invite`, `next-invite-avatar` e `next-explicit-avatar`. Estes passos descrevem o ensaio e não acrescentam resultados ao registo de execuções.
+
 ## Next com dois servidores SMP oficiais
 
 O [ensaio de referência](https://github.com/eXsoria/XauXat-Next/actions/runs/50912554039) usa a biblioteca Rust do Next através da ABI v3 e duas instâncias descartáveis de `smp-server` 7.1.0. Passaram o convite, a aceitação explícita, o envio e a leitura dos recibos de entrega nos dois sentidos. Os servidores fazem o encaminhamento PRXY. O SOCKS local só pode alcançar o serviço esperado em loopback. Este ensaio não mede a disponibilidade dos operadores públicos.
