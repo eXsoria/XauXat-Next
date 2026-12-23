@@ -381,6 +381,7 @@ enum HistoryAction {
 
 struct Client {
     folder: PathBuf,
+    call_owner: [u8; 16],
     group_root: bool,
     group_inboxes: Mutex<groups::Inboxes>,
     key: Zeroizing<[u8; 32]>,
@@ -482,7 +483,13 @@ impl Client {
         {
             return Err(ABSENT);
         }
-        let mut t = Thread::reopen(&self.folder, self.scope(), self.cipher()).map_err(store)?;
+        let mut t = Thread::reopen_for_session(
+            &self.folder,
+            self.scope(),
+            self.cipher(),
+            Some(self.call_owner),
+        )
+        .map_err(store)?;
         let result = f(&mut t, &mut slot);
         // A failed/uncertain commit must never cause cleanup of bytes that
         // might have been published. Reopening resolves that case.
@@ -1095,8 +1102,11 @@ impl Client {
             }
             if phase == "active" {
                 use crate::chat::TimedPreference;
-                let (timed, preferences) = t.contact_preferences().map_err(store)?;
+                let (timed, preferences, call) = t.contact_preferences().map_err(store)?;
                 view["preferences"] = preferences;
+                if let Some(summary) = call {
+                    view["call"] = summary;
+                }
                 let (allow, ttl) = match timed {
                     TimedPreference::Allowed(ttl) => ("yes", ttl),
                     TimedPreference::Denied => ("no", None),
@@ -1129,6 +1139,7 @@ fn legacy_short_alias_requires_the_reviewed_onion_pin_and_port() {
     ]})
     .to_string();
     let reopen = || Client {
+        call_owner: [1; 16],
         group_root: false,
         group_inboxes: Mutex::default(),
         folder: PathBuf::new(),

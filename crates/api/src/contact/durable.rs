@@ -1,6 +1,7 @@
 //! Single-writer contact checkpoints. Every change reloads the committed
 //! image into a disposable stage. No network bytes escape a failed change.
 mod attachments;
+mod calls;
 mod changes;
 pub use attachments::Attachment;
 pub(crate) use attachments::Entry as FileEntry;
@@ -97,6 +98,7 @@ const ROW_METADATA: usize = changes::MAX_BYTES
     + timed::MAX_BYTES
     + groups::MAX_BYTES
     + attachments::MAX_BYTES
+    + calls::MAX_BYTES
     + preferences::MAX_BYTES
     + preferences::PEER_BYTES
     + 2
@@ -163,6 +165,7 @@ struct Packet {
 // The blocked variant has the peer's public profile in place of a Contact.
 struct StateData<P = Contact> {
     peer: P,
+    call: Option<calls::Active>,
     preferences: preferences::Preferences,
     pending: Vec<Packet>,
     sent: Vec<(MessageId, Reference)>,
@@ -309,6 +312,9 @@ impl StateData {
         self.names.save(&mut out)?;
         self.groups.save(&mut out, &self.pending)?;
         self.attachments.save(&mut out)?;
+        if let Some(call) = &self.call {
+            call.save(&mut out)?;
+        }
         self.preferences.save(&mut out)?;
         pairing::put_profile(&mut out, &self.peer.profile, &self.profiles)?;
         Ok(out)
@@ -368,6 +374,7 @@ impl StateData {
         {
             return Err(Failure::Invalid);
         }
+        let call = calls::Active::read(&mut d)?;
         let preferences = preferences::Preferences::read(&mut d)?;
         let (profile, profiles) = pairing::read_profile(&mut d, seen.len(), name)?;
         if !d.is_empty() || !names.recorded_in(&profiles) {
@@ -385,6 +392,7 @@ impl StateData {
             seen,
             profiles,
             groups,
+            call,
             preferences,
             attachments,
             names,
@@ -475,6 +483,7 @@ impl Checkpoint for Scratch {
 }
 pub struct Thread {
     scope: Scope,
+    call_owner: Option<[u8; 16]>,
     file: FileCheckpoint<Combined>,
     state: Buffer,
     capture: Rc<Cell<clear::Capture>>,
@@ -499,6 +508,7 @@ impl Thread {
     ) -> Result<Self> {
         let data = StateData {
             peer: slot.take().ok_or(Failure::Stale)?,
+            call: None,
             preferences: Default::default(),
             sent: vec![],
             pending: vec![],
@@ -542,12 +552,22 @@ impl Thread {
         };
         Ok(Self {
             scope,
+            call_owner: None,
             file,
             state,
             capture,
         })
     }
     pub fn reopen(path: &Path, scope: Scope, cipher: HistoryCipher) -> Result<Self> {
+        Self::reopen_for_session(path, scope, cipher, None)
+    }
+
+    pub(crate) fn reopen_for_session(
+        path: &Path,
+        scope: Scope,
+        cipher: HistoryCipher,
+        call_owner: Option<[u8; 16]>,
+    ) -> Result<Self> {
         let state = Rc::new(RefCell::new(Zeroizing::new(vec![])));
         let capture = Rc::new(Cell::default());
         let file = FileCheckpoint::existing(
@@ -562,6 +582,7 @@ impl Thread {
         .map_err(|_| Failure::Unavailable)?;
         let mut thread = Self {
             scope,
+            call_owner,
             file,
             state,
             capture,
@@ -593,15 +614,26 @@ impl Thread {
         // read. A read-only callback may take fields out of its disposable
         // stage. Never write those incidental changes or return uncommitted
         // history if retiring the expired rows failed.
+        let now = changes::now();
+        let retired = if let Ok(active) = state.active() {
+            active.retire_call(now, self.call_owner)?
+        } else {
+            false
+        };
         if let Ok(local) = state.local() {
             local.validate_references(&ledger)?;
-            if local.expire(&mut ledger, changes::now())? {
+            if local.expire(&mut ledger, now)? || retired {
                 self.commit(state, &buffer)?;
                 state = Stored::read(&self.state.borrow())?;
             }
         }
         let result = op(&mut state, &mut ledger)?;
         if write {
+            // A local or received profile update can revoke permission in
+            // this very transaction. Retire media before publishing it.
+            if let Ok(active) = state.active() {
+                active.retire_call(changes::now(), self.call_owner)?;
+            }
             // Reappearance is part of the very first commit with a new
             // body, even if it is erased before the UI reads another view.
             if let Ok(active) = state.active()
@@ -724,6 +756,16 @@ impl Thread {
             let incoming = s.peer.receive(packet).map_err(|_| Failure::Rejected)?;
             let is_reaction = matches!(incoming.content, agent::Content::Reaction(_));
             match incoming.content {
+                agent::Content::Call(packet) => {
+                    let event = packet.0.event;
+                    if !s.groups.claimed(event)
+                        && !s.cleared.received(event)
+                        && !l.incoming()?.contains(&event)
+                        && !s.profiles.contains(&event)
+                    {
+                        s.receive_call(packet.0, broker_time);
+                    }
+                }
                 agent::Content::Attachment(body) => {
                     s.receive_attachment(l, body.0, incoming.reference, broker_time)?;
                 }

@@ -3,6 +3,7 @@ use crate::contact::Queue;
 use serde_json::json;
 use std::fs;
 mod alias;
+mod calls;
 mod delete_chat;
 mod delete_contact;
 mod files;

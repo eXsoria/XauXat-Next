@@ -83,6 +83,7 @@ impl<P: HistoryPeer> LocalHistory for StateData<P> {
             + self.names.size()
             + self.groups.size()
             + self.attachments.size()
+            + usize::from(self.call.is_some()) * super::calls::MAX_BYTES
             + self.preferences.size()
             + super::preferences::PEER_BYTES
                 * usize::from(
