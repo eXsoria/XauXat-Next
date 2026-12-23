@@ -25,6 +25,10 @@ Um perfil anterior à opção de escrita permite publicar a partir de `author` e
 
 ## Transporte SMP gerido pelo motor
 
+Uma saída, remoção ou encerramento aceite passa a ligação local a `Closed`. Depois de concluir o ACK do evento terminal e fechar a subscrição, consultar `pending_queue_deletions` e chamar `delete_member_queue` para cada membro devolvido. Repetir a consulta na retoma da aplicação. O motor seleciona exclusivamente a sua própria fila de receção, confirma o operador no diretório local e usa o mesmo Worker Tor das conversas diretas. A remoção no servidor nunca aceita o endereço de envio de outro membro.
+
+Até receber um OK associado ao pedido e gravar o resultado, a credencial de receção permanece no ficheiro cifrado para permitir retoma. A perda da resposta ou uma falha no disco pode deixar uma fila já ausente do servidor na lista de pendentes. Uma resposta AUTH por si só não confirma a remoção. A operação não apaga o histórico nem altera papéis. Não tenta apagar filas externas.
+
 Há espaço para 64 ligações simultâneas por grupo. Quando um membro sai ou é removido, a sessão deixa de ocupar um destes lugares. As filas geridas pelo motor conservam apenas os dados de receção necessários para confirmar a repetição de um pacote terminal. Cada registo encerrado ocupa no máximo 512 bytes no ficheiro. O total de registos por grupo é limitado pelos 4 095 outros membros, incluindo antigos membros. Uma fila encerrada continua reservada ao respetivo membro.
 
 O [adaptador de grupos](src/chat/group/durable/peers/network.rs) usa o mesmo [Worker](../transport/src/driver.rs) e a mesma proteção Tor das conversas diretas. A implementação está disponível com a funcionalidade Cargo `direct`, que ativa o transporte SMP com TLS. Não há alterações à ABI das conversas diretas.

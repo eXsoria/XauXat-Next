@@ -7,7 +7,7 @@ use std::{
     path::PathBuf,
     sync::{Arc, Mutex},
 };
-use xauxat_domain::group::Rules;
+use xauxat_domain::group::{Rules, Status};
 use xauxat_transport::TorGate;
 
 const HOST: MemberId = MemberId([b'A'; 16]);
@@ -152,6 +152,91 @@ impl Drop for Folder {
     fn drop(&mut self) {
         fs::remove_dir_all(&self.0).unwrap();
     }
+}
+
+#[test]
+fn only_a_retired_receiving_queue_is_deleted_after_a_correlated_ok() {
+    let dir = Folder::new();
+    let mut group = Group::create(HOST, Rules::default());
+    for (id, role) in [(LOCAL, Role::Member), (THIRD, Role::Admin)] {
+        group
+            .apply(Source::Local, Change::Announce { id, role })
+            .unwrap();
+    }
+    group.connected_peer(THIRD).unwrap();
+    let mut a = Thread::create(&dir.0, scope(), cipher(), group).unwrap();
+    let worker = Worker::new(Arc::new(Mutex::new(TorGate::default())));
+    a.offer_member(LOCAL, local(1), &known(), None).unwrap();
+    assert!(a.pending_queue_deletions().unwrap().is_empty());
+    assert_eq!(
+        a.retire_queue(LOCAL, &known(), |_, _| panic!("active queue")),
+        Err(NetworkFailure::Store(Failure::Stale))
+    );
+    let event = crate::chat::encode_id(crate::chat::fresh_id().unwrap()).unwrap();
+    let target = crate::chat::encode_id(MessageId(LOCAL.0)).unwrap();
+    let removal = serde_json::json!({"v":"1-8","event":"x.grp.mem.del","msgId":event,"params":{"memberId":target}}).to_string();
+    assert!(matches!(
+        a.receive_authenticated_at(Source::Peer(THIRD), removal.as_bytes(), &[], 2000),
+        Ok(Committed::Accepted(Received::Removed { .. }))
+    ));
+    drop(a);
+    let mut a = dir.open(HOST);
+    assert!(a.pending_queue_deletions().unwrap() == [LOCAL]);
+    assert_eq!(
+        a.retire_queue(THIRD, &known(), |_, _| panic!("different member")),
+        Err(NetworkFailure::Store(Failure::Stale))
+    );
+    assert_eq!(
+        a.retire_queue(LOCAL, &[], |_, _| panic!("untrusted directory")),
+        Err(NetworkFailure::Store(Failure::RejectedPacket))
+    );
+    assert_eq!(
+        a.delete_member_queue(LOCAL, &worker, &known()),
+        Err(NetworkFailure::Transport(driver::Failure::Unavailable))
+    );
+    for rejected in [false, true] {
+        let error = || {
+            if rejected {
+                driver::Failure::Rejected
+            } else {
+                driver::Failure::Disconnected
+            }
+        };
+        assert_eq!(
+            a.retire_queue(LOCAL, &known(), |_, _| Err(error())),
+            Err(NetworkFailure::Transport(error()))
+        );
+        assert!(a.pending_queue_deletions().unwrap() == [LOCAL]);
+    }
+    let check = |router: &Router, deletion: Deletion| {
+        assert_eq!(router.fingerprint, PIN);
+        assert_eq!(router.onion, ONION);
+        assert_eq!(deletion.fingerprint(), PIN);
+        Ok(())
+    };
+    fs::create_dir(dir.0.join("pending")).unwrap();
+    assert_eq!(
+        a.retire_queue(LOCAL, &known(), check),
+        Err(NetworkFailure::Store(Failure::Unavailable))
+    );
+    fs::remove_dir(dir.0.join("pending")).unwrap();
+    drop(a);
+    let mut a = dir.open(HOST);
+    assert!(a.pending_queue_deletions().unwrap() == [LOCAL]);
+    a.retire_queue(LOCAL, &known(), check).unwrap();
+    drop(a);
+    let mut a = dir.open(HOST);
+    assert!(a.pending_queue_deletions().unwrap().is_empty());
+    assert_eq!(a.member_phase(LOCAL).unwrap(), None);
+    assert_eq!(
+        a.roster().unwrap().member(LOCAL).unwrap().status,
+        Status::Removed
+    );
+    assert!(a.offer_member(LOCAL, local(2), &known(), None).is_err());
+    assert_eq!(
+        a.retire_queue(LOCAL, &known(), |_, _| panic!("second deletion")),
+        Err(NetworkFailure::Store(Failure::Stale))
+    );
 }
 
 #[test]
