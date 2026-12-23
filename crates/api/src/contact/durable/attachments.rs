@@ -6,7 +6,7 @@ use super::{
 };
 use crate::chat::{
     QuotedText,
-    xftp::{self, Description, KnownRouter, Mode, Offer, State, Transfer},
+    xftp::{self, CodeKind, Description, KnownRouter, Mode, Offer, State, Transfer},
 };
 use sha2::{Digest, Sha256};
 mod single;
@@ -24,6 +24,8 @@ pub struct Attachment {
     pub name: String,
     pub size: u64,
     pub kind: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub code_lock: Option<CodeKind>,
     pub ready: bool,
     pub cancelled: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -102,6 +104,7 @@ impl Table {
         (record.transfer.state() == State::Assembled
             && !offer.unsupported()
             && offer.single().is_none()
+            && offer.code_lock().is_none()
             && offer.duration().is_none_or(|seconds| seconds <= 86_400))
         .then_some(offer)
     }
@@ -131,12 +134,15 @@ impl Table {
             name: offer.name.clone(),
             size: offer.display_size(),
             kind: offer.kind(),
+            code_lock: offer.code_lock(),
             duration: offer.duration(),
             ready: t.state() == State::Assembled,
             cancelled: t.state() == State::Cancelled,
             preview: offer.preview().map(str::to_owned),
             mode: offer.single().map(|s| s.mode),
-            allow_save: offer.single().map(|s| s.allow_save),
+            allow_save: offer
+                .single()
+                .map(|s| s.allow_save && offer.code_lock().is_none()),
             prepared: offer.single().map(|_| record.prepared),
             open_count: offer.single().map(|_| 0),
         })
@@ -306,6 +312,12 @@ impl StateData {
         }
         let (body, quoted) = match reply {
             Some(q) => (q.clean, Some(q.target)),
+            None if offer.code_lock().is_some() => {
+                let Ok(clean) = transfer.locked_invitation() else {
+                    return Ok(());
+                };
+                (clean, None)
+            }
             None => (body, None),
         };
         let entry = Entry::new(transfer, body)?;
@@ -408,7 +420,7 @@ impl Thread {
                 };
                 s.pending.push(Packet { kind, bytes });
             }
-            if offer.single().is_none() {
+            if offer.single().is_none() || offer.code_lock().is_some() {
                 cache(&entry.key)?;
             }
             s.attachments.live.insert((true, id.0), entry);
@@ -428,14 +440,14 @@ pub(crate) struct LocalFile {
 
 #[cfg(feature = "direct")]
 impl Entry {
-    fn ordinary_file(&self) -> LocalFile {
+    fn file(&self) -> LocalFile {
         let offer = self.transfer.offer();
         LocalFile {
             key: self.key.clone(),
             name: offer.name.clone(),
-            size: offer.size as usize,
+            size: offer.display_size() as usize,
             wire_size: offer.size as usize,
-            photo: None,
+            photo: offer.single().and_then(|s| s.photo.clone()),
         }
     }
 }
@@ -464,7 +476,7 @@ impl Thread {
             active.selected_row(ledger, id, sent, expected)?;
             let offer = active.attachments.quotable(sent, id).ok_or(Failure::Rejected)?;
             let entry = active.attachments.live.get(&(sent, id.0)).ok_or(Failure::Stale)?;
-            read(offer, entry.ordinary_file())
+            read(offer, entry.file())
         })
     }
 
@@ -486,8 +498,18 @@ impl Thread {
     }
 
     // Blocked contacts keep their cached bytes, never access to the network.
-    pub(crate) fn local_file(&mut self, sent: bool, id: MessageId) -> Result<LocalFile> {
+    pub(crate) fn local_file(
+        &mut self,
+        sent: bool,
+        id: MessageId,
+        lock: Option<CodeKind>,
+    ) -> Result<(LocalFile, bool)> {
         self.transaction(false, |stored, _| {
+            if lock.is_some()
+                && (stored.confirmation.is_some() || stored.active()?.marked(sent, id))
+            {
+                return Err(Failure::Rejected);
+            }
             let entry = stored
                 .local()?
                 .attachments()
@@ -496,10 +518,14 @@ impl Thread {
                 .filter(|e| {
                     e.transfer.state() == State::Assembled
                         && !e.transfer.offer().unsupported()
-                        && e.transfer.offer().single().is_none()
+                        && e.transfer.offer().code_lock() == lock
+                        && (lock.is_some() || e.transfer.offer().single().is_none())
                 })
                 .ok_or(Failure::Stale)?;
-            Ok(entry.ordinary_file())
+            Ok((
+                entry.file(),
+                sent || lock != Some(CodeKind::Image) || entry.prepared,
+            ))
         })
     }
 
@@ -534,7 +560,9 @@ impl Thread {
             .values()
             .filter(|e| {
                 e.transfer.state() == State::Assembled
-                    && (e.prepared || e.transfer.offer().single().is_none())
+                    && (e.prepared
+                        || e.transfer.offer().single().is_none()
+                        || e.transfer.offer().code_lock().is_some())
             })
             .map(|e| name(&e.key))
             .collect())

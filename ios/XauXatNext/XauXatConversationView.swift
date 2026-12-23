@@ -25,6 +25,7 @@ struct XauXatConversationView: View {
     @State private var customTime: ConversationTimed.Selection?
     @State private var attaching = false
     @State private var fileSheet: XauAttachmentSelection?
+    @State private var codeText: XauDirectCodeText?
     @State private var unavailable = false
     @State private var presented = false
     @State private var query = ""
@@ -43,7 +44,8 @@ struct XauXatConversationView: View {
 
     private var reading: Bool {
         presented && !searching && !details && messageInfo == nil && forwarding == nil && sharing == nil &&
-        deletion == nil && !unavailable && !attaching && fileSheet == nil && timedPrompt == nil && customTime == nil && live != nil
+        deletion == nil && !unavailable && !attaching && fileSheet == nil && codeText == nil &&
+        timedPrompt == nil && customTime == nil && live != nil
     }
 
     var body: some View {
@@ -76,7 +78,7 @@ struct XauXatConversationView: View {
                         .environment(\.messageActions, messageActions(for: chat.bookmark))
                         .modifier(MessageExportHost(chat: chat, sharing: $sharing,
                                                     enabled: !details && messageInfo == nil && forwarding == nil &&
-                                                        deletion == nil && fileSheet == nil && !unavailable))
+                                                        deletion == nil && fileSheet == nil && codeText == nil && !unavailable))
                     if snapshot.phase == .blocked {
                         blockedFooter(pending: snapshot.revocationPending == true)
                     } else {
@@ -108,6 +110,11 @@ struct XauXatConversationView: View {
                 }
                 .sheet(item: $fileSheet) { item in
                     XauAttachmentSheet(chat: chat, selection: item)
+                }
+                .sheet(item: $codeText) { item in
+                    XauDirectCodeSheet(chat: chat, request: item) {
+                        presented && route == item.ticket && codeText?.id == item.id
+                    }
                 }
                 .confirmationDialog("Eliminar mensagem?", isPresented: deleting, titleVisibility: .visible,
                                     presenting: deletion) { request in
@@ -318,6 +325,7 @@ struct XauXatConversationView: View {
         messageInfo = nil
         forwarding = nil
         fileSheet = nil
+        codeText = nil
         sharing?.cancel()
         sharing = nil
         deletion = nil
@@ -443,8 +451,22 @@ struct XauXatConversationView: View {
                 guard chat.fileInfo(id, for: route, in: bookmark)?.canPresent(id) == true else { return }
                 dismissKeyboard()
                 fileSheet = XauAttachmentSelection(route: route, bookmark: bookmark, action: .open(id))
+            },
+            openCodeText: { id in
+                guard reading else { return }
+                showCodeText(in: bookmark, row: id)
             }
         )
+    }
+
+    private func showCodeText(in bookmark: ConversationBookmark, row: XauHistory.Message.RowID? = nil) {
+        guard presented, scene == .active, !details, messageInfo == nil, forwarding == nil,
+              sharing == nil, deletion == nil, codeText == nil, fileSheet == nil,
+              livePrompt == nil, timedPrompt == nil, customTime == nil, chat.liveWriting == nil else { return }
+        guard let request = chat.selectCodeText(for: route, in: bookmark, row: row) else { return }
+        clearSearch()
+        dismissKeyboard()
+        codeText = request
     }
 
     private func replyTo(_ id: XauHistory.Message.RowID) {
@@ -541,6 +563,7 @@ struct XauXatConversationView: View {
                                        cancelReply: { if let reply { chat.cancelReply(session: reply) } },
                                        timed: chat.canSendTimed ? selectTimed : nil,
                                        startLive: start,
+                                       protectText: { showCodeText(in: bookmark) },
                                        expressions: chat.expressions(for: route), transfers: chat.transfers,
                                        sendExpression: upload,
                                        covering: { attaching = $0 }, pickAttachment: pick, sendVoice: upload,
@@ -643,6 +666,7 @@ private struct ConversationHistory: View {
 }
 
 private struct ConversationTimeline: View {
+    @Environment(\.messageActions) private var actions
     let tail: ConversationReadMarker.Tail?
     let entries: ConversationEntry.History
     private var lastMessage: XauHistory.Message? { entries.rows.last }
@@ -874,7 +898,9 @@ private struct ConversationTimeline: View {
             if let file = message.attachment, openResult == nil {
                 XauFileBubble(file: file, id: message.rowID)
             }
-            if (message.attachment?.name != message.text && message.attachment?.code_lock == nil) || openResult != nil {
+            if openResult == nil, message.codeText != nil, let open = actions?.openCodeText {
+                XauCodeTextButton { open(message.rowID) }
+            } else if (message.attachment?.name != message.text && message.attachment?.code_lock == nil) || openResult != nil {
                 Text(verbatim: message.displayText).fixedSize(horizontal: false, vertical: true)
             }
             if message.edited || message.createdAt != nil || message.state != .received {

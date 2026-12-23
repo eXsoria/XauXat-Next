@@ -17,6 +17,7 @@ struct XauConversationComposer: View {
     var cancelReply: () -> Void = {}
     var timed: (() -> Void)?
     var startLive: (() -> Void)?
+    var protectText: (() -> Void)?
     var writingLive = false
     var expressions: XauExpressionScope?
     var transfers: XauFileTransfers?
@@ -292,7 +293,13 @@ struct XauConversationComposer: View {
                 .accessibilityLabel("Adicionar anexo")
                 .accessibilityIdentifier("composer.attach")
                 .confirmationDialog("Anexar", isPresented: $attaching, titleVisibility: .visible) {
-                    Button("Proteger conteúdo com código", action: unavailable)
+                    Button("Proteger conteúdo com código") {
+                        guard original == nil, !writingLive, reply == nil, replySession == nil,
+                              let protectText else { return }
+                        focus.wrappedValue = false
+                        protectText()
+                    }
+                    .disabled(protectText == nil || reply != nil || replySession != nil)
                     Button("Autocolantes e sons") { showExpressions(.sticker) }
                     Button("Tirar fotografia") { choose(.camera) }
                     Button("Escolher da fototeca") { choose(.library) }

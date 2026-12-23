@@ -99,7 +99,7 @@ impl Client {
         }
         self.db(|t| {
             job.commit()?;
-            t.file_prepared(id, mode, &file, || {
+            t.file_prepared(id, mode, None, &file, || {
                 self.save_file(false, id, &file.key, &data)
             })
             .map_err(store)
