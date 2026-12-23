@@ -497,6 +497,23 @@ def open_received_timer(device, row, expected):
     return opened["expires_at"]
 
 
+def check_reopened_snapshot(before, current):
+    """Keep the entire payload comparison except for fresh consent handles."""
+    expected = before.copy()
+    tokens = ("clear_token", "delete_token", "contact_token")
+    previous = {before[field] for field in tokens if field in before}
+    renewed = set()
+    for field in tokens:
+        if field in before:
+            value = current[field]
+            assert isinstance(value, str) and value not in previous and value not in renewed
+            raw = base64.b64decode(value, validate=True)
+            assert len(raw) == 32 and base64.b64encode(raw).decode() == value
+            renewed.add(value)
+            expected[field] = value
+    assert current == expected
+
+
 async def exercise_timed(peer, device, target, checkpoint):
     """Exercise both real clocks with the 370 WebSocket API, which does not auto-read."""
     ttl = 6
@@ -590,7 +607,8 @@ async def exercise_timed(peer, device, target, checkpoint):
     assert not os.path.samestat(prior, checkpoint.stat())
     device.close()
     device.open()
-    assert device.call("snapshot") == before and device.call("flush") == 0
+    check_reopened_snapshot(before, device.call("snapshot"))
+    assert device.call("flush") == 0
     following = "Lima-16"
     assert (await peer.command("@Porto " + following))["type"] == "newChatItems"
     for _ in range(8):
