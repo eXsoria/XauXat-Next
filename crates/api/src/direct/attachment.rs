@@ -29,6 +29,12 @@ use zeroize::Zeroize;
 const ENCODED_LIMIT: usize = file::LIMIT.div_ceil(3) * 4;
 pub(super) const REQUEST_LIMIT: usize = 131_072 + ENCODED_LIMIT;
 
+// Native iOS recordings use M4A. The picker supplies MP4 or MOV.
+// Playback still requires the platform decoder to verify the tracks.
+fn media_container(bytes: &[u8]) -> bool {
+    bytes.len() >= 16 && &bytes[4..8] == b"ftyp"
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "lowercase")]
 enum Kind {
@@ -80,9 +86,7 @@ impl Attach {
                 return Err(INVALID);
             }
         }
-        // Native iOS recordings use M4A. The picker supplies MP4 or MOV.
-        // Playback still requires the platform decoder to verify the tracks.
-        if self.duration.is_some() && (bytes.len() < 16 || &bytes[4..8] != b"ftyp") {
+        if self.duration.is_some() && !media_container(&bytes) {
             return Err(INVALID);
         }
         if let Some(mode) = self.mode {
@@ -119,6 +123,18 @@ impl Client {
 
     pub(super) fn upload(&self, request: Attach, net: &mut impl Transfer) -> Result<()> {
         let (offer, bytes) = request.prepare()?;
+        self.upload_prepared(offer, bytes, net)
+    }
+
+    #[cfg(test)]
+    pub(super) fn upload_bad_header(&self, request: Attach, net: &mut impl Transfer) -> Result<()> {
+        // Simulate a remote peer with a valid XFTP envelope around invalid media.
+        let (offer, mut bytes) = request.prepare()?;
+        bytes[4..8].fill(0);
+        self.upload_prepared(offer, bytes, net)
+    }
+
+    fn upload_prepared(&self, offer: Offer, bytes: Secret, net: &mut impl Transfer) -> Result<()> {
         let op = self.xftp.choose()?;
         // Serialize against disconnect/revoke, not against incoming chat.
         let _send = self.send.lock().map_err(|_| REOPEN)?;

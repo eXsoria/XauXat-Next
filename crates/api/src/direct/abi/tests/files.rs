@@ -69,10 +69,11 @@ fn single_media_requires_an_explicit_durable_one_use_open() {
     let bad = json!({"op":"attach","name":"pic.jpg","kind":"image","mode":"press_to_view",
         "allow_save":true,"caption":"x","data":STANDARD.encode(photo)});
     assert_eq!(call(h, bad, &mut []), INVALID);
-    for (mode, save, bytes) in [
-        (Mode::ViewOnce, true, photo),
-        (Mode::PressToView, false, photo),
-        (Mode::ListenOnce, false, audio),
+    for (mode, save, bytes, bad_header) in [
+        (Mode::ViewOnce, true, photo, false),
+        (Mode::PressToView, false, photo, false),
+        (Mode::ListenOnce, false, audio, false),
+        (Mode::ListenOnce, false, audio, true),
     ] {
         let receiver = client(k).unwrap();
         let mut upload = json!({"op":"attach","name":"local","kind":"image","caption":"x",
@@ -84,7 +85,11 @@ fn single_media_requires_an_explicit_durable_one_use_open() {
         let Operation::Attach(offer) = serde_json::from_value(upload).unwrap() else {
             unreachable!()
         };
-        sender.upload(offer, &mut net).unwrap();
+        if bad_header {
+            sender.upload_bad_header(offer, &mut net).unwrap();
+        } else {
+            sender.upload(offer, &mut net).unwrap();
+        }
         assert!(cache(&a).is_none());
         for _ in 0..2 {
             let packet = sender
@@ -112,6 +117,14 @@ fn single_media_requires_an_explicit_durable_one_use_open() {
             json!({"op":"open_attachment","direction":"received","id":row["id"],"mode":mode});
         let mut out = vec![7; bytes.len()];
         assert!(call(k, normal.clone(), &mut out) < 0 && call(k, open.clone(), &mut out) < 0);
+        if bad_header {
+            assert_eq!(receiver.prepare_single(id, mode, &mut net), Err(REJECTED));
+            let after = &snapshot(k)["rows"][0]["attachment"];
+            assert!(after["prepared"] == false && after["open_count"] == 0);
+            assert!(cache(&b).is_none() && net.chunks.len() == 1);
+            assert!(call(k, open, &mut out) < 0);
+            continue;
+        }
         receiver.prepare_single(id, mode, &mut net).unwrap();
         assert!(cache(&b).is_some() && net.chunks.is_empty());
         assert_eq!(xau_v3_close(k), 0);

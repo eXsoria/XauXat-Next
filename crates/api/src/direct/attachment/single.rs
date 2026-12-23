@@ -82,7 +82,11 @@ impl Client {
         } else {
             bytes
         };
-        if data.len() != file.size || (mode != Mode::ListenOnce && !image(&data)) {
+        let valid = match mode {
+            Mode::ListenOnce => super::media_container(&data),
+            Mode::ViewOnce | Mode::PressToView => image(&data),
+        };
+        if data.len() != file.size || !valid {
             return Err(REJECTED);
         }
         self.db(|t| {
