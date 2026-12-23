@@ -4,13 +4,15 @@ mod handshake;
 #[cfg(feature = "direct")]
 pub mod network;
 mod receive;
+mod session;
 
 use super::*;
 use crate::{
     agent::{self, Reference},
     contact::{self, Queue, Wire},
-    private_session::{Body as Frame, Offer, Session as Ratchet},
+    private_session::{Body as Frame, Offer, classic_group},
 };
+pub(super) use session::{OfferState, Ratchet};
 use std::collections::BTreeMap;
 use storage::Update;
 
@@ -61,16 +63,16 @@ pub(super) struct Sealed {
 pub(super) enum Stage {
     Offering {
         direct: Option<admission::Binding>,
-        secret: Box<Offer>,
+        secret: OfferState,
         link: Zeroizing<String>,
         response: Secret,
     },
     Joining {
-        session: Box<Ratchet>,
+        session: Ratchet,
         sent: Reference,
     },
     Active {
-        session: Box<Ratchet>,
+        session: Ratchet,
         sent: Reference,
         received: Reference,
         blocked: bool,
@@ -108,6 +110,7 @@ impl Credentials {
 
 pub(super) struct Link {
     pub wire: Wire,
+    pub classic: bool,
     pub local: Queue,
     pub target: Option<Queue>,
     pub stage: Stage,
@@ -117,6 +120,9 @@ pub(super) struct Link {
 
 #[derive(Default)]
 pub(super) struct Peers {
+    // Keep the membership profile while taking a link out for receive,
+    // and after retiring the last queue of a read-only conversation.
+    pub classic: bool,
     pub links: BTreeMap<MemberId, Link>,
     pub seen: BTreeSet<[u8; 32]>,
 }
@@ -185,6 +191,10 @@ pub(super) fn same_queue(a: &Queue, b: &Queue) -> bool {
 }
 
 impl Peers {
+    pub(super) fn classic(&self) -> bool {
+        self.classic
+    }
+
     pub(super) fn active_count(&self) -> usize {
         self.links
             .values()
@@ -265,6 +275,30 @@ impl LocalQueue {
 
 impl Link {
     pub(super) fn valid(&self, group: &Group, peer: MemberId, outbox: &Outbox) -> bool {
+        if self.classic
+            && (self.wire != Wire::V7
+                || self.route.is_none()
+                || group.rules().shared_vault
+                || group
+                    .member(group.local_id())
+                    .and_then(|m| m.invited_by)
+                    .is_none_or(|host| {
+                        peer != host && group.member(peer).and_then(|m| m.invited_by) != Some(host)
+                    }))
+        {
+            return false;
+        }
+        match &self.stage {
+            Stage::Joining { session, .. } | Stage::Active { session, .. }
+                if self.classic != session.classic() =>
+            {
+                return false;
+            }
+            Stage::Offering {
+                direct: Some(_), ..
+            } if self.classic => return false,
+            _ => {}
+        }
         if self.route.as_ref().is_some_and(|keys| !keys.valid(self)) {
             return false;
         }
@@ -306,7 +340,11 @@ impl Link {
         let kind = self.pending.as_ref().map(|p| p.kind);
         if let Some(packet) = &self.pending {
             let (len, prefix) = match packet.kind {
+                Kind::Join if self.classic => (classic_group::JOIN_BYTES, self.wire.join()),
                 Kind::Join => (JOIN_BYTES, self.wire.join()),
+                Kind::Confirm if self.classic => {
+                    (classic_group::CONFIRM_BYTES, self.wire.confirm())
+                }
                 Kind::Confirm => (CONFIRM_BYTES, self.wire.confirm()),
                 Kind::Message(_, _) => (PACKET_BYTES, self.wire.message()),
             };
@@ -322,7 +360,12 @@ impl Link {
             return false;
         }
         match &self.stage {
-            Stage::Offering { link, response, .. } => {
+            Stage::Offering {
+                link,
+                response,
+                secret,
+                ..
+            } => {
                 use xauxat_domain::invitation::{self, Invitation};
                 let q = &self.local;
                 let known = KnownRouter {
@@ -337,11 +380,10 @@ impl Link {
                 let Ok(mode) = handshake::mode(group, peer, true) else {
                     return false;
                 };
-                self.wire == Wire::V8
+                secret.matches(&f, self.wire, self.classic)
+                    && (!self.classic || mode == handshake::Mode::Introduction)
                     && self.target.is_none()
                     && kind.is_none()
-                    && f.agent_version == 8
-                    && f.kem_key.is_some()
                     && f.queues.len() == 1
                     && same_queue(q, &f.queues[0])
                     && q.recipient_spki == f.queues[0].recipient_spki

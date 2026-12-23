@@ -13,10 +13,11 @@ struct XauIdentityPreview: Identifiable, Sendable {
 }
 
 enum XauIdentityIssue: Error {
-    case unavailable, duplicateName, password, activeServices, otherShare
+    case unavailable, duplicateName, password, activeServices, otherShare, duress
 
     var message: String {
         switch self {
+        case .duress: return "Desativa primeiro o PIN de coação em Privacidade e segurança."
         case .unavailable: return "Não foi possível aplicar a alteração. Tenta novamente."
         case .duplicateName: return "Já tens uma identidade visível com esse nome."
         case .password: return "Nenhum perfil encontrado com esta palavra-passe."

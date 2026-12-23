@@ -143,7 +143,7 @@ fn short(out: &mut Vec<u8>, s: &[u8]) {
 fn duplex(q: &Queue, name: &str, photo: SharedPhoto<'_>) -> Result<Vec<u8>> {
     Ok(duplex_info(q, &photo.body(name, false)?))
 }
-fn duplex_info(q: &Queue, info: &[u8]) -> Vec<u8> {
+pub(crate) fn duplex_info(q: &Queue, info: &[u8]) -> Vec<u8> {
     let mut out = b"D\x01\0\x04\x01".to_vec();
     short(&mut out, q.router.onion.as_bytes());
     short(&mut out, q.router.port.to_string().as_bytes());

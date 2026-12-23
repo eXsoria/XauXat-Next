@@ -804,6 +804,8 @@ impl Thread {
             broker_time,
             known,
             #[cfg(feature = "direct")]
+            None,
+            #[cfg(feature = "direct")]
             |_, control| {
                 if control.is_some() {
                     Err(Failure::Rejected)
@@ -819,6 +821,7 @@ impl Thread {
         packet: &[u8],
         broker_time: u64,
         known: Option<&[super::KnownRouter<'_>]>,
+        #[cfg(feature = "direct")] interrupted: Option<&mut bool>,
         #[cfg(feature = "direct")] route: impl FnOnce(
             &[u8],
             Option<&[u8]>,
@@ -835,7 +838,13 @@ impl Thread {
             if s.seen.contains(&hash) || s.reactions.seen(&hash) {
                 return Ok(false);
             }
-            let incoming = s.peer.receive(packet).map_err(|_| Failure::Rejected)?;
+            let incoming = s.peer.receive(packet).map_err(|_error| {
+                #[cfg(feature = "direct")]
+                if let Some(flag) = interrupted {
+                    *flag = matches!(_error, super::Error::Sequence | super::Error::Encryption);
+                }
+                Failure::Rejected
+            })?;
             #[cfg(feature = "direct")]
             let update = {
                 let command = match &incoming.content {

@@ -5,7 +5,7 @@ use crate::chat::{encode_id, group::member_id, object, version};
 use serde::Deserialize;
 use serde_json::{json, value::RawValue};
 
-#[derive(PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Mode {
     Invite,
     Vault,
@@ -169,6 +169,25 @@ impl Peers {
 }
 
 impl State {
+    fn classic_introduction(&self, to: MemberId, name: Option<&str>) -> bool {
+        let group = &self.session.roster;
+        let local = group.local_id();
+        let Some(host) = group.member(local).and_then(|m| m.invited_by) else {
+            return false;
+        };
+        self.peers.classic()
+            && self.is_host(host)
+            && !group.rules().shared_vault
+            && group.member(to).is_some_and(|m| {
+                m.invited_by == Some(host) && m.status == xauxat_domain::group::Status::Announced
+            })
+            && self
+                .session
+                .profiles
+                .member(local)
+                .is_some_and(|profile| Some(profile.display_name()) == name)
+    }
+
     pub(in crate::chat::group::durable) fn offer_member(
         &mut self,
         to: MemberId,
@@ -177,26 +196,47 @@ impl State {
         name: Option<&str>,
         direct: Option<admission::Binding>,
     ) -> Result<Zeroizing<String>> {
+        self.offer_approved(to, local, known, name, direct, false)
+    }
+
+    pub(in crate::chat::group::durable) fn offer_approved(
+        &mut self,
+        to: MemberId,
+        local: LocalQueue,
+        known: &[KnownRouter<'_>],
+        name: Option<&str>,
+        direct: Option<admission::Binding>,
+        classic: bool,
+    ) -> Result<Zeroizing<String>> {
         let LocalQueue {
             queue: local,
             route,
         } = local;
         self.available(to, &local)?;
         let roster = &self.session.roster;
-        let response = info(mode(roster, to, true)?, true, roster.local_id(), name)?;
-        let (mut invite, link) =
-            contact::Invite::create(&local, known).map_err(|_| Failure::RejectedPacket)?;
-        let link = Zeroizing::new(link);
+        let mode = mode(roster, to, true)?;
+        if self.peers.classic() != classic
+            || classic
+                && (mode != Mode::Introduction
+                    || route.is_none()
+                    || direct.is_some()
+                    || !self.classic_introduction(to, name))
+        {
+            return Err(Failure::RejectedPacket);
+        }
+        let response = info(mode, true, roster.local_id(), name)?;
+        let (secret, link, wire) = OfferState::create(&local, known, classic)?;
         let stage = Stage::Offering {
             direct,
-            secret: Box::new(invite.0.take().ok_or(Failure::Invalid)?),
+            secret,
             link: link.clone(),
             response,
         };
         self.peers.links.insert(
             to,
             Link {
-                wire: Wire::V8,
+                wire,
+                classic,
                 local,
                 target: None,
                 stage,
@@ -214,23 +254,74 @@ impl State {
         known: &[KnownRouter<'_>],
         name: Option<&str>,
     ) -> Result<()> {
+        self.join_approved(to, invitation, local, known, name, false)
+    }
+
+    pub(in crate::chat::group::durable) fn join_approved(
+        &mut self,
+        to: MemberId,
+        invitation: &str,
+        local: LocalQueue,
+        known: &[KnownRouter<'_>],
+        name: Option<&str>,
+        classic: bool,
+    ) -> Result<()> {
         let LocalQueue {
             queue: local,
             route,
         } = local;
         self.available(to, &local)?;
         let roster = &self.session.roster;
-        let own = info(mode(roster, to, false)?, false, roster.local_id(), name)?;
-        let (mut join, target, packet) =
-            contact::Joining::start_member(invitation, &local, known, &own)
-                .map_err(|_| Failure::RejectedPacket)?;
+        let mode = mode(roster, to, false)?;
+        let own = info(mode, false, roster.local_id(), name)?;
+        if self.peers.classic() && !classic {
+            return Err(Failure::RejectedPacket);
+        }
+        let (wire, session, sent, target, packet) = if classic {
+            use xauxat_domain::invitation::{self, Invitation};
+            let bad = || Failure::RejectedPacket;
+            let authorized = match mode {
+                Mode::Invite => !self.peers.classic() && self.peers.links.is_empty(),
+                Mode::Introduction => self.classic_introduction(to, name),
+                Mode::Vault => false,
+            };
+            if !authorized || route.is_none() {
+                return Err(bad());
+            }
+            let Ok(Invitation::Full(mut full)) = invitation::parse(invitation, known) else {
+                return Err(bad());
+            };
+            contact::check(&local, known).map_err(|_| bad())?;
+            let (params, mut peer) = classic_group::Member::join(&full).map_err(|_| bad())?;
+            let target = full.queues.pop().ok_or_else(bad)?;
+            contact::check(&target, known).map_err(|_| bad())?;
+            if same_queue(&target, &local) {
+                return Err(bad());
+            }
+            let data = Zeroizing::new(contact::duplex_info(&local, &own));
+            let sent = contact::first(&data).map_err(|_| bad())?;
+            let mut packet = Wire::V7.join().to_vec();
+            packet.extend(params);
+            packet.extend(peer.seal(Frame::Confirmation, &data).map_err(|_| bad())?);
+            (
+                Wire::V7,
+                Ratchet::Classic(Box::new(peer)),
+                sent,
+                target,
+                packet,
+            )
+        } else {
+            let (mut join, target, packet) =
+                contact::Joining::start_member(invitation, &local, known, &own)
+                    .map_err(|_| Failure::RejectedPacket)?;
+            let session = Ratchet::Hybrid(Box::new(join.session.take().ok_or(Failure::Invalid)?));
+            (join.wire, session, join.sent, target, packet)
+        };
         if self.peers.occupied(&target) {
             return Err(Failure::Busy);
         }
-        let stage = Stage::Joining {
-            session: Box::new(join.session.take().ok_or(Failure::Invalid)?),
-            sent: join.sent,
-        };
+        let stage = Stage::Joining { session, sent };
+        self.peers.classic = classic;
         let pending = Some(Sealed {
             kind: Kind::Join,
             bytes: Zeroizing::new(packet),
@@ -238,7 +329,8 @@ impl State {
         self.peers.links.insert(
             to,
             Link {
-                wire: join.wire,
+                wire,
+                classic,
                 local,
                 target: Some(target),
                 stage,

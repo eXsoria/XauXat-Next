@@ -4,7 +4,7 @@ import Foundation
 
 struct XauVoiceEffect: Equatable, Sendable {
     private enum Preset: String, Sendable {
-        case natural, veil, alloy, hollow, wisp, unavailable
+        case natural, veil, alloy, hollow, wisp, stealth, unavailable
     }
 
     private let preset: Preset
@@ -26,14 +26,17 @@ struct XauVoiceEffect: Equatable, Sendable {
     static let alloy = Self(.alloy)
     static let hollow = Self(.hollow)
     static let wisp = Self(.wisp)
+    static let stealth = Self(.stealth)
     static let unavailable = Self(.unavailable)
+    var usesModel: Bool { preset == .stealth }
+    var requiresRendering: Bool { usesModel || pitch != nil }
 
     static let enabledKey = "xauxatVoiceNoteMaskEnabled"
     static let presetKey = "xauxat.voiceMask.defaultPreset"
     static let backgroundKey = "xauxatVoiceNoteAmbience"
 
     static func filters(plus: Bool) -> [Self] {
-        plus ? [.veil, .alloy, .hollow, .wisp] : [.veil]
+        plus ? [.veil, .alloy, .hollow, .wisp, .stealth] : [.veil, .stealth]
     }
 
     /// The original voice is permitted only by an explicit unmasked selection.
@@ -52,6 +55,7 @@ struct XauVoiceEffect: Equatable, Sendable {
         case .alloy: return "Alloy"
         case .hollow: return "Hollow"
         case .wisp: return "Wisp"
+        case .stealth: return "Stealth"
         case .unavailable: return "Indisponível"
         }
     }
@@ -62,7 +66,7 @@ struct XauVoiceEffect: Equatable, Sendable {
         case .alloy: return 320
         case .hollow: return -700
         case .wisp: return 610
-        case .natural, .unavailable: return nil
+        case .natural, .stealth, .unavailable: return nil
         }
     }
 
@@ -104,7 +108,7 @@ struct XauVoiceDraft {
     }
 
     mutating func apply(_ audio: Data, revision: UUID) -> Bool {
-        guard revision == self.revision, effect.pitch != nil, !audio.isEmpty, audio != source.data,
+        guard revision == self.revision, effect.requiresRendering, !audio.isEmpty, audio != source.data,
               audio.count <= XauPickedAttachment.maxBytes else { return false }
         rendered = XauPickedAttachment(name: source.name, kind: source.kind, data: audio,
                                        preview: nil, duration: source.duration)

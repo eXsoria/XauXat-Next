@@ -174,7 +174,8 @@ impl Thread {
             let group = &s.session.roster;
             let position = s.index(target).ok_or(Failure::Stale)?;
             let row = &s.rows[position];
-            if s.publication.is_none()
+            if s.peers.classic()
+                || s.publication.is_none()
                 || !s.ready_audience()
                 || !authorized(group, row.author)
                 || !row.quotable(group, replies::audience(group), expected)

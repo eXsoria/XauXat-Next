@@ -39,8 +39,15 @@ struct Sending {
 
 #[derive(Default)]
 pub(super) struct Changes {
+    pub(super) recovery: recovery::State,
     receiving: Receiving,
     sending: Option<Sending>,
+}
+
+impl Changes {
+    pub(super) fn changing(&self) -> bool {
+        !matches!(self.receiving, Receiving::Idle) || self.sending.is_some()
+    }
 }
 
 // Survives in memory only, bound to the exact authenticated inbox and phase.
@@ -79,7 +86,7 @@ impl Credentials {
         })
     }
 
-    fn inbox(&self) -> Result<Recipient> {
+    pub(super) fn inbox(&self) -> Result<Recipient> {
         Recipient::restore(&self.recipient).map_err(|_| INVALID)
     }
 }

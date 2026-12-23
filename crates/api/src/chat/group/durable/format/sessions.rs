@@ -4,9 +4,11 @@ use super::*;
 use crate::{
     agent::Reference,
     contact::{self, Queue, Router, Wire},
-    private_session::{Offer, Session as Ratchet},
 };
-use peers::{CLOSED_BYTES, Kind, Link, MAX_ACTIVE_LINKS, MAX_RECORDS, PACKET_BYTES, Sealed, Stage};
+use peers::{
+    CLOSED_BYTES, Kind, Link, MAX_ACTIVE_LINKS, MAX_RECORDS, OfferState, PACKET_BYTES, Ratchet,
+    Sealed, Stage,
+};
 
 const LINK_BYTES: usize = 4096;
 const INFO_BYTES: usize = 1536;
@@ -64,6 +66,9 @@ impl Peers {
         for (peer, l) in &self.links {
             let start = out.len();
             out.extend(peer.0);
+            if self.classic() != l.classic {
+                return Err(Failure::Invalid);
+            }
             out.push(match l.wire {
                 Wire::V7 => 7,
                 Wire::V8 => 8,
@@ -96,9 +101,7 @@ impl Peers {
                 }
                 Stage::Joining { session, sent } => {
                     out.push(1);
-                    session
-                        .checkpoint_joining(out)
-                        .map_err(|_| Failure::Invalid)?;
+                    session.save(out, false)?;
                     put_ref(out, *sent);
                 }
                 Stage::Active {
@@ -108,7 +111,7 @@ impl Peers {
                     blocked,
                 } => {
                     out.push(2);
-                    session.checkpoint(out).map_err(|_| Failure::Invalid)?;
+                    session.save(out, true)?;
                     put_ref(out, *sent);
                     put_ref(out, *received);
                     out.push(u8::from(*blocked));
@@ -178,7 +181,7 @@ impl Reader<'_> {
         Reference::from_stored(i64::from_be_bytes(self.take()?), self.take()?)
             .map_err(|_| Failure::Invalid)
     }
-    fn stage(&mut self) -> Result<Stage> {
+    fn stage(&mut self, classic: bool) -> Result<Stage> {
         Ok(match self.byte()? {
             tag @ (0 | 5 | 6) => Stage::Offering {
                 direct: if tag != 0 {
@@ -197,7 +200,7 @@ impl Reader<'_> {
                 } else {
                     None
                 },
-                secret: Box::new(Offer::restore(&mut self.0).map_err(|_| Failure::Invalid)?),
+                secret: OfferState::restore(&mut self.0, classic)?,
                 link: Zeroizing::new(
                     std::str::from_utf8(self.bytes(LINK_BYTES)?)
                         .map_err(|_| Failure::Invalid)?
@@ -206,13 +209,11 @@ impl Reader<'_> {
                 response: Zeroizing::new(self.bytes(INFO_BYTES)?.to_vec()),
             },
             1 => Stage::Joining {
-                session: Box::new(
-                    Ratchet::restore_joining(&mut self.0).map_err(|_| Failure::Invalid)?,
-                ),
+                session: Ratchet::restore(&mut self.0, classic, false)?,
                 sent: self.reference()?,
             },
             2 => Stage::Active {
-                session: Box::new(Ratchet::restore(&mut self.0).map_err(|_| Failure::Invalid)?),
+                session: Ratchet::restore(&mut self.0, classic, true)?,
                 sent: self.reference()?,
                 received: self.reference()?,
                 blocked: self.flag()?,
@@ -248,8 +249,25 @@ impl Reader<'_> {
         })
     }
 
-    pub(super) fn peers(&mut self, group: &Group, outbox: &Outbox, routed: bool) -> Result<Peers> {
-        let mut peers = Peers::default();
+    pub(super) fn peers(
+        &mut self,
+        group: &Group,
+        outbox: &Outbox,
+        routed: bool,
+        classic: bool,
+    ) -> Result<Peers> {
+        if classic
+            && (group.rules().shared_vault
+                || group
+                    .member(group.local_id())
+                    .is_none_or(|m| m.invited_by.is_none()))
+        {
+            return Err(Failure::Invalid);
+        }
+        let mut peers = Peers {
+            classic,
+            ..Default::default()
+        };
         let mut queues = BTreeSet::new();
         let mut active = 0;
         let limit = if routed {
@@ -261,16 +279,17 @@ impl Reader<'_> {
             let peer = MemberId(self.take()?);
             let wire = match self.byte()? {
                 7 => Wire::V7,
-                8 => Wire::V8,
+                8 if !classic => Wire::V8,
                 _ => return Err(Failure::Invalid),
             };
             let local = self.queue()?;
             let target = self.flag()?.then(|| self.queue()).transpose()?;
             let link = Link {
                 wire,
+                classic,
                 local,
                 target,
-                stage: self.stage()?,
+                stage: self.stage(classic)?,
                 pending: self.packet()?,
                 route: (routed && self.flag()?).then(|| self.route()).transpose()?,
             };

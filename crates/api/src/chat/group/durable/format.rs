@@ -402,7 +402,9 @@ impl State {
             } else {
                 PUBLISHING
             });
-            out.push(u8::from(routed));
+            // Existing rooms keep their exact route flag. The high bit
+            // is reserved for explicitly admitted classic memberships.
+            out.push(u8::from(routed) | (u8::from(self.peers.classic()) << 7));
             out.push(u8::from(profiled));
             if local {
                 out.push(u8::from(introducing));
@@ -548,10 +550,18 @@ impl State {
                 Reader(bytes.strip_prefix(MAGIC).ok_or(Failure::Invalid)?),
             )
         };
-        let routed = if publishing || bytes.starts_with(PROFILED) {
-            data.flag()?
+        let (routed, classic) = if publishing {
+            match data.byte()? {
+                0 => (false, false),
+                1 => (true, false),
+                0x80 => (false, true),
+                0x81 => (true, true),
+                _ => return Err(Failure::Invalid),
+            }
+        } else if bytes.starts_with(PROFILED) {
+            (data.flag()?, false)
         } else {
-            bytes.starts_with(ROUTED)
+            (bytes.starts_with(ROUTED), false)
         };
         let profiled = if publishing {
             data.flag()?
@@ -710,7 +720,7 @@ impl State {
             state.outbox = data.outbox(roster, &state.rows, publishing)?;
         }
         if publishing || profiled || routed || bytes.starts_with(MAGIC) {
-            state.peers = data.peers(roster, &state.outbox, routed)?;
+            state.peers = data.peers(roster, &state.outbox, routed, classic)?;
         }
         if introducing {
             state.introductions = data.introductions(roster, mesh)?;
