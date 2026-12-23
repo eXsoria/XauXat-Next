@@ -75,11 +75,18 @@ impl Peers {
             }
             match &l.stage {
                 Stage::Offering {
+                    direct,
                     secret,
                     link,
                     response,
                 } => {
-                    out.push(0);
+                    if let Some(binding) = direct {
+                        out.push(5);
+                        out.extend(binding.contact);
+                        out.extend(binding.message.0);
+                    } else {
+                        out.push(0);
+                    }
                     secret.checkpoint(out);
                     put_bytes(out, link.as_bytes(), LINK_BYTES)?;
                     put_bytes(out, response, INFO_BYTES)?;
@@ -170,7 +177,15 @@ impl Reader<'_> {
     }
     fn stage(&mut self) -> Result<Stage> {
         Ok(match self.byte()? {
-            0 => Stage::Offering {
+            tag @ (0 | 5) => Stage::Offering {
+                direct: if tag == 5 {
+                    let contact = self.take()?;
+                    let message = MessageId(self.take()?);
+                    encode_id(message).map_err(|_| Failure::Invalid)?;
+                    Some(admission::Binding { contact, message })
+                } else {
+                    None
+                },
                 secret: Box::new(Offer::restore(&mut self.0).map_err(|_| Failure::Invalid)?),
                 link: Zeroizing::new(
                     std::str::from_utf8(self.bytes(LINK_BYTES)?)
