@@ -137,6 +137,7 @@ impl From<delivery::Error> for Failure {
 }
 pub struct Row {
     pub attachment: Option<Attachment>,
+    pub preview: Option<chat::LinkPreview>,
     pub id: MessageId,
     pub marked_deleted: bool,
     pub delete_pending: bool,
@@ -975,6 +976,7 @@ impl Thread {
                                 s.changes.remember(false, target, row.text);
                             }
                             l.edit_received_text(target, replacement.text())?;
+                            s.replies.remove_preview(false, target);
                         }
                         s.seen.push(event_marker);
                     }

@@ -1185,6 +1185,9 @@ impl Client {
                     if let Some(file) = r.attachment {
                         row["attachment"] = serde_json::json!(file);
                     }
+                    if let Some(card) = r.preview {
+                        row["preview"] = serde_json::json!(card);
+                    }
                     if r.forwarded {
                         row["forwarded"] = true.into();
                     }
