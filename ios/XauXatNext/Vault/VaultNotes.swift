@@ -5,13 +5,13 @@ enum PersonalVault {
     // never prevents opening or managing one that was already created.
     enum Plan {
         case free, plus
-        static let current = Plan.plus
+        static var current: Self { XauPlusAccess.current.hasAccess ? .plus : .free }
         func canCreate(existing: Int) -> Bool { existing == 0 || self == .plus }
 
         func checkAddition(primary: Bool, accountFiles: Int, file: Bool) throws {
             guard self == .free else { return }
             guard primary else { throw Failure.readOnly }
-            if file && accountFiles >= 5 { throw Failure.quota }
+            if file && accountFiles >= XauPlusAccess.freeVaultFiles { throw Failure.quota }
         }
     }
 

@@ -4,8 +4,7 @@ import AVFoundation
 import SwiftUI
 
 extension XauVoiceEffect {
-    // Use the same included Plus plan as the current beta's vaults.
-    static var plus: Bool { PersonalVault.Plan.current == .plus }
+    static var plus: Bool { XauPlusAccess.current.isAuthorized(for: .advancedVoiceMasking) }
 
     static var current: Self {
         let defaults = UserDefaults.standard

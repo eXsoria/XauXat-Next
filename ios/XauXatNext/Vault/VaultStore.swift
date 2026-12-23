@@ -156,11 +156,11 @@ actor VaultStore {
     }
 
     func create(_ scope: Scope, id: UUID, previous: [Header], authority: XauProfile.VaultAuthority,
-                pin: String?, plan: PersonalVault.Plan = .current) throws -> Session {
+                pin: String?) throws -> Session {
         try scope.check()
         var entries = try load(scope.owner)
         guard entries.map(\.header) == previous, !previous.contains(where: { $0.id == id }),
-              plan.canCreate(existing: entries.count) else { throw Failure.stale }
+              PersonalVault.Plan.current.canCreate(existing: entries.count) else { throw Failure.stale }
         let name = entries.isEmpty ? "Cofre" : "Cofre \(entries.count + 1)"
         let header = Header(id: id, title: name, method: pin == nil ? .app : .separate)
         let session = Session(scope: scope, key: SymmetricKey(size: .bits256), header: header,
@@ -234,11 +234,10 @@ actor VaultStore {
         return all
     }
 
-    func mutate(_ session: Session, _ change: PersonalVault.Mutation,
-                plan: PersonalVault.Plan = .current) throws -> Session {
+    func mutate(_ session: Session, _ change: PersonalVault.Mutation) throws -> Session {
         let all = try checked(session)
         if case .save(nil, _) = change {
-            try plan.checkAddition(primary: all.first == session.header, accountFiles: 0, file: false)
+            try PersonalVault.Plan.current.checkAddition(primary: all.first == session.header, accountFiles: 0, file: false)
         }
         var next = session
         try next.document.apply(change)
@@ -267,16 +266,15 @@ actor VaultStore {
         context(session.scope.owner, session.header.id) + Data("/file/\(note)".utf8)
     }
 
-    func addFile(_ session: Session, picked: XauPickedAttachment, caption: String,
-                 plan: PersonalVault.Plan = .current) throws -> Session {
+    func addFile(_ session: Session, picked: XauPickedAttachment, caption: String) throws -> Session {
         let all = try checked(session)
         let owner = session.scope.owner
-        if plan == .free {
+        if PersonalVault.Plan.current == .free {
             // Count sealed bodies across this account without opening any
             // other vault. No suspension between quota check and commit.
             var count = 0
             for header in all { count += try bodies(owner: owner, id: header.id).count }
-            try plan.checkAddition(primary: all.first == session.header, accountFiles: count, file: true)
+            try PersonalVault.Plan.free.checkAddition(primary: all.first == session.header, accountFiles: count, file: true)
         }
         guard picked.kind == "image" || picked.kind == "file" else { throw Failure.invalid }
         var next = session
