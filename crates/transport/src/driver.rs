@@ -115,6 +115,33 @@ impl Worker {
         self.subscribe(router, queue.0).map(ContactInbox)
     }
 
+    /// Secure just the new receiving queue with the peer keys from QKEY.
+    /// A dedicated pinned session leaves the old SUB and any pending ACK
+    /// untouched. Any missing or mismatched reply keeps QUSE prohibited.
+    pub fn secure_replacement(
+        &self,
+        router: &Router,
+        queue: Recipient,
+        peer: [u8; 44],
+        sign: &[u8; 44],
+    ) -> Result<Recipient> {
+        if !queue.belongs_to(router) || queue.peer_bound() {
+            return Err(Failure::Invalid);
+        }
+        let mut c = self.dial(router)?;
+        let (bound, request) = queue.prepare_switch(c.session(), peer, sign)?;
+        let bytes = exchange(&mut c, &request)?;
+        let response = one(&c, &bytes)?;
+        if !response.matches(&request) {
+            return Err(Failure::Invalid);
+        }
+        match response.event() {
+            smp::Event::Ok => Ok(bound),
+            smp::Event::Rejected => Err(Failure::Rejected),
+            _ => Err(Failure::Invalid),
+        }
+    }
+
     /// NKEY runs on a separate Tor connection. Never issue SUB here or
     /// disturb the live receiver's pending MSG or ACK. Serialize NKEY with
     /// NDEL per queue and commit NID before attempting an NTF subscription.

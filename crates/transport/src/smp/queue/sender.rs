@@ -30,6 +30,17 @@ impl Sender {
         self.fingerprint == router.fingerprint
     }
 
+    /// Compare a replacement reference inside an authenticated QADD/QUSE.
+    pub fn matches_address(&self, router: &super::Router, id: &[u8; 24]) -> bool {
+        self.belongs_to(router) && self.sender == *id
+    }
+
+    /// For an authenticated QKEY only. Includes the sender's queue DH
+    /// public key followed by the public signing key for the peer's KEY.
+    pub fn switch_keys(&self) -> Result<(PublicKeyDer, PublicKeyDer)> {
+        Ok((public(&self.invitation)?, public(&self.sign)?))
+    }
+
     /// Check the authenticated destination stored with these signing keys.
     /// The caller still verifies the current operator's onion and port.
     pub fn matches_queue(&self, queue: &Queue) -> bool {
