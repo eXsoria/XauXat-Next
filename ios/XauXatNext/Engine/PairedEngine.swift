@@ -605,6 +605,48 @@ final class PairedEngine: Sendable {
         guard try groupWrite(operation) == 0 else { throw PairedFailure.uncertain }
     }
 
+    func addressStatus() throws -> AddressInbox {
+        var buffer = Data(count: 1_048_576)
+        defer { buffer.resetBytes(in: 0..<buffer.count) }
+        let count = try invoke(["op": "address_status"], output: &buffer, memoryOnly: true)
+        guard count > 0, count <= Int64(buffer.count) else { throw PairedFailure.invalid }
+        try protectAddress()
+        return try AddressInbox.read(buffer.prefix(Int(count)))
+    }
+
+    private func protectAddress() throws {
+        let root = directory.appendingPathComponent("contact-address", isDirectory: true)
+        for (path, type) in [(root.path, S_IFDIR), (root.appendingPathComponent("current").path, S_IFREG)] {
+            var info = stat()
+            if lstat(path, &info) != 0 {
+                if errno == ENOENT { return }
+                throw PairedFailure.uncertain
+            }
+            guard info.st_mode & mode_t(S_IFMT) == mode_t(type) else { throw PairedFailure.uncertain }
+            try FileManager.default.setAttributes([.protectionKey: FileProtectionType.complete], ofItemAtPath: path)
+        }
+    }
+
+    func addressCommand(_ request: [String: String]) throws -> Int64 {
+        var buffer = Data(count: 1)
+        let result = try invoke(request, output: &buffer, memoryOnly: true)
+        if result == 0 { try protectAddress() }
+        return result
+    }
+
+    func acceptAddress(_ request: [String: String], approval: AddressApproval) throws -> Int64 {
+        guard approval.source !== self, request["op"] == "address_accept",
+              request["id"] == approval.request, request["source"] == nil else { throw PairedFailure.invalid }
+        var command = request
+        command["source"] = String(approval.source.handle)
+        var bytes = Data(count: 1)
+        guard try invoke(command, output: &bytes, verify: { try approval.permit.check() }) == 0 else {
+            throw PairedFailure.uncertain
+        }
+        try approval.source.protectAddress()
+        return 0
+    }
+
     func pushStatus() throws -> XauPushStatus {
         var output = Data(count: 1024)
         let size = try invoke(XauPushCommand(op: "ntf_status"), output: &output, memoryOnly: true)
@@ -631,7 +673,8 @@ final class PairedEngine: Sendable {
     }
 
     @discardableResult
-    func groupWrite(_ request: GroupCommand, with contact: PairedEngine? = nil) throws -> Int64 {
+    func groupWrite(_ request: GroupCommand, with contact: PairedEngine? = nil,
+                    verify: () throws -> Void = {}) throws -> Int64 {
         var operation = request
         // Never reuse a plan from an earlier screen or a suspended batch.
         if ["group_invite", "vault_invite", "group_invite_batch"].contains(request.op) {
@@ -639,9 +682,17 @@ final class PairedEngine: Sendable {
         }
         operation.contact = contact?.handle
         var bytes = Data(count: 1)
-        let result = try invoke(operation, output: &bytes)
+        let result = try invoke(operation, output: &bytes, verify: verify)
         try contact?.protectCurrent()
         return result
+    }
+
+    func connectionInfo() throws -> ContactRoute {
+        var buffer = Data(count: 2048)
+        defer { buffer.resetBytes(in: 0..<buffer.count) }
+        let length = try invoke(["op": "connection_info"], output: &buffer, memoryOnly: true)
+        guard length > 0, length <= Int64(buffer.count) else { throw PairedFailure.invalid }
+        return try ContactRoute.read(buffer.prefix(Int(length)))
     }
 
     func checkMessagingServer() throws {

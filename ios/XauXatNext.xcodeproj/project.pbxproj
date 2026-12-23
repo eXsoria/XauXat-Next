@@ -342,6 +342,7 @@
         MARKETING_VERSION = 2.0;
         CODE_SIGN_STYLE = Automatic;
         ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+        ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES = "DarkAppIcon LightAppIcon";
         INFOPLIST_KEY_CFBundleDisplayName = "XauXat Next";
         INFOPLIST_KEY_NSCameraUsageDescription = "O XauXat usa a câmara para ler códigos QR, tirar fotografias e partilhá-las nas conversas ou no perfil.";
         INFOPLIST_KEY_NSMicrophoneUsageDescription = "O XauXat usa o microfone quando gravas uma mensagem de voz ou participas numa chamada.";
@@ -373,6 +374,7 @@
         MARKETING_VERSION = 2.0;
         CODE_SIGN_STYLE = Automatic;
         ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+        ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES = "DarkAppIcon LightAppIcon";
         INFOPLIST_KEY_CFBundleDisplayName = "XauXat Next";
         INFOPLIST_KEY_NSCameraUsageDescription = "O XauXat usa a câmara para ler códigos QR, tirar fotografias e partilhá-las nas conversas ou no perfil.";
         INFOPLIST_KEY_NSMicrophoneUsageDescription = "O XauXat usa o microfone quando gravas uma mensagem de voz ou participas numa chamada.";

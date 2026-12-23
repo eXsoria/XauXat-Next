@@ -32,6 +32,9 @@ pub struct Permissions {
     pub members_can_send: bool,
     /// Independent of posting rights. Observers may react in ordinary groups.
     pub reactions: bool,
+    /// Member reports use the private support scope, independent of posting.
+    pub reports: bool,
+    pub support: bool,
     /// Minimum role for starting a private contact. None disables creation.
     /// Existing, independent direct conversations do not consult this policy.
     pub direct_messages: Option<Role>,
@@ -45,6 +48,8 @@ impl Default for Permissions {
         Self {
             members_can_send: true,
             reactions: true,
+            reports: true,
+            support: true,
             direct_messages: None,
             full_delete: None,
         }

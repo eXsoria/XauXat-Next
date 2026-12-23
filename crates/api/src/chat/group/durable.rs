@@ -16,6 +16,7 @@ mod peers;
 mod policy;
 mod reactions;
 mod replies;
+mod reports;
 mod storage;
 
 use super::{
@@ -52,6 +53,8 @@ pub use peers::{LocalQueue, MemberPacket, MemberPhase, PacketResult};
 pub(crate) use policy::{PolicySelection, PolicyUpdate};
 pub use reactions::ReactionCount;
 pub use replies::Quote;
+#[cfg(feature = "direct")]
+pub(crate) use reports::report_options;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 use storage::Scratch;
@@ -80,7 +83,8 @@ pub(crate) const STATE_BYTES: usize = CORE_BYTES
     + format::PROFILE_BYTES
     + format::LOCAL_BYTES
     + reactions::EXTRA
-    + batch::EXTRA;
+    + batch::EXTRA
+    + reports::EXTRA;
 const MAX_ACTIONS: usize = 8;
 type Secret = Zeroizing<Vec<u8>>;
 
@@ -280,6 +284,7 @@ struct State {
     batch: Option<batch::Batch>,
     publishing_invite: Option<MemberId>,
     rows: Vec<Record>,
+    reports: Vec<reports::Entry>,
     reactions: reactions::Reactions,
     outbox: Outbox,
     publication: Option<Publication>,
@@ -301,6 +306,7 @@ impl State {
             batch: None,
             publishing_invite: None,
             rows: Vec::new(),
+            reports: Vec::new(),
             reactions: reactions::Reactions::default(),
             outbox: Outbox::default(),
             publication: None,
@@ -326,6 +332,11 @@ impl State {
             return Err(Failure::Invalid);
         }
         let json = Body::Message.decode(bytes).map_err(Error::from)?;
+        if let Some(report) = wire::report::decode(&json)? {
+            let result = self.receive_report(source, report, broker_ms)?;
+            self.discard_unreachable();
+            return Ok(result);
+        }
         if crate::chat::xftp::is_attachment(&json) {
             let result = self.receive_file(ledger, source, bytes, &json, broker_ms)?;
             self.discard_unreachable();

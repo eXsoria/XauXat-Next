@@ -879,7 +879,7 @@ final class PairedConversation: NSObject, ObservableObject {
         catch { if self.engine === engine { fail(.uncertain) } }
     }
 
-    enum ForwardResult { case done, needsDownload }
+    enum ForwardResult { case done, needsDownload, failed }
 
     // Both chats own this permit. Closing either can also interrupt a file
     // operation already running on the other chat's transfer lane.
@@ -928,20 +928,20 @@ final class PairedConversation: NSObject, ObservableObject {
                  to destination: PairedConversation, session target: ConversationBookmark,
                  downloadFirst: Bool = false) async -> ForwardResult {
         guard !Task.isCancelled, let owner = account, bookmark === session,
-              let view = forwardCandidate(owner: owner) else { return .done }
+              let view = forwardCandidate(owner: owner) else { return .failed }
         guard destination.bookmark === target, destination.profileSource === profileSource,
               destination.forwardCandidate(owner: owner) != nil,
               canSelectMessage, destination.canSelectMessage,
               let origin = engine, let recipient = destination.engine,
               let item = selection.resolveForward(in: view.rows), !downloadFirst || item.canDownload else {
             notice = "A mensagem ou o destino mudou. Escolhe novamente."
-            return .done
+            return .failed
         }
         if item.file != nil {
             guard access?.fileTransfersEnabled == true, destination.access?.fileTransfersEnabled == true,
                   destination.connected, !downloadFirst || connected else {
                 notice = "Liga-te ao serviço de ficheiros para reencaminhar o anexo."
-                return .done
+                return .failed
             }
         }
         let permit = ForwardPermit()
@@ -990,19 +990,19 @@ final class PairedConversation: NSObject, ObservableObject {
                 }
             }, onCancel: { permit.revoke() })
         } catch is CancellationError {
-            return .done
+            return .failed
         } catch is PairedEngine.MissingForwardFile {
-            guard !Task.isCancelled, engine === origin, bookmark === session, foreground else { return .done }
+            guard !Task.isCancelled, engine === origin, bookmark === session, foreground else { return .failed }
             if item.canDownload && !downloadFirst { return .needsDownload }
             notice = "A cópia do anexo já não está disponível neste dispositivo."
-            return .done
+            return .failed
         } catch {
             if downloading {
                 if engine === origin, bookmark === session, foreground {
                     if (error as? PairedFailure) == .uncertain { fail(.uncertain) }
-                    else { notice = "Não foi possível descarregar o anexo. Nada foi enviado." }
+                    else { notice = "Não foi possível descarregar este anexo. O anexo não foi reencaminhado." }
                 }
-                return .done
+                return .failed
             }
             let issue: String
             switch error as? PairedFailure {
@@ -1015,7 +1015,7 @@ final class PairedConversation: NSObject, ObservableObject {
                 issue = "Verifica a conversa de destino antes de voltar a reencaminhar."
             }
             if engine === origin, bookmark === session { notice = issue }
-            return .done
+            return .failed
         }
         // Zero confirms a local commit. The worker will send over Tor after
         // reconnection. Never repeat the operation after a superseded read.
@@ -1206,6 +1206,15 @@ final class PairedConversation: NSObject, ObservableObject {
             if self.engine === engine { fail(.uncertain) }
             throw error
         }
+    }
+
+    func readConnection(in session: ConversationBookmark) async throws -> ContactRoute {
+        guard !Task.isCancelled, let engine, verificationView(in: session) != nil
+        else { throw PairedFailure.closed }
+        let info = try await local.run { try engine.connectionInfo() }
+        guard !Task.isCancelled, self.engine === engine, verificationView(in: session) != nil
+        else { throw PairedFailure.closed }
+        return info
     }
 
     func readVerification(in session: ConversationBookmark) async throws -> ContactVerification {
@@ -1989,6 +1998,18 @@ final class PairedConversation: NSObject, ObservableObject {
         await mutate(command)
     }
 
+    func acceptAddress(_ approval: AddressApproval, name: String, approved: [String: String],
+                       session: ConversationBookmark) async -> Bool {
+        guard session === bookmark, account == approval.owner, profileSource?.slotID == approval.owner,
+              snapshot == nil, !busy, connected, !isArchived, !isConversationLocked,
+              !incognitoIssue, ProfileName.valid(name), (try? approval.permit.check()) != nil else { return false }
+        var command = pairingProfile(named: name)
+        guard ProfilePublication.authorized(command, approved: approved) else { return false }
+        command["op"] = "address_accept"
+        command["id"] = approval.request
+        return await mutate(command, address: approval)
+    }
+
     func confirm(approved: [String: String]? = nil) async {
         guard snapshot?.phase == .consent, snapshot?.contactRequest == false,
               connected, validName, !busy, !incognitoIssue else { return }
@@ -2150,7 +2171,7 @@ final class PairedConversation: NSObject, ObservableObject {
 
     @discardableResult
     private func mutate(_ command: [String: String], livePermit: ConversationLive.Permit? = nil,
-                        codePermit: ProfilePermit? = nil) async -> Bool {
+                        codePermit: ProfilePermit? = nil, address: AddressApproval? = nil) async -> Bool {
         guard let engine = engine, stage == .ready, !busy, foreground else { return false }
         busy = true
         defer { if self.engine === engine { busy = false } }
@@ -2165,6 +2186,7 @@ final class PairedConversation: NSObject, ObservableObject {
             _ = try await lane.run {
                 try livePermit?.begin()
                 try codePermit?.check()
+                if let address { return try engine.acceptAddress(command, approval: address) }
                 let result = try engine.perform(command)
                 if support { SupportReceipt(engine.identity).remember() }
                 return result
@@ -2207,6 +2229,7 @@ final class PairedConversation: NSObject, ObservableObject {
                 case "timed": notice = "Não foi possível enviar a mensagem temporária. Verifica o tamanho e a duração."
                 case "request_contact": notice = "Este endereço não é compatível. Pede um convite privado de utilização única."
                 case "confirm_contact": notice = "A resposta já não está disponível. Confirma o estado da ligação."
+                case "address_accept": notice = "O pedido já não está disponível. Verifica a lista de pedidos."
                 default: notice = "Confirma o nome e o convite."
                 }
             case .full:

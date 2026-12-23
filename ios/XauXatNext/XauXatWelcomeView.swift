@@ -15,6 +15,7 @@ struct XauXatWelcomeView: View {
     @State private var displayName = ""
     @State private var pin = ""
     @State private var document: AgreementDocument?
+    @State private var restoring = false
     @State private var notifications: XauPushMode = .off
     @State private var ageConfirmed = false
     @FocusState private var focusedField: Field?
@@ -29,7 +30,7 @@ struct XauXatWelcomeView: View {
     var body: some View {
         GeometryReader { geometry in
             VStack(spacing: 0) {
-                if profile.stage == .create { onboardingHeader }
+                if profile.stage == .create && !restoring && !profile.transferPending { onboardingHeader }
                 switch profile.stage {
                 case .checking:
                     ProgressView()
@@ -39,18 +40,24 @@ struct XauXatWelcomeView: View {
                 case .approve:
                     notificationsStep(geometry)
                 case .unlock:
-                    ScrollView {
-                        pinStep(geometry).frame(minHeight: geometry.size.height)
-                    }
-                    .task(id: scenePhase == .active && !profile.busy ? waiting : nil) {
-                        if scenePhase == .active && !profile.busy { await profile.watchPIN() }
-                    }
-                    .onAppear { if offerBiometrics { unlockBiometrically(automatic: true) } }
-                    .onChange(of: offerBiometrics) { available in
-                        if available { unlockBiometrically(automatic: true) }
+                    if let receipt = profile.savedTransfer {
+                        XauSavedTransfer(profile: profile, receipt: receipt)
+                    } else {
+                        ScrollView {
+                            pinStep(geometry).frame(minHeight: geometry.size.height)
+                        }
+                        .task(id: scenePhase == .active && !profile.busy ? waiting : nil) {
+                            if scenePhase == .active && !profile.busy { await profile.watchPIN() }
+                        }
+                        .onAppear { if offerBiometrics { unlockBiometrically(automatic: true) } }
+                        .onChange(of: offerBiometrics) { available in
+                            if available { unlockBiometrically(automatic: true) }
+                        }
                     }
                 case .create:
-                    if step == 3 {
+                    if restoring || profile.transferPending {
+                        XauReceiveTransfer(profile: profile) { restoring = false }
+                    } else if step == 3 {
                         notificationsStep(geometry)
                     } else {
                         ScrollView {
@@ -190,6 +197,11 @@ struct XauXatWelcomeView: View {
                     }
                 }
                 .accessibilityIdentifier("onboarding.start")
+                Button("Transferir de outro iPhone") { restoring = true }
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(palette.ink)
+                    .frame(minHeight: 40)
+                    .accessibilityIdentifier("onboarding.transfer")
             }
         }
         .padding(.horizontal, 22)
@@ -464,7 +476,8 @@ struct XauXatWelcomeView: View {
             await profile.submit(displayName: compactName, pin: credential, access: access, agreed: accepted,
                                  notifications: selection)
             if profile.stage == .create, profile.name == nil { step = 2 }
-            if unlocking, !waiting, profile.name == nil, scenePhase == .active { focusedField = .pin }
+            if unlocking, !waiting, profile.name == nil, profile.savedTransfer == nil,
+               scenePhase == .active { focusedField = .pin }
         }
     }
 

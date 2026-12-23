@@ -25,10 +25,15 @@ struct GroupCommand: Encodable, Sendable {
     var contacts: [Int64]?
     var batch: String?
     var memberLimit: Int?
+    var reason: String?
+    var comment: String?
+    var report: String?
+    var acceptClassic: Bool?
 
     private enum CodingKeys: String, CodingKey {
         case op, id, name, contact, role, token, text, through, action, expected, member, row, emoji
-        case contacts, batch
+        case contacts, batch, reason, comment, report
+        case acceptClassic = "accept_classic"
         case memberLimit = "member_limit"
         case ownerName = "owner_name"
         case shortDescription = "short_description"
@@ -279,6 +284,8 @@ enum GroupResponse {
         let canForward: Bool?
         let forwarded: Bool?
         var attachment: Attachment?
+        var canReport: Bool?
+        var reportToSupport: Bool?
         var date: Date? {
             (createdMs ?? brokerMs).map { Date(timeIntervalSince1970: Double($0) / 1000) }
         }
@@ -314,8 +321,10 @@ enum GroupResponse {
         let canInvite: Bool
         let cleanupPending: Bool?
         var queuedInvites: Int?
-        var hasBatch: Bool { (queuedInvites ?? 0) > 0 && !departing }
+        var hasBatch: Bool { !textOnly && (queuedInvites ?? 0) > 0 && !departing }
         var postingRestricted: Bool?
+        var classic: Bool?
+        var textOnly: Bool { classic == true }
         var unread: Int { phase == .unavailable ? 0 : max(0, unreadCount ?? 0) }
         var lastDate: Date? { lastMs.map { Date(timeIntervalSince1970: Double($0) / 1000) } }
         var preview: String {
@@ -327,7 +336,7 @@ enum GroupResponse {
         }
         var title: String { name ?? "Grupo indisponível" }
         var writable: Bool { phase == .connected && canPost && postingRestricted != true }
-        var mayInvite: Bool { canInvite && (phase == .ready || phase == .connected) }
+        var mayInvite: Bool { !textOnly && canInvite && (phase == .ready || phase == .connected) }
         func pendingInvitation(in members: [Member]) -> InviteRole? {
             guard let offering = pendingMember(in: members) else { return nil }
             return InviteRole(rawValue: offering.role)
@@ -387,6 +396,7 @@ enum GroupResponse {
         let available: Bool
         var expiresAt: Int64?
         var expired: Bool?
+        var classic: Bool?
     }
 
     static func groupID(_ id: UUID = UUID()) -> String {

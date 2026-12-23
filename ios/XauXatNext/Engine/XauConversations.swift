@@ -94,7 +94,8 @@ final class XauConversations: ObservableObject {
     }
 
     func owns(_ link: String) -> Bool {
-        XauContactSlots.owns(link, pending: sessions.compactMap {
+        if let own = groups.address.status?.link, XauContactSlots.owns(link, pending: [own]) { return true }
+        return XauContactSlots.owns(link, pending: sessions.compactMap {
             guard let item = $0.snapshot, item.phase == .inviting else { return nil }
             return item.link
         })
@@ -119,7 +120,7 @@ final class XauConversations: ObservableObject {
     }
 
     private func ready(_ profile: XauProfile) -> Bool {
-        guard profile.name != nil, profile.slotID != nil, !Task.isCancelled,
+        guard profile.name != nil, profile.slotID != nil, !profile.transferring, !Task.isCancelled,
               UIApplication.shared.applicationState == .active,
               UIApplication.shared.isProtectedDataAvailable else { return false }
         return access.map { profile.isApproved($0) } ?? true
