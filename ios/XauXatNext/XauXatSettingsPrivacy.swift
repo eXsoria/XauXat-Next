@@ -187,11 +187,14 @@ struct XauSettingsNotifications: View {
                 if push.busy { ProgressView("A atualizar…") }
                 Text(verbatim: push.message ?? state)
                     .accessibilityIdentifier("notifications.status")
+                if push.contactIssue {
+                    Text("Há conversas com a atualização das notificações pendente. Tenta novamente com o Tor ligado.")
+                }
                 if push.denied, let url = URL(string: UIApplication.openSettingsURLString) {
                     Button("Abrir Definições do iOS") { UIApplication.shared.open(url) }
                         .buttonStyle(.bordered)
                 }
-                if push.available && (push.mode != .off || push.message != nil || push.status?.state == .deleting) {
+                if push.available && (push.mode != .off || push.message != nil || push.contactIssue || push.status?.state == .deleting) {
                     Button(push.mode == .off ? "Tentar novamente" : "Repetir verificação", action: push.retry)
                         .buttonStyle(.bordered).disabled(push.busy)
                         .accessibilityIdentifier("notifications.retry")

@@ -57,6 +57,16 @@ final class PairedConversation: NSObject, ObservableObject {
         return engine
     }
 
+    /// Keep a handle for revocation even after a contact goes silent.
+    /// No history, name or address enters the notification coordinator.
+    func notificationContact(for owner: UUID) -> (engine: PairedEngine, audible: Bool)? {
+        guard account == owner, profileSource?.slotID == owner, foreground, stage == .ready,
+              let engine, let snapshot, snapshot.phase.hasHistory || snapshot.contactDeleted else { return nil }
+        let audible = snapshot.phase == .active && snapshot.confirmationPending == false &&
+            !snapshot.contactDeleted && !isArchived && !isConversationLocked && mute == .audible
+        return (engine, audible)
+    }
+
     func groupChanged(on current: PairedEngine) async {
         guard current === engine, foreground else { return }
         requestFlush = true
