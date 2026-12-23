@@ -140,6 +140,74 @@ final class ContactAliasTests: XCTestCase {
         XCTAssertNil(change.command(in: try view(phase: "joining"), session: owner))
     }
 
+    func testSwipeBeforeBlurPreparesOneWriteWithoutKeepingTheDraft() throws {
+        let owner = ConversationBookmark()
+        let saved = try view("Guardado")
+        var editor = ContactAlias.Editor()
+        editor.type(" Novo ", in: saved, bookmark: owner)
+        let change = try XCTUnwrap(editor.dismiss(in: saved, bookmark: owner))
+        XCTAssertEqual(change.command(in: saved, session: owner)?["alias"], "Novo")
+        XCTAssertEqual(editor.text(in: saved, bookmark: owner), "Guardado")
+        XCTAssertTrue(editor.saving)
+        XCTAssertNil(editor.begin(in: saved, bookmark: owner))
+        editor.finish(change, failure: nil)
+        XCTAssertFalse(editor.saving)
+        XCTAssertNil(editor.warning(in: owner))
+        XCTAssertEqual(editor.text(in: try view("Novo"), bookmark: owner), "Novo")
+    }
+
+    func testStorageFailureAfterDismissalHasAWarningOnOnlyTheOriginalRoute() throws {
+        let owner = ConversationBookmark()
+        let saved = try view("Guardado")
+        for blurFirst in [false, true] {
+            var editor = ContactAlias.Editor()
+            editor.type("Escrito", in: saved, bookmark: owner)
+            let first = blurFirst ? editor.begin(in: saved, bookmark: owner) : nil
+            let last = editor.dismiss(in: saved, bookmark: owner)
+            XCTAssertNotEqual(first == nil, last == nil)
+            let change = try XCTUnwrap(first ?? last)
+            editor.finish(change, failure: .unavailable)
+            XCTAssertEqual(editor.warning(in: owner), ContactAlias.Issue.unavailable.message)
+            XCTAssertNil(editor.warning(in: ConversationBookmark()))
+            XCTAssertEqual(editor.text(in: saved, bookmark: owner), "Guardado")
+            XCTAssertNil(editor.begin(in: saved, bookmark: owner))
+        }
+    }
+
+    func testInvalidDismissalWarnsWithoutWritingOrRetainingInput() throws {
+        let owner = ConversationBookmark()
+        let saved = try view()
+        for (text, issue) in [("Inserido\n", ContactAlias.Issue.characters), (String(repeating: "A", count: 1025), .size)] {
+            var editor = ContactAlias.Editor()
+            editor.type(text, in: saved, bookmark: owner)
+            XCTAssertNil(editor.dismiss(in: saved, bookmark: owner))
+            XCTAssertFalse(editor.saving)
+            XCTAssertEqual(editor.warning(in: owner), issue.message)
+            XCTAssertNil(editor.warning(in: ConversationBookmark()))
+            XCTAssertTrue(editor.text(in: saved, bookmark: owner).isEmpty)
+            editor.type("Corrigido", in: saved, bookmark: owner)
+            XCTAssertNil(editor.warning(in: owner))
+            XCTAssertNotNil(editor.begin(in: saved, bookmark: owner))
+        }
+    }
+
+    func testLosingAccessForgetsPendingFailuresAndPreventsDismissalWrites() throws {
+        let owner = ConversationBookmark()
+        let saved = try view()
+        var editor = ContactAlias.Editor()
+        editor.type("Alteração", in: saved, bookmark: owner)
+        XCTAssertNil(editor.dismiss(in: nil, bookmark: owner))
+        XCTAssertNil(editor.warning(in: owner))
+        XCTAssertTrue(editor.text(in: saved, bookmark: owner).isEmpty)
+        editor.type("Alteração", in: saved, bookmark: owner)
+        let change = try XCTUnwrap(editor.begin(in: saved, bookmark: owner))
+        XCTAssertNil(editor.dismiss(in: saved, bookmark: ConversationBookmark()))
+        editor.finish(change, failure: .unavailable)
+        XCTAssertNil(editor.warning(in: owner))
+        XCTAssertFalse(editor.saving)
+        XCTAssertTrue(editor.text(in: saved, bookmark: owner).isEmpty)
+    }
+
     func testRefusedWriteKeepsTheDraftForRetryAndClosedViewDropsIt() throws {
         let owner = ConversationBookmark()
         let saved = try view("Local", phase: "blocked")
