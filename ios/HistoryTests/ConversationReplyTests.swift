@@ -27,6 +27,41 @@ final class ConversationReplyTests: XCTestCase {
         return try PairedSnapshot(data: data).rows
     }
 
+    func testReplyFromFileAndTextKeepDirectionAndExactTarget() throws {
+        let text = raw(1, "Pergunta", sent: true)
+        var image = reply(2, to: 1, sent: true, version: 0)
+        image["attachment"] = ["name": "a.jpg", "size": 6, "kind": "image",
+                               "ready": true, "cancelled": false] as JSON
+        let rows = try snapshot([text, image, reply(3, to: 2, sent: false, version: 0)])
+        XCTAssertEqual(rows[1].quote?.target, rows[0].rowID)
+        XCTAssertEqual(rows[2].quote?.target, rows[1].rowID)
+        XCTAssertEqual(rows[2].quote?.displayText, "Resposta")
+        var context = ConversationContext()
+        XCTAssertTrue(context.select(rows[0]))
+        let reference = try XCTUnwrap(context.reply)
+        XCTAssertEqual(reference.attachmentReference(in: rows),
+                       ["id": id(1).base64EncodedString(), "direction": "sent", "expected": "Pergunta"])
+        XCTAssertNil(reference.attachmentReference(in: try snapshot([raw(1, "Outra", sent: true)])))
+        XCTAssertTrue(context.select(rows[1]))
+        XCTAssertNil(context.reply?.attachmentReference(in: rows))
+        let command = context.command(text: "Sim", session: context.reply?.session, rows: rows)
+        XCTAssertEqual(command?["direction"], "received")
+        XCTAssertEqual(command?["expected"], "Resposta")
+    }
+
+    func testPrivatePendingAndCancelledAttachmentsCannotBeQuoted() throws {
+        for extra in [["mode": "view_once"] as JSON, ["ready": false], ["cancelled": true]] {
+            var file = raw(1, "legenda")
+            var meta: JSON = ["name": "a.jpg", "kind": "image", "size": 42, "ready": true, "cancelled": false]
+            meta.merge(extra) { _, value in value }
+            file["attachment"] = meta
+            let rows = try snapshot([file, reply(2, to: 1, sent: false, version: 0)])
+            XCTAssertFalse(rows[0].canReply)
+            XCTAssertNil(rows[1].quote?.target)
+            XCTAssertEqual(rows[1].quote?.displayText, "Mensagem indisponível")
+        }
+    }
+
     func testForwardedRowsKeepTheMarkerAndCannotBecomeEditable() throws {
         var copied = raw(1, "cópia", sent: true)
         copied["forwarded"] = true

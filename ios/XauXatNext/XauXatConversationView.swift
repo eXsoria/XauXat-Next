@@ -454,13 +454,13 @@ struct XauXatConversationView: View {
             guard presented, live?.phase == .active, chat.bookmark === bookmark, fileSheet == nil,
                   !details, !searching else { throw PairedFailure.closed }
             guard chat.canAttach else { throw PairedFailure.full }
-            try await chat.upload(file, caption: "", for: route, in: bookmark)
+            try await chat.upload(file, caption: "", for: route, in: bookmark, replyingTo: reply)
         } : nil
         let pick: ((XauPickedAttachment) -> Void)? = chat.canAttach ? { file in
             guard presented, live?.phase == .active, chat.bookmark === bookmark, chat.canAttach,
-                  fileSheet == nil, !details, !searching else { return }
+                  fileSheet == nil, !details, !searching, chat.replySession == reply else { return }
             dismissKeyboard()
-            fileSheet = XauAttachmentSelection(route: route, bookmark: bookmark, action: .send(file))
+            fileSheet = XauAttachmentSelection(route: route, bookmark: bookmark, action: .send(file), reply: reply)
         } : nil
         let draft = Binding<String>(get: {
             guard live != nil, chat.messageEdit?.session == session else { return "" }
@@ -475,7 +475,7 @@ struct XauXatConversationView: View {
                                        submit: { submit(session: session, reply: reply) }, unavailable: notImplemented,
                                        original: chat.messageEdit?.original,
                                        cancelEdit: { if let session { chat.cancelEdit(session: session) } },
-                                       reply: chat.replyPreview,
+                                       reply: chat.replyPreview, replySession: reply,
                                        cancelReply: { if let reply { chat.cancelReply(session: reply) } },
                                        timed: chat.canSendTimed ? selectTimed : nil,
                                        expressions: chat.expressions(for: route), transfers: chat.transfers,

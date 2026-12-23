@@ -11,6 +11,7 @@ struct XauAttachmentSelection: Identifiable {
     let route: UUID
     let bookmark: ConversationBookmark
     let action: Action
+    var reply: UUID? = nil
 }
 
 @MainActor
@@ -73,10 +74,22 @@ struct XauAttachmentSheet: View {
         ScrollView {
             VStack(spacing: 18) {
                 Text("Enviar a \(recipient)").font(.headline)
+                if let reply = selection.reply {
+                    if chat.replySession == reply, let preview = chat.replyPreview {
+                        Label { Text(verbatim: preview).lineLimit(3) } icon: {
+                            Image(systemName: "arrowshape.turn.up.left")
+                        }
+                        .font(.subheadline)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .accessibilityIdentifier("attachment.quote")
+                    } else {
+                        Text("A mensagem mudou. Escolhe novamente.").foregroundStyle(.secondary)
+                    }
+                }
                 if file.kind == "image" {
                     XauAttachmentImage(data: file.data, pixels: 1440)
                         .frame(maxHeight: 360).clipShape(RoundedRectangle(cornerRadius: 16))
-                    photoOptions.disabled(loading)
+                    if selection.reply == nil { photoOptions.disabled(loading) }
                 } else if file.kind == "video" {
                     XauMoviePlayer(data: file.data)
                         .frame(height: 300).clipShape(RoundedRectangle(cornerRadius: 16))
@@ -98,9 +111,9 @@ struct XauAttachmentSheet: View {
                 if loading {
                     XauTransferStatus(transfers: chat.transfers, pending: "A enviar…")
                 } else {
-                    XauXatPrimaryButton(label: "Enviar", enabled: chat.canAttach &&
+                    XauXatPrimaryButton(label: "Enviar", enabled: chat.canAttach && selection.reply == chat.replySession &&
                                          ConversationAttachment.validCaption(caption)) {
-                        guard !loading, live?.phase == .active else { return }
+                        guard !loading, live?.phase == .active, selection.reply == chat.replySession else { return }
                         loading = true
                         problem = nil
                         let text = caption
@@ -113,7 +126,8 @@ struct XauAttachmentSheet: View {
                         Task { @MainActor in
                             defer { loading = false }
                             do {
-                                try await chat.upload(confirmed, caption: text, for: selection.route, in: selection.bookmark)
+                                try await chat.upload(confirmed, caption: text, for: selection.route,
+                                                      in: selection.bookmark, replyingTo: selection.reply)
                                 dismiss()
                             } catch { problem = attachmentIssue(error, sending: true) }
                         }
