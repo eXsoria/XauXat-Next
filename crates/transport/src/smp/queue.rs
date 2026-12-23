@@ -232,6 +232,20 @@ pub struct Recipient {
     deferred: Option<(MessageId, Box<[u8]>)>,
 }
 impl Recipient {
+    /// Validate a local credential against its stored queue even after
+    /// the first confirmation. No new invitation or peer key is exposed.
+    pub fn matches_queue(&self, queue: &Queue) -> bool {
+        queue.client_version == 4
+            && queue.sender_can_secure
+            && self.fingerprint == queue.router.fingerprint
+            && self.sender == queue.sender_id
+            && public(&self.invitation).is_ok_and(|key| key == queue.recipient_spki)
+    }
+
+    pub fn peer_bound(&self) -> bool {
+        self.peer.is_some()
+    }
+
     /// Supply the onion endpoint from the trusted operator table.
     pub fn invitation(&self, onion: &str, port: u16) -> Result<Queue> {
         if !crate::socks::onion_shape(onion) || port == 0 || self.peer.is_some() {

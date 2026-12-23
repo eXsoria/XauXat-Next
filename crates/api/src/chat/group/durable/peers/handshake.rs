@@ -132,10 +132,14 @@ impl Thread {
     pub fn offer_member(
         &mut self,
         to: MemberId,
-        local: Queue,
+        local: impl Into<LocalQueue>,
         known: &[KnownRouter<'_>],
         name: Option<&str>,
     ) -> Result<Zeroizing<String>> {
+        let LocalQueue {
+            queue: local,
+            route,
+        } = local.into();
         self.write(|s, _| {
             s.available(to, &local)?;
             let roster = &s.session.roster;
@@ -156,6 +160,7 @@ impl Thread {
                     target: None,
                     stage,
                     pending: None,
+                    route,
                 },
             );
             Ok(link)
@@ -177,10 +182,14 @@ impl Thread {
         &mut self,
         to: MemberId,
         invitation: &str,
-        local: Queue,
+        local: impl Into<LocalQueue>,
         known: &[KnownRouter<'_>],
         name: Option<&str>,
     ) -> Result<()> {
+        let LocalQueue {
+            queue: local,
+            route,
+        } = local.into();
         self.write(|s, _| {
             s.available(to, &local)?;
             let roster = &s.session.roster;
@@ -207,8 +216,11 @@ impl Thread {
                     target: Some(target),
                     stage,
                     pending,
+                    route,
                 },
             );
+            #[cfg(feature = "direct")]
+            s.peers.prepare_sender(to)?;
             Ok(())
         })
     }

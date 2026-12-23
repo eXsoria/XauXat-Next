@@ -42,7 +42,7 @@ impl Peers {
                 .sum::<usize>())
     }
 
-    pub(super) fn put(&self, out: &mut Secret) -> Result<()> {
+    pub(super) fn put(&self, out: &mut Secret, routed: bool) -> Result<()> {
         put_count(out, self.links.len(), MAX_LINKS)?;
         for (peer, l) in &self.links {
             out.extend(peer.0);
@@ -86,6 +86,7 @@ impl Peers {
                     out.push(u8::from(*blocked));
                 }
                 Stage::Rejected => out.push(3),
+                Stage::Closed => out.push(4),
             }
             if let Some(packet) = &l.pending {
                 match packet.kind {
@@ -100,6 +101,22 @@ impl Peers {
                 put_bytes(out, &packet.bytes, PACKET_BYTES)?;
             } else {
                 out.push(0);
+            }
+            if routed {
+                out.push(u8::from(l.route.is_some()));
+                if let Some(route) = &l.route {
+                    put_bytes(out, &route.recipient, 256)?;
+                    put_bytes(
+                        out,
+                        route.sender.as_ref().map_or(&[], |s| s.as_slice()),
+                        192,
+                    )?;
+                    out.push(u8::from(route.secured));
+                    out.push(u8::from(route.quota.is_some()));
+                    if let Some(id) = route.quota {
+                        out.extend(id);
+                    }
+                }
             }
         }
         put_count(out, self.seen.len(), MAX_SEEN)?;
@@ -154,6 +171,7 @@ impl Reader<'_> {
                 blocked: self.flag()?,
             },
             3 => Stage::Rejected,
+            4 => Stage::Closed,
             _ => return Err(Failure::Invalid),
         })
     }
@@ -171,7 +189,19 @@ impl Reader<'_> {
         }))
     }
 
-    pub(super) fn peers(&mut self, group: &Group, outbox: &Outbox) -> Result<Peers> {
+    fn route(&mut self) -> Result<peers::Credentials> {
+        let recipient = Zeroizing::new(self.bytes(256)?.to_vec());
+        let sender = self.bytes(192)?;
+        let sender = (!sender.is_empty()).then(|| Zeroizing::new(sender.to_vec()));
+        Ok(peers::Credentials {
+            recipient,
+            sender,
+            secured: self.flag()?,
+            quota: self.flag()?.then(|| self.take()).transpose()?,
+        })
+    }
+
+    pub(super) fn peers(&mut self, group: &Group, outbox: &Outbox, routed: bool) -> Result<Peers> {
         let mut peers = Peers::default();
         for _ in 0..self.count(MAX_LINKS)? {
             let peer = MemberId(self.take()?);
@@ -188,6 +218,7 @@ impl Reader<'_> {
                 target,
                 stage: self.stage()?,
                 pending: self.packet()?,
+                route: (routed && self.flag()?).then(|| self.route()).transpose()?,
             };
             if peers.occupied(&link.local)
                 || link.target.as_ref().is_some_and(|target| {
@@ -198,6 +229,9 @@ impl Reader<'_> {
             {
                 return Err(Failure::Invalid);
             }
+        }
+        if routed && !peers.links.values().any(|link| link.route.is_some()) {
+            return Err(Failure::Invalid);
         }
         for _ in 0..self.count(MAX_SEEN)? {
             if !peers.seen.insert(self.take()?) {

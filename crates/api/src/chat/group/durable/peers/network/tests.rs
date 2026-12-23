@@ -1,0 +1,435 @@
+//! Local queue credentials and already verified synthetic broker deliveries.
+//! Never dial an operator or validate a Tor listener in this test suite.
+use super::*;
+use crate::{delivery::files::Scope, history::HistoryCipher};
+use std::{
+    fs,
+    path::PathBuf,
+    sync::{Arc, Mutex},
+};
+use xauxat_domain::group::Rules;
+use xauxat_transport::TorGate;
+
+const HOST: MemberId = MemberId([b'A'; 16]);
+const LOCAL: MemberId = MemberId([b'B'; 16]);
+const THIRD: MemberId = MemberId([b'C'; 16]);
+const PIN: [u8; 32] = [42; 32];
+const ONION: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.onion";
+
+fn known() -> [KnownRouter<'static>; 1] {
+    [KnownRouter {
+        host: "lab.invalid",
+        onion: ONION,
+        port: 5223,
+        fingerprint: PIN,
+    }]
+}
+
+// Deterministic local fixture in the existing XQR1 storage format.
+fn recipient(seed: u8) -> Recipient {
+    let mut keys = Zeroizing::new(b"XQR1".to_vec());
+    keys.extend(PIN);
+    keys.extend([seed; 24]);
+    keys.extend([seed + 1; 24]);
+    for n in 2..5 {
+        keys.extend([seed + n; 32]);
+    }
+    keys.push(0);
+    Recipient::restore(&keys).unwrap()
+}
+fn local(seed: u8) -> LocalQueue {
+    LocalQueue::from_recipient(recipient(seed), &known()[0]).unwrap()
+}
+struct Folder(PathBuf);
+fn scope() -> Scope {
+    Scope {
+        environment: [2; 16],
+        profile: [12; 16],
+        conversation: [17; 16],
+    }
+}
+fn cipher() -> HistoryCipher {
+    HistoryCipher::from_key(Zeroizing::new([35; 32]))
+}
+impl Folder {
+    fn new() -> Self {
+        let path =
+            std::env::temp_dir().join(format!("xau-group-route-{:x}", getrandom::u64().unwrap()));
+        fs::create_dir(&path).unwrap();
+        Self(path)
+    }
+    fn create(&self, id: MemberId) -> Thread {
+        let roster = if id == HOST {
+            let mut r = Group::create(HOST, Rules::default());
+            for id in [LOCAL, THIRD] {
+                r.apply(
+                    Source::Local,
+                    Change::Announce {
+                        id,
+                        role: Role::Member,
+                    },
+                )
+                .unwrap();
+            }
+            r
+        } else {
+            Group::joined(id, Role::Member, HOST, Role::Owner, Rules::default()).unwrap()
+        };
+        Thread::create(&self.0, scope(), cipher(), roster).unwrap()
+    }
+    fn open(&self, id: MemberId) -> Thread {
+        Thread::reopen(&self.0, scope(), cipher(), id).unwrap()
+    }
+}
+impl Drop for Folder {
+    fn drop(&mut self) {
+        fs::remove_dir_all(&self.0).unwrap();
+    }
+}
+
+#[test]
+fn managed_confirmation_requires_the_tor_gate_and_survives_offline_reopen() {
+    let (own, left) = (Folder::new(), Folder::new());
+    let mut a = own.create(HOST);
+    let mut b = left.create(LOCAL);
+    let offer = a.offer_member(LOCAL, local(1), &known(), None).unwrap();
+    b.join_member(HOST, &offer, local(11), &known(), None)
+        .unwrap();
+    let worker = Worker::new(Arc::new(Mutex::new(TorGate::default())));
+    assert!(matches!(
+        b.transmit_member(HOST, &worker, &known(), &[]),
+        Err(NetworkFailure::Transport(driver::Failure::Unavailable))
+    ));
+    assert!(matches!(
+        a.subscribe_member(LOCAL, &worker, &known()),
+        Err(NetworkFailure::Transport(driver::Failure::Unavailable))
+    ));
+    assert!(matches!(
+        b.packet_for(HOST, &known()),
+        Err(Failure::RequiresTransport)
+    ));
+    assert_eq!(
+        b.resolve_packet(HOST, [0; 32]),
+        Err(Failure::RequiresTransport)
+    );
+    drop(b);
+    let mut b = left.open(LOCAL);
+    assert_eq!(b.member_phase(HOST).unwrap(), Some(MemberPhase::Joining));
+    let transfer = b
+        .update(|s, _| s.transfer(HOST, &known()))
+        .unwrap()
+        .unwrap();
+    assert!(!transfer.secured && transfer.packet.confirmation());
+    transfer
+        .sender
+        .seal_confirmation(transfer.packet.bytes())
+        .unwrap();
+}
+
+// A queue that has authenticated its first ClientMsg, as handed to the
+// commit closure by Recipient::process. The transport crate tests the
+// actual SMP outer signature, encryption, key binding and ACK separately.
+fn bound(seed: u8, peer: u8) -> Recipient {
+    let mut keys = recipient(seed).export().unwrap();
+    *keys.last_mut().unwrap() = 1;
+    keys.extend(
+        recipient(peer)
+            .invitation(ONION, 5223)
+            .unwrap()
+            .recipient_spki,
+    );
+    Recipient::restore(&keys).unwrap()
+}
+
+fn transfer(thread: &mut Thread, to: MemberId) -> Transfer {
+    let result = thread
+        .update(|s, _| s.transfer(to, &known()))
+        .unwrap()
+        .unwrap();
+    if result.packet.confirmation() {
+        result
+            .sender
+            .seal_confirmation(result.packet.bytes())
+            .unwrap();
+    } else {
+        result.sender.seal_message(result.packet.bytes()).unwrap();
+    }
+    result
+}
+
+fn ok(thread: &mut Thread, transfer: &Transfer) {
+    if !transfer.secured {
+        thread.write(|s, _| s.secured(&transfer.packet)).unwrap();
+    }
+    thread
+        .write(|s, _| s.confirm_packet(transfer.packet.to(), transfer.packet.acceptance_id()))
+        .unwrap();
+}
+
+fn deliver(
+    thread: &mut Thread,
+    from: MemberId,
+    queue: &Recipient,
+    tx: &Transfer,
+    seconds: i64,
+) -> Result<BrokerResult> {
+    let out = tx.packet.bytes().to_vec();
+    let body = if tx.packet.confirmation() {
+        QueueBody::Confirmation(out)
+    } else {
+        QueueBody::Message(out)
+    };
+    let delivery = BrokerDelivery {
+        id: [10; 24],
+        seconds,
+        notify: tx.notify,
+        body,
+    };
+    thread.write(|s, ledger| s.deliver(ledger, from, queue, delivery, &known()))
+}
+
+#[test]
+fn sender_keys_confirmations_and_agent_events_commit_with_the_verified_receiving_queue() {
+    let (own, left) = (Folder::new(), Folder::new());
+    let mut a = own.create(HOST);
+    let mut b = left.create(LOCAL);
+    let offer = a.offer_member(LOCAL, local(1), &known(), None).unwrap();
+    b.join_member(HOST, &offer, local(12), &known(), None)
+        .unwrap();
+    let join = transfer(&mut b, HOST);
+    let saved = join.sender.export().unwrap();
+    assert!(!join.secured);
+    fs::create_dir(left.0.join("pending")).unwrap();
+    assert_eq!(
+        b.write(|s, _| s.secured(&join.packet)),
+        Err(Failure::Unavailable)
+    );
+    fs::remove_dir(left.0.join("pending")).unwrap();
+    drop(b);
+    let mut b = left.open(LOCAL);
+    let retry = transfer(&mut b, HOST);
+    assert!(
+        !retry.secured
+            && retry.sender.export().unwrap() == saved
+            && retry.packet.bytes() == join.packet.bytes()
+    );
+    ok(&mut b, &retry);
+    let ra = bound(1, 40);
+    let rb = bound(12, 80);
+    assert!(matches!(
+        deliver(&mut a, LOCAL, &rb, &retry, 42),
+        Err(Failure::RejectedPacket)
+    ));
+    fs::create_dir(own.0.join("pending")).unwrap();
+    assert!(matches!(
+        deliver(&mut a, LOCAL, &ra, &retry, 42),
+        Err(Failure::Unavailable)
+    ));
+    fs::remove_dir(own.0.join("pending")).unwrap();
+    drop(a);
+    let mut a = own.open(HOST);
+    assert_eq!(a.member_phase(LOCAL).unwrap(), Some(MemberPhase::Offering));
+    assert!(matches!(
+        deliver(&mut a, LOCAL, &ra, &retry, 42),
+        Ok(BrokerResult::Packet(PacketResult::Confirming))
+    ));
+    drop(a);
+    let mut a = own.open(HOST);
+    assert!(matches!(
+        deliver(&mut a, LOCAL, &ra, &retry, 42),
+        Ok(BrokerResult::Packet(PacketResult::Repeated))
+    ));
+    assert!(matches!(
+        deliver(&mut a, LOCAL, &bound(1, 60), &retry, 42),
+        Err(Failure::RejectedPacket)
+    ));
+    let confirm = transfer(&mut a, LOCAL);
+    ok(&mut a, &confirm);
+    assert!(matches!(
+        deliver(&mut b, HOST, &rb, &confirm, 43),
+        Ok(BrokerResult::Packet(PacketResult::Connected))
+    ));
+    let worker = Worker::new(Arc::new(Mutex::new(TorGate::default())));
+    assert_eq!(b.transmit_member(HOST, &worker, &known(), &[]), Ok(false));
+    let withdrawn = b.enqueue_at("sem rede", 43_500).unwrap();
+    assert_eq!(
+        b.transmit_member(HOST, &worker, &known(), &[]),
+        Err(NetworkFailure::Transport(driver::Failure::Unavailable))
+    );
+    assert_eq!(b.deliveries(withdrawn).unwrap()[0].1, Delivery::Queued);
+    b.delete_local(LOCAL, withdrawn, "sem rede").unwrap();
+    drop(b);
+    let mut b = left.open(LOCAL);
+    assert_eq!(b.member_phase(HOST).unwrap(), Some(MemberPhase::Connected));
+    let id = b.enqueue_at("estado", 44_000).unwrap();
+    let text = transfer(&mut b, HOST);
+    assert!(
+        text.secured
+            && text.notify
+            && text.sender.export().unwrap() == saved
+            && text.packet.event() == Some(id)
+    );
+    assert!(matches!(
+        deliver(&mut a, LOCAL, &ra, &text, -1),
+        Err(Failure::RejectedPacket)
+    ));
+    assert!(matches!(
+        deliver(&mut a, LOCAL, &ra, &text, i64::MAX),
+        Err(Failure::RejectedPacket)
+    ));
+    assert!(matches!(
+        deliver(&mut a, LOCAL, &ra, &text, 45),
+        Ok(BrokerResult::Packet(PacketResult::Event(
+            Committed::Accepted(Received::Post { .. })
+        )))
+    ));
+    ok(&mut b, &text);
+    b.edit_at(LOCAL, id, "estado", "versão", 46_000).unwrap();
+    let edit = transfer(&mut b, HOST);
+    assert!(!edit.notify && edit.secured);
+    assert!(matches!(
+        deliver(&mut a, LOCAL, &ra, &edit, 47),
+        Ok(BrokerResult::Packet(PacketResult::Event(
+            Committed::History(Effect::Applied)
+        )))
+    ));
+    let row = a.history().unwrap().remove(0);
+    assert_eq!(row.text, "versão");
+    assert_eq!(row.broker_ms, Some(45_000));
+    let sealed = fs::read(left.0.join("current")).unwrap();
+    assert!(!sealed.windows(saved.len()).any(|p| p == saved.as_slice()));
+}
+
+#[test]
+fn quota_persistence_and_rejection_of_an_authenticated_but_swapped_queue() {
+    let folder = Folder::new();
+    let mut a = folder.create(HOST);
+    a.offer_member(LOCAL, local(1), &known(), None).unwrap();
+    a.offer_member(THIRD, local(12), &known(), None).unwrap();
+    let quota = |thread: &mut Thread| {
+        thread.write(|s, ledger| {
+            s.deliver(
+                ledger,
+                LOCAL,
+                &recipient(1),
+                BrokerDelivery {
+                    id: [17; 24],
+                    seconds: 42,
+                    notify: false,
+                    body: QueueBody::Quota,
+                },
+                &known(),
+            )
+        })
+    };
+    fs::create_dir(folder.0.join("pending")).unwrap();
+    assert!(matches!(quota(&mut a), Err(Failure::Unavailable)));
+    fs::remove_dir(folder.0.join("pending")).unwrap();
+    assert!(matches!(quota(&mut a), Ok(BrokerResult::Quota)));
+    drop(a);
+    let mut a = folder.open(HOST);
+    a.read(|s, _| {
+        let first = s.peers.links[&LOCAL].route.as_ref().unwrap();
+        assert_eq!(first.quota, Some([17; 24]));
+        assert_eq!(s.peers.links[&THIRD].route.as_ref().unwrap().quota, None);
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(
+        a.write(|s, _| {
+            let wrong = s.peers.links[&THIRD]
+                .route
+                .as_ref()
+                .unwrap()
+                .recipient
+                .clone();
+            s.peers
+                .links
+                .get_mut(&LOCAL)
+                .unwrap()
+                .route
+                .as_mut()
+                .unwrap()
+                .recipient = wrong;
+            Ok(())
+        }),
+        Err(Failure::Invalid)
+    );
+    assert!(matches!(quota(&mut a), Ok(BrokerResult::Quota)));
+}
+
+#[test]
+fn the_terminal_ciphertext_can_be_acknowledged_after_restart_without_retaining_a_sender() {
+    let (own, left) = (Folder::new(), Folder::new());
+    let mut a = own.create(HOST);
+    let mut b = left.create(LOCAL);
+    let offer = a.offer_member(LOCAL, local(1), &known(), None).unwrap();
+    b.join_member(HOST, &offer, local(12), &known(), None)
+        .unwrap();
+    let join = transfer(&mut b, HOST);
+    ok(&mut b, &join);
+    let ra = bound(1, 40);
+    let rb = bound(12, 80);
+    deliver(&mut a, LOCAL, &ra, &join, 42).unwrap();
+    let confirm = transfer(&mut a, LOCAL);
+    ok(&mut a, &confirm);
+    deliver(&mut b, HOST, &rb, &confirm, 43).unwrap();
+    // Seal an ordinary leave event with the actual sender's active session.
+    let bytes = b
+        .read(|mut s, _| {
+            let link = s.peers.links.get_mut(&HOST).unwrap();
+            let Stage::Active { session, sent, .. } = &mut link.stage else {
+                panic!()
+            };
+            let id = crate::chat::encode_id(crate::chat::fresh_id().unwrap()).unwrap();
+            let body = serde_json::json!({"v":"1-8","event":"x.grp.leave","msgId":id,"params":{}})
+                .to_string();
+            let frame = agent::message(Some(*sent), body.as_bytes()).unwrap();
+            let mut bytes = link.wire.message().to_vec();
+            bytes.extend(session.seal(Frame::Message, &frame.plaintext).unwrap());
+            Ok(bytes)
+        })
+        .unwrap();
+    let apply = |a: &mut Thread, bytes: &[u8]| {
+        a.write(|s, ledger| {
+            s.deliver(
+                ledger,
+                LOCAL,
+                &ra,
+                BrokerDelivery {
+                    id: [16; 24],
+                    seconds: 44,
+                    notify: false,
+                    body: QueueBody::Message(bytes.to_vec()),
+                },
+                &known(),
+            )
+        })
+    };
+    assert!(matches!(
+        apply(&mut a, &bytes),
+        Ok(BrokerResult::Packet(PacketResult::Event(
+            Committed::Accepted(Received::Change(Change::Leave))
+        )))
+    ));
+    drop(a);
+    let mut a = own.open(HOST);
+    assert_eq!(a.member_phase(LOCAL).unwrap(), Some(MemberPhase::Closed));
+    assert!(matches!(
+        apply(&mut a, &bytes),
+        Ok(BrokerResult::Packet(PacketResult::Repeated))
+    ));
+    let mut other = bytes;
+    other[55] ^= 1;
+    assert!(matches!(
+        apply(&mut a, &other),
+        Err(Failure::RejectedPacket)
+    ));
+    a.read(|s, _| {
+        let link = &s.peers.links[&LOCAL];
+        assert!(link.target.is_none() && link.pending.is_none());
+        assert!(link.route.as_ref().unwrap().sender.is_none());
+        Ok(())
+    })
+    .unwrap();
+}
