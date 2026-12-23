@@ -19,6 +19,7 @@ jobs:
           /usr/bin/python3 lab/interop/check_result.py
           /usr/bin/python3 lab/interop/test_result.py
           /usr/bin/python3 lab/interop/test_events.py
+          /usr/bin/python3 lab/interop/test_reference_original.py
           bash lab/interop/run.sh
 
   reference-group:
