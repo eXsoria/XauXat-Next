@@ -105,7 +105,11 @@ struct XauNewChat: View {
                             } else if let candidate {
                                 let pairing = chat.pairingProfile(named: name)
                                 XauContactNumber(number: chat.localNumber)
-                                Text("Adicionar contacto").font(.title2.bold())
+                                Text(candidate.isAddress ? "Pedir ligação" : "Adicionar contacto").font(.title2.bold())
+                                if candidate.isAddress {
+                                    Text("Este é um endereço de contacto. A pessoa recebe o teu pedido e decide se quer aceitar.")
+                                        .multilineTextAlignment(.center).foregroundStyle(palette.muted)
+                                }
                                 if let seconds = candidate.expiresAt {
                                     expiryLabel(Date(timeIntervalSince1970: Double(seconds)))
                                 }
@@ -114,9 +118,11 @@ struct XauNewChat: View {
                                     Text(verbatim: ProfilePublication.disclosure(for: pairing, accepting: false))
                                         .privacySensitive()
                                 }
-                                XauXatPrimaryButton(label: "Adicionar contacto", enabled: available && ProfileName.valid(name)) {
+                                XauXatPrimaryButton(label: candidate.isAddress ? "Enviar pedido de ligação" : "Adicionar contacto",
+                                                    enabled: available && ProfileName.valid(name)) {
                                     Task { @MainActor in
-                                        guard scene == .active, available, chat.snapshot == nil else { return }
+                                        guard scene == .active, available, chat.snapshot == nil,
+                                              self.candidate == candidate else { return }
                                         if let end = candidate.expiresAt, Double(end) <= Date().timeIntervalSince1970 {
                                             self.candidate = nil
                                             issue = "O convite expirou."
@@ -146,12 +152,14 @@ struct XauNewChat: View {
                 let forgetMessage = chat.snapshot?.contactDeleted == true
                     ? "O contacto já foi apagado. O servidor ainda não confirmou a remoção da fila. Se desistires, não poderás voltar a tentar."
                     : "O servidor ainda não confirmou a remoção. Se removeres o convite deste dispositivo, não poderás voltar a tentar."
+                let address = chat.snapshot?.contactRequest == true
                 return Alert(
-                    title: Text(localOnly ? "Remover só neste dispositivo?" : "Cancelar este convite?"),
+                    title: Text(localOnly ? "Remover só neste dispositivo?" : address ? "Cancelar pedido?" : "Cancelar este convite?"),
                     message: Text(localOnly
                         ? forgetMessage
+                        : address ? "Deixarás de receber a resposta. O perfil que já enviaste pode continuar visível para a outra pessoa."
                         : "O convite deixará de funcionar neste dispositivo. Se houver ligação ao Tor, vamos também pedir a remoção da tua fila no servidor."),
-                    primaryButton: .destructive(Text(localOnly ? "Remover" : "Cancelar convite")) { submit(request) },
+                    primaryButton: .destructive(Text(localOnly ? "Remover" : address ? "Cancelar pedido" : "Cancelar convite")) { submit(request) },
                     secondaryButton: .cancel(Text("Voltar"))
                 )
             }
@@ -316,19 +324,27 @@ struct XauNewChat: View {
             contactPrivacy
         case .joining:
             Text(verbatim: thread.joiningTitle)
-        case .consent:
-            let pairing = chat.pairingProfile(named: name)
-            Text(verbatim: thread.name).font(.title2.bold())
-            contactPrivacy
-            if chat.incognito == nil {
-                Text(verbatim: ProfilePublication.disclosure(for: pairing, accepting: true))
-                    .privacySensitive()
+            if thread.contactRequest && thread.confirmationPending == false {
+                Text("Podes fechar este ecrã. Quando a pessoa aceitar, confirma a ligação na lista de conversas.")
+                    .font(.footnote).foregroundStyle(palette.muted).multilineTextAlignment(.center)
             }
-            XauXatPrimaryButton(label: "Aceitar contacto", enabled: available && ProfileName.valid(name)) {
-                Task {
-                    guard scene == .active, available else { return }
-                    chat.name = name
-                    await chat.confirm(approved: pairing)
+        case .consent:
+            if thread.contactRequest {
+                addressReply(thread)
+            } else {
+                let pairing = chat.pairingProfile(named: name)
+                Text(verbatim: thread.name).font(.title2.bold())
+                contactPrivacy
+                if chat.incognito == nil {
+                    Text(verbatim: ProfilePublication.disclosure(for: pairing, accepting: true))
+                        .privacySensitive()
+                }
+                XauXatPrimaryButton(label: "Aceitar contacto", enabled: available && ProfileName.valid(name)) {
+                    Task {
+                        guard scene == .active, available else { return }
+                        chat.name = name
+                        await chat.confirm(approved: pairing)
+                    }
                 }
             }
         case .invalidated:
@@ -369,9 +385,30 @@ struct XauNewChat: View {
             .accessibilityHint("Mantém o mesmo convite e volta a verificar se chegou uma resposta.")
         }
         if let request = chat.cancellation(.cancel) {
-            Button("Cancelar convite", role: .destructive) { confirmation = request }
+            Button(thread.contactRequest ? "Cancelar pedido" : "Cancelar convite", role: .destructive) { confirmation = request }
                 .accessibilityIdentifier("invite.cancel")
         }
+    }
+
+    private func addressReply(_ reply: PairedSnapshot) -> some View {
+        let session = chat.bookmark
+        let owner = profile.slotID
+        return VStack(spacing: 18) {
+            XauXatAvatar(placement: .details, image: reply.photo?.thumbnail)
+            Text(verbatim: reply.name).font(.title2.bold())
+            Text(reply.profilePrivate
+                 ? "Esta pessoa aceitou o teu pedido. A ligação vai usar o perfil privado que enviaste."
+                 : "Esta pessoa aceitou o teu pedido. Confirma para iniciar a conversa com o perfil que enviaste.")
+                .foregroundStyle(palette.muted).multilineTextAlignment(.center)
+            XauXatPrimaryButton(label: "Confirmar ligação", enabled: available && owner != nil) {
+                Task { @MainActor in
+                    guard let owner, scene == .active, available, owner == profile.slotID else { return }
+                    await chat.acceptAddressReply(reply, for: owner, session: session)
+                }
+            }
+            .accessibilityIdentifier("contact.confirmAddress")
+        }
+        .privacySensitive()
     }
 
     private func expiryLabel(_ end: Date) -> some View {

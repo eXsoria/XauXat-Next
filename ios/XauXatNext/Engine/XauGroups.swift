@@ -47,6 +47,33 @@ final class XauGroups: ObservableObject {
     private var catalogue: PairedEngine?
     private var access: PairedAccess?
     private var reading = UUID()
+    private var plusChanges: AnyCancellable?
+
+    init() {
+        plusChanges = XauXatPlusEntitlements.shared.$access.map(\.hasAccess)
+            .removeDuplicates().dropFirst().sink { [weak self] granted in
+                self?.sharedVaultAccessChanged(granted)
+            }
+    }
+
+    private func sharedVaultAccessChanged(_ granted: Bool) {
+        if !granted {
+            // Close the view and suspend only vault queues. Leave all
+            // records, protections and ordinary group sessions intact.
+            vaults.lock()
+            for id in Set(readers.keys).union(senders.keys).union(requested) {
+                guard case .vault = id else { continue }
+                readers.removeValue(forKey: id)?.cancel()
+                senders.removeValue(forKey: id)?.cancel()
+                requested.remove(id)
+            }
+        } else if let catalogue {
+            Task { @MainActor [weak self] in
+                guard let self, self.ownsVaultEngine(catalogue) else { return }
+                try? await self.vaults.reload(catalogue)
+            }
+        }
+    }
 
     private var foreground: Bool {
         UIApplication.shared.applicationState == .active && UIApplication.shared.isProtectedDataAvailable
@@ -275,7 +302,8 @@ final class XauGroups: ObservableObject {
         guard owner == account, foreground, PersonalVault.Plan.current == .plus else { throw PairedFailure.closed }
         let session = generation
         if catalogue == nil { try await open(create: create) }
-        guard session == generation, owner == account, foreground else { throw PairedFailure.closed }
+        guard session == generation, owner == account, foreground,
+              PersonalVault.Plan.current == .plus else { throw PairedFailure.closed }
         return catalogue
     }
 

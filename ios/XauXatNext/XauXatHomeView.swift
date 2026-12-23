@@ -25,9 +25,13 @@ struct XauXatNextApp: App {
             .onOpenURL { url in
                 invitations.receive(url.absoluteString, owner: profile.slotID)
             }
-            .onAppear { notifications.coordinator = directory.notifications }
+            .onAppear {
+                notifications.coordinator = directory.notifications
+                XauXatPlusEntitlements.shared.start()
+            }
             .overlay { if phase != .active { Color(uiColor: .systemBackground).ignoresSafeArea() } }
             .onChange(of: phase) { phase in
+                if phase == .active { XauXatPlusEntitlements.shared.becameActive() }
                 if phase == .inactive { directory.groups.endProtectedAccess() }
                 if phase == .background { invitations = InvitationInbox(); directory.lock(); profile.lock() }
             }
@@ -498,7 +502,7 @@ private struct XauThreadList: View {
 
     private func pendingTitle(_ thread: PairedSnapshot) -> LocalizedStringKey {
         switch thread.phase {
-        case .consent: "Pedido de contacto"
+        case .consent: thread.contactRequest ? "Confirmar ligação" : "Pedido de contacto"
         case .joining: LocalizedStringKey(thread.joiningTitle)
         case .invalidated:
             switch (thread.contactDeleted, thread.revocationPending) {
