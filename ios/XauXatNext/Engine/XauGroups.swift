@@ -8,7 +8,12 @@ import UIKit
 final class XauGroups: ObservableObject {
     typealias Room = GroupResponse.Room
 
-    @Published private(set) var rooms: [Room] = []
+    @Published private(set) var rooms: [GroupListing] = []
+    @Published private(set) var privacy: GroupPrivacy?
+    private(set) var privacyPermit = ProfilePermit()
+    private var catalogueRooms: [Room] = []
+    private var catalogueRead = UUID()
+    private var destination: GroupPrivacy.Route?
     @Published private(set) var history: [GroupResponse.Row] = []
     @Published private(set) var members: [GroupResponse.Member] = []
     @Published private(set) var departure: GroupResponse.Departure?
@@ -49,6 +54,10 @@ final class XauGroups: ObservableObject {
         catalogue = nil
         access = nil
         owner = nil
+        privacyPermit.revoke()
+        privacyPermit = ProfilePermit()
+        privacy = nil
+        catalogueRooms = []
         rooms = []
         connected = false
         opening = false
@@ -86,6 +95,11 @@ final class XauGroups: ObservableObject {
         defer { if ticket == openTicket { opening = false } }
         let slots = LocalThreadSlot(account: "groups-\(owner.uuidString)", paired: true)
         do {
+            if privacy == nil {
+                let loaded = try await GroupPrivacy.restore(owner)
+                guard openTicket == ticket, foreground else { throw PairedFailure.closed }
+                privacy = loaded
+            }
             if !create {
                 let present = try await slots.hasStoredIdentity()
                 if !present {
@@ -111,8 +125,10 @@ final class XauGroups: ObservableObject {
                 throw PairedFailure.closed
             }
             let engine = result.0
+            do { try await present(result.1, owner: owner) }
+            catch { engine.close(); throw error }
+            guard openTicket == ticket, foreground else { engine.close(); throw PairedFailure.closed }
             catalogue = engine
-            rooms = result.1
             failed = false
             EmbeddedTor.shared.subscribe(subscription) { [weak self, weak engine] route in
                 guard let self, let engine, engine === self.catalogue else { return }
@@ -126,7 +142,83 @@ final class XauGroups: ObservableObject {
         }
     }
 
-    func room(_ id: String) -> Room? { rooms.first { $0.id == id } }
+    // Load the Keychain only when a new room first appears in this profile.
+    // Keep every network worker running, including hidden rooms.
+    private func present(_ next: [Room], owner: UUID) async throws {
+        guard let state = privacy, state.owner == owner else { throw PairedFailure.closed }
+        let read = UUID()
+        catalogueRead = read
+        let missing = Set(next.map(\.id)).subtracting(state.keys.keys)
+        if !missing.isEmpty {
+            let permit = privacyPermit
+            let stamps = try await ConversationLockStore.shared.groupLocks(for: missing, owner: owner)
+            guard read == catalogueRead else { return }
+            guard privacyPermit === permit, var latest = privacy, latest.owner == owner, foreground else {
+                throw PairedFailure.closed
+            }
+            for id in missing where latest.keys[id] == nil {
+                let key = ConversationLock.Scope(owner: owner, group: id).account
+                latest.keys[id] = key
+                latest.locks[id] = stamps[id]
+                if latest.archive?.entries.contains(key) == true { latest.hidden.insert(id) }
+            }
+            privacy = latest
+        }
+        if catalogueRooms != next {
+            catalogueRooms = next
+            publishRooms()
+        }
+    }
+
+    private func publishRooms() {
+        if let route = destination, !authorized(route) { deselect() }
+        let visible = privacy?.listings(catalogueRooms) ?? []
+        if rooms != visible { rooms = visible }
+    }
+
+    func protectedRooms(_ grant: GroupPrivacy.Grant) -> [GroupListing] {
+        guard foreground, let privacy else { return [] }
+        return privacy.listings(catalogueRooms, archived: grant)
+    }
+
+    func knownRoom(_ id: String) -> Bool {
+        privacy?.keys[id] != nil && catalogueRooms.contains { $0.id == id }
+    }
+
+    func authorized(_ route: GroupPrivacy.Route) -> Bool {
+        owner == route.owner && privacy?.accepts(route) == true && knownRoom(route.room)
+    }
+
+    func room(_ id: String) -> Room? {
+        guard let privacy, privacy.keys[id] != nil else { return nil }
+        if privacy.hidden.contains(id) || privacy.locks[id] != nil {
+            guard let destination, destination.room == id, authorized(destination) else { return nil }
+        }
+        return catalogueRooms.first { $0.id == id }
+    }
+
+    func endProtectedAccess() {
+        guard var privacy else { return }
+        privacyPermit.revoke()
+        privacyPermit = ProfilePermit()
+        privacy.session = UUID()
+        self.privacy = privacy
+        if destination?.protected == true { deselect() }
+    }
+
+    func didSetGroupLock(_ stamp: ConversationLock.Stamp?, room: String, owner: UUID) {
+        guard var state = privacy, state.owner == owner else { return }
+        state.locks[room] = stamp
+        privacy = state
+        publishRooms()
+    }
+
+    func didSetGroupArchive(_ archive: GroupArchive, stamp: ConversationLock.Stamp, owner: UUID) {
+        guard var state = privacy, state.owner == owner else { return }
+        state.updateArchive(archive, stamp: stamp)
+        privacy = state
+        publishRooms()
+    }
 
     /// Notification registration shares the unlocked account root and its
     /// existing Tor route. A user with no rooms can still opt in explicitly.
@@ -142,14 +234,15 @@ final class XauGroups: ObservableObject {
         return room(id)?.pendingInvitation(in: members)
     }
 
-    var unreadCount: Int { rooms.reduce(0) { $0 + $1.unread } }
+    var unreadCount: Int { rooms.reduce(0) { $0 + $1.badge } }
 
     @discardableResult
-    func select(_ id: String) async -> UUID {
+    func select(_ route: GroupPrivacy.Route) async -> UUID {
         deselect()
         let ticket = selectionTicket
-        if foreground, let catalogue, room(id) != nil {
-            selected = id
+        if foreground, let catalogue, authorized(route) {
+            destination = route
+            selected = route.room
             await loadHistory(catalogue)
         }
         return ticket
@@ -160,6 +253,7 @@ final class XauGroups: ObservableObject {
         messagePermit.revoke()
         messagePermit = ProfilePermit()
         selectionTicket = UUID()
+        destination = nil
         selected = nil
         history = []
         members = []
@@ -302,7 +396,9 @@ final class XauGroups: ObservableObject {
             try engine.groupRead(GroupCommand(op: "group_list"), as: GroupResponse.List.self)
         }
         guard engine === catalogue, foreground else { throw PairedFailure.closed }
-        if rooms != response.groups { rooms = response.groups }
+        guard let owner else { throw PairedFailure.closed }
+        try await present(response.groups, owner: owner)
+        guard engine === catalogue, foreground else { throw PairedFailure.closed }
         failed = false
         startWorkers()
         await loadHistory(engine)
@@ -419,8 +515,8 @@ final class XauGroups: ObservableObject {
 
     private func startWorkers() {
         guard connected, foreground, let engine = catalogue else { return }
-        let active = Set(rooms.filter(\.receivesMessages).map(\.id))
-        let draining = Set(rooms.filter(\.needsCleanup).map(\.id))
+        let active = Set(catalogueRooms.filter(\.receivesMessages).map(\.id))
+        let draining = Set(catalogueRooms.filter(\.needsCleanup).map(\.id))
         for id in Array(readers.keys) where !active.contains(id) {
             readers.removeValue(forKey: id)?.cancel()
         }
