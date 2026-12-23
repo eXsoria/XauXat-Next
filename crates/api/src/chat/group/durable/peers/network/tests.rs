@@ -155,6 +155,263 @@ impl Drop for Folder {
 }
 
 #[test]
+fn unicode_group_profile_commits_before_the_next_authenticated_text_even_after_restart() {
+    let (own, left) = (Folder::new(), Folder::new());
+    let mut owner = own.create(HOST);
+    let mut member = left.create(LOCAL);
+    let offer = owner.offer_member(LOCAL, local(1), &known(), None).unwrap();
+    member
+        .join_member(HOST, &offer, local(12), &known(), None)
+        .unwrap();
+    let join = transfer(&mut member, HOST);
+    ok(&mut member, &join);
+    let receiver = bound(12, 80);
+    deliver(&mut owner, LOCAL, &bound(1, 40), &join, 42).unwrap();
+    let confirm = transfer(&mut owner, LOCAL);
+    ok(&mut owner, &confirm);
+    deliver(&mut member, HOST, &receiver, &confirm, 43).unwrap();
+
+    // Consecutive 370 events on the same sending chain. A refusal to
+    // consume just one would also prevent the remaining frames opening.
+    let display = "界".repeat(45);
+    let full = "🦊".repeat(300);
+    let packets = owner
+        .read(|mut s, _| {
+            let link = s.peers.links.get_mut(&LOCAL).unwrap();
+            let Stage::Active { session, sent, .. } = &mut link.stage else {
+                panic!()
+            };
+            let mut next = |event: &str, params: serde_json::Value| {
+                let id = crate::chat::encode_id(crate::chat::fresh_id().unwrap()).unwrap();
+                let body = serde_json::json!({"v":"1-19","event":event,"msgId":id,"params":params})
+                    .to_string();
+                let frame = agent::message(Some(*sent), body.as_bytes()).unwrap();
+                *sent = frame.reference;
+                let mut bytes = link.wire.message().to_vec();
+                bytes.extend(session.seal(Frame::Message, &frame.plaintext).unwrap());
+                bytes
+            };
+            Ok([
+                next(
+                    "x.grp.info",
+                    serde_json::json!({"groupProfile":{"displayName":display,"fullName":""}}),
+                ),
+                next(
+                    "x.msg.new",
+                    serde_json::json!({"content":{"type":"text","text":"primeira"}}),
+                ),
+                next(
+                    "x.info",
+                    serde_json::json!({"profile":{"displayName":"🦊".repeat(50),"fullName":full}}),
+                ),
+                next(
+                    "x.info",
+                    serde_json::json!({"profile":{"displayName":"🦊".repeat(51),"fullName":""}}),
+                ),
+                next(
+                    "x.msg.new",
+                    serde_json::json!({"content":{"type":"text","text":"segunda"}}),
+                ),
+            ])
+        })
+        .unwrap();
+    let apply = |member: &mut Thread, n: usize| {
+        member.write(|s, ledger| {
+            s.deliver(
+                ledger,
+                HOST,
+                &receiver,
+                BrokerDelivery {
+                    id: [n as u8; 24],
+                    seconds: 44 + n as i64,
+                    notify: false,
+                    body: QueueBody::Message(packets[n].clone()),
+                },
+                &known(),
+            )
+        })
+    };
+    assert!(matches!(
+        apply(&mut member, 0),
+        Ok(BrokerResult::Packet(PacketResult::Event(
+            Committed::Accepted(Received::Change(Change::Profile(_)))
+        )))
+    ));
+    drop(member);
+    let mut member = left.open(LOCAL);
+    assert_eq!(
+        member.profiles().unwrap().group().unwrap().display_name(),
+        display
+    );
+    assert!(matches!(
+        apply(&mut member, 0),
+        Ok(BrokerResult::Packet(PacketResult::Repeated))
+    ));
+    apply(&mut member, 1).unwrap();
+    apply(&mut member, 2).unwrap();
+    assert_eq!(
+        member.profiles().unwrap().member(HOST).unwrap().full_name(),
+        full
+    );
+    apply(&mut member, 3).unwrap();
+    drop(member);
+    let mut member = left.open(LOCAL);
+    assert!(member.profiles().unwrap().member(HOST).is_none());
+    apply(&mut member, 4).unwrap();
+    let rows = member.history().unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].text, "primeira");
+    assert_eq!(rows[1].text, "segunda");
+}
+
+#[test]
+fn verified_member_introduction_and_profile_update_share_the_packet_transaction() {
+    let dir = Folder::new();
+    let mut roster =
+        Group::joined(LOCAL, Role::Member, HOST, Role::Owner, Rules::default()).unwrap();
+    roster
+        .apply(
+            Source::Peer(HOST),
+            Change::Announce {
+                id: THIRD,
+                role: Role::Observer,
+            },
+        )
+        .unwrap();
+    let mut group = Thread::create(&dir.0, scope(), cipher(), roster).unwrap();
+    let offer = group
+        .offer_member(THIRD, local(1), &known(), Some("Lima"))
+        .unwrap();
+    let intro = serde_json::json!({"v":"1-8","event":"x.grp.mem.info","params":{
+        "memberId":crate::chat::encode_id(MessageId(THIRD.0)).unwrap(),
+        "profile":{"displayName":"Terceiro","fullName":"Nome completo","image":"data:image/jpg;base64,/9j/"}
+    }}).to_string();
+    let (mut join, _, packet) =
+        contact::Joining::start_member(&offer, &local(12).queue, &known(), intro.as_bytes())
+            .unwrap();
+    let receiver = bound(1, 40);
+    let apply = |group: &mut Thread, body| {
+        group.write(|s, ledger| {
+            s.deliver(
+                ledger,
+                THIRD,
+                &receiver,
+                BrokerDelivery {
+                    id: [9; 24],
+                    seconds: 42,
+                    notify: false,
+                    body,
+                },
+                &known(),
+            )
+        })
+    };
+    fs::create_dir(dir.0.join("pending")).unwrap();
+    assert!(matches!(
+        apply(&mut group, QueueBody::Confirmation(packet.clone())),
+        Err(Failure::Unavailable)
+    ));
+    drop(group);
+    fs::remove_dir(dir.0.join("pending")).unwrap();
+    let mut group = dir.open(LOCAL);
+    assert!(group.profiles().unwrap().member(THIRD).is_none());
+    assert!(matches!(
+        apply(&mut group, QueueBody::Confirmation(packet.clone())),
+        Ok(BrokerResult::Packet(PacketResult::Confirming))
+    ));
+    drop(group);
+    let mut group = dir.open(LOCAL);
+    assert!(matches!(
+        apply(&mut group, QueueBody::Confirmation(packet)),
+        Ok(BrokerResult::Packet(PacketResult::Repeated))
+    ));
+    let profiles = group.profiles().unwrap();
+    let profile = profiles.member(THIRD).unwrap();
+    assert_eq!(profile.display_name(), "Terceiro");
+    assert_eq!(
+        profile.image().unwrap().data_url(),
+        "data:image/jpg;base64,/9j/"
+    );
+    let reply = transfer(&mut group, THIRD);
+    let mut sender = join.session.take().unwrap();
+    let cipher = reply
+        .packet
+        .bytes()
+        .strip_prefix(join.wire.confirm())
+        .unwrap();
+    sender.open(Frame::Confirmation, cipher).unwrap();
+    ok(&mut group, &reply);
+    let info = serde_json::json!({"v":"1-8","event":"x.info",
+        "msgId":crate::chat::encode_id(MessageId([b'F';16])).unwrap(),
+        "params":{"profile":{"displayName":"Atualização","fullName":""}}})
+    .to_string();
+    let frame = agent::message(Some(join.sent), info.as_bytes()).unwrap();
+    let mut message = join.wire.message().to_vec();
+    message.extend(sender.seal(Frame::Message, &frame.plaintext).unwrap());
+    assert!(matches!(
+        apply(&mut group, QueueBody::Message(message.clone())),
+        Ok(BrokerResult::Packet(PacketResult::Event(
+            Committed::Accepted(Received::MemberProfile(THIRD))
+        )))
+    ));
+    drop(group);
+    let mut group = dir.open(LOCAL);
+    assert!(matches!(
+        apply(&mut group, QueueBody::Message(message)),
+        Ok(BrokerResult::Packet(PacketResult::Repeated))
+    ));
+    let profiles = group.profiles().unwrap();
+    assert_eq!(
+        profiles.member(THIRD).unwrap().display_name(),
+        "Atualização"
+    );
+    assert!(profiles.member(THIRD).unwrap().image().is_none());
+    assert_eq!(
+        group.member_phase(THIRD).unwrap(),
+        Some(MemberPhase::Connected)
+    );
+}
+
+#[test]
+fn xgr6_upgrades_with_a_profile_without_replacing_a_managed_invitation() {
+    let dir = Folder::new();
+    let mut group = dir.create(HOST);
+    group.connected_peer(THIRD).unwrap();
+    let offer = group.offer_member(LOCAL, local(1), &known(), None).unwrap();
+    assert!(
+        group
+            .read(|s, _| Ok(s.save()?.starts_with(b"XGR6")))
+            .unwrap()
+    );
+    drop(group);
+    let mut group = dir.open(HOST);
+    assert!(group.profiles().unwrap().member(THIRD).is_none());
+    let body = serde_json::json!({
+        "v":"1-8","event":"x.info",
+        "msgId":crate::chat::encode_id(MessageId([b'F';16])).unwrap(),
+        "params":{"profile":{"displayName":"Rita","fullName":"","image":"data:image/jpg;base64,/9j/"}}
+    }).to_string();
+    group
+        .receive_authenticated(Source::Peer(THIRD), body.as_bytes(), &[])
+        .unwrap();
+    drop(group);
+    let mut group = dir.open(HOST);
+    assert!(
+        group
+            .read(|s, _| Ok(s.save()?.starts_with(b"XGR7\x01")))
+            .unwrap()
+    );
+    assert!(group.member_offer(LOCAL).unwrap() == offer);
+    assert!(matches!(
+        group.packet_for(LOCAL, &known()),
+        Err(Failure::RequiresTransport)
+    ));
+    let profiles = group.profiles().unwrap();
+    assert_eq!(profiles.member(THIRD).unwrap().display_name(), "Rita");
+    assert!(profiles.member(THIRD).unwrap().image().is_some());
+}
+
+#[test]
 fn only_a_retired_receiving_queue_is_deleted_after_a_correlated_ok() {
     let dir = Folder::new();
     let mut group = Group::create(HOST, Rules::default());

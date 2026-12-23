@@ -4,7 +4,9 @@
 //! Use durable::Thread to commit the roster, deduplication state and history
 //! together before any ACK. Session alone has no network or disk access.
 pub mod durable;
+mod profiles;
 mod wire;
+pub use profiles::{Profile, Profiles};
 
 use super::{DirectText, TextError, TextEvent, decode_id};
 use crate::{compressed::Body, delivery::MessageId};
@@ -80,6 +82,8 @@ pub enum Received {
     },
     /// An earlier moderation already suppressed this post.
     Hidden(Item),
+    /// The original author replaced their own group-scoped profile.
+    MemberProfile(MemberId),
     Change(Change),
     /// The caller must check deletion rights separately before changing history.
     Removed {
@@ -120,6 +124,10 @@ enum Input {
     Text(TextEvent),
     Delete(MessageId, Option<MemberId>),
     PrivateInvitation(Box<Invitation>),
+    MemberProfile(Option<Profile>),
+    Announcement(MemberId, Role, Option<Profile>),
+    GroupProfile(Rules, Option<Profile>, profiles::Comparison),
+    Preferences(Permissions, [u8; 32]),
     Change(Change, bool),
 }
 
@@ -135,6 +143,7 @@ enum EventId {
 pub struct Session {
     scope: Arc<()>,
     roster: Group,
+    profiles: Profiles,
     seen: BTreeSet<(MemberId, EventId)>,
 }
 
@@ -143,6 +152,7 @@ impl Session {
         Self {
             scope: Arc::new(()),
             roster,
+            profiles: Profiles::default(),
             seen: BTreeSet::new(),
         }
     }
@@ -151,13 +161,22 @@ impl Session {
         &self.roster
     }
 
+    pub fn profiles(&self) -> &Profiles {
+        &self.profiles
+    }
+
     pub fn connected_peer(&mut self, peer: MemberId) -> Result<(), Error> {
         Ok(self.roster.connected_peer(peer)?)
     }
 
     /// Only for an authorized local change, staged with its outgoing event.
     pub fn local_change(&mut self, change: Change) -> Result<(), Error> {
-        Ok(self.roster.apply(Source::Local, change)?)
+        self.roster.apply(Source::Local, change)?;
+        if matches!(change, Change::Preferences(_) | Change::Profile(_)) {
+            // Policy-only callers cannot prove the rest of the profile.
+            self.profiles.comparison = None;
+        }
+        Ok(())
     }
 
     /// Return the exact event to stage with this role change. Encoding or
@@ -212,6 +231,7 @@ impl Session {
         let json = Body::Message.decode(bytes)?;
         let env = wire::envelope(&json)?;
         let input = match env.event.as_str() {
+            "x.info" | "x.grp.info" | "x.grp.prefs" | "x.grp.mem.new" => wire::identity(&env)?,
             "x.msg.new" | "x.msg.update" => Input::Text(wire::text(&env, &json)?),
             "x.msg.del" => {
                 let (id, member) = wire::deletion(&env)?;
@@ -237,7 +257,7 @@ impl Session {
         };
         let id = match (env.id.as_deref(), &input) {
             (Some(id), _) => EventId::Message(decode_id(id)?.0),
-            (None, Input::Change(Change::Announce { id, .. }, _)) => EventId::Announcement(*id),
+            (None, Input::Announcement(id, ..)) => EventId::Announcement(*id),
             _ => return Err(Error::Invalid),
         };
         // A bad route or body must never consume the real author's key.
@@ -264,7 +284,11 @@ impl Session {
         let result = self.apply(source, author, input);
         if matches!(
             result,
-            Ok(_) | Err(Denied::Requires(_) | Denied::DirectDisabled | Denied::UnknownRole)
+            Ok(_)
+                | Err(Denied::Requires(_)
+                    | Denied::DirectDisabled
+                    | Denied::UnknownRole
+                    | Denied::AlreadyKnown)
         ) || (terminal_target && matches!(result, Err(Denied::Inactive)))
         {
             self.seen.insert(key);
@@ -279,6 +303,47 @@ impl Session {
         input: Input,
     ) -> Result<Received, Denied> {
         let received = match input {
+            Input::MemberProfile(profile) => {
+                // A verified participant updates only their own profile.
+                // Observer status and private-contact policy do not gate it.
+                self.profiles.replace(author, profile);
+                Received::MemberProfile(author)
+            }
+            Input::Announcement(id, role, profile) => {
+                let change = Change::Announce { id, role };
+                self.roster.apply(source, change)?;
+                self.profiles.replace(id, profile);
+                Received::Change(change)
+            }
+            Input::GroupProfile(rules, profile, comparison) => {
+                let change = if self
+                    .roster
+                    .member(author)
+                    .is_some_and(|m| m.role == Role::Admin)
+                    && self.profiles.comparison == Some(comparison)
+                    && self.roster.rules().permissions == rules.permissions
+                {
+                    // This path changes only the threshold, even if a future
+                    // wire extension were misunderstood by the comparison.
+                    Change::InviteRole(rules.invite_role)
+                } else {
+                    Change::Profile(rules)
+                };
+                self.roster.apply(source, change)?;
+                if matches!(change, Change::Profile(_)) {
+                    self.profiles.comparison = profile.as_ref().map(|_| comparison);
+                    self.profiles.group = profile;
+                }
+                Received::Change(change)
+            }
+            Input::Preferences(permissions, stamp) => {
+                let change = Change::Preferences(permissions);
+                self.roster.apply(source, change)?;
+                if let Some(comparison) = &mut self.profiles.comparison {
+                    comparison.preferences = stamp;
+                }
+                Received::Change(change)
+            }
             Input::Text(event) => {
                 self.roster.post(source)?;
                 match event {

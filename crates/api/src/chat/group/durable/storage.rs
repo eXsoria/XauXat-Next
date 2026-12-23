@@ -96,8 +96,25 @@ pub(super) enum Update<T> {
 impl Thread {
     /// Fresh authenticated enrollment only. Existing files are never replaced.
     pub fn create(path: &Path, scope: Scope, cipher: HistoryCipher, roster: Group) -> Result<Self> {
+        Self::create_with_profiles(path, scope, cipher, roster, None, [])
+    }
+
+    /// Only at verified admission. The caller authenticates the binding
+    /// of each profile to its group member before providing the 370 JSON
+    /// objects. Neither a profile nor this method grants a roster role.
+    pub fn create_with_profiles<'a>(
+        path: &Path,
+        scope: Scope,
+        cipher: HistoryCipher,
+        roster: Group,
+        group: Option<&[u8]>,
+        members: impl IntoIterator<Item = (MemberId, &'a [u8])>,
+    ) -> Result<Self> {
         let local = roster.local_id();
-        let saved = State::new(roster).save()?;
+        let mut state = State::new(roster);
+        state.session.profiles =
+            super::Profiles::enrollment(&state.session.roster, group, members)?;
+        let saved = state.save()?;
         State::read(&saved, local)?;
         Self::open(path, scope, cipher, local, Some(saved))
     }

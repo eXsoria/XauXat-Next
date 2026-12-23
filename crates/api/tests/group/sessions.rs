@@ -182,6 +182,57 @@ fn pair(a: &mut Thread, b: &mut Thread, from: u8, to: u8, seed: u8) {
 }
 
 #[test]
+fn a_confirmation_can_fill_a_missing_profile_but_never_replace_an_announcement() {
+    let (left, right) = (Directory::new(), Directory::new());
+    let mut b = left.member();
+    let mut roster = Group::joined(
+        member(3),
+        Role::Moderator,
+        member(1),
+        Role::Owner,
+        Rules::default(),
+    )
+    .unwrap();
+    roster
+        .apply(
+            peer(1),
+            Change::Announce {
+                id: member(2),
+                role: Role::Member,
+            },
+        )
+        .unwrap();
+    let mut c = right.create(roster);
+    assert!(c.profiles().unwrap().member(member(2)).is_none());
+    pair(&mut b, &mut c, 2, 3, 10);
+    drop((b, c));
+    let mut b = left.open(2);
+    let mut c = right.open(3);
+    // The host announced member 3 as Lima before the peer replied Porto.
+    assert_eq!(
+        b.profiles()
+            .unwrap()
+            .member(member(3))
+            .unwrap()
+            .display_name(),
+        "Lima"
+    );
+    assert_eq!(
+        c.profiles()
+            .unwrap()
+            .member(member(2))
+            .unwrap()
+            .display_name(),
+        "Lima"
+    );
+    let update = super::super::event(40, "x.info", json!({"profile":{"displayName":"Falso"}}));
+    assert!(matches!(
+        c.receive_authenticated(peer(2), &update, &[]),
+        Err(Failure::RequiresSession)
+    ));
+}
+
+#[test]
 fn three_members_send_distinct_ciphertexts_resume_one_packet_and_exchange_changes() {
     let (own, left, right) = (Directory::new(), Directory::new(), Directory::new());
     let mut a = own.owner();

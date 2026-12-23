@@ -1,7 +1,7 @@
 //! CONF and INFO bind a queue to an already known group member. These
 //! connection events do not establish a direct contact or grant a role.
 use super::*;
-use crate::chat::{encode_id, group::member_id, object, profile::PeerProfile, version};
+use crate::chat::{encode_id, group::member_id, object, version};
 use serde::Deserialize;
 use serde_json::{json, value::RawValue};
 
@@ -41,7 +41,9 @@ fn info(mode: Mode, answer: bool, id: MemberId, profile: Option<&str>) -> Result
         }
         (Mode::Invite, true, None) => json!({"v":"1-8","event":"x.ok","params":{}}),
         (Mode::Introduction, _, Some(name)) => {
-            let name = contact::checked_name(name).map_err(|_| Failure::Invalid)?;
+            if !profiles::display_name_valid(name) {
+                return Err(Failure::Invalid);
+            }
             json!({"v":"1-8","event":"x.grp.mem.info","params":{"memberId":id,"profile":{"displayName":name,"fullName":""}}})
         }
         _ => return Err(Failure::Invalid),
@@ -75,7 +77,12 @@ struct MemberInfo {
     profile: Box<RawValue>,
 }
 
-pub(super) fn verify(mode: Mode, answer: bool, peer: MemberId, data: &[u8]) -> Result<()> {
+pub(super) fn verify(
+    mode: Mode,
+    answer: bool,
+    peer: MemberId,
+    data: &[u8],
+) -> Result<Option<Profile>> {
     let bad = |_| Failure::RejectedPacket;
     let json = Body::Info.decode(data).map_err(bad)?;
     let env: Envelope = object(&json).map_err(bad)?;
@@ -89,12 +96,15 @@ pub(super) fn verify(mode: Mode, answer: bool, peer: MemberId, data: &[u8]) -> R
         (Mode::Invite, true, "x.ok") => object::<OkParams>(params).is_ok(),
         (Mode::Introduction, _, "x.grp.mem.info") => {
             let value: MemberInfo = object(params).map_err(bad)?;
-            member_id(&value.member_id) == Ok(peer) && PeerProfile::read(&value.profile).is_ok()
+            if member_id(&value.member_id) == Ok(peer) {
+                return Profile::read(&value.profile).map_err(|_| Failure::RejectedPacket);
+            }
+            false
         }
         _ => false,
     };
     if matches {
-        Ok(())
+        Ok(None)
     } else {
         Err(Failure::RejectedPacket)
     }

@@ -44,6 +44,46 @@ impl Checkpoint for Interrupted {
 }
 
 #[test]
+fn profile_directory_keeps_only_display_metadata_and_rejects_bad_bindings() {
+    let mut state = State::new(joined());
+    let raw = br#"{"displayName":"Alias","fullName":"","image":"data:image/jpg;base64,/9j/","contactLink":"private-link","localAlias":"private-alias","preferences":{"memo":"private-secret"}}"#;
+    state.session.profiles =
+        Profiles::enrollment(&state.session.roster, None, [(HOST, raw.as_slice())]).unwrap();
+    let saved = state.save().unwrap();
+    assert!(saved.starts_with(b"XGR7\x00"));
+    // Inspect the clear checkpoint before sealing, not just its ciphertext.
+    assert!(!saved.windows(8).any(|w| w == b"private-"));
+    let state = State::read(&saved, LOCAL).unwrap();
+    let profile = state.session.profiles.member(HOST).unwrap();
+    assert_eq!(profile.display_name(), "Alias");
+    assert_eq!(
+        profile.image().unwrap().data_url(),
+        "data:image/jpg;base64,/9j/"
+    );
+
+    // The final entry contains the id, two length-prefixed names and a tagged JPEG.
+    let offset = saved.len() - (16 + 2 + 5 + 2 + 1 + 2 + 3);
+    assert_eq!(&saved[offset..offset + 16], &HOST.0);
+    let invalid =
+        |bytes: &[u8]| assert!(matches!(State::read(bytes, LOCAL), Err(Failure::Invalid)));
+    for end in offset..saved.len() {
+        invalid(&saved[..end]);
+    }
+    for index in [4, offset, offset + 18, saved.len() - 6, saved.len() - 1] {
+        let mut bad = saved.clone();
+        bad[index] = 2;
+        invalid(&bad);
+    }
+    let mut duplicate = saved.clone();
+    duplicate[offset - 2..offset].copy_from_slice(&2u16.to_be_bytes());
+    duplicate.extend_from_slice(&saved[offset..]);
+    invalid(&duplicate);
+    let mut trailing = saved;
+    trailing.push(0);
+    invalid(&trailing);
+}
+
+#[test]
 fn ambiguous_publication_stops_all_access_until_reopen_and_redelivery() {
     for published in [true, false] {
         let path =

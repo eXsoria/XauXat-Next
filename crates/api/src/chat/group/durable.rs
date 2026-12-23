@@ -7,8 +7,8 @@ mod peers;
 mod storage;
 
 use super::{
-    Change, Denied, Error, EventId, Group, MAX_SEEN, MemberId, Received, Role, Session, Source,
-    wire,
+    Change, Denied, Error, EventId, Group, MAX_SEEN, MemberId, Profile, Profiles, Received, Role,
+    Session, Source, profiles, wire,
 };
 use crate::{
     chat::{MAX_BODY, TextEvent, decode_id},
@@ -35,8 +35,11 @@ const VERSION_BYTES: usize = 256 * 1024;
 const MAX_VERSIONS: usize = 16;
 // Separate budgets for local visible text, immutable outgoing bodies and
 // their delivery metadata. No traffic in one direction evicts the other.
-pub(crate) const STATE_BYTES: usize =
+const CORE_BYTES: usize =
     8 * 1024 * 1024 + VERSION_BYTES + 64 * 1024 + peers::MAX_RECORDS * peers::CLOSED_BYTES;
+// Space for every roster name, a bounded member image pool and one group
+// image. The extra byte records the old routing mode in profiled files.
+pub(crate) const STATE_BYTES: usize = CORE_BYTES + 1 + format::PROFILE_BYTES;
 const MAX_ACTIONS: usize = 8;
 type Secret = Zeroizing<Vec<u8>>;
 
@@ -336,6 +339,11 @@ impl State {
 }
 
 impl Thread {
+    /// One group only. Missing metadata stays absent after a legacy reopen.
+    pub fn profiles(&mut self) -> Result<Profiles> {
+        self.read(|s, _| Ok(s.session.profiles))
+    }
+
     pub fn roster(&mut self) -> Result<Group> {
         self.read(|s, _| Ok(s.session.roster))
     }
