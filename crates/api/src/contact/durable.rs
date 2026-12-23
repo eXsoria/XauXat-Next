@@ -974,17 +974,20 @@ impl Thread {
                             && !s.replies.forwarded(false, target)
                             && (replacement.ttl().is_none() || timed)
                             && let Some(row) = previous
-                            && row.text != replacement.text()
                         {
-                            if !s.seen.contains(&flag) {
-                                s.seen.extend([flag, original(target, row.text)]);
-                            } else if !timed {
-                                s.changes.already_edited(target);
+                            if row.text != replacement.text() {
+                                if !s.seen.contains(&flag) {
+                                    s.seen.extend([flag, original(target, row.text)]);
+                                } else if !timed {
+                                    s.changes.already_edited(target);
+                                }
+                                if !timed {
+                                    s.changes.remember(false, target, row.text);
+                                }
+                                l.edit_received_text(target, replacement.text())?;
                             }
-                            if !timed {
-                                s.changes.remember(false, target, row.text);
-                            }
-                            l.edit_received_text(target, replacement.text())?;
+                            // 370 can replace MCLink with the exact same MCText.
+                            // Drop the card without inventing a text revision.
                             s.replies.remove_preview(false, target);
                         }
                         s.seen.push(event_marker);

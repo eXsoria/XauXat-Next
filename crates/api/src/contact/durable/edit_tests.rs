@@ -138,6 +138,18 @@ fn edits_commit_with_session_once_and_never_rewrite_local_rows() {
     assert_eq!(db.edit(rows[0].id, latest, "inválida"), Err(Failure::Stale));
     assert!(rows[1].state == Some(State::Queued) && rows[1].text == "local");
     assert!(rows[2].state.is_none() && rows[2].text == "seguinte");
+    let url = "https://example.org/noticias";
+    let link = json!({"event":"x.msg.new","msgId":URL_SAFE.encode([7;12]),"params":{
+        "content":{"type":"link","text":url,"preview":{"uri":url,"title":"Hoje","description":"","image":""}}
+    }});
+    db.receive(&seal(&mut peer, link.to_string().as_bytes()))
+        .unwrap();
+    assert!(db.history().unwrap()[3].preview.is_some());
+    db.receive(&packet(&mut peer, 8, Some(URL_SAFE.encode([7; 12])), url))
+        .unwrap();
+    let rows = db.history().unwrap();
+    assert!(rows[3].preview.is_none() && rows[3].text == url);
+    assert!(!rows[3].edited && rows[3].previous.is_empty());
     // Reusing the original ID with a different body remains a conflict,
     // even if the body happens to match a later edit.
     assert_eq!(
