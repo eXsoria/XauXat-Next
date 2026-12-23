@@ -48,6 +48,10 @@ impl Versions {
 pub(super) struct Changes(BTreeMap<(bool, [u8; 16]), Versions>);
 
 impl Changes {
+    pub(super) fn erase(&mut self, outgoing: bool, id: MessageId) {
+        self.0.remove(&(outgoing, id.0));
+    }
+
     pub(super) fn contains_previous(&self, quote: &chat::QuotedText) -> bool {
         self.0
             .get(&(quote.outgoing, quote.id.0))

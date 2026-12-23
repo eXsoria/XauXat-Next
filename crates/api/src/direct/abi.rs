@@ -139,6 +139,11 @@ enum Operation {
         expected: String,
         text: String,
     },
+    Erase {
+        id: String,
+        direction: Direction,
+        expected: String,
+    },
     React {
         id: String,
         direction: Direction,
@@ -200,6 +205,15 @@ pub unsafe extern "C" fn xau_v3_call(
             Operation::Edit { id, expected, text } => {
                 let id = target_id(id)?;
                 c.db(|t| t.edit(id, &expected, &text).map_err(store))?;
+            }
+            Operation::Erase {
+                id,
+                direction,
+                expected,
+            } => {
+                let id = target_id(id)?;
+                let outgoing = matches!(direction, Direction::Sent);
+                c.db(|t| t.erase(id, outgoing, &expected).map_err(store))?;
             }
             Operation::Snapshot => {
                 let bytes = Zeroizing::new(c.snapshot()?);
