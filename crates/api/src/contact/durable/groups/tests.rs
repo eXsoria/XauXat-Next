@@ -202,3 +202,156 @@ fn group_section_rejects_truncation_or_an_unbound_pending_invitation() {
     assert!(reader.is_empty());
     assert_eq!(restored.size(), bytes.len());
 }
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Other {
+    Text,
+    Profile,
+    Edit,
+    Delete,
+    Reaction,
+    UnsupportedTimer,
+}
+impl Other {
+    const ALL: [Self; 6] = [
+        Self::Text,
+        Self::Profile,
+        Self::Edit,
+        Self::Delete,
+        Self::Reaction,
+        Self::UnsupportedTimer,
+    ];
+    fn frame(self, peer: &mut crate::contact::Contact) -> Vec<u8> {
+        let target = URL_SAFE.encode([4; 12]);
+        let (tag, params) = match self {
+            Self::Text => return packet(peer, 3, None, "texto"),
+            Self::Edit => return packet(peer, 3, Some(target), "atualizado"),
+            Self::Delete => ("x.msg.del", json!({"msgId":target})),
+            Self::Reaction => (
+                "x.msg.react",
+                json!({"msgId":target,"add":true,"reaction":{"type":"emoji","emoji":"👍"}}),
+            ),
+            Self::Profile => ("x.info", json!({"profile":{"displayName":"Novo"}})),
+            Self::UnsupportedTimer => (
+                "x.msg.new",
+                json!({"content":{"type":"text","text":"expirado"},"ttl":0}),
+            ),
+        };
+        let body = json!({"event":tag,"msgId":URL_SAFE.encode([3;12]),"params":params});
+        seal(peer, &compressed_json(body.to_string().as_bytes()))
+    }
+}
+
+fn one_receipt(db: &mut Thread, peer: &mut crate::contact::Contact) {
+    let packet = db.next_packet().unwrap().unwrap();
+    assert!(
+        matches!(peer.receive(&packet).unwrap().content,agent::Content::Receipts(list) if list.len()==1)
+    );
+    db.accepted(&packet).unwrap();
+    assert!(db.next_packet().unwrap().is_none());
+}
+
+fn initial(dir: &Folder) -> (Thread, crate::contact::Contact) {
+    let (mut db, mut peer) = pair(dir, None);
+    let first = packet(&mut peer, 4, None, "original");
+    assert!(db.receive_with_routers(&first, &known()).unwrap());
+    one_receipt(&mut db, &mut peer);
+    (db, peer)
+}
+
+fn consume_conflict(
+    dir: &Folder,
+    mut db: Thread,
+    peer: &mut crate::contact::Contact,
+    conflict: &[u8],
+) -> Thread {
+    // Successful commit permits the broker ACK, but there is no new
+    // application receipt, even on redelivery after restarting.
+    assert!(db.receive_with_routers(conflict, &known()).unwrap());
+    drop(db);
+    let mut db = dir.reopen();
+    assert!(!db.receive_with_routers(conflict, &known()).unwrap());
+    assert!(db.next_packet().unwrap().is_none());
+    assert!(db.group_invitations(&known()).unwrap().is_empty());
+    let after = packet(peer, 99, None, "seguinte");
+    assert!(db.receive_with_routers(&after, &known()).unwrap());
+    one_receipt(&mut db, peer);
+    assert!(db.history().unwrap().last().unwrap().text == "seguinte");
+    db
+}
+
+#[test]
+fn declined_invitation_owns_its_event_id_across_direct_message_types_after_restart() {
+    for case in Other::ALL {
+        let dir = Folder::new();
+        let (mut db, mut peer) = initial(&dir);
+        let frame = seal(&mut peer, invitation(3).to_string().as_bytes());
+        assert!(db.receive_with_routers(&frame, &known()).unwrap());
+        one_receipt(&mut db, &mut peer);
+        let invite = db.group_invitations(&known()).unwrap().pop().unwrap();
+        db.decline_group_invitation(&invite).unwrap();
+        drop(db);
+        let conflict = case.frame(&mut peer);
+        let mut db = consume_conflict(&dir, dir.reopen(), &mut peer, &conflict);
+        let history = db.history_snapshot().unwrap();
+        assert_eq!(history.rows.len(), 2);
+        let row = &history.rows[0];
+        assert!(!row.marked_deleted && !row.edited && row.reactions.is_empty());
+        assert_eq!(row.text, "original");
+        assert!(history.name_changes.is_empty());
+        assert!(matches!(db.phase().unwrap(),super::super::Phase::Active {name} if name=="Ana"));
+    }
+}
+
+#[test]
+fn direct_events_prevent_a_conflicting_invitation_after_restart() {
+    for case in Other::ALL {
+        let dir = Folder::new();
+        let (mut db, mut peer) = initial(&dir);
+        let event = case.frame(&mut peer);
+        assert!(db.receive_with_routers(&event, &known()).unwrap());
+        if case == Other::Text {
+            one_receipt(&mut db, &mut peer);
+        }
+        drop(db);
+        let conflict = seal(&mut peer, invitation(3).to_string().as_bytes());
+        let mut db = consume_conflict(&dir, dir.reopen(), &mut peer, &conflict);
+        let history = db.history_snapshot().unwrap();
+        let row = &history.rows[0];
+        match case {
+            Other::Text => assert_eq!(history.rows[1].text, "texto"),
+            Other::Profile => assert_eq!(history.name_changes.len(), 1),
+            Other::Edit => assert!(row.edited && row.text == "atualizado"),
+            Other::Delete => assert!(row.marked_deleted),
+            Other::Reaction => assert_eq!(row.reactions.len(), 1),
+            Other::UnsupportedTimer => assert_eq!(history.rows.len(), 2),
+        }
+    }
+}
+
+#[test]
+fn the_peers_invitation_can_share_an_id_with_a_local_outgoing_text() {
+    let dir = Folder::new();
+    let (mut db, mut peer) = pair(&dir, None);
+    let local = db.enqueue("local").unwrap();
+    let packet = db.next_packet().unwrap().unwrap();
+    assert!(
+        matches!(peer.receive(&packet).unwrap().content,agent::Content::Text(t) if t.id()==local)
+    );
+    db.accepted(&packet).unwrap();
+    drop(db);
+    let mut db = dir.reopen();
+    let mut event = invitation(3);
+    event["msgId"] = json!(crate::chat::encode_id(local).unwrap());
+    let frame = seal(&mut peer, event.to_string().as_bytes());
+    assert!(db.receive_with_routers(&frame, &known()).unwrap());
+    one_receipt(&mut db, &mut peer);
+    assert_eq!(db.group_invitations(&known()).unwrap().len(), 1);
+    let rows = db.history().unwrap();
+    assert!(
+        rows.len() == 1
+            && rows[0].id == local
+            && rows[0].text == "local"
+            && rows[0].state.is_some()
+    );
+}

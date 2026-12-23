@@ -161,6 +161,9 @@ fn marker(domain: &[u8], id: MessageId, body: &str) -> [u8; 32] {
 fn edited(id: MessageId) -> [u8; 32] {
     marker(b"edited/v1/", id, "")
 }
+fn edit_event(id: MessageId) -> [u8; 32] {
+    marker(b"x.msg.update/v1/", id, "")
+}
 fn unsupported_duration(id: MessageId) -> [u8; 32] {
     marker(b"unsupported-duration/v1/", id, "")
 }
@@ -687,11 +690,16 @@ impl Thread {
                     // commit. Never claim delivery or accept a later retry
                     // of the event as non-expiring text.
                     let key = unsupported_duration(event);
-                    if !s.seen.contains(&key) && !l.incoming()?.contains(&event) {
+                    if !s.groups.claimed(event)
+                        && !s.seen.contains(&key)
+                        && !l.incoming()?.contains(&event)
+                    {
                         s.seen.push(key);
                     }
                 }
-                agent::Content::Text(t) if s.seen.contains(&unsupported_duration(t.id())) => {}
+                agent::Content::Text(t)
+                    if s.groups.claimed(t.id())
+                        || s.seen.contains(&unsupported_duration(t.id())) => {}
                 agent::Content::Text(t) => {
                     let erased = s.cleared.received(t.id())
                         || (l.incoming()?.contains(&t.id())
@@ -744,12 +752,12 @@ impl Thread {
                 agent::Content::Edit { event, replacement } => {
                     // Track the chat event as well as the exact packet. A peer
                     // retry in a new agent frame must not undo a later edit.
-                    let event_marker = marker(b"x.msg.update/v1/", event, "");
-                    if !s.seen.contains(&event_marker)
+                    let event_marker = edit_event(event);
+                    if !s.groups.claimed(event)
+                        && !s.seen.contains(&event_marker)
                         && !s.cleared.received(event)
                         && !s.seen.contains(&unsupported_duration(event))
                         && !l.incoming()?.contains(&event)
-                        && !s.marked(false, replacement.id())
                     {
                         let target = replacement.id();
                         let timed = s.timers.get(false, target).is_some();
@@ -757,7 +765,8 @@ impl Thread {
                         // An edit may repeat a TTL, but cannot create or
                         // reset one. Never copy timed bodies into versions.
                         let previous = l.history()?.find(|r| r.state.is_none() && r.id == target);
-                        if (replacement.ttl().is_none() || timed)
+                        if !s.marked(false, target)
+                            && (replacement.ttl().is_none() || timed)
                             && let Some(row) = previous
                             && row.text != replacement.text()
                         {
@@ -809,7 +818,8 @@ impl Thread {
                     // A retry in another envelope must not restore an old
                     // name or photo. The local alias and publication policy
                     // belong to this device and never come from the peer.
-                    if !s.profiles.contains(&event)
+                    if !s.groups.claimed(event)
+                        && !s.profiles.contains(&event)
                         && !s.cleared.received(event)
                         && !l.incoming()?.contains(&event)
                     {

@@ -44,6 +44,12 @@ struct Waiting {
 }
 
 impl Journal {
+    // Only the peer's event IDs are in this namespace. A declined or
+    // retired invitation still owns its ID after dropping the wire body.
+    pub(super) fn claimed(&self, event: MessageId) -> bool {
+        self.received.iter().any(|r| r.event == Some(event))
+    }
+
     pub(super) fn delivered(&mut self, reference: Reference) -> Option<MessageId> {
         let sent = self
             .sent
@@ -102,19 +108,18 @@ impl StateData {
         };
         let queue = d.ticket.parts().0;
         if let Some(id) = d.message
-            && (self.cleared.received(id)
+            && (self.groups.claimed(id)
+                || self.cleared.received(id)
                 || self.profiles.contains(&id)
                 || ledger.incoming()?.contains(&id)
+                || self.seen.contains(&super::edit_event(id))
+                || self.seen.contains(&super::deletions::delete_event(id))
+                || self.reactions.received_event(id)
                 || self.seen.contains(&unsupported_duration(id)))
         {
             return Ok(());
         }
-        if self
-            .groups
-            .received
-            .iter()
-            .any(|r| r.queue == queue || (d.message.is_some() && d.message == r.event))
-        {
+        if self.groups.received.iter().any(|r| r.queue == queue) {
             return Ok(());
         }
         if self.groups.received.len() >= delivery::LIMIT
