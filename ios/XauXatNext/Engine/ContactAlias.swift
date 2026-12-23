@@ -59,8 +59,8 @@ enum ContactAlias {
         }
     }
 
-    /// Keep a private draft only during this particular contact sheet.
-    /// A pristine field follows the live snapshot, including after a rename.
+    /// Owned by the authorized conversation. Only the open contact sheet
+    /// needs the draft. A pending ID and a generic error can outlive it.
     struct Editor {
         private var owner: ConversationBookmark?
         private var original: String?
@@ -70,12 +70,16 @@ enum ContactAlias {
         var saving: Bool { pending != nil }
 
         func text(in snapshot: PairedSnapshot, bookmark: ConversationBookmark) -> String {
-            owner === bookmark ? draft : snapshot.localAlias ?? ""
+            owner === bookmark && original != nil ? draft : snapshot.localAlias ?? ""
+        }
+
+        func warning(in bookmark: ConversationBookmark) -> String? {
+            owner === bookmark ? issue?.message : nil
         }
 
         mutating func type(_ text: String, in snapshot: PairedSnapshot, bookmark: ConversationBookmark) {
             guard !saving, snapshot.phase.hasHistory else { return }
-            if owner !== bookmark {
+            if owner !== bookmark || original == nil {
                 owner = bookmark
                 original = snapshot.localAlias ?? ""
             }
@@ -91,6 +95,7 @@ enum ContactAlias {
             }
             guard snapshot.phase.hasHistory, original.utf8.elementsEqual((snapshot.localAlias ?? "").utf8) else {
                 self = Editor()
+                owner = bookmark
                 issue = .changed
                 return nil
             }
@@ -111,6 +116,20 @@ enum ContactAlias {
             }
         }
 
+        /// A swipe can dismiss the sheet before the focus change arrives.
+        /// Prepare at most one write and drop both names immediately. Keep
+        /// the pending ID so a late failure still reaches the original chat.
+        mutating func dismiss(in snapshot: PairedSnapshot?, bookmark: ConversationBookmark) -> Change? {
+            guard owner === bookmark, let snapshot, snapshot.phase.hasHistory else {
+                self = Editor()
+                return nil
+            }
+            let change = issue == nil ? begin(in: snapshot, bookmark: bookmark) : nil
+            original = nil
+            draft = ""
+            return change
+        }
+
         mutating func finish(_ change: Change, failure: Issue?) {
             guard pending == change.id else { return }
             if failure == .unavailable {
@@ -118,6 +137,7 @@ enum ContactAlias {
             } else {
                 self = Editor()
             }
+            if failure == .changed { owner = change.bookmark }
             issue = failure
         }
     }

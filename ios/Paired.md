@@ -148,8 +148,9 @@ A operação `local_alias` compara o nome anterior byte a byte e grava a altera�
 Para validar as issues #13 e #18, usar contactos de ensaio.
 
 1. Sem rede, dar nomes locais diferentes a dois contactos com o mesmo nome de perfil. Confirmar a pesquisa nos dois separadores, o título, a reação e a ficha. Reiniciar e confirmar os nomes.
-2. Alterar o nome ou a fotografia no outro dispositivo. Confirmar a atualização na ficha e a manutenção da escolha local. Conferir que o interlocutor não recebe a alteração local.
+2. Alterar a fotografia no outro dispositivo. Confirmar a atualização na ficha e a manutenção do nome local. Conferir que o interlocutor não recebe a alteração local. O [motor desta etapa](https://github.com/eXsoria/XauXat-Next/pull/212) ainda conserva o nome recebido na apresentação inicial. A atualização posterior do nome remoto está por implementar.
 3. Repetir com uma conversa trancada e uma bloqueada. Confirmar que as prévias protegidas continuam ocultas. Verificar a listagem do arquivo apenas com autorização. Testar a remoção do nome e da conversa em separado.
+4. Alterar o nome e fechar a ficha por gesto antes de tocar em **Concluído**. Confirmar a gravação ao voltar à conversa. Repetir com um nome demasiado longo. A conversa original deve mostrar o aviso sem reproduzir o texto introduzido. Ao trancar ou sair da conversa, o aviso e a edição em memória devem desaparecer.
 
 Os [testes do nome local](HistoryTests/ContactAliasTests.swift) cobrem o contrato, a pesquisa, a validação de Unicode, alterações concorrentes e a privacidade da lista. Os [testes do campo](HistoryTests/ContactAliasFieldTests.swift) verificam a apresentação em ecrãs compactos e com texto grande.
 

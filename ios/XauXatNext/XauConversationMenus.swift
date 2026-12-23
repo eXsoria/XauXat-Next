@@ -68,6 +68,8 @@ struct XauConversationDetails: View {
     @ObservedObject var chat: PairedConversation
     let bookmark: ConversationBookmark
     let search: () -> Void
+    @Binding var alias: ContactAlias.Editor
+    let saveAlias: () -> Void
     @Environment(\.scenePhase) private var scene
     @Environment(\.colorScheme) private var scheme
     @Environment(\.dismiss) private var dismiss
@@ -76,7 +78,6 @@ struct XauConversationDetails: View {
     @State private var confirmation: ContactBlock?
     @State private var removal: DeleteChatPrompt?
     @State private var lockRequest: ConversationLock.Request?
-    @State private var alias = ContactAlias.Editor()
     @FocusState private var aliasFocused: Bool
     private var palette: XauXatPalette { XauXatPalette(scheme) }
 
@@ -103,11 +104,6 @@ struct XauConversationDetails: View {
         .onChange(of: aliasFocused) { if !$0, alias.issue == nil { saveAlias() } }
         .onChange(of: live != nil) { if !$0 { discardAlias() } }
         .onChange(of: ObjectIdentifier(bookmark)) { _ in discardAlias() }
-        .onDisappear {
-            // Interactive dismissal can precede the focus notification.
-            if alias.issue == nil { saveAlias() }
-            discardAlias()
-        }
     }
 
     private func details(name: String, image: CGImage?) -> some View {
@@ -119,6 +115,7 @@ struct XauConversationDetails: View {
                 .listRowSeparator(.hidden)
             XauContactAliasField(text: localName, focus: $aliasFocused, saving: alias.saving,
                                  issue: alias.issue, submit: saveAlias, discard: discardAlias)
+                .id(ObjectIdentifier(bookmark))
                 .padding(.bottom, 18)
                 .listRowBackground(Color.clear)
                 .listRowSeparator(.hidden)
@@ -158,14 +155,6 @@ struct XauConversationDetails: View {
             guard let snapshot = live else { return }
             alias.type(value, in: snapshot, bookmark: bookmark)
         })
-    }
-
-    private func saveAlias() {
-        guard let snapshot = live, let change = alias.begin(in: snapshot, bookmark: bookmark) else { return }
-        Task { @MainActor in
-            let failure = await chat.setContactAlias(change)
-            alias.finish(change, failure: failure)
-        }
     }
 
     private func discardAlias() {
