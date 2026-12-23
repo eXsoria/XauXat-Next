@@ -197,7 +197,8 @@ struct XauForwardPicker: View {
     private func ready(_ selected: Choice) -> Bool {
         guard !submitting, !directory.restoring, failure == nil else { return false }
         switch source {
-        case let .contact(chat, _): guard chat.canSelectMessage else { return false }
+        case let .contact(chat, selection):
+            guard sent < selection.messages.count, chat.canSelectMessage else { return false }
         case .group: guard !groups.busy else { return false }
         }
         switch selected {
@@ -228,7 +229,9 @@ struct XauForwardPicker: View {
                                 return
                             case .failed:
                                 if !Task.isCancelled, self.owner == owner {
-                                    failure = chat.notice ?? "O envio foi interrompido. Verifica a conversa de destino."
+                                    failure = sent > 0
+                                        ? "O reencaminhamento parou aqui. As mensagens anteriores já ficaram guardadas para envio. Verifica o destino antes de repetir as restantes."
+                                        : (chat.notice ?? "O envio foi interrompido. Verifica a conversa de destino.")
                                 }
                                 return
                             case .done: break

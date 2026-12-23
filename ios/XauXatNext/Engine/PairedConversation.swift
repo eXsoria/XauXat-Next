@@ -1000,7 +1000,7 @@ final class PairedConversation: NSObject, ObservableObject {
             if downloading {
                 if engine === origin, bookmark === session, foreground {
                     if (error as? PairedFailure) == .uncertain { fail(.uncertain) }
-                    else { notice = "Não foi possível descarregar o anexo. Nada foi enviado." }
+                    else { notice = "Não foi possível descarregar este anexo. O anexo não foi reencaminhado." }
                 }
                 return .failed
             }
