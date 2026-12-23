@@ -3,6 +3,33 @@ import XCTest
 @testable import XauXatNext
 
 final class GroupModelTests: XCTestCase {
+    func testLeavingAndClosingUseDistinctConfirmedActionsAndKeepOnlyCleanupActive() throws {
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        let subject = Data("""
+        {"id":"G","leave_action":"close","leave_token":"current","rows":[],
+        "members":[{"id":"A","role":"owner","phase":"local","is_me":true,"is_creator":true}]}
+        """.utf8)
+        let view = try decoder.decode(GroupResponse.History.self, from: subject)
+        let account = UUID(), session = UUID()
+        let command = try XCTUnwrap(view.departure(account: account, session: session))
+        XCTAssertNotEqual(command, view.departure(account: account, session: UUID()))
+        XCTAssertEqual(command.command.op, "group_leave")
+        XCTAssertEqual(command.command.action, "close")
+        XCTAssertEqual(command.command.expected, "current")
+        let payload = Data("""
+        {"groups":[
+          {"id":"A","phase":"leaving","can_post":false,"can_invite":false},
+          {"id":"B","phase":"closing","can_post":false,"can_invite":false},
+          {"id":"C","phase":"left","can_post":false,"can_invite":false,"cleanup_pending":true},
+          {"id":"D","phase":"deleted","can_post":false,"can_invite":false}
+        ]}
+        """.utf8)
+        let list = try decoder.decode(GroupResponse.List.self, from: payload).groups
+        XCTAssertEqual(list.filter(\.needsNetwork).map(\.id), ["A", "B", "C"])
+        XCTAssertTrue(list.allSatisfy { $0.departing && !$0.receivesMessages && !$0.writable && !$0.mayInvite })
+    }
+
     func testCatalogueAndContactUseSeparateRuntimeFields() throws {
         let uuid = try XCTUnwrap(UUID(uuidString: "00010203-0405-0607-0809-0A0B0C0D0E0F"))
         let id = GroupResponse.groupID(uuid)
