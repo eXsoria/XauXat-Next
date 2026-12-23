@@ -78,7 +78,7 @@ struct ClearConversationButton<Label: View>: View {
         Button(role: .destructive) {
             guard scene == .active, let snapshot = chat.messages(in: bookmark) else { return }
             selection = chat.clearRequest(in: bookmark)
-            explanation = snapshot.rows.isEmpty ? "A conversa já está vazia." : ConversationClear.unavailable
+            explanation = snapshot.isHistoryEmpty ? "A conversa já está vazia." : ConversationClear.unavailable
             confirm = true
         } label: { label() }
         .alert(selection == nil ? "Limpar conversa" : "Limpar conversa?", isPresented: $confirm) {
@@ -93,7 +93,7 @@ struct ClearConversationButton<Label: View>: View {
             }
         } message: {
             if selection != nil {
-                Text("Todas as mensagens, incluindo as que ainda não foram enviadas, serão apagadas apenas neste dispositivo. Esta ação é irreversível.")
+                Text("Todas as mensagens, incluindo as que ainda não foram enviadas, e os avisos de mudança de nome serão apagados apenas neste dispositivo. Esta ação é irreversível.")
             } else {
                 Text(verbatim: explanation)
             }

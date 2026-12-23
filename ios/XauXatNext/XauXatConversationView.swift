@@ -64,7 +64,8 @@ struct XauXatConversationView: View {
                         }
                         .font(.footnote).padding(10).background(.regularMaterial)
                     }
-                    ConversationHistory(chat: chat, bookmark: chat.bookmark, rows: snapshot.rows, query: query,
+                    ConversationHistory(chat: chat, bookmark: chat.bookmark, rows: snapshot.rows,
+                                        nameChanges: snapshot.nameChanges, query: query,
                                         composing: composing, reading: reading, dismissKeyboard: dismissKeyboard,
                                         closeSearch: clearSearch, unavailable: notImplemented)
                         .id(ObjectIdentifier(chat.bookmark))
@@ -475,6 +476,7 @@ private struct ConversationHistory: View {
     @ObservedObject var chat: PairedConversation
     let bookmark: ConversationBookmark
     let rows: [XauHistory.Message]
+    let nameChanges: [ContactNameChange]
     let query: String
     let composing: Bool
     let reading: Bool
@@ -487,7 +489,7 @@ private struct ConversationHistory: View {
         // Cancelling search keeps the original scroll view, including the
         // offset inside a long bubble. Only an explicit result tap reopens it.
         ZStack {
-            ConversationTimeline(rows: rows, query: "", composing: composing,
+            ConversationTimeline(rows: rows, nameChanges: nameChanges, query: "", composing: composing,
                                  covered: !query.isEmpty, dismissKeyboard: dismissKeyboard,
                                  tail: reading ? chat.unreadTail : nil, bookmark: bookmark,
                                  unread: chat.unreadCount, openQuote: openQuote, unavailable: unavailable)
@@ -524,7 +526,8 @@ private struct ConversationHistory: View {
 
 private struct ConversationTimeline: View {
     let tail: ConversationReadMarker.Tail?
-    let matches: [XauHistory.Message]
+    let entries: ConversationEntry.History
+    private var lastMessage: XauHistory.Message? { entries.rows.last }
     let query: String
     let composing: Bool
     let covered: Bool
@@ -536,18 +539,19 @@ private struct ConversationTimeline: View {
     let unavailable: () -> Void
     @Namespace private var viewport
     @State private var window: ConversationWindow
-    @State private var opening: XauHistory.Message.RowID?
-    @State private var restoreTop: XauHistory.Message.RowID?
+    @State private var opening: ConversationEntry.ID?
+    @State private var restoreTop: ConversationEntry.ID?
 
-    init(rows: [XauHistory.Message], query: String, composing: Bool, covered: Bool,
+    init(rows: [XauHistory.Message], nameChanges: [ContactNameChange] = [],
+         query: String, composing: Bool, covered: Bool,
          dismissKeyboard: @escaping () -> Void, tail: ConversationReadMarker.Tail? = nil,
          bookmark: ConversationBookmark? = nil, unread: Int = 0,
          openResult: ((XauHistory.Message.RowID) -> Void)? = nil,
          openQuote: @escaping (XauHistory.Message.RowID, XauHistory.Message.RowID) -> Void,
          unavailable: @escaping () -> Void) {
         self.tail = tail
-        let matches = ConversationWindow.matches(rows, query: query)
-        self.matches = matches
+        let entries = ConversationEntry.ordered(rows, changes: nameChanges, query: query)
+        self.entries = entries
         self.query = query
         self.composing = composing
         self.covered = covered
@@ -557,41 +561,38 @@ private struct ConversationTimeline: View {
         self.openResult = openResult
         self.openQuote = openQuote
         self.unavailable = unavailable
-        let index = bookmark?.opening(in: matches, unread: unread)
-        _opening = State(initialValue: index.map { matches[$0].rowID })
-        _window = State(initialValue: ConversationWindow(count: matches.count, openingAt: index))
+        let index = bookmark?.opening(entries: entries, unread: unread)
+        _opening = State(initialValue: index.map { entries[$0].id })
+        _window = State(initialValue: ConversationWindow(count: entries.count, openingAt: index))
     }
 
     var body: some View {
-        let visible = bookmark?.visible(in: matches, window: window) ?? window.rows(in: matches)
+        let visible = bookmark?.visible(entries: entries, window: window) ?? window.rows(in: entries)
         return GeometryReader { area in
             ScrollViewReader { reader in
                 ScrollView {
                     LazyVStack(spacing: 8) {
                         if let first = visible.first, visible.startIndex > 0 {
                             Button("Mensagens anteriores") {
-                                restoreTop = first.rowID
+                                restoreTop = first.id
                                 window.showEarlier(before: visible.startIndex)
                             }
                             .font(.callout).padding(10).background(.thinMaterial, in: Capsule())
                             .accessibilityIdentifier("message.earlier")
                         }
-                        if matches.isEmpty {
+                        if entries.isEmpty {
                             Text(query.isEmpty ? "Sem mensagens" : "Sem resultados")
                                 .font(.callout)
                                 .padding(.horizontal, 12).padding(.vertical, 6)
                                 .background(.thinMaterial, in: Capsule())
                         }
-                        ForEach(visible, id: \.rowID) { message in
-                            row(message, height: area.size.height)
-                        }
-                        // Use the laid-out end of the last row, not the
-                        // auto-scroll flag or the search result list.
+                        ForEach(visible) { entry in timelineRow(entry, height: area.size.height) }
+                        // Following the timeline includes trailing notices.
+                        // The read marker follows the last text row instead.
                         Color.clear.frame(height: 1).id("end")
                             .background(GeometryReader { marker in
                                 let end = marker.frame(in: .named(viewport)).maxY
                                 Color.clear
-                                    .preference(key: VisibleReadTail.self, value: tail?.visible(end: end, height: area.size.height))
                                     .preference(key: Position.self, value: ConversationViewport(end: end, height: area.size.height))
                             })
                     }
@@ -604,10 +605,10 @@ private struct ConversationTimeline: View {
                 .coordinateSpace(name: viewport)
                 .onPreferenceChange(Position.self) { position in
                     window.setAtEnd(position.atEnd, covered: covered)
-                    bookmark?.record(position.first, atEnd: position.atEnd, covered: covered)
+                    bookmark?.record(entry: position.firstEntry, atEnd: position.atEnd, covered: covered)
                 }
                 .onAppear {
-                    if let opening, matches.contains(where: { $0.rowID == opening }) {
+                    if let opening, entries.contains(where: { $0.id == opening }) {
                         reader.scrollTo(opening, anchor: .top)
                         self.opening = nil
                     } else if window.followsTail(covered: covered) {
@@ -619,7 +620,7 @@ private struct ConversationTimeline: View {
                 }
                 .onChange(of: query) { _ in
                     restoreTop = nil
-                    window.jumpToLatest(count: matches.count)
+                    window.jumpToLatest(count: entries.count)
                     reader.scrollTo("end", anchor: .bottom)
                 }
                 .onChange(of: window.lowerBound) { _ in
@@ -630,10 +631,10 @@ private struct ConversationTimeline: View {
                         reader.scrollTo("end", anchor: .bottom)
                     }
                 }
-                .onChange(of: matches.last?.rowID) { _ in
+                .onChange(of: entries.last?.id) { _ in
                     if window.followsTail(covered: covered) { reader.scrollTo("end", anchor: .bottom) }
                 }
-                .onChange(of: matches.last?.reactions) { _ in
+                .onChange(of: lastMessage?.reactions) { _ in
                     if window.followsTail(covered: covered) { reader.scrollTo("end", anchor: .bottom) }
                 }
                 .onChange(of: area.size.height) { _ in
@@ -643,7 +644,7 @@ private struct ConversationTimeline: View {
                     if !window.following {
                         Button {
                             restoreTop = nil
-                            window.jumpToLatest(count: matches.count)
+                            window.jumpToLatest(count: entries.count)
                             reader.scrollTo("end", anchor: .bottom)
                         } label: {
                             Image(systemName: "arrow.down")
@@ -675,15 +676,33 @@ private struct ConversationTimeline: View {
         }
     }
 
+    private func position(_ id: ConversationEntry.ID, frame: CGRect, height: CGFloat) -> some View {
+        Color.clear
+            .preference(key: Position.self, value: ConversationViewport(
+                entry: id, minY: frame.minY, maxY: frame.maxY, height: height))
+            .preference(key: VisibleReadTail.self, value: id.visibleTail(
+                tail, last: lastMessage?.rowID, end: frame.maxY, height: height))
+    }
+
+    @ViewBuilder private func timelineRow(_ entry: ConversationEntry, height: CGFloat) -> some View {
+        switch entry {
+        case .text(let message):
+            row(message, height: height)
+        case .rename(let change):
+            XauContactNameChange(change: change)
+                .background(GeometryReader { proxy in
+                    position(entry.id, frame: proxy.frame(in: .named(viewport)), height: height)
+                })
+        }
+    }
+
     @ViewBuilder private func row(_ message: XauHistory.Message, height: CGFloat) -> some View {
         if openResult != nil {
             if message.timed == nil { bubble(message, height: height) }
         } else {
             bubble(message, height: height)
                 .background(GeometryReader { proxy in
-                    let frame = proxy.frame(in: .named(viewport))
-                    Color.clear.preference(key: Position.self, value: ConversationViewport(
-                        row: message.rowID, minY: frame.minY, maxY: frame.maxY, height: height))
+                    position(.text(message.rowID), frame: proxy.frame(in: .named(viewport)), height: height)
                 })
         }
     }

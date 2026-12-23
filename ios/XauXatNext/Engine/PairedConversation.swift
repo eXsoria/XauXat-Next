@@ -1275,7 +1275,8 @@ final class PairedConversation: NSObject, ObservableObject {
             requestFlush = false
             profileNeedsSync = false
         } else if let previous = content, result.phase.hasHistory {
-            bookmark.reconcile(from: previous.rows, to: result.rows)
+            bookmark.reconcile(from: previous.rows, to: result.rows,
+                               oldChanges: previous.nameChanges, changes: result.nameChanges)
             context.reconcile(in: result.rows)
         }
         let justDeleted = result.contactDeleted && snapshot?.contactDeleted != true
