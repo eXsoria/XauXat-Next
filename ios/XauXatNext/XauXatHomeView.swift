@@ -412,7 +412,8 @@ private struct XauThreadList: View {
                 let id = chat.subscriptionID
                 let label = XauXatChatRow(localNumber: chat.localNumber, snapshot: thread,
                                           unread: page == .chats ? chat.unreadCount : 0,
-                                          contactStyle: page == .contacts, locked: chat.isConversationLocked)
+                                          contactStyle: page == .contacts, locked: chat.isConversationLocked,
+                                          muted: chat.mute == .muted)
                 if selection != nil && chat.isConversationLocked {
                     label.disabled(true)
                 } else if let selected = selection {
