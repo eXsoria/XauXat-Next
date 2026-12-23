@@ -112,6 +112,8 @@ impl<P: HistoryPeer> StateData<P> {
                 | Pending::Delete(target)
                 | Pending::FilePart(target) => target == id,
                 Pending::Reaction(..) | Pending::Invitation(_) | Pending::Control => false,
+                #[cfg(feature = "direct")]
+                Pending::Queue(_) => false,
             })
         {
             Clock::PendingSend

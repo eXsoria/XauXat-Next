@@ -278,6 +278,11 @@ impl Recipient {
         self.peer.is_some()
     }
 
+    /// Compare the authenticated QKEY against the restored binding.
+    pub fn bound_to(&self, peer: &PublicKeyDer) -> bool {
+        self.peer.as_ref() == Some(peer)
+    }
+
     /// Address reference for authenticated agent controls only. Never expose
     /// this identifier through the connection details or application logs.
     pub fn sender_id(&self) -> [u8; 24] {
