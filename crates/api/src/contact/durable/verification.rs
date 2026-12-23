@@ -30,6 +30,21 @@ fn code(bytes: [u8; 32]) -> Zeroizing<String> {
 }
 
 impl Thread {
+    /// Only fully restored, active sessions have negotiated both directions.
+    /// Verification has already been checked against this peer on restore.
+    #[cfg(feature = "direct")]
+    pub(crate) fn session_info(&mut self) -> Result<(u16, bool, bool, bool)> {
+        self.transaction(false, |s, _| {
+            let contact = &s.active()?.peer;
+            Ok((
+                contact.wire.version(),
+                contact.session.established_hybrid(),
+                s.verified.is_some(),
+                s.confirmation.is_some(),
+            ))
+        })
+    }
+
     /// Read only for the explicit comparison screen, including offline.
     pub fn security_code(&mut self) -> Result<Zeroizing<String>> {
         self.transaction(false, |s, _| {

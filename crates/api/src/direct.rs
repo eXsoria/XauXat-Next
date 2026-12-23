@@ -33,6 +33,7 @@ use zeroize::Zeroizing;
 mod abi;
 mod address;
 mod attachment;
+mod connection;
 mod groups;
 mod journal;
 mod notifications;
@@ -419,6 +420,7 @@ struct Client {
     cache_dirty: AtomicBool,
     send: Mutex<()>,
     polling: Mutex<()>,
+    subscribed: AtomicBool,
     inbox: Mutex<Subscription>,
 }
 impl Client {
@@ -442,6 +444,7 @@ impl Client {
     fn route(&self, path: i64, port: i64) -> Result<()> {
         let mut g = self.gate.lock().map_err(|_| OFFLINE)?;
         g.invalidate();
+        self.subscribed.store(false, Ordering::Release);
         self.live()?;
         if path == 0 {
             g.suspend();
@@ -953,6 +956,7 @@ impl Client {
             *tokens = HistoryTokens::default();
             self.cache_dirty.store(true, Ordering::Release);
             slot.cancelled = true;
+            self.subscribed.store(false, Ordering::Release);
             slot.cached = None;
         }
         result.map_err(store)
@@ -999,6 +1003,7 @@ impl Client {
         let mut inbox = if let Some(i) = cached.filter(|i| !i.route_revoked()) {
             i
         } else {
+            self.subscribed.store(false, Ordering::Release);
             let data = self.db(|t| {
                 let (phase, _, _, _, expires_at) = t.snapshot_profile().map_err(store)?;
                 if invitation_expired(expires_at)
@@ -1047,6 +1052,15 @@ impl Client {
             failure = saved.err();
             failure.is_none()
         });
+        {
+            // Serialize publication with route replacement. A late reply on
+            // an old socket cannot mark a new Tor listener subscribed.
+            let _gate = self.gate.lock().map_err(|_| OFFLINE)?;
+            self.subscribed.store(
+                result.is_ok() && failure.is_none() && inbox.subscribed(),
+                Ordering::Release,
+            );
+        }
         let mut slot = self.inbox.lock().map_err(|_| REOPEN)?;
         if slot.cancelled {
             return Err(REJECTED);
@@ -1301,6 +1315,7 @@ fn legacy_short_alias_requires_the_reviewed_onion_pin_and_port() {
         io: Mutex::default(),
         send: Mutex::new(()),
         polling: Mutex::new(()),
+        subscribed: AtomicBool::new(false),
         inbox: Mutex::default(),
         closed: AtomicBool::new(false),
     };

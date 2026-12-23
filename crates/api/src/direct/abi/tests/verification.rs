@@ -8,6 +8,77 @@ fn read_code(h: i64) -> String {
 }
 
 #[test]
+fn connection_info_identifies_only_approved_servers_and_separates_local_status() {
+    let (_handles, a, _b, h, k) = pair();
+    let mut recipient = Zeroizing::new(b"XQR1".to_vec());
+    recipient.extend([1; 32]);
+    recipient.extend([2; 24]);
+    recipient.extend([3; 24]);
+    recipient.extend([4; 32]);
+    recipient.extend([5; 32]);
+    recipient.extend([6; 32]);
+    recipient.push(1);
+    recipient.extend(queue(7).recipient_spki);
+    let mut q = queue(8);
+    q.router.fingerprint = [2; 32];
+    q.router.onion = "b".repeat(56) + ".onion";
+    let mut credentials = Credentials {
+        local: [1; 32],
+        quota: None,
+        recipient,
+        sender: Some(Destination {
+            pin: [2; 32],
+            secured: true,
+            keys: Sender::new(&q).unwrap(),
+        }),
+    };
+    let install = |h, c: &Credentials| {
+        client(h)
+            .unwrap()
+            .db(|t| t.set_credentials(&c.encode()?).map_err(store))
+            .unwrap()
+    };
+    install(h, &credentials);
+    let info = |h| {
+        let mut bytes = [0; 2048];
+        let n = call(h, json!({"op":"connection_info"}), &mut bytes);
+        assert!(n > 0, "{n}");
+        serde_json::from_slice::<serde_json::Value>(&bytes[..n as usize]).unwrap()
+    };
+    let expected = json!({
+        "agent_version":8,"pq_enabled":true,"verified":false,"confirmation_pending":false,
+        "tor_ready":false, "subscribed":false, "receiving":[queue(7).router.onion],
+        "sending":[q.router.onion], "switch_state":"idle","can_switch":false,"can_abort":false
+    });
+    assert!(info(h) == expected);
+    assert_eq!(
+        call(h, json!({"op":"verify","code":read_code(k)}), &mut []),
+        0
+    );
+    assert_eq!(xau_v3_route(h, 1, 9050), 0);
+    assert_eq!(info(h)["tor_ready"], true);
+    assert_eq!(info(h)["subscribed"], false);
+    // Simulate the cached result of a successful SUB. Replacing the epoch
+    // must revoke it even if the SOCKS port happens to remain the same.
+    client(h).unwrap().subscribed.store(true, Ordering::Release);
+    assert_eq!(info(h)["subscribed"], true);
+    assert_eq!(xau_v3_route(h, 2, 9050), 0);
+    assert_eq!(info(h)["subscribed"], false);
+    assert_eq!(xau_v3_close(h), 0);
+    let h = a.open(1, &config());
+    assert_eq!(info(h)["verified"], true);
+    assert_eq!(info(h)["tor_ready"], false);
+    credentials.sender.as_mut().unwrap().pin = [1; 32];
+    install(h, &credentials);
+    assert_eq!(
+        call(h, json!({"op":"connection_info"}), &mut [0; 2048]),
+        REJECTED
+    );
+    assert_eq!(xau_v3_close(h), 0);
+    assert_eq!(xau_v3_close(k), 0);
+}
+
+#[test]
 fn connection_comparison_is_local_durable_and_bound_to_the_actual_peer() {
     let (_handles, a, _b, h, k) = pair();
     let peer = read_code(k);

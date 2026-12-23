@@ -26,6 +26,10 @@ pub struct Sender {
     shared: Secret,
 }
 impl Sender {
+    pub fn belongs_to(&self, router: &super::Router) -> bool {
+        self.fingerprint == router.fingerprint
+    }
+
     /// Check the authenticated destination stored with these signing keys.
     /// The caller still verifies the current operator's onion and port.
     pub fn matches_queue(&self, queue: &Queue) -> bool {
