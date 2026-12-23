@@ -3,6 +3,37 @@ import XCTest
 @testable import XauXatNext
 
 final class GroupModelTests: XCTestCase {
+    func testClassicCreationIsExplicitAndInvitationCannotChangeRoomMode() throws {
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        let normal = try GroupCommand.create(id: "g", title: "Grupo", as: "Eva")
+        let compatible = try GroupCommand.create(id: "g", title: "Grupo", as: "Eva", classic: true)
+        func payload(_ command: GroupCommand) throws -> [String: Any] {
+            try XCTUnwrap(try JSONSerialization.jsonObject(with: JSONEncoder().encode(command)) as? [String: Any])
+        }
+        XCTAssertNil(try payload(normal)["classic"])
+        XCTAssertEqual(try payload(compatible)["classic"] as? Bool, true)
+        XCTAssertEqual(try payload(compatible)["owner_name"] as? String, "Eva")
+        XCTAssertThrowsError(try GroupCommand.create(id: "g", title: "Grupo", as: nil, classic: true))
+        var room = try decoder.decode(GroupResponse.Room.self, from: Data(
+            #"{"id":"g","name":"Grupo","role":"owner","phase":"ready","can_post":false,"can_invite":true,"classic":true}"#.utf8))
+        XCTAssertTrue(room.mayInvite)
+        XCTAssertFalse(room.hasBatch)
+        let account = UUID(), session = UUID()
+        func invite(_ role: GroupResponse.InviteRole, expires: Int64? = nil) throws -> GroupCommand {
+            let choice = GroupInvitation.Selection(account: account, session: session, room: "g",
+                                                    title: "Grupo", role: role, pending: nil,
+                                                    expiresAt: expires, classic: true)
+            return try choice.command(owner: account, ticket: session, current: room, members: [])
+        }
+        XCTAssertEqual(try invite(.member).op, "group_invite")
+        XCTAssertEqual(try invite(.observer).role, "observer")
+        XCTAssertThrowsError(try invite(.owner))
+        XCTAssertThrowsError(try invite(.member, expires: Int64(Date().timeIntervalSince1970) + 3600))
+        room.classic = nil
+        XCTAssertThrowsError(try invite(.member))
+    }
+
     func testClassicInvitationRequiresAnExplicitChoiceOnEveryJoin() throws {
         let decoder = JSONDecoder()
         decoder.keyDecodingStrategy = .convertFromSnakeCase
