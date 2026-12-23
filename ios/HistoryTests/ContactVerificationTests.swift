@@ -73,6 +73,47 @@ final class ContactVerificationTests: XCTestCase {
         XCTAssertNil(protection.content(hidden))
     }
 
+    @MainActor func testIncomingPollSupersedesFirstReadButDoesNotRepeatTheWrite() async throws {
+        for initial in [false, true] {
+            let action: ContactVerification.Action = initial ? .remove : .compared
+            var current = try snapshot(initial)
+            var reads = 0
+            try await ContactVerification.afterCommit(action, reload: {
+                reads += 1
+                if reads == 1 { return nil }
+                current = try self.snapshot(!initial)
+                return current
+            }, current: { current })
+            XCTAssertEqual(reads, 2)
+            XCTAssertEqual(current.verified, !initial)
+
+            // A newer refresh can also finish before the first one resumes.
+            reads = 0
+            try await ContactVerification.afterCommit(action, reload: {
+                reads += 1
+                return nil
+            }, current: { current })
+            XCTAssertEqual(reads, 1)
+        }
+    }
+
+    @MainActor func testDoNotRetryAClosedSessionOrADefinitiveMismatch() async throws {
+        let unchanged = try snapshot(false)
+        for closed in [true, false] {
+            var reads = 0
+            do {
+                try await ContactVerification.afterCommit(.compared, reload: {
+                    reads += 1
+                    return closed ? nil : unchanged
+                }, current: { closed ? nil : unchanged })
+                XCTFail("Unconfirmed mark")
+            } catch {
+                XCTAssertEqual(error as? ContactVerification.Issue, closed ? .closed : .unavailable)
+            }
+            XCTAssertEqual(reads, 1)
+        }
+    }
+
     func testReadRejectsMalformedOrIncompleteEngineOutput() {
         for value in ["", " 12", "1234 5", "123456", "12345  67", "12345 ", "12345\n67", "01234 5",
                       "12345 ٦", "12345 67\u{0}", String(repeating: "12345 ", count: 16)] {

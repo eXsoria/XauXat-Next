@@ -523,14 +523,18 @@ final class PairedConversation: NSObject, ObservableObject {
         // Never set the badge speculatively, including if the sheet closes
         // after committing but before we can read the new checkpoint.
         guard self.engine === engine, foreground else { throw ContactVerification.Issue.closed }
-        do { try await refresh(engine) }
-        catch {
+        do {
+            try await ContactVerification.afterCommit(action, reload: {
+                try await self.refresh(engine)
+            }, current: {
+                self.engine === engine ? self.verificationView(in: session) : nil
+            })
+        } catch let issue as ContactVerification.Issue {
+            throw issue
+        } catch {
             if self.engine === engine { fail(.uncertain) }
             throw ContactVerification.Issue.closed
         }
-        guard !Task.isCancelled, self.engine === engine, let view = verificationView(in: session)
-        else { throw ContactVerification.Issue.closed }
-        guard view.verified == action.verifying else { throw ContactVerification.Issue.unavailable }
     }
 
     func clearRequest(in session: ConversationBookmark,

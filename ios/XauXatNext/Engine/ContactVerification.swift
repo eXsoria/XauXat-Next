@@ -43,6 +43,24 @@ struct ContactVerification: Sendable, Equatable {
         case mismatch, unavailable, closed
     }
 
+    /// A concurrent incoming-message poll supersedes an older read. Its
+    /// result may still be queued. Only repeat the read, never the command.
+    @MainActor static func afterCommit(_ action: Action,
+                                       reload: () async throws -> PairedSnapshot?,
+                                       current: () -> PairedSnapshot?) async throws {
+        while true {
+            let applied = try await reload()
+            guard !Task.isCancelled, let view = current(), view.phase == .active else {
+                throw Issue.closed
+            }
+            if view.verified == action.verifying { return }
+            guard applied == nil else { throw Issue.unavailable }
+            // A nil result is transient only in the same live session.
+            await Task.yield()
+            guard !Task.isCancelled, current()?.phase == .active else { throw Issue.closed }
+        }
+    }
+
     func request(_ action: Action, snapshot: PairedSnapshot?) throws -> [String: String] {
         guard let snapshot, snapshot.phase == .active, snapshot.verified != action.verifying else {
             throw Issue.closed
