@@ -2,11 +2,13 @@
 //! Keep the approved profile until the requester confirms the reply. Never
 //! use a different local profile, even after reopening or switching modes.
 use super::*;
+use crate::contact::Wire;
 
 const ADDRESS_LIMIT: usize = 16384;
 const PROFILE_LIMIT: usize = 10968;
 
 pub(super) struct Request {
+    pub(super) wire: Wire,
     pub(super) invite: Invite,
     pub(super) profile: Secret,
     pub(super) pending: Option<Submission>,
@@ -35,7 +37,7 @@ impl Request {
         Ok(())
     }
 
-    pub(super) fn read(d: &mut &[u8]) -> Result<Self> {
+    pub(super) fn read(d: &mut &[u8], wire: Wire) -> Result<Self> {
         let offer = Offer::restore(d).map_err(|_| Failure::Invalid)?;
         let profile = read_profile(d)?;
         let pending = match take::<1>(d)? {
@@ -43,7 +45,10 @@ impl Request {
             [1] => {
                 let link = Zeroizing::new(string(d, ADDRESS_LIMIT)?);
                 let packet = Zeroizing::new(blob(d, JOIN_SIZE)?.to_vec());
-                if link.is_empty() || !matches!(packet.as_slice(), [0, 7 | 8, b'I', ..]) {
+                if link.is_empty()
+                    || !packet.starts_with(&wire.version().to_be_bytes())
+                    || packet.get(2) != Some(&b'I')
+                {
                     return Err(Failure::Invalid);
                 }
                 Some(Submission { link, packet })
@@ -51,6 +56,7 @@ impl Request {
             _ => return Err(Failure::Invalid),
         };
         Ok(Self {
+            wire,
             invite: Invite(Some(offer)),
             profile,
             pending,
@@ -78,8 +84,13 @@ impl Thread {
         use base64::{Engine, engine::general_purpose::URL_SAFE};
         let address = xauxat_domain::invitation::parse_contact(request.link, request.known)
             .map_err(|_| Failure::Rejected)?;
-        let (invite, link) =
-            Invite::create(request.reply, request.known).map_err(|_| Failure::Rejected)?;
+        let wire = match address.agent_version() {
+            7 => Wire::V7,
+            8 => Wire::V8,
+            _ => return Err(Failure::Rejected),
+        };
+        let (invite, link) = Invite::create_wire(request.reply, request.known, wire)
+            .map_err(|_| Failure::Rejected)?;
         let link = Zeroizing::new(link);
         let profile = Zeroizing::new(
             photo
@@ -112,6 +123,7 @@ impl Thread {
         });
         let stored = Stored {
             stage: Stage::Request(Box::new(Request {
+                wire,
                 invite,
                 profile,
                 pending,

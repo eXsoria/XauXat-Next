@@ -422,7 +422,7 @@ impl Thread {
                     Err(_) if invite.0.is_none() => Stage::Invalidated,
                     Err(_) => return Err(Failure::Rejected),
                 },
-                Stage::Request(r) => match r.invite.receive(packet, known) {
+                Stage::Request(r) => match r.invite.receive_wire(packet, known, r.wire) {
                     // This reply proves the return link arrived even if the
                     // public queue's OK was lost. Drop the pending request.
                     Ok(accepted) => {
@@ -841,12 +841,18 @@ impl Stored {
                 write_queue(&mut out, target)?;
             }
             Stage::Request(r) => {
-                out.push(b'Q');
+                out.push(match r.wire {
+                    crate::contact::Wire::V7 => b'q',
+                    crate::contact::Wire::V8 => b'Q',
+                });
                 r.save(&mut out)?;
             }
             Stage::Consent(accepted, approved) => {
                 if let Some(body) = approved {
-                    out.push(b'P');
+                    out.push(match accepted.wire {
+                        crate::contact::Wire::V7 => b'p',
+                        crate::contact::Wire::V8 => b'P',
+                    });
                     put(&mut out, body)?;
                 } else {
                     out.push(b'C');
@@ -987,11 +993,16 @@ impl Stored {
                     target,
                 )
             }
-            [b'Q'] if packet.is_empty() && received.is_none() => {
-                Stage::Request(Box::new(address::Request::read(&mut d)?))
+            [tag @ (b'Q' | b'q')] if packet.is_empty() && received.is_none() => {
+                let wire = if tag == b'q' {
+                    crate::contact::Wire::V7
+                } else {
+                    crate::contact::Wire::V8
+                };
+                Stage::Request(Box::new(address::Request::read(&mut d, wire)?))
             }
-            [tag @ (b'C' | b'P')] if packet.is_empty() && received.is_some() => {
-                let approved = (tag == b'P')
+            [tag @ (b'C' | b'P' | b'p')] if packet.is_empty() && received.is_some() => {
+                let approved = (tag != b'C')
                     .then(|| address::read_profile(&mut d))
                     .transpose()?;
                 let session = Session::restore(&mut d).map_err(|_| Failure::Invalid)?;
@@ -1002,6 +1013,11 @@ impl Stored {
                 let (profile, _) = read_profile(&mut d, 0, name)?;
                 Stage::Consent(
                     Box::new(Accepted {
+                        wire: if tag == b'p' {
+                            crate::contact::Wire::V7
+                        } else {
+                            crate::contact::Wire::V8
+                        },
                         session: Some(session),
                         received,
                         queue,
@@ -1010,13 +1026,15 @@ impl Stored {
                     approved,
                 )
             }
-            [b'A']
-                if packet.is_empty()
-                    || (received.is_some()
-                        && packet.len() == REPLY_SIZE
-                        && packet.starts_with(crate::contact::CONFIRM)) =>
-            {
+            [b'A'] => {
                 let data = StateData::read(d)?;
+                if !packet.is_empty()
+                    && (received.is_none()
+                        || packet.len() != REPLY_SIZE
+                        || !packet.starts_with(data.peer.wire.confirm()))
+                {
+                    return Err(Failure::Invalid);
+                }
                 d = &[];
                 Stage::Active(Box::new(data))
             }

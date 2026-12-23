@@ -11,7 +11,8 @@ fn public_contact_request_preserves_consent_and_private_return_across_restart() 
         URL_SAFE.encode(q.sender_id),
         URL_SAFE.encode(q.recipient_spki)
     );
-    for accepted in [None, Some(false), Some(true)] {
+    for (accepted, version) in [(None, 7u8), (Some(false), 7), (Some(true), 8)] {
+        let link = link.replace("v=1-8", &format!("v=1-{version}"));
         let f = Folder::new();
         let h = f.open(2, &config());
         let c = client(h).unwrap();
@@ -40,7 +41,7 @@ fn public_contact_request_preserves_consent_and_private_return_across_restart() 
         )
         .unwrap();
         let (_, packet) = t.pending_contact().unwrap().unwrap();
-        assert_eq!(&packet[..3], b"\0\x08I");
+        assert_eq!(&packet[..3], &[0, version, b'I']);
         let length = usize::from(u16::from_be_bytes(packet[3..5].try_into().unwrap()));
         let (reply, body) = packet[5..].split_at(length);
         let info: Value = serde_json::from_slice(body).unwrap();
@@ -61,6 +62,7 @@ fn public_contact_request_preserves_consent_and_private_return_across_restart() 
         )
         .unwrap();
         drop(t);
+        assert_eq!(&join[..4], &[0, version, b'C', b'1']);
         delete_contact::install(h, 1);
         assert_eq!(xau_v3_close(h), 0);
         let h = f.open(2, &config());
@@ -92,6 +94,12 @@ fn public_contact_request_preserves_consent_and_private_return_across_restart() 
             }
             // Even when SEND's response was lost, the reply wins.
             let cred = t.credentials().unwrap();
+            let mut other_version = join.clone();
+            other_version[1] = if version == 8 { 7 } else { 8 };
+            assert!(
+                t.receive_confirmation(&other_version, &known, &cred)
+                    .is_err()
+            );
             t.receive_confirmation(&join, &known, &cred).unwrap();
             assert!(t.pending_contact().unwrap().is_none());
             assert!(t.contact_accepted(&packet).is_err());
@@ -122,6 +130,7 @@ fn public_contact_request_preserves_consent_and_private_return_across_restart() 
             })
             .unwrap()
             .unwrap();
+        assert_eq!(&final_packet[..4], &[0, version, b'C', b'0']);
         let mut peer = peer.finish(&final_packet).unwrap();
         assert_eq!(peer.peer_name(), "Alias");
         let active = snapshot(h);
