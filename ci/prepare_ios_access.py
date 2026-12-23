@@ -84,9 +84,11 @@ def resources(root, operators, commit, version, build):
     require(not operators.resolve().is_relative_to(root))
     config = read(operators, 65536)
     # Reject unexpected fields, even if a decoder would simply ignore them.
-    require(set(config) == {"enabled", "routers"})
+    require(set(config) in ({"enabled", "routers"}, {"enabled", "routers", "xftp"}))
     for router in config["routers"]:
         require(set(router) <= {"onion", "pin", "port", "password"})
+    for server in config.get("xftp", []):
+        require(set(server) <= {"host", "onion", "pin", "port", "password"})
     files = {
         OPERATORS: encode(config),
         ACCESS: encode(dict(terms="https://simplex.chat/privacy/",
