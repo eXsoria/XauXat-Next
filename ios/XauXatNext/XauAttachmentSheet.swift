@@ -4,6 +4,7 @@ import UniformTypeIdentifiers
 struct XauAttachmentSelection: Identifiable {
     enum Action {
         case send(XauPickedAttachment)
+        case batch([XauPickedAttachment])
         case open(XauHistory.Message.RowID)
     }
 
@@ -22,6 +23,7 @@ struct XauAttachmentSheet: View {
     @Environment(\.scenePhase) private var scene
     @State private var caption = ""
     @State private var loading = false
+    @State private var batchTask: Task<Void, Never>?
     @State private var problem: String?
     @State private var mode: XauSingleMode?
     @State private var allowSave = false
@@ -39,6 +41,12 @@ struct XauAttachmentSheet: View {
                     case let .send(file):
                         if live.phase == .active { confirmation(file, recipient: live.contactName) }
                         else { unavailable }
+                    case let .batch(files):
+                        if live.phase == .active, selection.reply == nil {
+                            XauMultipleAttachments(chat: chat, selection: selection, recipient: live.contactName,
+                                                   files: files, task: $batchTask)
+                                .id(selection.id)
+                        } else { unavailable }
                     case let .open(id):
                         if let file = chat.fileInfo(id, for: selection.route, in: selection.bookmark) {
                             if let single = file.single, !id.outgoing, !file.cancelled {
@@ -57,12 +65,19 @@ struct XauAttachmentSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Fechar") { dismiss() }.disabled(loading)
+                    if let batchTask {
+                        // Stop the series even if the current file is already committing.
+                        Button("Parar envio", role: .destructive) { batchTask.cancel() }
+                            .accessibilityIdentifier("attachment.cancelTransfer")
+                    } else {
+                        Button("Fechar") { dismiss() }.disabled(loading)
+                    }
                 }
             }
         }
         .navigationViewStyle(.stack)
-        .interactiveDismissDisabled(loading)
+        .interactiveDismissDisabled(loading || batchTask != nil)
+        .onDisappear { batchTask?.cancel() }
         .privacySensitive()
     }
 
@@ -86,22 +101,9 @@ struct XauAttachmentSheet: View {
                         Text("A mensagem mudou. Escolhe novamente.").foregroundStyle(.secondary)
                     }
                 }
-                if file.kind == "image" {
-                    XauAttachmentImage(data: file.data, pixels: 1440)
-                        .frame(maxHeight: 360).clipShape(RoundedRectangle(cornerRadius: 16))
-                    if selection.reply == nil { photoOptions.disabled(loading) }
-                } else if file.kind == "video" {
-                    XauMoviePlayer(data: file.data)
-                        .frame(height: 300).clipShape(RoundedRectangle(cornerRadius: 16))
-                    Text("O vídeo pode incluir metadados, como a localização.")
-                        .font(.footnote).foregroundStyle(.secondary)
-                } else {
-                    Image(systemName: "doc.fill").font(.system(size: 60)).foregroundStyle(.secondary)
-                    Text(verbatim: file.name).lineLimit(3).truncationMode(.middle)
-                    Text("O documento será enviado com o nome e os metadados originais.")
-                        .font(.footnote).foregroundStyle(.secondary)
-                }
-                Text(verbatim: xauFileSize(UInt64(file.data.count))).foregroundStyle(.secondary)
+                XauSendingFilePreview(file: file)
+                if file.kind == "image" && selection.reply == nil { photoOptions.disabled(loading) }
+                XauMetadataWarning(hasVideo: file.kind == "video", hasDocument: file.kind == "file")
                 TextField("Adicionar legenda", text: $caption)
                     .textFieldStyle(.roundedBorder).disabled(loading)
                 if !ConversationAttachment.validCaption(caption) {
@@ -156,7 +158,41 @@ struct XauAttachmentSheet: View {
     }
 }
 
-private func attachmentIssue(_ error: Error, sending: Bool) -> String {
+struct XauSendingFilePreview: View {
+    let file: XauPickedAttachment
+
+    var body: some View {
+        if file.kind == "image" {
+            XauAttachmentImage(data: file.data, pixels: 1440)
+                .frame(maxHeight: 360).clipShape(RoundedRectangle(cornerRadius: 16))
+        } else if file.kind == "video" {
+            XauMoviePlayer(data: file.data)
+                .frame(height: 300).clipShape(RoundedRectangle(cornerRadius: 16))
+        } else {
+            Image(systemName: "doc.fill").font(.system(size: 60)).foregroundStyle(.secondary)
+            Text(verbatim: file.name).lineLimit(3).truncationMode(.middle)
+        }
+        Text(verbatim: xauFileSize(UInt64(file.data.count))).foregroundStyle(.secondary)
+    }
+}
+
+struct XauMetadataWarning: View {
+    let hasVideo: Bool
+    let hasDocument: Bool
+
+    var body: some View {
+        if hasVideo {
+            Text("Os vídeos podem incluir metadados, como a localização.")
+                .font(.footnote).foregroundStyle(.secondary)
+        }
+        if hasDocument {
+            Text("Os documentos serão enviados com o nome e os metadados originais.")
+                .font(.footnote).foregroundStyle(.secondary)
+        }
+    }
+}
+
+func attachmentIssue(_ error: Error, sending: Bool) -> String {
     if error is CancellationError { return sending ? "Envio cancelado." : "Transferência cancelada." }
     switch error as? PairedFailure {
     case .network, .blocked: return "Não foi possível ligar ao servidor de ficheiros pelo Tor. Tenta novamente."
