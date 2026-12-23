@@ -6,7 +6,7 @@ use xauxat_transport::xftp::{Credential, Recipient, Reservation, Sender, Spec};
 
 struct Broker<'a> {
     chunks: BTreeMap<[u8; 16], Secret>,
-    recipient: &'a Folder,
+    recipient: &'a std::path::Path,
     corrupt: bool,
     fail_put: bool,
     cancel: Option<(i64, &'static str, usize)>,
@@ -48,8 +48,22 @@ impl Broker<'_> {
     }
 }
 
+pub(super) fn group_broker(path: &std::path::Path) -> impl attachment::Transfer + '_ {
+    Broker {
+        chunks: Default::default(),
+        recipient: path,
+        corrupt: false,
+        fail_put: false,
+        cancel: None,
+    }
+}
+
 fn cache(folder: &Folder) -> Option<PathBuf> {
-    fs::read_dir(&folder.0)
+    cache_at(&folder.0)
+}
+
+fn cache_at(folder: &std::path::Path) -> Option<PathBuf> {
+    fs::read_dir(folder)
         .unwrap()
         .flatten()
         .find(|f| f.file_name().to_string_lossy().starts_with("xftp-"))
@@ -94,7 +108,7 @@ fn forward_attachment_uses_only_cached_ordinary_bytes_and_new_xftp_ciphertext() 
     };
     let mut net = Broker {
         chunks: Default::default(),
-        recipient: &b,
+        recipient: &b.0,
         corrupt: false,
         fail_put: false,
         cancel: None,
@@ -133,7 +147,7 @@ fn forward_attachment_uses_only_cached_ordinary_bytes_and_new_xftp_ciphertext() 
         )
         .unwrap();
     assert!(net.chunks.is_empty());
-    net.recipient = &d;
+    net.recipient = &d.0;
     destination
         .forward_upload(&source, &mut net, &Default::default())
         .unwrap();
@@ -216,7 +230,7 @@ fn file_reply_round_trip_preserves_context_in_both_directions() {
     };
     let mut net = Broker {
         chunks: Default::default(),
-        recipient: &b,
+        recipient: &b.0,
         corrupt: false,
         fail_put: false,
         cancel: None,
@@ -284,7 +298,7 @@ fn code_attachments_preserve_the_envelope_and_commit_only_one_photo_view() {
     let sender = client(h).unwrap();
     let mut net = Broker {
         chunks: Default::default(),
-        recipient: &b,
+        recipient: &b.0,
         corrupt: false,
         fail_put: false,
         cancel: None,
@@ -464,7 +478,7 @@ fn single_media_requires_an_explicit_durable_one_use_open() {
     let sender = client(h).unwrap();
     let mut net = Broker {
         chunks: Default::default(),
-        recipient: &b,
+        recipient: &b.0,
         corrupt: false,
         fail_put: false,
         cancel: None,
@@ -595,7 +609,7 @@ fn voice_and_video_use_build_370_fields_and_never_expose_protected_variants() {
     let receiver = client(k).unwrap();
     let mut net = Broker {
         chunks: Default::default(),
-        recipient: &b,
+        recipient: &b.0,
         corrupt: false,
         fail_put: false,
         cancel: None,
@@ -721,7 +735,7 @@ impl attachment::Transfer for Broker<'_> {
 
     fn ack(&mut self, _: &Router, key: &Credential<Recipient>) -> Result<()> {
         self.observe();
-        assert!(cache(self.recipient).is_some());
+        assert!(cache_at(self.recipient).is_some());
         self.chunks.remove(&key.id()).unwrap();
         Ok(())
     }
@@ -756,7 +770,7 @@ fn attachment_round_trip_uses_tor_policy_and_encrypted_cache_before_ack() {
     };
     let mut net = Broker {
         chunks: Default::default(),
-        recipient: &b,
+        recipient: &b.0,
         corrupt: true,
         fail_put: true,
         cancel: None,

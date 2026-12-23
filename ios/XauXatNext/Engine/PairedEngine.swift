@@ -535,12 +535,14 @@ final class PairedEngine: Sendable {
     }
 
     private func invoke<Request: Encodable>(_ request: Request, output: inout Data,
-                                            memoryOnly: Bool = false, forwardingFile: Bool = false) throws -> Int64 {
+                                            memoryOnly: Bool = false, forwardingFile: Bool = false,
+                                            verify: () throws -> Void = {}) throws -> Int64 {
         let encoder = JSONEncoder()
         // A base64 upload can contain millions of slashes.
         encoder.outputFormatting = .withoutEscapingSlashes
         var input = try encoder.encode(request)
         defer { input.resetBytes(in: 0..<input.count) }
+        try verify()
         let result = input.withUnsafeBytes { (src: UnsafeRawBufferPointer) in
             output.withUnsafeMutableBytes { (dst: UnsafeMutableRawBufferPointer) in
                 xau_v3_call(handle, src.bindMemory(to: UInt8.self).baseAddress, src.count,
@@ -632,6 +634,28 @@ final class PairedEngine: Sendable {
         request.reply = reply
         var buffer = Data(count: 1)
         guard try invoke(request, output: &buffer) == 0 else { throw PairedFailure.uncertain }
+    }
+
+    func sendRoomFile(_ request: XauCatalogueQueue.Upload, verify: () throws -> Void) throws {
+        var buffer = Data(count: 1)
+        guard try invoke(request, output: &buffer, verify: verify) == 0 else { throw PairedFailure.uncertain }
+    }
+
+    func roomFile(_ row: GroupResponse.Row, in queue: XauCatalogueQueue, transfer: UUID,
+                  verify: () throws -> Void) throws -> Data {
+        let request = try queue.download(row, transfer: transfer)
+        guard let file = row.file, file.available else { throw PairedFailure.refused }
+        var bytes = Data(count: Int(file.size))
+        do {
+            guard try invoke(request, output: &bytes, verify: verify) == Int64(file.size) else {
+                throw PairedFailure.invalid
+            }
+            try verify()
+            return bytes
+        } catch {
+            bytes.resetBytes(in: 0..<bytes.count)
+            throw error
+        }
     }
 
     func uploadCodeFile(_ value: XauCodeEnvelope, transfer: UUID, permit: ProfilePermit) throws {

@@ -66,6 +66,10 @@ impl Outbox {
                     out.push(7);
                     out.extend(about.0);
                 }
+                Kind::FilePart(post) => {
+                    out.push(14);
+                    out.extend(post.0);
+                }
                 Kind::Profile(post) => {
                     out.push(4);
                     out.extend(post.0);
@@ -154,6 +158,7 @@ impl Reader<'_> {
                 11 if publishing => Kind::Policy,
                 13 if publishing => Kind::Reaction(self.count(rows.len())?),
                 4 if publishing => Kind::Profile(MessageId(self.take()?)),
+                14 if publishing => Kind::FilePart(MessageId(self.take()?)),
                 2 => Kind::Edit(MessageId(self.take()?)),
                 3 => Kind::Delete(MessageId(self.take()?)),
                 1 => {
@@ -197,7 +202,10 @@ impl Reader<'_> {
                 if to == group.local_id() || group.member(to).is_none() {
                     return Err(Failure::Invalid);
                 }
-                let text = matches!(kind, Kind::Post { .. } | Kind::Edit(_) | Kind::Profile(_));
+                let text = matches!(
+                    kind,
+                    Kind::Post { .. } | Kind::Edit(_) | Kind::Profile(_) | Kind::FilePart(_)
+                );
                 if (slot.live() && !current(group, to))
                     || (matches!(slot, Slot::InFlight(_))
                         && (!in_flight.insert(to) || (text && pending_text.contains(&to))))
@@ -304,6 +312,27 @@ fn check_posts(events: &[Event], rows: &[Record], actor: MemberId) -> Result<()>
                     },
                 );
             }
+            Kind::FilePart(target) => {
+                let post = posts.get(&target.0).ok_or(Failure::Invalid)?;
+                if post.deleted
+                    || event.peers.len() != 1
+                    || !event
+                        .peers
+                        .keys()
+                        .all(|to| post.post.peers.contains_key(to))
+                {
+                    return Err(Failure::Invalid);
+                }
+                if !event.body.is_empty() {
+                    let env = wire::envelope(&event.body)?;
+                    if post.row.file.is_none()
+                        || env.id.as_deref().and_then(|v| decode_id(v).ok()) != Some(event.id)
+                        || crate::chat::xftp::update_target(&event.body) != Some((target, false))
+                    {
+                        return Err(Failure::Invalid);
+                    }
+                }
+            }
             Kind::Edit(target) | Kind::Delete(target) => {
                 let item = posts.get_mut(&target.0).ok_or(Failure::Invalid)?;
                 if item.deleted
@@ -376,6 +405,14 @@ fn check_posts(events: &[Event], rows: &[Record], actor: MemberId) -> Result<()>
 impl Versions<'_> {
     fn check(&self, rows: &[Record]) -> Result<()> {
         let row = self.row;
+        if let Some(file) = &row.file {
+            if !self.edits.is_empty()
+                || (!self.post.body.is_empty() && file.frames.first() != Some(&self.post.body))
+            {
+                return Err(Failure::Invalid);
+            }
+            return Ok(());
+        }
         if row.has_body()
             && (self.edits.len() < row.previous.len()
                 || (self.edits.len() > row.previous.len()) != row.truncated

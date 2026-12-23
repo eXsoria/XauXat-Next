@@ -9,6 +9,7 @@ use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use sha2::{Digest, Sha256};
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
+use std::path::Path;
 
 fn name(key: &[u8; 32]) -> String {
     format!("xftp-{}.v1", URL_SAFE_NO_PAD.encode(Sha256::digest(key)))
@@ -38,7 +39,15 @@ impl Client {
         id: MessageId,
         file: &LocalFile,
     ) -> Result<Option<Secret>> {
-        let path = self.folder.join(name(&file.key));
+        Self::cached_at(&self.folder, &self.file_context(sent, id), file)
+    }
+
+    pub(super) fn cached_at(
+        folder: &Path,
+        context: &[u8],
+        file: &LocalFile,
+    ) -> Result<Option<Secret>> {
+        let path = folder.join(name(&file.key));
         match fs::symlink_metadata(&path) {
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
             Ok(m) if m.is_file() && m.len() == file.size as u64 + 28 => {}
@@ -50,7 +59,7 @@ impl Client {
             .map_err(|_| STORAGE)?;
         let data = HistoryCipher::from_key(file.key.clone())
             .for_attachment()
-            .open(&self.file_context(sent, id), &bytes)
+            .open(context, &bytes)
             .map(Zeroizing::new)
             .map_err(|_| STORAGE)?;
         if data.len() != file.size {
@@ -67,11 +76,22 @@ impl Client {
         key: &[u8; 32],
         data: &[u8],
     ) -> std::result::Result<(), Failure> {
+        // A restart also triggers a sweep of unreferenced direct files.
+        self.cache_dirty.store(true, Ordering::Release);
+        Self::save_at(&self.folder, &self.file_context(sent, id), key, data)
+    }
+
+    pub(super) fn save_at(
+        folder: &Path,
+        context: &[u8],
+        key: &[u8; 32],
+        data: &[u8],
+    ) -> std::result::Result<(), Failure> {
         let ciphertext = HistoryCipher::from_key(Zeroizing::new(*key))
             .for_attachment()
-            .seal(&self.file_context(sent, id), data)
+            .seal(context, data)
             .map_err(|_| Failure::Unavailable)?;
-        let path = self.folder.join(name(key));
+        let path = folder.join(name(key));
         let staging = path.with_extension("part");
         let publish = || -> io::Result<()> {
             let mut f = File::create_new(&staging)?;
@@ -80,17 +100,30 @@ impl Client {
             drop(f);
             fs::rename(&staging, &path)?;
             #[cfg(unix)]
-            File::open(&self.folder)?.sync_all()?;
+            File::open(folder)?.sync_all()?;
             Ok(())
         };
-        // If publication of the checkpoint fails, the next successful open
-        // removes this keyless ciphertext. A restart also triggers a sweep.
-        self.cache_dirty.store(true, Ordering::Release);
         publish().map_err(|_| Failure::Unavailable)
     }
 
     pub(in crate::direct) fn sweep_files(&self, thread: &Thread) {
-        let Ok(entries) = fs::read_dir(&self.folder) else {
+        self.sweep_at(&self.folder, || thread.cache_names(name))
+    }
+
+    pub(in crate::direct) fn sweep_group_files(
+        &self,
+        group: &mut crate::chat::group::durable::Thread,
+        folder: &Path,
+    ) {
+        self.sweep_at(folder, || group.file_keys(name))
+    }
+
+    fn sweep_at<E>(
+        &self,
+        folder: &Path,
+        mut load: impl FnMut() -> std::result::Result<std::collections::BTreeSet<String>, E>,
+    ) {
+        let Ok(entries) = fs::read_dir(folder) else {
             return;
         };
         let mut keep = None;
@@ -102,7 +135,7 @@ impl Client {
             if !owned(filename) || !entry.file_type().is_ok_and(|ty| ty.is_file()) {
                 continue;
             }
-            let Ok(keys) = keep.get_or_insert_with(|| thread.cache_names(name)) else {
+            let Ok(keys) = keep.get_or_insert_with(&mut load) else {
                 return;
             };
             if !keys.contains(filename) && fs::remove_file(entry.path()).is_err() {

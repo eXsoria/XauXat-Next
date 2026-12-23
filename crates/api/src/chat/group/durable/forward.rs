@@ -35,6 +35,7 @@ impl Index {
 
     pub(super) fn allowed(&self, row: &Row) -> bool {
         self.active
+            && row.attachment.is_none()
             && row.deletion.is_none()
             && !replies::protected(&row.text)
             && (row.author != self.local || self.confirmed.contains(&row.id.0))

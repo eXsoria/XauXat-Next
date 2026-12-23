@@ -5,6 +5,7 @@ use crate::chat::{ContactPhoto, encode_id, fresh_id};
 
 /// A complete replacement, including an explicit absence of a photo.
 /// Deliberately no JSON object, member selector, preferences or contact link.
+#[derive(Clone, Copy)]
 pub struct MemberProfileUpdate<'a> {
     pub display_name: &'a str,
     pub full_name: &'a str,
@@ -26,7 +27,7 @@ pub(in crate::chat::group::durable) struct Publication(
 );
 
 impl MemberProfileUpdate<'_> {
-    fn checked(self) -> Result<Profile> {
+    pub(in crate::chat::group::durable) fn checked(self) -> Result<Profile> {
         if self.display_name.len() > profiles::DISPLAY_BYTES
             || self.display_name.chars().count() > 50
             || self.full_name.len() > profiles::FULL_BYTES
@@ -151,7 +152,7 @@ impl Publication {
         }
     }
 
-    fn stage(
+    pub(in crate::chat::group::durable) fn stage(
         &mut self,
         session: &mut Session,
         outbox: &mut Outbox,

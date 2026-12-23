@@ -59,7 +59,7 @@ O `msgId` recebido fica reservado ao convite desse contacto mesmo após recusa o
 
 A [API de baixo nível](src/chat/group/durable/admission/incoming.rs) com `XGI1` e `XGD1` continua a servir o ensaio de uma fronteira de entrega já autenticada. O agente direto guarda o pedido no próprio contacto e não cria uma segunda cópia pendente em `XGI1`.
 
-Os [testes de dois contactos](src/chat/group/durable/peers/network/tests/invitations/direct.rs) usam emparelhamento, fila, recibo, consentimento e sessões híbridas do Next, com entrega local dos pacotes. Cobrem falhas entre os dois ficheiros, bloqueio, recusa e mensagens de grupo nos dois sentidos. Os [testes de receção](src/contact/durable/groups/tests.rs) exercitam versões e perfis incompatíveis, repetição, capacidade e mensagens seguintes. O ensaio de três perfis em loopback continua a usar uma lista inicial já conhecida. O [ensaio de dois contactos](../../lab/interop/README.md#primeiro-convite-por-uma-conversa-direta) exige o envio e a repetição do convite por Tor e SMP e verifica o recibo, o consentimento e o texto do grupo. A confirmação depende do resultado no laboratório Linux isolado. Faltam a integração com a aplicação, o cancelamento e a reemissão após recusa.
+Os [testes de dois contactos](src/chat/group/durable/peers/network/tests/invitations/direct.rs) usam emparelhamento, fila, recibo, consentimento e sessões híbridas do Next, com entrega local dos pacotes. Cobrem falhas entre os dois ficheiros, bloqueio, recusa e mensagens de grupo nos dois sentidos. Os [testes de receção](src/contact/durable/groups/tests.rs) exercitam versões e perfis incompatíveis, repetição, capacidade e mensagens seguintes. O ensaio de três perfis em loopback continua a usar uma lista inicial já conhecida. O [ensaio de dois contactos](../../lab/interop/README.md#primeiro-convite-por-uma-conversa-direta) exige o envio e a repetição do convite por Tor e SMP e verifica o recibo, o consentimento e o texto do grupo. A confirmação depende do resultado no laboratório Linux isolado.
 
 ## Cofres partilhados entre contactos Next
 
@@ -71,7 +71,23 @@ A [370 identifica os cofres](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8f
 4. Ler `vault_list` para obter o identificador local em `groups`. A lista omite texto, autor, direção e data da última nota. Só `vault_snapshot` devolve as notas. Usar `vault_flush` e `vault_poll` para concluir a ligação e trocar notas pelas filas próprias do cofre, com os mesmos operadores e Tor dos grupos. Os comandos `group_*` não conseguem selecionar um cofre. O catálogo e o ficheiro de cada adesão autenticam o tipo em separado. Os registos antigos mantêm o tipo de grupo comum.
 5. Com os participantes ligados e `can_post=true`, usar `vault_post` para texto e `vault_mark_read` para leitura. Para retirar um membro, chamar `vault_remove` com o seletor da ficha atual. A [remoção preserva as contribuições](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/src/Simplex/Chat/Library/Subscriber.hs#L3686-L3689). Usar `vault_leave` com `action=leave` para sair ou `action=close` para encerrar como proprietário. A saída impede novas publicações. Não promete apagar cópias já recebidas.
 
-Neste passo só há notas de texto partilhadas, com pelo menos duas pessoas ligadas. Ficam de fora anexos, edição, eliminação de notas, moderação, reações, citações, reencaminhamento e mudanças de política ou papel. Não se disponibiliza histórico anterior à adesão. O [ensaio local de duas contas](src/direct/abi/tests/groups.rs) mantém um convite de grupo pendente, testa entradas, recusa, escrita, saída, remoção e reabertura usando filas sintéticas. A ligação entre aparelhos e os convites clássicos da 370 continuam por validar.
+As notas de texto e os anexos comuns exigem pelo menos duas pessoas ligadas para publicar. Ficam de fora edição, eliminação de notas, moderação, reações, citações, reencaminhamento e mudanças de política ou papel. Não se disponibiliza histórico anterior à adesão. O [ensaio local de duas contas](src/direct/abi/tests/groups.rs) mantém um convite de grupo pendente, testa entradas, recusa, escrita, saída, remoção e reabertura usando filas sintéticas. A ligação entre aparelhos e os convites clássicos da 370 continuam por validar.
+
+## Anexos XFTP de grupos e cofres
+
+Usar o catálogo da conta com os mesmos operadores XFTP autorizados e a rota Tor das conversas diretas. A aplicação só pede uma operação de cofre enquanto tiver autorização para esse cofre. Cancelar a transferência quando o acesso terminar e verificar a sessão novamente antes de mostrar o resultado.
+
+| Pedido no catálogo | Resultado |
+|---|---|
+| `{"op":"group_attach","id":"G","name":"Ana","file":{"name":"nota.txt","kind":"file","caption":"","data":"T2zDoQ=="}}` | 0 após guardar localmente o anexo e os eventos de envio. Atualizar o histórico e executar `group_flush` como para o texto. |
+| `{"op":"group_attachment","id":"G","row":"R"}` | Bytes originais no buffer do chamador, com capacidade de pelo menos `attachment.size`. O identificador da linha já distingue o autor dentro do grupo. |
+| `vault_attach`, `vault_attachment` | Mesmo formato no cofre desbloqueado. Usar `vault_flush` e `vault_poll`. Os comandos de grupo recusam um identificador de cofre e vice-versa. |
+
+O nome exterior identifica o autor e `image` opcional é a fotografia que autorizou partilhar no grupo. O objeto `file` usa o [formato das conversas diretas](DIRECT.md) para ficheiros, imagens, vídeos e voz até 8 MiB. Só se aceitam anexos comuns sem código, abertura única, citação ou reencaminhamento. Usar `transfer_begin`, `transfer_progress` e `transfer_cancel` com um UUID por operação. Indicar esse UUID em `file.transfer` no envio ou em `transfer` na leitura. O contador soma os blocos de todos os destinatários.
+
+O [motor](src/chat/group/durable/files.rs) volta a verificar o conjunto de destinatários e a permissão de escrita antes de gravar o envio. Cada membro recebe uma cópia cifrada independente e a sua descrição privada em `x.msg.file.descr` a seguir à oferta comum `x.msg.new`. Isto multiplica os dados enviados pelo número de destinatários. As chaves de leitura de outros membros nunca seguem nesse evento. O SMP transporta as mensagens, incluindo uma miniatura quando aplicável. O ficheiro segue por XFTP.
+
+A linha de histórico expõe `attachment` com nome, tipo, tamanho, estado, duração e miniatura quando aplicáveis. Esperar por `ready=true` e `cancelled=false` antes de abrir. A leitura exige uma adesão ativa mesmo com uma cópia local. A [descarga](src/direct/attachment/group.rs) verifica a mensagem de novo antes de guardar e só confirma a receção ao operador depois da escrita cifrada. O [ensaio sintético](src/direct/abi/tests/groups/attachments.rs) verifica grupo e cofre, cancelamento anterior ao envio, separação entre comandos e leitura da cópia local após reabrir o catálogo.
 
 ## Catálogo de grupos na ABI v3
 
@@ -86,7 +102,7 @@ Enviar os pedidos UTF-8 abaixo em `xau_v3_call`. Os comandos devolvem 0 em caso 
 | Catálogo | `{"op":"group_list"}` | `{"groups":[{"id":"G","name":"Sala","role":"owner","phase":"ready","member_count":1,"can_post":false,"can_invite":true,"pending_count":0,"unread_count":0,"last_text":null,"last_ms":null,"last_name":null,"last_outgoing":null}]}` |
 | Catálogo | `{"op":"group_invite","id":"G","contact":123,"role":"member"}` | 0 após guardar o convite na fila da conversa direta. Continuar o envio normal com `flush` no contacto. |
 | Contacto | `{"op":"group_invitations"}` | `{"invitations":[{"token":"T","available":true,"approved":false,"name":"Sala","role":"member"}]}` |
-| Contacto | `{"op":"group_decline","token":"T"}` | 0 após descartar o pedido localmente antes de qualquer aprovação. |
+| Contacto | `{"op":"group_decline","token":"T"}` | 0 após descartar o pedido localmente antes de aprovar ou depois de expirar. |
 | Catálogo | `{"op":"group_join","contact":123,"token":"T","name":"Ana"}` | 0 após aprovação explícita e gravação da sessão de adesão. Atualizar a lista de grupos para obter o novo identificador. |
 
 O [catálogo cifrado](src/direct/groups/catalogue.rs) guarda até 64 grupos. Cada reserva precede a criação do ficheiro do grupo. Após interrupção, o catálogo autentica e conclui a reserva que já tem ficheiro ou liberta o lugar se ainda não o tiver. Um grupo anteriormente confirmado e agora inacessível aparece como `unavailable` sem nome, papel ou contagem. Os restantes estados são `ready`, `offering`, `joining`, `confirming`, `connected`, `rejected`, `recovery` e `closed`.
@@ -94,6 +110,21 @@ O [catálogo cifrado](src/direct/groups/catalogue.rs) guarda até 64 grupos. Cad
 O [motor](src/direct/groups.rs) só cria filas com a rota Tor validada. Se o convite ficar em `offering` após falha local, repetir com o mesmo contacto e papel recupera o mesmo evento. Após uma falha de adesão, reler os grupos e os pedidos. Um pedido com `approved` verdadeiro pode ser retomado com o token atual. Se o grupo já foi gravado, o motor termina o registo no contacto sem obter outra fila. Um pedido com `available` falso não permite a adesão. A utilização da ABI requer confirmar o acesso ao contacto e ao perfil na interface antes de cada operação.
 
 Os [testes da ponte](src/direct/abi/tests/groups.rs) cobrem duas conversas diretas emparelhadas, falhas de disco, recusas, tentativas entre contas e recuperação após fecho. Usam destinatários SMP sintéticos para a criação bem sucedida e verificam a recusa da ABI sem Tor. A criação de uma fila no servidor seguida de uma interrupção antes da gravação local pode deixar uma fila sem referência. Faltam o acompanhamento dessa limpeza, os códigos, as quotas por plano e os testes iOS.
+
+### Convites pessoais com prazo e revogação
+
+Na 370, a [validade de ligações](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/apps/ios/Shared/Views/Chat/Group/GroupLinkView.swift#L843-L936) é distinta do [convite pessoal](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/src/Simplex/Chat/Types.hs#L950-L958). A opção abaixo aplica-se entre contactos Next que trocam um convite de grupo pela conversa direta. Continua a haver uma reserva por vez, para um contacto e uma só adesão. Ficam de fora as ligações públicas, os códigos, as quotas e os cofres.
+
+| Pedido de exemplo | Resultado |
+|---|---|
+| `{"op":"group_invite","id":"G","contact":123,"role":"member","expires_at":1893456000}` | 0 após enfileirar. O prazo é um inteiro futuro em segundos Unix até 253402300799. Omitir o campo para um convite sem prazo. Um valor nulo ou texto é inválido. Para retomar, repetir o mesmo contacto, papel e prazo. |
+| `{"op":"group_snapshot","id":"G"}` | O proprietário pode receber em `members` uma reserva com `{"id":"M","phase":"offering","can_revoke":true,"invite_expires_at":1893456000}`. Um prazo ausente aparece como nulo. |
+| `{"op":"group_revoke_invite","id":"G","member":"M"}` | 0 após revogar a reserva selecionada. Usar o identificador opaco do membro com `can_revoke`, após confirmação. Uma seleção anterior nunca revoga a reserva seguinte, mesmo para o mesmo contacto. |
+| `{"op":"group_invitations"}` | No contacto, um pedido vencido inclui `{"token":"T","available":false,"approved":false,"expired":true,"expires_at":1893456000}`. Permitir descartá-lo com `group_decline` mesmo se uma tentativa interrompida tiver marcado `approved`. |
+
+O [prazo](src/chat/group/durable/admission/validity.rs) fica na reserva cifrada do proprietário. O campo opcional `params.groupInvitation.xauxatExpiresAt` informa o destinatário. Versões que recusem campos desconhecidos podem recusar o convite com prazo. Sem prazo mantêm-se o evento e o formato anteriores. O relógio do proprietário decide a validade ao receber a adesão, incluindo se a subscrição começou antes de expirar. O primeiro pedido válido consome a reserva na gravação da confirmação. Uma repetição do mesmo pacote é idempotente. Depois disso o prazo e a revogação deixam de se aplicar.
+
+Ao chegar à hora limite, reler o catálogo ou a vista do grupo. A reabertura invalida reservas vencidas, incluindo após tempo offline. Tanto na expiração como na revogação, chamar `group_flush` enquanto `cleanup_pending` estiver ativo, mesmo em `ready`, para eliminar a fila pelo percurso Tor habitual. O proprietário pode voltar a convidar sem apagar o histórico. Uma revogação manual não retira o evento da conversa direta do contacto. O pedido antigo pode continuar visível, mas deixou de permitir a entrada. A recusa local também não notifica o proprietário. O [teste de reservas](src/chat/group/durable/peers/network/tests/invitations/expiry.rs) cobre a expiração durante a entrega e após reinício, a revogação, dois pedidos concorrentes e a continuidade da conversa.
 
 ### Adesão e texto com a ABI v3
 

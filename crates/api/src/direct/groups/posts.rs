@@ -14,7 +14,7 @@ pub(super) enum Action {
     Reveal,
 }
 
-pub(super) fn now_ms() -> Result<u64> {
+pub(in crate::direct) fn now_ms() -> Result<u64> {
     u64::try_from(UNIX_EPOCH.elapsed().map_err(|_| STORAGE)?.as_millis()).map_err(|_| STORAGE)
 }
 

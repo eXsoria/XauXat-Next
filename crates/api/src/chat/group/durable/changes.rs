@@ -58,6 +58,7 @@ pub(super) struct Record {
     pub quote: Option<replies::Link>,
     pub audience: Option<[u8; 32]>,
     pub forwarded: bool,
+    pub file: Option<Box<crate::contact::durable::FileEntry>>,
 }
 
 impl Record {
@@ -74,6 +75,7 @@ impl Record {
             quote: None,
             audience: None,
             forwarded: false,
+            file: None,
         }
     }
 
@@ -106,6 +108,13 @@ impl Record {
             can_reply: false,
             forwarded: self.forwarded && self.deletion.is_none(),
             can_forward: false,
+            attachment: self.file.as_ref().and_then(|entry| {
+                let mut meta = entry.metadata()?;
+                if self.local.is_some() {
+                    meta.ready = true;
+                }
+                Some(meta)
+            }),
             can_react: false,
             reaction_pending: false,
             reactions: vec![],
@@ -246,7 +255,8 @@ impl State {
         };
         let row = &self.rows[index];
         if !row.has_body()
-            || (row.forwarded && matches!(action.request, Request::Edit(_, _)))
+            || ((row.forwarded || row.file.is_some())
+                && matches!(action.request, Request::Edit(_, _)))
             || (row.deletion.is_some() && !matches!(action.request, Request::Delete(_, Some(_))))
         {
             return Ok(Effect::Ignored);
@@ -369,6 +379,7 @@ impl State {
         row.quote = None;
         row.audience = None;
         row.forwarded = false;
+        row.file = None;
         self.forget_reactions(index);
         self.forget_quotes(index);
         self.deferred

@@ -3,10 +3,11 @@
 //! operate directly on an authenticated named contact.
 mod catalogue;
 mod forward;
-mod info;
+pub(super) mod info;
 mod messaging;
 mod posts;
 pub(super) use messaging::Inboxes;
+pub(super) use posts::now_ms;
 
 use super::*;
 use crate::{
@@ -37,7 +38,7 @@ impl GroupTokens {
     }
 }
 
-fn identifier(s: &str) -> Result<Id> {
+pub(super) fn identifier(s: &str) -> Result<Id> {
     STANDARD
         .decode(s)
         .ok()
@@ -46,7 +47,7 @@ fn identifier(s: &str) -> Result<Id> {
         .ok_or(INVALID)
 }
 
-fn failure(e: durable::Failure) -> i64 {
+pub(super) fn failure(e: durable::Failure) -> i64 {
     use durable::Failure::*;
     match e {
         Indeterminate => REOPEN,
@@ -81,7 +82,11 @@ enum Request {
         id: String,
         contact: i64,
         role: String,
+        #[serde(default, deserialize_with = "durable::admission::deadline")]
+        expires_at: Option<u64>,
     },
+    #[serde(rename = "group_revoke_invite")]
+    RevokeInvite { id: String, member: String },
     #[serde(rename = "group_join", alias = "vault_join")]
     Join {
         contact: i64,
@@ -212,13 +217,20 @@ impl Client {
                 let token = Confirmation::publish(&mut selected, Some(key))?.ok_or(STORAGE)?;
                 next.push(selected.ok_or(STORAGE)?);
                 let profile = invitation.group();
-                rows.push(json!({
+                let available = invitation.supports_named_join(true);
+                let expired = invitation.expired();
+                let mut row = json!({
                     "token":token,
-                    "available":invitation.supports_named_join(true),
+                    "available":available && !expired,
                     "approved":invitation.approved(),
                     "name":profile.map(|p| p.display_name()),
                     "role":invitation.role().and_then(|r| role_name(r).ok()),
-                }));
+                });
+                if !vault {
+                    row["expires_at"] = json!(invitation.expires_at());
+                    row["expired"] = json!(expired);
+                }
+                rows.push(row);
             }
             *tokens = next;
             encode(json!({"invitations":rows}))
@@ -231,7 +243,7 @@ impl Client {
         }
         self.with_selection(|t, slot| {
             let choice = selection(t, slot, token, &self.known(), vault)?;
-            if choice.approved() {
+            if choice.approved() && !choice.expired() {
                 return Err(REJECTED);
             }
             t.decline_group_invitation(&choice).map_err(store)
@@ -347,14 +359,24 @@ impl Client {
                 id,
                 contact,
                 role: value,
+                expires_at,
             } => {
                 let contact = self.account_contact(contact)?;
                 let role = role(&value).map_err(|_| INVALID)?;
-                if role == Role::Unknown || (vault && role != Role::Member) {
+                if role == Role::Unknown
+                    || (vault && (role != Role::Member || expires_at.is_some()))
+                {
                     return Err(INVALID);
                 }
                 let mut group = index.get(identifier(&id)?)?.open(self)?;
-                self.group_invite(&contact, &mut group, role, queue)?;
+                self.group_invite(&contact, &mut group, role, expires_at, queue)?;
+            }
+            Request::RevokeInvite { id, member } => {
+                let expected = confirmation_token(&member)?;
+                let mut group = index.get(identifier(&id)?)?.open(self)?;
+                group
+                    .revoke_invitation(|peer| info::member_key(&id, peer) == expected)
+                    .map_err(failure)?;
             }
             Request::Join {
                 contact,
@@ -366,7 +388,9 @@ impl Client {
             }
             Request::Snapshot { id } => {
                 let key = identifier(&id)?;
-                let mut thread = index.get(key)?.open(self)?;
+                let selected = index.get(key)?;
+                let mut thread = selected.open(self)?;
+                self.sweep_group_files(&mut thread, &selected.path(self));
                 let confirmation = lock.groups.entry(key).or_default();
                 return Ok((
                     0,
@@ -515,15 +539,20 @@ impl Client {
         contact: &Client,
         group: &mut Group,
         role: Role,
+        expires_at: Option<u64>,
         queue: impl FnOnce() -> Result<LocalQueue>,
     ) -> Result<()> {
+        if durable::admission::expired(expires_at) {
+            return Err(REJECTED);
+        }
         let binding = self.binding(contact);
         let roster = group.roster().map_err(failure)?;
         if !group.can_add(Some(binding.conversation)).map_err(failure)? {
             let pending = group.pending_invitation(&binding).map_err(failure)?;
-            if roster
-                .member(pending.member())
-                .is_none_or(|m| m.role != role)
+            if pending.expires_at() != expires_at
+                || roster
+                    .member(pending.member())
+                    .is_none_or(|m| m.role != role)
             {
                 return Err(REJECTED);
             }
@@ -538,7 +567,7 @@ impl Client {
         let queue = queue()?;
         contact.db(|t| {
             self.live()?;
-            t.invite_for_account(group, role, queue, &self.known(), &binding)
+            t.invite_for_account(group, role, queue, &self.known(), &binding, expires_at)
                 .map(|_| ())
                 .map_err(store)
         })
@@ -559,7 +588,7 @@ impl Client {
         let consent = contact.with_selection(|t, slot| {
             self.live()?;
             let choice = selection(t, slot, token, &known, index.vault)?;
-            if !choice.supports_named_join(name.is_some()) {
+            if choice.expired() || !choice.supports_named_join(name.is_some()) {
                 return Err(REJECTED);
             }
             if choice.approved() {

@@ -42,15 +42,39 @@ pub struct Attachment {
     pub open_count: Option<u8>,
 }
 
-struct Entry {
-    transfer: Transfer,
-    frames: Vec<Secret>,
-    key: Zeroizing<[u8; 32]>,
-    prepared: bool,
+pub(crate) struct Entry {
+    pub(crate) transfer: Transfer,
+    pub(crate) frames: Vec<Secret>,
+    pub(crate) key: Zeroizing<[u8; 32]>,
+    pub(crate) prepared: bool,
 }
 
 impl Entry {
-    fn new(transfer: Transfer, body: Secret) -> Result<Self> {
+    pub(crate) fn metadata(&self) -> Option<Attachment> {
+        let t = &self.transfer;
+        let offer = t.offer();
+        if offer.unsupported() {
+            return None;
+        }
+        Some(Attachment {
+            name: offer.name.clone(),
+            size: offer.display_size(),
+            kind: offer.kind(),
+            code_lock: offer.code_lock(),
+            duration: offer.duration(),
+            ready: t.state() == State::Assembled,
+            cancelled: t.state() == State::Cancelled,
+            preview: offer.preview().map(str::to_owned),
+            mode: offer.single().map(|s| s.mode),
+            allow_save: offer
+                .single()
+                .map(|s| s.allow_save && offer.code_lock().is_none()),
+            prepared: offer.single().map(|_| self.prepared),
+            open_count: offer.single().map(|_| 0),
+        })
+    }
+
+    pub(crate) fn new(transfer: Transfer, body: Secret) -> Result<Self> {
         let mut key = Zeroizing::new([0; 32]);
         getrandom::fill(key.as_mut()).map_err(|_| Failure::Unavailable)?;
         if *key == [0; 32] {
@@ -64,7 +88,7 @@ impl Entry {
         })
     }
 
-    fn append(&mut self, frame: Secret) -> Result<()> {
+    pub(crate) fn append(&mut self, frame: Secret) -> Result<()> {
         self.transfer.apply(&frame).map_err(|_| Failure::Invalid)?;
         if self.transfer.state() == State::Cancelled {
             self.frames.truncate(1);
@@ -74,14 +98,14 @@ impl Entry {
         Ok(())
     }
 
-    fn size(&self) -> usize {
+    pub(crate) fn size(&self) -> usize {
         // Bound both the checkpoint and the expanded in-memory state when
         // a peer uses compressed previews or description continuations.
         let stored = self.frames.iter().map(|b| 2 + b.len()).sum::<usize>();
         35 + stored.max(self.transfer.expanded_size())
     }
 
-    fn label(&self) -> &str {
+    pub(crate) fn label(&self) -> &str {
         let offer = self.transfer.offer();
         if offer.caption.trim().is_empty() {
             &offer.name
@@ -125,27 +149,7 @@ impl Table {
             return Some(opened.metadata());
         }
         let record = self.live.get(&(sent, id.0))?;
-        let t = &record.transfer;
-        let offer = t.offer();
-        if offer.unsupported() {
-            return None;
-        }
-        Some(Attachment {
-            name: offer.name.clone(),
-            size: offer.display_size(),
-            kind: offer.kind(),
-            code_lock: offer.code_lock(),
-            duration: offer.duration(),
-            ready: t.state() == State::Assembled,
-            cancelled: t.state() == State::Cancelled,
-            preview: offer.preview().map(str::to_owned),
-            mode: offer.single().map(|s| s.mode),
-            allow_save: offer
-                .single()
-                .map(|s| s.allow_save && offer.code_lock().is_none()),
-            prepared: offer.single().map(|_| record.prepared),
-            open_count: offer.single().map(|_| 0),
-        })
+        record.metadata()
     }
 
     pub(super) fn size(&self) -> usize {
@@ -440,7 +444,7 @@ pub(crate) struct LocalFile {
 
 #[cfg(feature = "direct")]
 impl Entry {
-    fn file(&self) -> LocalFile {
+    pub(crate) fn file(&self) -> LocalFile {
         let offer = self.transfer.offer();
         LocalFile {
             key: self.key.clone(),

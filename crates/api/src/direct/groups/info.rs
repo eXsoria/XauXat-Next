@@ -4,7 +4,7 @@ use super::*;
 use durable::Overview;
 use xauxat_domain::group::Status;
 
-pub(super) fn member_key(id: &str, member: MemberId) -> [u8; 32] {
+pub(in crate::direct) fn member_key(id: &str, member: MemberId) -> [u8; 32] {
     Sha256::new()
         .chain_update(b"group/mobile/member/v1/")
         .chain_update(id.as_bytes())
@@ -13,7 +13,7 @@ pub(super) fn member_key(id: &str, member: MemberId) -> [u8; 32] {
         .into()
 }
 
-pub(super) fn row_key(member: [u8; 32], row: [u8; 16]) -> [u8; 32] {
+pub(in crate::direct) fn row_key(member: [u8; 32], row: [u8; 16]) -> [u8; 32] {
     Sha256::new()
         .chain_update(b"group/mobile/row/v1/")
         .chain_update(member)
@@ -74,7 +74,7 @@ pub(super) fn members(view: &Overview, id: &str, tokens: &mut GroupTokens) -> Re
         if let Some(slot) = token {
             tokens.members.insert(key, slot);
         }
-        rows.push(json!({
+        let mut row = json!({
             "id":STANDARD.encode(key),
             "name":view.profiles.member(who).map(|p|p.display_name()),
             "role":role_name(member.role).unwrap_or("unknown"),
@@ -85,7 +85,13 @@ pub(super) fn members(view: &Overview, id: &str, tokens: &mut GroupTokens) -> Re
             "can_remove":choice.is_some(),
             "removing":view.removing == Some(who),
             "action_token":confirmation
-        }));
+        });
+        if !view.roster.rules().shared_vault {
+            let reservation = view.reservation.filter(|(guest, _)| *guest == who);
+            row["can_revoke"] = json!(reservation.is_some());
+            row["invite_expires_at"] = json!(reservation.and_then(|(_, end)| end));
+        }
+        rows.push(row);
     }
     Ok(Value::Array(rows))
 }

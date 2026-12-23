@@ -25,6 +25,7 @@ SHARE_RIGHTS = "XAU_SHARE_ENTITLEMENTS"
 SERVICE_ID = "XAUXAT_NSE_ID"
 SERVICE_PRODUCT = "XAU_NSE_PRODUCT"
 SHARE_TEMPLATE = Path(__file__).resolve().parents[1] / "ios" / "Share-Info.plist"
+APP_TEMPLATE = SHARE_TEMPLATE.with_name("App-Info.plist")
 
 
 def configuration(env):
@@ -143,14 +144,16 @@ def archive(path, command, env):
     # The target uses generated Info.plist by default. Override only its
     # iPhone Release inputs. No generated files in synchronized source groups.
     with (tempfile.TemporaryDirectory(prefix="xau-push-") if info else nullcontext()) as tmp:
-        plist = entitlements = ""
+        plist = APP_TEMPLATE.name
+        entitlements = ""
         share_plist = "Share-Info.plist"
         share_rights = ""
         service_product = ""
         if info:
             folder = Path(tmp).resolve()
             require(not folder.is_relative_to(Path(__file__).resolve().parents[1]))
-            plist = write(folder, "Push-Info.plist", info)
+            template = plistlib.loads(APP_TEMPLATE.read_bytes())
+            plist = write(folder, "Push-Info.plist", {**template, **info})
             capabilities = {}
             if shared:
                 # The extension gets the shared container only. Keep the

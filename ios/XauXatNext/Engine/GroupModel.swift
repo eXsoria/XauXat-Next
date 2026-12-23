@@ -21,6 +21,7 @@ struct GroupCommand: Encodable, Sendable {
     var emoji: String?
     var sourceGroup: String?
     var direction: String?
+    var expiresAt: Int64?
 
     private enum CodingKeys: String, CodingKey {
         case op, id, name, contact, role, token, text, through, action, expected, member, row, emoji
@@ -31,6 +32,7 @@ struct GroupCommand: Encodable, Sendable {
         case directMessages = "direct_messages"
         case sourceGroup = "source_group"
         case direction
+        case expiresAt = "expires_at"
     }
 
     static func create(id: String, title: String, as name: String?) throws -> Self {
@@ -167,6 +169,8 @@ enum GroupResponse {
         let canRemove: Bool?
         let actionToken: String?
         let removing: Bool?
+        var inviteExpiresAt: Int64?
+        var canRevoke: Bool?
 
         private var manageable: Bool {
             !isMe && !isCreator && phase == "connected" && removing != true &&
@@ -189,7 +193,7 @@ enum GroupResponse {
         var status: String? {
             if removing == true { return "A remover…" }
             switch phase {
-            case "offering": return "Convite enviado"
+            case "offering": return GroupInvitation.valid(inviteExpiresAt) ? "Convite enviado" : "Convite expirado"
             case "joining", "confirming", "announced": return "A estabelecer ligação…"
             case "rejected": return "Convite recusado"
             case "recovery": return "Ligação interrompida"
@@ -269,6 +273,7 @@ enum GroupResponse {
         let reactions: [GroupReaction]?
         let canForward: Bool?
         let forwarded: Bool?
+        var attachment: Attachment?
         var date: Date? {
             (createdMs ?? brokerMs).map { Date(timeIntervalSince1970: Double($0) / 1000) }
         }
@@ -317,8 +322,7 @@ enum GroupResponse {
         var writable: Bool { phase == .connected && canPost && postingRestricted != true }
         var mayInvite: Bool { canInvite && (phase == .ready || phase == .connected) }
         func pendingInvitation(in members: [Member]) -> InviteRole? {
-            guard !departing, role == "owner", members.contains(where: { $0.isMe && $0.isCreator }),
-                  let offering = members.first(where: { $0.phase == "offering" && !$0.isMe }) else { return nil }
+            guard let offering = pendingMember(in: members) else { return nil }
             return InviteRole(rawValue: offering.role)
         }
         var connectingMembers: Bool { phase == .connected && !canPost && role != "observer" && postingRestricted != true }
@@ -374,6 +378,8 @@ enum GroupResponse {
         let role: String?
         let approved: Bool
         let available: Bool
+        var expiresAt: Int64?
+        var expired: Bool?
     }
 
     static func groupID(_ id: UUID = UUID()) -> String {
