@@ -216,6 +216,10 @@ actor ConversationLockStore {
         // A system prompt, app lock or profile change can race key derivation.
         // The second read also detects a concurrent attempt on this same lock.
         guard await current(), !Task.isCancelled, try read(scope) == original else { throw Issue.unavailable }
+        switch credential {
+        case .app(let owner), .setPIN(let owner, _): try owner.check()
+        case .separate: break
+        }
         if let next {
             if next != original { try save(next, for: scope, creating: original == nil) }
         } else {

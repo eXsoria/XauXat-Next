@@ -20,6 +20,14 @@ Durante o mesmo arranque do iPhone conta o [intervalo monotónico da plataforma]
 
 Os [testes da política](HistoryTests/ProfilePINTests.swift) usam instantes sintéticos e perfis sem dados reais. Os [testes do arquivo](HistoryTests/ConversationArchiveTests.swift) verificam as tentativas e a preservação de permissões e conversas com contas isoladas do Keychain. O teste de interface verifica a mensagem após um erro, a tentativa seguinte com sucesso e o novo arranque. Em iPhone de ensaio falta confirmar a contagem com o ecrã desligado, mudança da hora civil, reinício do aparelho e regresso à app.
 
+## Alterar PIN
+
+Em Definições → Privacidade e segurança → Bloqueio da aplicação → Alterar PIN, introduzir o PIN atual e confirmar o novo código de seis dígitos. O pedido do PIN atual usa o contador da aplicação. Quando a biometria está ativa, confirmar também com Face ID ou Touch ID. Se o conjunto biométrico já não estiver disponível, é possível regressar ao modo PIN com o código atual.
+
+A primeira alteração converte apenas o item do perfil no Keychain. O novo registo guarda a chave e o sal originais dos dados dentro do perfil cifrado. As fotografias, expressões, partilhas, conversas e cofres mantêm a identidade existente. O arquivo e os bloqueios que usam o PIN da aplicação passam a aceitar o novo código. Os PINs próprios continuam iguais. Uma única atualização guarda o perfil e a nova associação à mesma chave biométrica. Cancelar antes da gravação mantém o PIN anterior.
+
+Depois de alterar o PIN, versões anteriores sem suporte para o formato de perfil V2 deixam de abrir essa conta. Para validar a atualização, usar uma conta de ensaio, criar um cofre com uma nota, arquivar uma conversa e ativar a biometria. Trocar o PIN, fechar a app e confirmar a reabertura com o código novo e a biometria, o acesso à nota e ao arquivo e a recusa do código anterior.
+
 ## Biometria opcional
 
 [P09 · #27](https://github.com/eXsoria/XauXat-Next/issues/27). Em **Definições → Privacidade e segurança → Bloqueio da aplicação → Modo de bloqueio**, escolher Face ID ou Touch ID. O padrão continua a ser o PIN, incluindo nos perfis já existentes. Qualquer alteração pede o PIN da aplicação. Para ativar é preciso confirmar também a biometria do iPhone. A opção **PIN** desativa o acesso biométrico mesmo que o sensor deixe de estar disponível.

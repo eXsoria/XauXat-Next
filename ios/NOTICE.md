@@ -4,6 +4,8 @@ O código do XauXat Next está sob a [GNU Affero General Public License, versão
 
 ## Interface e extensão de partilha
 
+A [alteração do PIN](Privacy.md#alterar-pin) adapta em 23 de dezembro de 2026 a confirmação do PIN atual de [PrivacySettings](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/apps/ios/Shared/Views/UserSettings/PrivacySettings.swift#L988-L997) e a escolha e confirmação de [SetAppPasscodeView](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/apps/ios/Shared/Views/LocalAuth/SetAppPasscodeView.swift) da 370. Evgeny, copyright © 2023 SimpleX Chat e direitos dos autores do XauXat, [AGPLv3](LICENSE.reference). O formato do perfil e a autorização biométrica são do Next.
+
 O percurso de cofres partilhados de 23 de dezembro de 2026 adapta [SharedVaultRow e XauXatNotesView](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/apps/ios/Shared/Views/XauXatHomeView.swift#L1408-L1567) e [AddGroupView](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/apps/ios/Shared/Views/NewChat/AddGroupView.swift) da 370. Direitos dos autores do XauXat e do SimpleX Chat, [AGPLv3](LICENSE.reference). O Next mantém o histórico separado, com uma autorização de acesso local para cada cofre.
 
 O formato v1 de conteúdos protegidos por código adapta em 23 de dezembro de 2026 [XauXatCodeLockedContent](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/apps/ios/Shared/Model/XauXatCodeLockedContent.swift) da 0.0.1. Direitos dos autores do XauXat, [AGPLv3](LICENSE.reference). O Next usa as bibliotecas do iOS, reserva tentativas antes da autenticação e separa os registos do Keychain por perfil.
