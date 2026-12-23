@@ -69,6 +69,8 @@ struct File<D> {
 struct New<C, F> {
     content: C,
     file: F,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    forward: bool,
     #[serde(
         default,
         deserialize_with = "read_quote",
@@ -132,7 +134,7 @@ impl Offer {
         self.validate()?;
         let quote = match reply {
             None => None,
-            Some((q, time)) if self.single().is_none() && q.text().is_some() => {
+            Some((q, time)) if !self.forwarded && self.single().is_none() && q.text().is_some() => {
                 Some(serde_json::value::to_raw_value(&q.wire(time)?).map_err(|_| Error::Invalid)?)
             }
             _ => return Err(Error::Unsupported),
@@ -149,6 +151,7 @@ impl Offer {
             "x.msg.new",
             New {
                 quote,
+                forward: self.forwarded,
                 content: Content {
                     kind: if typed { "xauxat.image" } else { self.kind() }.to_owned(),
                     text: if typed {
@@ -278,13 +281,15 @@ pub(super) fn open(body: &[u8], stored: bool) -> Result<(Offer, Part, Option<Rec
         };
     let params = raw.get().as_bytes();
     let mut reply = None;
+    let mut forwarded = false;
     let (mut content, file) = match event.as_str() {
         "x.msg.new" => {
             let mut p: New<Raw, Raw> = object(params)?;
+            forwarded = p.forward;
             let content: Content = object(p.content.get().as_bytes())?;
             if let Some(raw) = p.quote.take() {
                 let target = reply_content(&raw)?;
-                if stored || target.text().is_none() {
+                if stored || forwarded || target.text().is_none() {
                     return Err(Error::Unsupported);
                 }
                 // Persist a replayable invitation without retaining the
@@ -335,7 +340,8 @@ pub(super) fn open(body: &[u8], stored: bool) -> Result<(Offer, Part, Option<Rec
         Single::legacy(&content.kind, &file.file_name)
     };
     if single.is_some() {
-        if reply.is_some()
+        if forwarded
+            || reply.is_some()
             || (content.kind == "image") != preview.is_some()
             || preview.as_ref().is_some_and(|s| s.len() > 14_000)
         {
@@ -353,6 +359,7 @@ pub(super) fn open(body: &[u8], stored: bool) -> Result<(Offer, Part, Option<Rec
         preview,
         duration: content.duration,
         single,
+        forwarded,
     };
     if content.kind != offer.kind() {
         return Err(Error::Unsupported);

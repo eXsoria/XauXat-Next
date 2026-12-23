@@ -525,6 +525,11 @@ fn reopen_paired_abi_and_enqueue_offline_without_touching_local_history() {
 fn pair() -> (std::sync::MutexGuard<'static, ()>, Folder, Folder, i64, i64) {
     static PAIRS: Mutex<()> = Mutex::new(());
     let handles = PAIRS.lock().unwrap();
+    let (a, b, h, k) = linked_slots();
+    (handles, a, b, h, k)
+}
+
+fn linked_slots() -> (Folder, Folder, i64, i64) {
     let a = Folder::new();
     let b = Folder::new();
     let h = a.open(1, &config());
@@ -543,7 +548,7 @@ fn pair() -> (std::sync::MutexGuard<'static, ()>, Folder, Folder, i64, i64) {
     let recipient = joining.finish(&confirmation).unwrap();
     Thread::create(&a.0, ca.scope(), ca.cipher(), &mut Some(sender)).unwrap();
     Thread::create(&b.0, cb.scope(), cb.cipher(), &mut Some(recipient)).unwrap();
-    (handles, a, b, h, k)
+    (a, b, h, k)
 }
 
 #[test]
