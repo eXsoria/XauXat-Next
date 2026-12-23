@@ -130,10 +130,9 @@ impl References {
         for row in rows {
             if row.marked_deleted
                 || row.timed.is_some()
-                || row
-                    .attachment
-                    .as_ref()
-                    .is_some_and(|a| a.cancelled || a.mode.is_some() || !a.ready)
+                || row.attachment.as_ref().is_some_and(|a| {
+                    a.cancelled || a.mode.is_some() || a.code_lock.is_some() || !a.ready
+                })
             {
                 continue;
             }

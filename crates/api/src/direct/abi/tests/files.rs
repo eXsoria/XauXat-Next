@@ -123,7 +123,14 @@ fn forward_attachment_uses_only_cached_ordinary_bytes_and_new_xftp_ciphertext() 
     };
     let source = selection.file(p).unwrap();
     receiver
-        .download(false, source.id, |_| true, &mut net, &Default::default())
+        .download(
+            false,
+            source.id,
+            None,
+            |_| true,
+            &mut net,
+            &Default::default(),
+        )
         .unwrap();
     assert!(net.chunks.is_empty());
     net.recipient = &d;
@@ -140,7 +147,7 @@ fn forward_attachment_uses_only_cached_ordinary_bytes_and_new_xftp_ciphertext() 
     assert_ne!(copy, original);
     let id = target_id(copy.as_str().unwrap().to_owned()).unwrap();
     let bytes = peer
-        .download(false, id, |_| true, &mut net, &Default::default())
+        .download(false, id, None, |_| true, &mut net, &Default::default())
         .unwrap();
     assert!(net.chunks.is_empty() && bytes.as_slice() == data);
     assert_eq!(xau_v3_close(p), 0);
@@ -240,6 +247,178 @@ fn file_reply_round_trip_preserves_context_in_both_directions() {
     let erase = json!({"op":"erase","direction":"received","id":photo,"expected":"praia.jpg"});
     assert_eq!(call(k, erase, &mut []), 0);
     assert!(snapshot(k)["rows"][1]["quote"]["version"].is_null());
+    assert_eq!(xau_v3_close(h), 0);
+    assert_eq!(xau_v3_close(k), 0);
+}
+
+#[test]
+fn code_attachments_preserve_the_envelope_and_commit_only_one_photo_view() {
+    use crate::chat::xftp::{CodeKind, Transfer};
+    // Independent 370 wire shape. An arbitrary peer thumbnail must not
+    // survive the checkpoint, including when part zero carries file data.
+    let remote = json!({"v":"9-22","event":"x.msg.new","msgId":URL_SAFE.encode([1;12]),
+        "params":{"content":{"type":"video","duration":0,"image":"remote-preview",
+            "text":"🔒 XauXat protected content. Update XauXat to unlock it.\nxauxat-code-lock-file:v1:video"},
+            "file":{"fileName":"video_123.xauxat","fileSize":512,"fileDescr":{"fileDescrText":"test-part",
+            "fileDescrPartNo":0,"fileDescrComplete":false}}}});
+    let sanitized = Transfer::open(&serde_json::to_vec(&remote).unwrap())
+        .unwrap()
+        .locked_invitation()
+        .unwrap();
+    let restored: serde_json::Value = serde_json::from_slice(&sanitized).unwrap();
+    assert!(
+        restored["params"]["content"]["image"] != "remote-preview"
+            && restored["params"]["file"]["fileDescr"]["fileDescrText"] == "test-part"
+    );
+    assert!(Transfer::restore(&sanitized).unwrap().offer().code_lock() == Some(CodeKind::Video));
+    let (_handles, a, b, h, k) = pair();
+    assert_eq!(xau_v3_close(h), 0);
+    assert_eq!(xau_v3_close(k), 0);
+    let mut profile: serde_json::Value = serde_json::from_slice(&config()).unwrap();
+    let mut op = entry('c', 3);
+    op["port"] = json!(443);
+    profile["xftp"] = json!([op]);
+    let cfg = serde_json::to_vec(&profile).unwrap();
+    let h = a.open(1, &cfg);
+    let mut k = b.open(2, &cfg);
+    let sender = client(h).unwrap();
+    let mut net = Broker {
+        chunks: Default::default(),
+        recipient: &b,
+        corrupt: false,
+        fail_put: false,
+        cancel: None,
+    };
+    for (lock, name, kind) in [
+        (CodeKind::Image, "image", "image"),
+        (CodeKind::Audio, "audio", "voice"),
+        (CodeKind::Video, "video", "video"),
+        (CodeKind::File, "file", "file"),
+    ] {
+        let receiver = client(k).unwrap();
+        let marker = format!(
+            "🔒 XauXat protected content. Update XauXat to unlock it.\nxauxat-code-lock-file:v1:{name}"
+        );
+        let envelope = serde_json::to_vec(&json!({"version":1,"kind":name,
+            "kdf":"pbkdf2-sha256","kdfIterations":210000,"salt":STANDARD.encode([7;16]),
+            "sealedPayload":STANDARD.encode([255;45]),"maxAttempts":3,"destroyAfterMaxAttempts":true})).unwrap();
+        let upload = json!({"op":"attach","name":"","kind":kind,"code_lock":name,
+            "caption":marker,"data":STANDARD.encode(&envelope)});
+        let decode = |request| {
+            let Operation::Attach(offer) = serde_json::from_value(request).unwrap() else {
+                unreachable!()
+            };
+            offer
+        };
+        for (field, value) in [
+            ("name", json!("private.txt")),
+            ("data", json!(STANDARD.encode(b"{}"))),
+            ("caption", json!("plaintext")),
+            ("duration", json!(0)),
+        ] {
+            let mut bad = upload.clone();
+            bad[field] = value;
+            assert_eq!(
+                sender.upload(decode(bad), &mut net, &Default::default()),
+                Err(INVALID)
+            );
+        }
+        assert!(net.chunks.is_empty());
+        sender
+            .upload(decode(upload), &mut net, &Default::default())
+            .unwrap();
+        for _ in 0..2 {
+            let packet = sender
+                .db(|t| t.next_packet().map_err(store))
+                .unwrap()
+                .unwrap();
+            receiver.db(|t| t.receive(&packet).map_err(store)).unwrap();
+            sender.db(|t| t.accepted(&packet).map_err(store)).unwrap();
+        }
+        let view = snapshot(k);
+        let row = view["rows"].as_array().unwrap().last().unwrap();
+        let file = &row["attachment"];
+        assert!(
+            row["text"] == marker
+                && file["kind"] == kind
+                && file["code_lock"] == name
+                && file["size"] == envelope.len()
+                && file["ready"] == true
+                && file.get("preview").is_none()
+                && file["name"].as_str().unwrap().ends_with(".xauxat")
+        );
+        if matches!(lock, CodeKind::Audio | CodeKind::Video) {
+            assert_eq!(file["duration"], 0);
+        }
+        let id = target_id(row["id"].as_str().unwrap().to_owned()).unwrap();
+        let read = |direction| json!({"op":"code_attachment","id":row["id"],"direction":direction,"code_lock":name});
+        let consume = json!({"op":"consume_code_attachment","id":row["id"],"direction":"received","code_lock":name});
+        let mut out = vec![0; envelope.len()];
+        assert!(call(k, consume.clone(), &mut []) < 0);
+        assert!(call(h, read("sent"), &mut out) == envelope.len() as i64 && out == envelope);
+        assert!(
+            receiver
+                .download(false, id, None, |_| true, &mut net, &Default::default())
+                .is_err()
+        );
+        let data = receiver
+            .download(
+                false,
+                id,
+                Some(lock),
+                |_| true,
+                &mut net,
+                &Default::default(),
+            )
+            .unwrap();
+        assert!(data.as_slice() == envelope && net.chunks.is_empty());
+        // Fetching the envelope for another code attempt is never a reveal.
+        assert!(call(k, read("received"), &mut out) == envelope.len() as i64 && out == envelope);
+        assert!(
+            call(
+                k,
+                json!({"op":"attachment","direction":"received","id":row["id"]}),
+                &mut out
+            ) < 0
+        );
+        assert!(
+            receiver
+                .db(|t| t.reply(id, false, &marker, "copy").map_err(store))
+                .is_err()
+        );
+        assert!(
+            receiver
+                .db(|t| t
+                    .selected_file(false, id, &marker, |_, _| Ok(()))
+                    .map_err(store))
+                .is_err()
+        );
+        if lock == CodeKind::Image {
+            let single = json!({"op":"open_attachment","id":row["id"],"direction":"received","mode":"view_once"});
+            assert!(call(k, single, &mut out) < 0);
+            let prepared = &snapshot(k)["rows"][0]["attachment"];
+            assert!(
+                prepared["open_count"] == 0
+                    && prepared["prepared"] == true
+                    && prepared["allow_save"] == false
+            );
+            assert_eq!(call(k, consume.clone(), &mut []), 0);
+            assert_eq!(xau_v3_close(k), 0);
+            k = b.open(2, &cfg);
+            let opened = &snapshot(k)["rows"][0]["attachment"];
+            assert!(
+                opened["open_count"] == 1
+                    && opened["ready"] == false
+                    && opened["prepared"] == false
+                    && opened["code_lock"] == "image"
+                    && opened["name"] == file["name"]
+                    && opened["size"] == file["size"]
+            );
+            assert!(call(k, consume, &mut []) < 0 && call(k, read("received"), &mut out) < 0);
+        } else {
+            assert!(call(k, consume, &mut []) < 0);
+        }
+    }
     assert_eq!(xau_v3_close(h), 0);
     assert_eq!(xau_v3_close(k), 0);
 }
@@ -483,7 +662,7 @@ fn voice_and_video_use_build_370_fields_and_never_expose_protected_variants() {
         }
         let id = target_id(row["id"].as_str().unwrap().to_owned()).unwrap();
         let fetched = receiver
-            .download(false, id, |_| true, &mut net, &Default::default())
+            .download(false, id, None, |_| true, &mut net, &Default::default())
             .unwrap();
         assert!(fetched.as_slice() == data);
         for (handle, direction) in [(h, "sent"), (k, "received")] {
@@ -641,7 +820,7 @@ fn attachment_round_trip_uses_tor_policy_and_encrypted_cache_before_ack() {
     assert_eq!(call(h, open("sent"), &mut output), data.len() as i64);
     assert!(output == data);
     assert!(matches!(
-        receiver.download(false, id, |_| true, &mut net, &Default::default()),
+        receiver.download(false, id, None, |_| true, &mut net, &Default::default()),
         Err(REJECTED)
     ));
     assert!(cache(&b).is_none() && net.chunks.len() == 2);
@@ -654,6 +833,7 @@ fn attachment_round_trip_uses_tor_policy_and_encrypted_cache_before_ack() {
             .run(Some(A.into()), |job| receiver.download(
                 false,
                 id,
+                None,
                 |_| true,
                 &mut net,
                 job
@@ -666,7 +846,7 @@ fn attachment_round_trip_uses_tor_policy_and_encrypted_cache_before_ack() {
     let received = receiver
         .transfers
         .run(Some(B.into()), |job| {
-            receiver.download(false, id, |_| true, &mut net, job)
+            receiver.download(false, id, None, |_| true, &mut net, job)
         })
         .unwrap();
     assert_eq!(cancel(k, B), 0);
