@@ -14,6 +14,7 @@ struct MessageActionSet {
     let reactionContact: () -> XauReactionContact
     var openAttachment: ((RowID) -> Void)?
     var openCodeText: ((RowID) -> Void)?
+    var report: (() -> Void)?
 }
 
 private struct MessageActionKey: EnvironmentKey {
@@ -125,7 +126,7 @@ struct XauMessageInfo: View {
     private func version(_ text: String, label: String, export: ConversationExport?) -> some View {
         VStack(alignment: .leading, spacing: 5) {
             Text(verbatim: label).font(.caption).foregroundColor(.secondary)
-            Text(verbatim: text).fixedSize(horizontal: false, vertical: true)
+            XauMessageLinks(text: text, allowsLinks: false).fixedSize(horizontal: false, vertical: true)
         }
         .padding(.vertical, 4)
         .contextMenu { XauExportActions(selection: export) }

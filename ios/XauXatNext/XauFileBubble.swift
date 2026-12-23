@@ -78,7 +78,7 @@ struct XauRoomFileBubble: View {
     var body: some View {
         if enabled, let file = row.file {
             XauFileButton(file: file, outgoing: row.outgoing, canOpen: file.available, open: open)
-            if !row.text.isEmpty, row.text != file.name { Text(verbatim: row.text) }
+            if !row.text.isEmpty, row.text != file.name { XauMessageLinks(text: row.text, allowsLinks: false) }
         } else {
             Label("Anexo indisponível", systemImage: "doc").foregroundStyle(.secondary)
         }

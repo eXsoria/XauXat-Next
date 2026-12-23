@@ -24,10 +24,12 @@ struct GroupCommand: Encodable, Sendable {
     var expiresAt: Int64?
     var contacts: [Int64]?
     var batch: String?
+    var memberLimit: Int?
 
     private enum CodingKeys: String, CodingKey {
         case op, id, name, contact, role, token, text, through, action, expected, member, row, emoji
         case contacts, batch
+        case memberLimit = "member_limit"
         case ownerName = "owner_name"
         case shortDescription = "short_description"
         case welcome

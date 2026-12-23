@@ -31,6 +31,7 @@ struct XauXatConversationView: View {
     @State private var fileSheet: XauAttachmentSelection?
     @State private var codeText: XauDirectCodeText?
     @State private var unavailable = false
+    @State private var showingReport = false
     @State private var presented = false
     @State private var query = ""
 
@@ -47,7 +48,7 @@ struct XauXatConversationView: View {
     }
 
     private var reading: Bool {
-        presented && !searching && !details && !showingRetention && directory.calls.current == nil &&
+        presented && !searching && !details && !showingRetention && !showingReport && directory.calls.current == nil &&
         messageInfo == nil && forwarding == nil && sharing == nil &&
         deletion == nil && !unavailable && !attaching && fileSheet == nil && codeText == nil &&
         timedPrompt == nil && customTime == nil && live != nil
@@ -109,6 +110,7 @@ struct XauXatConversationView: View {
                     ToolbarItem(placement: .principal) { title(snapshot.contactName, image: snapshot.photo?.thumbnail) }
                     ToolbarItem(placement: .navigationBarTrailing) { options }
                 }
+                .sheet(isPresented: $showingReport) { XauSupport(origin: .message) }
                 .sheet(isPresented: $details, onDismiss: closeDetails) {
                     XauConversationDetails(chat: chat, bookmark: chat.bookmark, search: startSearch,
                                            startCall: startCall, alias: $alias, saveAlias: saveAlias)
@@ -360,6 +362,7 @@ struct XauXatConversationView: View {
         clearTimedPresentation()
         details = false
         showingRetention = false
+        showingReport = false
         callWarning = false
         alias = ContactAlias.Editor()
         messageInfo = nil
@@ -496,6 +499,12 @@ struct XauXatConversationView: View {
             openCodeText: { id in
                 guard reading else { return }
                 showCodeText(in: bookmark, row: id)
+            },
+            report: {
+                guard presented, scene == .active, chat.bookmark === bookmark, live != nil,
+                      !details, messageInfo == nil, !unavailable, sharing == nil, deletion == nil else { return }
+                dismissKeyboard()
+                showingReport = true
             }
         )
     }
@@ -948,7 +957,8 @@ private struct ConversationTimeline: View {
                    message.attachment?.restricted != true {
                     XauMessageLinks(text: message.displayText).fixedSize(horizontal: false, vertical: true)
                 } else {
-                    Text(verbatim: message.displayText).fixedSize(horizontal: false, vertical: true)
+                    Text(verbatim: MessageFormatting.preview(message.displayText, truncated: message.live))
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
             if message.edited || message.createdAt != nil || message.state != .received {
@@ -1056,7 +1066,8 @@ struct ChatBubbleStyle: ViewModifier {
                             .disabled(eraseAction == nil)
                             .accessibilityIdentifier("message.erase")
                     } else {
-                        XauMessageActions(outgoing: outgoing, unavailable: unavailable, reply: replyAction,
+                        XauMessageActions(outgoing: outgoing, unavailable: unavailable, report: actions?.report,
+                                          reply: replyAction,
                                           forward: forwardAction,
                                           edit: editAction, information: information, export: export,
                                           selection: selection, react: actions?.react, erase: eraseAction)

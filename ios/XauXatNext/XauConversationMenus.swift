@@ -5,6 +5,7 @@ import SwiftUI
 struct XauMessageActions: View {
     let outgoing: Bool
     let unavailable: () -> Void
+    let report: (() -> Void)?
     let reply: (() -> Void)?
     let forward: (() -> Void)?
     let edit: (() -> Void)?
@@ -38,8 +39,9 @@ struct XauMessageActions: View {
         Button(role: .destructive) { erase?() } label: { Label("Apagar", systemImage: "trash") }
             .disabled(erase == nil)
             .accessibilityIdentifier("message.erase")
-        if !outgoing {
-            Button(action: unavailable) { Label("Denunciar", systemImage: "flag") }
+        if !outgoing, let report {
+            Button(action: report) { Label("Denunciar", systemImage: "flag") }
+                .accessibilityIdentifier("message.report")
         }
         Button(action: unavailable) { Label("Selecionar", systemImage: "checkmark.circle") }
     }
@@ -87,6 +89,7 @@ struct XauConversationDetails: View {
     @State private var showingCode = false
     @State private var showingPreferences = false
     @State private var showingRetention = false
+    @State private var showingReport = false
     private var palette: XauXatPalette { XauXatPalette(scheme) }
 
     private var live: PairedSnapshot? {
@@ -100,6 +103,7 @@ struct XauConversationDetails: View {
                 // is editable separately, just below the published name.
                 details(name: snapshot.name, image: snapshot.photo?.thumbnail)
                     .privacySensitive()
+                    .sheet(isPresented: $showingReport) { XauSupport(origin: .contact) }
                     .interactiveDismissDisabled(alias.saving)
                     .sheet(isPresented: $showingCode) {
                         XauVerifyCode(chat: chat, bookmark: bookmark)
@@ -300,7 +304,10 @@ struct XauConversationDetails: View {
             Text("Servidores")
         }
         Section {
-            row("Denunciar contacto", "flag", destructive: true)
+            Button(role: .destructive) { showingReport = true } label: {
+                Label("Denunciar contacto", systemImage: "flag").foregroundColor(palette.danger)
+            }
+            .accessibilityIdentifier("contact.report")
             if chat.snapshot?.phase == .blocked {
                 Label("Contacto bloqueado", systemImage: "hand.raised.fill")
                     .foregroundColor(palette.muted)

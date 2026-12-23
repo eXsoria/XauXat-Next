@@ -14,7 +14,7 @@ use crate::{
 use std::collections::BTreeMap;
 use storage::Update;
 
-pub(super) const MAX_ACTIVE_LINKS: usize = 64;
+pub(super) const MAX_ACTIVE_LINKS: usize = MAX_MESH_MEMBERS;
 // Retired queues retain only their receiving credentials so a repeated
 // terminal delivery can still be acknowledged. One per former member.
 pub(super) const MAX_RECORDS: usize = MAX_MEMBERS - 1;

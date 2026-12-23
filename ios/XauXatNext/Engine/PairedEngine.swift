@@ -147,6 +147,7 @@ struct PairedSnapshot: Sendable {
     let name: String
     let localAlias: String?
     let profilePrivate: Bool
+    let contactRequest: Bool
     let nameConfirmationRequired: Bool
     private(set) var verified: Bool
     let photo: ContactPhoto?
@@ -205,6 +206,7 @@ struct PairedSnapshot: Sendable {
 
     var joiningTitle: String {
         if confirmationPending == true { return "A enviar pedido…" }
+        if contactRequest && confirmationPending == false { return "Pedido de ligação enviado" }
         if confirmationPending == false { return "A aguardar confirmação" }
         return "A estabelecer ligação…"
     }
@@ -251,6 +253,7 @@ struct PairedSnapshot: Sendable {
         let name: String
         let local_alias: String?
         let profile_private: Bool?
+        let contact_request: Bool?
         let name_confirmation_required: Bool?
         let verified: Bool?
         let name_changes: [ContactNameChange.Wire]?
@@ -271,8 +274,12 @@ struct PairedSnapshot: Sendable {
         chatDeleted = raw.chat_deleted == true
         contactDeleted = raw.contact_deleted == true
         profilePrivate = raw.profile_private == true
+        contactRequest = raw.contact_request == true
         nameConfirmationRequired = raw.name_confirmation_required == true
-        guard !profilePrivate || raw.phase == .joining || raw.phase == .active,
+        guard !contactRequest || (raw.phase == .joining && raw.confirmation_pending != nil) ||
+                    (raw.phase == .consent && raw.confirmation_pending == false),
+              !profilePrivate || raw.phase == .joining || raw.phase == .active ||
+                    (contactRequest && raw.phase == .consent),
               !nameConfirmationRequired || (raw.phase == .active && !profilePrivate) else {
             throw PairedFailure.invalid
         }
@@ -329,7 +336,8 @@ struct PairedSnapshot: Sendable {
         localAlias = try ContactAlias.decode(raw.local_alias, phase: raw.phase)
         guard raw.verified == nil || raw.phase == .active else { throw PairedFailure.invalid }
         verified = raw.verified == true
-        self.photo = raw.phase.hasHistory ? ContactPhoto(raw.image, reusing: photo) : nil
+        self.photo = raw.phase.hasHistory || (contactRequest && raw.phase == .consent)
+            ? ContactPhoto(raw.image, reusing: photo) : nil
         link = raw.link
         var earlier: [XauHistory.Message.RowID: XauHistory.Message] = [:]
         rows = try raw.rows.map { row -> XauHistory.Message in
@@ -583,8 +591,12 @@ final class PairedEngine: Sendable {
     }
 
     func groupInvitePlan(_ id: String, contacts: [PairedEngine]) throws -> GroupInvitePlan {
-        let request = GroupCommand(op: "group_invite_plan", id: id, contacts: contacts.map(\.handle))
-        return try groupRead(request, as: GroupInvitePlan.self).validated(count: contacts.count)
+        let limit = XauPlusAccess.current.groupMemberLimit
+        let request = GroupCommand(op: "group_invite_plan", id: id, contacts: contacts.map(\.handle),
+                                   memberLimit: limit)
+        let plan = try groupRead(request, as: GroupInvitePlan.self).validated(count: contacts.count)
+        guard plan.memberLimit == limit else { throw PairedFailure.invalid }
+        return plan
     }
 
     func groupInviteBatch(_ request: GroupCommand, contacts: [PairedEngine]) throws {
@@ -621,6 +633,10 @@ final class PairedEngine: Sendable {
     @discardableResult
     func groupWrite(_ request: GroupCommand, with contact: PairedEngine? = nil) throws -> Int64 {
         var operation = request
+        // Never reuse a plan from an earlier screen or a suspended batch.
+        if ["group_invite", "vault_invite", "group_invite_batch"].contains(request.op) {
+            operation.memberLimit = XauPlusAccess.current.groupMemberLimit
+        }
         operation.contact = contact?.handle
         var bytes = Data(count: 1)
         let result = try invoke(operation, output: &bytes)
