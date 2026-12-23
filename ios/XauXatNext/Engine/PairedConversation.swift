@@ -27,6 +27,7 @@ final class PairedConversation: NSObject, ObservableObject {
     @Published private(set) var stage: Stage = .permission
     @Published private(set) var snapshot: PairedSnapshot?
     @Published private(set) var unreadCount = 0
+    private(set) var bookmark = ConversationBookmark()
     private var readMarker: ConversationReadMarker?
 
     var unreadTail: ConversationReadMarker.Tail? {
@@ -154,6 +155,23 @@ final class PairedConversation: NSObject, ObservableObject {
     }
 
     private var currentIdentity: DirectIdentity?
+    private var archive = ConversationArchive()
+
+    var isArchived: Bool {
+        archive.hides(number: localNumber, identity: currentIdentity)
+    }
+
+    var archiveTarget: ConversationArchive.Entry? {
+        guard stage == .ready, snapshot?.phase == .active, let currentIdentity else { return nil }
+        return ConversationArchive.Entry(number: localNumber, identity: currentIdentity)
+    }
+
+    func applyArchive(_ value: ConversationArchive) {
+        guard archive != value else { return }
+        objectWillChange.send()
+        archive = value
+    }
+
     private var inboxTask: Task<Void, Never>?
     private var inboxBackoff: Task<Void, Never>?
     private var outboxTask: Task<Void, Never>?
@@ -214,6 +232,7 @@ final class PairedConversation: NSObject, ObservableObject {
         edit = nil
         draftStore = nil
         snapshot = nil
+        bookmark = ConversationBookmark()
         readMarker = nil
         unreadCount = 0
         input = ConversationInput()

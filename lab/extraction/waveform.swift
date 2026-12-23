@@ -2,10 +2,10 @@ import SwiftUI
 import AppKit
 
 @MainActor
-func pixels(_ levels: [CGFloat]) -> [UInt8] {
+func pixels(_ levels: [CGFloat], scheme: ColorScheme = .light) -> [UInt8] {
     let view = VoiceRecordingWaveform(levels: levels)
         .frame(width: 50, height: 26)
-        .environment(\.colorScheme, .light)
+        .environment(\.colorScheme, scheme)
     let renderer = ImageRenderer(content: view)
     renderer.scale = 1
     guard let image = renderer.cgImage else {
@@ -29,4 +29,9 @@ MainActor.assumeIsolated {
     precondition(silent != full)
     precondition(pixels(Array(repeating: -1, count: 10)) == silent)
     precondition(pixels([0] + Array(repeating: 2, count: 10)) == full)
+    let darkFull = pixels(Array(repeating: 1, count: 10), scheme: .dark)
+    precondition(darkFull != full)
+    precondition(darkFull != pixels([], scheme: .dark))
+    precondition(pixels([1]) == pixels(Array(repeating: 0, count: 9) + [1]))
+    precondition(pixels([1]) != pixels([1] + Array(repeating: 0, count: 9)))
 }

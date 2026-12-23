@@ -1,7 +1,7 @@
 name: Laboratório de componentes Swift
 on:
   pull_request:
-    paths: ['lab/extraction/**', '.github/workflows/extraction.yml']
+    paths: ['lab/extraction/**', 'docs/percursos-368.csv', 'docs/percursos-370.csv', '.github/workflows/extraction.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -22,18 +22,29 @@ jobs:
         with:
           repository: eXsoria/XauXat
           ref: 141caa446145ad76b45135fc78409b5c1901362a
-          path: reference
+          path: reference-368
           persist-credentials: false
           sparse-checkout: |
             apps/ios/Shared/Model
             apps/ios/Shared/Views/Chat/ComposeMessage
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: eXsoria/XauXat
+          ref: b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf
+          path: reference-370
+          persist-credentials: false
+          sparse-checkout: |
+            apps/ios/Shared/Model
+            apps/ios/Shared/Views/Chat/ComposeMessage
+      - name: Verificar deteção de alterações entre as referências
+        run: python3 -B lab/extraction/test_run.py
       - name: Verificar as quatro sondas Foundation
         if: runner.os == 'Linux'
         run: |
           swiftc --version
-          python3 -B lab/extraction/run.py reference --foundation-only
+          python3 -B lab/extraction/run.py reference-370 --baseline reference-368 --foundation-only
       - name: Verificar as quatro sondas Foundation e a vista SwiftUI
         if: runner.os == 'macOS'
         run: |
           xcrun swiftc --version
-          python3 -B lab/extraction/run.py reference
+          python3 -B lab/extraction/run.py reference-370 --baseline reference-368

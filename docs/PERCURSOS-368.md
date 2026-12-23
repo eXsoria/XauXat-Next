@@ -1,6 +1,6 @@
 # M0 · Percursos da referência 368
 
-[Inventário por ação](percursos-368.csv) · [Matriz de paridade](PARIDADE.md) · [Testes de origem](casos-referencia.csv) · [Issue 2](https://github.com/eXsoria/XauXat-Next/issues/2)
+[Inventário por ação](percursos-368.csv) · [Aplicar as alterações da 370](PERCURSOS-370.md#relatório-por-ação) · [Matriz de paridade](PARIDADE.md) · [Testes de origem](casos-referencia.csv) · [Issue 2](https://github.com/eXsoria/XauXat-Next/issues/2)
 
 Em 21 de dezembro de 2026, a referência remota `xauxat/main` do projeto original coincidia com o [merge do PR 272](https://github.com/eXsoria/XauXat/commit/141caa446145ad76b45135fc78409b5c1901362a). As [notas de teste](https://github.com/eXsoria/XauXat/blob/141caa446145ad76b45135fc78409b5c1901362a/docs/xauxat/TESTFLIGHT_NOTES.txt) identificam a versão 0.0.1 (368). Nenhuma alteração posterior estava integrada nessa referência. A 369 não foi incluída.
 
@@ -29,7 +29,7 @@ Há 43 associações a casos nomeados, que tanto podem cobrir uma parte do percu
 
 ## Reprodução
 
-Na raiz do Next, com Python 3 e Git, o primeiro comando verifica estrutura, IDs, 17 áreas, plataformas, números de issues e nomes de testes. O segundo também verifica a identificação da build e a existência de cada ficheiro e linha num checkout local do original que contenha a revisão. Não faz pedidos de rede intencionais. Usar um checkout com os objetos disponíveis localmente.
+Na raiz do Next, com Python 3 e Git, o primeiro comando verifica a estrutura, os 115 IDs por ordem, as 17 áreas, a plataforma e classificação por ID, a cobertura declarada de cada issue e os nomes dos testes. O segundo também verifica a identificação da build e a existência de cada ficheiro e linha num checkout local do original que contenha a revisão. Não faz pedidos de rede intencionais. Usar um checkout com os objetos disponíveis localmente.
 
 ```sh
 python scripts/check_reference_routes.py
