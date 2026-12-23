@@ -563,6 +563,38 @@ final class PairedConversation: NSObject, ObservableObject {
         return result
     }
 
+    func prepareSingle(_ id: XauHistory.Message.RowID, for route: UUID, in session: ConversationBookmark,
+                       mode: XauSingleMode) async throws {
+        guard !Task.isCancelled, !busy, erasing == nil, let engine,
+              let file = fileInfo(id, for: route, in: session), file.single == mode else { throw PairedFailure.refused }
+        let command = try file.singleRequest(id, opening: false)
+        if file.prepared == true { return }
+        busy = true
+        defer { if self.engine === engine { busy = false } }
+        let result = try await files.run { try engine.perform(command) }
+        guard result == 0, engine === self.engine, foreground else { throw PairedFailure.closed }
+        try await refresh(engine)
+    }
+
+    func consumeSingle(_ id: XauHistory.Message.RowID, for route: UUID, in session: ConversationBookmark,
+                       mode: XauSingleMode) async throws -> Data {
+        guard !Task.isCancelled, !busy, erasing == nil, let engine,
+              let file = fileInfo(id, for: route, in: session), file.single == mode else { throw PairedFailure.refused }
+        busy = true
+        defer { if self.engine === engine { busy = false } }
+        do {
+            let result = try await files.run { try engine.attachment(file, id: id, single: true) }
+            if self.engine === engine, foreground { _ = try? await refresh(engine) }
+            guard !Task.isCancelled, self.engine === engine,
+                  let latest = fileInfo(id, for: route, in: session), !latest.cancelled,
+                  latest.single == mode, latest.allow_save == file.allow_save else { throw PairedFailure.closed }
+            return result
+        } catch {
+            if self.engine === engine, foreground { _ = try? await refresh(engine) }
+            throw error
+        }
+    }
+
     var canSendTimed: Bool {
         messageEdit == nil && replySession == nil && canSend &&
         content?.timedMessages?.enabled == true && !XauHistory.Message.protectedContent(input.text)

@@ -13,8 +13,8 @@ A opção Cargo `direct` liga a ABI v3 ao ficheiro de conversa, às filas SMP v4
 
 | Operação | Outros campos | Resultado |
 | --- | --- | --- |
-| invite | | Cria a fila local e persiste o convite |
-| join | link, name, image e sharing opcionais | Cria a fila de resposta, guarda o remetente e a primeira confirmação |
+| invite | expires_at opcional | Cria a fila local e persiste o convite |
+| join | link, name e os campos opcionais image, sharing e expires_at | Cria a fila de resposta, guarda o remetente e a primeira confirmação |
 | confirm | name, image e sharing opcionais | Só após aceitação explícita, protege a fila de resposta e prepara a segunda confirmação |
 | profile | name e image opcional | Guarda uma alteração de fotografia local para envio por flush. Omitir image para remover a fotografia |
 | local_alias | expected e alias | Compara o nome local anterior e grava o novo sem rede. A string vazia remove o nome local |
@@ -27,6 +27,8 @@ A opção Cargo `direct` liga a ABI v3 ao ficheiro de conversa, às filas SMP v4
 | enqueue | text | Guarda o texto localmente no estado ativo |
 | attach | name, kind, caption, data, preview e duration conforme o tipo | Carrega um anexo e guarda os eventos para flush |
 | attachment | id, direction | Devolve os bytes do ficheiro após autenticação |
+| prepare_attachment | id, direction, mode | Verifica e guarda a cópia cifrada de uso único, sem expor bytes |
+| open_attachment | id, direction, mode | Regista a abertura única e devolve os bytes preparados |
 | reply | id, direction, expected, text | Responde ao alvo local na direção `sent` ou `received`, após confirmar o texto selecionado |
 | forward | source, id, direction, expected | Guarda uma cópia do texto escolhido na sessão de destino da mesma conta |
 | edit | id, expected, text | Substitui o texto enviado apenas se a versão local ainda corresponder a `expected` |
@@ -79,6 +81,12 @@ Uma atualização efetiva com U+061C, U+200E, U+200F, U+2028 ou U+2029 no nome d
 
 O campo booleano `confirmation_pending` indica se ainda existe uma confirmação local por enviar ou repetir. Em `joining`, passa a falso quando o servidor de destino aceita o envio. A aceitação da outra pessoa só é conhecida quando chega a resposta e a fase muda para `active`. Do lado de quem criou o convite, a fase já pode ser `active` enquanto a resposta ainda aguarda envio. Estes estados sobrevivem à reabertura. Nunca repetir `join` para recuperar uma ligação pendente.
 
+Em `invite` e `join`, o campo opcional `"expires_at":"1893456000"` contém segundos inteiros desde a época Unix em texto decimal. Omitir o campo mantém o comportamento dos convites anteriores. Um valor malformado devolve -1. Um prazo já vencido devolve -10 antes da criação da fila. A política usa o relógio do dispositivo e fica no registo cifrado local. O motor mantém o link SimpleX intacto. Ao ler um QR com prazo, a app fornece esse prazo também em `join`.
+
+O `snapshot` inclui `"invite_expires_at":1893456000` como **número** enquanto o prazo se aplica. Na origem abrange `inviting` e `consent` até à aceitação explícita. Em `joining` termina com a confirmação do primeiro envio pelo servidor ou com a resposta válida do contacto. Um envio iniciado a tempo pode receber confirmação depois do prazo. Cada nova tentativa volta a verificar o limite. Um envio sem confirmação permanece pendente.
+
+Ao atingir o prazo ou reabrir, atualizar o `snapshot`. Durante um envio em curso, repetir após -3. Depois de expirar, a leitura ou a tentativa de envio cancela o pedido, remove a ligação local e deixa `phase=invalidated`, `invite_expired=true` e `revocation_pending=true`. Retomar a operação `revoke` via Tor para eliminar a fila local conforme no cancelamento manual. Só a expiração automática conserva o indicador `invite_expired`, mesmo após limpeza e reabertura.
+
 Após substituir uma rota Tor, o primeiro `poll` descarta a subscrição revogada e volta a subscrever a mesma fila, mesmo quando a porta SOCKS se mantém. Uma operação que estava em curso durante a revogação ainda pode devolver um erro de rede.
 
 Executar uma tarefa de receção e outra de envio. Escoar após join, confirm, enqueue, receção ou retoma. Respeitar o recuo após erros. O OK do destino não implica entrega. A aplicação não liga diretamente ao servidor de destino se o relay falhar. O limite do protótipo é uma conversa por handle e receção em primeiro plano.
@@ -99,6 +107,22 @@ A aplicação pode incluir `xftp` na configuração de `xau_v3_new`. A ausência
 - Executar ambos os pedidos num worker. O limite habitual de 128 KiB para JSON aumenta apenas em `attach`, pelo tamanho em Base64 de 8 MiB. Codificar sem escapar as barras. `name` é o nome visível, até 255 bytes UTF-8. `caption` pode ser vazia. `data` contém entre 1 byte e 8 MiB em Base64 padrão com preenchimento. Enviar a miniatura como data URI de até 6 KiB de imagem. A legenda, o nome, a pré-visualização e o restante envelope têm de caber em 13 380 bytes. Após o retorno 0, atualizar a conversa e executar `flush` até escoar a fila.
 - O campo opcional `row.attachment` inclui `name`, `size`, `kind`, `ready`, `cancelled` e os campos de miniatura e duração conforme a tabela. Validar dimensões antes de apresentar a miniatura. `ready` indica que a descrição chegou por inteiro. O motor só usa a rede por pedido explícito. Para abrir, indicar `id` e `direction` (`sent` ou `received`) da mesma linha e reservar `size` bytes de saída. O retorno positivo indica a quantidade de bytes binários copiados. O envio de voz e vídeo verifica a marca inicial `ftyp`. Cabe ao leitor da plataforma validar as faixas e a duração efetiva antes de reproduzir. Gerar um caminho seguro para exportar.
 - As cópias locais cifradas continuam acessíveis mesmo após bloqueio do contacto ou desativação do XFTP. A abertura de uma cópia em falta requer o contacto ativo e a política atual. Ao apagar a linha, o motor remove a chave da cópia local e limpa o ficheiro cifrado. Ver [XFTP](../../docs/XFTP.md) para os limites do protótipo.
+
+### Visualização e audição únicas
+
+Em `attach`, declarar `mode` apenas para uma modalidade de uso único. Omitir sempre `preview`. O motor escolhe o nome transmitido e envia um marcador neutro para a imagem. As fotografias protegidas admitem até 8 MiB menos 16 bytes, pois o ficheiro exterior inclui o autenticador do formato 370.
+
+| `kind` | `mode` | `allow_save` | Gesto para revelar |
+| --- | --- | --- | --- |
+| `image` | `view_once` | Opcional, falso por omissão | Abrir a fotografia |
+| `image` | `press_to_view` | Falso | Manter premido |
+| `voice` | `listen_once` | Falso | Iniciar reprodução |
+
+O objeto `row.attachment` inclui `mode`, `allow_save`, `prepared` e `open_count` apenas nestas modalidades. `size` indica o tamanho dos bytes que o leitor vai receber. Não há miniatura. Mostrar apenas o estado em envios próprios, após cancelamento e quando `open_count` vale 1. O pedido normal `attachment` recusa todos estes anexos.
+
+1. Por escolha explícita do destinatário, chamar `prepare_attachment` com `direction=received`, `id` e `mode` da linha. O retorno 0 indica que a cópia local foi verificada e cifrada. Esta operação não consome a abertura. Atualizar o histórico.
+2. No gesto de revelação, confirmar que a sessão e a linha continuam ativas e executar `open_attachment` com os mesmos campos e um buffer de `size` bytes. A operação é local. O motor persiste o consumo antes de devolver os bytes. Um buffer curto ou falha de leitura mantém a abertura disponível. Em resultado incerto, reabrir a conversa e consultar `open_count` antes de qualquer ação.
+3. Apresentar os bytes apenas durante a visualização ou reprodução autorizada. Limpar a apresentação ao fechar, trancar, mudar de conta ou passar a segundo plano. No modo de pressão, limpar também quando o dedo se levantar, inclusive se a resposta tiver chegado tarde. Só permitir guardar na visualização em curso se `mode=view_once` e `allow_save=true`. A permissão não autoriza uma segunda leitura.
 
 ## Reencaminhar texto direto
 

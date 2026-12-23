@@ -247,11 +247,49 @@ struct Timed {
     ttl: String,
 }
 
+// Omission is the only way to request an invitation without a deadline.
+fn deadline<'de, D: serde::Deserializer<'de>>(
+    input: D,
+) -> std::result::Result<Option<u64>, D::Error> {
+    let value = String::deserialize(input)?;
+    let valid = !value.starts_with('0') && value.bytes().all(|b| b.is_ascii_digit());
+    value
+        .parse::<u64>()
+        .ok()
+        .filter(|v| valid && *v <= i64::MAX as u64)
+        .map(Some)
+        .ok_or_else(|| serde::de::Error::custom("invalid invitation deadline"))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Invite {
+    #[serde(default, deserialize_with = "deadline")]
+    expires_at: Option<u64>,
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ReadTarget {
     id: String,
     direction: Direction,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SingleTarget {
+    id: String,
+    direction: Direction,
+    mode: crate::chat::xftp::Mode,
+}
+
+impl SingleTarget {
+    fn incoming(self) -> Result<(crate::delivery::MessageId, crate::chat::xftp::Mode)> {
+        if !matches!(self.direction, Direction::Received) {
+            return Err(REJECTED);
+        }
+        Ok((target_id(self.id)?, self.mode))
+    }
 }
 
 #[derive(Deserialize, Default)]
@@ -297,7 +335,7 @@ enum Operation {
     GroupInvitations(LocalQueue),
     #[serde(rename = "group_decline")]
     GroupDecline(GroupDecline),
-    Invite,
+    Invite(Invite),
     #[serde(rename = "security_code")]
     SecurityCode(LocalQueue),
     Verify(Verification),
@@ -315,6 +353,8 @@ enum Operation {
     ForgetContact(LocalQueue),
     Join {
         link: String,
+        #[serde(default, deserialize_with = "deadline")]
+        expires_at: Option<u64>,
         #[serde(flatten)]
         profile: Profile,
     },
@@ -327,6 +367,10 @@ enum Operation {
     Enqueue(Enqueue),
     Attach(attachment::Attach),
     Attachment(ReadTarget),
+    #[serde(rename = "prepare_attachment")]
+    PrepareAttachment(SingleTarget),
+    #[serde(rename = "open_attachment")]
+    OpenAttachment(SingleTarget),
     Timed(Timed),
     #[serde(rename = "open_timed")]
     OpenTimed(ReadTarget),
@@ -413,16 +457,18 @@ pub unsafe extern "C" fn xau_v3_call(
         match op {
             Operation::GroupInvitations(_) => return view(c.group_invitations()?),
             Operation::GroupDecline(request) => c.decline_group(&request.token)?,
-            Operation::Invite => c.create(None)?,
+            Operation::Invite(request) => c.create(None, request.expires_at)?,
             Operation::Verify(request) => {
                 c.db(|t| t.set_verified(&request.code, true).map_err(store))?
             }
             Operation::Unverify(request) => {
                 c.db(|t| t.set_verified(&request.code, false).map_err(store))?
             }
-            Operation::Join { link, profile } => {
-                c.create(Some((&link, &profile.name, profile.photo()?)))?
-            }
+            Operation::Join {
+                link,
+                profile,
+                expires_at,
+            } => c.create(Some((&link, &profile.name, profile.photo()?)), expires_at)?,
             Operation::Confirm(profile) => {
                 return c.transmit(Some((&profile.name, profile.photo()?)));
             }
@@ -453,6 +499,10 @@ pub unsafe extern "C" fn xau_v3_call(
                 c.db(|t| t.enqueue(&text).map(|_| ()).map_err(store))?
             }
             Operation::Attach(request) => c.attach(request)?,
+            Operation::PrepareAttachment(target) => {
+                let (id, mode) = target.incoming()?;
+                c.prepare_attachment(id, mode)?;
+            }
             Operation::Timed(Timed { text, ttl }) => {
                 if ttl.starts_with('0') || !ttl.bytes().all(|b| b.is_ascii_digit()) {
                     return Err(INVALID);
@@ -530,6 +580,7 @@ pub unsafe extern "C" fn xau_v3_call(
             | Operation::SnapshotSized
             | Operation::SecurityCode(_)
             | Operation::Attachment(_)
+            | Operation::OpenAttachment(_)
             | Operation::Reveal { .. }
             | Operation::OpenTimed(_)) => {
                 let sized = matches!(read, Operation::SnapshotSized);
@@ -538,6 +589,9 @@ pub unsafe extern "C" fn xau_v3_call(
                 };
                 let bytes = if let Operation::Attachment(ReadTarget { id, direction }) = read {
                     c.attachment(matches!(direction, Direction::Sent), target_id(id)?, fits)?
+                } else if let Operation::OpenAttachment(target) = read {
+                    let (id, mode) = target.incoming()?;
+                    c.open_attachment(id, mode, fits)?
                 } else if let Operation::OpenTimed(ReadTarget { id, direction }) = read {
                     #[derive(serde::Serialize)]
                     struct View<'a> {

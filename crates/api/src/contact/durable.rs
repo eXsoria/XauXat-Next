@@ -55,6 +55,8 @@ use crate::{
 };
 use local::{HistoryPeer, LocalHistory};
 use pairing::Stored;
+#[cfg(feature = "direct")]
+pub(crate) use pairing::invitation_expired;
 pub use pairing::{JoinRequest, Phase};
 use sha2::{Digest, Sha256};
 use std::{

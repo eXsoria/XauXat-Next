@@ -147,6 +147,180 @@ fn snapshot(handle: i64) -> serde_json::Value {
 }
 
 #[test]
+fn invitation_deadline_survives_reopen_until_owner_consent_or_first_delivery() {
+    let future = std::time::UNIX_EPOCH.elapsed().unwrap().as_secs() + 3600;
+    let config = config();
+    let f = Folder::new();
+    let h = f.open(2, &config);
+    for bad in [
+        json!(null),
+        json!(future),
+        json!(""),
+        json!("0"),
+        json!("01"),
+        json!("+1"),
+        json!(" 2"),
+        json!("9223372036854775808"),
+    ] {
+        assert_eq!(
+            call(h, json!({"op":"invite","expires_at":bad}), &mut []),
+            INVALID
+        );
+    }
+    assert_eq!(
+        call(h, json!({"op":"invite","expires_at":"1"}), &mut []),
+        REJECTED
+    );
+    assert_eq!(
+        call(
+            h,
+            json!({"op":"join","link":"x","name":"Ana","expires_at":"1"}),
+            &mut []
+        ),
+        REJECTED
+    );
+    assert_eq!(
+        call(
+            h,
+            json!({"op":"invite","expires_at":future.to_string()}),
+            &mut []
+        ),
+        OFFLINE
+    );
+    assert_eq!(call(h, json!({"op":"invite"}), &mut []), OFFLINE);
+    assert!(!f.0.join("current").exists());
+    assert_eq!(xau_v3_close(h), 0);
+
+    for consent in [false, true] {
+        let f = Folder::new();
+        let h = f.open(2, &config);
+        let c = client(h).unwrap();
+        let known = c.known();
+        let t = Thread::invite_until(
+            &f.0,
+            c.scope(),
+            c.cipher(),
+            &queue(5),
+            &known,
+            b"abc",
+            Some(future),
+        )
+        .unwrap();
+        drop(t);
+        let waiting = snapshot(h);
+        assert_eq!(waiting["invite_expires_at"], future);
+        let link = waiting["link"].as_str().unwrap();
+        let (_, _, request) =
+            crate::contact::Joining::start(link, &queue(6), "Ana", &known).unwrap();
+        if consent {
+            c.db(|t| {
+                t.receive_confirmation(&request, &known, b"def")
+                    .map_err(store)
+            })
+            .unwrap();
+            assert_eq!(snapshot(h)["phase"], "consent");
+            assert_eq!(snapshot(h)["invite_expires_at"], future);
+        }
+        let deletion = delete_contact::install(h, 1);
+        c.db(|t| t.expire_test_invitation().map_err(store)).unwrap();
+        assert_eq!(xau_v3_close(h), 0);
+        let h = f.open(2, &config);
+        if consent {
+            assert_eq!(
+                call(h, json!({"op":"confirm","name":"Bia"}), &mut []),
+                REJECTED
+            );
+        } else {
+            let c = client(h).unwrap();
+            assert_eq!(
+                c.db(|t| t
+                    .receive_confirmation(&request, &c.known(), b"late")
+                    .map_err(store)),
+                Err(REJECTED)
+            );
+        }
+        let dead = snapshot(h);
+        assert_eq!(dead["phase"], "invalidated");
+        assert_eq!(dead["invite_expired"], true);
+        assert_eq!(dead["revocation_pending"], true);
+        assert!(dead.get("invite_expires_at").is_none());
+        assert_eq!(dead["link"], "");
+        assert!(
+            client(h)
+                .unwrap()
+                .db(|t| t.credentials().map_err(store))
+                .unwrap()
+                == deletion
+        );
+        client(h)
+            .unwrap()
+            .db(|t| t.finish_revocation(&deletion).map_err(store))
+            .unwrap();
+        assert_eq!(xau_v3_close(h), 0);
+        let h = f.open(2, &config);
+        let done = snapshot(h);
+        assert_eq!(done["revocation_pending"], false);
+        assert_eq!(done["invite_expired"], true);
+        assert_eq!(xau_v3_close(h), 0);
+    }
+
+    for delivered in [false, true] {
+        let f = Folder::new();
+        let h = f.open(2, &config);
+        let c = client(h).unwrap();
+        let known = c.known();
+        let (mut invite, link) = crate::contact::Invite::create(&queue(5), &known).unwrap();
+        let mut t = Thread::join_until(
+            &f.0,
+            c.scope(),
+            c.cipher(),
+            JoinRequest {
+                link: &link,
+                reply: &queue(6),
+                name: "Ana",
+                known: &known,
+            },
+            b"abc",
+            SharedPhoto::default(),
+            Some(future),
+        )
+        .unwrap();
+        let request = t.pending_confirmation().unwrap().unwrap();
+        drop(t);
+        delete_contact::install(h, 1);
+        assert_eq!(snapshot(h)["invite_expires_at"], future);
+        c.db(|t| t.expire_test_invitation().map_err(store)).unwrap();
+        if delivered {
+            // A correlated OK for a request sent on time can arrive late.
+            c.db(|t| t.confirmation_accepted(&request).map_err(store))
+                .unwrap();
+        }
+        assert_eq!(xau_v3_close(h), 0);
+        let h = f.open(2, &config);
+        if delivered {
+            let view = snapshot(h);
+            assert_eq!(view["phase"], "joining");
+            assert_eq!(view["confirmation_pending"], false);
+            assert!(view.get("invite_expires_at").is_none());
+            let mut peer = invite.receive(&request, &known).unwrap();
+            let (_, reply) = peer.confirm("Bia").unwrap();
+            let c = client(h).unwrap();
+            c.db(|t| {
+                t.receive_confirmation(&reply, &c.known(), b"ack")
+                    .map_err(store)
+            })
+            .unwrap();
+            assert_eq!(snapshot(h)["phase"], "active");
+        } else {
+            assert_eq!(call(h, json!({"op":"flush"}), &mut []), REJECTED);
+            assert_eq!(snapshot(h)["phase"], "invalidated");
+            assert_eq!(snapshot(h)["revocation_pending"], true);
+        }
+        assert_eq!(xau_v3_close(h), 0);
+    }
+}
+
+#[test]
 fn declining_a_request_survives_late_confirmation_and_lost_storage() {
     let f = Folder::new();
     let h = f.open(2, &config());

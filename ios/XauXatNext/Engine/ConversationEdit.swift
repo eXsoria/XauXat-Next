@@ -16,6 +16,9 @@ extension XauHistory.Message {
 
     var displayText: String {
         if markedDeleted { return Self.deletedPlaceholder }
+        if let attachment, attachment.restricted, text == attachment.name {
+            return attachment.single?.label ?? "Conteúdo protegido"
+        }
         return timed == nil ? Self.visibleText(text) : ConversationTimed.placeholder
     }
 
