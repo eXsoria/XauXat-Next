@@ -27,6 +27,16 @@ O estado terminal de cancelamento substitui o estado de emparelhamento na grava�
 
 Quando a pessoa que leu o convite cancela o pedido, a mesma transação apaga a indicação de perfil privado ou o resumo da fotografia partilhada. Ao reabrir, a remoção da fila de resposta pode continuar pendente sem voltar a publicar o perfil. O ensaio `cancel_profile_join` em [test_direct.py](../../lab/mobile/test_direct.py) cobre os dois perfis e verifica que a fila da pessoa que criou o convite permanece intacta.
 
+## Remoção local do contacto · #13 e #18
+
+Na [seleção da lista da 370](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/apps/ios/Shared/Views/XauXatHomeView.swift#L1893-L1912), apagar a partir de Contactos ou remover uma ligação inativa usa `.full(notify: false)`. A [operação original](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/src/Simplex/Chat/Library/Commands.hs#L1304-L1337) elimina o contacto sem enviar aviso ao par nesse modo. A [implementação independente](DIRECT.md#apagar-o-contacto) mantém a remoção da fila de receção separada da escrita local.
+
+O motor espera pelo envio ou revogação em curso e compara a revisão autenticada selecionada sob o mesmo bloqueio que protege as receções. Uma entrega já gravada invalida o consentimento anterior. Um pedido pendente de subscrição não impede o compromisso local e uma resposta tardia não pode repor a sessão. O motor descarta o histórico nos dois sentidos, o perfil, as referências de entrega, os pacotes, as chaves de sessão e as preferências numa só substituição do ficheiro. O contacto apagado não volta a enviar. Uma tentativa anterior pode já ter sido recebida.
+
+A marca terminal `R` em `XDP1` distingue um contacto apagado de um convite cancelado (`Z`). Nenhuma das duas marcas identifica a pessoa. A única credencial que pode restar em `R` é o registo cifrado `XQD1` de 92 bytes para remover a própria fila. Um contacto já bloqueado conserva a sua credencial de remoção sem a substituir por outra. Depois de um `OK` correlacionado para `DEL`, ou de uma desistência local explícita com `forget_contact`, a marca `R` persiste sem credencial. A desistência não está disponível para `Z`. Clientes antigos devem preservar e recusar ficheiros com marcas desconhecidas. Não se garante limpeza física de versões anteriores no armazenamento.
+
+Os testes `delete_contact_tests` e `direct::abi::tests::delete_contact` verificam o conteúdo exato do registo terminal, os limites de mensagens e repetição, o isolamento entre confirmações, falhas de gravação e a disputa entre dois pedidos. No Windows, uma prova adicional força um resultado incerto ao apagar e ao desistir e verifica a versão confirmada após reabertura.
+
 ## Retoma após o emparelhamento
 
 `contact::durable::Thread` guarda uma conversa estabelecida numa pasta exclusiva com uma chave própria do Keychain. O estado da sessão, as referências, o histórico, os identificadores de pacotes processados e os envelopes cifrados pendentes são autenticados e publicados na mesma substituição atómica. Cada sentido admite até 1024 linhas e 1 MiB de texto. A sessão, a confirmação, a foto, até oito pacotes pendentes, referências de envio e 16 384 marcadores de repetição têm um orçamento separado do texto. Se a fila de recibos encher, escoar a saída antes de retomar a receção.
