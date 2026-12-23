@@ -2,11 +2,35 @@
 // at b69f3e3b. The PIN policy and history permissions belong to Next.
 import SwiftUI
 
+@MainActor
+struct XauProtectionSheet<Content: View>: View {
+    let action: XauProtectionAction
+    @ViewBuilder let content: () -> Content
+    @ObservedObject var plus = XauXatPlusEntitlements.shared
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        if action.allowed(by: plus.access) {
+            content()
+        } else {
+            NavigationView {
+                XauXatPlusView(plus: plus)
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) { Button("Fechar") { dismiss() } }
+                    }
+            }
+            .navigationViewStyle(.stack)
+        }
+    }
+}
+
 extension View {
     @MainActor
     func xauLockCover(chat: PairedConversation, request: Binding<ConversationLock.Request?>) -> some View {
         sheet(item: request) { request in
-            XauConversationLock(chat: chat, request: request)
+            XauProtectionSheet(action: .lock(creating: request.action == .setup)) {
+                XauConversationLock(chat: chat, request: request)
+            }
         }
     }
 }
@@ -32,6 +56,7 @@ struct XauConversationLock<Authority: XauLockAuthority>: View {
     @ObservedObject var chat: Authority
     let request: ConversationLock.Request
     let sharedVault: Bool
+    let linkedArchivePIN: Bool
     @EnvironmentObject private var profile: XauProfile
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var scheme
@@ -48,10 +73,12 @@ struct XauConversationLock<Authority: XauLockAuthority>: View {
     @State private var unavailable = false
     @FocusState private var focused: Bool
 
-    init(chat: Authority, request: ConversationLock.Request, sharedVault: Bool = false) {
+    init(chat: Authority, request: ConversationLock.Request, sharedVault: Bool = false,
+         linkedArchivePIN: Bool = false) {
         self.chat = chat
         self.request = request
         self.sharedVault = sharedVault
+        self.linkedArchivePIN = linkedArchivePIN
         let initial: Step = request.action == .setup ? .choose :
             (request.expected?.method == .appPIN ? .app : .separate)
         _step = State(initialValue: initial)
@@ -143,26 +170,31 @@ struct XauConversationLock<Authority: XauLockAuthority>: View {
                 Text("Este PIN só se aplica neste dispositivo. Cada membro escolhe o seu.")
                     .font(.footnote).foregroundStyle(palette.muted)
             }
-            if request.scope.archive {
-                Text("Este PIN protege todos os grupos arquivados neste perfil. Para os consultar, usa o botão de arquivo em Grupos.")
-                    .font(.footnote).foregroundStyle(palette.muted)
-            }
             XauXatSettingsCard(palette: palette) {
                 Button { step = .app } label: {
                     XauXatSettingsRow(palette: palette, symbol: "lock",
-                                      title: "Usar o mesmo PIN de desbloqueio do XauXat")
+                                      title: "Usar o mesmo PIN de desbloqueio do XauXat", selected: linkedArchivePIN)
                 }
-                .accessibilityIdentifier("thread.lock.app")
-                Button { unavailable = true } label: {
-                    XauXatSettingsRow(palette: palette, symbol: "faceid", title: "Usar Face ID")
+                .disabled(linkedArchivePIN)
+                .accessibilityIdentifier(request.scope.archive ? "xauxat.archive.useAppPIN" : "thread.lock.app")
+                if !request.scope.archive {
+                    Button { unavailable = true } label: {
+                        XauXatSettingsRow(palette: palette, symbol: "faceid", title: "Usar Face ID")
+                    }
                 }
                 Button { step = .authorizeNew } label: {
                     XauXatSettingsRow(palette: palette, symbol: "number", title: "Definir um PIN manualmente",
                                       showSeparator: false)
                 }
-                .accessibilityIdentifier("thread.lock.separate")
+                .accessibilityIdentifier(request.scope.archive ? "xauxat.archive.manualPIN" : "thread.lock.separate")
             }
             .buttonStyle(.plain)
+            if request.scope.archive {
+                XauXatSettingsFooter {
+                    Text("O mesmo PIN protege todos os grupos arquivados neste perfil. Após três erros, tens de esperar uma hora.")
+                    Text("Para os consultar, toca no arquivo junto à pesquisa de Grupos e confirma o PIN. Os grupos arquivados ficam fora da pesquisa normal e dos contadores.")
+                }
+            }
         }
     }
 

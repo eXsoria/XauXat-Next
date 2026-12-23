@@ -108,7 +108,12 @@ struct XauGroupsPage: View {
         .background {
             NavigationLink(isActive: Binding(
                 get: { route.map { groups.authorized($0) && profile.slotID == $0.owner } == true },
-                set: { if !$0 { route = nil } }
+                set: { active in
+                    guard !active else { return }
+                    let protected = route?.protected == true
+                    route = nil
+                    if protected { groups.endProtectedAccess() }
+                }
             )) {
                 if let route, groups.authorized(route), profile.slotID == route.owner {
                     XauGroupConversation(route: route, groups: groups, directory: directory, profile: profile)
@@ -157,6 +162,11 @@ struct XauGroupsPage: View {
         .onChange(of: scene) { if $0 != .active { reset() } }
         .onChange(of: profile.slotID) { _ in reset() }
         .onChange(of: groups.owner) { _ in reset() }
+        .onChange(of: groups.privacy?.session) { _ in
+            closeArchive()
+            challenge = nil
+            pendingRoute = nil
+        }
         .onChange(of: route.map(groups.authorized)) { if $0 == false { route = nil } }
         .onChange(of: groups.privacy?.archive?.revision) { _ in closeArchive() }
         .onDisappear { closeArchive() }
@@ -173,7 +183,11 @@ struct XauGroupsPage: View {
             HStack {
                 Label("Grupos arquivados", systemImage: "archivebox").font(.headline)
                 Spacer()
-                Button("Fechar", action: closeArchive)
+                Button("Fechar") {
+                    closeArchive()
+                    groups.endProtectedAccess()
+                }
+                .accessibilityIdentifier("xauxat.archive.close")
             }
             .foregroundStyle(palette.ink)
         } else {
@@ -184,14 +198,17 @@ struct XauGroupsPage: View {
                     .textInputAutocapitalization(.never)
                     .submitLabel(.search)
                     .privacySensitive()
+                    .accessibilityIdentifier("xauxat.search.groups")
                 if groups.privacy?.archiveStamp != nil {
                     Button {
+                        guard scene == .active, groups.owner == profile.slotID, challenge == nil else { return }
                         closeArchive()
                         challenge = XauGroupChallenge(.browse, groups: groups, profile: profile, finish: received)
                     } label: {
                         Image(systemName: "archivebox").frame(width: 40, height: 40)
                     }
                     .accessibilityLabel("Grupos arquivados")
+                    .accessibilityHint("Abre o formulário seguro para confirmar o PIN.")
                     .accessibilityIdentifier("xauxat.search.archive")
                 }
                 if !query.isEmpty {
