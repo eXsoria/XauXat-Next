@@ -23,23 +23,74 @@ from reference import Peer, QUIET, stop, wait_ready, expect
 from test_direct import load, Device
 
 
-async def set_large_profile(peer):
+def large_image(seed=0):
     """A synthetic 54x54 PNG below the original iOS avatar limit of 12,500."""
     def chunk(tag, data):
         return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data))
 
     header = struct.pack(">IIBBBBB", 54, 54, 8, 2, 0, 0, 0)
-    rows = b"".join(b"\0" + hashlib.shake_256(bytes([y])).digest(54 * 3) for y in range(54))
+    rows = b"".join(b"\0" + hashlib.shake_256(bytes([y + seed])).digest(54 * 3) for y in range(54))
     png = (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) + chunk(b"IDAT", zlib.compress(rows))
            + chunk(b"IEND", b""))
     image = "data:image/png;base64," + base64.b64encode(png).decode("ascii")
     assert 11_106 < len(image) <= 12_500
+    return image
+
+
+async def set_profile(peer, image):
     active = await peer.command("/user")
     uid = active["user"]["userId"]
-    profile = dict(displayName="Lima", fullName="", image=image)
+    profile = dict(displayName="Lima", fullName="")
+    if image is not None:
+        profile["image"] = image
     result = await peer.command(f"/_profile {uid} " + json.dumps(profile))
-    assert result["type"] == "userProfileUpdated" and result["toProfile"]["image"] == image
-    print("Large reference profile accepted", len(image))
+    assert result["type"] == "userProfileUpdated" and result["toProfile"].get("image") == image
+
+
+async def exercise_photos(peer, device, target, original, upgrade):
+    """Keep the contact, its key and its history across an actual engine upgrade."""
+    before = device.call("snapshot")
+    assert before["phase"] == "active" and before["rows"]
+    assert before.get("image") == (None if upgrade else original)
+    device.close()
+    if upgrade:
+        device.dll = load(upgrade)
+    device.open()
+
+    def check_photo(want):
+        state = device.call("snapshot")
+        assert state["name"] == before["name"] and state["phase"] == "active"
+        assert state.get("image") == want and state["rows"] == before["rows"]
+        assert device.call("flush") == 0
+
+    def receive_photo(want):
+        assert device.call("snapshot").get("image") != want
+        for _ in range(8):
+            device.call("poll")
+            if device.call("snapshot").get("image") == want:
+                break
+        check_photo(want)
+        device.close()
+        device.open()
+        check_photo(want)
+
+    check_photo(before.get("image"))
+    if upgrade:
+        # A per-contact preference change resends the full profile to this
+        # contact only. No replacement invitation or global change is needed.
+        cmd = f"/_set prefs @{target} "
+        reply = await peer.command(cmd + '{"reactions":{"allow":"no"}}')
+        assert reply["type"] == "contactPrefsUpdated"
+        receive_photo(original)
+        assert (await peer.command(cmd + "{}"))["type"] == "contactPrefsUpdated"
+        print("373 history reopened, existing contact photo restored by direct profile refresh")
+    replacement = large_image(61)
+    assert replacement != original
+    await set_profile(peer, replacement)
+    receive_photo(replacement)
+    await set_profile(peer, None)
+    receive_photo(None)
+    print("Photo replacement and removal persisted without new rows or receipts")
 
 
 async def wait_for_large_reply(peer):
@@ -195,7 +246,7 @@ async def exercise_offline(peer, device, target):
     print("Queued, accepted and delivered across restarts, one Unicode item on each side OK")
 
 
-async def run(root, library, invitation, reference):
+async def run(root, library, invitation, reference, previous):
     if not __debug__ or os.getuid() == 0 or {n for _, n in socket.if_nameindex()} != {"lo"}:
         raise RuntimeError
     with ExitStack() as stack:
@@ -213,14 +264,17 @@ async def run(root, library, invitation, reference):
                                 cwd=root, **QUIET)
         stack.callback(stop, proc)
         await wait_ready(proc, 8525)
-        b = Device(load(library), client, root / "B", True)
+        assert invitation in ("short", "full", "short-avatar", "upgrade-avatar")
+        assert bool(previous) == (invitation == "upgrade-avatar")
+        b = Device(load(previous or library), client, root / "B", True)
         stack.callback(b.close)
         async with websockets.connect("ws://127.0.0.1:8525", ping_interval=None) as ws:
             a = Peer(ws)
-            assert invitation in ("short", "full", "short-avatar")
             short = invitation != "full"
-            if invitation == "short-avatar":
-                await set_large_profile(a)
+            image = large_image() if invitation.endswith("-avatar") else None
+            if image:
+                await set_profile(a, image)
+                print("Large reference profile accepted", len(image))
             print("Create one-time invitation")
             result = await a.command("/connect")
             links = result["connLinkInvitation"]
@@ -254,7 +308,7 @@ async def run(root, library, invitation, reference):
             print("Forward confirmation")
             assert b.call("flush") == 1
             print("Await reply")
-            if invitation == "short-avatar":
+            if image:
                 # The sender-secured reply queue lets the reference report
                 # its own delivery before the joining side reopens the inbox.
                 await asyncio.wait_for(wait_for_large_reply(a), timeout=15)
@@ -264,12 +318,13 @@ async def run(root, library, invitation, reference):
                 if b.call("snapshot")["phase"] == "active":
                     break
             assert b.call("snapshot")["name"] == "Lima"
-            if invitation != "short-avatar":
+            if not image:
                 print("Next active, waiting for reference")
                 await asyncio.wait_for(expect(a, "contactConnected"), timeout=12)
             print("Reference connected")
             b.close()
             b.open()
+            assert b.call("snapshot").get("image") == (None if previous else image)
             b.call("enqueue", text="Porto-01")
             assert b.call("flush") == 1
             await asyncio.wait_for(expect(a, "newChatItems", "Porto-01"), timeout=12)
@@ -298,8 +353,10 @@ async def run(root, library, invitation, reference):
             target = reply["chatItems"][0]["chatInfo"]["contact"]["contactId"]
             assert isinstance(target, int) and target > 0
             await exercise_offline(a, b, target)
+            if image:
+                await exercise_photos(a, b, target, image, library if previous else None)
             await exercise_edit(a, b, target, reply["chatItems"][0]["chatItem"]["meta"]["itemId"])
-            if invitation == "short-avatar":
+            if image:
                 await exercise_compressed_text(a, b, target)
             for listener in [client, *forward]:
                 listener.check()
@@ -309,7 +366,7 @@ async def run(root, library, invitation, reference):
 
 if __name__ == "__main__":
     try:
-        asyncio.run(asyncio.wait_for(run(Path(sys.argv[1]), sys.argv[2], sys.argv[3], sys.argv[4]), 135))
+        asyncio.run(asyncio.wait_for(run(Path(sys.argv[1]), *sys.argv[2:]), 135))
     except Exception as e:
         print("Stopped", type(e).__name__, [(f.name, f.lineno) for f in traceback.extract_tb(e.__traceback__)[-5:]])
         if isinstance(e, AssertionError) and e.args and isinstance(e.args[0], tuple):
