@@ -131,7 +131,30 @@ def reachable(client, host):
         return False
 
 
-def main(root, library):
+def exercise_group(root, executable):
+    # Read only fixed progress markers. Never echo executable output or
+    # exception messages that could include runtime data.
+    steps = (
+        (b"connected", "six SMP queues and three group sessions"),
+        (b"suspended", "revocation of both subscriptions and blocked send"),
+        (b"queued", "per-member restart, offline post and edit"),
+        (b"recovered", "offline reception before sending"),
+        (b"restored", "role suspension and delivery after restoration"),
+        (b"verified", "exact group histories and drained outboxes after restart"),
+    )
+    run = subprocess.run([executable], cwd=root, stdin=subprocess.DEVNULL,
+                         stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=330)
+    lines = run.stdout.splitlines()
+    for i, (marker, description) in enumerate(steps):
+        if lines[i:i + 1] != [marker]:
+            print("FAIL group", description)
+            raise RuntimeError
+        print("OK group", description)
+    if run.returncode or len(lines) != len(steps):
+        raise RuntimeError
+
+
+def main(root, library, group=None):
     if not __debug__ or os.getuid() == 0 or {n for _, n in socket.if_nameindex()} != {"lo"}:
         raise RuntimeError
     sys.path[:0] = [str(Path(__file__).resolve().parent), str(Path(__file__).resolve().parents[1] / "mobile")]
@@ -148,10 +171,10 @@ def main(root, library):
             relays.append(Node(stack, root, authorities, f"r{i}", settings + (AUTH if i < 3 else "")))
         ports = (15223, 25223)
         services = [Client(stack, root, authorities, i, p) for i, p in enumerate(ports)]
-        clients = [Client(stack, root, authorities, i + 2) for i in range(2)]
+        clients = [Client(stack, root, authorities, i + 2) for i in range(3 if group else 2)]
         nodes = relays + services + clients
         # Onion descriptor publication can span multiple directory votes.
-        # Keep 90 seconds of the outer timeout for the actual exchange.
+        # Leave time for the direct exchange and the optional group run.
         deadline = time.monotonic() + 330
         while True:
             for node in nodes:
@@ -174,7 +197,8 @@ def main(root, library):
         # Wait for descriptor publication before allocating a queue. Never
         # replay a NEW command or a message as a readiness probe.
         for i, host in enumerate(hosts):
-            for source in (clients[i], services[1 - i]):
+            sources = clients if group else [clients[i]]
+            for source in (*sources, services[1 - i]):
                 while not reachable(source, host):
                     for node in nodes:
                         node.check()
@@ -184,12 +208,17 @@ def main(root, library):
         print("OK both onion services reached through Tor")
         dll = load(library)
         devices = []
-        for i, client in enumerate(clients):
+        for i, client in enumerate(clients[:2]):
             client.operators = operators
             device = Device(dll, client, root / f"device{i}", bool(i))
             stack.callback(device.close)
             devices.append(device)
         exercise(*devices)
+        if group:
+            for device in devices:
+                device.close()
+            assert [c.server_address for c in clients] == [("127.0.0.1", p) for p in (19052, 19053, 19054)]
+            exercise_group(root, group)
         for node in nodes:
             node.check()
         print("OK isolated Next / Tor / SMP exchange")
@@ -197,7 +226,7 @@ def main(root, library):
 
 if __name__ == "__main__":
     try:
-        main(Path(sys.argv[1]), sys.argv[2])
+        main(Path(sys.argv[1]), sys.argv[2], *sys.argv[3:4])
     except Exception as exc:
         frames = traceback.extract_tb(exc.__traceback__)
         print("FAIL", type(exc).__name__, [(Path(x.filename).name, x.lineno) for x in frames])

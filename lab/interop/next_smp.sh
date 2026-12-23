@@ -4,6 +4,12 @@ umask 077
 library=$(realpath -e "$1")
 previous=""
 mode=$#
+scenario=${3:-}
+if [[ "$#" == 3 && "$2" == --onion ]]; then
+    scenario=$(realpath -e "$3")
+    [[ -f "$scenario" && -x "$scenario" ]]
+    mode=2
+fi
 if [[ "$#" == 4 && "$2" == --original-370 ]]; then
     [[ "$3" == next-invite-avatar || "$3" == next-invite || "$3" == short-avatar || "$3" == next-explicit-avatar ]]
     original=$(realpath -e "$4")
@@ -58,6 +64,7 @@ case "$mode" in
         test "$2" = --onion
         script=next_onion.py
         duration=420
+        if [[ -n "$scenario" ]]; then duration=780; fi
         # Fetch via Ubuntu's signed archive. Do not start a system service.
         (cd "$tmp" && apt-get download tor && dpkg-deb -x tor_*.deb tor-bin)
         test -x "$tmp/tor-bin/usr/bin/tor"
@@ -73,4 +80,4 @@ sudo unshare --net --pid --fork --kill-child -- bash -ec '
   ip link set lo up
   exec setpriv --reuid "$1" --regid "$2" --clear-groups --no-new-privs env -i PATH=/usr/bin:/bin LANG=C.UTF-8 HOME="$3" \
       timeout "$6" "$3/env/bin/python" -I -B -u "$5" "$3" "$4" "$7" "$8" "$9"
-' run "$(id -u)" "$(id -g)" "$tmp" "$library" "$script" "$duration" "${3:-}" "${reference:-}" "$previous"
+' run "$(id -u)" "$(id -g)" "$tmp" "$library" "$script" "$duration" "$scenario" "${reference:-}" "$previous"

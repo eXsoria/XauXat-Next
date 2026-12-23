@@ -107,7 +107,7 @@ Os limites provisórios são 4096 membros, 16 384 pares de autor e evento, oito 
 
 O texto enviado tem limites próprios de 1024 entradas e 1 MiB de conteúdo atual. A fila comporta 4096 eventos, 16 384 pares de evento e destinatário e 1 MiB de corpos por confirmar. Um evento conserva os estados terminais dos destinatários e descarta o corpo quando deixa de ter tentativas pendentes. Não há compactação de chaves. Atingir um limite devolve `Full` e conserva a versão anterior.
 
-Faltam ligar o adaptador ao iOS e testar a troca real via Tor. Continuam pendentes a ordenação de origens diferentes, a admissão e aprovação, a distribuição dos convites e apresentações, membros desconhecidos no histórico, bloqueios, perfis completos, lotes, suporte, canais e cofres. Não entregar a esta sessão dados de um grupo de empresa, canal ou cofre. O leitor recusa perfis com `publicGroup` ou `sharedVault` ativo e eventos com âmbito de suporte.
+O [ensaio de três clientes Next](../../lab/interop/README.md#p06--três-clientes-next-com-tor-e-smp-em-loopback) cobre o transporte SMP e Tor em loopback, a receção offline, as edições e a suspensão e reposição da permissão de escrita. A confirmação da execução depende do resultado do workflow no Linux. Faltam ligar o adaptador ao iOS, ordenar eventos de origens diferentes e implementar a admissão e aprovação, a distribuição dos convites e apresentações, membros desconhecidos no histórico, bloqueios, perfis completos, lotes, suporte, canais e cofres. Não entregar a esta sessão dados de um grupo de empresa, canal ou cofre. O leitor recusa perfis com `publicGroup` ou `sharedVault` ativo e eventos com âmbito de suporte.
 
 ```sh
 cargo test --frozen -p xauxat-domain --test group
