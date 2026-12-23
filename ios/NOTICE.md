@@ -154,6 +154,8 @@ A licença do código não concede direitos sobre marcas, logótipos ou recursos
 
 A apresentação de ficheiros com código de 23 de dezembro de 2026 adapta [CIFileView, CIImageView, CIVideoView e FramedCIVoiceView da 0.0.1](https://github.com/eXsoria/XauXat/tree/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/apps/ios/Shared/Views/Chat/ChatItem). Direitos dos autores do XauXat e do SimpleX Chat, [AGPLv3](LICENSE.reference). O Next apresenta os formatos suportados em memória após autorização.
 
+A partilha de ficheiros no cofre de 23 de dezembro de 2026 adapta a seleção de anexos da [interface do XauXat 370](https://github.com/eXsoria/XauXat/tree/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/apps/ios/Shared/Views/Chat/ComposeMessage). Direitos dos autores do XauXat e do SimpleX Chat, [AGPLv3](LICENSE.reference). O Next associa a abertura do ficheiro à sessão de PIN do cofre.
+
 ## Dependências e distribuição
 
 O [pacote TorRuntime](Tor.md) tem [avisos próprios](XauXatNext/TorNotices.txt) para iCepa, Tor, libevent e OpenSSL. Para cada build, verificar as versões ligadas, incluir os avisos aplicáveis às dependências nativas e Rust e validar a [disponibilização das fontes](../docs/LICENCAS.md#3-fontes-públicas-por-build).
