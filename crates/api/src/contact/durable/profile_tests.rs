@@ -3,7 +3,7 @@ use super::*;
 use crate::{
     chat::profile::{ContactPhoto, MAX_BYTES},
     compressed::tests::compressed_json,
-    contact::{self, Invite, Joining, KnownRouter, Wire},
+    contact::{self, Invite, Joining, KnownRouter, SharedPhoto, Wire},
     private_session::{Body, Proposal},
 };
 use base64::{Engine, engine::general_purpose::URL_SAFE};
@@ -67,11 +67,96 @@ fn known(q: &contact::Queue) -> [KnownRouter<'_>; 1] {
     }]
 }
 
-// Only this synthetic peer emits an image. The app still sends just its name.
+// This synthetic peer uses the legacy compressed form.
 pub(super) fn pair(folder: &Folder, image: Option<&str>) -> (Thread, Contact) {
-    let mut data = contact::duplex(&queue(2), "Ana").unwrap();
-    data.truncate(data.len() - contact::profile("Ana").unwrap().len());
+    let photo = contact::SharedPhoto::default();
+    let mut data = contact::duplex(&queue(2), "Ana", photo).unwrap();
+    data.truncate(data.len() - photo.body("Ana", false).unwrap().len());
     pair_with_reply_queue(folder, image, data)
+}
+
+#[test]
+#[cfg(feature = "direct")]
+fn blocking_strips_the_live_session_and_keeps_only_local_history_and_revocation() {
+    let folder = Folder::new();
+    let (mut db, mut peer) = pair(&folder, Some(PNG));
+    let text = "antes do bloqueio";
+    db.receive(&packet(&mut peer, 1, None, text)).unwrap();
+    let incoming = db.history().unwrap().remove(0).id;
+    db.reply(incoming, false, text, "resposta").unwrap();
+    while let Some(p) = db.next_packet().unwrap() {
+        peer.receive(&p).unwrap();
+        db.accepted(&p).unwrap();
+    }
+    let outgoing = db.history().unwrap()[1].id;
+    db.retract(outgoing, "resposta").unwrap();
+    let pending = db.next_packet().unwrap().unwrap();
+    let other = "versão final";
+    db.receive(&packet(&mut peer, 2, Some(URL_SAFE.encode([1; 12])), other))
+        .unwrap();
+    let late = packet(&mut peer, 3, None, "tardia");
+    db.set_credentials(b"previous-credentials").unwrap();
+    assert_eq!(db.block_contact(&[]), Err(Failure::Stale));
+    fs::create_dir(folder.0.join("pending")).unwrap();
+    assert_eq!(db.block_contact(b"delete"), Err(Failure::Unavailable));
+    fs::remove_dir(folder.0.join("pending")).unwrap();
+    assert!(matches!(db.phase(), Ok(Phase::Active { .. })));
+    assert_eq!(db.next_packet().unwrap().unwrap(), pending);
+    db.block_contact(b"delete").unwrap();
+    drop(db);
+    let mut db = folder.reopen();
+    assert!(matches!(db.snapshot_state(),
+        Ok((Phase::Blocked { name, pending:true }, false, Some(image)))
+        if name == "Ana" && image.data_url() == PNG));
+    assert_eq!(db.finish_revocation(b"unrelated"), Err(Failure::Stale));
+    assert_eq!(db.credentials().unwrap().as_slice(), b"delete");
+    assert_eq!(db.receive(&late), Err(Failure::Stale));
+    assert_eq!(db.accepted(&pending), Err(Failure::Stale));
+    assert_eq!(db.next_packet(), Err(Failure::Stale));
+    assert_eq!(db.set_credentials(b"new"), Err(Failure::Stale));
+    assert_eq!(db.cancel_invitation(b"new"), Err(Failure::Stale));
+    assert_eq!(
+        db.publish_photo("Ana", SharedPhoto::default()),
+        Err(Failure::Stale)
+    );
+    assert_eq!(
+        db.reply(incoming, false, other, "falha").err(),
+        Some(Failure::Stale)
+    );
+    assert_eq!(
+        db.react(incoming, false, other, "👍", true),
+        Err(Failure::Stale)
+    );
+    let rows = db.history().unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].text, other);
+    assert_eq!(rows[0].previous, [text]);
+    assert!(rows[1].marked_deleted && !rows[1].delete_pending);
+    assert_ne!(rows[1].text, "resposta");
+    assert_eq!(db.reveal(outgoing, true).unwrap().as_str(), "resposta");
+    assert!(
+        rows.iter()
+            .all(|r| !r.can_react && r.editable_until.is_none())
+    );
+    db.finish_revocation(b"delete").unwrap();
+    db.erase_marked(outgoing, true).unwrap();
+    drop(db);
+    let mut db = folder.reopen();
+    assert!(matches!(
+        db.phase(),
+        Ok(Phase::Blocked { pending: false, .. })
+    ));
+    assert!(db.credentials().unwrap().is_empty());
+    assert_eq!(db.history().unwrap().len(), 1);
+    let saved = db.state.borrow();
+    for removed in [
+        pending.as_slice(),
+        b"previous-credentials".as_slice(),
+        b"delete",
+        b"resposta",
+    ] {
+        assert!(!saved.windows(removed.len()).any(|p| p == removed));
+    }
 }
 
 #[test]
@@ -201,8 +286,9 @@ fn pair_with_profile(
 #[test]
 fn opt_out_survives_consent_activation_and_reopen_alongside_photo() {
     let folder = Folder::new();
-    let mut data = contact::duplex(&queue(2), "Ana").unwrap();
-    data.truncate(data.len() - contact::profile("Ana").unwrap().len());
+    let photo = contact::SharedPhoto::default();
+    let mut data = contact::duplex(&queue(2), "Ana", photo).unwrap();
+    data.truncate(data.len() - photo.body("Ana", false).unwrap().len());
     let profile = json!({"v":"1-19","event":"x.info","params":{"profile":{
         "displayName":"Ana","image":PNG,"preferences":{"reactions":{"allow":"no"}}
     }}});
@@ -224,6 +310,202 @@ fn photo_of(db: &mut Thread) -> Option<String> {
     let (phase, _, image) = db.snapshot_state().unwrap();
     assert!(matches!(phase, Phase::Active { name } if name=="Ana"));
     image.map(|p| p.data_url())
+}
+
+// Transport tests use marked binary payloads. iOS tests check the JPEG
+// renderer/decoder with real synthetic images.
+fn avatar(n: usize) -> String {
+    let mut bytes = vec![0x71; n];
+    bytes[..3].copy_from_slice(b"\xff\xd8\xff");
+    bytes[n - 2..].copy_from_slice(b"\xff\xd9");
+    format!(
+        "data:image/jpg;base64,{}",
+        base64::engine::general_purpose::STANDARD.encode(bytes)
+    )
+}
+
+#[cfg(feature = "direct")]
+#[test]
+fn cancelling_after_join_delivery_discards_publication_only_on_commit() {
+    let image = avatar(7782);
+    for share in [SharedPhoto::private(), SharedPhoto::jpeg(&image).unwrap()] {
+        let folder = Folder::new();
+        let q = queue(1);
+        let ops = known(&q);
+        let (_, link) = Invite::create(&q, &ops).unwrap();
+        let mut db = Thread::join_with_photo(
+            &folder.0,
+            folder.scope(),
+            folder.cipher(),
+            JoinRequest {
+                link: &link,
+                reply: &queue(2),
+                name: "Ana",
+                known: &ops,
+            },
+            b"original",
+            share,
+        )
+        .unwrap();
+        let first = db.pending_confirmation().unwrap().unwrap();
+        db.confirmation_accepted(&first).unwrap();
+        // A failed cancellation cannot lose the previous durable settings.
+        fs::create_dir(folder.0.join("pending")).unwrap();
+        let failed = db.cancel_invitation(b"deletion");
+        fs::remove_dir(folder.0.join("pending")).unwrap();
+        assert_eq!(failed, Err(Failure::Unavailable));
+        drop(db);
+        let mut db = folder.reopen();
+        assert!(matches!(db.phase(), Ok(Phase::Joining { .. })));
+        assert_eq!(db.credentials().unwrap().as_slice(), b"original");
+        assert!(
+            db.transaction(false, |s, _| Ok(s.publication == share.publication()))
+                .unwrap()
+        );
+        db.cancel_invitation(b"deletion").unwrap();
+        drop(db);
+        let mut db = folder.reopen();
+        assert!(matches!(
+            db.snapshot_state(),
+            Ok((Phase::Cancelled { pending: true }, false, None))
+        ));
+        assert_eq!(db.credentials().unwrap().as_slice(), b"deletion");
+        db.finish_revocation(b"deletion").unwrap();
+        drop(db);
+        assert!(matches!(
+            folder.reopen().snapshot_state(),
+            Ok((Phase::Cancelled { pending: false }, false, None))
+        ));
+    }
+}
+
+#[test]
+fn published_photo_survives_both_confirmations_and_private_scope() {
+    let image = avatar(7782);
+    let photo = SharedPhoto::jpeg(&image).unwrap();
+    assert!(SharedPhoto::jpeg(&avatar(7783)).is_err());
+    assert!(SharedPhoto::jpeg(PNG).is_err());
+    assert!(SharedPhoto::jpeg("data:image/jpg;base64,/9j/").is_err());
+    assert!(SharedPhoto::jpeg("file:///private").is_err());
+    let name = "\"".repeat(128);
+    for private in [true, false] {
+        let owner = Folder::new();
+        let visitor = Folder::new();
+        let q = queue(1);
+        let ops = known(&q);
+        let mut a = Thread::invite(&owner.0, owner.scope(), owner.cipher(), &q, &ops, b"").unwrap();
+        let Phase::Inviting { link } = a.phase().unwrap() else {
+            panic!()
+        };
+        assert!(!link.contains("base64"));
+        let share = if private {
+            SharedPhoto::private()
+        } else {
+            photo
+        };
+        let expected = (!private).then_some(image.as_str());
+        let mut b = Thread::join_with_photo(
+            &visitor.0,
+            visitor.scope(),
+            visitor.cipher(),
+            JoinRequest {
+                link: &link,
+                reply: &queue(2),
+                name: &name,
+                known: &ops,
+            },
+            b"",
+            share,
+        )
+        .unwrap();
+        assert_eq!(b.publish_photo(&name, photo), Err(Failure::Stale));
+        let join = b.pending_confirmation().unwrap().unwrap();
+        b.confirmation_accepted(&join).unwrap();
+        drop(b);
+        a.receive_confirmation(&join, &ops, b"").unwrap();
+        assert_eq!(
+            a.snapshot_state()
+                .unwrap()
+                .2
+                .map(|p| p.data_url())
+                .as_deref(),
+            expected
+        );
+        assert_eq!(a.publish_photo(&name, photo), Err(Failure::Stale));
+        a.confirm_with_photo(&name, b"", share).unwrap();
+        let reply = a.pending_confirmation().unwrap().unwrap();
+        a.confirmation_accepted(&reply).unwrap();
+        drop(a);
+        let mut b = visitor.reopen();
+        b.receive_confirmation(&reply, &ops, b"").unwrap();
+        drop(b);
+        for folder in [&owner, &visitor] {
+            let mut t = folder.reopen();
+            assert_eq!(
+                t.snapshot_state()
+                    .unwrap()
+                    .2
+                    .map(|p| p.data_url())
+                    .as_deref(),
+                expected
+            );
+            assert!(!t.publish_photo(&name, photo).unwrap());
+            assert!(t.next_packet().unwrap().is_none());
+            if private {
+                assert!(
+                    !t.publish_photo("Other", SharedPhoto::jpeg(&avatar(16)).unwrap())
+                        .unwrap()
+                );
+                assert!(t.next_packet().unwrap().is_none());
+            }
+        }
+    }
+}
+
+#[test]
+fn publication_rollback_replay_restart_and_removal_do_not_affect_text() {
+    let folder = Folder::new();
+    let (mut t, mut peer) = pair(&folder, None);
+    let image = avatar(7776);
+    let photo = SharedPhoto::jpeg(&image).unwrap();
+    assert!(!t.publish_photo("Bia", SharedPhoto::default()).unwrap());
+    fs::create_dir(folder.0.join("pending")).unwrap();
+    assert!(t.publish_photo("Bia", photo).is_err());
+    fs::remove_dir(folder.0.join("pending")).unwrap();
+    assert!(t.next_packet().unwrap().is_none());
+    assert!(t.publish_photo("Bia", photo).unwrap());
+    let send = t.next_packet().unwrap().unwrap();
+    assert_eq!(t.accepted(b"stale"), Err(Failure::Stale));
+    drop(t);
+    let bytes = fs::read(folder.0.join("current")).unwrap();
+    assert!(!bytes.windows(image.len()).any(|p| p == image.as_bytes()));
+    let mut t = folder.reopen();
+    assert!(!t.publish_photo("Bia", photo).unwrap());
+    assert!(t.next_packet().unwrap().unwrap() == send);
+    assert!(t.publish_photo("Bia", SharedPhoto::default()).unwrap());
+    assert!(t.next_packet().unwrap().unwrap() == send);
+    t.accepted(&send).unwrap();
+    let event = match peer.receive(&send).unwrap().content {
+        agent::Content::Profile {
+            image: Some(got),
+            event,
+            allow_reactions: true,
+        } if got.data_url() == image => event,
+        _ => panic!(),
+    };
+    drop(t);
+    let mut t = folder.reopen();
+    assert!(!t.publish_photo("Bia", SharedPhoto::default()).unwrap());
+    let remove = t.next_packet().unwrap().unwrap();
+    t.accepted(&remove).unwrap();
+    assert!(matches!(peer.receive(&remove).unwrap().content,
+        agent::Content::Profile { image: None, event: next, allow_reactions: true } if next != event));
+    assert!(t.history().unwrap().is_empty());
+    t.enqueue("Depois").unwrap();
+    let packet = t.next_packet().unwrap().unwrap();
+    assert!(
+        matches!(peer.receive(&packet).unwrap().content, agent::Content::Text(text) if text.text() == "Depois")
+    );
 }
 
 #[test]
@@ -387,6 +669,7 @@ fn preserve_the_373_ledger_budget_and_all_packet_slots() {
     let (mut db, mut peer) = pair(&folder, None);
     let full = delivery::MAX_SNAPSHOT_BYTES;
     db.transaction(false, |state, _| {
+        state.publication = SharedPhoto::jpeg(&avatar(7782)).unwrap().publication();
         let s = state.active()?;
         // The build 373 record ended with the three reference/packet counts.
         // Both existing wire versions must still decode with no photo tail.

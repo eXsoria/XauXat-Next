@@ -34,6 +34,8 @@ O [ensaio misto](../../.github/workflows/mixed.yml) testa convites curtos e comp
 
 Para repetir um caso no ambiente Ubuntu do workflow, executar `bash lab/interop/next_smp.sh target/debug/libxauxat_api.so --mixed short 7.1.10`. Escolher `short` ou `full` e uma das duas versões fixadas, ou `short-avatar 7.0.2` para o teste com imagem. Para ensaiar a atualização, compilar o motor da 373 numa pasta separada com a funcionalidade `direct` e usar `--mixed upgrade-avatar 7.0.2 /caminho/373/libxauxat_api.so`. Omitir a versão quando a CLI cria o convite seleciona 7.0.2.
 
+Nos cenários com fotografia, confirmar também a outra direção. O Next envia um JPEG sintético na apresentação inicial e a referência guarda essa imagem no perfil do contacto. O cenário de atualização começa sem fotografia do Next, porque a 373 enviava só o nome. Depois de editar texto, mudar a fotografia do Next e a seguir removê-la, com uma reabertura e uma segunda tentativa de publicação antes de cada envio. Conferir os dados persistidos pela referência e a igualdade do histórico de texto do Next. Ver [#13](https://github.com/eXsoria/XauXat-Next/issues/13).
+
 ### Quando o Next cria o convite
 
 O Next oferece a versão 8 do protocolo do agente. O XauXat 0.0.1 inclui uma alteração que permite essa versão. A CLI oficial 7.0.2 suporta até à versão 7, pelo que o laboratório usa a 7.1.10 para ler o convite completo sem o alterar. A versão do agente é independente da versão do protocolo de chat.
@@ -65,6 +67,8 @@ Para repetir no Ubuntu 24.04 x86-64, executar o [workflow SMP](../../.github/wor
 O [ensaio de retoma](https://github.com/eXsoria/XauXat-Next/actions/runs/50914337052) repete o percurso com a mesma ordem de operadores em duas instalações novas. Fecha o destinatário antes de enviar e reabre os clientes entre o envio, a receção e o recibo. Confirma o histórico após nova abertura e verifica que não resta trabalho nas filas de saída. O processo de retoma usa armazenamento persistente da ABI num diretório temporário. A suspensão do iOS exige um ensaio adicional em dispositivos.
 
 ## Next com Tor e dois serviços onion
+
+Os dois ensaios `next-smp` e `next-onion` incluem um convite descartável. O criador cancela-o, reabre o estado e solicita a remoção da sua própria fila. Um segundo cliente tenta enviar a confirmação com a cópia anterior do convite. O teste exige recusa do destino e verifica também a remoção da fila de resposta. A prova de entrega entre dois perfis ativos corre em separado.
 
 O [ensaio com Tor](https://github.com/eXsoria/XauXat-Next/actions/runs/50913784682/job/157164916924) substitui o SOCKS simulado por uma rede Tor de teste local com três autoridades, cinco relays, dois serviços onion v3 e dois clientes. O teste confirmou a formação da rede e a acessibilidade dos dois serviços antes de criar o convite. Os dois perfis Next aceitaram a conversa e trocaram texto com recibos nos dois sentidos através de instâncias oficiais de SMP.
 

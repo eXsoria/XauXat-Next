@@ -70,6 +70,55 @@ fn create(s: &Session) -> Recipient {
     assert!(*recipient.router == *dh(&router, &peer).unwrap());
     recipient
 }
+#[test]
+fn deletion_binds_owner_session_queue_and_request_and_requires_ok() {
+    let s = session(PIN);
+    let mailbox = create(&s);
+    let saved = mailbox.export().unwrap();
+    let restore = || Recipient::restore(&saved).unwrap();
+    let public = public(&mailbox.sign).unwrap();
+    assert!(matches!(
+        mailbox.into_deletion(),
+        Err(Error::BindingMismatch)
+    ));
+    let mut subscribed = restore();
+    subscribed.subscribe(&s).unwrap();
+    assert!(matches!(
+        subscribed.into_deletion(),
+        Err(Error::BindingMismatch)
+    ));
+    let mut token = restore().into_deletion().unwrap().export().unwrap();
+    assert_eq!(token.len(), 92);
+    for n in 0..token.len() {
+        assert!(Deletion::restore(&token[..n]).is_err());
+    }
+    assert!(Recipient::restore(&token).is_err());
+    assert!(Deletion::restore(&saved).is_err());
+    token.push(0);
+    assert!(Deletion::restore(&token).is_err());
+    token.pop();
+    let deletion = || Deletion::restore(&token).unwrap();
+    assert!(matches!(
+        deletion().request(&session([87; 32])),
+        Err(Error::BindingMismatch)
+    ));
+    let del = deletion().request(&s).unwrap();
+    let block = del.inner_block().unwrap();
+    assert_eq!(verify(&block, &s.binding, &RCV, &public), b"DEL");
+    let ok = reply(Some(&del), &RCV, b"OK");
+    let answer = &s.responses(&ok).unwrap()[0];
+    assert!(answer.matches(&del) && matches!(answer.event(), Event::Ok));
+    assert!(!session(PIN).responses(&ok).unwrap()[0].matches(&del));
+    assert!(!answer.matches(&deletion().request(&s).unwrap()));
+    let wrong = reply(Some(&del), &SND, b"OK");
+    assert!(!s.responses(&wrong).unwrap()[0].matches(&del));
+    let sub = reply(Some(&del), &RCV, b"SOK 0");
+    assert!(!s.responses(&sub).unwrap()[0].matches(&del));
+    let rejected = reply(Some(&del), &RCV, b"ERR AUTH");
+    let answer = &s.responses(&rejected).unwrap()[0];
+    assert!(answer.matches(&del) && matches!(answer.event(), Event::Rejected));
+}
+
 fn relay(s: &Session, pin: [u8; 32]) -> Relay {
     let req = s
         .proxy(random().unwrap(), &onion(), 5223, pin, None)

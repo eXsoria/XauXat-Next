@@ -25,7 +25,7 @@ fn within(start: u64, end: u64, limit: u64) -> bool {
     start != 0 && end.checked_sub(start).is_some_and(|age| age < limit)
 }
 
-impl StateData {
+impl<P: super::HistoryPeer> StateData<P> {
     pub(super) fn marked(&self, outgoing: bool, id: MessageId) -> bool {
         self.seen.contains(&flag(outgoing, id))
     }
@@ -72,7 +72,9 @@ impl StateData {
             .map(|row| Zeroizing::new(row.text.to_owned()))
             .ok_or(Failure::Stale)
     }
+}
 
+impl StateData {
     pub(super) fn received_delete(
         &mut self,
         ledger: &Ledger<Scratch>,
@@ -143,8 +145,8 @@ impl Thread {
     /// Use only after the user deliberately opens a marked item. This
     /// reads the current text once and does not change the stored mark.
     pub fn reveal(&mut self, id: MessageId, outgoing: bool) -> Result<Zeroizing<String>> {
-        self.run(false, |s, ledger| {
-            let text = s.marked_body(ledger, outgoing, id)?;
+        self.transaction(false, |s, ledger| {
+            let text = s.local()?.body(ledger, outgoing, id)?;
             if replies::protected(&text) {
                 return Err(Failure::Rejected);
             }

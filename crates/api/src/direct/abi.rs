@@ -67,7 +67,8 @@ pub unsafe extern "C" fn xau_v3_new(
                 gate: Default::default(),
                 io: Mutex::new(()),
                 send: Mutex::new(()),
-                inbox: Mutex::new(None),
+                polling: Mutex::new(()),
+                inbox: Mutex::default(),
                 closed: AtomicBool::new(false),
             }),
         );
@@ -114,17 +115,53 @@ enum ReactionAction {
     Remove,
 }
 
+// Queue identity comes only from the encrypted record for this handle.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LocalQueue {}
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+enum Sharing {
+    #[default]
+    Standard,
+    Private,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Profile {
+    name: String,
+    image: Option<String>,
+    #[serde(default)]
+    sharing: Sharing,
+}
+
+impl Profile {
+    fn photo(&self) -> Result<SharedPhoto<'_>> {
+        match (&self.sharing, self.image.as_deref()) {
+            (Sharing::Standard, Some(image)) => SharedPhoto::jpeg(image).map_err(|_| INVALID),
+            (Sharing::Standard, None) => Ok(SharedPhoto::default()),
+            (Sharing::Private, None) => Ok(SharedPhoto::private()),
+            (Sharing::Private, Some(_)) => Err(INVALID),
+        }
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "lowercase")]
 enum Operation {
     Invite,
+    Cancel(LocalQueue),
+    Block(LocalQueue),
+    Revoke(LocalQueue),
     Join {
         link: String,
-        name: String,
+        #[serde(flatten)]
+        profile: Profile,
     },
-    Confirm {
-        name: String,
-    },
+    Confirm(Profile),
+    Profile(Profile),
     Enqueue {
         text: String,
     },
@@ -186,8 +223,20 @@ pub unsafe extern "C" fn xau_v3_call(
         c.live()?;
         match op {
             Operation::Invite => c.create(None)?,
-            Operation::Join { link, name } => c.create(Some((&link, &name)))?,
-            Operation::Confirm { name } => return c.transmit(Some(&name)),
+            Operation::Join { link, profile } => {
+                c.create(Some((&link, &profile.name, profile.photo()?)))?
+            }
+            Operation::Confirm(profile) => {
+                return c.transmit(Some((&profile.name, profile.photo()?)));
+            }
+            Operation::Profile(profile) => {
+                let photo = profile.photo()?;
+                c.db(|t| {
+                    t.publish_photo(&profile.name, photo)
+                        .map(|_| ())
+                        .map_err(store)
+                })?;
+            }
             Operation::Enqueue { text } => c.db(|t| t.enqueue(&text).map(|_| ()).map_err(store))?,
             Operation::Reply {
                 id,
@@ -203,6 +252,9 @@ pub unsafe extern "C" fn xau_v3_call(
                         .map_err(store)
                 })?;
             }
+            Operation::Cancel(_) => c.disconnect(Disconnect::CancelInvitation)?,
+            Operation::Block(_) => c.disconnect(Disconnect::BlockContact)?,
+            Operation::Revoke(_) => c.revoke()?,
             Operation::React {
                 id,
                 direction,

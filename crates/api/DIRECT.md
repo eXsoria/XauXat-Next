@@ -12,8 +12,11 @@ A opção Cargo `direct` liga a ABI v3 ao ficheiro de conversa, às filas SMP v4
 | Operação | Outros campos | Resultado |
 | --- | --- | --- |
 | invite | | Cria a fila local e persiste o convite |
-| join | link, name | Cria a fila de resposta, guarda o remetente e a primeira confirmação |
-| confirm | name | Só após aceitação explícita, protege a fila de resposta e prepara a segunda confirmação |
+| join | link, name, image e sharing opcionais | Cria a fila de resposta, guarda o remetente e a primeira confirmação |
+| confirm | name, image e sharing opcionais | Só após aceitação explícita, protege a fila de resposta e prepara a segunda confirmação |
+| profile | name e image opcional | Guarda uma alteração de fotografia local para envio por flush. Omitir image para remover a fotografia |
+| cancel | | Invalida o convite ou pedido pendente no dispositivo, mesmo sem rede |
+| revoke | | Tenta remover do servidor a fila local de um convite já cancelado |
 | enqueue | text | Guarda o texto localmente no estado ativo |
 | reply | id, direction, expected, text | Responde ao alvo local na direção `sent` ou `received`, após confirmar o texto selecionado |
 | edit | id, expected, text | Substitui o texto enviado apenas se a versão local ainda corresponder a `expected` |
@@ -36,6 +39,8 @@ Uma linha pode incluir `edited`, `edit_pending`, `editable_until` (segundos Unix
 
 O campo opcional `image` contém a fotografia do contacto em `consent` ou `active`. As versões anteriores omitem o campo. Uma fotografia indisponível produz `null`. O limite de 12 500 bytes inclui o prefixo `data:image/png;base64,`, `data:image/jpg;base64,` ou `data:image/jpeg;base64,`. Verificar formato e dimensões antes de apresentar a imagem. Em caso de erro usar o avatar habitual. Nunca fazer pedidos de rede a partir do valor, partilhá-lo com outro contacto ou registá-lo nos logs.
 
+Para publicar a fotografia própria, `join`, `confirm` e `profile` aceitam um JPEG recortado e sem metadados, limitado a 10 400 caracteres com o prefixo `data:image/jpg;base64,`. A imagem é opcional. O modo `sharing` predefinido é `standard`. Para uma identidade que não deva partilhar o perfil principal, usar `private` em `join` ou `confirm` sem imagem. A opção fica guardada e impede futuras publicações para esse contacto. Só executar `profile` num contacto ativo depois de confirmar as filas, com a conta correspondente desbloqueada. Repetir depois de reabrir para retomar uma alteração interrompida. Uma imagem igual à anterior não cria outro pacote.
+
 O campo booleano `confirmation_pending` indica se ainda existe uma confirmação local por enviar ou repetir. Em `joining`, passa a falso quando o servidor de destino aceita o envio. A aceitação da outra pessoa só é conhecida quando chega a resposta e a fase muda para `active`. Do lado de quem criou o convite, a fase já pode ser `active` enquanto a resposta ainda aguarda envio. Estes estados sobrevivem à reabertura. Nunca repetir `join` para recuperar uma ligação pendente.
 
 Após substituir uma rota Tor, o primeiro `poll` descarta a subscrição revogada e volta a subscrever a mesma fila, mesmo quando a porta SOCKS se mantém. Uma operação que estava em curso durante a revogação ainda pode devolver um erro de rede.
@@ -45,6 +50,20 @@ Executar uma tarefa de receção e outra de envio. Escoar após join, confirm, e
 Se houver desconexão ou recusa durante a abertura da rota, o motor pode tentar o intermediário seguinte com a credencial desse servidor. A revogação ou substituição da rota Tor cancela a seleção. A passagem a outro intermediário termina antes de SKEY e SEND. Não há repetição automática desses comandos durante a seleção.
 
 As linhas com `marked_deleted` mostram «Mensagem eliminada». Não usar uma captura antiga, uma prévia de citação ou uma seleção anterior para apresentar o corpo. Após `retract` é preciso chamar `flush`. Enquanto `delete_pending` está ativo, o pedido aguarda aceitação pelo destino. A aceitação não demonstra leitura nem eliminação remota. `reveal` devolve até 16 384 bytes, sem JSON nem terminador. A vista deve descartar o resultado ao sair, trancar ou trocar de sessão.
+
+## Cancelar um convite
+
+Depois de uma decisão do utilizador, chamar `cancel` e consultar o estado antes de libertar o lugar da conversa. Um contacto ativo recusa a operação. O cancelamento apaga o convite, a apresentação e a confirmação pendente. Um reinício não volta a ativá-los.
+
+Em `invalidated`, `revocation_pending: true` indica que ainda há uma remoção por confirmar. Usar `revoke` com a rota Tor disponível. A operação só utiliza a fila de receção do próprio convite. Após a confirmação, `revocation_pending` passa a `false` e a operação pode ser repetida sem tráfego. Uma falha de ligação ou recusa não prova que a fila foi eliminada, mesmo que o pedido anterior tenha chegado. Se o campo faltar, não presumir que o servidor confirmou a remoção.
+
+## Bloquear um contacto
+
+Segue a ação de bloqueio da ficha do contacto no [XauXat 370](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/apps/ios/Shared/Views/Chat/ChatInfoView.swift#L680). Após confirmação explícita, chamar `block` sem argumentos na sessão ativa. A ação é irreversível para esta ligação. Um novo convite pode criar outra. Não usar como proibição global de uma pessoa.
+
+O sucesso local grava a fase `blocked`, o nome, a imagem, o histórico e a credencial de remoção da fila de receção. O novo estado deixa de conter a sessão de transporte, os pacotes pendentes, a publicação do perfil e as credenciais de envio. Permite consultar, revelar texto marcado e apagar localmente. Os envios em fila passam a não enviados na vista, as tentativas sem confirmação continuam de resultado incerto. Um envio já em curso pode ter chegado ao contacto. A operação não envia uma notificação de bloqueio.
+
+Ler `revocation_pending` após uma falha ou reinício. Com o valor verdadeiro, usar `revoke` pela rota Tor antes de assinalar a remoção remota como confirmada. Um erro de rede deixa a ligação bloqueada neste aparelho. A remoção no servidor pode ficar sem confirmação se a resposta se perder. As versões anteriores que não reconhecem esta fase devem preservar o ficheiro e recusar a abertura.
 
 ## Verificação
 

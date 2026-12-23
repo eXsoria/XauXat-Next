@@ -8,6 +8,8 @@ use crate::{
 };
 use base64::{Engine, engine::general_purpose::URL_SAFE};
 pub mod durable;
+mod publishing;
+pub use publishing::SharedPhoto;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use xauxat_domain::invitation::{self, Invitation};
@@ -108,12 +110,6 @@ pub(crate) fn checked_name(s: &str) -> Result<&str> {
         Ok(s)
     }
 }
-fn profile(name: &str) -> Result<Vec<u8>> {
-    let name = checked_name(name)?;
-    // Chat v8 lets the inviter compress a photo that exceeds the hybrid
-    // confirmation budget. Chat v9 would also negotiate direct batches.
-    serde_json::to_vec(&serde_json::json!({"v":"1-8","event":"x.info","params":{"profile":{"displayName":name,"fullName":""}}})).map_err(|_|Error::Invalid)
-}
 fn read_profile(data: &[u8]) -> Result<PeerProfile> {
     #[derive(Deserialize)]
     struct Info {
@@ -143,8 +139,8 @@ fn short(out: &mut Vec<u8>, s: &[u8]) {
     out.push(u8::try_from(s.len()).expect("validated queue field"));
     out.extend(s);
 }
-fn duplex(q: &Queue, name: &str) -> Result<Vec<u8>> {
-    Ok(duplex_info(q, &profile(name)?))
+fn duplex(q: &Queue, name: &str, photo: SharedPhoto<'_>) -> Result<Vec<u8>> {
+    Ok(duplex_info(q, &photo.body(name, false)?))
 }
 fn duplex_info(q: &Queue, info: &[u8]) -> Vec<u8> {
     let mut out = b"D\x01\0\x04\x01".to_vec();
@@ -305,7 +301,17 @@ impl Joining {
         name: &str,
         known: &[KnownRouter<'_>],
     ) -> Result<(Self, Queue, Vec<u8>)> {
-        Self::start_info(link, reply, known, |q| duplex(q, name))
+        Self::start_with_photo(link, reply, name, SharedPhoto::default(), known)
+    }
+
+    fn start_with_photo(
+        link: &str,
+        reply: &Queue,
+        name: &str,
+        photo: SharedPhoto<'_>,
+        known: &[KnownRouter<'_>],
+    ) -> Result<(Self, Queue, Vec<u8>)> {
+        Self::start_info(link, reply, known, |q| duplex(q, name, photo))
     }
 
     pub(crate) fn start_member(
@@ -399,8 +405,16 @@ impl Accepted {
     }
     /// Call after explicit user acceptance and a successful SKEY on the reply queue.
     pub fn confirm(&mut self, name: &str) -> Result<(Contact, Vec<u8>)> {
+        self.confirm_with_photo(name, SharedPhoto::default())
+    }
+
+    fn confirm_with_photo(
+        &mut self,
+        name: &str,
+        photo: SharedPhoto<'_>,
+    ) -> Result<(Contact, Vec<u8>)> {
         let mut info = vec![b'I'];
-        info.extend(profile(name)?);
+        info.extend(photo.body(name, false)?);
         let mut bytes = CONFIRM.to_vec();
         bytes.extend(
             self.session
@@ -428,7 +442,7 @@ impl Accepted {
 
 #[test]
 fn profile_version_ranges() {
-    let outgoing = profile("Porto").unwrap();
+    let outgoing = SharedPhoto::default().body("Porto", false).unwrap();
     assert_eq!(
         serde_json::from_slice::<serde_json::Value>(&outgoing).unwrap()["v"],
         "1-8"

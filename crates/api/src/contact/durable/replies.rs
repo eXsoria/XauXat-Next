@@ -175,7 +175,7 @@ impl References {
     }
 }
 
-impl StateData {
+impl<P: super::HistoryPeer> StateData<P> {
     pub(super) fn created_at(&self, id: MessageId, outgoing: bool) -> Option<u64> {
         if outgoing {
             self.changes.created_at(id)
@@ -183,7 +183,9 @@ impl StateData {
             self.replies.arrival.get(&id.0).copied().filter(|v| *v != 0)
         }
     }
+}
 
+impl StateData {
     pub(super) fn stage_text(&mut self, id: MessageId, dispatch: chat::Dispatch) -> Result<()> {
         let (reference, bytes) = self.peer.text(&dispatch).map_err(|_| Failure::Rejected)?;
         self.sent.push((id, reference));

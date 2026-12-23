@@ -6,6 +6,7 @@ mod deletions;
 mod edit_tests;
 #[cfg(test)]
 mod erase_tests;
+mod local;
 mod pairing;
 #[cfg(test)]
 mod reaction_tests;
@@ -17,6 +18,7 @@ pub use reactions::ReactionState;
 pub use replies::Quote;
 #[cfg(test)]
 mod profile_tests;
+mod publishing;
 use super::{Contact, Reference, agent, checked_name};
 use crate::{
     chat,
@@ -27,6 +29,7 @@ use crate::{
     history::HistoryCipher,
     private_session::Session,
 };
+use local::{HistoryPeer, LocalHistory};
 use pairing::Stored;
 pub use pairing::{JoinRequest, Phase};
 use sha2::{Digest, Sha256};
@@ -97,8 +100,10 @@ struct Packet {
     kind: Pending,
     bytes: Vec<u8>,
 }
-struct StateData {
-    peer: Contact,
+// Only the live variant can contain a session or make network progress.
+// The blocked variant has the peer's public profile in place of a Contact.
+struct StateData<P = Contact> {
+    peer: P,
     pending: Vec<Packet>,
     sent: Vec<(MessageId, Reference)>,
     seen: Vec<[u8; 32]>,
@@ -146,13 +151,6 @@ fn count(data: &mut &[u8], max: usize) -> Result<usize> {
     }
 }
 impl StateData {
-    fn metadata_size(&self) -> usize {
-        self.changes.size()
-            + self.replies.size()
-            + self.reactions.size()
-            + 2 * usize::from(!self.peer.profile.allow_reactions)
-    }
-
     fn save(&self) -> Result<Secret> {
         if self.pending.len() > MAX_PENDING
             || self.sent.len() > delivery::LIMIT
@@ -296,7 +294,7 @@ impl Stored {
     fn save_for_ledger(mut self, ledger_bytes: usize) -> Result<Secret> {
         // Session and replay data have a separate allowance. Filling the
         // ledger can no longer consume space needed to commit a receipt.
-        let metadata = self.active().map_or(0, |s| s.metadata_size());
+        let metadata = self.local().map_or(0, |s| s.metadata_size());
         if ledger_bytes > delivery::MAX_SNAPSHOT_BYTES || metadata > ROW_METADATA {
             return Err(Failure::Full);
         }
@@ -449,15 +447,7 @@ impl Thread {
         Ok(result)
     }
     pub fn history(&mut self) -> Result<Vec<Row>> {
-        self.run(false, |s, l| {
-            // Legacy edit flags share the received-event table. Avoid a
-            // complete scan of the replay log for every unedited message.
-            let markers = s.seen.iter().collect();
-            let mut rows: Vec<_> = l.history()?.map(|m| s.row(m, &markers)).collect();
-            s.replies.resolve(&mut rows);
-            reactions::disable_ambiguous(&mut rows, l)?;
-            Ok(rows)
-        })
+        self.transaction(false, |s, l| s.local()?.rows(l))
     }
     /// Local erasure. Never ask a peer to change or remove their copy.
     /// A sealed pending frame cannot simply be dropped from the agent chain.
@@ -465,32 +455,7 @@ impl Thread {
         self.erase_local(id, outgoing, Some(expected))
     }
     fn erase_local(&mut self, id: MessageId, outgoing: bool, expected: Option<&str>) -> Result<()> {
-        self.run(true, |s, ledger| {
-            if s.marked(outgoing, id) != expected.is_none()
-                || (outgoing && (s.edit_pending(id) || s.delete_pending(id)))
-                || s.reaction_pending(outgoing, id)
-            {
-                return Err(Failure::Stale);
-            }
-            let hidden;
-            let expected = match expected {
-                Some(text) => text,
-                None => {
-                    hidden = s.marked_body(ledger, outgoing, id)?;
-                    &hidden
-                }
-            };
-            ledger
-                .erase_text(id, outgoing, expected)
-                .map_err(|e| match e {
-                    delivery::Error::InvalidTransition => Failure::Stale,
-                    _ => e.into(),
-                })?;
-            s.changes.erase(outgoing, id);
-            s.replies.erase(outgoing, id);
-            s.reactions.erase(outgoing, id);
-            Ok(())
-        })
+        self.transaction(true, |s, l| s.local()?.erase(l, id, outgoing, expected))
     }
 
     pub fn enqueue(&mut self, text: &str) -> Result<MessageId> {

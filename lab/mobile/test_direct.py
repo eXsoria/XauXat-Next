@@ -6,8 +6,10 @@ This is a synthetic interoperability fixture, not a production server.
 import argparse
 import base64
 import collections
+import concurrent.futures
 import ctypes
 import datetime
+import functools
 import json
 import os
 import pathlib
@@ -227,6 +229,23 @@ class Broker(socketserver.BaseRequestHandler):
             ch.send(req.corr, b"", mailbox.ids)
         elif req.body == b"SUB":
             self.subscribe(op.queues[req.entity], ch, req)
+        elif req.body == b"DEL":
+            self.server.deletions += 1
+            mailbox = op.queues.get(req.entity)
+            if mailbox is None:
+                ch.send(req.corr, req.entity, b"ERR AUTH")
+                return
+            assert req.entity == mailbox.rx
+            req.verify(mailbox.auth, ch.binding)
+            mode = self.server.delete_mode
+            if mode == "reject":
+                ch.send(req.corr, req.entity, b"ERR AUTH")
+            elif mode == "different":
+                ch.send(req.corr, mailbox.tx, b"OK")
+            else:
+                del op.queues[mailbox.rx], op.queues[mailbox.tx]
+                if mode != "lost":
+                    ch.send(req.corr, req.entity, b"OK")
         else:
             self.relay(op, ch, req)
 
@@ -234,6 +253,12 @@ class Broker(socketserver.BaseRequestHandler):
         assert req.entity == mailbox.rx
         req.verify(mailbox.auth, ch.binding)
         corr = req.corr
+        if self.server.delayed_sub is not None:
+            started, release = self.server.delayed_sub
+            started.set()
+            assert release.wait(10)
+            ch.send(corr, mailbox.rx, b"SOK 0")
+            return
         if not mailbox.pending:
             renewing, self.server.renewing = self.server.renewing, None
             ch.send(corr, mailbox.rx, b"SOK 0")
@@ -320,10 +345,13 @@ class Network(socketserver.ThreadingTCPServer):
         self.reject = 0
         self.replace_route = None
         self.renewing = None
+        self.delayed_sub = None
         self.errors = queue.Queue()
         self.acked = queue.Queue()
         self.drop_ack = False
         self.drop_pres = False
+        self.deletions = 0
+        self.delete_mode = "ok"
 
     def handle_error(self, request, client_address):
         self.errors.put(sys.exception())
@@ -393,15 +421,133 @@ class Device:
         return [(r["text"], r["state"]) for r in self.call("snapshot")["rows"]]
 
 
+def cancel_during_poll(a, _b, network):
+    a.call("invite")
+    started, release = network.delayed_sub = (threading.Event(), threading.Event())
+    with concurrent.futures.ThreadPoolExecutor(1) as pool:
+        # A concurrent snapshot must not share the poll's output buffer.
+        request = b'{"op":"poll"}'
+        call = pool.submit(a.dll.xau_v3_call, a.handle, request, len(request), None, 0)
+        try:
+            assert started.wait(8)
+            a.call("cancel", expect=0)
+            assert a.call("snapshot")["revocation_pending"] is True
+        finally:
+            release.set()
+        assert call.result(timeout=5) == -10
+    a.call("poll", expect=-10)
+    a.call("poll", expect=-10)
+    assert a.call("snapshot")["phase"] == "invalidated"
+    print("OK delayed subscription discarded after cancellation")
+
+
+def exercise_cancellation(a, b, network):
+    a.call("invite")
+    link = a.call("snapshot")["link"]
+    b.call("join", link=link, name="Bruno")
+    assert b.call("snapshot")["confirmation_pending"] is True
+    before = [set(op.queues) for op in network.storage]
+    assert [len(q) for q in before] == [2, 2]
+    a.call("revoke", expect=-10)
+    a.call("block", expect=-10)
+    b.call("block", expect=-10)
+    a.call("cancel", entity="wrong", expect=-1)
+    pending = pathlib.Path(a.args[0].decode()) / "pending"
+    pending.mkdir()
+    try:
+        a.call("cancel", expect=-5)
+        assert a.call("snapshot")["link"] == link
+    finally:
+        pending.rmdir()
+    # Neither a network route nor the other participant is needed to
+    # invalidate a still pending invitation. No remote request is implicit.
+    for device in (a, b):
+        assert device.dll.xau_v3_route(device.handle, 0, 0) == 0
+        device.call("cancel", expect=0)
+        device.call("cancel", expect=0)
+        device.call("revoke", expect=-9)
+        device.close()
+        device.open()
+        view = device.call("snapshot")
+        assert view["phase"] == "invalidated" and view["revocation_pending"] is True
+        assert not (view["link"] or view["rows"] or view["name"] or view["confirmation_pending"])
+        device.call("flush", expect=0)
+        device.call("poll", expect=-10)
+        device.call("confirm", name="Ana", expect=-10)
+    assert network.deletions == 0 and [set(op.queues) for op in network.storage] == before
+    for mode in ("reject", "different"):
+        network.delete_mode = mode
+        a.call("revoke", expect=-10)
+        assert a.call("snapshot")["revocation_pending"] is True
+        assert [set(op.queues) for op in network.storage] == before
+    network.delete_mode = "ok"
+    a.call("revoke", expect=0)
+    a.close()
+    a.open()
+    assert a.call("snapshot")["revocation_pending"] is False
+    a.call("cancel", expect=0)
+    a.call("revoke", expect=0)
+    assert network.deletions == 3
+    assert [set(op.queues) for op in network.storage] == [set(), before[1]]
+    network.delete_mode = "lost"
+    b.call("revoke", expect=-8)
+    assert not any(op.queues for op in network.storage)
+    b.close()
+    b.open()
+    b.call("revoke", expect=-10)
+    assert b.call("snapshot")["revocation_pending"] is True
+    assert network.deletions == 5
+    print("OK offline cancellation, restart, signed local DEL, wrong queue, AUTH and lost OK")
+
+
+def profile_picture(white=False):
+    """Two synthetic monochrome 8x8 JPEGs, generated offline without metadata."""
+    header = ("data:image/jpg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAcFBQYFBAcGBgYIBwcICxILCwoK"
+              "CxYPEA0SGhYbGhkWGRgcICgiHB4mHhgZIzAkJiorLS4tGyIyNTEsNSgsLSz/wAALCAAIAAgBAREA/8QA"
+              "FAABAAAAAAAAAAAAAAAAAAAACP/EABQQAQAAAAAAAAAAAAAAAAAAAAD/2gAIAQEAAD8A")
+    return header + ("SL//2Q==" if white else "Nr//2Q==")
+
+
+def cancel_profile_join(a, b, network, sharing):
+    a.call("invite")
+    link = a.call("snapshot")["link"]
+    profile = {"image": profile_picture()} if sharing == "standard" else {}
+    b.call("join", link=link, name="Bruno", sharing=sharing, **profile)
+    assert b.call("snapshot")["confirmation_pending"] is True
+    before = [set(op.queues) for op in network.storage]
+    assert [len(q) for q in before] == [2, 2]
+    b.call("cancel", expect=0)
+    b.close()
+    b.open()
+    state = b.call("snapshot")
+    assert state["phase"] == "invalidated" and state["revocation_pending"] is True
+    assert not (state["confirmation_pending"] or state.get("image") or state["name"] or state["link"])
+    b.call("flush", expect=0)
+    assert network.deletions == 0
+    b.call("revoke", expect=0)
+    b.close()
+    b.open()
+    state = b.call("snapshot")
+    assert state["phase"] == "invalidated" and state["revocation_pending"] is False
+    assert not state["confirmation_pending"]
+    assert network.deletions == 1
+    assert [set(op.queues) for op in network.storage] == [before[0], set()]
+    assert a.call("snapshot")["link"] == link
+    print("OK cancelled join, reopen and reply queue removal", sharing)
+
+
 def exercise(a, b, network):
+    photo1, photo2 = profile_picture(), profile_picture(white=True)
     a.call("invite")
     invite = a.call("snapshot")
     assert invite["phase"] == "inviting"
     assert invite["confirmation_pending"] is False
     a.close()
     b.call("join", link=invite["link"], name="Bruno\u202e", expect=-1)
+    b.call("join", link=invite["link"], name="Bruno", image="file:///not-an-image", expect=-1)
+    b.call("join", link=invite["link"], name="Bruno", image=photo1, sharing="private", expect=-1)
     assert sum(len(op.queues) for op in network.operators.values()) == 2
-    b.call("join", link=invite["link"], name="Bruno")
+    b.call("join", link=invite["link"], name="Bruno", image=photo1)
     assert b.call("snapshot")["confirmation_pending"] is True
     network.replace_route = b
     b.call("flush", expect=-9)
@@ -427,7 +573,8 @@ def exercise(a, b, network):
     a.open()
     a.receive()
     assert a.call("snapshot")["phase"] == "consent"
-    a.call("confirm", name="Ana")
+    assert a.call("snapshot")["image"] == photo1
+    a.call("confirm", name="Ana", image=photo2)
     assert a.call("snapshot")["confirmation_pending"] is True
     assert a.call("flush") == 1
     b.receive()
@@ -437,6 +584,23 @@ def exercise(a, b, network):
         assert snapshot["phase"] == "active" and snapshot["name"] == name
         assert snapshot["confirmation_pending"] is False
     print("OK duplex invitation, consent and paired restart")
+    assert b.call("snapshot")["image"] == photo2
+    b.call("profile", name="Bruno", image=photo1)
+    assert b.call("flush") == 0
+    b.call("profile", name="Bruno", image=photo2)
+    b.close()
+    b.open()
+    b.call("profile", name="Bruno", image=photo2)
+    assert b.call("flush") == 1
+    assert b.call("flush") == 0
+    a.receive()
+    assert a.call("snapshot")["image"] == photo2
+    b.call("profile", name="Bruno")
+    assert b.call("flush") == 1
+    a.receive()
+    assert a.call("snapshot")["image"] is None
+    assert not a.rows() and not b.rows()
+    print("OK photo in both confirmations, update across restart and removal")
     # An authenticated QUOTA notification must not permanently block SUB.
     for op in network.storage:
         mailbox = next(iter(op.queues.values()))
@@ -488,12 +652,41 @@ def exercise(a, b, network):
     assert a.call("flush") == 1
     b.receive()
     assert b.rows() == [(text, 0), (answer, 6)]
+    for device in (a, b):
+        device.call("cancel", expect=-10)
+        device.call("revoke", expect=-10)
+        assert device.call("snapshot")["phase"] == "active"
+    assert network.deletions == 0
+    print("OK asynchronous encrypted reply and receipt through distinct synthetic relays")
+    # One pending edit and one pending photo removal share the same ordered
+    # agent chain. Restart with both queued, then with only the removal left.
+    edited = "Olá, recebes agora? 👋"
+    row = a.call("snapshot")["rows"][0]
+    a.call("edit", id=row["id"], expected=text, text=edited)
+    a.call("profile", name="Ana")
+    a.close()
+    a.open()
+    assert a.call("snapshot")["rows"][0]["edit_pending"]
+    assert a.call("flush") == 1
+    b.receive()
+    assert b.call("snapshot")["image"] == photo2
+    assert b.rows() == [(edited, 0), (answer, 6)]
+    a.close()
+    a.open()
+    a.call("profile", name="Ana")
+    assert a.call("flush") == 1
+    assert a.call("flush") == 0
+    b.receive()
+    assert b.call("snapshot")["image"] is None
+    for dev in (a, b):
+        state = dev.call("snapshot")["rows"][0]
+        assert state["edited"] and not state["edit_pending"] and state["previous"] == [text]
     for op in network.storage:
         assert len(op.queues) == 2 and not any(q.pending for q in op.queues.values())
-    print("OK asynchronous encrypted reply and receipt through distinct synthetic relays")
+    print("OK edit before photo removal preserved packet order and prior text across two reopens")
     assert b.dll.xau_v3_route(b.handle, 0, 0) == 0
     b.call("poll", expect=-9)
-    assert b.rows() == [(text, 0), (answer, 6)]
+    assert b.rows() == [(edited, 0), (answer, 6)]
     print("OK network disabled after route revocation; history available locally")
     peer_copy = a.call("snapshot")["rows"]
     assert len(peer_copy) == 2
@@ -537,6 +730,76 @@ def exercise(a, b, network):
     assert a.call("snapshot")["rows"] == peer_copy and not b.rows()
     print("OK direct marking, cold restart, explicit reveal and local removal")
 
+    # Blocking is local first. No command may choose a remote queue,
+    # re-enable sending, or disclose even a pending profile update.
+    before = [set(op.queues) for op in network.storage]
+    a.call("block", entity="wrong", expect=-1)
+    uncertain = "resposta do servidor perdida"
+    a.call("enqueue", text=uncertain, expect=0)
+    network.drop_pres = True
+    a.call("flush", expect=-8)
+    a.close()
+    a.open()
+    b.receive()
+    attempt = a.call("snapshot")["rows"][-1]
+    assert attempt["state"] == 3 and b.rows() == [(uncertain, 0)]
+    remove = dict(id=attempt["id"], direction="sent", expected=uncertain)
+    a.call("erase", **remove, expect=-1)
+    assert a.dll.xau_v3_route(a.handle, 0, 0) == 0
+    a.call("enqueue", text="não enviar depois do bloqueio", expect=0)
+    a.call("profile", name="Ana", image=photo2, expect=0)
+    active = a.call("snapshot")
+    pending = pathlib.Path(a.args[0].decode()) / "pending"
+    pending.mkdir()
+    try:
+        a.call("block", expect=-5)
+        assert a.call("snapshot") == active
+    finally:
+        pending.rmdir()
+    a.call("block", expect=0)
+    a.call("block", expect=0)
+    a.call("revoke", expect=-9)
+    state = a.call("snapshot")
+    assert state["phase"] == "blocked" and state["revocation_pending"] is True
+    assert state["name"] == active["name"] and state["image"] == active["image"]
+    assert not state["link"] and not state["confirmation_pending"]
+    assert state["rows"][0]["previous"] == [text] and state["rows"][0]["text"] == edited
+    assert [r["state"] for r in state["rows"][2:]] == [3, 4]
+    assert all(not row["can_react"] and row["editable_until"] is None for row in state["rows"])
+    a.close()
+    a.open()
+    assert a.call("snapshot") == state
+    a.call("cancel", expect=-10)
+    a.call("confirm", name="Ana", expect=-10)
+    a.call("poll", expect=-10)
+    a.call("enqueue", text="depois", expect=-1)
+    a.call("profile", name="Ana", expect=-1)
+    a.call("flush", expect=0)
+    assert [set(op.queues) for op in network.storage] == before and not network.deletions
+    assert not any(q.pending for op in network.storage for q in op.queues.values())
+    network.delete_mode = "different"
+    a.call("revoke", expect=-10)
+    assert a.call("snapshot") == state
+    network.delete_mode = "ok"
+    a.call("revoke", expect=0)
+    a.close()
+    a.open()
+    state["revocation_pending"] = False
+    assert a.call("snapshot") == state
+    a.call("block", expect=0)
+    a.call("revoke", expect=0)
+    a.call("poll", expect=-10)
+    assert [set(op.queues) for op in network.storage] == [set(), before[1]]
+    assert network.deletions == 2 and b.call("snapshot")["phase"] == "active"
+    a.call("erase", id=state["rows"][0]["id"], direction="sent", expected=edited, expect=0)
+    assert a.call("snapshot")["rows"] == state["rows"][1:]
+    a.call("erase", **remove, expect=0)
+    a.close()
+    a.open()
+    assert a.call("snapshot")["rows"] == [state["rows"][1], state["rows"][3]]
+    assert b.rows() == [(uncertain, 0)]
+    print("OK offline block, silent local queue revocation and retained local history")
+
 
 def main():
     if not __debug__:
@@ -550,6 +813,13 @@ def main():
             dll = load(args.library)
     else:
         dll = load(args.library)
+    for scenario in (exercise, exercise_cancellation, cancel_during_poll):
+        run_scenario(dll, scenario)
+    for sharing in ("standard", "private"):
+        run_scenario(dll, functools.partial(cancel_profile_join, sharing=sharing))
+
+
+def run_scenario(dll, scenario):
     with tempfile.TemporaryDirectory() as root, Network() as network:
         thread = threading.Thread(target=network.serve_forever)
         thread.start()
@@ -557,7 +827,7 @@ def main():
         try:
             for i in range(2):
                 devices.append(Device(dll, network, pathlib.Path(root) / str(i), i))
-            exercise(*devices, network)
+            scenario(*devices, network)
         finally:
             for device in devices:
                 device.close()

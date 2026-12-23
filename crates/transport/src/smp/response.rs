@@ -60,7 +60,10 @@ impl<'a> Response<'a> {
                     | (Event::ProxyResponse(_), Kind::Forward)
                     | (Event::Created { .. }, Kind::New)
                     | (Event::Subscribed, Kind::Subscribe)
-                    | (Event::Ok, Kind::Subscribe | Kind::Acknowledge)
+                    | (
+                        Event::Ok,
+                        Kind::Subscribe | Kind::Acknowledge | Kind::Delete
+                    )
                     | (Event::Message { .. }, Kind::Subscribe | Kind::Acknowledge)
                     | (Event::Rejected, _)
             )

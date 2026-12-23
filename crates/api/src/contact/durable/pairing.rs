@@ -1,12 +1,15 @@
 //! Pairing and its queue credentials share the ledger's encrypted transaction.
 //! No caller-visible operation can export a raw ratchet or offer.
 use super::{
-    Failure, HistoryCipher, MessageId, Path, Result, Scope, Secret, Session, StateData, Thread,
-    count, put_ref, reference, take,
+    Failure, HistoryCipher, LocalHistory, MessageId, Path, Result, Scope, Secret, Session,
+    StateData, Thread, count, put_ref, reference, take,
 };
 use crate::{
     chat::profile::{ContactPhoto, MAX_BYTES, PeerProfile},
-    contact::{Accepted, Invite, Joining, KnownRouter, Queue, Router, check_shape, checked_name},
+    contact::{
+        Accepted, Invite, Joining, KnownRouter, Queue, Router, SharedPhoto, check_shape,
+        checked_name, publishing::Publication,
+    },
     private_session::Offer,
 };
 use sha2::{Digest, Sha256};
@@ -30,7 +33,9 @@ pub enum Phase {
     Joining { target: Queue },
     Consent { name: String, target: Queue },
     Active { name: String },
+    Blocked { name: String, pending: bool },
     Invalidated,
+    Cancelled { pending: bool },
 }
 
 enum Stage {
@@ -38,12 +43,15 @@ enum Stage {
     Joining(Box<Joining>, Queue),
     Consent(Box<Accepted>),
     Active(Box<StateData>),
+    Blocked(Box<StateData<PeerProfile>>),
     Invalidated,
+    Cancelled,
 }
 pub(super) struct Stored {
     stage: Stage,
     credentials: Secret,
     received: Option<[u8; 32]>,
+    pub(super) publication: Publication,
     pub(super) confirmation: Option<Vec<u8>>,
 }
 
@@ -62,6 +70,7 @@ impl Thread {
             stage: Stage::Inviting(Box::new(invite), link),
             credentials: secret(credentials)?,
             received: None,
+            publication: Publication::NoPhoto,
             confirmation: None,
         };
         Self::initialize(path, scope, cipher, stored.save()?)
@@ -75,13 +84,37 @@ impl Thread {
         request: JoinRequest<'_>,
         credentials: &[u8],
     ) -> Result<Self> {
-        let (joining, target, packet) =
-            Joining::start(request.link, request.reply, request.name, request.known)
-                .map_err(|_| Failure::Rejected)?;
+        Self::join_with_photo(
+            path,
+            scope,
+            cipher,
+            request,
+            credentials,
+            SharedPhoto::default(),
+        )
+    }
+
+    pub fn join_with_photo(
+        path: &Path,
+        scope: Scope,
+        cipher: HistoryCipher,
+        request: JoinRequest<'_>,
+        credentials: &[u8],
+        photo: SharedPhoto<'_>,
+    ) -> Result<Self> {
+        let (joining, target, packet) = Joining::start_with_photo(
+            request.link,
+            request.reply,
+            request.name,
+            photo,
+            request.known,
+        )
+        .map_err(|_| Failure::Rejected)?;
         let stored = Stored {
             stage: Stage::Joining(Box::new(joining), target),
             credentials: secret(credentials)?,
             received: None,
+            publication: photo.publication(),
             confirmation: Some(packet),
         };
         Self::initialize(path, scope, cipher, stored.save()?)
@@ -112,7 +145,17 @@ impl Thread {
                         name: p.peer.profile.name,
                     }
                 }
+                Stage::Blocked(p) => {
+                    image = p.peer.image;
+                    Phase::Blocked {
+                        name: p.peer.name,
+                        pending: !s.credentials.is_empty(),
+                    }
+                }
                 Stage::Invalidated => Phase::Invalidated,
+                Stage::Cancelled => Phase::Cancelled {
+                    pending: !s.credentials.is_empty(),
+                },
             };
             Ok((phase, s.confirmation.is_some(), image))
         })
@@ -124,7 +167,91 @@ impl Thread {
     /// Persist sender material before SKEY. Never replace keys on a timeout.
     pub fn set_credentials(&mut self, credentials: &[u8]) -> Result<()> {
         self.transaction(true, |s, _| {
+            if matches!(s.stage, Stage::Cancelled | Stage::Blocked(_)) {
+                return Err(Failure::Stale);
+            }
             s.credentials = secret(credentials)?;
+            Ok(())
+        })
+    }
+
+    /// Cancel only an unestablished invitation. A simultaneous acceptance
+    /// that already committed an active contact wins. Keep only the material
+    /// for the local queue DEL, never a sender or a ratchet.
+    #[cfg(feature = "direct")]
+    pub(crate) fn cancel_invitation(&mut self, deletion: &[u8]) -> Result<()> {
+        self.transaction(true, |s, _| {
+            if deletion.is_empty()
+                || matches!(
+                    s.stage,
+                    Stage::Active(_) | Stage::Blocked(_) | Stage::Cancelled
+                )
+            {
+                return Err(Failure::Stale);
+            }
+            s.stage = Stage::Cancelled;
+            // A joining profile (including its private-mode marker) belongs
+            // only to the discarded session. DEL never needs that state.
+            s.publication = Publication::NoPhoto;
+            s.credentials = secret(deletion)?;
+            s.received = None;
+            s.confirmation = None;
+            Ok(())
+        })
+    }
+
+    /// Disconnect this contact without a peer notification. Save only
+    /// the material required for reading local history and deleting our
+    /// own queue. No pending packet or ratchet survives this transaction.
+    #[cfg(feature = "direct")]
+    pub(crate) fn block_contact(&mut self, deletion: &[u8]) -> Result<()> {
+        self.transaction(true, |s, ledger| {
+            if deletion.is_empty() {
+                return Err(Failure::Stale);
+            }
+            let Stage::Active(mut live) = std::mem::replace(&mut s.stage, Stage::Invalidated)
+            else {
+                return Err(Failure::Stale);
+            };
+            // Retain legacy edit indicators and marks, not the replay log.
+            let mut keep = std::collections::HashSet::new();
+            for row in ledger.history()? {
+                keep.insert(super::deletions::flag(row.state.is_some(), row.id));
+                if row.state.is_none() {
+                    keep.insert(super::edited(row.id));
+                }
+            }
+            live.seen.retain(|hash| keep.contains(hash));
+            live.reactions.disconnect();
+            s.stage = Stage::Blocked(Box::new(StateData {
+                peer: live.peer.profile,
+                pending: vec![],
+                sent: vec![],
+                profiles: vec![],
+                changes: live.changes,
+                replies: live.replies,
+                reactions: live.reactions,
+                seen: live.seen,
+            }));
+            s.credentials = secret(deletion)?;
+            s.publication = Publication::NoPhoto;
+            s.received = None;
+            s.confirmation = None;
+            Ok(())
+        })
+    }
+
+    /// Only after a matching OK for the exact saved DEL credential.
+    #[cfg(feature = "direct")]
+    pub(crate) fn finish_revocation(&mut self, deletion: &[u8]) -> Result<()> {
+        self.transaction(true, |s, _| {
+            if deletion.is_empty()
+                || !matches!(s.stage, Stage::Cancelled | Stage::Blocked(_))
+                || s.credentials.as_slice() != deletion
+            {
+                return Err(Failure::Stale);
+            }
+            s.credentials = Zeroizing::default();
             Ok(())
         })
     }
@@ -167,12 +294,24 @@ impl Thread {
 
     /// Only after explicit user consent, set_credentials and a successful SKEY.
     pub fn confirm(&mut self, name: &str, credentials: &[u8]) -> Result<()> {
+        self.confirm_with_photo(name, credentials, SharedPhoto::default())
+    }
+
+    pub fn confirm_with_photo(
+        &mut self,
+        name: &str,
+        credentials: &[u8],
+        photo: SharedPhoto<'_>,
+    ) -> Result<()> {
         self.transaction(true, |s, _| {
             let Stage::Consent(peer) = &mut s.stage else {
                 return Err(Failure::Stale);
             };
-            let (contact, reply) = peer.confirm(name).map_err(|_| Failure::Rejected)?;
+            let (contact, reply) = peer
+                .confirm_with_photo(name, photo)
+                .map_err(|_| Failure::Rejected)?;
             s.stage = active(contact);
+            s.publication = photo.publication();
             s.confirmation = Some(reply);
             s.credentials = secret(credentials)?;
             Ok(())
@@ -321,6 +460,14 @@ fn read_queue(input: &mut &[u8]) -> Result<Queue> {
 }
 
 impl Stored {
+    pub(super) fn local(&mut self) -> Result<&mut dyn LocalHistory> {
+        match &mut self.stage {
+            Stage::Active(s) => Ok(s.as_mut()),
+            Stage::Blocked(s) => Ok(s.as_mut()),
+            _ => Err(Failure::Stale),
+        }
+    }
+
     pub(super) fn active(&mut self) -> Result<&mut StateData> {
         match &mut self.stage {
             Stage::Active(peer) => Ok(peer),
@@ -336,10 +483,10 @@ impl Stored {
         };
         let mut out = Zeroizing::new(Vec::with_capacity(
             10240
-                + if matches!(self.stage, Stage::Consent(_)) {
-                    MAX_BYTES
-                } else {
-                    0
+                + match &self.stage {
+                    Stage::Consent(_) => MAX_BYTES,
+                    Stage::Blocked(p) => MAX_BYTES + p.metadata_size() + p.seen.len() * 32,
+                    _ => 0,
                 }
                 + self.confirmation.as_ref().map_or(0, Vec::len)
                 + active.as_ref().map_or(0, |v| v.len()),
@@ -352,6 +499,17 @@ impl Stored {
             out.extend(hash)
         } else {
             out.push(0)
+        }
+        // Optional prefix before the stage tag, outside the legacy active
+        // payload. No image bytes are persisted twice. Name-only accounts
+        // retain the original encoding.
+        match self.publication {
+            Publication::NoPhoto => {}
+            Publication::Private => out.extend(b"U0"),
+            Publication::Photo(digest) => {
+                out.extend(b"U1");
+                out.extend(digest);
+            }
         }
         match &self.stage {
             Stage::Inviting(invite, link) => {
@@ -394,7 +552,24 @@ impl Stored {
                 out.push(b'A');
                 out.extend_from_slice(&active.ok_or(Failure::Invalid)?);
             }
+            Stage::Blocked(p) => {
+                out.push(b'B');
+                put(&mut out, p.peer.name.as_bytes())?;
+                out.extend(
+                    u16::try_from(p.seen.len())
+                        .map_err(|_| Failure::Full)?
+                        .to_be_bytes(),
+                );
+                for marker in &p.seen {
+                    out.extend(marker);
+                }
+                p.changes.save(&mut out)?;
+                p.replies.save(&mut out)?;
+                p.reactions.save(&mut out)?;
+                put_profile(&mut out, &p.peer, &[])?;
+            }
             Stage::Invalidated => out.push(b'X'),
+            Stage::Cancelled => out.push(b'Z'),
         }
         Ok(out)
     }
@@ -406,6 +581,7 @@ impl Stored {
                 stage: Stage::Active(Box::new(StateData::read(bytes)?)),
                 credentials: Zeroizing::default(),
                 received: None,
+                publication: Publication::NoPhoto,
                 confirmation: None,
             });
         }
@@ -416,6 +592,15 @@ impl Stored {
             [1] => Some(take(&mut d)?),
             [0] => None,
             _ => return Err(Failure::Invalid),
+        };
+        let publication = if let Some(rest) = d.strip_prefix(b"U0") {
+            d = rest;
+            Publication::Private
+        } else if let Some(rest) = d.strip_prefix(b"U1") {
+            d = rest;
+            Publication::Photo(take(&mut d)?)
+        } else {
+            Publication::NoPhoto
         };
         let stage = match take::<1>(&mut d)? {
             [b'I'] if packet.is_empty() && received.is_none() => {
@@ -470,10 +655,36 @@ impl Stored {
                 d = &[];
                 Stage::Active(Box::new(data))
             }
+            [b'B'] if packet.is_empty() && received.is_none() => {
+                let name = string(&mut d, 128)?;
+                checked_name(&name).map_err(|_| Failure::Invalid)?;
+                let mut seen = Vec::new();
+                for _ in 0..count(&mut d, super::MAX_SEEN)? {
+                    seen.push(take(&mut d)?);
+                }
+                let changes = super::changes::Changes::read(&mut d)?;
+                let replies = super::replies::References::read(&mut d)?;
+                let reactions = super::reactions::Reactions::read(&mut d)?;
+                let (peer, _) = read_profile(&mut d, 0, name)?;
+                Stage::Blocked(Box::new(StateData {
+                    peer,
+                    sent: vec![],
+                    profiles: vec![],
+                    pending: vec![],
+                    seen,
+                    changes,
+                    replies,
+                    reactions,
+                }))
+            }
             [b'X'] if packet.is_empty() && received.is_some() => Stage::Invalidated,
+            [b'Z'] if packet.is_empty() && received.is_none() => Stage::Cancelled,
             _ => return Err(Failure::Invalid),
         };
-        if !d.is_empty() {
+        if !d.is_empty()
+            || (publication != Publication::NoPhoto
+                && !matches!(stage, Stage::Joining(..) | Stage::Active(_)))
+        {
             return Err(Failure::Invalid);
         }
         let confirmation = (!packet.is_empty()).then(|| packet.to_vec());
@@ -481,6 +692,7 @@ impl Stored {
             stage,
             credentials,
             received,
+            publication,
             confirmation,
         })
     }
