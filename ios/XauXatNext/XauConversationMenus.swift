@@ -72,6 +72,7 @@ struct XauConversationDetails: View {
     @ObservedObject var chat: PairedConversation
     let bookmark: ConversationBookmark
     let search: () -> Void
+    let startCall: () -> Void
     @Binding var alias: ContactAlias.Editor
     let saveAlias: () -> Void
     @Environment(\.scenePhase) private var scene
@@ -147,7 +148,10 @@ struct XauConversationDetails: View {
                     dismiss()
                     search()
                 }
-                quickAction("Áudio", icon: "phone.fill") { unavailable = true }
+                quickAction("Áudio", icon: "phone.fill") {
+                    guard live?.phase == .active else { unavailable = true; return }
+                    startCall()
+                }
                 quickAction(LocalizedStringKey(chat.mute.title), icon: chat.mute.icon + ".fill",
                             action: chat.toggleMute)
                     .disabled(chat.changingMute)

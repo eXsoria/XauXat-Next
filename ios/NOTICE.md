@@ -176,6 +176,8 @@ O [pacote TorRuntime](Tor.md) tem [avisos próprios](XauXatNext/TorNotices.txt) 
 
 O serviço de 23 de dezembro de 2026 adapta a negociação do [WebRTCClient da 370](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/apps/ios/Shared/Views/Call/WebRTCClient.swift), sob [AGPLv3](LICENSE.reference). Direitos dos autores do SimpleX Chat e do XauXat. O Next só admite relays TURN e áudio.
 
+A interface da chamada adapta os controlos de [IncomingCallView e ActiveCallView da 370](https://github.com/eXsoria/XauXat/tree/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/apps/ios/Shared/Views/Call) em 23 de dezembro de 2026. Direitos dos autores do SimpleX Chat e do XauXat, [AGPLv3](LICENSE.reference). A confirmação, a ligação à conta e a coordenação da conversa com o serviço de áudio são do Next.
+
 As Definições de 23 de dezembro de 2026 adaptam [CallSettings](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/apps/ios/Shared/Views/UserSettings/CallSettings.swift) e [RTCServers](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/apps/ios/Shared/Views/UserSettings/RTCServers.swift) do XauXat 370, Evgeny, copyright © 2022 SimpleX Chat e direitos dos autores do XauXat, [AGPLv3](LICENSE.reference). O Next guarda a escolha de servidores TURN no Porta‑chaves de cada perfil.
 
 O alvo da app usa os pacotes Swift da versão 370, fixados por revisão. Os avisos acompanham a aplicação.

@@ -63,6 +63,7 @@ enum XauContactSlots {
 final class XauConversations: ObservableObject {
     let groups = XauGroups()
     let notifications = XauNotifications()
+    let calls = XauVoiceCalls()
     let shares = XauIncomingShare()
     let access: PairedAccess?
     // Keep the receiver of an archived thread alive. All ordinary UI routes,
@@ -99,6 +100,7 @@ final class XauConversations: ObservableObject {
     }
 
     func lock() {
+        calls.lock()
         shares.lock()
         notifications.lock()
         groups.lock()
@@ -138,6 +140,9 @@ final class XauConversations: ObservableObject {
             groups.$connected.removeDuplicates().dropFirst()
                 .sink { [weak self] _ in self?.objectWillChange.send() }
                 .store(in: &observations)
+            calls.$current.map { $0?.id }.removeDuplicates().dropFirst()
+                .sink { [weak self] _ in self?.objectWillChange.send() }
+                .store(in: &observations)
             groups.$rooms.map { $0.reduce(0) { $0 + $1.badge } }.removeDuplicates().dropFirst()
                 .sink { [weak self] _ in self?.objectWillChange.send() }
                 .store(in: &observations)
@@ -145,6 +150,7 @@ final class XauConversations: ObservableObject {
             profile.$archive.sink { [weak self, weak profile] value in
                 guard let self, self.activeProfile == id, profile?.slotID == id else { return }
                 self.members.forEach { $0.applyArchive(value) }
+                self.calls.changed()
                 self.notifications.contactsChanged()
                 self.objectWillChange.send()
             }.store(in: &observations)
@@ -178,6 +184,7 @@ final class XauConversations: ObservableObject {
         guard current == epoch, ready(profile) else { return }
         notifications.activate(profile: profile, directory: self)
         shares.activate(profile: profile, directory: self)
+        calls.activate(self, owner: id)
         // A previous process may have retired a slot between committing a
         // contact removal and pruning the local publication. An unreadable
         // session is not evidence that the contact has been removed.
@@ -236,6 +243,11 @@ final class XauConversations: ObservableObject {
     }
 
     private func observe(_ session: PairedConversation) {
+        session.$snapshot.map { $0?.call }.removeDuplicates().dropFirst()
+            .sink { [weak self] _ in
+                Task { @MainActor in self?.calls.changed() }
+            }
+            .store(in: &observations)
         // Read the new values on the next main turn, after @Published willSet.
         // Incoming messages alone should never restart a subscription pass.
         Publishers.Merge4(
@@ -256,7 +268,12 @@ final class XauConversations: ObservableObject {
             .store(in: &observations)
         session.$mute.removeDuplicates().dropFirst().sink { [weak self] _ in self?.objectWillChange.send() }
             .store(in: &observations)
-        session.$stage.removeDuplicates().dropFirst().sink { [weak self] _ in self?.objectWillChange.send() }
+        session.$stage.removeDuplicates().dropFirst().sink { [weak self] _ in
+            self?.objectWillChange.send()
+            // A contact can lock or fail before the outgoing invitation
+            // acquires an id. In that case the signal stays nil throughout.
+            Task { @MainActor in self?.calls.changed() }
+        }
             .store(in: &observations)
         session.$connected.removeDuplicates().dropFirst().sink { [weak self] _ in self?.objectWillChange.send() }
             .store(in: &observations)
