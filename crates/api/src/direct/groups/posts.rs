@@ -9,6 +9,7 @@ pub(super) enum Action {
     Edit,
     DeleteLocal,
     DeleteEveryone,
+    Moderate,
     Versions,
     Reveal,
 }
@@ -56,6 +57,11 @@ pub(super) fn apply(
             }
             group
                 .delete_for_everyone_at(row.author, row.id, expected, now_ms()?)
+                .map_err(failure)?;
+        }
+        Action::Moderate => {
+            group
+                .moderate(row.author, row.id, expected)
                 .map_err(failure)?;
         }
         Action::DeleteLocal => group

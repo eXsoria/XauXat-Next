@@ -155,7 +155,13 @@ impl<'a> Reader<'a> {
         Group::restore(local, members, rules, deleted).ok_or(Failure::Invalid)
     }
 
-    fn record(&mut self, author: MemberId, id: MessageId, roster: &Group) -> Result<Record> {
+    fn record(
+        &mut self,
+        author: MemberId,
+        id: MessageId,
+        roster: &Group,
+        publishing: bool,
+    ) -> Result<Record> {
         let mut row = Record::new(author, id, self.time()?);
         row.last_edit_ms = self.time()?;
         if row
@@ -170,7 +176,11 @@ impl<'a> Reader<'a> {
             1 => Some(Deletion::Marked { by: None }),
             code @ (2 | 3) => {
                 let by = MemberId(self.take()?);
-                if by == roster.local_id() || roster.member(by).is_none() {
+                // Local moderators need an exact matching entry in the
+                // authenticated outbox, checked after reading all records.
+                if (by == roster.local_id() && (!publishing || author == by))
+                    || roster.member(by).is_none()
+                {
                     return Err(Failure::Invalid);
                 }
                 Some(if code == 2 {
@@ -514,7 +524,7 @@ impl State {
             let row = if legacy {
                 Record::new(author, id, None)
             } else {
-                data.record(author, id, roster)?
+                data.record(author, id, roster, publishing)?
             };
             if let Some(local) = &row.local {
                 local_count += 1;
