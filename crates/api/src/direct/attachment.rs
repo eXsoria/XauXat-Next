@@ -1,6 +1,7 @@
 //! Direct attachments. SMP carries only the authenticated offer and
 //! recipient description. File bytes move over the independent XFTP channel.
 mod cache;
+mod code;
 mod forward;
 mod network;
 mod progress;
@@ -14,7 +15,7 @@ use super::{
 use crate::{
     chat::{
         ContactPhoto,
-        xftp::{Chunk, Description, Mode, Offer, Plan, Replica},
+        xftp::{Chunk, CodeKind, Description, Mode, Offer, Plan, Replica},
     },
     contact::durable::LocalFile,
     delivery::MessageId,
@@ -65,6 +66,8 @@ pub(super) struct Attach {
     data: String,
     preview: Option<String>,
     duration: Option<u32>,
+    #[serde(default, deserialize_with = "code::read_lock")]
+    code_lock: Option<CodeKind>,
     #[serde(default, deserialize_with = "single::read_mode")]
     mode: Option<Mode>,
     allow_save: Option<bool>,
@@ -94,6 +97,10 @@ impl Attach {
         let bytes = Zeroizing::new(STANDARD.decode(&self.data).map_err(|_| INVALID)?);
         if !(1..=file::LIMIT).contains(&bytes.len()) {
             return Err(INVALID);
+        }
+        if let Some(lock) = self.code_lock {
+            let (offer, bytes) = self.prepare_code(lock, bytes)?;
+            return Ok((offer, bytes, None));
         }
         let size = bytes.len() as u64;
         if let Some(preview) = &self.preview {
@@ -180,7 +187,7 @@ impl Client {
                     reply.as_ref(),
                     description,
                     &self.xftp.known(),
-                    |key| self.save_file(true, offer.id, key, &bytes),
+                    |key| self.save_outgoing(&offer, key, &bytes),
                 )
                 .map(|_| ())
                 .map_err(store)
@@ -251,11 +258,12 @@ impl Client {
         &self,
         sent: bool,
         id: MessageId,
+        lock: Option<CodeKind>,
         fits: impl Fn(usize) -> bool,
         transfer: Option<String>,
     ) -> Result<Secret> {
         self.transfers.run(transfer, |job| {
-            self.download(sent, id, fits, &mut ViaTor::new(self, job), job)
+            self.download(sent, id, lock, fits, &mut ViaTor::new(self, job), job)
         })
     }
 
@@ -263,20 +271,28 @@ impl Client {
         &self,
         sent: bool,
         id: MessageId,
+        lock: Option<CodeKind>,
         fits: impl Fn(usize) -> bool,
         net: &mut impl Transfer,
         job: &Progress,
     ) -> Result<Secret> {
         let _send = job.send_lock(&self.send)?;
         let (file, cached) = self.db(|t| {
-            let file = t.local_file(sent, id).map_err(store)?;
+            let (file, readable) = t.local_file(sent, id, lock).map_err(store)?;
             if !fits(file.size) {
                 return Err(INVALID);
             }
-            let cached = self.cached(sent, id, &file)?;
+            let cached = if readable {
+                self.cached(sent, id, &file)?
+            } else {
+                None
+            };
             Ok((file, cached))
         })?;
         if let Some(data) = cached {
+            if lock.is_some_and(|kind| !code::valid(&data, kind)) {
+                return Err(REJECTED);
+            }
             job.commit()?;
             return Ok(data);
         }
@@ -289,21 +305,35 @@ impl Client {
                 .map_err(store)
         })?;
         let (data, fetched) = fetch(net, &file, &plan, job)?;
+        let data = if let Some(photo) = &file.photo {
+            file::PhotoFile::open(&photo.key, &photo.nonce, data).map_err(|_| REJECTED)?
+        } else {
+            data
+        };
+        if data.len() != file.size || lock.is_some_and(|kind| !code::valid(&data, kind)) {
+            return Err(REJECTED);
+        }
         self.db(|t| {
             // Erase, cancellation or history clearing may have happened while
             // receiving. The same active record must still own the cache key.
             t.attachment_plan(id, &file, &self.xftp.known())
                 .map_err(store)?;
             job.commit()?;
-            self.save_file(false, id, &file.key, &data).map_err(store)
+            let cache = || self.save_file(false, id, &file.key, &data);
+            if lock == Some(CodeKind::Image) {
+                t.file_prepared(id, Mode::ViewOnce, lock, &file, cache)
+                    .map_err(store)
+            } else {
+                cache().map_err(store)
+            }
         })?;
         // FACK may delete the remote copy. A durable local copy comes first.
         for (r, key) in fetched {
             let _ = net.ack(r, &key);
         }
         self.db(|t| {
-            let current = t.local_file(false, id).map_err(store)?;
-            if current.key != file.key {
+            let (current, readable) = t.local_file(false, id, lock).map_err(store)?;
+            if !readable || current.key != file.key {
                 return Err(REJECTED);
             }
             Ok(data)

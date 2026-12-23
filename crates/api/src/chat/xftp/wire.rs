@@ -122,6 +122,28 @@ struct Continuation<D> {
     file_descr: D,
 }
 
+impl super::Transfer {
+    // Discard any remote picture, extra whitespace or alternate fallback
+    // text before journalling even the initial authenticated invitation.
+    // Preserve part zero because it can already carry a description.
+    pub(crate) fn locked_invitation(&self) -> Result<Zeroizing<Vec<u8>>> {
+        if self.offer.code_lock.is_none() || self.last != 0 || self.state == super::State::Cancelled
+        {
+            return Err(Error::Invalid);
+        }
+        self.offer
+            .invitation_part(
+                None,
+                Part {
+                    number: 0,
+                    complete: self.state == super::State::Assembled,
+                    text: self.text.to_string(),
+                },
+            )
+            .map(|packet| packet.body)
+    }
+}
+
 impl Offer {
     pub fn invitation(&self) -> Result<Packet> {
         self.invitation_with_quote(None)
@@ -131,17 +153,39 @@ impl Offer {
         &self,
         reply: Option<(&QuotedText, u64)>,
     ) -> Result<Packet> {
+        self.invitation_part(
+            reply,
+            Part {
+                number: 0,
+                complete: false,
+                text: String::new(),
+            },
+        )
+    }
+
+    fn invitation_part(
+        &self,
+        reply: Option<(&QuotedText, u64)>,
+        file_descr: Part,
+    ) -> Result<Packet> {
         self.validate()?;
         let quote = match reply {
             None => None,
-            Some((q, time)) if !self.forwarded && self.single().is_none() && q.text().is_some() => {
+            Some((q, time))
+                if !self.forwarded
+                    && self.single().is_none()
+                    && self.code_lock.is_none()
+                    && q.text().is_some() =>
+            {
                 Some(serde_json::value::to_raw_value(&q.wire(time)?).map_err(|_| Error::Invalid)?)
             }
             _ => return Err(Error::Unsupported),
         };
         let privacy = self.single().and_then(Privacy::encode);
         let typed = privacy.is_some();
-        let image = if self.single().is_some() && self.kind() == "image" {
+        let image = if (self.single().is_some() && self.kind() == "image")
+            || self.code_lock == Some(super::CodeKind::Video)
+        {
             Some(HIDDEN.to_owned())
         } else {
             self.preview().map(str::to_owned)
@@ -167,11 +211,7 @@ impl Offer {
                 file: File {
                     file_name: self.name.clone(),
                     file_size: self.size,
-                    file_descr: Part {
-                        number: 0,
-                        complete: false,
-                        text: String::new(),
-                    },
+                    file_descr,
                 },
             },
         )
@@ -339,10 +379,11 @@ pub(super) fn open(body: &[u8], stored: bool) -> Result<(Offer, Part, Option<Rec
         }
         Single::legacy(&content.kind, &file.file_name)
     };
-    if single.is_some() {
+    let code_lock = super::CodeKind::parse(&content.text);
+    if single.is_some() || code_lock.is_some() {
         if forwarded
             || reply.is_some()
-            || (content.kind == "image") != preview.is_some()
+            || matches!(content.kind.as_str(), "image" | "video") != preview.is_some()
             || preview.as_ref().is_some_and(|s| s.len() > 14_000)
         {
             return Err(Error::Invalid);
@@ -359,6 +400,7 @@ pub(super) fn open(body: &[u8], stored: bool) -> Result<(Offer, Part, Option<Rec
         preview,
         duration: content.duration,
         single,
+        code_lock,
         forwarded,
     };
     if content.kind != offer.kind() {
