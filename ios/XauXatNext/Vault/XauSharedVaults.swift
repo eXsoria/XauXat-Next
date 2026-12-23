@@ -191,7 +191,8 @@ final class XauSharedVaults: ObservableObject {
     }
 
     private func acceptsFiles(_ gate: XauVaultGate) -> Bool {
-        selected === gate && gate.granted && gate.current(gate.request) && ready && !failed
+        selected === gate && gate.granted && gate.current(gate.request) && ready && !failed &&
+        groups?.filesEnabled == true && room(gate.room)?.phase.canReadFiles == true
     }
 
     func source(_ row: GroupResponse.Row, gate: XauVaultGate) -> SharedVault.FileSource? {

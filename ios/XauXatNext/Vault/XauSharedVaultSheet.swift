@@ -148,7 +148,14 @@ private struct SharedVaultNotes: View {
                              transfers: groups.files.transfers, current: { current(item) },
                              upload: { file, caption in
                 guard current(item), case .send = item.action else { throw PairedFailure.closed }
-                try await vaults.sendFile(file, caption: caption, gate: gate, profile: profile)
+                do {
+                    try await vaults.sendFile(file, caption: caption, gate: gate, profile: profile)
+                } catch {
+                    if active, (error as? PairedFailure) == .uncertain {
+                        issue = attachmentIssue(error, sending: true)
+                    }
+                    throw error
+                }
             }, download: { row in
                 guard current(item), case let .open(source) = item.action,
                       source.sameRevision(as: row), let target = vaults.source(source, gate: gate)
@@ -200,7 +207,9 @@ private struct SharedVaultNotes: View {
                                 }
                                 if row.hidden { Text("Nota indisponível").italic() }
                                 else if row.attachment != nil {
-                                    XauRoomFileBubble(row: row, enabled: !waiting) { showFile(.open(row)) }
+                                    XauRoomFileBubble(row: row, enabled: groups.filesEnabled &&
+                                                      room?.phase.canReadFiles == true) { showFile(.open(row)) }
+                                        .disabled(waiting)
                                 }
                                 else if let value = row.normalText { Text(verbatim: value) }
                                 else { Text("Conteúdo protegido").italic() }
