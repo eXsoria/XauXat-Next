@@ -137,6 +137,7 @@ impl From<delivery::Error> for Failure {
 }
 pub struct Row {
     pub attachment: Option<Attachment>,
+    pub preview: Option<chat::LinkPreview>,
     pub id: MessageId,
     pub marked_deleted: bool,
     pub delete_pending: bool,
@@ -804,6 +805,8 @@ impl Thread {
             broker_time,
             known,
             #[cfg(feature = "direct")]
+            None,
+            #[cfg(feature = "direct")]
             |_, control| {
                 if control.is_some() {
                     Err(Failure::Rejected)
@@ -819,6 +822,7 @@ impl Thread {
         packet: &[u8],
         broker_time: u64,
         known: Option<&[super::KnownRouter<'_>]>,
+        #[cfg(feature = "direct")] interrupted: Option<&mut bool>,
         #[cfg(feature = "direct")] route: impl FnOnce(
             &[u8],
             Option<&[u8]>,
@@ -835,7 +839,13 @@ impl Thread {
             if s.seen.contains(&hash) || s.reactions.seen(&hash) {
                 return Ok(false);
             }
-            let incoming = s.peer.receive(packet).map_err(|_| Failure::Rejected)?;
+            let incoming = s.peer.receive(packet).map_err(|_error| {
+                #[cfg(feature = "direct")]
+                if let Some(flag) = interrupted {
+                    *flag = matches!(_error, super::Error::Sequence | super::Error::Encryption);
+                }
+                Failure::Rejected
+            })?;
             #[cfg(feature = "direct")]
             let update = {
                 let command = match &incoming.content {
@@ -964,17 +974,21 @@ impl Thread {
                             && !s.replies.forwarded(false, target)
                             && (replacement.ttl().is_none() || timed)
                             && let Some(row) = previous
-                            && row.text != replacement.text()
                         {
-                            if !s.seen.contains(&flag) {
-                                s.seen.extend([flag, original(target, row.text)]);
-                            } else if !timed {
-                                s.changes.already_edited(target);
+                            if row.text != replacement.text() {
+                                if !s.seen.contains(&flag) {
+                                    s.seen.extend([flag, original(target, row.text)]);
+                                } else if !timed {
+                                    s.changes.already_edited(target);
+                                }
+                                if !timed {
+                                    s.changes.remember(false, target, row.text);
+                                }
+                                l.edit_received_text(target, replacement.text())?;
                             }
-                            if !timed {
-                                s.changes.remember(false, target, row.text);
-                            }
-                            l.edit_received_text(target, replacement.text())?;
+                            // 370 can replace MCLink with the exact same MCText.
+                            // Drop the card without inventing a text revision.
+                            s.replies.remove_preview(false, target);
                         }
                         s.seen.push(event_marker);
                     }

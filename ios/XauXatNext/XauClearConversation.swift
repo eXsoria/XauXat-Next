@@ -119,7 +119,8 @@ private struct XauClearConversation: View {
     let request: ConversationClear
 
     var body: some View {
-        XauDeletionPIN(owner: request.scope.owner, ready: chat.stage == .ready) { candidate in
+        XauDeletionPIN(owner: request.scope.owner, ready: chat.stage == .ready,
+                       action: request.purpose == .history ? "Limpar" : "Apagar") { candidate in
             try await chat.clearHistory(request, pin: candidate)
         }
     }
@@ -129,6 +130,7 @@ private struct XauClearConversation: View {
 struct XauDeletionPIN: View {
     let owner: UUID
     let ready: Bool
+    let action: String
     let submitPIN: @MainActor (String) async throws -> String?
     @EnvironmentObject private var profile: XauProfile
     @Environment(\.dismiss) private var dismiss
@@ -163,17 +165,17 @@ struct XauDeletionPIN: View {
                             .disabled(work != nil)
                         }
                         Image(systemName: "lock.fill").font(.largeTitle).padding(.top, 30)
-                        Text("Introduz o PIN para apagar").font(.title2.bold())
+                        Text("Introduz o PIN para \(action.lowercased())").font(.title2.bold())
                         if let failure {
                             Text(verbatim: failure).foregroundStyle(palette.danger)
                             XauXatPrimaryButton(label: "Fechar", enabled: true) { dismiss() }
                         } else {
-                            Text("Confirma a eliminação com o PIN da aplicação.").foregroundStyle(palette.muted)
+                            Text("Confirma com o PIN da aplicação.").foregroundStyle(palette.muted)
                             pinField
                             if let message = profile.pinStatus.message {
                                 Text(verbatim: message).monospacedDigit().foregroundStyle(palette.danger)
                             }
-                            XauXatPrimaryButton(label: "Apagar", enabled: canEnter && pin.count == 6, action: submit)
+                            XauXatPrimaryButton(label: action, enabled: canEnter && pin.count == 6, action: submit)
                                 .accessibilityIdentifier("thread.clear.submit")
                         }
                     }

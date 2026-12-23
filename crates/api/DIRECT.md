@@ -235,6 +235,34 @@ local da rota. `subscribed` requer uma subscrição SMP confirmada nessa rota,
 é reposto quando a rota muda ou a app reabre e não indica se o contacto está
 online.
 
+### Recuperar a ligação existente · #56
+
+`connection_info` distingue um problema de subscrição de uma sessão que
+deixou de conseguir aceitar a sequência recebida. O diagnóstico fica no
+registo cifrado do contacto. A verificação, as mensagens e as chaves da
+sessão mantêm-se.
+
+| `recovery_state` | Próximo passo |
+|---|---|
+| `ok` | Sem incidente detetado. Verificar `tor_ready` e `subscribed` separadamente. |
+| `interrupted` | Se `can_recover` for verdadeiro, pedir confirmação e chamar `{"op":"recover_connection","expected":"T"}` com o `recovery_token` desta vista. |
+| `retrying` | Retomar `poll` e `flush` por Tor. Um SUB confirmado resolve uma quebra de subscrição. Um erro de sequência exige uma mensagem válida na ordem esperada. |
+| `new_invitation` | O servidor assinalou a eliminação da fila ou, após a tentativa autorizada, repetiu-se a recusa de autorização do SUB ou o mesmo pacote que a sessão não aceita. Recomendar novo convite, mantendo a conversa anterior. |
+
+O token é local, de utilização única e em Base64 padrão com 44 caracteres.
+A operação só é permitida numa sessão ativa, sem confirmação pendente nem
+troca de fila em curso. O retorno 0 confirma que a nova tentativa ficou
+guardada. Um `poll` já em curso pode devolver ocupação (−3). A recuperação
+nunca salta mensagens, dá ACK por um pacote rejeitado ou reenvia o texto
+como mensagem nova. Uma mensagem anterior que ainda chegue na ordem
+esperada pode permitir a continuação da conversa.
+
+A [renegociação da 370](https://github.com/simplex-chat/simplexmq/blob/efaad8e73436d60f5052f07dda6b71151ad5039b/src/Simplex/Messaging/Agent.hs#L3628-L3701)
+com duas propostas não mantém a condição de sessão híbrida aceite exigida
+pelo Next. Um pedido `R` da versão negociada pode originar um aviso local.
+O Next não responde com uma mudança de sessão. O utilizador pode voltar
+a emparelhar por convite com a proteção habitual.
+
 ### Mudar o endereço de receção · #56
 
 O utilizador confirma uma das ações permitidas por `connection_info`. Quando
@@ -297,6 +325,39 @@ Após substituir uma rota Tor, o primeiro `poll` descarta a subscrição revogad
 Executar uma tarefa de receção e outra de envio. Escoar após join, confirm, enqueue, receção ou retoma. Respeitar o recuo após erros. O OK do destino não implica entrega. A aplicação não liga diretamente ao servidor de destino se o relay falhar. O limite do protótipo é uma conversa por handle e receção em primeiro plano.
 
 Se houver desconexão ou recusa durante a abertura da rota, o motor pode tentar o intermediário seguinte com a credencial desse servidor. A revogação ou substituição da rota Tor cancela a seleção. A passagem a outro intermediário termina antes de SKEY e SEND. Não há repetição automática desses comandos durante a seleção.
+
+## Prévia de uma ligação numa conversa direta · #61
+
+Depois de o autor aprovar a prévia, `enqueue` e `reply` aceitam um objeto
+`preview`. Uma resposta mantém também os campos habituais `id`, `direction`
+e `expected`. Omitir o objeto para enviar só o texto.
+
+```json
+{"op":"enqueue","text":"Olha aqui https://example.org/noticias","preview":{"uri":"https://example.org/noticias","title":"Notícias","description":"Um resumo."}}
+```
+
+O motor exige uma única ligação HTTPS no texto, como palavra completa,
+igual a `uri`. Aceita um nome de domínio público em ASCII, sem credenciais,
+porta, parâmetros, fragmento ou codificação com percentagens. Exclui
+convites, endereços de serviço SimpleX e mensagens com trechos secretos ou
+protegidas por código. Os limites em UTF-8 são 2048 bytes para `uri`, 256
+para `title` e 1024 para `description`. O título é obrigatório e a descrição
+pode estar vazia. Continuam a aplicar-se os limites da mensagem completa.
+Uma prévia inválida ou desatualizada impede o envio até o autor a corrigir
+ou remover. Não anexar prévias a mensagens temporárias ou em direto.
+
+O formato de [ligação da 370](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/src/Simplex/Chat/Protocol.hs#L873-L878)
+usa `x.msg.new` com `content.type=link`. O envio inclui `preview.image`
+como cadeia vazia. Na receção ignoram-se imagens e dados multimédia,
+preservando o texto mesmo quando os metadados são incompatíveis. O motor
+nunca consulta a página. O cliente apresenta os dados recebidos como
+informação do remetente e pede consentimento antes de consultar o site.
+
+Apenas a linha original apresenta `rows[].preview`, com os três campos
+acima. O registo cifrado guarda o cartão por direção e ID na extensão
+opcional `Q2`, a seguir às referências `Q1`. Reabrir ou repetir o envio
+reutiliza a mesma mensagem. Editar ou apagar a linha elimina o cartão.
+A citação e o reencaminhamento usam apenas o texto.
 
 ## Escrever em direto
 

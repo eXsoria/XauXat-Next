@@ -228,6 +228,7 @@ impl Worker {
         Ok(Inbox {
             connection: Some(c),
             subscribed: false,
+            subscription_denied: false,
             queue,
         })
     }
@@ -318,9 +319,16 @@ fn write_pending(c: &mut Connection, q: &Recipient) -> Result<()> {
 pub struct Inbox {
     connection: Option<Connection>,
     subscribed: bool,
+    subscription_denied: bool,
     queue: Recipient,
 }
 impl Inbox {
+    /// Only a correlated ERR AUTH on SUB, never a generic proxy failure,
+    /// an ACK response or an unrelated broker error.
+    pub fn subscription_denied(&self) -> bool {
+        self.subscription_denied
+    }
+
     /// A matching broker response completed SUB on this same listener.
     /// A preceding unsolicited MSG alone does not confirm a subscription.
     pub fn subscribed(&self) -> bool {
@@ -375,6 +383,13 @@ impl Inbox {
         let block = c.receive(TIME).map_err(|_| Failure::Disconnected)?;
         let mut saved = 0;
         for response in c.session().responses(&block)? {
+            if self
+                .queue
+                .pending()
+                .is_some_and(|request| response.subscription_denied(request))
+            {
+                self.subscription_denied = true;
+            }
             match process(&mut self.queue, c.session(), &response)? {
                 Update::Ready => self.subscribed = true,
                 Update::AwaitingReply => (),

@@ -214,6 +214,7 @@ impl<P: super::HistoryPeer> StateData<P> {
         Row {
             id: m.id,
             attachment: self.attachments.metadata(outgoing, m.id),
+            preview: self.replies.preview(outgoing, m.id),
             marked_deleted: false,
             delete_pending: false,
             state: m.state,
@@ -280,6 +281,7 @@ impl Thread {
                 bytes,
             });
             s.changes.remember(true, id, expected);
+            s.replies.remove_preview(true, id);
             Ok(())
         })
     }

@@ -8,6 +8,9 @@ Percurso de P10 e [#29](https://github.com/eXsoria/XauXat-Next/issues/29). O pri
 2. Em **Adicionar cofre**, configurar a proteção, dar um nome e escolher uma cor. O cofre só é criado depois da confirmação do PIN. Fechar o editor a seguir mantém o nome predefinido.
 3. Alterar o PIN de um cofre com proteção própria a partir do menu de opções. Confirmar o PIN antigo, o da aplicação e o novo. Verificar que a outra pasta continua a exigir a credencial inicial.
 4. Apagar notas selecionadas. Abrir a lista de aplicações recentes, voltar e confirmar que o cofre está fechado e não há prévias. Repetir depois de reiniciar.
+5. Manter premido um cofre pessoal configurado e escolher **Selecionar mais**. Marcar dois cofres, ler os nomes na confirmação e validar o PIN de cada um. Cancelar durante o segundo pedido preserva ambos. A operação apaga o conteúdo e mantém os cofres e os respetivos bloqueios. Se uma escrita falhar ou a pessoa parar a operação entre cofres, só ficam selecionados os que faltam limpar. Para repetir é preciso voltar a confirmar os PINs. Os cofres partilhados ficam fora desta seleção.
+
+Em **Definições → Privacidade e segurança → Bloqueio da aplicação → Bloqueio do cofre**, escolher o cofre pessoal e confirmar a proteção atual. É possível ligar o cofre ao PIN da aplicação, passar para um PIN próprio ou alterar esse PIN. O primeiro cofre pode ser configurado aqui. Com dois ou mais cofres a gestão é sempre individual. A alteração substitui apenas a proteção da chave do cofre escolhido, sem abrir a cronologia nem reescrever as notas ou os anexos. Os cofres partilhados têm proteção própria no separador **Cofre**.
 
 ## Persistência e limites
 
@@ -15,7 +18,7 @@ Cada perfil tem no porta-chaves do dispositivo os nomes, as cores e as chaves de
 
 O documento de cada cofre fica em Application Support com proteção completa do iOS, excluído de cópias de segurança. A escrita substitui o documento de forma atómica depois de confirmar a versão, o perfil e a sessão. O protótipo aceita até 64 KiB de texto por nota e um documento cifrado de 16 MiB por cofre. Rascunhos só existem enquanto a vista estiver aberta.
 
-A [configuração da revisão 370](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/apps/ios/SimpleXChat/AppGroup.swift#L17) inclui Plus na aplicação. Nesta fase a política local também permite cofres adicionais. O modo Free está coberto nos testes do modelo e restringe a criação de cofres adicionais e a adição de ficheiros. Faltam o estado real da subscrição, bloqueio exclusivo por Face ID, seleção de cofres completos e alertas.
+A [configuração da revisão 370](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/apps/ios/SimpleXChat/AppGroup.swift#L17) inclui Plus na aplicação. A beta do Next também inclui o acesso Plus. O modo Free está coberto nos testes do modelo e restringe a criação de cofres adicionais e a adição de ficheiros. O bloqueio exclusivo por Face ID e os alertas continuam indisponíveis.
 
 Os testes de modelo estão em [VaultNotesTests.swift](HistoryTests/VaultNotesTests.swift). O teste de persistência usa um perfil descartável no alvo iOS com porta-chaves e ficheiros reais. O ensaio de navegação cancela o pedido de proteção sem criar dados. Validar o bloqueio em equipamento físico.
 

@@ -11,6 +11,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 pub(crate) mod call;
 pub mod group;
+pub(crate) mod link;
+pub use link::LinkPreview;
 pub(crate) mod profile;
 pub(crate) mod reaction;
 mod reply;
@@ -95,6 +97,7 @@ pub fn receive_authenticated<C: Checkpoint>(
 pub struct DirectText {
     id: MessageId,
     text: String,
+    pub(crate) preview: Option<Box<LinkPreview>>,
     pub(crate) quote: Option<QuotedText>,
     forwarded: bool,
     live: bool,
@@ -430,7 +433,14 @@ fn reply_content(raw: &RawValue) -> Result<QuotedText, TextError> {
     }
     let quote: Quote = object(raw.get().as_bytes())?;
     let reference: Ref = object(quote.reference.get().as_bytes())?;
-    let content: reply::QuotedContent = object(quote.content.get().as_bytes())?;
+    // The 370 may include a complete card in a quote. Only its text can
+    // match a known local version. Do not retain or show the supplied card.
+    let content = match object::<reply::QuotedContent>(quote.content.get().as_bytes()) {
+        Ok(content) => content,
+        Err(_) => reply::QuotedContent::Text {
+            text: link::read(&quote.content, false)?.0,
+        },
+    };
     let id = decode_id(&reference.id)?;
     if reference.at.is_empty() {
         return Err(TextError::Unsupported);
@@ -474,6 +484,7 @@ impl DirectText {
         let message = Self {
             id,
             text: text.to_owned(),
+            preview: None,
             quote: None,
             forwarded: false,
             live: false,
@@ -507,6 +518,9 @@ impl DirectText {
     }
 
     pub fn encode(&self) -> Result<Vec<u8>, TextError> {
+        if let Some(preview) = &self.preview {
+            return preview.body(self.id, &self.text, None);
+        }
         let msg = Envelope {
             // Only advertise the original simple text format.
             v: Some("1".to_owned()),
@@ -576,7 +590,7 @@ impl DirectText {
 
     pub(crate) fn decode_new(bytes: &[u8]) -> Result<Self, TextError> {
         let json = crate::compressed::Body::Message.decode(bytes)?;
-        match TextEvent::from_json(&json)? {
+        match TextEvent::for_contact(&json)? {
             TextEvent::New(message) => Ok(message),
             TextEvent::Edit { .. } | TextEvent::UnsupportedDuration(_) => {
                 Err(TextError::Unsupported)
@@ -594,7 +608,7 @@ impl TextEvent {
         Self::parse(bytes, true)
     }
 
-    fn parse(bytes: &[u8], allow_blank_update: bool) -> Result<Self, TextError> {
+    fn parse(bytes: &[u8], contact: bool) -> Result<Self, TextError> {
         if bytes.len() > crate::compressed::MAX_MESSAGE {
             return Err(TextError::TooLarge);
         }
@@ -630,21 +644,22 @@ impl TextEvent {
             }
             _ => return Err(TextError::Unsupported),
         };
-        let content: Content = object(body.get().as_bytes())?;
-        if content.kind != "text" {
-            return Err(TextError::Unsupported);
-        }
+        let (text, preview) = match object::<Content>(body.get().as_bytes()) {
+            Ok(content) if content.kind == "text" => (content.text, None),
+            _ if contact => link::read(
+                &body,
+                target.is_none() && !live && !forwarded && ttl.is_none(),
+            )?,
+            Ok(_) => return Err(TextError::Unsupported),
+            Err(error) => return Err(error),
+        };
         if live && (ttl.is_some() || forwarded) {
             return Err(TextError::Unsupported);
         }
         // The 370 composer can temporarily clear a running live message.
         // Only a known active target can consume a blank update.
-        if !(allow_blank_update
-            && target.is_some()
-            && ttl.is_none()
-            && content.text.trim().is_empty())
-        {
-            validate(&content.text)?;
+        if !(contact && target.is_some() && ttl.is_none() && text.trim().is_empty()) {
+            validate(&text)?;
         }
         // Build 370 can send ttl=0. Only a structurally valid new message
         // or edit may consume a sequence number without delivering a body.
@@ -658,7 +673,8 @@ impl TextEvent {
         Ok(match target {
             None => Self::New(DirectText {
                 id: event,
-                text: content.text,
+                text,
+                preview,
                 quote,
                 forwarded,
                 live,
@@ -668,7 +684,8 @@ impl TextEvent {
                 event,
                 replacement: DirectText {
                     id,
-                    text: content.text,
+                    text,
+                    preview: None,
                     quote: None,
                     forwarded: false,
                     live,

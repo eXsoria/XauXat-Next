@@ -21,6 +21,21 @@ extension PersonalVault {
         fileprivate(set) var header: Header
         fileprivate(set) var document: Document
     }
+
+    /// Settings can change only the key wrapper of the vault that was just
+    /// unlocked. They never receive a timeline, note text or attachment keys.
+    struct LockAuthorization: Sendable {
+        fileprivate let scope: Scope
+        fileprivate let key: SymmetricKey
+        fileprivate let header: Header
+    }
+
+    struct ClearAuthorization: Sendable {
+        fileprivate let proof: LockAuthorization
+        fileprivate let selection: UUID
+        fileprivate let version: UUID
+        var header: Header { proof.header }
+    }
 }
 
 /// Keep names and wrapped keys in the non-synchronising device Keychain.
@@ -178,8 +193,19 @@ actor VaultStore {
         return session
     }
 
-    func open(_ scope: Scope, header: Header, authority: XauProfile.VaultAuthority? = nil,
-              pin: String? = nil) throws -> Session {
+    func pinStatus(_ scope: Scope, header: Header) throws -> (PINStatus, ProfilePINRecord.Delay?) {
+        try scope.check()
+        var entries = try load(scope.owner)
+        guard header.method == .separate, let i = entries.firstIndex(where: { $0.header == header })
+        else { throw Failure.stale }
+        let previous = entries[i].envelope
+        let status = entries[i].envelope.status(at: .now)
+        if entries[i].envelope != previous { try store(entries, scope: scope) }
+        return (status, entries[i].envelope.delay)
+    }
+
+    func authorizeLock(_ scope: Scope, header: Header, authority: XauProfile.VaultAuthority? = nil,
+                       pin: String? = nil) throws -> PersonalVault.LockAuthorization {
         try scope.check()
         var entries = try load(scope.owner)
         guard let i = entries.firstIndex(where: { $0.header == header }) else { throw Failure.stale }
@@ -210,6 +236,13 @@ actor VaultStore {
             entries[i].envelope = ProfilePINRecord(salt: initial.salt, sealed: initial.sealed)
             try store(entries, scope: scope)
         }
+        try scope.check()
+        return PersonalVault.LockAuthorization(scope: scope, key: key, header: header)
+    }
+
+    func open(_ scope: Scope, header: Header, authority: XauProfile.VaultAuthority? = nil,
+              pin: String? = nil) throws -> Session {
+        let key = try authorizeLock(scope, header: header, authority: authority, pin: pin).key
         let document = try notes(scope, id: header.id, key: key)
         try scope.check()
         // A crash between the body and manifest commits can leave an
@@ -223,6 +256,32 @@ actor VaultStore {
             }
         }
         return Session(scope: scope, key: key, header: header, document: document)
+    }
+
+    func authorizeClear(_ scope: Scope, selection: PersonalVault.Selection, header: Header,
+                        authority: XauProfile.VaultAuthority?, pin: String?) throws -> PersonalVault.ClearAuthorization {
+        guard selection.owner == scope.owner, selection.targets.contains(header),
+              try headers(scope) == selection.previous else { throw Failure.stale }
+        let proof = try authorizeLock(scope, header: header, authority: authority, pin: pin)
+        // Do not open a timeline or remove files while assembling consent.
+        let version = try notes(scope, id: header.id, key: proof.key).version
+        try scope.check()
+        return .init(proof: proof, selection: selection.id, version: version)
+    }
+
+    func clear(_ scope: Scope, selection: PersonalVault.Selection,
+               authorized: [PersonalVault.ClearAuthorization], at index: Int) throws {
+        guard scope.owner == selection.owner, authorized.indices.contains(index),
+              authorized.map(\.header) == selection.targets, authorized.allSatisfy({
+                  $0.selection == selection.id && $0.proof.scope.owner == scope.owner &&
+                  $0.proof.scope.view === scope.view && $0.proof.scope.account === scope.account
+              }), try headers(scope) == selection.previous else { throw Failure.stale }
+        let item = authorized[index]
+        let document = try notes(scope, id: item.header.id, key: item.proof.key)
+        guard document.version == item.version else { throw Failure.stale }
+        guard !document.notes.isEmpty else { return }
+        let session = Session(scope: scope, key: item.proof.key, header: item.header, document: document)
+        _ = try mutate(session, .delete(document.notes))
     }
 
     private func checked(_ session: Session) throws -> [Header] {
@@ -320,24 +379,34 @@ actor VaultStore {
         return next
     }
 
-    func changePIN(_ session: Session, authority: XauProfile.VaultAuthority, pin: String) throws -> Session {
-        let scope = session.scope
+    @discardableResult
+    func changeLock(_ proof: PersonalVault.LockAuthorization, previous: [Header],
+                    change: PersonalVault.LockChange, authority: XauProfile.VaultAuthority? = nil,
+                    pin: String? = nil) throws -> Header {
+        let scope = proof.scope
         try scope.check()
         var entries = try load(scope.owner)
-        guard let i = entries.firstIndex(where: { $0.header == session.header }),
-              session.header.method == .separate else { throw Failure.stale }
-        let old = entries[i].envelope
-        let test = try XauProfile.conversationKey(pin, salt: old.salt)
-        let box = try AES.GCM.SealedBox(combined: old.sealed)
-        if (try? AES.GCM.open(box, using: test, authenticating: context(scope.owner, session.header.id))) != nil {
-            throw Failure.samePIN
+        guard entries.map(\.header) == previous,
+              let i = entries.firstIndex(where: { $0.header == proof.header }) else { throw Failure.stale }
+        let next = try proof.header.changing(change, among: previous)
+        switch change {
+        case .individual:
+            guard authority == nil, pin == nil else { throw Failure.stale }
+        case .use, .renewPIN:
+            guard let authority, (next.method == .separate) == (pin != nil) else { throw Failure.stale }
+            if change == .renewPIN, let pin {
+                let old = entries[i].envelope
+                let test = try XauProfile.conversationKey(pin, salt: old.salt)
+                let box = try AES.GCM.SealedBox(combined: old.sealed)
+                if (try? AES.GCM.open(box, using: test, authenticating: context(scope.owner, next.id))) != nil {
+                    throw Failure.samePIN
+                }
+            }
+            entries[i].envelope = try envelope(key: proof.key, scope: scope, id: next.id,
+                                               authority: authority, pin: pin)
         }
-        entries[i].envelope = try envelope(key: session.key, scope: scope, id: session.header.id,
-                                           authority: authority, pin: pin)
-        entries[i].header.version = UUID()
+        entries[i].header = next
         try store(entries, scope: scope)
-        var next = session
-        next.header = entries[i].header
         return next
     }
 

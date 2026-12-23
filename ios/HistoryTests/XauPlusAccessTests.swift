@@ -3,6 +3,20 @@ import XCTest
 @testable import XauXatNext
 
 final class XauPlusAccessTests: XCTestCase {
+    func testPlanChangesPreserveArchiveAccessRecoveryAndExistingLocks() {
+        let included = XauPlusAccess(includedInBuild: true, status: .unavailable)
+        let expired = XauPlusAccess(includedInBuild: false, status: .expired(.distantPast))
+        let newActions: [XauProtectionAction] = [
+            .configureArchive(existing: false), .archive(hiding: true), .lock(creating: true)
+        ]
+        let existing: [XauProtectionAction] = [
+            .configureArchive(existing: true), .archive(hiding: false), .lock(creating: false), .open
+        ]
+        XCTAssertTrue((existing + newActions).allSatisfy { $0.allowed(by: included) })
+        XCTAssertTrue(existing.allSatisfy { $0.allowed(by: expired) })
+        XCTAssertFalse(newActions.contains { $0.allowed(by: expired) })
+    }
+
     func testIncludedBetaAndVerifiedSubscriptionTransitions() {
         let id = XauXatPlusConfiguration.fallbackProductID
         XCTAssertEqual(id, "pt.exsoria.xauxat.plus.monthly")

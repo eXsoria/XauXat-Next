@@ -386,7 +386,7 @@ final class PairedConversation: NSObject, ObservableObject {
               account == profileSource?.slotID, stage == .ready, snapshot?.phase.hasHistory == true, !isArchived,
               foreground, !Task.isCancelled else { return false }
         switch request.action {
-        case .setup: return !isConversationLocked
+        case .setup: return !isConversationLocked && XauProtectionAction.lock(creating: true).allowed(by: .current)
         case .open: return isConversationLocked && protection.route == nil
         case .remove: return isConversationLocked
         }
@@ -1130,15 +1130,28 @@ final class PairedConversation: NSObject, ObservableObject {
         try await applyPreference(request, on: engine, publish: false)
     }
 
-    func changeAddress(_ action: ContactRoute.Action, approved: ContactRoute,
-                       in session: ConversationBookmark) async throws {
+    func updateConnection(_ action: ContactRoute.Action, approved: ContactRoute,
+                          in session: ConversationBookmark) async throws {
         guard !busy, !Task.isCancelled, let engine, let current = verificationView(in: session),
               !current.contactDeleted, !current.chatDeleted else { throw PairedFailure.closed }
-        guard action != .start || connected else { throw PairedFailure.network }
+        guard action == .abort || connected else { throw PairedFailure.network }
         // The engine compares and consumes the selection of the queue that
         // was displayed. Never fetch a fresh authorization on the user's behalf.
-        try await applyPreference(approved.command(action), on: engine, publish: true,
-                                  lane: action == .start ? outbox : local)
+        // Recovery must run between polls. The engine refuses concurrent
+        // replacement of a receiver that is committing an incoming packet.
+        let lane: PairedLane
+        switch action {
+        case .start: lane = outbox
+        case .abort: lane = local
+        case .recover: lane = inbox
+        }
+        try await applyPreference(approved.command(action), on: engine, publish: true, lane: lane)
+        if action == .recover, self.engine === engine, verificationView(in: session) != nil {
+            // Ask the normal receiver for one immediate iteration. A second
+            // concurrent poll could compete with a message already in flight.
+            inboxRequest = ProfilePermit()
+            inboxBackoff?.cancel()
+        }
     }
 
     private func applyPreference(_ request: [String: String], on engine: PairedEngine,
@@ -1313,13 +1326,15 @@ final class PairedConversation: NSObject, ObservableObject {
         return await commitDeletion(request, profile: profile)
     }
 
-    func listRequest(contacts: Bool) -> ConversationClear? {
+    func listRequest(contacts: Bool, clearing: Bool = false) -> ConversationClear? {
         guard !isConversationLocked, let snapshot, snapshot.phase.hasHistory,
               contacts ? snapshot.phase == .active : !snapshot.chatDeleted else { return nil }
+        if clearing { return clearRequest(in: bookmark, purpose: .history) }
         return clearRequest(in: bookmark, purpose: contacts || snapshot.phase == .blocked ? .contact : .chat)
     }
 
     static func deleteSelection(_ deletion: ConversationDeletion, pin: String, profile: XauProfile,
+                                completed: (UUID) -> Void = { _ in },
                                 visible: (UUID) -> PairedConversation?) async throws -> String? {
         func target(_ id: UUID) -> PairedConversation? {
             guard profile.slotID == deletion.owner, let chat = visible(id), chat.subscriptionID == id,
@@ -1327,12 +1342,15 @@ final class PairedConversation: NSObject, ObservableObject {
             return chat
         }
         return try await deletion.run(current: { id in
-            target(id)?.listRequest(contacts: deletion.contacts)
+            target(id)?.listRequest(contacts: deletion.contacts, clearing: deletion.clearing)
         }, verify: {
             try await profile.verifyDeletionPIN(pin, owner: deletion.owner)
-        }, apply: { id, request in
+        }, completed: completed, apply: { id, request in
             guard let chat = target(id) else { return ConversationDeletion.changed }
             if let error = await chat.commitDeletion(request, profile: profile) { return error }
+            // After a confirmed removal the engine can already be closed and
+            // the slot rotated. The next item still needs its own live checks.
+            if request.purpose == .contact && chat.unused { return nil }
             guard chat.foreground, chat.stage == .ready else {
                 return "Não foi possível confirmar a última eliminação. Verifica a lista antes de continuar."
             }
@@ -2134,8 +2152,8 @@ final class PairedConversation: NSObject, ObservableObject {
         liveWriting = latest
     }
 
-    func enqueue(reply session: UUID? = nil) {
-        submit(reply: session, timed: nil)
+    func enqueue(reply session: UUID? = nil, preview: XauWebPreview? = nil) {
+        submit(reply: session, timed: nil, preview: preview)
     }
 
     func enqueueTimed(_ selection: ConversationTimed.Selection, seconds: Int) {
@@ -2145,7 +2163,7 @@ final class PairedConversation: NSObject, ObservableObject {
         submit(reply: nil, timed: (selection, seconds))
     }
 
-    private func submit(reply session: UUID?, timed: (ConversationTimed.Selection, Int)?) {
+    private func submit(reply session: UUID?, timed: (ConversationTimed.Selection, Int)?, preview: XauWebPreview? = nil) {
         guard messageEdit == nil, replySession == session, canSend, foreground else { return }
         guard input.submit() != nil else {
             notice = "Verifica o tamanho da mensagem."
@@ -2171,7 +2189,7 @@ final class PairedConversation: NSObject, ObservableObject {
                 input.complete(rejecting: submitted)
                 return
             }
-            let saved = await mutate(command)
+            let saved = await mutate(command, preview: preview)
             // A lock or uncertain write rotates the token and clears all text.
             guard token == generation else { return }
             if saved, let session { context.cancel(session) }
@@ -2183,7 +2201,8 @@ final class PairedConversation: NSObject, ObservableObject {
 
     @discardableResult
     private func mutate(_ command: [String: String], livePermit: ConversationLive.Permit? = nil,
-                        codePermit: ProfilePermit? = nil, address: AddressApproval? = nil) async -> Bool {
+                        codePermit: ProfilePermit? = nil, address: AddressApproval? = nil,
+                        preview: XauWebPreview? = nil) async -> Bool {
         guard let engine = engine, stage == .ready, !busy, foreground else { return false }
         busy = true
         defer { if self.engine === engine { busy = false } }
@@ -2199,7 +2218,7 @@ final class PairedConversation: NSObject, ObservableObject {
                 try livePermit?.begin()
                 try codePermit?.check()
                 if let address { return try engine.acceptAddress(command, approval: address) }
-                let result = try engine.perform(command)
+                let result = try engine.perform(command, preview: preview)
                 if support { SupportReceipt(engine.identity).remember() }
                 return result
             }

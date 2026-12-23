@@ -31,6 +31,8 @@ struct PersonalVaultView: View {
     private enum Step: Equatable { case choose, app, unlock, create, confirm, edit, notes, clear }
     let request: VaultRequest
     @ObservedObject var profile: XauProfile
+    let batch: PersonalVault.Selection?
+    let approved: (@MainActor (PersonalVault.ClearAuthorization) -> Void)?
     @Environment(\.colorScheme) private var scheme
     @Environment(\.scenePhase) private var phase
     @Environment(\.dismiss) private var dismiss
@@ -39,23 +41,43 @@ struct PersonalVaultView: View {
     @State private var pin = ""
     @State private var first = ""
     @State private var session: PersonalVault.Session?
+    @State private var proof: PersonalVault.LockAuthorization?
     @State private var authority: XauProfile.VaultAuthority?
     @State private var title = ""
     @State private var tint: PersonalVault.Tint?
     @State private var working = false
     @State private var unavailable = false
     @State private var feedback: String?
+    @State private var separateStatus = PINStatus.ready
+    @State private var updated = false
     @FocusState private var focused: Bool
 
-    init(request: VaultRequest, profile: XauProfile) {
+    init(request: VaultRequest, profile: XauProfile, batch: PersonalVault.Selection? = nil,
+         approved: (@MainActor (PersonalVault.ClearAuthorization) -> Void)? = nil) {
         self.request = request
         self.profile = profile
-        _step = State(initialValue: request.header == nil ? .choose : .unlock)
+        self.batch = batch
+        self.approved = approved
+        if case .protection(.use(let target)) = request.action {
+            _method = State(initialValue: target)
+            _step = State(initialValue: request.header == nil ? .app : .unlock)
+        } else {
+            _step = State(initialValue: request.header == nil ? .choose : .unlock)
+        }
     }
 
     private var palette: XauXatPalette { XauXatPalette(scheme) }
     private var current: Bool {
-        phase == .active && profile.slotID == request.scope.owner && (try? request.scope.check()) != nil
+        phase == .active && UIApplication.shared.applicationState == .active &&
+            UIApplication.shared.isProtectedDataAvailable && profile.slotID == request.scope.owner &&
+            (try? request.scope.check()) != nil
+    }
+    private var pinStatus: PINStatus {
+        switch step {
+        case .app: return profile.pinStatus
+        case .unlock: return request.header?.method == .app ? profile.pinStatus : separateStatus
+        default: return .ready
+        }
     }
     private var prompt: LocalizedStringKey {
         switch step {
@@ -101,9 +123,12 @@ struct PersonalVaultView: View {
         .privacySensitive()
         .tint(palette.ink)
         .xauUnavailable($unavailable)
+        .alert("Bloqueio do cofre atualizado", isPresented: $updated) { Button("OK") { close() } }
         .onChange(of: phase) { if $0 != .active { close() } }
         .onChange(of: profile.slotID) { _ in close() }
-        .onDisappear(perform: clear)
+        // The parent owns the one-shot scope until all selected vaults
+        // have been verified. Leaving the parent always revokes it.
+        .onDisappear { clear(revoke: batch == nil) }
     }
 
     private func clearConfirmation(_ current: PersonalVault.Session) -> some View {
@@ -131,6 +156,10 @@ struct PersonalVaultView: View {
             VStack(spacing: 20) {
                 Image(systemName: "lock.fill").font(.largeTitle).padding(.top, 30)
                 Text(prompt).font(.title2.bold())
+                if let batch, let header = request.header, let i = batch.targets.firstIndex(of: header) {
+                    Text("Limpar cofre \(i + 1) de \(batch.targets.count) · \(header.title)")
+                        .font(.subheadline).foregroundStyle(palette.muted)
+                }
                 if step == .choose {
                     XauXatSettingsCard(palette: palette) {
                         Button { method = .separate; step = .app } label: {
@@ -168,20 +197,47 @@ struct PersonalVaultView: View {
                         .keyboardType(.numberPad)
                         .foregroundColor(.clear).tint(.clear)
                         .frame(height: 44)
-                        .disabled(working)
+                        .disabled(working || pinStatus.blocked || updated)
                         .accessibilityLabel("PIN de seis dígitos")
                         .accessibilityIdentifier("vault.pin")
                     }
                     .contentShape(Rectangle())
-                    .onTapGesture { focused = true }
-                    .onAppear { focused = true }
-                    if let feedback { Text(verbatim: feedback).foregroundStyle(palette.danger) }
-                    XauXatPrimaryButton(label: "Continuar", enabled: pin.count == 6 && !working, action: submit)
+                    .onTapGesture { focused = !pinStatus.blocked }
+                    .onAppear { focused = !pinStatus.blocked }
+                    .task(id: working ? nil : step) { if !working && !updated { await watchPIN() } }
+                    if let message = pinStatus.message ?? feedback {
+                        Text(verbatim: message).monospacedDigit().foregroundStyle(palette.danger)
+                    }
+                    XauXatPrimaryButton(label: "Continuar", enabled: pin.count == 6 && !working &&
+                                        !pinStatus.blocked && !updated, action: submit)
                         .accessibilityIdentifier("vault.submit")
                     if working { ProgressView() }
                 }
             }
             .foregroundStyle(palette.ink).multilineTextAlignment(.center).padding(.horizontal, 22)
+        }
+    }
+
+    private func watchPIN() async {
+        if step == .app || (step == .unlock && request.header?.method == .app) {
+            await profile.watchPIN()
+        } else if step == .unlock, let header = request.header {
+            do {
+                while current && !Task.isCancelled {
+                    let (status, delay) = try await VaultStore.shared.pinStatus(request.scope, header: header)
+                    guard current, !Task.isCancelled, step == .unlock else { return }
+                    separateStatus = status
+                    guard let delay else { return }
+                    while current && !Task.isCancelled {
+                        let time = delay.remaining(at: .now)
+                        if time <= 0 { break }
+                        separateStatus = .waiting(Int(ceil(time)))
+                        try await Task.sleep(nanoseconds: 1_000_000_000)
+                    }
+                }
+            } catch {
+                if current && !Task.isCancelled { feedback = PersonalVault.Failure.unavailable.message }
+            }
         }
     }
 
@@ -211,13 +267,14 @@ struct PersonalVaultView: View {
         .padding(22)
     }
 
-    private func clear() {
-        request.scope.view.revoke()
+    private func clear(revoke: Bool = true) {
+        if revoke { request.scope.view.revoke() }
         focused = false
         pin = ""
         first = ""
         title = ""
         session = nil
+        proof = nil
         authority = nil
         feedback = nil
     }
@@ -228,7 +285,7 @@ struct PersonalVaultView: View {
     }
 
     private func submit() {
-        guard current, !working else { return }
+        guard current, !working, !pinStatus.blocked, !updated else { return }
         let candidate = pin
         pin = ""
         feedback = nil
@@ -247,10 +304,10 @@ struct PersonalVaultView: View {
             catch {
                 guard current else { return }
                 if step == .confirm { step = .create }
-                if let issue = error as? PersonalVault.Failure { feedback = issue.message }
-                else if case let ConversationLock.Issue.denied(status) = error {
-                    feedback = status.message ?? "PIN incorreto."
-                } else { feedback = PersonalVault.Failure.unavailable.message }
+                if case let PersonalVault.Failure.rejected(status) = error { separateStatus = status }
+                else if let issue = error as? PersonalVault.Failure { feedback = issue.message }
+                else if case ConversationLock.Issue.denied = error { feedback = nil }
+                else { feedback = PersonalVault.Failure.unavailable.message }
             }
         }
     }
@@ -268,27 +325,43 @@ struct PersonalVaultView: View {
                 step = .create
                 return
             }
-            accept(try await store.create(scope, id: request.vault, previous: request.previous,
-                                         authority: grant, pin: nil))
+            try await saveProtection(grant, pin: nil)
         case .unlock:
             guard let header = request.header else { throw PersonalVault.Failure.stale }
-            let result: PersonalVault.Session
+            let grant: XauProfile.VaultAuthority?
             if header.method == .app {
-                let grant = try await profile.vaultAuthority(pin, owner: scope.owner, vault: request.vault)
-                result = try await store.open(scope, header: header, authority: grant)
-            } else {
-                result = try await store.open(scope, header: header, pin: pin)
+                grant = try await profile.vaultAuthority(pin, owner: scope.owner, vault: request.vault)
+                guard current else { return }
+            } else { grant = nil }
+            let separate = header.method == .separate ? pin : nil
+            if let batch {
+                guard request.action == .clear, let approved else { throw PersonalVault.Failure.stale }
+                let result = try await store.authorizeClear(scope, selection: batch, header: header,
+                                                           authority: grant, pin: separate)
+                guard current else { return }
+                approved(result)
+                return
             }
-            accept(result)
+            if case .protection(let change) = request.action {
+                let approved = try await store.authorizeLock(scope, header: header, authority: grant, pin: separate)
+                guard current else { return }
+                switch change {
+                case .individual:
+                    try await store.changeLock(approved, previous: request.previous, change: change)
+                    saved()
+                case .use, .renewPIN:
+                    proof = approved
+                    if let grant {
+                        authority = grant
+                        step = .create
+                    } else { step = .app }
+                }
+                return
+            }
+            accept(try await store.open(scope, header: header, authority: grant, pin: separate))
         case .confirm:
             guard let authority else { throw PersonalVault.Failure.stale }
-            if let session, request.action == .changePIN {
-                _ = try await store.changePIN(session, authority: authority, pin: pin)
-                close()
-            } else {
-                accept(try await store.create(scope, id: request.vault, previous: request.previous,
-                                             authority: authority, pin: pin))
-            }
+            try await saveProtection(authority, pin: pin)
         case .edit:
             guard let session else { throw PersonalVault.Failure.stale }
             _ = try await store.rename(session, title: title, tint: tint)
@@ -301,12 +374,35 @@ struct PersonalVaultView: View {
         }
     }
 
+    private func saveProtection(_ grant: XauProfile.VaultAuthority, pin: String?) async throws {
+        guard current else { return }
+        if request.header != nil {
+            guard case .protection(let change) = request.action, let proof else { throw PersonalVault.Failure.stale }
+            try await VaultStore.shared.changeLock(proof, previous: request.previous, change: change,
+                                                   authority: grant, pin: pin)
+            saved()
+        } else {
+            let result = try await VaultStore.shared.create(request.scope, id: request.vault,
+                                                            previous: request.previous, authority: grant, pin: pin)
+            if case .protection = request.action { saved() }
+            else { accept(result) }
+        }
+    }
+
+    private func saved() {
+        guard current else { return }
+        focused = false
+        authority = nil
+        proof = nil
+        updated = true
+    }
+
     private func accept(_ result: PersonalVault.Session) {
         guard current else { return }
         authority = nil
         session = result
         switch request.action {
-        case .changePIN: method = .separate; step = .app
+        case .protection: close()
         case .edit:
             title = result.header.title
             tint = result.header.tint
