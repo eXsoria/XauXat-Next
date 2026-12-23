@@ -20,7 +20,8 @@ O observador da aplicação consulta os [direitos atuais](https://developer.appl
 | Cofres pessoais | A criação de outro cofre requer Plus. Os existentes podem ser abertos e geridos. O plano Free permite adicionar texto ao principal e guardar até cinco ficheiros no conjunto dos cofres pessoais da conta. O ator de armazenamento verifica o plano e a contagem ao executar a escrita. Não elimina excedentes. |
 | Cofres partilhados | Fecha a vista, revoga a autorização local e suspende as filas desses cofres. A subscrição recuperada volta a permitir consultar a lista. A abertura exige nova autenticação. |
 | Voz | Os filtros disponíveis usam a autorização atual. As preferências guardadas permanecem no dispositivo. |
-| Grupos e identidades | A política conhece os limites de 20 e 100 lugares da 370. A reserva concorrente de lugares pelo motor, os limites de identidades e a ligação das restantes funcionalidades pagas à política continuam pendentes de validação em #63. |
+| Grupos | O [motor de convites](../crates/api/GROUPS.md#vários-convites-pessoais-no-mesmo-grupo) conta o criador, os participantes e os convites em curso. O limite é de 20 pessoas no Free e 100 no Plus. Ao atingir o limite, o grupo mantém os membros e as conversas. Os novos envios do lote aguardam vagas e podem ser cancelados. |
+| Identidades | Os limites de identidades e a ligação das restantes funcionalidades pagas à política continuam pendentes de validação em #63. |
 
 ## Verificação
 

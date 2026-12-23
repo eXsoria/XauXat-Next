@@ -423,6 +423,7 @@ struct XauInviteGroupMember: View {
     @ObservedObject var groups: XauGroups
     @ObservedObject var directory: XauConversations
     @ObservedObject var profile: XauProfile
+    @ObservedObject private var plus = XauXatPlusEntitlements.shared
     let finish: () -> Void
     @State private var issue: String?
     @State private var query = ""
@@ -434,6 +435,11 @@ struct XauInviteGroupMember: View {
     @State private var confirmation: Choice?
     @Environment(\.scenePhase) private var scene
 
+    private var atCapacity: Bool {
+        guard let occupied = groups.room(id)?.memberCount else { return true }
+        return occupied >= plus.access.groupMemberLimit
+    }
+
     private func contact(for choice: Choice) -> PairedConversation? {
         guard scene == .active, profile.slotID == choice.account, groups.owner == choice.account else { return nil }
         return directory.sessions.first {
@@ -442,6 +448,10 @@ struct XauInviteGroupMember: View {
     }
 
     private func confirm(_ choice: Choice) {
+        guard choice.retry || !atCapacity else {
+            issue = "O grupo atingiu o limite de \(plus.access.groupMemberLimit) membros do plano atual."
+            return
+        }
         guard GroupInvitation.valid(choice.invitation.expiresAt) else {
             issue = "O prazo do convite terminou. Escolhe outra data."
             return
@@ -526,7 +536,7 @@ struct XauInviteGroupMember: View {
                                 }
                             }
                             .disabled(groups.busy || !groups.connected || expiredOrReplaced ||
-                                      (groups.room(id)?.mayInvite != true && pending == nil))
+                                      (pending == nil && (groups.room(id)?.mayInvite != true || atCapacity)))
                         }
                     }
                 }
@@ -534,6 +544,13 @@ struct XauInviteGroupMember: View {
             } header: {
                 Text(pending != nil ? "Seleciona o contacto do convite anterior" : "Convidar membros")
             } footer: {
+                if pending == nil, let occupied = groups.room(id)?.memberCount {
+                    if atCapacity {
+                        Text("O plano atual permite até \(plus.access.groupMemberLimit) membros. Os membros atuais permanecem no grupo.")
+                    } else {
+                        Text("Lugares ocupados, incluindo convites enviados · \(occupied) de \(plus.access.groupMemberLimit)")
+                    }
+                }
                 if expiredOrReplaced { Text("O convite mudou ou expirou. Fecha esta lista e volta a abrir para criar outro.") }
                 if !groups.connected { Button("A ligar ao Tor… Tentar novamente") { Task { await groups.retry() } } }
                 if groups.busy { ProgressView() }

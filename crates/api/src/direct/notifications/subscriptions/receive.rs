@@ -62,7 +62,7 @@ impl Journal {
         handles: &[i64],
         capacity: usize,
     ) -> Result<Secret> {
-        if handles.len() > 64
+        if handles.len() > crate::direct::abi::MAX_DIRECT
             || handles
                 .iter()
                 .enumerate()

@@ -49,7 +49,7 @@ fn closed_offers_leave_the_active_session_budget_after_a_restart() {
     let peer = |seed: u8| MemberId(STANDARD.encode([seed; 12]).into_bytes().try_into().unwrap());
     let dir = Folder::new();
     let mut group = Group::create(HOST, Rules::default());
-    let admin = peer(150);
+    let admin = peer(200);
     group
         .apply(
             Source::Local,
@@ -60,7 +60,7 @@ fn closed_offers_leave_the_active_session_budget_after_a_restart() {
         )
         .unwrap();
     group.connected_peer(admin).unwrap();
-    for seed in 1..=129 {
+    for seed in 1..=165 {
         group
             .apply(
                 Source::Local,
@@ -91,20 +91,20 @@ fn closed_offers_leave_the_active_session_budget_after_a_restart() {
         a.offer_member(peer(65), local(1), &known(), None),
         Err(Failure::Busy)
     ));
-    for seed in 65..=128 {
+    for seed in 65..=164 {
         a.offer_member(peer(seed), local(seed), &known(), None)
             .unwrap();
     }
     drop(a);
     let mut a = dir.open(HOST);
-    assert_eq!(a.read(|s, _| Ok(s.peers.active_count())).unwrap(), 64);
+    assert_eq!(a.read(|s, _| Ok(s.peers.active_count())).unwrap(), 100);
     assert_eq!(a.member_phase(peer(64)).unwrap(), Some(MemberPhase::Closed));
     assert_eq!(
         a.member_phase(peer(65)).unwrap(),
         Some(MemberPhase::Offering)
     );
     assert!(matches!(
-        a.offer_member(peer(129), local(129), &known(), None),
+        a.offer_member(peer(165), local(165), &known(), None),
         Err(Failure::Full)
     ));
 }
