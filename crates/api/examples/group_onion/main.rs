@@ -3,6 +3,7 @@
 
 mod cleanup;
 mod lab;
+mod publication;
 
 use lab::Profile;
 use std::{
@@ -173,6 +174,7 @@ fn exercise(lab: &Lab, profiles: &[Profile; 3]) {
     connect(&mut a, &mut b, lab);
     connect(&mut a, &mut c, lab);
     connect(&mut b, &mut c, lab);
+    let (photo, introduction) = publication::share(&mut b, &mut a, &mut c, lab);
     println!("connected");
 
     assert_eq!(c.inboxes.len(), 2);
@@ -187,13 +189,20 @@ fn exercise(lab: &Lab, profiles: &[Profile; 3]) {
     drop(c);
     println!("suspended");
 
-    let post = b.thread.enqueue_at(POST, 2).unwrap();
+    let (mut b, removal) = publication::remove(b, &mut a, &profiles[1], lab);
+    let post = removal.kept;
     assert!(b.send(A, lab).unwrap());
     a.post(B, post, POST, lab);
     drop(b);
     let mut b = Device::open(&profiles[1]);
     assert!(b.thread.deliveries(post).unwrap() == [(A, Delivery::Accepted), (C, Delivery::Queued)]);
     assert!(!b.send(A, lab).unwrap());
+    assert!(b.send(C, lab).unwrap());
+    assert!(
+        b.thread.deliveries(removal.update).unwrap()
+            == [(A, Delivery::Accepted), (C, Delivery::Accepted)]
+    );
+    assert!(b.thread.deliveries(post).unwrap() == [(A, Delivery::Accepted), (C, Delivery::Queued)]);
     assert!(b.send(C, lab).unwrap());
     let edit = b.thread.edit_at(B, post, POST, EDIT, 3).unwrap().unwrap();
     for peer in [A, C] {
@@ -206,6 +215,8 @@ fn exercise(lab: &Lab, profiles: &[Profile; 3]) {
     println!("queued");
 
     let mut c = Device::open(&profiles[2]);
+    publication::check(&mut c, true);
+    publication::receive(&mut c, false, lab);
     c.post(B, post, POST, lab);
     assert!(matches!(
         c.receive(B, lab),
@@ -233,8 +244,17 @@ fn exercise(lab: &Lab, profiles: &[Profile; 3]) {
 
     for profile in profiles {
         let mut device = Device::open(profile);
+        publication::check(&mut device, false);
         let rows = device.thread.history().unwrap();
-        assert_eq!(rows.len(), 2);
+        assert_eq!(rows.len(), 3);
+        assert!(
+            rows.iter()
+                .all(|r| (r.author, r.id) != (B, removal.withdrawn))
+        );
+        assert!(rows.iter().any(|r| r.author == B
+            && r.id == introduction
+            && r.text == publication::INTRO
+            && (profile.id == B || r.broker_ms.is_some())));
         assert!(rows.iter().any(|r| r.author == B
             && r.id == post
             && r.text == EDIT
@@ -245,7 +265,14 @@ fn exercise(lab: &Lab, profiles: &[Profile; 3]) {
             && r.id == reply
             && r.text == REPLY
             && (profile.id == C || r.broker_ms.is_some())));
-        for (author, event) in [(B, post), (B, edit), (C, reply)] {
+        for (author, event) in [
+            (B, photo),
+            (B, introduction),
+            (B, removal.update),
+            (B, post),
+            (B, edit),
+            (C, reply),
+        ] {
             if author == profile.id {
                 let targets = device.thread.deliveries(event).unwrap();
                 assert!(
