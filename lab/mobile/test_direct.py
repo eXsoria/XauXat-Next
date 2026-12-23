@@ -1821,8 +1821,13 @@ def exercise_three_members(a, b, network, *, add_fourth=False):
             assert {m["name"] for m in snapshot["members"]} == {"Ana", "Bruno", "Carla"}
             me, = [m for m in snapshot["members"] if m["is_me"]]
             assert me["phase"] == "local" and me["is_creator"] == (root is owner)
-            assert all(set(m) == {"id", "name", "role", "phase", "is_me", "is_creator"}
-                       for m in snapshot["members"])
+            for member in snapshot["members"]:
+                assert set(member) == {"id", "name", "role", "phase", "is_me", "is_creator",
+                                       "assignable_roles", "can_remove", "action_token", "removing"}
+                allowed = root is owner and not member["is_me"]
+                assert member["can_remove"] == allowed and not member["removing"]
+                assert bool(member["action_token"]) == allowed
+                assert member["assignable_roles"] == (["observer", "moderator", "admin", "owner"] if allowed else [])
             assert [r["text"] for r in snapshot["rows"]] == ([] if root is second else ["antes"])
         owner.close()
         for sender, receiver, name in ((first, second, "Bruno"), (second, first, "Carla")):

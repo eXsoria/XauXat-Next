@@ -1,12 +1,18 @@
 use super::*;
 
-fn send_group(from: &mut Thread, author: MemberId, to: &mut Thread, who: MemberId, seed: u8) {
+pub(super) fn send_group(
+    from: &mut Thread,
+    author: MemberId,
+    to: &mut Thread,
+    who: MemberId,
+    seed: u8,
+) {
     let tx = transfer(from, who);
     ok(from, &tx);
     deliver(to, author, &bound(seed, seed + 40), &tx, 43).unwrap();
 }
 
-fn admit(
+pub(super) fn admit(
     a: &mut Thread,
     contact: &Scope,
     directory: &Folder,

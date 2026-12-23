@@ -107,6 +107,7 @@ pub(super) enum Kind {
     /// Ordered, one-recipient admission or introduction event.
     Introduction(Option<MemberId>),
     Departure(Departure),
+    Removal(MemberId),
     Edit(MessageId),
     Delete(MessageId),
     Role {
@@ -117,7 +118,15 @@ pub(super) enum Kind {
 }
 
 impl Kind {
+    pub(super) fn final_control(&self) -> bool {
+        matches!(self, Self::Departure(_) | Self::Removal(_))
+    }
+
     pub(super) fn valid_grant(&self, group: &Group) -> bool {
+        if let Self::Removal(target) = self {
+            return management::eligible(group, *target)
+                && group.check_local_removal(*target).is_ok();
+        }
         if let Self::Departure(action) = self {
             return action.allowed(group);
         }
@@ -159,12 +168,12 @@ impl Kind {
                     .check_delete(group.local_id(), group.local_id())
                     .map_err(Error::Denied)?;
             }
-            Self::Role { .. } | Self::Introduction(_) | Self::Departure(_)
+            Self::Role { .. } | Self::Introduction(_) | Self::Departure(_) | Self::Removal(_)
                 if !self.valid_grant(group) =>
             {
                 return Err(Failure::Stale);
             }
-            Self::Role { .. } | Self::Introduction(_) | Self::Departure(_) => {}
+            Self::Role { .. } | Self::Introduction(_) | Self::Departure(_) | Self::Removal(_) => {}
         }
         Ok(())
     }
@@ -207,6 +216,10 @@ pub(super) fn audience(group: &Group) -> BTreeMap<MemberId, Slot> {
 }
 
 impl Outbox {
+    pub(super) fn sealed(&self) -> bool {
+        self.0.last().is_some_and(|e| e.kind.final_control())
+    }
+
     pub(super) fn check_role_capacity(&self, group: &Group, body: &[u8]) -> Result<()> {
         let slots = group
             .members()
@@ -225,11 +238,7 @@ impl Outbox {
         kind: Kind,
         body: Secret,
     ) -> Result<MessageId> {
-        if self
-            .0
-            .last()
-            .is_some_and(|e| matches!(e.kind, Kind::Departure(_)))
-        {
+        if self.sealed() {
             return Err(Failure::Stale);
         }
         if peers.is_empty() {

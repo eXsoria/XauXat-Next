@@ -355,10 +355,7 @@ impl<T: Eq> Confirmation<T> {
 // invalidates all of them, including when a write has an uncertain outcome.
 #[derive(Default)]
 struct HistoryTokens {
-    departures: std::collections::BTreeMap<
-        [u8; 16],
-        Option<Confirmation<crate::chat::group::durable::DepartureSelection>>,
-    >,
+    groups: std::collections::BTreeMap<[u8; 16], groups::GroupTokens>,
     invitations: Vec<Confirmation<[u8; 32]>>,
     clear: Option<Confirmation<HistorySelection>>,
     delete: Option<Confirmation<DeleteSelection>>,
