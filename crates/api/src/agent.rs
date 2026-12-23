@@ -5,7 +5,8 @@ use crate::chat::{Control, DirectText, Dispatch, MAX_BODY, TextError, TextEvent}
 use crate::delivery::MessageId;
 use sha2::{Digest, Sha256};
 
-const MAX_FRAME: usize = MAX_BODY + 43; // 'M', Int64, length + SHA256, command
+const HEADER_BYTES: usize = 43; // 'M', Int64, length + SHA256, command
+const MAX_FRAME: usize = MAX_BODY + HEADER_BYTES;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Error {
@@ -238,6 +239,35 @@ pub(crate) fn frame(
     if bytes.len() > MAX_FRAME {
         return Err(Error::TooLarge);
     }
+    read_frame(bytes, last)
+}
+
+/// A classic group can send a full-size uncompressed batch, including
+/// during member introductions. Never accept this size for a direct chat.
+pub(crate) fn classic_group_frame(
+    bytes: &[u8],
+    last: Reference,
+) -> Result<(Reference, Order, u8, &[u8]), Error> {
+    if bytes.len() <= MAX_FRAME {
+        return frame(bytes, Some(last));
+    }
+    if bytes.len() > crate::compressed::MAX_MESSAGE + HEADER_BYTES {
+        return Err(Error::TooLarge);
+    }
+    let result = read_frame(bytes, Some(last))?;
+    if result.2 != b'M'
+        || !matches!(result.3.first(), Some(b'=' | b'['))
+        || result.3.len() > crate::compressed::MAX_MESSAGE
+    {
+        return Err(Error::TooLarge);
+    }
+    Ok(result)
+}
+
+fn read_frame(
+    bytes: &[u8],
+    last: Option<Reference>,
+) -> Result<(Reference, Order, u8, &[u8]), Error> {
     let mut input = bytes;
     if take::<1>(&mut input)? != *b"M" {
         return Err(Error::Unsupported);

@@ -223,7 +223,8 @@ impl Thread {
         self.write(|s, ledger| {
             let group = &s.session.roster;
             let position = s.index((author, id)).ok_or(Failure::Stale)?;
-            if s.publication.is_none()
+            if s.peers.classic()
+                || s.publication.is_none()
                 || !s.ready_audience()
                 || !Index::new(&s.outbox, group, &s.reactions).allowed(position, author, id)
                 || replies::protected(expected)

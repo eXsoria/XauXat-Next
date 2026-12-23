@@ -50,10 +50,13 @@ struct XauSettingsPrivacy: View {
     }
 }
 
+@MainActor
 private struct XauSettingsLock: View {
     @State private var unavailable = false
     @State private var modeChange: XauBiometricChange.Mode?
     @State private var changingPIN: XauChangePIN.Mode?
+    @State private var duressMode: XauDuressSetup.Mode?
+    @ObservedObject private var plus = XauXatPlusEntitlements.shared
     @EnvironmentObject private var profile: XauProfile
     @Environment(\.colorScheme) private var scheme
     private var palette: XauXatPalette { XauXatPalette(scheme) }
@@ -75,14 +78,14 @@ private struct XauSettingsLock: View {
                     if profile.hasAlternate {
                         Button("Alterar PIN de disfarce") { changingPIN = .changeAlternate }
                             .buttonStyle(XauXatSettingsActionStyle())
-                            .disabled(profile.busy || profile.slotID == nil)
+                            .disabled(profile.busy || profile.slotID == nil || profile.duressEnabled)
                             .accessibilityIdentifier("appLock.alternate.change")
                         XauXatSettingsDivider()
                         Button(profile.alternatePaused ? "Reativar perfil de disfarce" : "Pausar perfil de disfarce") {
                             changingPIN = profile.alternatePaused ? .resumeAlternate : .pauseAlternate
                         }
                         .buttonStyle(XauXatSettingsActionStyle())
-                        .disabled(profile.busy || profile.slotID == nil)
+                        .disabled(profile.busy || profile.slotID == nil || profile.duressEnabled)
                         .accessibilityIdentifier("appLock.alternate.pause")
                     } else {
                         Button("Configurar PIN de disfarce") { changingPIN = .createAlternate }
@@ -93,6 +96,8 @@ private struct XauSettingsLock: View {
                 } header: { Text("Ambiente alternativo") } footer: {
                     if profile.biometricsEnabled {
                         Text("Escolhe o modo PIN antes de criares o perfil de disfarce.")
+                    } else if profile.duressEnabled {
+                        Text("Desativa o PIN de coação antes de alterar os PINs ou pôr o disfarce em pausa.")
                     } else if profile.alternatePaused {
                         Text("O perfil de disfarce está em pausa. Os dados mantêm-se guardados. Só o PIN da aplicação permite entrar.")
                     } else if !profile.hasAlternate && PersonalVault.Plan.current != .plus {
@@ -101,9 +106,7 @@ private struct XauSettingsLock: View {
                         Text("O PIN de disfarce abre um perfil separado. A biometria fica desativada. As notificações e a partilha de outras apps continuam associadas ao perfil principal.")
                     }
                 }
-                XauXatSettingsSection {
-                    lockOption("Ativar PIN de coação")
-                } header: { Text("PIN de coação") }
+                duressOptions
             }
         }
         .navigationBarHidden(false)
@@ -116,7 +119,42 @@ private struct XauSettingsLock: View {
                 XauChangePIN(profile: profile, owner: owner, mode: mode).id(owner)
             }
         }
+        .sheet(item: $duressMode) { mode in
+            if let owner = profile.slotID, !profile.isAlternate {
+                XauDuressSetup(profile: profile, owner: owner, mode: mode)
+                    .id(profile.identityGeneration)
+            }
+        }
         .xauUnavailable($unavailable)
+    }
+
+    private var duressOptions: some View {
+        XauXatSettingsSection {
+            Button(profile.duressEnabled ? "Alterar PIN de coação" : "Ativar PIN de coação") {
+                duressMode = profile.duressEnabled ? .change : .enable
+            }
+            .buttonStyle(XauXatSettingsActionStyle())
+            .disabled(!profile.hasAlternate || profile.alternatePaused || profile.busy ||
+                      !plus.isAuthorized(for: .duressPIN))
+            .accessibilityIdentifier("appLock.duress.setup")
+            if profile.duressEnabled {
+                XauXatSettingsDivider()
+                Button("Desativar PIN de coação") { duressMode = .disable }
+                    .buttonStyle(XauXatSettingsActionStyle())
+                    .disabled(profile.busy)
+                    .accessibilityIdentifier("appLock.duress.disable")
+            }
+        } header: { Text("PIN de coação") } footer: {
+            if profile.duressEnabled {
+                Text("Ativo. No desbloqueio da app, este PIN elimina a conta principal deste iPhone e promove o disfarce sem nova confirmação. A proteção mantém-se se o plano mudar. Desativa-a aqui para voltar a alterar PINs, criar ou proteger identidades principais, transferir a conta ou configurar notificações e partilha.")
+            } else if !plus.isAuthorized(for: .duressPIN) {
+                Text("A ativação do PIN de coação faz parte do XauXat Plus.")
+            } else if !profile.hasAlternate || profile.alternatePaused {
+                Text("Para ativar esta opção, escolhe o modo PIN e configura ou reativa o perfil de disfarce acima.")
+            } else {
+                Text("Desativado. Este PIN é separado do bloqueio por três tentativas incorretas.")
+            }
+        }
     }
 
     private var appLock: some View {
@@ -154,7 +192,7 @@ private struct XauSettingsLock: View {
                 XauXatSettingsDivider()
                 Button("Alterar PIN") { changingPIN = .app }
                 .buttonStyle(XauXatSettingsActionStyle())
-                .disabled(profile.busy || profile.slotID == nil)
+                .disabled(profile.busy || profile.slotID == nil || profile.duressEnabled)
                 .accessibilityIdentifier("xauxat.settings.changeAppPIN")
             }
         } footer: {

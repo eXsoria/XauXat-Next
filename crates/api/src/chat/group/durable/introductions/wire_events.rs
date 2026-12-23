@@ -5,7 +5,7 @@ use crate::{
         object,
     },
     contact,
-    private_session::Proposal,
+    private_session::{Proposal, classic_group},
 };
 use serde::Deserialize;
 use serde_json::value::RawValue;
@@ -32,6 +32,29 @@ struct Forward {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Link {
     group_conn_req: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Connected {
+    member_id: String,
+}
+
+#[derive(Deserialize)]
+struct PeerVersion {
+    v: String,
+}
+
+// 370 only introduces ordinary members supporting independent group
+// connections (chat v2+). A nested direct link must never create a contact.
+fn ordinary_peer(raw: &RawValue) -> bool {
+    parse::<PeerVersion>(raw).is_ok_and(|info| {
+        info.v
+            .rsplit('-')
+            .next()
+            .and_then(|v| v.parse::<u16>().ok())
+            .is_some_and(|max| max >= 2)
+    }) && matches!(wire::announced(raw), Ok((_, _, Some(_))))
 }
 
 fn parse<T: serde::de::DeserializeOwned>(raw: &RawValue) -> Result<T> {
@@ -61,15 +84,21 @@ fn queue(
     incoming: &peers::Link,
 ) -> Result<(Zeroizing<String>, [u8; 32])> {
     // Reject a nested direct connection, a short link, a second queue or
-    // connection data outside the same reviewed hybrid admission profile.
+    // connection data outside the already approved membership profile.
     let link = Zeroizing::new(parse::<Link>(raw)?.group_conn_req);
     let Ok(Invitation::Full(invite)) = invitation::parse(&link, known) else {
         return Err(Failure::RejectedPacket);
     };
-    if !matches!(invite.agent_version, 7 | 8)
+    let supported = if peers.classic() {
+        classic_group::Member::matches(&invite)
+    } else {
+        Proposal::from_invitation(&invite).is_ok()
+    };
+    if incoming.classic != peers.classic()
+        || !matches!(invite.agent_version, 7 | 8)
         || invite.queues.len() != 1
         || invite.client_data.is_some()
-        || Proposal::from_invitation(&invite).is_err()
+        || !supported
         || contact::check(&invite.queues[0], known).is_err()
         || peers.occupied(&invite.queues[0])
         || peers::same_queue(&incoming.local, &invite.queues[0])
@@ -134,6 +163,16 @@ pub(in crate::chat::group::durable) fn validate_event(
             parse::<Link>(&p.member_intro)?;
             Some(wire::announced(&p.member_info)?.0)
         }
+        "x.grp.mem.con" => {
+            let p: Connected = parse(&packet.params)?;
+            let Some(host) = group.member(group.local_id()).and_then(|m| m.invited_by) else {
+                return Err(bad);
+            };
+            if !event.peers.contains_key(&host) {
+                return Err(bad);
+            }
+            Some(member_id(&p.member_id)?)
+        }
         _ => return Err(bad),
     };
     if described != about {
@@ -163,6 +202,27 @@ impl State {
             )
         {
             return Ok(true);
+        }
+        if incoming.classic {
+            let valid = match packet.event.as_str() {
+                "x.grp.mem.new" | "x.grp.mem.intro" => {
+                    self.is_host(sender)
+                        && parse::<Introduction>(&packet.params)
+                            .is_ok_and(|p| ordinary_peer(&p.member_info))
+                }
+                "x.grp.mem.fwd" => {
+                    self.is_host(sender)
+                        && parse::<Forward>(&packet.params)
+                            .is_ok_and(|p| ordinary_peer(&p.member_info))
+                }
+                // Only an owner handles invitations and connection
+                // notices. A classic membership cannot become that host.
+                "x.grp.mem.inv" | "x.grp.mem.con" => false,
+                _ => true,
+            };
+            if !valid {
+                return Ok(true);
+            }
         }
         // A mobile invitation can only open a bounded ordinary mesh. Do
         // not let an extra announcement silently add an unreachable peer.

@@ -198,7 +198,8 @@ final class XauConversations: ObservableObject {
 
     func canArchive(_ chat: PairedConversation, entry: ConversationArchive.Entry,
                     profile: XauProfile) -> Bool {
-        activeProfile != nil && activeProfile == profile.slotID && ready(profile)
+        XauProtectionAction.archive(hiding: true).allowed(by: .current)
+            && activeProfile != nil && activeProfile == profile.slotID && ready(profile)
             && sessions.contains(where: { $0 === chat }) && chat.archiveTarget == entry
     }
 

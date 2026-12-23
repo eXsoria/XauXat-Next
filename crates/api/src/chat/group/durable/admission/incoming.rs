@@ -5,7 +5,7 @@ use super::*;
 use crate::{
     chat::{group::member_id, object},
     contact,
-    private_session::Proposal,
+    private_session::{Proposal, classic_group},
 };
 use serde::Deserialize;
 use serde_json::value::RawValue;
@@ -79,7 +79,7 @@ impl Ticket {
         known: &[KnownRouter<'_>],
     ) -> Result<Self> {
         let details = describe(direct, body, known)?;
-        if details.rules.shared_vault {
+        if details.rules.shared_vault || details.classic {
             return Err(Error::Unsupported.into());
         }
         Ok(details.ticket)
@@ -158,6 +158,7 @@ impl Ticket {
 }
 
 pub(crate) struct Description {
+    pub(crate) classic: bool,
     pub(crate) ticket: Ticket,
     pub(crate) message: Option<MessageId>,
     pub(crate) host: MemberId,
@@ -236,10 +237,14 @@ pub(crate) fn describe(
     else {
         return Err(Error::Unsupported.into());
     };
+    let classic = !rules.shared_vault
+        && invitation.xauxat_expires_at.is_none()
+        && message.is_some()
+        && classic_group::Member::matches(&full);
     if !matches!(full.agent_version, 7 | 8)
         || full.queues.len() != 1
         || full.client_data.is_some()
-        || Proposal::from_invitation(&full).is_err()
+        || (!classic && Proposal::from_invitation(&full).is_err())
     {
         return Err(Error::Unsupported.into());
     }
@@ -256,6 +261,7 @@ pub(crate) fn describe(
             .into(),
     );
     Ok(Description {
+        classic,
         ticket: Ticket { queue, local },
         message,
         host,
@@ -290,8 +296,8 @@ impl IncomingInvitation {
         known: &[KnownRouter<'_>],
     ) -> Result<Self> {
         let details = describe(direct, body, known)?;
-        // The standalone legacy API has no explicit vault consent action.
-        if details.rules.shared_vault {
+        // The standalone API has no explicit vault or classic consent action.
+        if details.rules.shared_vault || details.classic {
             return Err(Error::Unsupported.into());
         }
         let key = details.ticket;
@@ -332,7 +338,7 @@ impl IncomingInvitation {
             .strip_prefix(PENDING)
             .ok_or(Failure::InvitationRecorded)?;
         let details = describe(direct, body, known)?;
-        if details.rules.shared_vault || details.ticket != ticket {
+        if details.rules.shared_vault || details.classic || details.ticket != ticket {
             return Err(Failure::Invalid);
         }
         Ok(Self {
@@ -416,7 +422,7 @@ impl Description {
                 work: Default::default(),
             };
         }
-        state.join_member(d.host, &d.request, queue, known, None)?;
+        state.join_approved(d.host, &d.request, queue, known, None, d.classic)?;
         Ok(state)
     }
 

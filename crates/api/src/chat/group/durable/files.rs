@@ -139,7 +139,11 @@ impl Thread {
                 .ok_or(Failure::Stale)?;
             let file = row.file.as_ref().ok_or(Failure::Stale)?;
             let sent = row.author == group.local_id();
-            if row.deletion.is_some() || (!sent && file.transfer.state() != xftp::State::Assembled)
+            // A classic room may read an ordinary, fully assembled
+            // incoming transfer. Uploads remain disabled in both stages.
+            if row.deletion.is_some()
+                || (s.peers.classic() && (sent || !ordinary(file.transfer.offer())))
+                || (!sent && file.transfer.state() != xftp::State::Assembled)
             {
                 return Err(Failure::Stale);
             }
@@ -179,7 +183,7 @@ impl Thread {
     ) -> Result<Vec<MemberId>> {
         choice.checked()?;
         self.read(|s, _| {
-            if !s.can_publish() || s.publication.is_none() {
+            if s.peers.classic() || !s.can_publish() || s.publication.is_none() {
                 return Err(Failure::Stale);
             }
             Ok(outbox::audience(&s.session.roster).into_keys().collect())
@@ -213,7 +217,7 @@ impl Thread {
             let peers = outbox::audience(&s.session.roster);
             // Upload releases the catalogue lock. A removal, admission or
             // policy change must never redirect any completed reservation.
-            if !s.can_publish() || peers.keys().ne(recipients) {
+            if s.peers.classic() || !s.can_publish() || peers.keys().ne(recipients) {
                 return Err(Failure::Stale);
             }
             let author = s.session.roster.local_id();

@@ -23,6 +23,24 @@ enum XauXatPlusFeature: String, CaseIterable, Sendable {
     case largeGroups, secureGroupAccess, oneTimeGroupInvites
 }
 
+/// An existing archive, PIN or lock must remain usable after a plan change.
+/// Only extending protection to a new conversation requires current access.
+enum XauProtectionAction {
+    case configureArchive(existing: Bool)
+    case archive(hiding: Bool)
+    case lock(creating: Bool)
+    case open
+
+    func allowed(by plan: XauPlusAccess) -> Bool {
+        switch self {
+        case .configureArchive(let existing): existing || plan.isAuthorized(for: .hiddenChats)
+        case .archive(let hiding): !hiding || plan.isAuthorized(for: .hiddenChats)
+        case .lock(let creating): !creating || plan.isAuthorized(for: .conversationLock)
+        case .open: true
+        }
+    }
+}
+
 enum XauXatPlusStatus: Equatable, Sendable {
     case checking, notPurchased, unverified, unavailable
     case active(expiresAt: Date?, willAutoRenew: Bool?)

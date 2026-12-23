@@ -18,7 +18,7 @@ impl State {
         expected: &str,
         now: u64,
     ) -> Result<usize> {
-        if self.session.roster.rules().shared_vault {
+        if self.peers.classic() || self.session.roster.rules().shared_vault {
             return Err(Error::Denied(Denied::Protected).into());
         }
         if self.session.roster.local_id() != author {
@@ -74,7 +74,11 @@ impl Thread {
         self.write(|s, ledger| {
             let group = &s.session.roster;
             let actor = group.local_id();
-            if actor == author || !s.ready_audience() || s.publication.is_none() {
+            if s.peers.classic()
+                || actor == author
+                || !s.ready_audience()
+                || s.publication.is_none()
+            {
                 return Err(Failure::Stale);
             }
             group.check_delete(actor, author).map_err(Error::Denied)?;

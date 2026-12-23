@@ -71,12 +71,12 @@ struct XauNewChat: View {
     }
 
     init(name: String, chat: PairedConversation, directory: XauConversations, scan: Bool,
-         invitation: String? = nil, finishGroup: @escaping () -> Void) {
+         invitation: String? = nil, creating: Bool = false, finishGroup: @escaping () -> Void) {
         self.finishGroup = finishGroup
         self.name = name
         self.chat = chat
         self.directory = directory
-        _section = State(initialValue: scan ? .scan : .menu)
+        _section = State(initialValue: creating ? .create : scan ? .scan : .menu)
         _inbound = State(initialValue: invitation)
     }
 

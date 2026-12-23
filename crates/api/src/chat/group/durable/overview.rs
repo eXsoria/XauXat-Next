@@ -5,6 +5,7 @@ use super::*;
 use std::collections::BTreeMap;
 
 pub(crate) struct Overview {
+    pub classic: bool,
     pub roster: Group,
     pub profiles: Profiles,
     pub links: BTreeMap<MemberId, MemberPhase>,
@@ -61,6 +62,7 @@ impl Thread {
                 .map(|(id, l)| (*id, l.phase()))
                 .collect();
             Ok(Overview {
+                classic: s.peers.classic(),
                 last,
                 unread_count,
                 links,

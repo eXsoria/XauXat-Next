@@ -1,29 +1,61 @@
 // Group search and swipe actions follow XauXatHomeView (370).
 import SwiftUI
 
+@MainActor
 struct XauGroupChallengeView: View {
     @ObservedObject var gate: XauGroupChallenge
 
     var body: some View {
-        XauConversationLock(chat: gate, request: gate.request).id(gate.request.id)
+        XauProtectionSheet(action: gate.protectionAction) {
+            XauConversationLock(chat: gate, request: gate.request, linkedArchivePIN: gate.linkedArchivePIN)
+                .id(gate.request.id)
+        }
     }
 }
 
+@MainActor
 struct XauGroupArchiveSetting: View {
     @ObservedObject var groups: XauGroups
     @EnvironmentObject private var profile: XauProfile
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.scenePhase) private var scene
     @State private var challenge: XauGroupChallenge?
+    @State private var changedOwner: UUID?
+    @State private var saved = false
+
+    private var method: String? {
+        switch groups.privacy?.archiveStamp?.method {
+        case .appPIN: return "PIN da aplicação"
+        case .separatePIN: return "PIN próprio"
+        case nil: return nil
+        }
+    }
 
     var body: some View {
         Button {
-            challenge = XauGroupChallenge(.configure, groups: groups, profile: profile)
+            guard scene == .active, let owner = profile.slotID, owner == groups.owner else { return }
+            challenge = XauGroupChallenge(.configure, groups: groups, profile: profile) { result in
+                if case .changed = result, profile.slotID == owner { changedOwner = owner }
+            }
         } label: {
-            XauXatSettingsRow(palette: XauXatPalette(scheme), symbol: "number", title: "PIN dos grupos arquivados")
+            XauXatSettingsRow(palette: XauXatPalette(scheme), symbol: "number", title: "PIN dos grupos arquivados",
+                              value: groups.owner == profile.slotID ? method : nil)
         }
         .disabled(groups.privacy == nil || groups.owner != profile.slotID)
         .accessibilityIdentifier("xauxat.settings.archivePIN")
-        .sheet(item: $challenge) { XauGroupChallengeView(gate: $0) }
+        .sheet(item: $challenge, onDismiss: {
+            saved = scene == .active && changedOwner != nil && changedOwner == profile.slotID
+            changedOwner = nil
+        }) { XauGroupChallengeView(gate: $0) }
+        .alert("Definições alteradas", isPresented: $saved) { Button("OK", role: .cancel) {} }
+        .onChange(of: profile.slotID) { _ in reset() }
+        .onChange(of: scene) { if $0 != .active { reset() } }
+    }
+
+    private func reset() {
+        challenge = nil
+        changedOwner = nil
+        saved = false
     }
 }
 

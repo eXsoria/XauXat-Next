@@ -1,5 +1,6 @@
-//! XQC3 adds at most one switch in each direction. Once idle the original
-//! XQC2 layout is sufficient again. No in-memory Tor permission is stored.
+//! XQC3 adds at most one switch in each direction.
+//! XQC4 adds the state of a failed subscription or ordered delivery. Once
+//! idle, the original XQC2 layout suffices. No Tor permission is stored.
 use super::*;
 
 fn bytes(data: &mut &[u8]) -> Result<Secret> {
@@ -19,11 +20,15 @@ fn put(out: &mut Vec<u8>, bytes: &[u8]) -> Result<()> {
 
 impl Changes {
     pub(in crate::direct) fn write_header(&self, out: &mut Vec<u8>) -> Result<()> {
-        if matches!(self.receiving, Receiving::Idle) && self.sending.is_none() {
+        if !self.recovery.healthy() {
+            out.extend(b"XQC4");
+            self.recovery.write(out)?;
+        } else if !self.changing() {
             out.extend(b"XQC2");
             return Ok(());
+        } else {
+            out.extend(b"XQC3");
         }
-        out.extend(b"XQC3");
         out.push(match self.receiving {
             Receiving::Idle => 0,
             Receiving::Waiting(_) => 1,
@@ -54,11 +59,12 @@ impl Changes {
     }
 
     pub(in crate::direct) fn read_header(mut data: &[u8]) -> Result<(Self, &[u8])> {
-        match &take::<4>(&mut data)? {
+        let recovery = match &take::<4>(&mut data)? {
             b"XQC1" | b"XQC2" => return Ok((Self::default(), data)),
-            b"XQC3" => (),
+            b"XQC3" => recovery::State::default(),
+            b"XQC4" => recovery::State::read(&mut data)?,
             _ => return Err(INVALID),
-        }
+        };
         let receiving = match take::<1>(&mut data)?[0] {
             0 => Receiving::Idle,
             tag @ 1..=3 => {
@@ -97,6 +103,13 @@ impl Changes {
             }),
             _ => return Err(INVALID),
         };
-        Ok((Self { receiving, sending }, data))
+        Ok((
+            Self {
+                receiving,
+                sending,
+                recovery,
+            },
+            data,
+        ))
     }
 }

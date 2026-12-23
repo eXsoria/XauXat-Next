@@ -7,12 +7,19 @@ struct ContactRoute: Decodable, Equatable, Sendable {
         case idle, waitingKey = "waiting_key", securing, waitingTest = "waiting_test", cleanup
     }
 
+    enum Recovery: String, Decodable, Sendable {
+        case ok, interrupted, retrying, newInvitation = "new_invitation"
+    }
+
     let agentVersion: UInt16
     let pqEnabled, verified, confirmationPending, torReady, subscribed: Bool
     let receiving, sending: [String]
     let switchState: Phase
     let canSwitch, canAbort: Bool
     private let switchToken: String?
+    let recoveryState: Recovery?
+    private let canRecover: Bool?
+    private let recoveryToken: String?
 
     enum CodingKeys: String, CodingKey {
         case agentVersion = "agent_version", pqEnabled = "pq_enabled", verified
@@ -20,6 +27,7 @@ struct ContactRoute: Decodable, Equatable, Sendable {
         case subscribed, receiving, sending
         case switchState = "switch_state", canSwitch = "can_switch", canAbort = "can_abort"
         case switchToken = "switch_token"
+        case recoveryState = "recovery_state", canRecover = "can_recover", recoveryToken = "recovery_token"
     }
 
     static func read(_ bytes: Data) throws -> Self {
@@ -29,10 +37,15 @@ struct ContactRoute: Decodable, Equatable, Sendable {
               [info.receiving, info.sending].allSatisfy({ (1...2).contains($0.count) && $0.allSatisfy(authority) }),
               !info.canAbort || [.waitingKey, .securing].contains(info.switchState),
               !info.canSwitch || (info.torReady && info.switchState == .idle) else { throw PairedFailure.invalid }
-        if let token = info.switchToken {
+        for token in [info.switchToken, info.recoveryToken].compactMap({ $0 }) {
             guard token.utf8.count == 44, let data = Data(base64Encoded: token),
                   data.count == 32, data.base64EncodedString() == token else { throw PairedFailure.invalid }
-        } else if info.canAbort || info.canSwitch { throw PairedFailure.invalid }
+        }
+        if info.switchToken == nil && (info.canAbort || info.canSwitch) { throw PairedFailure.invalid }
+        if info.canRecover == true {
+            guard info.recoveryState == .interrupted, info.recoveryToken != nil, info.torReady,
+                  info.switchState == .idle, info.recoveryToken != info.switchToken else { throw PairedFailure.invalid }
+        }
         return info
     }
 
@@ -53,14 +66,21 @@ struct ContactRoute: Decodable, Equatable, Sendable {
     }
 
     enum Action: String, Sendable {
-        case start = "switch_address", abort = "abort_switch"
+        case start = "switch_address", abort = "abort_switch", recover = "recover_connection"
 
         var title: String {
-            self == .start ? "Alterar endereço de receção" : "Cancelar alteração de endereço"
+            switch self {
+            case .start: return "Alterar endereço de receção"
+            case .abort: return "Cancelar alteração de endereço"
+            case .recover: return "Tentar recuperar a ligação"
+            }
         }
 
         var explanation: String {
-            self == .start
+            if self == .recover {
+                return "O XauXat vai retomar a receção pelo Tor e tentar entregar as mensagens pendentes. O código de segurança e o histórico mantêm-se."
+            }
+            return self == .start
                 ? "O XauXat vai criar uma nova fila noutro servidor através do Tor. A conversa e o código de segurança mantêm-se. O contacto precisa de estar online para concluir a alteração."
                 : "A receção vai continuar pelo endereço atual. Se a alteração já tiver avançado, poderá ser tarde para cancelar."
         }
@@ -68,7 +88,13 @@ struct ContactRoute: Decodable, Equatable, Sendable {
 
     var status: String? {
         switch switchState {
-        case .idle: return nil
+        case .idle:
+            switch recoveryState {
+            case .interrupted: return "A ligação foi interrompida."
+            case .retrying: return "A recuperar a ligação…"
+            case .newInvitation: return "Para voltar a falar com este contacto, cria um novo convite. O histórico desta conversa continua aqui."
+            default: return nil
+            }
         case .waitingKey: return "A aguardar a resposta do contacto…"
         case .securing: return "A preparar a nova fila…"
         case .waitingTest: return "A confirmar a receção no novo endereço…"
@@ -77,7 +103,14 @@ struct ContactRoute: Decodable, Equatable, Sendable {
     }
 
     func command(_ action: Action) throws -> [String: String] {
+        if action == .recover {
+            guard canRecover == true, let recoveryToken else { throw PairedFailure.refused }
+            return ["op": action.rawValue, "expected": recoveryToken]
+        }
         guard let switchToken, action == .start ? canSwitch : canAbort else { throw PairedFailure.refused }
         return ["op": action.rawValue, "expected": switchToken]
     }
+
+    var offerRecovery: Bool { canRecover == true && recoveryState == .interrupted }
+    var needsRefresh: Bool { switchState != .idle || sending.count > 1 || recoveryState == .retrying }
 }
