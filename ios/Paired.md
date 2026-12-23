@@ -1,5 +1,15 @@
 # XauXat 2.0 para duas pessoas
 
+## Comparar o código de segurança
+
+Abrir uma conversa ativa, tocar no nome e em **Verificar código de segurança**. O código decimal e o QR são lidos localmente. Comparar os números em pessoa ou por outro canal de confiança antes de escolher **Marcar como verificado**. Em alternativa, tocar em **Ler código** e usar a câmara, uma imagem selecionada ou o texto que o outro dispositivo partilhou. Um QR de convite nunca serve para verificar uma ligação. A verificação só altera a marca neste dispositivo.
+
+Após reiniciar, confirmar o escudo na ficha do contacto. **Ver código de segurança → Limpar verificação** remove a marca. A lista protegida e o histórico não recebem o código. A comparação termina ao trancar a conversa ou ao sair da sessão. As duas partes podem confirmar independentemente e sem rede. Bloquear ou apagar o contacto remove a marca.
+
+Os testes `ContactVerificationTests` e `QRPhotoSelectionTests` cobrem a apresentação por grupos, formatos inválidos, a separação de convites e códigos, a leitura de imagem e o estado protegido. Num iPhone, verificar ainda a leitura do QR de outro aparelho, a partilha pelo painel do sistema e a saída durante a câmara.
+
+## Conversas e convites
+
 O percurso **Conversas → Nova conversa** depende da ABI v3 do motor Rust e do gestor Tor embebido. Usa uma pasta própria em `Application Support/XauPaired`, uma identidade aleatória e um serviço Keychain separados da demonstração e do histórico local. O nome visível vem do contacto e não prova a sua identidade. Usar apenas texto de ensaio. Há até oito conversas ou convites em simultâneo por perfil. É o limite atual da ABI v3. Cada conversa tem pasta, chave e sessão próprias. Todas partilham a ligação Tor, sem partilhar o conteúdo nem os recibos.
 
 ## Antes de ligar

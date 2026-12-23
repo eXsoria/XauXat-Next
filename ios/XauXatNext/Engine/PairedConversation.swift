@@ -238,6 +238,7 @@ final class PairedConversation: NSObject, ObservableObject {
 
     private var currentIdentity: DirectIdentity?
     private var aliasPermit: ContactAlias.Permit?
+    private var verificationPermit: ContactAlias.Permit?
     private var archive = ConversationArchive()
 
     var isArchived: Bool {
@@ -251,7 +252,10 @@ final class PairedConversation: NSObject, ObservableObject {
 
     func applyArchive(_ value: ConversationArchive) {
         guard archive != value else { return }
-        if value.hides(number: localNumber, identity: currentIdentity) { aliasPermit?.revoke() }
+        if value.hides(number: localNumber, identity: currentIdentity) {
+            aliasPermit?.revoke()
+            verificationPermit?.revoke()
+        }
         objectWillChange.send()
         archive = value
         if isArchived { cancelTimedReads() }
@@ -339,6 +343,7 @@ final class PairedConversation: NSObject, ObservableObject {
     func closeMessages(for route: UUID) {
         cancelTimedReads(for: route)
         guard protection.route == route else { return }
+        verificationPermit?.revoke()
         if busy && input.saving {
             // Hide this route immediately. The in-flight enqueue must still
             // be able to persist a definitive refusal in the same session.
@@ -527,6 +532,75 @@ final class PairedConversation: NSObject, ObservableObject {
         }
         guard self.engine === engine, messages(in: change.bookmark) != nil else { return .closed }
         return outcome
+    }
+
+    func verificationView(in session: ConversationBookmark) -> PairedSnapshot? {
+        guard let scope = lockScope, scope.owner == profileSource?.slotID, account == scope.owner,
+              !isArchived, let view = messages(in: session), view.phase == .active else { return nil }
+        return view
+    }
+
+    func readVerification(in session: ConversationBookmark) async throws -> ContactVerification {
+        guard !Task.isCancelled, let engine, verificationView(in: session) != nil else {
+            throw ContactVerification.Issue.closed
+        }
+        let value = try await local.run { try engine.verificationCode() }
+        guard !Task.isCancelled, self.engine === engine, verificationView(in: session) != nil else {
+            throw ContactVerification.Issue.closed
+        }
+        return value
+    }
+
+    func updateVerification(_ code: ContactVerification, action: ContactVerification.Action,
+                            in session: ConversationBookmark) async throws {
+        guard !Task.isCancelled, let engine else { throw ContactVerification.Issue.closed }
+        let command = try code.request(action, snapshot: verificationView(in: session))
+        guard !busy, erasing == nil, !input.saving, messageEdit?.saving != true else {
+            throw ContactVerification.Issue.unavailable
+        }
+        let permit = ContactAlias.Permit()
+        verificationPermit = permit
+        busy = true
+        defer {
+            if self.engine === engine, verificationPermit === permit {
+                verificationPermit = nil
+                busy = false
+            }
+        }
+        do {
+            try await withTaskCancellationHandler(operation: {
+                try await local.run {
+                    try permit.check()
+                    guard try engine.perform(command) == 0 else { throw PairedFailure.uncertain }
+                }
+            }, onCancel: { permit.revoke() })
+        } catch is CancellationError {
+            throw ContactVerification.Issue.closed
+        } catch {
+            guard self.engine === engine else { throw ContactVerification.Issue.closed }
+            switch error as? PairedFailure {
+            case .refused: throw ContactVerification.Issue.mismatch
+            case .invalid, .full, .unavailable: throw ContactVerification.Issue.unavailable
+            default:
+                fail(.uncertain)
+                throw ContactVerification.Issue.closed
+            }
+        }
+        // Never set the badge speculatively, including if the sheet closes
+        // after committing but before we can read the new checkpoint.
+        guard self.engine === engine, foreground else { throw ContactVerification.Issue.closed }
+        do {
+            try await ContactVerification.afterCommit(action, reload: {
+                try await self.refresh(engine)
+            }, current: {
+                self.engine === engine ? self.verificationView(in: session) : nil
+            })
+        } catch let issue as ContactVerification.Issue {
+            throw issue
+        } catch {
+            if self.engine === engine { fail(.uncertain) }
+            throw ContactVerification.Issue.closed
+        }
     }
 
     func clearRequest(in session: ConversationBookmark,
@@ -781,6 +855,8 @@ final class PairedConversation: NSObject, ObservableObject {
         token = UUID()
         aliasPermit?.revoke()
         aliasPermit = nil
+        verificationPermit?.revoke()
+        verificationPermit = nil
         stopWorkers()
         attemptedRevocation = false
         profileNeedsSync = true

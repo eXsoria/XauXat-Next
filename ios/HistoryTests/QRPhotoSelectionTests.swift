@@ -4,6 +4,31 @@ import XCTest
 @testable import XauXatNext
 
 final class QRPhotoSelectionTests: XCTestCase {
+    @MainActor
+    func testVerificationImageCannotBeImportedAsAnInvitation() async throws {
+        let code = String(repeating: "12345 ", count: 15) + "678"
+        let image = try XCTUnwrap(XauInviteQR.render(code))
+        XCTAssertThrowsError(try XauInviteQR.read(image))
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".png")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try XCTUnwrap(UIImage(cgImage: image).pngData()).write(to: url)
+        let provider = NSItemProvider()
+        provider.registerFileRepresentation(forTypeIdentifier: UTType.png.identifier,
+                                            fileOptions: [], visibility: .all) { completion in
+            DispatchQueue.global().async { completion(url, false, nil) }
+            return nil
+        }
+        let loaded = expectation(description: "Verification read once")
+        loaded.assertForOverFulfill = true
+        let expected = code.replacingOccurrences(of: " ", with: "")
+        let progress = XauInviteReader.load(provider, for: .verification) { result in
+            XCTAssertTrue(Thread.isMainThread)
+            XCTAssertEqual(result, .success(expected))
+            loaded.fulfill()
+        }
+        await fulfillment(of: [loaded], timeout: 20)
+        withExtendedLifetime(progress) {}
+    }
 
     // Use the original test sender and a real file provider. No library
     // permission, network access or synthetic selection in the app.
