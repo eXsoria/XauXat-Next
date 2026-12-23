@@ -1710,7 +1710,11 @@ final class PairedConversation: NSObject, ObservableObject {
 
     func pauseLive(for route: UUID? = nil) {
         guard let writing = liveWriting, route == nil || writing.route == route else { return }
-        writing.permit.revoke()
+        let submitted = writing.permit.revoke()
+        if writing.sourceDraft?.isEmpty == false && input.saving {
+            if submitted { _ = input.takeSubmission() }
+            else { saveDraftOnClose() }
+        }
         liveWriting = nil
     }
 
@@ -1736,8 +1740,7 @@ final class PairedConversation: NSObject, ObservableObject {
         // resumed live message has no right to modify a newer local draft.
         var restoring: String?
         if let source = writing.sourceDraft, !source.isEmpty {
-            guard input.text.utf8.elementsEqual(source.utf8), input.submit() != nil,
-                  let submitted = input.takeSubmission() else { return }
+            guard input.text.utf8.elementsEqual(source.utf8), let submitted = input.submit() else { return }
             guard checkpoint(input) else {
                 input.complete(rejecting: submitted)
                 liveWriting?.stopped = true
@@ -1756,6 +1759,7 @@ final class PairedConversation: NSObject, ObservableObject {
         }
         guard var latest = liveWriting, latest.session == session, latest.bookmark === bookmark else { return }
         guard saved else {
+            latest.permit.refused()
             latest.finalising = false
             latest.stopped = true
             liveWriting = latest
@@ -1817,7 +1821,7 @@ final class PairedConversation: NSObject, ObservableObject {
     }
 
     @discardableResult
-    private func mutate(_ command: [String: String], livePermit: ProfilePermit? = nil) async -> Bool {
+    private func mutate(_ command: [String: String], livePermit: ConversationLive.Permit? = nil) async -> Bool {
         guard let engine = engine, stage == .ready, !busy, foreground else { return false }
         busy = true
         defer { if self.engine === engine { busy = false } }
@@ -1829,7 +1833,7 @@ final class PairedConversation: NSObject, ObservableObject {
         let lane = localCommand ? local : outbox
         do {
             _ = try await lane.run {
-                try livePermit?.check()
+                try livePermit?.begin()
                 return try engine.perform(command)
             }
             guard self.engine === engine, foreground else { return true }

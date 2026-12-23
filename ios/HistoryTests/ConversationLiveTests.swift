@@ -8,6 +8,19 @@ final class ConversationLiveTests: XCTestCase {
     let route = UUID()
     let bookmark = ConversationBookmark()
 
+    func testLockRestoresOnlyADraftStillWaitingForTheLocalQueue() throws {
+        for handedOff in [false, true] {
+            let permit = ConversationLive.Permit()
+            var input = ConversationInput(text: "Rascunho")
+            XCTAssertNotNil(input.submit())
+            if handedOff { try permit.begin() }
+            if permit.revoke() { _ = input.takeSubmission() }
+            XCTAssertEqual(input.cancelUndispatched(), !handedOff)
+            XCTAssertEqual(input.text, handedOff ? "" : "Rascunho")
+            XCTAssertThrowsError(try permit.begin())
+        }
+    }
+
     func testLiveStartsOnlyWithAnOfferAndCoalescesWordsAndDeliveries() throws {
         let offer = try XCTUnwrap(ConversationLive.Offer(route: route, bookmark: bookmark, draft: "", rows: []))
         var editor = ConversationLive(offer)

@@ -6,6 +6,42 @@ struct ConversationLive {
     typealias Row = XauHistory.Message
     enum Action { case update, finish, cancel }
 
+    // The local queue and a lock notification race at the first handoff.
+    // Before it, the draft is still ours to recover. Afterwards only the
+    // engine can establish whether a message was committed.
+    final class Permit: @unchecked Sendable {
+        private let lock = NSLock()
+        private var revoked = false
+        private var submitted = false
+
+        func check() throws {
+            lock.lock()
+            defer { lock.unlock() }
+            if revoked { throw CancellationError() }
+        }
+
+        func begin() throws {
+            lock.lock()
+            defer { lock.unlock() }
+            if revoked { throw CancellationError() }
+            submitted = true
+        }
+
+        func refused() {
+            lock.lock()
+            defer { lock.unlock() }
+            submitted = false
+        }
+
+        @discardableResult
+        func revoke() -> Bool {
+            lock.lock()
+            defer { lock.unlock() }
+            revoked = true
+            return submitted
+        }
+    }
+
     struct Offer: Identifiable {
         let id = UUID()
         let route: UUID
@@ -43,7 +79,7 @@ struct ConversationLive {
     let session: UUID
     let route: UUID
     let bookmark: ConversationBookmark
-    let permit = ProfilePermit()
+    let permit = Permit()
     // Only a new, explicit start transfers a draft to the live editor.
     // Resuming a previous message never takes the ordinary draft with it.
     private(set) var sourceDraft: String?
