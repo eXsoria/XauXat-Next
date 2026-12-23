@@ -171,7 +171,7 @@ struct XauForwardPicker: View {
             }
         }
         if !item.expected.isEmpty, item.file?.name != item.expected {
-            Text(verbatim: item.expected).fixedSize(horizontal: false, vertical: true)
+            Text(verbatim: MessageFormatting.preview(item.expected)).fixedSize(horizontal: false, vertical: true)
         }
     }
 

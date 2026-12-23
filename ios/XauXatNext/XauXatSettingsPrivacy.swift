@@ -27,7 +27,7 @@ struct XauSettingsPrivacy: View {
                 }
                 .accessibilityIdentifier("xauxat.settings.archive")
                 XauGroupArchiveSetting(groups: directory.groups)
-                if XauShareInbox.isConfigured, directory.access != nil {
+                if !profile.isAlternate, XauShareInbox.isConfigured, directory.access != nil {
                     NavigationLink { XauShareSettings(shares: directory.shares) } label: {
                         XauXatSettingsRow(palette: palette, symbol: "square.and.arrow.down",
                                           title: "Partilha de outras apps")
@@ -54,6 +54,7 @@ private struct XauSettingsLock: View {
     @State private var unavailable = false
     @State private var modeChange: XauBiometricChange.Mode?
     @State private var changingPIN = false
+    @State private var creatingAlternate = false
     @EnvironmentObject private var profile: XauProfile
     @Environment(\.colorScheme) private var scheme
     private var palette: XauXatPalette { XauXatPalette(scheme) }
@@ -73,13 +74,33 @@ private struct XauSettingsLock: View {
             XauXatSettingsSection {
                 lockOption("Permitir partilha com o bloqueio da aplicação ativo")
             } header: { Text("Partilhar de outras aplicações") }
-            XauXatSettingsSection {
-                Button("Configurar PIN alternativo") { unavailable = true }
-                    .buttonStyle(XauXatSettingsActionStyle())
-            } header: { Text("Ambiente alternativo") }
-            XauXatSettingsSection {
-                lockOption("Ativar PIN de coação")
-            } header: { Text("PIN de coação") }
+            if !profile.isAlternate {
+                XauXatSettingsSection {
+                    if profile.hasAlternate {
+                        Label("PIN de disfarce configurado", systemImage: "checkmark")
+                            .xauXatSettingsField()
+                    } else {
+                        Button("Configurar PIN de disfarce") {
+                            creatingAlternate = true
+                            changingPIN = true
+                        }
+                        .buttonStyle(XauXatSettingsActionStyle())
+                        .disabled(profile.busy || !profile.canCreateAlternate)
+                        .accessibilityIdentifier("appLock.alternate.setup")
+                    }
+                } header: { Text("Ambiente alternativo") } footer: {
+                    if profile.biometricsEnabled {
+                        Text("Escolhe o modo PIN antes de criares o perfil de disfarce.")
+                    } else if !profile.hasAlternate && PersonalVault.Plan.current != .plus {
+                        Text("O ambiente alternativo faz parte do XauXat Plus.")
+                    } else {
+                        Text("O PIN de disfarce abre um perfil separado. A biometria fica desativada. As notificações e a partilha de outras apps continuam associadas ao perfil principal.")
+                    }
+                }
+                XauXatSettingsSection {
+                    lockOption("Ativar PIN de coação")
+                } header: { Text("PIN de coação") }
+            }
         }
         .navigationBarHidden(false)
         .navigationTitle("Bloqueio da aplicação")
@@ -88,7 +109,7 @@ private struct XauSettingsLock: View {
         }
         .sheet(isPresented: $changingPIN) {
             if let owner = profile.slotID {
-                XauChangePIN(profile: profile, owner: owner)
+                XauChangePIN(profile: profile, owner: owner, alternate: creatingAlternate)
             }
         }
         .xauUnavailable($unavailable)
@@ -122,13 +143,19 @@ private struct XauSettingsLock: View {
             }
             .buttonStyle(XauXatSettingsActionStyle())
             .accessibilityIdentifier("appLock.mode")
+            .disabled(profile.hasAlternate)
             XauXatSettingsDivider()
             lockChoice("Bloquear após", value: "Imediatamente")
-            XauXatSettingsDivider()
-            Button("Alterar PIN") { changingPIN = true }
+            if !profile.isAlternate {
+                XauXatSettingsDivider()
+                Button("Alterar PIN") {
+                    creatingAlternate = false
+                    changingPIN = true
+                }
                 .buttonStyle(XauXatSettingsActionStyle())
                 .disabled(profile.busy || profile.slotID == nil)
                 .accessibilityIdentifier("xauxat.settings.changeAppPIN")
+            }
         } footer: {
             if profile.biometricsEnabled {
                 Text("Podes usar a biometria ou o PIN da aplicação ao regressar do segundo plano.")
