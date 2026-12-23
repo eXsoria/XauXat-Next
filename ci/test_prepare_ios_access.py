@@ -213,12 +213,23 @@ class PushPackaging(unittest.TestCase):
                 env = {push.GROUP: group}
                 if notifications:
                     env[push.SERVER] = uri
+                else:
+                    servers = [{"urls": ["turns:relay.example.test:443?transport=tcp"],
+                                "username": "sample", "credential": "fixture-only"}]
+                    source_file = root.resolve() / "calls.json"
+                    source_file.write_text(json.dumps(servers * 2))
+                    env[push.CALL_INPUT] = str(source_file)
+                    with self.assertRaises(ValueError):
+                        push.configuration(env)
+                    source_file.write_text(json.dumps(servers))
                 rights = {}
 
                 def build(args, *, check, env):
                     self.assertTrue(check)
                     self.assertNotIn(push.GROUP, env)
                     self.assertNotIn(push.SERVER, env)
+                    self.assertNotIn(push.CALL_INPUT, env)
+                    self.assertFalse(any("calls.json" in arg or "fixture-only" in arg for arg in args))
                     self.assertTrue(all(group not in arg for arg in args))
                     cfg = dict(arg.split("=", 1) for arg in args if "=" in arg)
                     for bundle, info, ent in ((app, push.PLIST, push.RIGHTS),
@@ -231,6 +242,11 @@ class PushPackaging(unittest.TestCase):
                     push.archive(root, ["xcodebuild", "CODE_SIGNING_ALLOWED=YES", "archive"], env)
                     self.assertEqual(rights[str(share)], {push.GROUP_RIGHT: [group]})
                     self.assertEqual("aps-environment" in rights[str(app)], notifications)
+                    plist = plistlib.loads((app / "Info.plist").read_bytes())
+                    if notifications:
+                        self.assertNotIn(push.CALL_KEY, plist)
+                    else:
+                        self.assertEqual(json.loads(base64.b64decode(plist[push.CALL_KEY])), servers)
                     template = plistlib.loads(push.SHARE_TEMPLATE.read_bytes())
                     self.assertEqual(plistlib.loads((share / "Info.plist").read_bytes()),
                                      {**template, push.GROUP_KEY: group})
