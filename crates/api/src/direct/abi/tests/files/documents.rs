@@ -5,6 +5,36 @@ use std::{ffi::c_void, io::Read};
 const JOB: &str = "59319eed-7b98-42de-9a64-46c8f2afdf58";
 const SIZE: usize = 8 * 1024 * 1024 + 75;
 
+// Interrupt the final GET without deleting any replica. The retry must
+// request a damaged second block again, but skip a valid first block.
+struct Download<'a, 'b> {
+    broker: &'a mut Broker<'b>,
+    gets: Vec<u8>,
+    interrupt: bool,
+}
+
+impl attachment::Transfer for Download<'_, '_> {
+    fn reserve(&mut self, _: &Operator, _: Spec) -> Result<Reservation> {
+        unreachable!()
+    }
+    fn put(&mut self, _: &Router, _: &Reservation, _: &[u8]) -> Result<()> {
+        unreachable!()
+    }
+    fn delete(&mut self, _: &Router, _: &Credential<Sender>) -> Result<()> {
+        unreachable!()
+    }
+    fn get(&mut self, r: &Router, key: &Credential<Recipient>, spec: Spec) -> Result<Secret> {
+        self.gets.push(key.id()[0]);
+        if self.interrupt && self.gets.len() == 3 {
+            return Err(NETWORK);
+        }
+        self.broker.get(r, key, spec)
+    }
+    fn ack(&mut self, r: &Router, key: &Credential<Recipient>) -> Result<()> {
+        self.broker.ack(r, key)
+    }
+}
+
 unsafe extern "C" fn count(context: *mut c_void, bytes: *mut u8, n: usize) -> i64 {
     if n > 256 * 1024
         || n == 0
@@ -102,16 +132,43 @@ fn large_document_authenticates_before_export_and_reopens_without_network() {
     );
     assert!(output.is_empty() && cache(&b).is_none() && net.chunks.len() == 3);
     net.corrupt = false;
-    receiver
+    let mut trial = Download {
+        broker: &mut net,
+        gets: Vec::new(),
+        interrupt: true,
+    };
+    assert_eq!(
+        receiver.open_document(false, id, &mut output, &mut trial, &Default::default()),
+        Err(NETWORK)
+    );
+    assert_eq!(trial.gets, [1, 2, 3]);
+    assert!(output.is_empty() && trial.broker.chunks.len() == 3);
+    let partial = cache(&b).unwrap();
+    assert_eq!(partial.extension().unwrap(), "resume");
+    assert!(!partial.with_extension("v1").exists());
+    drop(receiver);
+    assert_eq!(xau_v3_close(k), 0);
+    // Simulate a torn second record. No external path, data or credentials.
+    let broken = fs::OpenOptions::new().write(true).open(&partial).unwrap();
+    broken
+        .set_len(broken.metadata().unwrap().len() - 1)
+        .unwrap();
+    drop(broken);
+    let k = b.open(2, &config);
+    trial.interrupt = false;
+    trial.gets.clear();
+    client(k)
+        .unwrap()
         .open_document(
             false,
             id,
             &mut std::io::sink(),
-            &mut net,
+            &mut trial,
             &Default::default(),
         )
         .unwrap();
-    assert!(cache(&b).is_some() && net.chunks.is_empty());
+    assert_eq!(trial.gets, [2, 3]);
+    assert!(!partial.exists() && partial.with_extension("v1").is_file() && net.chunks.is_empty());
     assert_eq!(xau_v3_close(k), 0);
     let k = b.open(2, &config);
     begin(k);
