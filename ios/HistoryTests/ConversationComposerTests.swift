@@ -42,7 +42,7 @@ final class ConversationComposerTests: XCTestCase {
     private let paragraphs = String(repeating: "Olá 👋\nLinha seguinte\n\n", count: 15)
 
     @MainActor
-    func testEditingShowsContextWithAnEmptyOrLongReplacement() {
+    func testEditingShowsContextWithAnEmptyOrLongReplacement() async {
         if #available(iOS 16, *) {
             let size = CGSize(width: 320, height: 550)
             for draft in ["", paragraphs] {

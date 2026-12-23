@@ -78,7 +78,7 @@ final class ConversationEditTests: XCTestCase {
     }
 
     func testTruncatedVersionsRetainEditIndicatorWithoutInventingPriorText() throws {
-        for previous in [[], ["Última versão guardada"]] {
+        for previous: [String] in [[], ["Última versão guardada"]] {
             let raw: [String: Any] = [
                 "id": id.base64EncodedString(), "state": 0, "text": "Atual",
                 "previous": previous, "edited": true, "previous_truncated": true
@@ -91,5 +91,26 @@ final class ConversationEditTests: XCTestCase {
             XCTAssertTrue(row.previousTruncated)
             XCTAssertEqual(row.previous, previous)
         }
+    }
+
+    func testOpeningTheSameRowAgainCreatesAnIndependentComposer() throws {
+        let row = message()
+        var first = try XCTUnwrap(ConversationEdit(row, now: now))
+        first.text = "Alteração temporária"
+        let next = try XCTUnwrap(ConversationEdit(row, now: now))
+        XCTAssertNotEqual(first.session, next.session)
+        XCTAssertEqual(first.target, next.target)
+        XCTAssertEqual(next.text, row.text)
+        XCTAssertFalse(next.canSubmit)
+    }
+
+    func testReceiptWhileEditingDoesNotReplaceTheWorkingText() throws {
+        var edit = try XCTUnwrap(ConversationEdit(message(.accepted), now: now))
+        edit.text = "Texto em edição"
+        var row = message(.delivered)
+        row.editPending = true
+        XCTAssertNil(edit.submit(in: [row], now: now))
+        row.editPending = false
+        XCTAssertEqual(edit.submit(in: [row], now: now)?["text"], "Texto em edição")
     }
 }

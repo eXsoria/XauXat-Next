@@ -3,7 +3,7 @@ import SwiftUI
 
 struct MessageActionSet {
     typealias RowID = XauHistory.Message.RowID
-    let edit: (RowID) -> Void
+    let edit: ((RowID) -> Void)?
     let information: (RowID) -> Void
 }
 

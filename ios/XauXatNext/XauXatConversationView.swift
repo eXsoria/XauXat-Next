@@ -72,7 +72,9 @@ struct XauXatConversationView: View {
                         }
                     }
                     .id(ObjectIdentifier(chat))
-                    .environment(\.messageActions, MessageActionSet(edit: editMessage, information: showInformation))
+                    .environment(\.messageActions, MessageActionSet(
+                        edit: chat.canBeginEditing ? editMessage : nil, information: showInformation
+                    ))
                     composer
                 }
                 .background(ConversationWallpaper(scheme: scheme))
@@ -227,13 +229,13 @@ struct XauXatConversationView: View {
     }
 
     private func editMessage(_ id: XauHistory.Message.RowID) {
-        guard live != nil, chat.beginEditing(id) else { return }
+        guard presented, live != nil, chat.beginEditing(id) else { return }
         if searching { clearSearch() }
         composing = true
     }
 
     private func showInformation(_ id: XauHistory.Message.RowID) {
-        guard live?.rows.contains(where: { $0.rowID == id }) == true else { return }
+        guard presented, live?.rows.contains(where: { $0.rowID == id }) == true else { return }
         dismissKeyboard()
         messageInfo = MessageSelection(conversation: chat.subscriptionID, row: id)
     }
@@ -253,6 +255,9 @@ struct XauXatConversationView: View {
                                        submit: { submit(session: session) }, unavailable: notImplemented,
                                        original: chat.messageEdit?.original,
                                        cancelEdit: { if let session { chat.cancelEdit(session: session) } })
+            // Replace the editor as well as its binding. Undo and marked
+            // text must not cross from an edit to the restored draft.
+            .id(session)
             .disabled(chat.messageEdit?.saving == true)
     }
 
@@ -447,8 +452,8 @@ struct ChatBubbleStyle: ViewModifier {
     var editable = false
 
     private var editAction: (() -> Void)? {
-        guard editable, let rowID, let actions else { return nil }
-        return { actions.edit(rowID) }
+        guard editable, let rowID, let edit = actions?.edit else { return nil }
+        return { edit(rowID) }
     }
 
     private var information: () -> Void {

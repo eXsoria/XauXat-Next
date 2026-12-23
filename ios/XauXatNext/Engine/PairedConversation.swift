@@ -166,9 +166,13 @@ final class PairedConversation: NSObject, ObservableObject {
         stage == .ready && snapshot?.phase == .active && !busy && (messageEdit?.canSubmit ?? input.canSubmit)
     }
 
+    var canBeginEditing: Bool {
+        stage == .ready && snapshot?.phase == .active && !busy && !input.saving &&
+        !hasRejectedDraft && messageEdit == nil
+    }
+
     func beginEditing(_ id: XauHistory.Message.RowID) -> Bool {
-        guard id.outgoing, foreground, stage == .ready, !busy, !input.saving,
-              !hasRejectedDraft, messageEdit == nil, let snapshot, snapshot.phase == .active,
+        guard id.outgoing, foreground, canBeginEditing, let snapshot,
               let row = snapshot.rows.first(where: { $0.rowID == id }),
               let editing = ConversationEdit(row) else { return false }
         messageEdit = editing
