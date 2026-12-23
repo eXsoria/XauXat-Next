@@ -26,7 +26,9 @@ mod erase_tests;
 #[cfg(any(feature = "direct", test))]
 mod forward;
 mod groups;
+mod invite_policy;
 pub use groups::{GroupConsent, GroupInvitation, GroupOffer, InvitationStatus};
+pub(crate) use invite_policy::{InviteAccess, InvitePolicy};
 mod live;
 mod local;
 mod names;
@@ -714,7 +716,7 @@ impl Thread {
     }
 
     pub fn enqueue(&mut self, text: &str) -> Result<MessageId> {
-        self.run(true, |s, l| {
+        self.write_message(|s, l| {
             let id = chat::enqueue(l, text).map_err(|e| match e {
                 chat::ChatError::Storage(delivery::Error::Full) => Failure::Full,
                 _ => Failure::Invalid,
@@ -836,6 +838,7 @@ impl Thread {
         let scope = self.identity();
         self.transaction(true, |stored, l| {
             let named = stored.named_for_groups();
+            let allow_calls = stored.invite_policy.calls();
             let s = stored.active()?;
             if s.seen.contains(&hash) || s.reactions.seen(&hash) {
                 return Ok(false);
@@ -861,7 +864,8 @@ impl Thread {
             match incoming.content {
                 agent::Content::Call(packet) => {
                     let event = packet.0.event;
-                    if !s.groups.claimed(event)
+                    if allow_calls
+                        && !s.groups.claimed(event)
                         && !s.cleared.received(event)
                         && !l.incoming()?.contains(&event)
                         && !s.profiles.contains(&event)

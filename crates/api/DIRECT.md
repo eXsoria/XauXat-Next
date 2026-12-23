@@ -2,6 +2,12 @@
 
 A opção Cargo `direct` liga a ABI v3 ao ficheiro de conversa, às filas SMP v4 e ao transporte TLS do motor. O cabeçalho está em [XauChat.h](../../lab/mobile/XauChat.h). A integração com a plataforma é uma fronteira de confiança. Nunca fornecer um diretório de operadores recebido de um contacto.
 
+## Permissões do convite pessoal
+
+Os pedidos `invite_code`, `invite_signed` e `join` aceitam `invite_access` com `both`, `messages` ou `calls`. A ausência conserva as duas permissões como nas ligações anteriores. A aplicação valida a assinatura e obtém a aprovação local antes de entregar ao motor a escolha do convite. O campo opcional `invite_access` na captura mantém a restrição após a confirmação e a reabertura. O formato cifrado com o campo `P3` exige um leitor com este suporte.
+
+A escolha só de mensagens impede iniciar e receber chamadas. A escolha só de chamadas impede enviar mensagens, anexos, reações e convites de grupo a partir desta ligação. As preferências do contacto podem restringir mais. Estes limites locais seguem [o envio da 370](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/apps/ios/Shared/Model/SimpleXAPI.swift#L1111-L1125). Um cliente externo pode ignorar o envelope e enviar conteúdo. O Next conserva o histórico recebido e os controlos de manutenção da ligação.
+
 ## Notificações por conta
 
 Só o catálogo de grupos inicializado com `group_root` e `local_owner` pode receber o objeto opcional `ntf` com `onion`, `pin` e `port`. A configuração não inicia o registo. O endereço tem de ser onion e a ligação exige o Tor da sessão. O [cliente NTF](../transport/NTF.md) usa a credencial do notificador para a subscrição. A credencial do destinatário fica na conversa.
@@ -32,6 +38,7 @@ O pedido `ntf_notice` recebe os textos `nonce` e `message` de `notificationData`
 | --- | --- | --- |
 | invite | expires_at opcional | Cria a fila local e persiste o convite |
 | invite_code | expires_at opcional | Cria a fila com a mesma oferta híbrida num link curto de uma utilização. Durante `inviting` a captura mantém `link` vazio e devolve o material confidencial em `protected_link` apenas para a aplicação o assinar e cifrar com o código antes da partilha. Nunca o mostrar, copiar, imprimir ou publicar diretamente. Se a proteção falhar, cancelar o convite. |
+| invite_signed | expires_at e invite_access opcionais | Cria uma fila com oferta curta. O campo `signed_link` é o material privado a assinar no envelope XauXat v3, com os mesmos prazo e permissões da captura. O campo `link` fica vazio. |
 | join | link, name e os campos opcionais image, sharing e expires_at | Cria a fila de resposta, guarda o remetente e a primeira confirmação |
 | request_contact | link, name e os campos opcionais image, sharing e expires_at | Prepara o pedido para um endereço pessoal autorizado e guarda o convite privado de retorno |
 | confirm_contact | | Após aceitar a resposta ao pedido, protege a fila privada de resposta e prepara a confirmação com o perfil já escolhido |

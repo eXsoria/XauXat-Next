@@ -4,9 +4,9 @@ use crate::{
     contact::{
         KnownRouter, Router, SharedPhoto,
         durable::{
-            ContactSelection, DeleteSelection, Failure, HistorySelection, JoinRequest, Phase,
-            RetentionChoice, RetentionSelection, RouteCommit, RouteKind, Thread,
-            invitation_expired,
+            ContactSelection, DeleteSelection, Failure, HistorySelection, InviteAccess,
+            InvitePolicy, JoinRequest, Phase, RetentionChoice, RetentionSelection, RouteCommit,
+            RouteKind, Thread, invitation_expired,
         },
     },
     delivery::{State, files::Scope},
@@ -56,8 +56,8 @@ type Secret = Zeroizing<Vec<u8>>;
 
 enum Creation<'a> {
     Invite,
-    CodeInvite,
-    Join(&'a str, &'a str, SharedPhoto<'a>),
+    ShortInvite(InvitePolicy),
+    Join(&'a str, &'a str, SharedPhoto<'a>, InviteAccess),
     Contact(&'a str, &'a str, SharedPhoto<'a>),
 }
 
@@ -610,7 +610,7 @@ impl Client {
         }
         let known = self.known();
         let mut resolved = None;
-        let sender = if let Creation::Join(link, name, _) = creation {
+        let sender = if let Creation::Join(link, name, _, _) = creation {
             crate::contact::checked_name(name).map_err(|_| INVALID)?;
             let (f, claimed) = match invitation::parse(link, &known).map_err(|_| INVALID)? {
                 Invitation::Full(f) => (f, None),
@@ -656,7 +656,7 @@ impl Client {
             return Err(REJECTED);
         }
         let local = &self.ops[0];
-        let (recipient, code) = if matches!(creation, Creation::CodeInvite) {
+        let (recipient, code) = if matches!(creation, Creation::ShortInvite(_)) {
             let (offer, public) = crate::private_session::Offer::create().map_err(|_| INVALID)?;
             let (rcv, short) = self
                 .worker()
@@ -694,7 +694,7 @@ impl Client {
                 photo,
                 expires_at,
             ),
-            Creation::Join(link, name, photo) => {
+            Creation::Join(link, name, photo, access) => {
                 let commit = Thread::prepare_join(
                     JoinRequest {
                         link: resolved.as_ref().map_or(link, |s| s.as_str()),
@@ -705,13 +705,14 @@ impl Client {
                     &cred,
                     photo,
                     expires_at,
+                    access,
                 )
                 .map_err(store)?;
                 self.live()?;
                 before_join()?;
                 commit(&self.folder, self.scope(), self.cipher())
             }
-            Creation::CodeInvite => {
+            Creation::ShortInvite(policy) => {
                 let (offer, short) = code.ok_or(INVALID)?;
                 let ready = crate::contact::Invite::for_code(offer, short, &q, &known)
                     .map_err(|_| INVALID)?;
@@ -722,6 +723,7 @@ impl Client {
                     ready,
                     &cred,
                     expires_at,
+                    policy,
                 )
             }
             Creation::Invite => Thread::invite_until(
@@ -751,7 +753,7 @@ impl Client {
         let _send = self.send.lock().map_err(|_| REOPEN)?;
         let mut resume = None;
         let stage = self.with_selection(|t, tokens| {
-            let (phase, _, _, _, expires_at, _) = t.snapshot_profile().map_err(store)?;
+            let (phase, _, _, _, expires_at, ..) = t.snapshot_profile().map_err(store)?;
             if matches!(phase, Phase::Cancelled { .. } | Phase::Blocked { .. }) {
                 return if confirm.is_none() {
                     Ok(None)
@@ -1129,7 +1131,8 @@ impl Client {
                     Err(std::sync::TryLockError::Poisoned(_)) => return Err(REOPEN),
                 }
             }
-            let (phase, confirmation_pending, image, profile_private, expires_at, details) = state;
+            let (phase, confirmation_pending, image, profile_private, expires_at, details, policy) =
+                state;
             let contact_deleted = matches!(
                 phase,
                 Phase::Cancelled {
@@ -1258,7 +1261,15 @@ impl Client {
                 "confirmation_pending": confirmation_pending,
             });
             if protected {
-                view["protected_link"] = link.into();
+                let field = if policy.signed_only {
+                    "signed_link"
+                } else {
+                    "protected_link"
+                };
+                view[field] = link.into();
+            }
+            if policy.access != InviteAccess::Both {
+                view["invite_access"] = serde_json::json!(policy.access);
             }
             if let Some(pending) = revocation_pending {
                 view["revocation_pending"] = pending.into();

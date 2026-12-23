@@ -313,6 +313,9 @@ mod mobile {
         pub(crate) fn invite_call(&mut self) -> Result<()> {
             let owner = self.call_owner.ok_or(Failure::Stale)?;
             self.transaction(true, |stored, _| {
+                if !stored.invite_policy.calls() {
+                    return Err(Failure::Rejected);
+                }
                 if stored.confirmation.is_some() {
                     return Err(Failure::Stale);
                 }
