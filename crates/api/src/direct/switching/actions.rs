@@ -12,7 +12,7 @@ impl Client {
             .ok_or(REJECTED)
     }
 
-    fn selection(&self, data: &Credentials) -> Result<Selection> {
+    pub(in crate::direct) fn selection(&self, data: &Credentials) -> Result<Selection> {
         let inbox = data.inbox()?;
         let peer = data.sender.as_ref().ok_or(REJECTED)?;
         if !inbox.belongs_to(&self.operator(data.local)?.r)
@@ -48,8 +48,10 @@ impl Client {
     ) -> Result<()> {
         let selection = self.selection(data)?;
         let state = &data.changes.receiving;
-        let can_switch =
-            ready && matches!(state, Receiving::Idle) && self.replacement(data).is_ok();
+        let can_switch = ready
+            && data.changes.recovery.healthy()
+            && matches!(state, Receiving::Idle)
+            && self.replacement(data).is_ok();
         let can_abort = state.can_abort();
         view["switch_state"] = state.phase().into();
         view["can_switch"] = can_switch.into();
@@ -110,7 +112,9 @@ impl Client {
         let _send = self.send.lock().map_err(|_| REOPEN)?;
         let (selected, pin) = self.with_selection(|t, tokens| {
             let (selected, data) = self.selected(t, tokens, expected)?;
-            if !matches!(data.changes.receiving, Receiving::Idle) {
+            if !matches!(data.changes.receiving, Receiving::Idle)
+                || !data.changes.recovery.healthy()
+            {
                 return Err(REJECTED);
             }
             t.check_change_capacity().map_err(store)?;
@@ -138,9 +142,13 @@ impl Client {
                 pin,
                 recipient: queue.export().map_err(|_| INVALID)?,
             });
-            let result = t.update_route(data.change(Some(proposal))?);
-            if result == Err(Failure::Full) {
-                // A receipt may have filled the last slot during NEW.
+            let result = if data.changes.recovery.healthy() {
+                t.update_route(data.change(Some(proposal))?)
+            } else {
+                Err(Failure::Rejected)
+            };
+            if matches!(result, Err(Failure::Full | Failure::Rejected)) {
+                // A receipt or a subscription failure may race NEW.
                 // No proposal was published. Keep only a retryable DEL.
                 let fresh = Recipient::restore(&queue.export().map_err(|_| INVALID)?)
                     .map_err(|_| INVALID)?;

@@ -250,8 +250,19 @@ final class XauGroupChallenge: XauLockAuthority, Identifiable {
     var lockUnavailable: Bool { !current(request) }
     func staysOpen(after previous: ConversationLock.Request) -> Bool { previous.id != request.id }
 
+    var linkedArchivePIN: Bool { request.scope.archive && original.archiveStamp?.method == .appPIN }
+
+    var protectionAction: XauProtectionAction {
+        switch purpose {
+        case .lock(let room): .lock(creating: original.locks[room] == nil)
+        case .archive(_, let hidden): .archive(hiding: hidden)
+        case .configure: .configureArchive(existing: original.archiveStamp != nil)
+        case .browse, .open: .open
+        }
+    }
+
     func current(_ request: ConversationLock.Request) -> Bool {
-        guard self.request == request, !Task.isCancelled,
+        guard self.request == request, !Task.isCancelled, protectionAction.allowed(by: .current),
               UIApplication.shared.applicationState == .active, UIApplication.shared.isProtectedDataAvailable,
               profile?.slotID == original.owner, profile?.name != nil,
               let groups, groups.owner == original.owner, let latest = groups.privacy,

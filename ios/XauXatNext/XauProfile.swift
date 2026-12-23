@@ -1688,6 +1688,11 @@ extension XauProfile {
     /// access to the list or to any other conversation.
     func authenticateArchive(pin: String, hiding target: ConversationArchive.Entry?,
                              current: @MainActor () -> Bool) async -> ArchiveAccess {
+        await authenticateArchive(pin: pin, hidingSelection: target.map { [$0] }, current: current)
+    }
+
+    func authenticateArchive(pin: String, hidingSelection targets: [ConversationArchive.Entry]?,
+                             current: @MainActor () -> Bool) async -> ArchiveAccess {
         let failed = ArchiveAccess.failure(ProfileIssue.storage.message)
         guard let owner = slotID, name != nil, !busy, current(), !Task.isCancelled,
               let scope = settingsSession?.scope else { return failed }
@@ -1701,8 +1706,8 @@ extension XauProfile {
                   (session.user.archive ?? ConversationArchive()) == archive,
                   current(), !Task.isCancelled else { return failed }
             pinStatus = .ready
-            if let target {
-                guard let next = archive.changing(target, archived: true) else { return failed }
+            if let targets {
+                guard let next = archive.archiving(targets) else { return failed }
                 _ = try await store.changeArchive(session, to: next)
                 guard start == generation else { return failed }
                 archive = next

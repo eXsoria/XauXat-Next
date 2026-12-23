@@ -38,7 +38,9 @@ impl GroupInvitation {
         self.preview.as_ref().is_some_and(|p| {
             p.classic
                 && !p.vault
-                && p.group_size == Some(1)
+                && p.group_size.is_some_and(|n| {
+                    (1..xauxat_domain::group::MAX_MESH_MEMBERS).contains(&(n as usize))
+                })
                 && p.host_role == Role::Owner
                 && matches!(p.role, Role::Member | Role::Observer)
         })
