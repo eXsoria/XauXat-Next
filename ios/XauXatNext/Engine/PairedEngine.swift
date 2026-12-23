@@ -98,11 +98,20 @@ struct PairedSnapshot: Sendable {
     let link: String
     private(set) var rows: [XauHistory.Message]
     private(set) var clearToken: String?
+    private(set) var deleteToken: String?
+    let chatDeleted: Bool
+
+    func listedInChats(locked: Bool) -> Bool {
+        // A locked contact is absent from Contacts. Keep its only unlock
+        // destination even if a lock was set after removing the chat.
+        !chatDeleted || locked
+    }
 
     func withoutMessages() -> Self {
         var result = self
         result.rows = []
         result.clearToken = nil
+        result.deleteToken = nil
         return result
     }
 
@@ -143,6 +152,8 @@ struct PairedSnapshot: Sendable {
         let confirmation_pending: Bool?
         let revocation_pending: Bool?
         let clear_token: String?
+        let delete_token: String?
+        let chat_deleted: Bool?
         let name: String
         let image: ContactPhoto.Field?
         let link: String
@@ -151,12 +162,21 @@ struct PairedSnapshot: Sendable {
 
     init(data: Data, reusing photo: ContactPhoto? = nil) throws {
         let raw = try JSONDecoder().decode(Wire.self, from: data)
-        if let token = raw.clear_token {
-            guard raw.phase.hasHistory, !raw.rows.isEmpty, token.utf8.count == 44,
+        func validated(_ token: String?) throws -> String? {
+            guard let token else { return nil }
+            guard token.utf8.count == 44,
                   let bytes = Data(base64Encoded: token), bytes.count == 32,
                   bytes.base64EncodedString() == token else { throw PairedFailure.invalid }
-            clearToken = token
+            return token
         }
+        chatDeleted = raw.chat_deleted == true
+        guard raw.clear_token == nil || (raw.phase.hasHistory && !raw.rows.isEmpty),
+              raw.delete_token == nil || (raw.phase == .active && !chatDeleted && raw.clear_token != raw.delete_token),
+              !chatDeleted || (raw.phase == .active && raw.rows.isEmpty) else {
+            throw PairedFailure.invalid
+        }
+        clearToken = try validated(raw.clear_token)
+        deleteToken = try validated(raw.delete_token)
         guard raw.rows.count <= 512,
               raw.revocation_pending == nil || (!raw.phase.runsWorkers && raw.confirmation_pending != true),
               raw.phase != .blocked || (raw.revocation_pending != nil && raw.confirmation_pending == false),

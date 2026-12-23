@@ -27,6 +27,12 @@ Esta ação apaga as mensagens, incluindo as que ainda não foram enviadas, só 
 
 Para validar, abrir uma conversa com mensagens, escrever um rascunho e confirmar a limpeza na ficha. Verificar que o rascunho ainda existe, que o outro cliente continua com as suas mensagens e que a mensagem seguinte aparece uma só vez. Repetir com uma nova mensagem recebida antes da confirmação do PIN. A seleção antiga deve ser recusada.
 
+## Apagar uma conversa na lista
+
+Em Conversas, deslizar para «Apagar» ou escolher «Mais → Apagar conversa». Para um contacto ativo, o histórico é removido neste dispositivo e a conversa sai da lista. O contacto continua em Contactos e mantém a mesma ligação. Uma mensagem nova volta a colocar a conversa na lista. Uma conversa recém-criada e ainda sem mensagens continua visível.
+
+Esta ação distingue-se de «Limpar conversa» na ficha. As duas opções têm confirmações independentes e exigem o PIN da aplicação. Para retirar uma conversa trancada da lista, remover primeiro a sua proteção. A eliminação integral do contacto é uma ação distinta.
+
 ## Verificação
 
 Os [testes](HistoryTests/ConversationLockTests.swift) cobrem o isolamento dos âmbitos e dos destinos, a ocultação de versões anteriores das mensagens, o cancelamento, a substituição do trinco, o arquivo independente e a persistência das tentativas. Os testes do Keychain usam contas de ensaio aleatórias.
