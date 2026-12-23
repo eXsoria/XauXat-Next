@@ -6,6 +6,30 @@ import CryptoKit
 @testable import XauXatNext
 
 final class VaultNotesTests: XCTestCase {
+    func testBulkClearBindsNamesRevisionsAndRemainingSelectionToOneOwner() throws {
+        let owner = UUID()
+        let first = PersonalVault.Header(id: UUID(), title: "Teste", method: .app)
+        let second = PersonalVault.Header(id: UUID(), title: first.title, method: .separate)
+        let headers = [first, second]
+        let ids = Set(headers.map(\.id))
+        let selection = try XCTUnwrap(PersonalVault.Selection(owner: owner, headers: headers, selected: ids))
+        XCTAssertEqual(selection.targets, headers)
+        XCTAssertTrue(selection.warning.contains("«Teste»"))
+        XCTAssertNil(PersonalVault.Selection(owner: owner, headers: [first, first], selected: [first.id]))
+        XCTAssertNil(PersonalVault.Selection(owner: owner, headers: headers, selected: [UUID()]))
+        XCTAssertNil(PersonalVault.Selection(owner: owner, headers: headers, selected: []))
+        XCTAssertTrue(selection.current(owner: owner, headers: headers, selected: ids, completed: 0))
+        XCTAssertFalse(selection.current(owner: UUID(), headers: headers, selected: ids, completed: 0))
+        XCTAssertFalse(selection.current(owner: owner, headers: headers, selected: nil, completed: 0))
+        XCTAssertFalse(selection.current(owner: owner, headers: headers, selected: ids, completed: 1))
+        XCTAssertTrue(selection.current(owner: owner, headers: headers, selected: [second.id], completed: 1))
+        let updated = try second.changing(.renewPIN, among: headers)
+        XCTAssertFalse(selection.current(owner: owner, headers: [first, updated], selected: [second.id], completed: 1))
+        let retry = try XCTUnwrap(PersonalVault.Selection(owner: owner, headers: headers, selected: [second.id]))
+        XCTAssertNotEqual(selection.id, retry.id)
+        XCTAssertEqual(retry.targets, [second])
+    }
+
     func testLockChoiceKeepsVaultIdentityAndRejectsStaleOrSharedChanges() throws {
         let original = PersonalVault.Header(id: UUID(), title: "Teste", tint: .blue, method: .app)
         let other = PersonalVault.Header(id: UUID(), title: "Teste", method: .separate)
@@ -216,9 +240,23 @@ final class VaultNotesTests: XCTestCase {
             _ = try await resumed.mutate(opened, .delete(opened.document.notes))
             XCTFail("Cleared after the selection changed")
         } catch PersonalVault.Failure.stale {}
-        let cleared = try await resumed.mutate(latest, .delete(latest.document.notes))
+        let batch = try XCTUnwrap(PersonalVault.Selection(owner: owner, headers: [changed, other.header],
+                                                         selected: [vault, second]))
+        let approved = try await resumed.authorizeClear(access, selection: batch, header: changed,
+                                                       authority: nil, pin: nextPIN)
+        do {
+            try await resumed.clear(access, selection: batch, authorized: [approved], at: 0)
+            XCTFail("Missing the other vault's consent")
+        } catch PersonalVault.Failure.stale {}
+        let authorized = try await resumed.authorizeClear(access, selection: batch, header: other.header,
+                                                         authority: grant, pin: nil)
+        let before = try await resumed.readFile(latest, note: file)
+        XCTAssertEqual(before, payload)
+        try await resumed.clear(access, selection: batch, authorized: [approved, authorized], at: 0)
+        try await resumed.clear(access, selection: batch, authorized: [approved, authorized], at: 1)
         XCTAssertFalse(FileManager.default.fileExists(atPath: path.path))
-        XCTAssertEqual(cleared.header, changed)
+        let after = try await resumed.headers(access)
+        XCTAssertEqual(after, [changed, other.header])
         do {
             _ = try await resumed.readFile(latest, note: file)
             XCTFail("Read a file after clearing")

@@ -228,6 +228,27 @@ struct GroupDecline {
 #[serde(deny_unknown_fields)]
 struct Enqueue {
     text: String,
+    #[serde(default, deserialize_with = "read_preview")]
+    preview: Option<crate::chat::LinkPreview>,
+}
+
+fn read_preview<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<Option<crate::chat::LinkPreview>, D::Error> {
+    struct Card;
+    impl<'de> serde::de::Visitor<'de> for Card {
+        type Value = crate::chat::LinkPreview;
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("named preview fields")
+        }
+        fn visit_map<A: serde::de::MapAccess<'de>>(
+            self,
+            fields: A,
+        ) -> std::result::Result<Self::Value, A::Error> {
+            Self::Value::deserialize(serde::de::value::MapAccessDeserializer::new(fields))
+        }
+    }
+    d.deserialize_map(Card).map(Some)
 }
 
 #[derive(Deserialize)]
@@ -237,6 +258,8 @@ struct Reply {
     direction: Direction,
     expected: String,
     text: String,
+    #[serde(default, deserialize_with = "read_preview")]
+    preview: Option<crate::chat::LinkPreview>,
 }
 
 pub(super) fn read_reply<'de, D: serde::Deserializer<'de>>(
@@ -782,12 +805,21 @@ pub unsafe extern "C" fn xau_v3_call(
                 t.set_local_alias(&request.expected, &request.alias)
                     .map_err(store)
             })?,
-            Operation::Enqueue(Enqueue { text }) => {
-                c.db(|t| t.enqueue(&text).map(|_| ()).map_err(store))?
-            }
-            Operation::LiveStart(Enqueue { text }) => {
-                c.db(|t| t.live_start(&text).map(|_| ()).map_err(store))?
-            }
+            Operation::Enqueue(Enqueue { text, preview }) => c.db(|t| {
+                match preview {
+                    Some(card) => t.enqueue_link(&text, card),
+                    None => t.enqueue(&text),
+                }
+                .map(|_| ())
+                .map_err(store)
+            })?,
+            Operation::LiveStart(Enqueue {
+                preview: Some(_), ..
+            }) => return Err(INVALID),
+            Operation::LiveStart(Enqueue {
+                text,
+                preview: None,
+            }) => c.db(|t| t.live_start(&text).map(|_| ()).map_err(store))?,
             Operation::LiveUpdate(Edit { id, expected, text }) => {
                 let id = target_id(id)?;
                 c.db(|t| t.live_update(id, &expected, &text, false).map_err(store))?
@@ -836,11 +868,12 @@ pub unsafe extern "C" fn xau_v3_call(
                 direction,
                 expected,
                 text,
+                preview,
             }) => {
                 let id = target_id(id)?;
                 let outgoing = matches!(direction, Direction::Sent);
                 c.db(|t| {
-                    t.reply(id, outgoing, &expected, &text)
+                    t.reply_with_preview(id, outgoing, &expected, &text, preview)
                         .map(|_| ())
                         .map_err(store)
                 })?;

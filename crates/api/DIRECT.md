@@ -326,6 +326,39 @@ Executar uma tarefa de receção e outra de envio. Escoar após join, confirm, e
 
 Se houver desconexão ou recusa durante a abertura da rota, o motor pode tentar o intermediário seguinte com a credencial desse servidor. A revogação ou substituição da rota Tor cancela a seleção. A passagem a outro intermediário termina antes de SKEY e SEND. Não há repetição automática desses comandos durante a seleção.
 
+## Prévia de uma ligação numa conversa direta · #61
+
+Depois de o autor aprovar a prévia, `enqueue` e `reply` aceitam um objeto
+`preview`. Uma resposta mantém também os campos habituais `id`, `direction`
+e `expected`. Omitir o objeto para enviar só o texto.
+
+```json
+{"op":"enqueue","text":"Olha aqui https://example.org/noticias","preview":{"uri":"https://example.org/noticias","title":"Notícias","description":"Um resumo."}}
+```
+
+O motor exige uma única ligação HTTPS no texto, como palavra completa,
+igual a `uri`. Aceita um nome de domínio público em ASCII, sem credenciais,
+porta, parâmetros, fragmento ou codificação com percentagens. Exclui
+convites, endereços de serviço SimpleX e mensagens com trechos secretos ou
+protegidas por código. Os limites em UTF-8 são 2048 bytes para `uri`, 256
+para `title` e 1024 para `description`. O título é obrigatório e a descrição
+pode estar vazia. Continuam a aplicar-se os limites da mensagem completa.
+Uma prévia inválida ou desatualizada impede o envio até o autor a corrigir
+ou remover. Não anexar prévias a mensagens temporárias ou em direto.
+
+O formato de [ligação da 370](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/src/Simplex/Chat/Protocol.hs#L873-L878)
+usa `x.msg.new` com `content.type=link`. O envio inclui `preview.image`
+como cadeia vazia. Na receção ignoram-se imagens e dados multimédia,
+preservando o texto mesmo quando os metadados são incompatíveis. O motor
+nunca consulta a página. O cliente apresenta os dados recebidos como
+informação do remetente e pede consentimento antes de consultar o site.
+
+Apenas a linha original apresenta `rows[].preview`, com os três campos
+acima. O registo cifrado guarda o cartão por direção e ID na extensão
+opcional `Q2`, a seguir às referências `Q1`. Reabrir ou repetir o envio
+reutiliza a mesma mensagem. Editar ou apagar a linha elimina o cartão.
+A citação e o reencaminhamento usam apenas o texto.
+
 ## Escrever em direto
 
 Na [370](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/apps/ios/Shared/Views/Chat/ComposeMessage/ComposeView.swift#L2057-L2111), quem escreve ativa este modo de forma explícita. Antes do primeiro texto a enviar, a aplicação mantém apenas uma indicação local. Cancelar nessa altura dispensa qualquer pedido ao motor. Manter o rascunho normal separado. O modo em direto está disponível entre contactos ativos, para texto simples. Exclui notas, anexos, respostas, reencaminhamentos, mensagens com prazo e conteúdo protegido por código.
