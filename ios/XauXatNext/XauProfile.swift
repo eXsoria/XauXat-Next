@@ -358,7 +358,16 @@ extension XauProfile {
     }
 
     func verifyOwner(_ pin: String, for request: ConversationLock.Request) async throws -> ConversationOwner {
-        guard !busy, slotID == request.scope.owner, name != nil, !Task.isCancelled else {
+        let session = try await authenticateOwner(pin, owner: request.scope.owner)
+        return ConversationOwner(request: request, key: session.key, salt: session.salt)
+    }
+
+    func verifyDeletionPIN(_ pin: String, owner: UUID) async throws {
+        _ = try await authenticateOwner(pin, owner: owner)
+    }
+
+    private func authenticateOwner(_ pin: String, owner: UUID) async throws -> Session {
+        guard !busy, slotID == owner, name != nil, !Task.isCancelled else {
             throw ConversationLock.Issue.unavailable
         }
         let start = generation
@@ -370,7 +379,7 @@ extension XauProfile {
                 throw ConversationLock.Issue.unavailable
             }
             pinStatus = .ready
-            return ConversationOwner(request: request, key: session.key, salt: session.salt)
+            return session
         } catch {
             if start == generation, case let ProfileIssue.denied(status) = error {
                 pinStatus = status

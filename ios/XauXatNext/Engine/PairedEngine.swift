@@ -97,10 +97,12 @@ struct PairedSnapshot: Sendable {
     let photo: ContactPhoto?
     let link: String
     private(set) var rows: [XauHistory.Message]
+    private(set) var clearToken: String?
 
     func withoutMessages() -> Self {
         var result = self
         result.rows = []
+        result.clearToken = nil
         return result
     }
 
@@ -140,6 +142,7 @@ struct PairedSnapshot: Sendable {
         let phase: Phase
         let confirmation_pending: Bool?
         let revocation_pending: Bool?
+        let clear_token: String?
         let name: String
         let image: ContactPhoto.Field?
         let link: String
@@ -148,6 +151,12 @@ struct PairedSnapshot: Sendable {
 
     init(data: Data, reusing photo: ContactPhoto? = nil) throws {
         let raw = try JSONDecoder().decode(Wire.self, from: data)
+        if let token = raw.clear_token {
+            guard raw.phase.hasHistory, !raw.rows.isEmpty, token.utf8.count == 44,
+                  let bytes = Data(base64Encoded: token), bytes.count == 32,
+                  bytes.base64EncodedString() == token else { throw PairedFailure.invalid }
+            clearToken = token
+        }
         guard raw.rows.count <= 512,
               raw.revocation_pending == nil || (!raw.phase.runsWorkers && raw.confirmation_pending != true),
               raw.phase != .blocked || (raw.revocation_pending != nil && raw.confirmation_pending == false),

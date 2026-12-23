@@ -215,7 +215,11 @@ struct XauConversationDetails: View {
                     )
                 }
             }
-            row("Limpar conversa", "gobackward", destructive: true)
+            ClearConversationButton(chat: chat, bookmark: bookmark) {
+                Label("Limpar conversa", systemImage: "gobackward")
+                    .foregroundColor(palette.danger)
+            }
+            .accessibilityIdentifier("people.clear")
             row("Apagar contacto", "person.badge.minus", destructive: true)
         }
     }
