@@ -2,7 +2,7 @@ import Foundation
 
 extension XauHistory.Message {
     var canReply: Bool {
-        (state == .received || acceptedOriginal) && !editPending && !Self.protectedContent(text)
+        (state == .received || acceptedOriginal) && !markedDeleted && !editPending && !Self.protectedContent(text)
     }
 
     static func creationTime(_ seconds: UInt64?) -> Date? {
@@ -28,7 +28,7 @@ struct ConversationQuote: Sendable {
         guard let bytes = Data(base64Encoded: reference.id), bytes.count == 16,
               let version = reference.version, (0...16).contains(version),
               let row = earlier[Row.RowID(outgoing: reference.outgoing, bytes: bytes)],
-              version <= row.previous.count else {
+              !row.markedDeleted, version <= row.previous.count else {
             target = nil
             displayText = "Mensagem indisponível"
             return
@@ -46,8 +46,8 @@ struct ConversationQuote: Sendable {
 extension ConversationBookmark {
     func openQuote(from source: Row.RowID, target: Row.RowID, in rows: [Row]) -> Bool {
         guard let index = rows.firstIndex(where: { $0.rowID == source }),
-              rows[index].quote?.target == target,
-              rows[..<index].contains(where: { $0.rowID == target }) else { return false }
+              !rows[index].markedDeleted, rows[index].quote?.target == target,
+              rows[..<index].contains(where: { $0.rowID == target && !$0.markedDeleted }) else { return false }
         record(target, atEnd: false, covered: false)
         return true
     }
@@ -88,8 +88,8 @@ struct ConversationContext {
 
     // Drop references to erased messages, keeping the separate draft intact.
     mutating func reconcile(in rows: [Row]) {
-        if let reply, !rows.contains(where: { $0.rowID == reply.target }) { self.reply = nil }
-        if let edit, !rows.contains(where: { $0.rowID == edit.target }) { self.edit = nil }
+        if let reply, !rows.contains(where: { $0.rowID == reply.target && !$0.markedDeleted }) { self.reply = nil }
+        if let edit, !rows.contains(where: { $0.rowID == edit.target && !$0.markedDeleted }) { self.edit = nil }
     }
 
     func command(text: String, session: UUID?, rows: [Row]) -> [String: String]? {

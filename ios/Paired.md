@@ -93,7 +93,17 @@ O Next envia ao motor o comando local `erase` com o identificador, a direção e
 
 Para validar P04 e P05 (#19), testar a eliminação durante uma pesquisa e com uma resposta em preparação. Verificar que o texto do rascunho continua disponível, a citação desaparece do editor e uma resposta existente apresenta **Mensagem indisponível**. Confirmar que as mensagens por ler continuam certas após trancar e reabrir. Repetir com uma mensagem local por enviar, outra já recebida pela outra pessoa e uma mensagem alterada enquanto o diálogo está aberto. A operação não remove cópias já partilhadas fora da app.
 
-A marcação para todos, disponível na referência em mensagens enviadas elegíveis, mantém a indicação de função por implementar. A seleção de várias mensagens é tratada separadamente. Os testes [ConversationErasureTests](HistoryTests/ConversationErasureTests.swift) e [ConversationReadMarkerTests](HistoryTests/ConversationReadMarkerTests.swift) cobrem o modelo e a reabertura. A interação com o diálogo e o transporte entre aparelhos requerem validação própria.
+A seleção de várias mensagens é tratada separadamente. Os testes [ConversationErasureTests](HistoryTests/ConversationErasureTests.swift) e [ConversationReadMarkerTests](HistoryTests/ConversationReadMarkerTests.swift) cobrem o modelo e a reabertura. A interação com o diálogo e o transporte entre aparelhos requerem validação própria.
+
+## Marcar como eliminada para todos
+
+Escolher **Apagar** e **Marcar como eliminada para todos** nas primeiras 24 horas após criar uma mensagem. A opção aplica-se a mensagens enviadas e já aceites pelo servidor, sem edição ou reação pendente. O Next verifica novamente o texto, o estado e o prazo ao confirmar. A operação `retract` prepara o pedido localmente e agenda o envio por Tor. **A enviar marcação…** indica que o pedido está pendente. **Marcada como eliminada** descreve o estado local. A outra pessoa pode conservar uma cópia e, consoante o cliente, consultar a mensagem marcada.
+
+Manter premida uma mensagem marcada e escolher **Revelar** para ver o texto dessa versão na própria bolha. A leitura `reveal` devolve até 16 384 bytes de texto UTF-8. O texto fica oculto ao escolher **Ocultar**, ao sair da conversa, ao abrir a pesquisa ou outra vista, ou ao trancar a app. Uma resposta atrasada não volta a abrir a bolha. A operação recusa conteúdo protegido.
+
+Para validar P04 e P05 (#19), testar a marcação recebida com uma resposta em preparação, uma pesquisa ou o histórico de versões aberto. Confirmar que a marca impede respostas, edições, reações e exportações, que a pesquisa deixa de encontrar o texto e que a lista, as citações e a informação da mensagem não o mostram, mesmo durante a revelação. Trancar e voltar a abrir a app. Confirmar que o texto volta a estar oculto.
+
+Repetir sem rede com uma mensagem enviada elegível e confirmar o estado pendente até o servidor aceitar o pedido. A opção **Eliminar para mim** fica disponível quando já não há marcação nem reação pendente. Nesse caso a app usa `erase_marked` só neste dispositivo. Conferir os contadores após reabertura. Ver [ConversationRetractionTests](HistoryTests/ConversationRetractionTests.swift) para a verificação do modelo. Faltam os ensaios em aparelhos e o suporte da opção de eliminação definitiva por acordo entre os contactos.
 
 ## Vários contactos
 

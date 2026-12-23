@@ -26,7 +26,7 @@ struct ConversationExport {
     }
 
     private static func value(in row: Row, part: Part) -> String? {
-        guard !Row.protectedContent(row.text) else { return nil }
+        guard !row.markedDeleted, !Row.protectedContent(row.text) else { return nil }
         let value: String
         switch part {
         case .text: value = row.text
@@ -48,7 +48,7 @@ struct ConversationExport {
         if let quoted {
             guard rows[index].quote?.target == quoted,
                   let target = rows[..<index].first(where: { $0.rowID == quoted }),
-                  !Row.protectedContent(target.text),
+                  !target.markedDeleted, !Row.protectedContent(target.text),
                   target.text.utf8.elementsEqual(value.utf8) ||
                     target.previous.contains(where: { $0.utf8.elementsEqual(value.utf8) }) else { return nil }
         }

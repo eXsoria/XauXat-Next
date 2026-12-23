@@ -49,6 +49,8 @@ Em 23 de dezembro de 2026, os menus **Partilhar** e **Copiar** passaram a seguir
 
 Em 23 de dezembro de 2026, a confirmação **Eliminar mensagem?** e **Eliminar para mim** passou a seguir o [diálogo na 0.0.1](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/apps/ios/Shared/Views/Chat/ChatView.swift#L2345-L2360) (Evgeny Poberezkin, copyright © 2022 SimpleX Chat. All rights reserved.) e o [catálogo português](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/apps/ios/pt.lproj/Localizable.strings) dos tradutores do SimpleX Chat e do XauXat. Mantém-se a [AGPLv3 de origem](LICENSE.reference). A implementação do Next utiliza SwiftUI, CryptoKit, Keychain e a operação local do motor Next.
 
+Em 23 de dezembro de 2026, a marcação nas conversas individuais passou a seguir o [menu de ChatView](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/apps/ios/Shared/Views/Chat/ChatView.swift#L2539-L2550) (Evgeny Poberezkin) e a [bolha de MarkedDeletedItemView](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/apps/ios/Shared/Views/Chat/ChatItem/MarkedDeletedItemView.swift) (JRoberts) da 0.0.1. Copyright © 2022 SimpleX Chat. All rights reserved. Mantém-se a [AGPLv3 de origem](LICENSE.reference). A implementação do Next utiliza SwiftUI, CryptoKit e o seu motor para validar a mensagem, ocultar as prévias e limitar a revelação à bolha visível.
+
 ## Outras revisões da interface
 
 O [trabalho de integração ecf631b](https://github.com/eXsoria/XauXat-Next/tree/ecf631b33a845dc096e02b3702c7c918b10a4ea4/ios) inclui outras adaptações de 21 de dezembro de 2026. Confirmar quais entram na revisão de cada build.

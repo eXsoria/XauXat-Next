@@ -85,7 +85,13 @@ struct XauXatConversationView: View {
                     }
                     .accessibilityIdentifier("message.erase.local")
                     if request.selection.canMarkForEveryone() {
-                        Button("Marcar como eliminada para todos", role: .destructive, action: notImplemented)
+                        Button("Marcar como eliminada para todos", role: .destructive) {
+                            Task { @MainActor in
+                                guard presented, live != nil else { return }
+                                await chat.retract(request.selection, in: request.bookmark)
+                            }
+                        }
+                        .accessibilityIdentifier("message.erase.mark")
                     }
                     Button("Cancelar", role: .cancel) {}
                 }
@@ -260,11 +266,17 @@ struct XauXatConversationView: View {
                 await chat.react(change, in: bookmark)
             }
         }
+        func reveal(_ id: XauHistory.Message.RowID) async -> String? {
+            guard reading, chat.bookmark === bookmark else { return nil }
+            let value = await chat.reveal(id, in: bookmark)
+            return reading && chat.bookmark === bookmark ? value : nil
+        }
         return MessageActionSet(
             reply: canSelect ? replyTo : nil,
             edit: canSelect ? editMessage : nil, information: showInformation,
             react: canSelect ? react : nil,
             erase: canSelect ? erase : nil,
+            reveal: reading && !chat.busy ? reveal : nil,
             reactionContact: {
                 XauReactionContact(chat: chat, bookmark: bookmark) {
                     guard presented, live != nil, chat.bookmark === bookmark, messageInfo == nil else { return }
@@ -552,7 +564,15 @@ private struct ConversationTimeline: View {
         }
     }
 
-    private func bubble(_ message: XauHistory.Message) -> some View {
+    @ViewBuilder private func bubble(_ message: XauHistory.Message) -> some View {
+        if message.markedDeleted {
+            XauMarkedMessage(row: message, unavailable: unavailable)
+        } else {
+            ordinaryBubble(message)
+        }
+    }
+
+    private func ordinaryBubble(_ message: XauHistory.Message) -> some View {
         let id = message.rowID
         return VStack(alignment: .leading, spacing: 5) {
             if let quote = message.quote {
@@ -636,6 +656,7 @@ struct ChatBubbleStyle: ViewModifier {
     var selection: ConversationReactions.Selection?
     var export: ConversationExport?
     var erasure: ConversationErasure?
+    var marked: XauMarkedMessage.Action?
 
     private var eraseAction: (() -> Void)? {
         guard let erasure, let erase = actions?.erase else { return nil }
@@ -673,9 +694,25 @@ struct ChatBubbleStyle: ViewModifier {
                         .offset(x: outgoing ? 5 : -5)
                 }
                 .contextMenu {
-                    XauMessageActions(outgoing: outgoing, unavailable: unavailable, reply: replyAction,
-                                      edit: editAction, information: information, export: export,
-                                      selection: selection, react: actions?.react, erase: eraseAction)
+                    if let marked {
+                        Button(action: marked.toggle) {
+                            if marked.open {
+                                Label("Ocultar", systemImage: "eye.slash")
+                            } else {
+                                Label("Revelar", systemImage: "eye")
+                            }
+                        }
+                        .disabled(!marked.enabled)
+                        .accessibilityIdentifier("message.reveal")
+                        Button(action: information) { Label("Informação", systemImage: "info.circle") }
+                        Button(role: .destructive) { eraseAction?() } label: { Label("Apagar", systemImage: "trash") }
+                            .disabled(eraseAction == nil)
+                            .accessibilityIdentifier("message.erase")
+                    } else {
+                        XauMessageActions(outgoing: outgoing, unavailable: unavailable, reply: replyAction,
+                                          edit: editAction, information: information, export: export,
+                                          selection: selection, react: actions?.react, erase: eraseAction)
+                    }
                 }
                 .accessibilityElement(children: .combine)
                 .accessibilityIdentifier("message.bubble")
