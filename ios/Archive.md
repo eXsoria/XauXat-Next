@@ -8,9 +8,11 @@ O Next usa a mesma verificação e espera entre tentativas da abertura da aplica
 
 ## Grupos
 
+Na beta o acesso Plus está incluído. A criação do PIN de arquivo, uma nova ocultação e um novo trinco exigem o respetivo acesso quando a ação é autorizada. Se o plano mudar, podes continuar a abrir, mostrar, destrancar e alterar o PIN de arquivo já configurado. Esta regra aplica-se também ao arquivo e aos trincos das conversas diretas.
+
 Em **Grupos**, deslizar para a esquerda, manter premida uma linha ou abrir o menu da conversa. **Arquivar** retira o grupo da lista, da pesquisa e dos contadores. A receção continua pelo Tor. Na primeira utilização, escolher entre o PIN da aplicação e um PIN próprio de seis dígitos para o arquivo deste perfil. **Definições → Privacidade e segurança → PIN dos grupos arquivados** permite alterar o método após confirmar o anterior.
 
-Para consultar o arquivo, tocar no botão de arquivo ao lado da pesquisa de grupos. Tanto o PIN da aplicação como o PIN próprio são introduzidos exclusivamente no formulário protegido. A pesquisa só filtra nomes. Três erros bloqueiam o acesso durante uma hora. Para devolver um grupo à lista, escolher **Mostrar** e autenticar novamente.
+Para consultar o arquivo, tocar no botão de arquivo ao lado da pesquisa de grupos. Tanto o PIN da aplicação como o PIN próprio são introduzidos exclusivamente no formulário protegido. A pesquisa só filtra nomes. Três erros bloqueiam o acesso durante uma hora. Sair pelo botão **Fechar**, sair da conversa protegida, trocar de separador ou interromper a aplicação invalida o acesso temporário. Para devolver um grupo à lista, escolher **Mostrar** e autenticar novamente.
 
 **Trancar** protege um grupo individual com o PIN da aplicação ou outro PIN próprio. O nome continua pesquisável e a linha mostra o indicador local de mensagens por ler. A prévia passa a **Conversa trancada** e o contador do separador exclui o grupo. Para abrir a conversa trancada ou remover a proteção é necessário o respetivo PIN. Um PIN próprio esquecido não é recuperável. Mostrar um grupo arquivado mantém o trinco. Sair da conversa ou interromper a aplicação encerra o acesso protegido.
 

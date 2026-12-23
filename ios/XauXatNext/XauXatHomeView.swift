@@ -68,9 +68,17 @@ private struct XauXatHomeView: View {
     @State private var route: NewChatRoute?
     private var palette: XauXatPalette { XauXatPalette(colorScheme) }
 
+    private var selectedTab: Binding<XauXatTab> {
+        Binding(get: { tab }, set: { next in
+            // TabView can retain the page and its navigation stack on iOS 26.
+            if tab == .groups && next != .groups { directory.groups.endProtectedAccess() }
+            tab = next
+        })
+    }
+
     var body: some View {
         NavigationView {
-            XauXatBottomNavigation(palette: palette, selection: $tab,
+            XauXatBottomNavigation(palette: palette, selection: selectedTab,
                                     unreadCounts: (phase == .active ? directory.unreadCount : 0,
                                                    phase == .active && directory.groups.owner == profile.slotID
                                                    ? directory.groups.unreadCount : 0)) { page in

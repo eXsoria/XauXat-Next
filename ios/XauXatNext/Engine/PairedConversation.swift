@@ -386,7 +386,7 @@ final class PairedConversation: NSObject, ObservableObject {
               account == profileSource?.slotID, stage == .ready, snapshot?.phase.hasHistory == true, !isArchived,
               foreground, !Task.isCancelled else { return false }
         switch request.action {
-        case .setup: return !isConversationLocked
+        case .setup: return !isConversationLocked && XauProtectionAction.lock(creating: true).allowed(by: .current)
         case .open: return isConversationLocked && protection.route == nil
         case .remove: return isConversationLocked
         }
