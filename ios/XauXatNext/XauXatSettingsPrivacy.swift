@@ -5,9 +5,9 @@ import SwiftUI
 
 struct XauSettingsPrivacy: View {
     let name: String
-    @EnvironmentObject private var profile: XauProfile
     @Environment(\.colorScheme) private var scheme
     @State private var unavailable = false
+    @EnvironmentObject private var profile: XauProfile
     private var palette: XauXatPalette { XauXatPalette(scheme) }
 
     var body: some View {

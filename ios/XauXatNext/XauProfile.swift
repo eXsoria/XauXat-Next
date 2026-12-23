@@ -170,7 +170,9 @@ final class XauProfile: ObservableObject {
             }
         }
     }
+}
 
+extension XauProfile {
     private func finishRequest() {
         request?.cancel()
         request = nil
