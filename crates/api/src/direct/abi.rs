@@ -53,6 +53,7 @@ pub unsafe extern "C" fn xau_v3_new(
         let candidate = Client {
             folder,
             group_root: directory.group_root,
+            group_inboxes: Mutex::default(),
             key,
             scope,
             local_owner: directory.local_owner,
@@ -385,7 +386,8 @@ pub unsafe extern "C" fn xau_v3_call(
             Ok(bytes.len() as i64)
         };
         if c.group_root {
-            return c.call_group(bytes)?.map_or(Ok(0), view);
+            let (status, payload) = c.call_group(bytes)?;
+            return payload.map_or(Ok(status), view);
         }
         let op = serde_json::from_slice(bytes).map_err(|_| INVALID)?;
         match op {

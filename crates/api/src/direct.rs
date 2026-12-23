@@ -363,6 +363,7 @@ enum HistoryAction {
 struct Client {
     folder: PathBuf,
     group_root: bool,
+    group_inboxes: Mutex<groups::Inboxes>,
     key: Zeroizing<[u8; 32]>,
     scope: [u8; 48],
     local_owner: Option<[u8; 16]>,
@@ -1012,6 +1013,7 @@ fn legacy_short_alias_requires_the_reviewed_onion_pin_and_port() {
     .to_string();
     let reopen = || Client {
         group_root: false,
+        group_inboxes: Mutex::default(),
         folder: PathBuf::new(),
         key: Zeroizing::new([1; 32]),
         scope: [2; 48],
