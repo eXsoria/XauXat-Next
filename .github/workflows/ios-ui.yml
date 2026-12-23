@@ -26,7 +26,9 @@ jobs:
           "$RUNNER_TEMP/demo"
 
   iphone:
-    runs-on: macos-26
+    runs-on: macos-15-intel
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -74,7 +76,7 @@ jobs:
           devices = json.load(sys.stdin)["devices"]
           options = [(tuple(map(int, key.split("iOS-")[1].split("-"))), d["udid"])
                      for key, rows in devices.items() if ".iOS-" in key
-                     for d in rows if d["name"].startswith("iPhone")]
+                     for d in rows if d["name"] == "iPhone 16" and key.endswith(".iOS-18-5")]
           print(max(options)[1])')
           xcrun simctl bootstatus "$phone" -b
           xcrun simctl install "$phone" "$RUNNER_TEMP/DerivedData/Build/Products/Debug-iphonesimulator/XauXatNext.app"
