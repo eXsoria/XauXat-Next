@@ -17,19 +17,31 @@ impl Outbox {
         let events = self.0.len() + extra;
         let slots = self.0.iter().map(|event| event.peers.len()).sum::<usize>() + peers;
         let bytes = self.0.iter().map(|event| event.body.len()).sum::<usize>() + body;
-        if events > MAX_EVENTS || slots > MAX_SLOTS || bytes > delivery::MAX_DIRECTION_BYTES {
+        // A full history of accepted posts must not prevent the owner
+        // from closing a room. Reserve space for one terminal control only.
+        let terminal = self
+            .0
+            .last()
+            .is_some_and(|e| matches!(e.kind, Kind::Departure(_)));
+        let reserve = usize::from(terminal);
+        if events > MAX_EVENTS + reserve
+            || slots > MAX_SLOTS + reserve * (MAX_MESH_MEMBERS - 1)
+            || bytes > delivery::MAX_DIRECTION_BYTES
+        {
             return Err(Failure::Full);
         }
         Ok(2 + events * 40 + slots * 33 + bytes)
     }
 
     pub(super) fn put(&self, out: &mut Vec<u8>) -> Result<()> {
-        put_count(out, self.0.len(), MAX_EVENTS)?;
+        put_count(out, self.0.len(), MAX_EVENTS + 1)?;
         for event in &self.0 {
             out.extend(event.id.0);
             match event.kind {
                 Kind::Post { selected } => out.push(if selected { 5 } else { 0 }),
                 Kind::Introduction(None) => out.push(6),
+                Kind::Departure(Departure::Leave) => out.push(8),
+                Kind::Departure(Departure::Close) => out.push(9),
                 Kind::Introduction(Some(about)) => {
                     out.push(7);
                     out.extend(about.0);
@@ -94,7 +106,7 @@ impl Reader<'_> {
         let mut events: Vec<Event> = Vec::new();
         let mut slots = MAX_SLOTS;
         let mut bytes = delivery::MAX_DIRECTION_BYTES;
-        for _ in 0..self.count(MAX_EVENTS)? {
+        for index in 0..self.count(MAX_EVENTS + usize::from(publishing))? {
             let id = MessageId(self.take()?);
             if encode_id(id).is_err() || !ids.insert(id.0) {
                 return Err(Failure::Invalid);
@@ -111,6 +123,8 @@ impl Reader<'_> {
                 5 if publishing => Kind::Post { selected: true },
                 6 if publishing => Kind::Introduction(None),
                 7 if publishing => Kind::Introduction(Some(MemberId(self.take()?))),
+                8 if publishing => Kind::Departure(Departure::Leave),
+                9 if publishing => Kind::Departure(Departure::Close),
                 4 if publishing => Kind::Profile(MessageId(self.take()?)),
                 2 => Kind::Edit(MessageId(self.take()?)),
                 3 => Kind::Delete(MessageId(self.take()?)),
@@ -134,6 +148,11 @@ impl Reader<'_> {
             };
             let body = Zeroizing::new(self.bytes(MAX_BODY.min(bytes))?.to_vec());
             bytes -= body.len();
+            if matches!(kind, Kind::Departure(_)) {
+                slots = MAX_MESH_MEMBERS - 1;
+            } else if index == MAX_EVENTS {
+                return Err(Failure::Invalid);
+            }
             let count = self.count(slots.min(MAX_MEMBERS))?;
             slots -= count;
             let mut peers = BTreeMap::new();
@@ -175,6 +194,14 @@ impl Reader<'_> {
             };
             if let Kind::Introduction(about) = event.kind {
                 introductions::validate_event(group, &event, about)?;
+            }
+            if let Kind::Departure(action) = event.kind {
+                departure::validate_event(group, &event, action, &events)?;
+            } else if events
+                .last()
+                .is_some_and(|e| matches!(e.kind, Kind::Departure(_)))
+            {
+                return Err(Failure::Invalid);
             }
             if let Kind::Role {
                 target, assigned, ..
@@ -251,7 +278,7 @@ fn check_posts(events: &[Event], rows: &[Record]) -> Result<()> {
                     item.deleted = true;
                 }
             }
-            Kind::Role { .. } | Kind::Profile(_) | Kind::Introduction(_) => {}
+            Kind::Role { .. } | Kind::Profile(_) | Kind::Introduction(_) | Kind::Departure(_) => {}
         }
     }
     if local.next().is_some() {

@@ -83,6 +83,34 @@ fn accept_text(
 }
 
 #[test]
+fn departure_waits_for_every_member_before_closing_and_resumes_only_unsent_slots() {
+    let (own, left, right) = (Folder::new(), Folder::new(), Folder::new());
+    let mut a = named(&own);
+    let mut b = left.create(LOCAL);
+    let mut c = right.create(THIRD);
+    let rb = connect(&mut a, &mut b, LOCAL, 1);
+    assert!(a.overview().unwrap().departure.is_none());
+    let rc = connect(&mut a, &mut c, THIRD, 21);
+    let selected = a.overview().unwrap().departure.unwrap();
+    a.request_departure(selected).unwrap();
+    assert!(a.enqueue_at("tarde", 2).is_err());
+    let tx = transfer(&mut a, LOCAL);
+    ok(&mut a, &tx);
+    deliver(&mut b, HOST, &rb, &tx, 46).unwrap();
+    assert!(b.roster().unwrap().deleted());
+    drop(a);
+    let mut a = own.open(HOST);
+    assert!(!a.roster().unwrap().deleted());
+    assert!(a.next_pending_member(None).unwrap() == Some(THIRD));
+    assert!(a.pending_queue_deletions().unwrap().is_empty());
+    let tx = transfer(&mut a, THIRD);
+    ok(&mut a, &tx);
+    deliver(&mut c, HOST, &rc, &tx, 47).unwrap();
+    assert!(c.roster().unwrap().deleted() && a.roster().unwrap().deleted());
+    assert!(a.pending_queue_deletions().unwrap() == [LOCAL, THIRD]);
+}
+
+#[test]
 fn three_clients_publish_once_per_managed_recipient_and_resume_the_exact_packet() {
     let (own, left, right) = (Folder::new(), Folder::new(), Folder::new());
     let mut a = named(&own);
