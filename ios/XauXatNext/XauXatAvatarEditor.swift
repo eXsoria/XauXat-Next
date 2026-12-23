@@ -9,12 +9,8 @@ struct XauXatAvatarEditor: View {
     let onCancel: () -> Void
     let onConfirm: (UIImage) -> Void
 
-    @State private var scale: CGFloat = 1
-    @State private var lastScale: CGFloat = 1
-    @State private var offset: CGSize = .zero
-    @State private var lastOffset: CGSize = .zero
-
-    private let cropSize: CGFloat = 300
+    @State private var crop = XauAvatarCrop()
+    @State private var origin = XauAvatarCrop()
 
     var body: some View {
         VStack(spacing: 0) {
@@ -53,168 +49,90 @@ struct XauXatAvatarEditor: View {
             .background(Color.black)
 
             GeometryReader { geometry in
-                let baseScale = minimumScale
-
+                let diameter = XauAvatarCrop.diameter(in: geometry.size)
+                let size = crop.display(image.size, diameter: diameter)
                 ZStack {
                     Color.black
-
                     Image(uiImage: image)
                         .resizable()
-                        .frame(
-                            width: image.size.width * baseScale,
-                            height: image.size.height * baseScale
-                        )
-                        .scaleEffect(scale)
-                        .offset(offset)
-                        .contentShape(Rectangle())
-                        .gesture(dragGesture)
-                        .simultaneousGesture(magnificationGesture)
-
-                    avatarMask
+                        .frame(width: size.width, height: size.height)
+                        .offset(x: crop.offset.width * diameter, y: crop.offset.height * diameter)
+                    avatarMask(diameter)
                         .allowsHitTesting(false)
                 }
-                .frame(
-                    width: geometry.size.width,
-                    height: geometry.size.height
-                )
+                .frame(width: geometry.size.width, height: geometry.size.height)
                 .contentShape(Rectangle())
                 .clipped()
+                .gesture(dragGesture(diameter))
+                .simultaneousGesture(magnificationGesture)
+                .onTapGesture(count: 2, perform: reset)
+                .accessibilityElement(children: .ignore)
                 .accessibilityIdentifier("avatar.crop")
+                .accessibilityLabel("Enquadramento da fotografia")
+                .accessibilityValue(Text("\(Int((crop.zoom * 100).rounded())) por cento"))
+                .accessibilityHint("Ajusta a ampliação ou usa as ações para deslocar a fotografia.")
+                .accessibilityAdjustableAction { direction in
+                    switch direction {
+                    case .increment: crop.magnify(to: crop.zoom + 0.25, image: image.size)
+                    case .decrement: crop.magnify(to: crop.zoom - 0.25, image: image.size)
+                    @unknown default: return
+                    }
+                    origin = crop
+                }
+                .accessibilityAction(named: Text("Deslocar para a esquerda")) { move(-0.1, 0) }
+                .accessibilityAction(named: Text("Deslocar para a direita")) { move(0.1, 0) }
+                .accessibilityAction(named: Text("Deslocar para cima")) { move(0, -0.1) }
+                .accessibilityAction(named: Text("Deslocar para baixo")) { move(0, 0.1) }
+                .accessibilityAction(named: Text("Repor enquadramento")) { reset() }
             }
         }
         .background(Color.black.ignoresSafeArea())
         .preferredColorScheme(.dark)
     }
 
-    private var minimumScale: CGFloat {
-        max(
-            cropSize / image.size.width,
-            cropSize / image.size.height
-        )
-    }
-
-    private var displayedSize: CGSize {
-        CGSize(
-            width: image.size.width * minimumScale * scale,
-            height: image.size.height * minimumScale * scale
-        )
-    }
-
-    private var avatarMask: some View {
+    private func avatarMask(_ diameter: CGFloat) -> some View {
         ZStack {
             Color.black.opacity(0.58)
-
             Circle()
-                .frame(width: cropSize, height: cropSize)
+                .frame(width: diameter, height: diameter)
                 .blendMode(.destinationOut)
-
             Circle()
                 .stroke(Color.white.opacity(0.9), lineWidth: 1)
-                .frame(width: cropSize, height: cropSize)
+                .frame(width: diameter, height: diameter)
         }
         .compositingGroup()
     }
 
-    private var dragGesture: some Gesture {
+    private func reset() {
+        crop = XauAvatarCrop()
+        origin = crop
+    }
+
+    private func move(_ x: CGFloat, _ y: CGFloat) {
+        crop.pan(to: CGSize(width: crop.offset.width + x, height: crop.offset.height + y), image: image.size)
+        origin = crop
+    }
+
+    private func dragGesture(_ diameter: CGFloat) -> some Gesture {
         DragGesture()
             .onChanged { value in
-                offset = clampedOffset(
-                    CGSize(
-                        width: lastOffset.width + value.translation.width,
-                        height: lastOffset.height + value.translation.height
-                    )
-                )
+                crop.pan(to: CGSize(width: origin.offset.width + value.translation.width / diameter,
+                                    height: origin.offset.height + value.translation.height / diameter),
+                         image: image.size)
             }
-            .onEnded { _ in
-                offset = clampedOffset(offset)
-                lastOffset = offset
-            }
+            .onEnded { _ in origin = crop }
     }
 
     private var magnificationGesture: some Gesture {
         MagnificationGesture()
-            .onChanged { value in
-                scale = max(1, min(lastScale * value, 5))
-                offset = clampedOffset(offset)
-            }
-            .onEnded { _ in
-                scale = max(1, min(scale, 5))
-                lastScale = scale
-                offset = clampedOffset(offset)
-                lastOffset = offset
-            }
-    }
-
-    private func clampedOffset(_ proposed: CGSize) -> CGSize {
-        let size = displayedSize
-
-        let maxX = max(0, (size.width - cropSize) / 2)
-        let maxY = max(0, (size.height - cropSize) / 2)
-
-        return CGSize(
-            width: min(max(proposed.width, -maxX), maxX),
-            height: min(max(proposed.height, -maxY), maxY)
-        )
+            .onChanged { value in crop.magnify(to: origin.zoom * value, image: image.size) }
+            .onEnded { _ in origin = crop }
     }
 
     private func renderCrop() -> UIImage? {
-        let normalized = image
-
-        let base = max(
-            cropSize / normalized.size.width,
-            cropSize / normalized.size.height
-        )
-
-        let totalScale = base * scale
-
-        let visibleOriginX =
-            (normalized.size.width * totalScale - cropSize) / 2 - offset.width
-
-        let visibleOriginY =
-            (normalized.size.height * totalScale - cropSize) / 2 - offset.height
-
-        let cropRect = CGRect(
-            x: visibleOriginX / totalScale,
-            y: visibleOriginY / totalScale,
-            width: cropSize / totalScale,
-            height: cropSize / totalScale
-        )
-
-        guard let cgImage = normalized.cgImage else {
-            return nil
-        }
-
-        let pixelScaleX = CGFloat(cgImage.width) / normalized.size.width
-        let pixelScaleY = CGFloat(cgImage.height) / normalized.size.height
-
-        let pixelRect = CGRect(
-            x: cropRect.origin.x * pixelScaleX,
-            y: cropRect.origin.y * pixelScaleY,
-            width: cropRect.width * pixelScaleX,
-            height: cropRect.height * pixelScaleY
-        )
-        .integral
-        .intersection(
-            CGRect(
-                x: 0,
-                y: 0,
-                width: cgImage.width,
-                height: cgImage.height
-            )
-        )
-
-        guard
-            pixelRect.width > 0,
-            pixelRect.height > 0,
-            let cropped = cgImage.cropping(to: pixelRect)
-        else {
-            return nil
-        }
-
-        return UIImage(
-            cgImage: cropped,
-            scale: normalized.scale,
-            orientation: .up
-        )
+        guard let source = image.cgImage,
+              let selected = source.cropping(to: crop.pixels(in: CGSize(width: source.width, height: source.height)))
+        else { return nil }
+        return UIImage(cgImage: selected, scale: image.scale, orientation: .up)
     }
 }
