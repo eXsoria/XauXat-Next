@@ -8,21 +8,60 @@ final class ConversationClearTests: XCTestCase {
     private let view = NSObject()
     private let token = Data(repeating: 1, count: 32).base64EncodedString()
 
-    private func snapshot(_ token: String?, blocked: Bool = false, empty: Bool = false) throws -> PairedSnapshot {
+    private func snapshot(_ token: String?, blocked: Bool = false, empty: Bool = false,
+                          delete: String? = nil, hidden: Bool = false) throws -> PairedSnapshot {
         let row: [String: Any] = ["id": Data(repeating: 3, count: 16).base64EncodedString(),
                                   "state": 0, "text": "uma mensagem"]
         var wire: [String: Any] = ["phase": blocked ? "blocked" : "active", "link": "",
                                    "name": "Pessoa", "rows": empty ? [] : [row], "confirmation_pending": false]
         if blocked { wire["revocation_pending"] = true }
         if let token { wire["clear_token"] = token }
+        if let delete { wire["delete_token"] = delete }
+        if hidden { wire["chat_deleted"] = true }
         return try PairedSnapshot(data: JSONSerialization.data(withJSONObject: wire))
     }
 
     private func select(_ snapshot: PairedSnapshot, session: UUID? = nil, owner: UUID? = nil,
-                        view: NSObject? = nil, protection: ConversationProtection = .init()) -> ConversationClear? {
+                        view: NSObject? = nil, protection: ConversationProtection = .init(),
+                        purpose: ConversationClear.Purpose = .history) -> ConversationClear? {
         ConversationClear(scope: .init(owner: owner ?? self.owner, identity: identity),
                           session: session ?? self.session, bookmark: ObjectIdentifier(view ?? self.view),
-                          protection: protection, snapshot: snapshot)
+                          protection: protection, snapshot: snapshot, purpose: purpose)
+    }
+
+    func testListDeletionIsDifferentFromClearingLocalMessages() throws {
+        let removal = Data(repeating: 3, count: 32).base64EncodedString()
+        let current = try snapshot(token, delete: removal)
+        let chat = try XCTUnwrap(select(current, purpose: .chat))
+        let history = try XCTUnwrap(select(current))
+        XCTAssertEqual(chat.command(matching: select(current, purpose: .chat)),
+                       ["op": "delete_chat", "expected": removal])
+        XCTAssertNil(history.command(matching: chat))
+        XCTAssertNil(chat.command(matching: history))
+        XCTAssertNil(current.withoutMessages().deleteToken)
+        var protection = ConversationProtection(stamp: .init(id: UUID(), method: .appPIN))
+        protection.open(UUID(), snapshot: current)
+        XCTAssertNil(select(current, protection: protection, purpose: .chat))
+        XCTAssertNil(select(try snapshot(nil, blocked: true), purpose: .chat))
+        XCTAssertThrowsError(try snapshot(token, delete: token))
+        XCTAssertThrowsError(try snapshot(nil, blocked: true, delete: removal))
+        XCTAssertThrowsError(try snapshot(nil, delete: "incompleto"))
+    }
+
+    func testOnlyAnExplicitlyDeletedEmptyConversationLeavesTheChatList() throws {
+        let empty = try snapshot(nil, empty: true, delete: token)
+        XCTAssertTrue(empty.listedInChats(locked: false))
+        XCTAssertNotNil(select(empty, purpose: .chat))
+        XCTAssertNil(select(empty))
+        XCTAssertTrue(try snapshot(nil, empty: true).listedInChats(locked: false))
+        let removed = try snapshot(nil, empty: true, hidden: true)
+        XCTAssertFalse(removed.listedInChats(locked: false))
+        XCTAssertTrue(removed.listedInChats(locked: true))
+        XCTAssertEqual(removed.phase, .active)
+        XCTAssertNil(select(removed, purpose: .chat))
+        XCTAssertThrowsError(try snapshot(nil, empty: true, delete: token, hidden: true))
+        XCTAssertThrowsError(try snapshot(nil, hidden: true))
+        XCTAssertThrowsError(try snapshot(nil, blocked: true, empty: true, hidden: true))
     }
 
     func testOlderSnapshotsAndInFlightOperationsCannotBeCleared() throws {
