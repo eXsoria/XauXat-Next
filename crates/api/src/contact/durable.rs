@@ -3,6 +3,8 @@
 #[cfg(test)]
 mod edit_tests;
 mod pairing;
+#[cfg(test)]
+mod profile_tests;
 use super::{Contact, Reference, agent, checked_name};
 use crate::{
     chat,

@@ -92,3 +92,31 @@ impl PeerProfile {
         Ok(Self { name, image })
     }
 }
+
+#[test]
+fn inline_images_are_bounded_and_optional() {
+    for format in FORMATS {
+        let mut bytes = format.signature.to_vec();
+        bytes.resize(MAX_BYTES, 0);
+        let mut url = format.prefix.to_owned();
+        STANDARD.encode_string(&bytes, &mut url);
+        assert_eq!(ContactPhoto::parse(&url).unwrap().data_url(), url);
+        url.push_str("AAAA");
+        assert!(ContactPhoto::parse(&url).is_none());
+    }
+    for extra in [
+        "",
+        r#","image":null"#,
+        r#","image":"https://example.invalid/a.png""#,
+        r#","image":"data:image/svg+xml;base64,QQ==""#,
+        r#","image":"data:image/png;base64,??""#,
+        r#","image":"data:image/png;base64,/9j/""#,
+        r#","image":"data:image/jpg;base64,/9j/","image":42"#,
+        r#","image":{"url":"file:///private"}"#,
+    ] {
+        let raw = RawValue::from_string(format!(r#"{{"displayName":"A"{extra}}}"#)).unwrap();
+        let p = PeerProfile::read(&raw).unwrap();
+        assert_eq!(p.name, "A");
+        assert!(p.image.is_none());
+    }
+}

@@ -31,6 +31,14 @@ Usar `contact::durable::Thread` para persistir o convite, a sessão e até 2048 
 
 Nunca restaurar uma cópia antiga da sessão. Excluir a pasta de backups. Faltam o acesso móvel e os ensaios em rede.
 
+## Fotografia recebida · P01 e P04
+
+O motor lê a fotografia da apresentação inicial nos dois sentidos e de cada novo perfil completo `x.info` autenticado, incluindo a forma comprimida. A falta de imagem, um valor nulo ou um formato inválido mostram o avatar padrão. O nome inicial mantém-se. Uma atualização de perfil avança a sequência sem criar linhas de conversa nem recibos de texto. O cliente continua a enviar apenas o seu nome.
+
+Os ficheiros da 373 abrem sem conversão. Essa versão descartava a foto, pelo que uma conversa existente precisa de receber um novo perfil do contacto para a mostrar. A imagem binária e os identificadores de eventos de perfil ficam no sufixo opcional `P1` da mesma gravação cifrada. Depois de gravar o sufixo, a 373 já não consegue abrir esse ficheiro, mesmo após a remoção da foto. Manter a versão atualizada e nunca substituir os dados por uma cópia anterior.
+
+A tabela de eventos de perfil evita que uma repetição noutro pacote restaure uma fotografia antiga. Cada pacote continua a ocupar uma das 512 entradas gerais. A reserva de 180 000 bytes permite uma foto de tamanho máximo e até 256 atualizações distintas mesmo com histórico, filas e referências no limite. O motor aceita mais atualizações enquanto houver espaço. Se o conjunto exceder o tamanho do ficheiro, descarta apenas a imagem e preserva a sessão, as mensagens e todos os identificadores. O próximo perfil completo pode voltar a fornecer a fotografia.
+
 ## Edições de texto recebidas · P04 e P05
 
 O motor interpreta `x.msg.update` em conversa direta segundo o formato de `Protocol.hs` e `Library/Commands.hs` da referência XauXat 141caa446. O identificador exterior identifica a edição. O `params.msgId` identifica a mensagem recebida do contacto nesta conversa. Apenas texto simples é elegível. Um alvo desconhecido ou exclusivamente local é ignorado, sem criar mensagens. Uma edição válida preserva posição, direção e identificador. A próxima captura da ABI v3 e a pesquisa sobre essa captura usam o texto atualizado.

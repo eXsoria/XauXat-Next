@@ -21,6 +21,8 @@ A opção Cargo `direct` liga a ABI v3 ao ficheiro de conversa, às filas SMP v4
 
 As operações restantes devolvem zero em caso de sucesso. A captura contém `phase` (inviting, joining, consent, active ou invalidated), `link` (só durante o convite), `name` (nome declarado pelo contacto) e `rows`. Cada linha contém `text`, `id` em base64 e `state` com os valores da ABI v2. A direção faz parte do identificador.
 
+O campo opcional `image` contém a fotografia do contacto em `consent` ou `active`. As versões anteriores omitem o campo. Uma fotografia indisponível produz `null`. O limite de 12 500 bytes inclui o prefixo `data:image/png;base64,`, `data:image/jpg;base64,` ou `data:image/jpeg;base64,`. Verificar formato e dimensões antes de apresentar a imagem. Em caso de erro usar o avatar habitual. Nunca fazer pedidos de rede a partir do valor, partilhá-lo com outro contacto ou registá-lo nos logs.
+
 O campo booleano `confirmation_pending` indica se ainda existe uma confirmação local por enviar ou repetir. Em `joining`, passa a falso quando o servidor de destino aceita o envio. A aceitação da outra pessoa só é conhecida quando chega a resposta e a fase muda para `active`. Do lado de quem criou o convite, a fase já pode ser `active` enquanto a resposta ainda aguarda envio. Estes estados sobrevivem à reabertura. Nunca repetir `join` para recuperar uma ligação pendente.
 
 Após substituir uma rota Tor, o primeiro `poll` descarta a subscrição revogada e volta a subscrever a mesma fila, mesmo quando a porta SOCKS se mantém. Uma operação que estava em curso durante a revogação ainda pode devolver um erro de rede.
