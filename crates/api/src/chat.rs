@@ -8,6 +8,7 @@ use base64::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
+pub mod group;
 pub(crate) mod profile;
 pub(crate) mod reaction;
 mod reply;
@@ -310,6 +311,16 @@ fn reply_content(params: &[u8]) -> Result<(Box<RawValue>, QuotedText), TextError
             text: content.text,
         },
     ))
+}
+
+fn fresh_id() -> Result<MessageId, TextError> {
+    let mut random = [0; 12];
+    getrandom::fill(&mut random).map_err(|_| TextError::RandomUnavailable)?;
+    let mut local = [0; 16];
+    STANDARD
+        .encode_slice(random, &mut local)
+        .map_err(|_| TextError::Invalid)?;
+    Ok(MessageId(local))
 }
 
 impl DirectText {
