@@ -7,11 +7,12 @@ import XCTest
 private struct EditorSample: View {
     @FocusState private var focused: Bool
     @State var draft: String
+    var original: String?
 
     var body: some View {
         XauConversationComposer(draft: $draft, focus: $focused, canSend: !draft.isEmpty,
                                 submit: { XCTFail("Unexpected submit") },
-                                unavailable: { XCTFail("Unexpected menu action") })
+                                unavailable: { XCTFail("Unexpected menu action") }, original: original)
     }
 }
 
@@ -39,6 +40,21 @@ private struct ComposerSample: View {
 
 final class ConversationComposerTests: XCTestCase {
     private let paragraphs = String(repeating: "Olá 👋\nLinha seguinte\n\n", count: 15)
+
+    @MainActor
+    func testEditingShowsContextWithAnEmptyOrLongReplacement() {
+        if #available(iOS 16, *) {
+            let size = CGSize(width: 320, height: 550)
+            for draft in ["", paragraphs] {
+                let sample = EditorSample(draft: draft, original: "Mensagem anterior")
+                let editor = UIHostingController(rootView: sample)
+                let fit = editor.sizeThatFits(in: size)
+                XCTAssertGreaterThan(fit.height, 94)
+                XCTAssertLessThanOrEqual(fit.height, size.height + 1)
+                XCTAssertLessThanOrEqual(fit.width, size.width + 1)
+            }
+        }
+    }
 
     @MainActor
     func testCompactMultilineEditorGrowsWithinCap() async {

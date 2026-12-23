@@ -110,6 +110,11 @@ struct PairedSnapshot: Sendable {
             let id: Data
             let state: UInt8
             let text: String
+            let edited: Bool?
+            let edit_pending: Bool?
+            let editable_until: UInt64?
+            let previous: [String]?
+            let previous_truncated: Bool?
         }
         let phase: Phase
         let confirmation_pending: Bool?
@@ -136,8 +141,19 @@ struct PairedSnapshot: Sendable {
             guard row.id.count == 16, let state = XauHistory.State(rawValue: row.state) else {
                 throw PairedFailure.invalid
             }
-            let message = XauHistory.Message(id: row.id, text: row.text, state: state)
-            guard ids.insert(message.rowID).inserted else { throw PairedFailure.invalid }
+            let message = XauHistory.Message(
+                id: row.id, text: row.text, state: state,
+                edited: row.edited ?? false, editPending: row.edit_pending ?? false,
+                editableUntil: row.editable_until.map { Date(timeIntervalSince1970: TimeInterval($0)) },
+                previous: row.previous ?? [], previousTruncated: row.previous_truncated ?? false
+            )
+            guard ids.insert(message.rowID).inserted,
+                  state != .received || message.editableUntil == nil,
+                  !message.editPending || (message.edited && message.acceptedOriginal),
+                  message.edited || (message.previous.isEmpty && !message.previousTruncated),
+                  message.previous.allSatisfy({ !$0.isEmpty && $0.utf8.count <= 16_384 }) else {
+                throw PairedFailure.invalid
+            }
             return message
         }
     }

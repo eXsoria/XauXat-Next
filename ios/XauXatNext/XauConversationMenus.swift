@@ -1,10 +1,12 @@
 // Adapted from eXsoria/XauXat 141caa446 (368), ChatView and ChatInfoView.
-// See ios/NOTICE.md. Menu actions never capture message text or identifiers.
+// See ios/NOTICE.md. Resolve actions against live rows, without caching text.
 import SwiftUI
 
 struct XauMessageActions: View {
     let outgoing: Bool
     let unavailable: () -> Void
+    let edit: (() -> Void)?
+    let information: () -> Void
 
     private let emoji = ["👍", "👎", "😀", "😂", "😢", "❤️", "🚀", "✅"]
 
@@ -13,11 +15,12 @@ struct XauMessageActions: View {
         Button(action: unavailable) { Label("Responder", systemImage: "arrowshape.turn.up.left") }
         Button(action: unavailable) { Label("Partilhar", systemImage: "square.and.arrow.up") }
         Button(action: unavailable) { Label("Copiar", systemImage: "doc.on.doc") }
-        if outgoing {
-            Button(action: unavailable) { Label("Editar", systemImage: "square.and.pencil") }
+        if outgoing, let edit {
+            Button(action: edit) { Label("Editar", systemImage: "square.and.pencil") }
+                .accessibilityIdentifier("message.edit")
         }
         Button(action: unavailable) { Label("Reencaminhar", systemImage: "arrowshape.turn.up.forward") }
-        Button(action: unavailable) { Label("Informação", systemImage: "info.circle") }
+        Button(action: information) { Label("Informação", systemImage: "info.circle") }
         Button(role: .destructive, action: unavailable) { Label("Apagar", systemImage: "trash") }
         if !outgoing {
             Button(action: unavailable) { Label("Denunciar", systemImage: "flag") }
