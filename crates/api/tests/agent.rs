@@ -158,13 +158,23 @@ fn authenticated_controls_do_not_become_messages_or_receipts() {
     ] {
         let content = decode(event, params).unwrap().content;
         match event {
-            "x.info" => assert!(matches!(content, Content::Profile { image: None, .. })),
+            "x.info" => assert!(matches!(content,
+                Content::Profile { name, image: None, .. } if name == "Porto")),
             "x.msg.react" => {
                 assert!(matches!(content, Content::Reaction(r) if r.add && r.emoji == Some("👍")))
             }
             _ => assert!(matches!(content, Content::Control)),
         }
-        assert!(decode(event, "{}").is_err());
+        if event == "x.info" {
+            // A malformed profile update consumes its authenticated place
+            // in the chain, with no identity change or receipt.
+            assert!(matches!(
+                decode(event, "{}").unwrap().content,
+                Content::Control
+            ));
+        } else {
+            assert!(decode(event, "{}").is_err());
+        }
     }
     assert!(decode("x.info.probe", r#"{"probe":"AA=="}"#).is_err());
     assert!(decode("x.msg.react", profile).is_err());

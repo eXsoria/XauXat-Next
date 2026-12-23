@@ -242,6 +242,7 @@ impl Thread {
                 pending: vec![],
                 sent: vec![],
                 profiles: vec![],
+                names: live.names,
                 changes: live.changes,
                 replies: live.replies,
                 reactions: live.reactions,
@@ -377,6 +378,7 @@ fn active(peer: super::Contact) -> Stage {
         sent: vec![],
         seen: vec![],
         profiles: vec![],
+        names: Default::default(),
         changes: super::changes::Changes::default(),
         replies: super::replies::References::default(),
         reactions: super::reactions::Reactions::default(),
@@ -658,6 +660,7 @@ impl Stored {
                 p.replies.save(&mut out)?;
                 p.reactions.save(&mut out)?;
                 p.timers.save(&mut out)?;
+                p.names.save(&mut out)?;
                 put_profile(&mut out, &p.peer, &[])?;
             }
             Stage::Invalidated => out.push(b'X'),
@@ -771,11 +774,13 @@ impl Stored {
                 let replies = super::replies::References::read(&mut d)?;
                 let reactions = super::reactions::Reactions::read(&mut d)?;
                 let timers = super::timed::Timers::read(&mut d)?;
+                let names = super::names::Changes::read(&mut d, &name)?;
                 let (peer, _) = read_profile(&mut d, 0, name)?;
                 Stage::Blocked(Box::new(StateData {
                     peer,
                     sent: vec![],
                     profiles: vec![],
+                    names,
                     pending: vec![],
                     seen,
                     changes,

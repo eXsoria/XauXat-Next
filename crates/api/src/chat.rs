@@ -248,6 +248,7 @@ pub(crate) enum Control {
     Reaction(Reaction),
     Profile {
         event: MessageId,
+        name: String,
         image: Option<ContactPhoto>,
         allow_reactions: bool,
         timed: TimedPreference,
@@ -301,7 +302,9 @@ pub(crate) fn control(bytes: &[u8]) -> Option<Control> {
         Ok(id) => id,
         // A shared id may use a representation outside our two supported
         // formats. Consume the authenticated control without marking a row.
-        Err(_) if env.event == "x.msg.del" => return Some(Control::Other),
+        Err(_) if matches!(env.event.as_str(), "x.msg.del" | "x.info") => {
+            return Some(Control::Other);
+        }
         Err(_) => return None,
     };
     let params = env.params.get().as_bytes();
@@ -324,15 +327,27 @@ pub(crate) fn control(bytes: &[u8]) -> Option<Control> {
             return Some(Control::Delete { event, target });
         }
         "x.info" => {
-            let info = object::<Info>(params).ok()?;
-            let p = profile::PeerProfile::read(&info.profile).ok()?;
-            // An undisplayable name in a later authenticated update must
-            // neither change the profile nor strand the following message.
-            if !profile::valid_direct_name(&p.name) {
+            // Only a full profile from this direct peer is authoritative.
+            // A malformed profile or group-scoped params still consume the
+            // authenticated control, so the next valid text can arrive.
+            let Ok(p) =
+                object::<Info>(params).and_then(|info| profile::PeerProfile::read(&info.profile))
+            else {
+                return Some(Control::Other);
+            };
+            if !profile::valid_direct_name(&p.name)
+                || p.name.chars().any(|c| {
+                    matches!(
+                        c,
+                        '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{2028}' | '\u{2029}'
+                    )
+                })
+            {
                 return Some(Control::Other);
             }
             return Some(Control::Profile {
                 event,
+                name: p.name,
                 image: p.image,
                 allow_reactions: p.allow_reactions,
                 timed: p.timed,

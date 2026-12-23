@@ -60,6 +60,7 @@ pub enum Content {
     Reaction(crate::chat::Reaction),
     Profile {
         event: MessageId,
+        name: String,
         image: Option<crate::chat::ContactPhoto>,
         allow_reactions: bool,
         timed: crate::chat::TimedPreference,
@@ -252,11 +253,13 @@ pub(crate) fn decode_for_contact(bytes: &[u8], last: Option<Reference>) -> Resul
                 Some(Control::Reaction(r)) => Content::Reaction(r),
                 Some(Control::Profile {
                     event,
+                    name,
                     image,
                     allow_reactions,
                     timed,
                 }) => Content::Profile {
                     event,
+                    name,
                     image,
                     allow_reactions,
                     timed,

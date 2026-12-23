@@ -1,8 +1,8 @@
 //! A blocked contact keeps only the profile, ledger and local presentation
 //! data. Its type cannot sign, send, receive or recreate a live session.
 use super::{
-    Contact, Failure, Ledger, MessageId, Pending, Result, Row, Scratch, State, StateData, delivery,
-    reactions,
+    Contact, Failure, Ledger, MessageId, NameChange, Pending, Result, Row, Scratch, State,
+    StateData, delivery, reactions,
 };
 use crate::chat::profile::PeerProfile;
 use zeroize::Zeroizing;
@@ -35,6 +35,7 @@ pub(super) trait LocalHistory {
         outgoing: bool,
         id: MessageId,
     ) -> Result<super::Opened>;
+    fn name_changes(&self) -> Vec<NameChange>;
     fn rows(&self, ledger: &Ledger<Scratch>) -> Result<Vec<Row>>;
     fn can_clear(&self, ledger: &Ledger<Scratch>) -> Result<bool>;
     fn clear(&mut self, ledger: &mut Ledger<Scratch>) -> Result<()>;
@@ -60,6 +61,7 @@ impl<P: HistoryPeer> LocalHistory for StateData<P> {
             + self.reactions.size()
             + self.cleared.size()
             + self.timers.size()
+            + self.names.size()
             + 2 * usize::from(!self.peer.profile().allow_reactions)
             + 6 * usize::from(self.peer.profile().timed != crate::chat::TimedPreference::Unknown)
     }
@@ -69,6 +71,7 @@ impl<P: HistoryPeer> LocalHistory for StateData<P> {
         if keys.is_empty() {
             return Ok(false);
         }
+        self.names.before_erasing(ledger, &keys)?;
         ledger.expire_texts(&keys)?;
         for (outgoing, id) in keys {
             self.forget(outgoing, id);
@@ -83,6 +86,10 @@ impl<P: HistoryPeer> LocalHistory for StateData<P> {
         id: MessageId,
     ) -> Result<super::Opened> {
         self.open_body(ledger, outgoing, id)
+    }
+
+    fn name_changes(&self) -> Vec<NameChange> {
+        self.names.snapshot(&self.peer.profile().name)
     }
 
     fn rows(&self, ledger: &Ledger<Scratch>) -> Result<Vec<Row>> {
@@ -122,6 +129,7 @@ impl<P: HistoryPeer> LocalHistory for StateData<P> {
         };
         ledger.clear_history(policy)?;
         self.changes = Default::default();
+        self.names = Default::default();
         self.replies = Default::default();
         self.reactions.clear_history();
         self.timers = Default::default();
@@ -153,6 +161,7 @@ impl<P: HistoryPeer> LocalHistory for StateData<P> {
         {
             return Err(Failure::Stale);
         }
+        self.names.before_erasing(ledger, &[(outgoing, id)])?;
         if self.timers.get(outgoing, id).is_some() {
             if expected.is_some_and(|text| text != super::timed::PREVIEW) {
                 return Err(Failure::Stale);

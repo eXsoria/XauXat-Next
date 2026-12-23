@@ -18,6 +18,8 @@ mod edit_tests;
 #[cfg(test)]
 mod erase_tests;
 mod local;
+mod names;
+pub use names::NameChange;
 mod pairing;
 #[cfg(test)]
 mod reaction_tests;
@@ -71,6 +73,7 @@ const ROW_METADATA: usize = changes::MAX_BYTES
     + replies::MAX_BYTES
     + reactions::MAX_BYTES
     + clear::MAX_BYTES
+    + names::MAX_BYTES
     + timed::MAX_BYTES
     + 2
     + 6;
@@ -133,6 +136,7 @@ struct StateData<P = Contact> {
     sent: Vec<(MessageId, Reference)>,
     seen: Vec<[u8; 32]>,
     profiles: Vec<MessageId>,
+    names: names::Changes,
     changes: changes::Changes,
     replies: replies::References,
     reactions: reactions::Reactions,
@@ -254,6 +258,7 @@ impl StateData {
         self.reactions.save(&mut out)?;
         self.cleared.save(&mut out)?;
         self.timers.save(&mut out)?;
+        self.names.save(&mut out)?;
         pairing::put_profile(&mut out, &self.peer.profile, &self.profiles)?;
         Ok(out)
     }
@@ -301,8 +306,9 @@ impl StateData {
         let reactions = reactions::Reactions::read(&mut d)?;
         let cleared = clear::Cleared::read(&mut d)?;
         let timers = timed::Timers::read(&mut d)?;
+        let names = names::Changes::read(&mut d, &name)?;
         let (profile, profiles) = pairing::read_profile(&mut d, seen.len(), name)?;
-        if !d.is_empty() {
+        if !d.is_empty() || !names.recorded_in(&profiles) {
             return Err(Failure::Invalid);
         }
         Ok(Self {
@@ -316,6 +322,7 @@ impl StateData {
             sent,
             seen,
             profiles,
+            names,
             pending,
             changes,
             replies,
@@ -419,6 +426,7 @@ impl Thread {
             pending: vec![],
             seen: vec![],
             profiles: vec![],
+            names: Default::default(),
             changes: changes::Changes::default(),
             replies: replies::References::default(),
             reactions: reactions::Reactions::default(),
@@ -728,16 +736,23 @@ impl Thread {
                 agent::Content::Reaction(r) => s.received_reaction(l, r, hash)?,
                 agent::Content::Profile {
                     event,
+                    name,
                     image,
                     allow_reactions,
                     timed,
                 } => {
                     // A retry in another envelope must not restore an old
-                    // photo. A full profile without an image removes it.
+                    // name or photo. The local alias and publication policy
+                    // belong to this device and never come from the peer.
                     if !s.profiles.contains(&event)
                         && !s.cleared.received(event)
                         && !l.incoming()?.contains(&event)
                     {
+                        if s.peer.profile.name != name {
+                            let previous = std::mem::replace(&mut s.peer.profile.name, name);
+                            s.names
+                                .record(event, previous, broker_time, l.history()?.len());
+                        }
                         s.peer.profile.image = image;
                         s.peer.profile.allow_reactions = allow_reactions;
                         s.peer.profile.timed = timed;
