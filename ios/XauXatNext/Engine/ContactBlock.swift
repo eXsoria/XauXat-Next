@@ -8,6 +8,11 @@ struct ContactBlock: Identifiable, Sendable {
     enum Operation: String, Sendable { case block, revoke }
     enum Outcome: Equatable { case stale, refused, pending, done }
 
+    static func resumeRemoval(_ snapshot: PairedSnapshot?, connected: Bool,
+                              occupied: Bool, attempted: Bool) -> Bool {
+        connected && !occupied && !attempted && permits(.revoke, snapshot)
+    }
+
     static func permits(_ operation: Operation, _ snapshot: PairedSnapshot?) -> Bool {
         switch operation {
         case .block: return snapshot?.phase == .active

@@ -380,6 +380,9 @@ final class PairedConversation: NSObject, ObservableObject {
         // A concurrent inbox refresh can supersede the refresh in mutate.
         // Keep stale actions disabled until a snapshot omits the row.
         erasing = .local(selection.target)
+        // A Tor route can arrive while the read marker or deletion owns
+        // this session. There need not be a second route notification.
+        defer { if session === bookmark { resumeBlockedQueueIfReady() } }
         if let checkpoint = readMarker?.prepareToErase(selection.target, in: content?.rows ?? []) {
             let prepared = await checkpoint.persist()
             guard session === bookmark, erasing == .local(selection.target) else { return }
@@ -553,6 +556,17 @@ final class PairedConversation: NSObject, ObservableObject {
     }
 
     private var attemptedRevocation = false
+
+    private func resumeBlockedQueueIfReady() {
+        guard let engine, foreground, stage == .ready,
+              ContactBlock.resumeRemoval(snapshot, connected: connected,
+                                         occupied: busy || erasing != nil, attempted: attemptedRevocation) else { return }
+        Task { @MainActor [weak self, weak engine] in
+            guard let self, let engine, self.engine === engine, self.connected,
+                  !self.attemptedRevocation else { return }
+            await self.retryBlockedQueue()
+        }
+    }
 
     var blockRequest: ContactBlock? {
         guard stage == .ready, !busy, erasing == nil, !input.saving,
@@ -762,13 +776,7 @@ final class PairedConversation: NSObject, ObservableObject {
             guard let self = self, let engine = engine, self.engine === engine else { return }
             self.connected = engine.route(self.foreground ? route : nil)
             if self.connected && self.snapshot?.phase == .blocked {
-                if !self.attemptedRevocation {
-                    Task { @MainActor [weak self, weak engine] in
-                        guard let self, let engine, self.engine === engine, self.connected,
-                              !self.attemptedRevocation else { return }
-                        await self.retryBlockedQueue()
-                    }
-                }
+                self.resumeBlockedQueueIfReady()
             } else if self.connected { self.requestFlush = true }
         }
     }
