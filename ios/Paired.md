@@ -128,6 +128,14 @@ O pedido e a confirmação incluem a imagem no perfil cifrado. O QR permanece in
 
 Para validar P01 com dois dispositivos, escolher apenas imagens de teste. Experimentar convites nos dois sentidos com a 0.0.1, substituir a fotografia sem enviar texto, bloquear antes da entrega e reabrir. Verificar a alteração no outro dispositivo, repetir com remoção e confirmar que cancelar o recorte ou repor o rascunho conserva a imagem anterior. Os [testes do perfil](HistoryTests/ProfilePhotoTests.swift) cobrem o formato, o ficheiro, o isolamento e a remoção. A autorização da câmara e a proteção de dados em aparelho físico exigem validação própria.
 
+### Bloquear um contacto
+
+Em Conversas, abrir a ficha e confirmar **Bloquear contacto**. A ação interrompe o envio e a receção desta ligação. A conversa passa a só de leitura, sai de Contactos e continua disponível em Conversas. Permite pesquisar, consultar versões, revelar uma mensagem marcada, apagar localmente e arquivar. O compositor e o rascunho deixam de estar disponíveis. Um convite diferente pode criar outra ligação.
+
+A app tenta remover a nossa fila ao receber uma rota Tor após o bloqueio e em cada reabertura com remoção pendente. Se a tentativa falhar, o rodapé permite repetir. Não libertar a identidade da conversa como se fosse um convite cancelado. Mesmo após confirmação, a fase continua a ser `blocked` e as mensagens locais ficam disponíveis.
+
+Para verificar P03 e P05, bloquear sem rede após um envio de resultado incerto. Trancar e reabrir, procurar uma mensagem antiga, apagar a tentativa localmente e voltar a ligar o Tor. Verificar que só desaparece a indicação de remoção pendente, sem voltar a enviar mensagens ou fotografias. Repetir com outra conversa ativa e verificar que essa continua a receber. Não registar identificadores, mensagens ou dados de rede. Ver [testes do modelo](HistoryTests/ContactBlockTests.swift).
+
 ### Apresentar a fotografia recebida
 
 Uma conversa ativa pode incluir `image` no snapshot do motor. A aplicação aceita PNG e JPEG em base64 até 12 500 bytes com o prefixo, com uma única imagem e dimensões até 2048 × 2048. O iOS gera uma miniatura de até 576 píxeis na fila local da conversa. A vista conserva apenas a miniatura e uma impressão digital no snapshot para evitar leituras repetidas. O bloqueio limpa o snapshot. Não há pedidos de rede para obter a imagem, ficheiros auxiliares ou cache partilhada entre perfis.

@@ -26,6 +26,7 @@ extension EnvironmentValues {
 struct MessageSelection: Identifiable {
     let id = UUID()
     let conversation: UUID
+    let bookmark: ConversationBookmark
     let row: XauHistory.Message.RowID
 }
 
@@ -38,7 +39,7 @@ struct XauMessageInfo: View {
 
     private var message: XauHistory.Message? {
         guard scene == .active, chat.subscriptionID == selection.conversation,
-              chat.stage == .ready, let snapshot = chat.snapshot, snapshot.phase == .active else { return nil }
+              let snapshot = chat.messages(in: selection.bookmark) else { return nil }
         return snapshot.rows.first { $0.rowID == selection.row }
     }
 

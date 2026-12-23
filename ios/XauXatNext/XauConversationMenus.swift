@@ -66,20 +66,24 @@ struct XauMessageActions: View {
 
 struct XauConversationDetails: View {
     @ObservedObject var chat: PairedConversation
+    let bookmark: ConversationBookmark
     let search: () -> Void
     @Environment(\.scenePhase) private var scene
     @Environment(\.colorScheme) private var scheme
     @Environment(\.dismiss) private var dismiss
     @State private var unavailable = false
     @State private var archiveTarget: ConversationArchive.Entry?
+    @State private var confirmation: ContactBlock?
+    @State private var lockRequest: ConversationLock.Request?
     private var palette: XauXatPalette { XauXatPalette(scheme) }
 
     var body: some View {
         Group {
-            if scene == .active, !chat.isArchived, chat.stage == .ready, let snapshot = chat.snapshot, snapshot.phase == .active {
+            if scene == .active, let snapshot = chat.messages(in: bookmark) {
                 details(name: snapshot.name, image: snapshot.photo?.thumbnail)
                     .privacySensitive()
                     .xauArchiveCover(chat: chat, target: $archiveTarget)
+                    .xauLockCover(chat: chat, request: $lockRequest)
                     .xauUnavailable($unavailable)
             } else {
                 palette.background.ignoresSafeArea()
@@ -145,7 +149,12 @@ struct XauConversationDetails: View {
             row("Tema da conversa", "photo")
         }
         Section {
-            row("Trancar conversa", "lock")
+            Button { lockRequest = chat.lockRequest() } label: {
+                Label(chat.isConversationLocked ? "Destrancar conversa" : "Trancar conversa",
+                      systemImage: chat.isConversationLocked ? "lock.open" : "lock")
+                    .foregroundColor(palette.ink)
+            }
+            .accessibilityIdentifier("people.lock")
         } footer: {
             Text("As conversas trancadas ocultam as pré-visualizações das mensagens.")
         }
@@ -180,7 +189,32 @@ struct XauConversationDetails: View {
         }
         Section {
             row("Denunciar contacto", "flag", destructive: true)
-            row("Bloquear contacto", "hand.raised", destructive: true)
+            if chat.snapshot?.phase == .blocked {
+                Label("Contacto bloqueado", systemImage: "hand.raised.fill")
+                    .foregroundColor(palette.muted)
+            } else {
+                Button(role: .destructive) { confirmation = chat.blockRequest } label: {
+                    Label("Bloquear contacto", systemImage: "hand.raised")
+                        .foregroundColor(palette.danger)
+                }
+                .disabled(chat.blockRequest == nil)
+                .accessibilityIdentifier("people.block")
+                .alert(item: $confirmation) { request in
+                    Alert(
+                        title: Text("Bloquear contacto?"),
+                        message: Text("Esta ligação será encerrada sem avisar o contacto. O histórico fica neste dispositivo. Um novo convite pode criar outra ligação."),
+                        primaryButton: .destructive(Text("Bloquear")) {
+                            guard scene == .active, chat.messages(in: bookmark)?.phase == .active else { return }
+                            Task { @MainActor in
+                                guard chat.messages(in: bookmark)?.phase == .active else { return }
+                                await chat.blockContact(request)
+                                if chat.snapshot?.phase == .blocked || chat.notice != nil { dismiss() }
+                            }
+                        },
+                        secondaryButton: .cancel(Text("Cancelar"))
+                    )
+                }
+            }
             row("Limpar conversa", "gobackward", destructive: true)
             row("Apagar contacto", "person.badge.minus", destructive: true)
         }

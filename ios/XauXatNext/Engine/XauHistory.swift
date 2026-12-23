@@ -28,6 +28,7 @@ final class XauHistory: NSObject {
         var reactions = ConversationReactions()
         var markedDeleted = false
         var deletePending = false
+        var disconnected = false
     }
 
     enum Failure: Error, Equatable {

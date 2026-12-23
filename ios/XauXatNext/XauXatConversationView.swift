@@ -8,6 +8,8 @@ struct XauXatConversationView: View {
     @ObservedObject var chat: PairedConversation
     @Environment(\.colorScheme) private var scheme
     @Environment(\.scenePhase) private var scene
+    @Environment(\.dismiss) private var dismiss
+    @State private var route = UUID()
     @FocusState private var composing: Bool
     @FocusState private var finding: Bool
     @State private var searching = false
@@ -27,8 +29,8 @@ struct XauXatConversationView: View {
     // The parent owns the profile, PIN and reactivation after a system prompt.
     // Never keep a copy of the contact or its messages after the engine locks.
     private var live: PairedSnapshot? {
-        guard scene == .active, !chat.isArchived, chat.stage == .ready, chat.snapshot?.phase == .active else { return nil }
-        return chat.snapshot
+        guard scene == .active else { return nil }
+        return chat.messages(for: route)
     }
 
     private var reading: Bool {
@@ -37,7 +39,10 @@ struct XauXatConversationView: View {
     }
 
     var body: some View {
-        Group {
+        // Keep a single navigation lifetime when the PIN challenge is
+        // replaced by the authorised history. Group forwards onDisappear
+        // to each conditional branch, which would revoke the fresh grant.
+        ZStack {
             if let snapshot = live {
                 VStack(spacing: 0) {
                     if searching { searchBar }
@@ -61,7 +66,11 @@ struct XauXatConversationView: View {
                         .environment(\.messageActions, messageActions(for: chat.bookmark))
                         .modifier(MessageExportHost(chat: chat, sharing: $sharing,
                                                     enabled: !details && messageInfo == nil && deletion == nil && !unavailable))
-                    composer
+                    if snapshot.phase == .blocked {
+                        blockedFooter(pending: snapshot.revocationPending == true)
+                    } else {
+                        composer
+                    }
                 }
                 .background(ConversationWallpaper(scheme: scheme))
                 .privacySensitive()
@@ -70,7 +79,7 @@ struct XauXatConversationView: View {
                     ToolbarItem(placement: .navigationBarTrailing) { options }
                 }
                 .sheet(isPresented: $details) {
-                    XauConversationDetails(chat: chat, search: startSearch)
+                    XauConversationDetails(chat: chat, bookmark: chat.bookmark, search: startSearch)
                 }
                 .sheet(item: $messageInfo) { selection in
                     XauMessageInfo(chat: chat, selection: selection)
@@ -84,7 +93,7 @@ struct XauXatConversationView: View {
                         }
                     }
                     .accessibilityIdentifier("message.erase.local")
-                    if request.selection.canMarkForEveryone() {
+                    if snapshot.phase == .active, request.selection.canMarkForEveryone() {
                         Button("Marcar como eliminada para todos", role: .destructive) {
                             Task { @MainActor in
                                 guard presented, live != nil else { return }
@@ -96,6 +105,9 @@ struct XauXatConversationView: View {
                     Button("Cancelar", role: .cancel) {}
                 }
                 .xauUnavailable($unavailable)
+            } else if presented, scene == .active, let request = chat.lockRequest(opening: route) {
+                XauConversationLock(chat: chat, request: request)
+                    .id(request.session)
             } else {
                 ZStack {
                     palette.background.ignoresSafeArea()
@@ -121,11 +133,19 @@ struct XauXatConversationView: View {
         .onDisappear {
             presented = false
             deletion = nil
+            if chat.isConversationLocked { clearPresentation() }
+            chat.closeMessages(for: route)
         }
         .navigationBarTitleDisplayMode(.inline)
         .onChange(of: scene) { if $0 != .active { clearPresentation() } }
         .onChange(of: chat.stage) { if $0 != .ready { clearPresentation() } }
         .onChange(of: chat.isArchived) { if $0 { clearPresentation() } }
+        .onChange(of: chat.isConversationLocked) { protected in
+            if protected && details {
+                clearPresentation()
+                dismiss()
+            }
+        }
         .onChange(of: ObjectIdentifier(chat)) { _ in clearPresentation() }
         .onChange(of: ObjectIdentifier(chat.bookmark)) { _ in clearPresentation() }
     }
@@ -177,7 +197,7 @@ struct XauXatConversationView: View {
                 Button { chat.startTor() } label: {
                     Label("Voltar a ligar ao Tor", systemImage: "arrow.clockwise")
                 }
-                .disabled(chat.busy || chat.connected)
+                .disabled(chat.busy || chat.connected || !chat.waitingForTor)
                 if let access = chat.access {
                     Link(destination: access.source) {
                         Label("Código desta versão", systemImage: "chevron.left.forwardslash.chevron.right")
@@ -221,10 +241,31 @@ struct XauXatConversationView: View {
     }
 
     private var connectionStatus: String {
+        if chat.snapshot?.phase == .blocked { return "Contacto bloqueado" }
         if !chat.connected { return "A ligar ao Tor…" }
         if chat.receivingIssue || chat.sendingIssue { return "A recuperar ligação…" }
         if chat.snapshot?.confirmationPending == true { return "A enviar confirmação…" }
         return "Tor ligado"
+    }
+
+    private func blockedFooter(pending: Bool) -> some View {
+        VStack(spacing: 6) {
+            Label("Contacto bloqueado", systemImage: "hand.raised.fill")
+                .font(.subheadline.weight(.medium))
+            if pending {
+                Text("O servidor ainda não confirmou a remoção desta ligação.")
+                    .font(.footnote).foregroundColor(.secondary)
+                Button("Tentar novamente") {
+                    Task { await chat.retryBlockedQueue() }
+                }
+                .disabled(chat.busy)
+                .accessibilityIdentifier("people.block.retry")
+            }
+        }
+        .multilineTextAlignment(.center)
+        .padding(12)
+        .frame(maxWidth: .infinity)
+        .background(.regularMaterial)
     }
 
     private func dismissKeyboard() {
@@ -254,7 +295,7 @@ struct XauXatConversationView: View {
     private func messageActions(for bookmark: ConversationBookmark) -> MessageActionSet {
         let canSelect = chat.canSelectMessage
         func erase(_ selection: ConversationErasure) {
-            guard presented, chat.bookmark === bookmark, chat.canSelectMessage, !details,
+            guard presented, chat.bookmark === bookmark, chat.canEraseMessage, !details,
                   messageInfo == nil, !unavailable, sharing == nil, deletion == nil,
                   let rows = live?.rows, selection.command(in: rows) != nil else { return }
             dismissKeyboard()
@@ -275,7 +316,7 @@ struct XauXatConversationView: View {
             reply: canSelect ? replyTo : nil,
             edit: canSelect ? editMessage : nil, information: showInformation,
             react: canSelect ? react : nil,
-            erase: canSelect ? erase : nil,
+            erase: chat.canEraseMessage ? erase : nil,
             reveal: reading && !chat.busy ? reveal : nil,
             reactionContact: {
                 XauReactionContact(chat: chat, bookmark: bookmark) {
@@ -302,7 +343,7 @@ struct XauXatConversationView: View {
     private func showInformation(_ id: XauHistory.Message.RowID) {
         guard presented, !chat.busy, live?.rows.contains(where: { $0.rowID == id }) == true else { return }
         dismissKeyboard()
-        messageInfo = MessageSelection(conversation: chat.subscriptionID, row: id)
+        messageInfo = MessageSelection(conversation: chat.subscriptionID, bookmark: chat.bookmark, row: id)
     }
 
     private var composer: some View {
@@ -368,7 +409,7 @@ private struct ConversationHistory: View {
                 .id(navigation)
                 .onPreferenceChange(VisibleReadTail.self) { tail in
                     guard reading, let tail else { return }
-                    chat.markVisible(tail)
+                    chat.markVisible(tail, in: bookmark)
                 }
                 .opacity(query.isEmpty ? 1 : 0)
                 .allowsHitTesting(query.isEmpty)
@@ -382,16 +423,14 @@ private struct ConversationHistory: View {
     }
 
     private func openResult(_ id: XauHistory.Message.RowID) {
-        guard chat.bookmark === bookmark, chat.stage == .ready,
-              let snapshot = chat.snapshot, snapshot.phase == .active,
+        guard let snapshot = chat.messages(in: bookmark),
               bookmark.openResult(id, in: snapshot.rows, query: query) else { return }
         navigation = UUID()
         closeSearch()
     }
 
     private func openQuote(_ source: XauHistory.Message.RowID, _ target: XauHistory.Message.RowID) {
-        guard chat.bookmark === bookmark, chat.stage == .ready,
-              let snapshot = chat.snapshot, snapshot.phase == .active,
+        guard let snapshot = chat.messages(in: bookmark),
               bookmark.openQuote(from: source, target: target, in: snapshot.rows) else { return }
         navigation = UUID()
         closeSearch()

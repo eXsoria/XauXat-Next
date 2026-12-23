@@ -197,6 +197,9 @@ private struct Session: Sendable {
 
 // Serialize access and keep Keychain I/O and passcode derivation off the main actor.
 private actor ProfileStore {
+    private let account: String
+    init(account: String = "primary") { self.account = account }
+
     func readPhoto(_ file: ProfilePhotoFile, name: String) throws -> ProfilePublication {
         try file.read(name: name)
     }
@@ -204,9 +207,6 @@ private actor ProfileStore {
     func writePhoto(_ photo: ProfilePhoto?, to file: ProfilePhotoFile) throws {
         try file.write(photo)
     }
-
-    private let account: String
-    init(account: String = "primary") { self.account = account }
 
     private typealias Record = ProfilePINRecord
 
@@ -251,7 +251,7 @@ private actor ProfileStore {
         guard status == errSecSuccess else { throw ProfileIssue.storage }
     }
 
-    private func derive(_ pin: String, salt: Data) throws -> SymmetricKey {
+    static func derive(_ pin: String, salt: Data) throws -> SymmetricKey {
         guard pin.utf8.count == 6, pin.utf8.allSatisfy({ (48...57).contains($0) }) else {
             throw ProfileIssue.wrong
         }
@@ -279,7 +279,7 @@ private actor ProfileStore {
         guard SecRandomCopyBytes(kSecRandomDefault, 16, &bytes) == errSecSuccess else { throw ProfileIssue.storage }
         let salt = Data(bytes)
         let session = Session(user: UserProfile(slotID: UUID(), name: name, approval: approval),
-                              key: try derive(pin, salt: salt), salt: salt)
+                              key: try Self.derive(pin, salt: salt), salt: salt)
         try save(record(session), create: true)
         return session
     }
@@ -294,7 +294,7 @@ private actor ProfileStore {
         }
         // Persist before trying the PIN. Terminating the app cannot reset the counter.
         try save(stored)
-        let key = try derive(pin, salt: stored.salt)
+        let key = try Self.derive(pin, salt: stored.salt)
         let box = try AES.GCM.SealedBox(combined: stored.sealed)
         guard let bytes = try? AES.GCM.open(box, using: key) else { throw ProfileIssue.denied(failure) }
         let user = try JSONDecoder().decode(UserProfile.self, from: bytes)
@@ -337,6 +337,47 @@ private actor ProfileStore {
         try Task.checkCancellation()
         try save(updated)
         return next
+    }
+}
+
+extension XauProfile {
+    /// Proof for one request in the current foreground session. A new
+    /// conversation PIN must differ from the app PIN, without retaining it.
+    struct ConversationOwner: Sendable {
+        let request: ConversationLock.Request
+        fileprivate let key: SymmetricKey
+        fileprivate let salt: Data
+
+        func accepts(_ pin: String) throws -> Bool {
+            try ProfileStore.derive(pin, salt: salt) != key
+        }
+    }
+
+    nonisolated static func conversationKey(_ pin: String, salt: Data) throws -> SymmetricKey {
+        try ProfileStore.derive(pin, salt: salt)
+    }
+
+    func verifyOwner(_ pin: String, for request: ConversationLock.Request) async throws -> ConversationOwner {
+        guard !busy, slotID == request.scope.owner, name != nil, !Task.isCancelled else {
+            throw ConversationLock.Issue.unavailable
+        }
+        let start = generation
+        busy = true
+        defer { busy = false }
+        do {
+            let session = try await store.unlock(pin)
+            guard start == generation, !Task.isCancelled, session.user.slotID == slotID else {
+                throw ConversationLock.Issue.unavailable
+            }
+            pinStatus = .ready
+            return ConversationOwner(request: request, key: session.key, salt: session.salt)
+        } catch {
+            if start == generation, case let ProfileIssue.denied(status) = error {
+                pinStatus = status
+                throw ConversationLock.Issue.denied(status)
+            }
+            throw ConversationLock.Issue.unavailable
+        }
     }
 }
 

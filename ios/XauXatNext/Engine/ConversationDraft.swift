@@ -43,6 +43,10 @@ struct ConversationDraft: Sendable {
         } catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile {
             return ConversationInput()
         }
+        return try restoreProtectedCopy(data)
+    }
+
+    func restoreProtectedCopy(_ data: Data) throws -> ConversationInput {
         let box = try AES.GCM.SealedBox(combined: data)
         var bytes = try AES.GCM.open(box, using: key)
         defer { bytes.resetBytes(in: 0..<bytes.count) }
@@ -50,13 +54,19 @@ struct ConversationDraft: Sendable {
         return ConversationInput(text: contents.text, rejected: contents.rejected)
     }
 
-    private func seal(_ input: ConversationInput) throws -> Data {
-        guard input.text.utf8.count <= Self.limit else { throw PairedFailure.full }
+    // A write failure must not keep an editable plaintext copy in a closed
+    // destination. A temporary copy may be larger than the file budget.
+    func protectedCopy(_ input: ConversationInput) throws -> Data {
         var bytes = try JSONEncoder().encode(Contents(text: input.text, rejected: input.rejected))
         defer { bytes.resetBytes(in: 0..<bytes.count) }
-        guard bytes.count <= Self.limit - 28, let data = try AES.GCM.seal(bytes, using: key).combined else {
-            throw PairedFailure.full
-        }
+        guard let data = try AES.GCM.seal(bytes, using: key).combined else { throw PairedFailure.full }
+        return data
+    }
+
+    private func seal(_ input: ConversationInput) throws -> Data {
+        guard input.text.utf8.count <= Self.limit else { throw PairedFailure.full }
+        let data = try protectedCopy(input)
+        guard data.count <= Self.limit else { throw PairedFailure.full }
         return data
     }
 

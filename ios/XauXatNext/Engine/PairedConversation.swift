@@ -26,18 +26,40 @@ final class PairedConversation: NSObject, ObservableObject {
 
     @Published private(set) var stage: Stage = .permission
     @Published private(set) var snapshot: PairedSnapshot?
+    // The public snapshot always omits protected rows, even while a single
+    // foreground destination holds an unlock for this conversation.
+    private var protection = ConversationProtection()
+    private var lockScope: ConversationLock.Scope?
+    var isConversationLocked: Bool { protection.locked }
+    private var content: PairedSnapshot? {
+        guard !isArchived else { return nil }
+        if protection.locked {
+            guard let lockScope, lockScope.owner == profileSource?.slotID, foreground else { return nil }
+        }
+        return protection.content(snapshot)
+    }
+
+    func messages(for route: UUID) -> PairedSnapshot? {
+        guard stage == .ready, foreground, protection.allows(route), content?.phase.hasHistory == true else { return nil }
+        return content
+    }
+
+    func messages(in session: ConversationBookmark) -> PairedSnapshot? {
+        guard session === bookmark, foreground, stage == .ready, content?.phase.hasHistory == true else { return nil }
+        return content
+    }
     @Published private(set) var unreadCount = 0
     private(set) var bookmark = ConversationBookmark()
     private var readMarker: ConversationReadMarker?
     @Published private var erasing: ConversationErasure.Pending?
 
     var unreadTail: ConversationReadMarker.Tail? {
-        guard stage == .ready, erasing == nil, let snapshot, snapshot.phase == .active else { return nil }
+        guard stage == .ready, erasing == nil, let snapshot = content, snapshot.phase.hasHistory else { return nil }
         return readMarker?.tail(in: snapshot.rows)
     }
 
-    func markVisible(_ tail: ConversationReadMarker.Tail) {
-        guard foreground, stage == .ready, erasing == nil, let snapshot, snapshot.phase == .active,
+    func markVisible(_ tail: ConversationReadMarker.Tail, in session: ConversationBookmark) {
+        guard erasing == nil, let snapshot = messages(in: session),
               readMarker?.mark(tail, in: snapshot.rows) == true else { return }
         unreadCount = 0
     }
@@ -57,27 +79,28 @@ final class PairedConversation: NSObject, ObservableObject {
     var replySession: UUID? { context.reply?.session }
     var savingReply: Bool { context.reply != nil && input.saving }
     var replyPreview: String? {
-        guard let reply = context.reply, let snapshot else { return nil }
+        guard let reply = context.reply, let snapshot = content else { return nil }
         return reply.valid(in: snapshot.rows) ? reply.expected : "A mensagem mudou. Escolhe novamente."
     }
     private var draftStore: ConversationDraft?
+    private var unsavedDraft: (scope: ConversationLock.Scope, encrypted: Data?)?
     private var draftTask: Task<Void, Never>?
     private var edit: UUID?
     private static let draftError = "Não foi possível guardar o rascunho. Tenta novamente antes de sair."
 
     var draft: String {
-        get { input.text }
+        get { !isArchived && (!protection.locked || content != nil) ? input.text : "" }
         set {
             guard messageEdit == nil, !savingReply,
-                  stage == .permission || (stage == .ready && snapshot?.phase == .active) else { return }
+                  stage == .permission || (stage == .ready && content?.phase == .active) else { return }
             input.text = newValue
             scheduleDraftSave()
         }
     }
-    var hasRejectedDraft: Bool { input.rejected != nil }
+    var hasRejectedDraft: Bool { content != nil && input.rejected != nil }
 
     func resolveRejectedDraft(keep: Bool) {
-        guard stage == .ready, foreground else { return }
+        guard stage == .ready, foreground, content?.phase == .active else { return }
         var resolved = input
         resolved.resolveRejection(keep: keep)
         guard checkpoint(resolved) else { return }
@@ -142,6 +165,7 @@ final class PairedConversation: NSObject, ObservableObject {
     }
 
     func profileChanged() {
+        guard snapshot?.phase != .blocked else { return }
         objectWillChange.send()
         profileNeedsSync = true
         requestFlush = true
@@ -175,7 +199,7 @@ final class PairedConversation: NSObject, ObservableObject {
     }
 
     var archiveTarget: ConversationArchive.Entry? {
-        guard stage == .ready, snapshot?.phase == .active, let currentIdentity else { return nil }
+        guard stage == .ready, snapshot?.phase.hasHistory == true, let currentIdentity else { return nil }
         return ConversationArchive.Entry(number: localNumber, identity: currentIdentity)
     }
 
@@ -183,6 +207,151 @@ final class PairedConversation: NSObject, ObservableObject {
         guard archive != value else { return }
         objectWillChange.send()
         archive = value
+        if isArchived, let route = protection.route { closeMessages(for: route) }
+    }
+
+    func lockRequest(opening route: UUID? = nil) -> ConversationLock.Request? {
+        guard let scope = lockScope, scope.owner == profileSource?.slotID, !isArchived, !input.saving,
+              stage == .ready, snapshot?.phase.hasHistory == true, foreground else { return nil }
+        let action: ConversationLock.Action
+        if let route {
+            guard isConversationLocked, protection.route == nil else { return nil }
+            action = .open(route)
+        } else {
+            action = isConversationLocked ? .remove : .setup
+        }
+        return .init(id: route ?? UUID(), scope: scope, session: token,
+                     expected: protection.stamp, action: action)
+    }
+
+    func current(_ request: ConversationLock.Request) -> Bool {
+        guard token == request.session, lockScope == request.scope, protection.stamp == request.expected,
+              account == profileSource?.slotID, stage == .ready, snapshot?.phase.hasHistory == true, !isArchived,
+              foreground, !Task.isCancelled else { return false }
+        switch request.action {
+        case .setup: return !isConversationLocked
+        case .open: return isConversationLocked && protection.route == nil
+        case .remove: return isConversationLocked
+        }
+    }
+
+    func applyLock(_ request: ConversationLock.Request, with credential: ConversationLock.Credential) async throws {
+        guard current(request), let engine, let draftStore, !busy, erasing == nil, !input.saving else {
+            throw ConversationLock.Issue.unavailable
+        }
+        if request.action == .setup, edit != nil, !checkpoint(input) { throw ConversationLock.Issue.unavailable }
+        let next = try await ConversationLockStore.shared.apply(request, with: credential) { [weak self] in
+            guard let self else { return false }
+            return self.current(request) && !self.busy && self.erasing == nil && !self.input.saving
+        }
+        // A successful persistent change must be reflected even if its sheet
+        // was dismissed during the write. A subsequent open reads it afresh.
+        guard token == request.session, self.engine === engine else { throw ConversationLock.Issue.unavailable }
+        switch request.action {
+        case .setup:
+            protection = ConversationProtection(stamp: next)
+            discardProtectedContent()
+            snapshot = snapshot?.withoutMessages()
+        case .remove:
+            if let opened = protection.content(snapshot) {
+                protection = ConversationProtection()
+                snapshot = opened
+            } else {
+                reopenAfterProtectionChange()
+            }
+        case let .open(route):
+            // Read only after approval. If an inbox update starts meanwhile
+            // retry the local snapshot instead of replacing a newer one.
+            let photo = snapshot?.photo
+            for _ in 0..<3 {
+                guard current(request) else { throw ConversationLock.Issue.unavailable }
+                reading &+= 1
+                let revision = reading
+                let (full, restored) = try await local.run {
+                    let history = try engine.snapshot(reusing: photo)
+                    return (history, history.phase == .active ? (try? draftStore.restore()) : ConversationInput())
+                }
+                guard current(request), full.phase.hasHistory else { throw ConversationLock.Issue.unavailable }
+                guard reading == revision else { continue }
+                bookmark = ConversationBookmark()
+                if full.phase == .active { restoreDraft(restored, from: draftStore) }
+                else { input = ConversationInput(); notice = nil; unsavedDraft = nil }
+                protection.open(route, snapshot: full)
+                snapshot = full.withoutMessages()
+                unreadCount = readMarker?.unread(in: full.rows) ?? 0
+                return
+            }
+            throw ConversationLock.Issue.unavailable
+        }
+    }
+
+    // Popping the destination must not leave the conversation unlocked in
+    // another tab, sheet, shortcut or future navigation to the same contact.
+    func closeMessages(for route: UUID) {
+        guard protection.route == route else { return }
+        if busy && input.saving {
+            // Hide this route immediately. The in-flight enqueue must still
+            // be able to persist a definitive refusal in the same session.
+            // While saving, no new route can be authorized.
+            concealDestination()
+        } else if busy || erasing != nil {
+            // Reuse the normal interrupted-write recovery for an in-flight
+            // operation. A new editor must not inherit its completion.
+            reopenAfterProtectionChange()
+        } else {
+            discardProtectedContent()
+        }
+    }
+
+    private func concealDestination() {
+        protection.close()
+        bookmark = ConversationBookmark()
+        context = ConversationContext()
+        notice = nil
+    }
+
+    private func saveDraftOnClose() {
+        guard input.cancelUndispatched() || edit != nil else { return }
+        if !checkpoint(input), let scope = lockScope {
+            unsavedDraft = (scope, try? draftStore?.protectedCopy(input))
+        }
+        edit = nil
+    }
+
+    private func restoreDraft(_ restored: ConversationInput?, from store: ConversationDraft) {
+        let fallback = unsavedDraft
+        unsavedDraft = nil
+        if let fallback, fallback.scope == lockScope {
+            if let bytes = fallback.encrypted, let draft = try? store.restoreProtectedCopy(bytes) {
+                input = draft
+                if checkpoint(input) {
+                    notice = "Recuperámos o rascunho que não foi possível guardar ao sair."
+                }
+            } else {
+                input = restored ?? ConversationInput()
+                notice = "Não foi possível recuperar a última alteração ao rascunho."
+            }
+            return
+        }
+        input = restored ?? ConversationInput()
+        notice = restored == nil ? "Não foi possível ler o rascunho. Se escreveres, vais substituí-lo." : nil
+    }
+
+    private func discardProtectedContent() {
+        concealDestination()
+        saveDraftOnClose()
+        input = ConversationInput()
+        notice = nil
+    }
+
+    private func reopenAfterProtectionChange() {
+        lock()
+        let generation = token
+        Task { [weak self] in
+            guard let self, self.token == generation, self.foreground,
+                  self.account == self.profileSource?.slotID else { return }
+            await self.reopen()
+        }
     }
 
     private var inboxTask: Task<Void, Never>?
@@ -208,44 +377,50 @@ final class PairedConversation: NSObject, ObservableObject {
     }
 
     var canSend: Bool {
-        guard stage == .ready, let snapshot, snapshot.phase == .active, !busy, erasing == nil else { return false }
+        guard stage == .ready, let snapshot = content, snapshot.phase == .active, !busy, erasing == nil else { return false }
         if let messageEdit { return messageEdit.canSubmit }
         return input.canSubmit && (context.reply?.valid(in: snapshot.rows) ?? true)
     }
 
     var canSelectMessage: Bool {
+        canEraseMessage && snapshot?.phase == .active
+    }
+
+    var canEraseMessage: Bool {
         erasing == nil && selectionAvailable
     }
 
     private var selectionAvailable: Bool {
-        stage == .ready && snapshot?.phase == .active && !busy && !input.saving &&
+        stage == .ready && content?.phase.hasHistory == true && !busy && !input.saving &&
         !hasRejectedDraft && messageEdit == nil
     }
 
     func beginReply(_ id: XauHistory.Message.RowID) -> Bool {
-        guard foreground, canSelectMessage, let snapshot,
+        guard foreground, canSelectMessage, let snapshot = content,
               let row = snapshot.rows.first(where: { $0.rowID == id }) else { return false }
         return context.select(row)
     }
 
     func exportText(_ selection: ConversationExport, in session: ConversationBookmark) -> String? {
-        guard session === bookmark, foreground, stage == .ready, erasing == nil,
-              let snapshot, snapshot.phase == .active else { return nil }
+        guard erasing == nil, let snapshot = messages(in: session) else { return nil }
         return selection.text(in: snapshot.rows)
     }
 
     func react(_ change: ConversationReactions.Change, in session: ConversationBookmark) async {
-        guard session === bookmark, foreground, canSelectMessage, let snapshot,
+        guard canSelectMessage, let snapshot = messages(in: session),
               let command = change.command(in: snapshot.rows) else { return }
         await mutate(command)
     }
 
     func erase(_ selection: ConversationErasure, in session: ConversationBookmark) async {
-        guard session === bookmark, foreground, canSelectMessage, !Task.isCancelled else { return }
+        guard session === bookmark, foreground, canEraseMessage, !Task.isCancelled else { return }
         // A concurrent inbox refresh can supersede the refresh in mutate.
         // Keep stale actions disabled until a snapshot omits the row.
         erasing = .local(selection.target)
-        if let checkpoint = readMarker?.prepareToErase(selection.target, in: snapshot?.rows ?? []) {
+        // A Tor route can arrive while the read marker or deletion owns
+        // this session. There need not be a second route notification.
+        defer { if session === bookmark { resumeBlockedQueueIfReady() } }
+        if let checkpoint = readMarker?.prepareToErase(selection.target, in: content?.rows ?? []) {
             let prepared = await checkpoint.persist()
             guard session === bookmark, erasing == .local(selection.target) else { return }
             guard let prepared else {
@@ -259,7 +434,7 @@ final class PairedConversation: NSObject, ObservableObject {
             erasing = nil
             return
         }
-        guard let command = selection.command(in: snapshot?.rows ?? []) else {
+        guard let command = selection.command(in: content?.rows ?? []) else {
             erasing = nil
             notice = "A mensagem mudou ou já não está disponível."
             return
@@ -270,7 +445,7 @@ final class PairedConversation: NSObject, ObservableObject {
 
     func retract(_ selection: ConversationErasure, in session: ConversationBookmark) async {
         guard session === bookmark, foreground, canSelectMessage, !Task.isCancelled else { return }
-        guard let command = selection.retract(in: snapshot?.rows ?? []) else {
+        guard let command = selection.retract(in: content?.rows ?? []) else {
             notice = "Já não é possível marcar esta mensagem como eliminada."
             return
         }
@@ -283,8 +458,8 @@ final class PairedConversation: NSObject, ObservableObject {
         guard let engine else { return nil }
         func available() -> Bool {
             self.engine === engine && session === bookmark && foreground && stage == .ready &&
-            !Task.isCancelled && erasing == nil && snapshot?.phase == .active &&
-            snapshot?.rows.contains(where: { $0.rowID == id && $0.markedDeleted }) == true
+            !Task.isCancelled && erasing == nil && content?.phase.hasHistory == true &&
+            content?.rows.contains(where: { $0.rowID == id && $0.markedDeleted }) == true
         }
         guard available() else { return nil }
         do {
@@ -302,7 +477,7 @@ final class PairedConversation: NSObject, ObservableObject {
     }
 
     func beginEditing(_ id: XauHistory.Message.RowID) -> Bool {
-        guard id.outgoing, foreground, canSelectMessage, let snapshot,
+        guard id.outgoing, foreground, canSelectMessage, let snapshot = content,
               let row = snapshot.rows.first(where: { $0.rowID == id }),
               let editing = ConversationEdit(row) else { return false }
         messageEdit = editing
@@ -310,7 +485,7 @@ final class PairedConversation: NSObject, ObservableObject {
     }
 
     func updateEdit(_ text: String, session: UUID) {
-        guard foreground, stage == .ready, messageEdit?.session == session,
+        guard foreground, stage == .ready, content != nil, messageEdit?.session == session,
               messageEdit?.saving == false else { return }
         messageEdit?.text = text
     }
@@ -321,7 +496,7 @@ final class PairedConversation: NSObject, ObservableObject {
     }
 
     func saveEdit(session: UUID) {
-        guard foreground, canSend, let snapshot, messageEdit?.session == session else { return }
+        guard foreground, canSend, let snapshot = content, messageEdit?.session == session else { return }
         guard let command = messageEdit?.submit(in: snapshot.rows) else {
             notice = "Verifica o tamanho da mensagem e se ainda pode ser editada."
             return
@@ -336,7 +511,7 @@ final class PairedConversation: NSObject, ObservableObject {
     }
 
     var waitingForTor: Bool {
-        !connected && (snapshot?.phase != .invalidated || snapshot?.revocationPending == true)
+        !connected && (snapshot?.phase.runsWorkers != false || snapshot?.revocationPending == true)
     }
 
     var validName: Bool {
@@ -365,6 +540,7 @@ final class PairedConversation: NSObject, ObservableObject {
         let stay = stage == .permission || stage == .uncertain
         token = UUID()
         stopWorkers()
+        attemptedRevocation = false
         profileNeedsSync = true
         if let engine = engine {
             engine.close()
@@ -377,9 +553,10 @@ final class PairedConversation: NSObject, ObservableObject {
         sendingIssue = false
         receivingIssue = false
         context = ConversationContext()
-        if input.cancelUndispatched() || edit != nil { _ = checkpoint(input) }
-        edit = nil
+        saveDraftOnClose()
         draftStore = nil
+        protection = ConversationProtection()
+        lockScope = nil
         snapshot = nil
         bookmark = ConversationBookmark()
         readMarker = nil
@@ -414,6 +591,85 @@ final class PairedConversation: NSObject, ObservableObject {
         await open(replacing: replacingMissing ? currentIdentity : nil)
     }
 
+    private var attemptedRevocation = false
+
+    private func resumeBlockedQueueIfReady() {
+        guard let engine, foreground, stage == .ready,
+              ContactBlock.resumeRemoval(snapshot, connected: connected,
+                                         occupied: busy || erasing != nil, attempted: attemptedRevocation) else { return }
+        Task { @MainActor [weak self, weak engine] in
+            guard let self, let engine, self.engine === engine, self.connected,
+                  !self.attemptedRevocation else { return }
+            await self.retryBlockedQueue()
+        }
+    }
+
+    var blockRequest: ContactBlock? {
+        guard stage == .ready, !busy, erasing == nil, !input.saving,
+              messageEdit?.saving != true, currentIdentity != nil, engine != nil,
+              ContactBlock.permits(.block, content) else { return nil }
+        return ContactBlock(id: token)
+    }
+
+    func blockContact(_ request: ContactBlock) async {
+        guard blockRequest?.id == request.id, foreground, !Task.isCancelled, let engine else { return }
+        busy = true
+        notice = nil
+        stopWorkers()
+        // Interrupt only this contact's live sockets before committing.
+        EmbeddedTor.shared.unsubscribe(subscriptionID)
+        connected = engine.route(nil)
+        sendingIssue = false
+        receivingIssue = false
+        defer {
+            if self.engine === engine {
+                busy = false
+                if foreground {
+                    if waitingForTor { subscribeToTor() }
+                    if snapshot?.phase == .active { startWorkers(engine) }
+                }
+            }
+        }
+        do {
+            let result = try await runBlock(request, .block, on: engine)
+            if result == .stale && self.engine === engine { fail(.uncertain) }
+            if result == .refused { notice = "Não foi possível bloquear o contacto." }
+        } catch {
+            if self.engine === engine { fail(.uncertain) }
+        }
+    }
+
+    func retryBlockedQueue() async {
+        guard foreground, !busy, erasing == nil, stage == .ready, !Task.isCancelled, let engine,
+              ContactBlock.permits(.revoke, snapshot) else { return }
+        guard connected else {
+            attemptedRevocation = false
+            startTor()
+            return
+        }
+        busy = true
+        attemptedRevocation = true
+        defer { if self.engine === engine { busy = false } }
+        do {
+            _ = try await runBlock(ContactBlock(id: token), .revoke, on: engine)
+        } catch {
+            if self.engine === engine { fail(.uncertain) }
+        }
+    }
+
+    private func runBlock(_ request: ContactBlock, _ operation: ContactBlock.Operation,
+                          on current: PairedEngine) async throws -> ContactBlock.Outcome {
+        try await request.run(operation, current: {
+            self.engine === current && token == request.id && foreground && !Task.isCancelled
+        }, read: {
+            try await refresh(current)
+        }, perform: {
+            let lane = operation == .block ? local : outbox
+            let code = try await lane.run { try current.perform(["op": operation.rawValue]) }
+            guard code == 0 else { throw PairedFailure.uncertain }
+        })
+    }
+
     func cancellation(_ choice: InvitationCancellation.Choice) -> InvitationCancellation? {
         guard stage == .ready, !busy, currentIdentity != nil, engine != nil else { return nil }
         let request = InvitationCancellation(id: token, choice: choice)
@@ -438,7 +694,7 @@ final class PairedConversation: NSObject, ObservableObject {
                 busy = false
                 if foreground {
                     if waitingForTor { subscribeToTor() }
-                    if snapshot?.phase != .invalidated { startWorkers(engine) }
+                    if snapshot?.phase.runsWorkers != false { startWorkers(engine) }
                 }
             }
         }
@@ -496,6 +752,13 @@ final class PairedConversation: NSObject, ObservableObject {
             }
             guard token == generation, foreground else { return }
             currentIdentity = identity
+            guard let account else { throw PairedFailure.invalid }
+            let scope = ConversationLock.Scope(owner: account, identity: identity)
+            let stamp = try await ConversationLockStore.shared.stamp(for: scope)
+            guard token == generation, foreground else { return }
+            lockScope = scope
+            if unsavedDraft?.scope != scope { unsavedDraft = nil }
+            protection = ConversationProtection(stamp: stamp)
             let missing = try await slot.missingDirectory(for: identity)
             guard token == generation, foreground else { return }
             guard !missing else { stage = .missing; return }
@@ -504,26 +767,23 @@ final class PairedConversation: NSObject, ObservableObject {
             engine = opened
             if opened.existing { try await refresh(opened) }
             guard engine === opened, foreground else { return }
-            if snapshot?.revocationPending == false {
+            if snapshot?.phase == .invalidated, snapshot?.revocationPending == false {
                 // DEL was acknowledged before a lock or termination. Finish
                 // the interrupted local rotation without sending another DEL.
                 _ = try await releaseInvitation(opened, localOnly: false)
                 return
             }
-            let restore = snapshot?.phase == .active
+            let restore = snapshot?.phase == .active && !isConversationLocked
             let (store, restored) = try await local.run { () -> (ConversationDraft, ConversationInput?) in
                 let store = try ConversationDraft(identity: identity)
                 return (store, restore ? (try? store.restore()) : nil)
             }
             guard engine === opened, foreground else { return }
             draftStore = store
-            if restore {
-                input = restored ?? ConversationInput()
-                if restored == nil { notice = "Não foi possível ler o rascunho. Se escreveres, vais substituí-lo." }
-            }
+            if restore { restoreDraft(restored, from: store) }
             stage = .ready
             if waitingForTor { subscribeToTor() }
-            if snapshot?.phase != .invalidated { startWorkers(opened) }
+            if snapshot?.phase.runsWorkers != false { startWorkers(opened) }
         } catch {
             if token == generation { fail(.unavailable) }
         }
@@ -549,7 +809,9 @@ final class PairedConversation: NSObject, ObservableObject {
         EmbeddedTor.shared.subscribe(subscriptionID) { [weak self, weak engine] route in
             guard let self = self, let engine = engine, self.engine === engine else { return }
             self.connected = engine.route(self.foreground ? route : nil)
-            if self.connected { self.requestFlush = true }
+            if self.connected && self.snapshot?.phase == .blocked {
+                self.resumeBlockedQueueIfReady()
+            } else if self.connected { self.requestFlush = true }
         }
     }
 
@@ -589,7 +851,7 @@ final class PairedConversation: NSObject, ObservableObject {
         let generation = token
         Task { @MainActor in
             guard token == generation, let submitted = input.takeSubmission() else { return }
-            guard let command = context.command(text: submitted, session: session, rows: snapshot?.rows ?? []) else {
+            guard let rows = content?.rows, let command = context.command(text: submitted, session: session, rows: rows) else {
                 input.complete(rejecting: submitted)
                 return
             }
@@ -605,6 +867,7 @@ final class PairedConversation: NSObject, ObservableObject {
             if saved, let session { context.cancel(session) }
             input.complete(rejecting: saved ? nil : submitted)
             if !saved { _ = checkpoint(input) }
+            if protection.locked && protection.route == nil { discardProtectedContent() }
         }
     }
 
@@ -668,19 +931,29 @@ final class PairedConversation: NSObject, ObservableObject {
         let photo = snapshot?.photo
         let result = try await local.run { try engine.snapshot(reusing: photo) }
         guard self.engine === engine, foreground, reading == sequence else { return nil }
-        if result.phase == .active, readMarker == nil, let identity = currentIdentity {
+        if result.phase.hasHistory, readMarker == nil, let identity = currentIdentity {
             let marker = await ConversationReadMarker.load(identity)
             guard self.engine === engine, foreground, reading == sequence else { return nil }
             readMarker = marker
         }
-        if let previous = snapshot, result.phase == .active {
+        if result.phase == .blocked, snapshot?.phase != .blocked {
+            unsavedDraft = nil
+            draftTask?.cancel()
+            draftTask = nil
+            edit = nil
+            input = ConversationInput()
+            context = ConversationContext()
+            bookmark = ConversationBookmark()
+            requestFlush = false
+            profileNeedsSync = false
+        } else if let previous = content, result.phase.hasHistory {
             bookmark.reconcile(from: previous.rows, to: result.rows)
             context.reconcile(in: result.rows)
         }
-        snapshot = result
+        snapshot = protection.receive(result)
         unreadCount = readMarker?.unread(in: result.rows) ?? 0
         if erasing?.completed(in: result.rows) == true { erasing = nil }
-        if result.phase == .invalidated && result.revocationPending != true {
+        if !result.phase.runsWorkers && result.revocationPending != true {
             _ = engine.route(nil)
             connected = false
             EmbeddedTor.shared.unsubscribe(subscriptionID)
@@ -721,7 +994,7 @@ final class PairedConversation: NSObject, ObservableObject {
 
     private func pump(_ current: PairedEngine, receive: Bool, failures: inout Int) async -> UInt64 {
         let idle: UInt64 = 400_000_000
-        guard foreground, connected, let phase = snapshot?.phase, phase != .invalidated else { return idle }
+        guard foreground, connected, let phase = snapshot?.phase, phase.runsWorkers else { return idle }
         if receive {
             guard phase != .consent else { return idle }
         } else {
