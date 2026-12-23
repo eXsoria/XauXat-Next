@@ -4,6 +4,8 @@ O código do XauXat Next está sob a [GNU Affero General Public License, versão
 
 ## Interface e extensão de partilha
 
+O formato v1 de conteúdos protegidos por código adapta em 23 de dezembro de 2026 [XauXatCodeLockedContent](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/apps/ios/Shared/Model/XauXatCodeLockedContent.swift) da 0.0.1. Direitos dos autores do XauXat, [AGPLv3](LICENSE.reference). O Next usa as bibliotecas do iOS, reserva tentativas antes da autenticação e separa os registos do Keychain por perfil.
+
 A confirmação de moderação de mensagens adapta em 23 de dezembro de 2026 a ação [Moderar de ChatView](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/apps/ios/Shared/Views/Chat/ChatView.swift#L2866-L2888) da 0.0.1. Direitos dos autores do XauXat e do SimpleX Chat, [AGPLv3](LICENSE.reference).
 
 As ações de mensagens de grupo de 23 de dezembro de 2026 seguem o menu de [ChatView](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/apps/ios/Shared/Views/Chat/ChatView.swift#L2457-L2548) e o histórico de ChatItemInfoView da 0.0.1. Direitos dos autores do XauXat e do SimpleX Chat, [AGPLv3](LICENSE.reference). O Next valida as permissões e a versão da mensagem na conta e no grupo selecionados.
