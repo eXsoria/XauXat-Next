@@ -3,7 +3,10 @@
 use crate::{
     contact::{
         KnownRouter, Router, SharedPhoto,
-        durable::{DeleteSelection, Failure, HistorySelection, JoinRequest, Phase, Thread},
+        durable::{
+            ContactSelection, DeleteSelection, Failure, HistorySelection, JoinRequest, Phase,
+            Thread,
+        },
     },
     delivery::{State, files::Scope},
     history::HistoryCipher,
@@ -190,6 +193,18 @@ fn take<const N: usize>(data: &mut &[u8]) -> Result<[u8; N]> {
         .map_err(|_| INVALID)
 }
 impl Credentials {
+    /// Derive DEL exclusively from the authenticated local recipient.
+    fn deletion(t: &mut Thread) -> Result<Secret> {
+        let creds = Self::load(t)?;
+        let deletion = Recipient::restore(&creds.recipient)
+            .and_then(Recipient::into_deletion)
+            .map_err(|_| INVALID)?;
+        if deletion.fingerprint() != creds.local {
+            return Err(INVALID);
+        }
+        deletion.export().map_err(|_| INVALID)
+    }
+
     fn encode(&self) -> Result<Secret> {
         let mut v = Zeroizing::new(Vec::with_capacity(2048));
         v.extend(b"XQC2");
@@ -254,6 +269,18 @@ struct Subscription {
 enum Disconnect {
     CancelInvitation,
     BlockContact,
+    DeleteContact([u8; 32]),
+}
+
+fn confirmation_token(expected: &str) -> Result<[u8; 32]> {
+    if expected.len() != 44 {
+        return Err(INVALID);
+    }
+    STANDARD
+        .decode(expected)
+        .map_err(|_| INVALID)?
+        .try_into()
+        .map_err(|_| INVALID)
 }
 
 // Neither the internal comparison value nor a PIN crosses the ABI.
@@ -289,12 +316,13 @@ impl<T: Eq> Confirmation<T> {
     }
 }
 
-// Two independent one-use tokens for the same view. A confirmed attempt
-// invalidates both, including when a write has an uncertain outcome.
+// Independent one-use tokens for the same view. A confirmed attempt
+// invalidates all of them, including when a write has an uncertain outcome.
 #[derive(Default)]
 struct HistoryTokens {
     clear: Option<Confirmation<HistorySelection>>,
     delete: Option<Confirmation<DeleteSelection>>,
+    contact: Option<Confirmation<ContactSelection>>,
 }
 
 enum HistoryAction {
@@ -392,25 +420,18 @@ impl Client {
         f(&mut t, &mut slot)
     }
     fn change_history(&self, action: HistoryAction, expected: &str) -> Result<()> {
-        if expected.len() != 44 {
-            return Err(INVALID);
-        }
-        let token: [u8; 32] = STANDARD
-            .decode(expected)
-            .map_err(|_| INVALID)?
-            .try_into()
-            .map_err(|_| INVALID)?;
+        let token = confirmation_token(expected)?;
         self.with_selection(|t, slot| {
             self.live()?;
             match action {
                 HistoryAction::Clear => {
                     let selected = Confirmation::consume(&mut slot.clear, token)?;
-                    slot.delete = None;
+                    *slot = HistoryTokens::default();
                     t.clear_history(selected).map_err(store)
                 }
                 HistoryAction::Delete => {
                     let selected = Confirmation::consume(&mut slot.delete, token)?;
-                    slot.clear = None;
+                    *slot = HistoryTokens::default();
                     t.delete_chat(selected).map_err(store)
                 }
             }
@@ -608,52 +629,82 @@ impl Client {
         })
     }
     fn disconnect(&self, action: Disconnect) -> Result<()> {
-        // Never race a pending confirm, SKEY or SEND. The receiver uses
-        // the same db lock when it commits a late confirmation.
+        // Wait for a pending confirm, SKEY, SEND or DEL. Revalidate the
+        // selected checkpoint under the same lock as late incoming data.
         let _send = self.send.lock().map_err(|_| REOPEN)?;
-        self.db(|t| {
-            match (&action, t.phase().map_err(store)?) {
+        self.with_selection(|t, tokens| {
+            let phase = t.phase().map_err(store)?;
+            // A poll can be waiting on SUB. Only lock the cache, before
+            // committing, so a failed cache lock cannot hide a local success.
+            let mut slot = self.inbox.lock().map_err(|_| REOPEN)?;
+            self.live()?;
+            let result = match (action, phase) {
                 (Disconnect::BlockContact, Phase::Blocked { .. })
-                | (Disconnect::CancelInvitation, Phase::Cancelled { .. }) => return Ok(()),
-                (Disconnect::BlockContact, Phase::Active { .. })
                 | (
+                    Disconnect::CancelInvitation,
+                    Phase::Cancelled {
+                        contact_deleted: false,
+                        ..
+                    },
+                ) => return Ok(()),
+                (Disconnect::BlockContact, Phase::Active { .. }) => {
+                    let saved = Credentials::deletion(t)?;
+                    t.block_contact(&saved)
+                }
+                (
                     Disconnect::CancelInvitation,
                     Phase::Inviting { .. }
                     | Phase::Joining { .. }
                     | Phase::Consent { .. }
                     | Phase::Invalidated,
-                ) => {}
+                ) => {
+                    let saved = Credentials::deletion(t)?;
+                    t.cancel_invitation(&saved)
+                }
+                (Disconnect::DeleteContact(token), current) => {
+                    let selected = Confirmation::consume(&mut tokens.contact, token)?;
+                    *tokens = HistoryTokens::default();
+                    let saved = match current {
+                        Phase::Active { .. } => Some(Credentials::deletion(t)?),
+                        Phase::Blocked { pending, .. } => {
+                            if pending {
+                                Deletion::restore(&t.credentials().map_err(store)?)
+                                    .map_err(|_| INVALID)?;
+                            }
+                            None
+                        }
+                        _ => return Err(INVALID),
+                    };
+                    self.live()?;
+                    t.delete_contact(selected, saved.as_ref().map(|value| value.as_slice()))
+                }
                 _ => return Err(REJECTED),
+            };
+            if matches!(result, Ok(()) | Err(Failure::Indeterminate)) {
+                *tokens = HistoryTokens::default();
+                slot.cancelled = true;
+                slot.cached = None;
             }
-            let creds = Credentials::load(t)?;
-            let deletion = Recipient::restore(&creds.recipient)
-                .and_then(Recipient::into_deletion)
-                .map_err(|_| INVALID)?;
-            if deletion.fingerprint() != creds.local {
-                return Err(INVALID);
-            }
-            let saved = deletion.export().map_err(|_| INVALID)?;
-            match action {
-                Disconnect::CancelInvitation => t.cancel_invitation(&saved),
-                Disconnect::BlockContact => t.block_contact(&saved),
-            }
-            .map_err(store)?;
-            // A poll may be waiting on SUB. Only lock the cache, never
-            // wait for network I/O while committing the cancellation.
-            let mut slot = self.inbox.lock().map_err(|_| REOPEN)?;
-            slot.cancelled = true;
-            slot.cached = None;
-            Ok(())
+            result.map_err(store)
         })
+    }
+
+    fn forget_contact(&self) -> Result<()> {
+        // Never race a real DEL with abandonment. Check the persisted
+        // terminal state after any in-flight revocation has finished.
+        let _send = self.send.lock().map_err(|_| REOPEN)?;
+        self.db(|t| t.forget_contact().map_err(store))
     }
 
     fn revoke(&self) -> Result<()> {
         let _send = self.send.lock().map_err(|_| REOPEN)?;
         let token = self.db(|t| match t.phase().map_err(store)? {
-            Phase::Cancelled { pending: true } | Phase::Blocked { pending: true, .. } => {
+            Phase::Cancelled { pending: true, .. } | Phase::Blocked { pending: true, .. } => {
                 t.credentials().map(Some).map_err(store)
             }
-            Phase::Cancelled { pending: false } | Phase::Blocked { pending: false, .. } => Ok(None),
+            Phase::Cancelled { pending: false, .. } | Phase::Blocked { pending: false, .. } => {
+                Ok(None)
+            }
             _ => Err(REJECTED),
         })?;
         let Some(token) = token else { return Ok(()) };
@@ -736,8 +787,15 @@ impl Client {
     fn snapshot(&self) -> Result<Vec<u8>> {
         self.with_selection(|t, slot| {
             let (phase, confirmation_pending, image) = t.snapshot_state().map_err(store)?;
+            let contact_deleted = matches!(
+                phase,
+                Phase::Cancelled {
+                    contact_deleted: true,
+                    ..
+                }
+            );
             let revocation_pending = match &phase {
-                Phase::Cancelled { pending } | Phase::Blocked { pending, .. } => Some(*pending),
+                Phase::Cancelled { pending, .. } | Phase::Blocked { pending, .. } => Some(*pending),
                 _ => None,
             };
             let (phase, name, link) = match phase {
@@ -753,11 +811,13 @@ impl Client {
             let mut rows = vec![];
             let mut clear = None;
             let mut delete = None;
+            let mut contact = None;
             let mut chat_deleted = false;
             if matches!(phase, "active" | "blocked") {
                 let history = t.history_snapshot().map_err(store)?;
                 clear = history.clear;
                 delete = history.delete;
+                contact = Some(history.contact);
                 chat_deleted = history.chat_deleted;
                 for r in history.rows {
                     let state = match r.state {
@@ -811,6 +871,9 @@ impl Client {
             if chat_deleted {
                 view["chat_deleted"] = true.into();
             }
+            if contact_deleted {
+                view["contact_deleted"] = true.into();
+            }
             if let Some(token) = Confirmation::publish(&mut slot.clear, clear)? {
                 view["clear_token"] = token.into();
             }
@@ -825,6 +888,9 @@ impl Client {
             }
             if let Some(token) = Confirmation::publish(&mut slot.delete, delete)? {
                 view["delete_token"] = token.into();
+            }
+            if let Some(token) = Confirmation::publish(&mut slot.contact, contact)? {
+                view["contact_token"] = token.into();
             }
             serde_json::to_vec(&view).map_err(|_| INVALID)
         })

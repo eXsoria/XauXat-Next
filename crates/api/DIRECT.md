@@ -17,7 +17,9 @@ A opção Cargo `direct` liga a ABI v3 ao ficheiro de conversa, às filas SMP v4
 | profile | name e image opcional | Guarda uma alteração de fotografia local para envio por flush. Omitir image para remover a fotografia |
 | cancel | | Invalida o convite ou pedido pendente no dispositivo, mesmo sem rede |
 | block | | Bloqueia a ligação local e preserva o histórico |
-| revoke | | Tenta remover do servidor a fila local de um convite cancelado ou contacto bloqueado |
+| revoke | | Tenta remover do servidor a fila local de um convite cancelado ou contacto bloqueado ou apagado |
+| delete_contact | expected | Apaga localmente o contacto ativo ou bloqueado e as mensagens sem avisar a outra pessoa |
+| forget_contact | | Após decisão explícita de desistir da remoção remota, descarta a credencial pendente de um contacto já apagado |
 | enqueue | text | Guarda o texto localmente no estado ativo |
 | reply | id, direction, expected, text | Responde ao alvo local na direção `sent` ou `received`, após confirmar o texto selecionado |
 | edit | id, expected, text | Substitui o texto enviado apenas se a versão local ainda corresponder a `expected` |
@@ -93,7 +95,17 @@ Uma conversa ativa e visível pode incluir `delete_token` mesmo sem mensagens. O
 3. Reler `snapshot`. Uma conversa removida tem `phase` igual a `active`, `chat_deleted` igual a `true` e `rows` vazia. Omitir essa conversa da lista de conversas e manter a ligação acessível em Contactos. A ausência de `chat_deleted` equivale a falso. Uma conversa vazia só por ter sido limpa continua na lista.
 4. Continuar a receber mensagens. Uma nova mensagem guardada, incluindo uma colocada em fila sem rede, repõe a conversa. Mesmo que essa linha seja apagada entretanto, a conversa permanece visível. Recibos, alterações de perfil e retransmissões de mensagens apagadas mantêm a conversa fora da lista.
 
-Ambos os tokens identificam uma revisão exata do ficheiro autenticado. Qualquer gravação posterior pode exigir nova confirmação, mesmo se o conteúdo apresentado voltar a ser o mesmo. Ao usar um token válido, o motor consome as duas autorizações dessa captura. Os erros de seleção, envio pendente e armazenamento seguem os códigos de `clear_history`. Em resultado incerto (-6), fechar e reabrir a sessão, consultar o estado e evitar presumir sucesso ou falha. Nunca repetir o pedido automaticamente.
+Os tokens identificam uma revisão exata do ficheiro autenticado. Qualquer gravação posterior pode exigir nova confirmação, mesmo se o conteúdo apresentado voltar a ser o mesmo. Ao usar um token válido, o motor consome as autorizações dessa captura. Os erros de seleção, envio pendente e armazenamento seguem os códigos de `clear_history`. Em resultado incerto (-6), fechar e reabrir a sessão, consultar o estado e evitar presumir sucesso ou falha. Nunca repetir o pedido automaticamente.
+
+## Apagar o contacto
+
+1. Em `active` ou `blocked`, o campo `contact_token` de `snapshot` contém 32 bytes aleatórios em Base64 padrão com preenchimento. Também está disponível com a conversa vazia, fora da lista ou com pacotes por confirmar. Usar só na sessão que o emitiu e só para esta ação. Guardar o valor original em memória privada durante a confirmação.
+2. Avisar que o contacto e as mensagens serão eliminados neste dispositivo e que um envio em curso pode já ter chegado. Depois de confirmar o PIN e revalidar a sessão, o titular, o destino e o acesso, enviar apenas `{"op":"delete_contact","expected":"<contact_token>"}`. O pedido não inclui o PIN, a identidade da fila nem opções de notificação do contacto.
+3. O resultado zero confirma a gravação local, possível sem rede. Descartar a vista e os dados locais associados à conversa. Voltar a ler `snapshot`. A fase passa a `invalidated`, com `contact_deleted` igual a `true`, sem nome, fotografia, convite, mensagens ou tokens. Este indicador mantém-se após reinício e revogação até a aplicação substituir o espaço local da conversa. Convites inválidos ou cancelados não incluem esse indicador.
+4. Se `revocation_pending` for verdadeiro, manter o espaço reservado. Usar `revoke` com Tor disponível para tentar remover a nossa fila. Não chamar `flush` para apagar um contacto. Um contacto bloqueado pode já ter concluído a revogação e devolver `revocation_pending` falso desde o início.
+5. Se o servidor não confirmar a remoção, manter a pendência. A alternativa «Remover deste dispositivo» exige consentimento explícito após explicar que se perde a capacidade de remover a fila, que pode continuar no servidor. Só nessa situação enviar `{"op":"forget_contact"}` sem argumentos. A operação não envia tráfego. O resultado zero descarta a credencial pendente e grava `revocation_pending` falso, sem confirmar a eliminação no servidor. Nunca executar esta opção automaticamente após um erro, perda da resposta ou reinício.
+
+Antes de reutilizar o espaço, confirmar `contact_deleted` verdadeiro e `revocation_pending` falso, retirar o rascunho e o marcador local de leitura do âmbito anterior. Se faltar qualquer indicador, não inferir que este percurso terminou. Uma seleção obsoleta ou campos inválidos devolvem -1. A tentativa de desistir sem uma revogação pendente de contacto apagado devolve -10, incluindo nos convites cancelados. Em -5, preservar a vista confirmada e consultar a gravação. Em -6, fechar e reabrir antes de decidir o que mostrar. Nunca repetir uma decisão destrutiva sem novo consentimento.
 
 ## Verificação
 

@@ -237,6 +237,11 @@ class Broker(socketserver.BaseRequestHandler):
                 return
             assert req.entity == mailbox.rx
             req.verify(mailbox.auth, ch.binding)
+            if self.server.delayed_delete is not None:
+                started, release = self.server.delayed_delete
+                self.server.delayed_delete = None
+                started.set()
+                assert release.wait(10)
             mode = self.server.delete_mode
             if mode == "reject":
                 ch.send(req.corr, req.entity, b"ERR AUTH")
@@ -320,6 +325,11 @@ class Broker(socketserver.BaseRequestHandler):
             assert inner.corr == fwd.corr
             mailbox = destination.queues[inner.entity]
             mailbox.submit(inner, binding)
+            if inner.body.startswith(b"SEND ") and self.server.delayed_send is not None:
+                started, release = self.server.delayed_send
+                self.server.delayed_send = None
+                started.set()
+                assert release.wait(10)
             if inner.body.startswith(b"SEND ") and self.server.drop_pres:
                 self.server.drop_pres = False
                 return
@@ -346,6 +356,8 @@ class Network(socketserver.ThreadingTCPServer):
         self.replace_route = None
         self.renewing = None
         self.delayed_sub = None
+        self.delayed_send = None
+        self.delayed_delete = None
         self.errors = queue.Queue()
         self.acked = queue.Queue()
         self.drop_ack = False
@@ -470,6 +482,8 @@ def exercise_cancellation(a, b, network):
         device.open()
         view = device.call("snapshot")
         assert view["phase"] == "invalidated" and view["revocation_pending"] is True
+        assert "contact_deleted" not in view and "contact_token" not in view
+        device.call("forget_contact", expect=-10)
         assert not (view["link"] or view["rows"] or view["name"] or view["confirmation_pending"])
         device.call("flush", expect=0)
         device.call("poll", expect=-10)
@@ -642,6 +656,162 @@ def exercise_delete_chat(a, b, network):
     assert a.call("flush") == 0
     assert [set(op.queues) for op in network.storage] == before and not network.deletions
     print("OK local chat deletion, contact retained, return on new text, stale receipts ignored")
+
+
+def pair_for_removal(a, b):
+    a.call("invite")
+    invite = a.call("snapshot")
+    assert "contact_token" not in invite
+    b.call("join", link=invite["link"], name="Bruno", image=profile_picture())
+    assert b.call("flush") == 1
+    a.receive()
+    assert "contact_token" not in a.call("snapshot")
+    a.call("confirm", name="Ana", image=profile_picture())
+    assert a.call("flush") == 1
+    b.receive()
+    for device in (a, b):
+        state = device.call("snapshot")
+        assert state["contact_token"] and state["phase"] == "active"
+        assert "contact_deleted" not in state
+        device.call("forget_contact", expect=-10)
+
+
+def removed(device, pending):
+    assert device.call("snapshot") == {
+        "phase": "invalidated", "contact_deleted": True, "revocation_pending": pending,
+        "name": "", "link": "", "image": None, "rows": [], "confirmation_pending": False,
+    }
+    device.call("flush", expect=0)
+    device.call("poll", expect=-10)
+    device.call("enqueue", text="não enviar", expect=-1)
+
+
+def exercise_delete_contact(a, b, network):
+    pair_for_removal(a, b)
+    before = [set(op.queues) for op in network.storage]
+    stale = a.call("snapshot")["contact_token"]
+    b.call("enqueue", text="mensagem durante o PIN")
+    assert b.call("flush") == 1
+    a.call("poll")
+    network.acked.get(timeout=5)
+    a.call("delete_contact", expected=stale, expect=-1)
+    assert a.rows() == [("mensagem durante o PIN", 0)]
+    assert a.call("flush") == 1
+    b.receive()
+    a.call("enqueue", text="já pode ter chegado")
+    network.drop_pres = True
+    a.call("flush", expect=-8)
+    b.receive()
+    peer = b.call("snapshot")
+    assert peer["rows"][-1]["text"] == "já pode ter chegado"
+    assert a.dll.xau_v3_route(a.handle, 0, 0) == 0
+    a.call("enqueue", text="não entregar após a eliminação")
+    a.call("profile", name="Ana", image=profile_picture(white=True))
+    state = a.call("snapshot")
+    assert state["rows"][1]["state"] == 3 and "delete_token" not in state
+    pending = pathlib.Path(a.args[0].decode()) / "pending"
+    pending.mkdir()
+    try:
+        a.call("delete_contact", expected=state["contact_token"], expect=-5)
+        assert a.call("snapshot")["rows"] == state["rows"]
+    finally:
+        pending.rmdir()
+    a.call("delete_contact", expected=state["contact_token"], expect=-1)
+    a.call("delete_contact", expected=a.call("snapshot")["contact_token"], expect=0)
+    removed(a, True)
+    a.call("revoke", expect=-9)
+    assert not network.deletions and [set(op.queues) for op in network.storage] == before
+    assert b.call("snapshot") == peer
+    a.close()
+    a.open()
+    removed(a, True)
+    network.delete_mode = "different"
+    a.call("revoke", expect=-10)
+    removed(a, True)
+    network.delete_mode = "ok"
+    a.call("revoke", expect=0)
+    a.close()
+    a.open()
+    removed(a, False)
+    a.call("forget_contact", expect=-10)
+    assert [set(op.queues) for op in network.storage] == [set(), before[1]]
+    assert b.call("snapshot") == peer
+    assert not any(q.pending for q in network.storage[1].queues.values())
+
+    # A blocked contact already has a DEL credential. The user can elect
+    # to abandon remote removal only after explicitly removing that contact.
+    b.call("block", expect=0)
+    b.call("forget_contact", expect=-10)
+    b.call("delete_contact", expected=b.call("snapshot")["contact_token"], expect=0)
+    removed(b, True)
+    network.delete_mode = "reject"
+    b.call("revoke", expect=-10)
+    b.close()
+    b.open()
+    removed(b, True)
+    b.call("forget_contact", expect=0)
+    b.close()
+    b.open()
+    removed(b, False)
+    b.call("forget_contact", expect=-10)
+    b.call("revoke", expect=0)
+    assert network.deletions == 3 and set(network.storage[1].queues) == before[1]
+    print("OK offline contact removal, local DEL only, peer preserved, explicit abandonment")
+
+
+def exercise_contact_races(a, b, network):
+    pair_for_removal(a, b)
+
+    def command(op, **fields):
+        # Concurrent operations never share an output buffer.
+        data = json.dumps({"op": op, **fields}).encode()
+        return a.dll.xau_v3_call(a.handle, data, len(data), None, 0)
+
+    with concurrent.futures.ThreadPoolExecutor(2) as pool:
+        a.call("enqueue", text="a enviar")
+        started, release = network.delayed_send = (threading.Event(), threading.Event())
+        sending = pool.submit(command, "flush")
+        try:
+            assert started.wait(8)
+            selected = a.call("snapshot")["contact_token"]
+            deleting = pool.submit(command, "delete_contact", expected=selected)
+        finally:
+            release.set()
+        assert sending.result(timeout=5) == 1
+        assert deleting.result(timeout=5) == -1  # SEND changed the checkpoint
+        assert a.rows() == [("a enviar", 5)]
+        b.receive()
+        assert b.call("flush") == 1
+        a.receive()
+        assert a.rows() == [("a enviar", 6)]
+        started, release = network.delayed_sub = (threading.Event(), threading.Event())
+        polling = pool.submit(command, "poll")
+        try:
+            assert started.wait(8)
+            a.call("delete_contact", expected=a.call("snapshot")["contact_token"], expect=0)
+        finally:
+            release.set()
+        assert polling.result(timeout=5) == -10
+        removed(a, True)
+        started, release = network.delayed_delete = (threading.Event(), threading.Event())
+        revoking = pool.submit(command, "revoke")
+        try:
+            assert started.wait(8)
+            forgetting = pool.submit(command, "forget_contact")
+        finally:
+            release.set()
+        assert revoking.result(timeout=5) == 0
+        assert forgetting.result(timeout=5) == -10
+        removed(a, False)
+    b.call("block", expect=0)
+    old = b.call("snapshot")["contact_token"]
+    b.call("revoke", expect=0)
+    b.call("delete_contact", expected=old, expect=-1)
+    b.call("delete_contact", expected=b.call("snapshot")["contact_token"], expect=0)
+    removed(b, False)
+    b.call("revoke", expect=0)
+    assert network.deletions == 2 and not any(op.queues for op in network.storage)
+    print("OK contact removal with concurrent SEND, SUB and DEL, no duplicate revocation")
 
 
 def exercise(a, b, network):
@@ -879,7 +1049,10 @@ def exercise(a, b, network):
     a.close()
     a.open()
     previous = state["clear_token"]
+    previous_contact = state["contact_token"]
     state["clear_token"] = a.call("snapshot")["clear_token"]
+    state["contact_token"] = a.call("snapshot")["contact_token"]
+    assert state["contact_token"] != previous_contact
     assert state["clear_token"] != previous
     a.call("clear_history", expected=previous, expect=-1)
     assert a.call("snapshot") == state
@@ -900,6 +1073,7 @@ def exercise(a, b, network):
     a.open()
     state["revocation_pending"] = False
     state["clear_token"] = a.call("snapshot")["clear_token"]
+    state["contact_token"] = a.call("snapshot")["contact_token"]
     assert a.call("snapshot") == state
     a.call("block", expect=0)
     a.call("revoke", expect=0)
@@ -916,6 +1090,7 @@ def exercise(a, b, network):
     a.close()
     a.open()
     state.pop("clear_token")
+    state["contact_token"] = a.call("snapshot")["contact_token"]
     state["rows"] = []
     assert a.call("snapshot") == state
     a.call("enqueue", text="continua bloqueado", expect=-1)
@@ -935,7 +1110,8 @@ def main():
             dll = load(args.library)
     else:
         dll = load(args.library)
-    for scenario in (exercise, exercise_clear, exercise_delete_chat, exercise_cancellation, cancel_during_poll):
+    for scenario in (exercise, exercise_clear, exercise_delete_chat, exercise_delete_contact,
+                     exercise_contact_races, exercise_cancellation, cancel_during_poll):
         run_scenario(dll, scenario)
     for sharing in ("standard", "private"):
         run_scenario(dll, functools.partial(cancel_profile_join, sharing=sharing))

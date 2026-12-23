@@ -48,7 +48,7 @@ fn deleting_an_empty_chat_requires_its_own_handle_and_purpose() {
     assert_eq!(delete(h, expected), INVALID);
     assert_eq!(delete(h, &current["delete_token"]), 0);
     assert_eq!(delete(h, &current["delete_token"]), INVALID);
-    let removed = snapshot(h);
+    let mut removed = snapshot(h);
     assert_eq!(removed["phase"], "active");
     assert_eq!(removed["name"], empty["name"]);
     assert_eq!(removed["chat_deleted"], true);
@@ -57,6 +57,9 @@ fn deleting_an_empty_chat_requires_its_own_handle_and_purpose() {
     assert!(removed.get("clear_token").is_none());
     assert_eq!(xau_v3_close(h), 0);
     let h = a.open(1, &config());
+    let contact = snapshot(h)["contact_token"].clone();
+    assert!(contact.is_string() && contact != removed["contact_token"]);
+    removed["contact_token"] = contact;
     assert_eq!(snapshot(h), removed);
     fs::create_dir(a.0.join("pending")).unwrap();
     let failed = call(h, json!({"op":"enqueue","text":"falhou"}), &mut []);

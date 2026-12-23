@@ -3,6 +3,7 @@ use crate::contact::Queue;
 use serde_json::json;
 use std::fs;
 mod delete_chat;
+mod delete_contact;
 struct Folder(PathBuf);
 impl Folder {
     fn new() -> Self {
@@ -106,9 +107,16 @@ fn declining_a_request_survives_late_confirmation_and_lost_storage() {
     let saved = b"synthetic-pending-delete";
     assert_eq!(t.cancel_invitation(b""), Err(Failure::Stale));
     t.cancel_invitation(saved).unwrap();
+    assert_eq!(t.forget_contact(), Err(Failure::Rejected));
     drop(t);
     let mut t = Thread::reopen(&f.0, c.scope(), c.cipher()).unwrap();
-    assert!(matches!(t.phase(), Ok(Phase::Cancelled { pending: true })));
+    assert!(matches!(
+        t.phase(),
+        Ok(Phase::Cancelled {
+            pending: true,
+            contact_deleted: false
+        })
+    ));
     assert_eq!(
         t.receive_confirmation(&join, &known, b"late"),
         Err(Failure::Stale)
@@ -130,6 +138,9 @@ fn declining_a_request_survives_late_confirmation_and_lost_storage() {
     let final_state = snapshot(h);
     assert_eq!(final_state["revocation_pending"], false);
     assert_eq!(final_state["phase"], "invalidated");
+    assert!(final_state.get("contact_deleted").is_none());
+    assert!(final_state.get("contact_token").is_none());
+    assert_eq!(call(h, json!({"op":"forget_contact"}), &mut []), REJECTED);
     assert_eq!(final_state["link"], "");
     assert_eq!(final_state["name"], "");
     assert!(final_state["image"].is_null());

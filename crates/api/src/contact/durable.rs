@@ -2,11 +2,15 @@
 //! image into a disposable stage. No network bytes escape a failed change.
 mod changes;
 mod clear;
+#[cfg(feature = "direct")]
+pub(crate) use clear::ContactSelection;
 pub use clear::{DeleteSelection, HistorySelection, HistorySnapshot};
 #[cfg(test)]
 mod clear_tests;
 #[cfg(test)]
 mod delete_chat_tests;
+#[cfg(all(test, feature = "direct"))]
+mod delete_contact_tests;
 mod deletions;
 #[cfg(test)]
 mod edit_tests;

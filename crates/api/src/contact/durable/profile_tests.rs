@@ -12,7 +12,7 @@ use std::{fs, path::PathBuf};
 use xauxat_domain::invitation::{self, Invitation};
 
 // A synthetic, single-pixel image.
-const PNG: &str = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQYV2NgYPj/HwADAgH/ybKt7gAAAABJRU5ErkJggg==";
+pub(super) const PNG: &str = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQYV2NgYPj/HwADAgH/ybKt7gAAAABJRU5ErkJggg==";
 
 fn profile(image: Option<&str>) -> Vec<u8> {
     let data = json!({"v":"1-19","event":"x.info","params":{"profile":{"displayName":"Ana","image":image}}});
@@ -419,14 +419,28 @@ fn cancelling_after_join_delivery_discards_publication_only_on_commit() {
         let mut db = folder.reopen();
         assert!(matches!(
             db.snapshot_state(),
-            Ok((Phase::Cancelled { pending: true }, false, None))
+            Ok((
+                Phase::Cancelled {
+                    pending: true,
+                    contact_deleted: false
+                },
+                false,
+                None
+            ))
         ));
         assert_eq!(db.credentials().unwrap().as_slice(), b"deletion");
         db.finish_revocation(b"deletion").unwrap();
         drop(db);
         assert!(matches!(
             folder.reopen().snapshot_state(),
-            Ok((Phase::Cancelled { pending: false }, false, None))
+            Ok((
+                Phase::Cancelled {
+                    pending: false,
+                    contact_deleted: false
+                },
+                false,
+                None
+            ))
         ));
     }
 }

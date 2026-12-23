@@ -22,11 +22,18 @@ pub struct HistorySelection([u8; 32]);
 #[derive(PartialEq, Eq)]
 pub struct DeleteSelection([u8; 32]);
 
+/// Consent to destroy the session itself, including any interrupted sends.
+#[cfg(feature = "direct")]
+#[derive(PartialEq, Eq)]
+pub(crate) struct ContactSelection([u8; 32]);
+
 pub struct HistorySnapshot {
     pub rows: Vec<Row>,
     pub chat_deleted: bool,
     pub clear: Option<HistorySelection>,
     pub delete: Option<DeleteSelection>,
+    #[cfg(feature = "direct")]
+    pub(crate) contact: ContactSelection,
 }
 
 // Request a fingerprint only for selection transactions. Ordinary sends
@@ -88,12 +95,18 @@ impl Thread {
             let chat_deleted = active == Some(true) && rows.is_empty();
             let ready = !chat_deleted && local.can_clear(l)?;
             let delete = (ready && active.is_some()).then_some(DeleteSelection(selection.0));
+            // Removing the whole contact also applies to a blocked contact,
+            // a chat absent from Chats, and sessions with pending packets.
+            #[cfg(feature = "direct")]
+            let contact = ContactSelection(selection.0);
             let clear = (ready && !rows.is_empty()).then_some(selection);
             Ok(HistorySnapshot {
                 rows,
                 chat_deleted,
                 clear,
                 delete,
+                #[cfg(feature = "direct")]
+                contact,
             })
         })
     }
@@ -126,6 +139,25 @@ impl Thread {
             }
             active.clear(l)?;
             active.cleared.chat_deleted = true;
+            Ok(())
+        })
+    }
+
+    /// Only the direct client can derive the queue credential, while it
+    /// holds the same exclusive writer and send lock as the confirmation.
+    /// A blocked contact already has its own DEL credential, if still needed.
+    #[cfg(feature = "direct")]
+    pub(crate) fn delete_contact(
+        &mut self,
+        expected: ContactSelection,
+        deletion: Option<&[u8]>,
+    ) -> Result<()> {
+        self.transaction_with_selection(true, |s, ledger, current| {
+            if current.0 != expected.0 {
+                return Err(Failure::Stale);
+            }
+            s.delete_contact(deletion)?;
+            ledger.clear_history(ClearHistory::Disconnected)?;
             Ok(())
         })
     }
