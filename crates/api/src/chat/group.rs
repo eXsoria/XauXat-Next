@@ -1,0 +1,255 @@
+//! Authorization and inner chat events for an established ordinary group.
+//! The caller supplies the member bound to an authenticated connection and,
+//! for a forward, the verified original author. Never infer either from JSON.
+//! The caller must stage the session, roster and deduplication state together
+//! with history before any ACK. This module has no network or disk access.
+mod wire;
+
+use super::{DirectText, TextError, TextEvent, decode_id};
+use crate::{compressed::Body, delivery::MessageId};
+use std::{collections::BTreeSet, sync::Arc};
+pub use xauxat_domain::group::{
+    Change, Denied, Group, MemberId, Permissions, Role, Rules, Source, Status,
+};
+use xauxat_domain::invitation::{self, Invitation, KnownRouter};
+use zeroize::Zeroizing;
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Error {
+    Invalid,
+    Unsupported,
+    Denied(Denied),
+    Full,
+    Unavailable,
+}
+
+impl From<Denied> for Error {
+    fn from(error: Denied) -> Self {
+        Self::Denied(error)
+    }
+}
+
+impl From<TextError> for Error {
+    fn from(error: TextError) -> Self {
+        match error {
+            TextError::Unsupported => Self::Unsupported,
+            TextError::RandomUnavailable => Self::Unavailable,
+            _ => Self::Invalid,
+        }
+    }
+}
+
+/// The two supported encodings of a 12-byte random identifier use the same
+/// representation as chat event IDs, but never share their namespace.
+pub fn member_id(encoded: &str) -> Result<MemberId, Error> {
+    Ok(MemberId(decode_id(encoded)?.0))
+}
+
+/// Per-author keys must also be scoped to the current group in storage.
+#[derive(Clone)]
+pub struct Item {
+    scope: Arc<()>,
+    author: MemberId,
+    id: MessageId,
+}
+
+impl Item {
+    pub fn key(&self) -> (MemberId, MessageId) {
+        (self.author, self.id)
+    }
+}
+
+/// No Debug or Display for message text, IDs, connection links or profiles.
+pub enum Received {
+    Repeated,
+    Post {
+        item: Item,
+        text: String,
+    },
+    Edit {
+        target: Item,
+        replacement: String,
+    },
+    Change(Change),
+    /// The caller must check deletion rights separately before changing history.
+    Removed {
+        member: MemberId,
+        requested_messages: bool,
+    },
+    /// Permission to present this request, not approval of a direct contact.
+    PrivateInvitation {
+        from: MemberId,
+        request: Box<Invitation>,
+    },
+}
+
+/// A queued intent, never a cached permission. Creation and transmission
+/// both check the current roster, even if a member spent time offline.
+pub struct PendingText {
+    item: Item,
+    body: Zeroizing<Vec<u8>>,
+}
+
+impl PendingText {
+    pub fn item(&self) -> &Item {
+        &self.item
+    }
+
+    pub fn for_peer(&self, group: &Session, to: MemberId) -> Result<&[u8], Error> {
+        if !Arc::ptr_eq(&self.item.scope, &group.scope)
+            || self.item.author != group.roster.post(Source::Local)?
+        {
+            return Err(Denied::WrongAuthor.into());
+        }
+        group.roster.author(Source::Peer(to))?;
+        Ok(&self.body)
+    }
+}
+
+/// In-memory state for one local group membership. As in the reference, a
+/// member ID is generated afresh for every group and never recycled.
+pub struct Session {
+    scope: Arc<()>,
+    roster: Group,
+    seen: BTreeSet<(MemberId, [u8; 16])>,
+}
+
+impl Session {
+    pub fn new(roster: Group) -> Self {
+        Self {
+            scope: Arc::new(()),
+            roster,
+            seen: BTreeSet::new(),
+        }
+    }
+
+    pub fn roster(&self) -> &Group {
+        &self.roster
+    }
+
+    pub fn connected_peer(&mut self, peer: MemberId) -> Result<(), Error> {
+        Ok(self.roster.connected_peer(peer)?)
+    }
+
+    /// Only for an authorized local change, staged with its outgoing event.
+    pub fn local_change(&mut self, change: Change) -> Result<(), Error> {
+        Ok(self.roster.apply(Source::Local, change)?)
+    }
+
+    /// Return the exact event to stage with this role change. Encoding or
+    /// authorization failure leaves the group unchanged. Persist once and
+    /// reuse the event ID across all recipients and retries.
+    pub fn set_role(&mut self, id: MemberId, role: Role) -> Result<Zeroizing<Vec<u8>>, Error> {
+        let body = wire::role_change(id, role)?;
+        self.local_change(Change::SetRole { id, role })?;
+        Ok(body)
+    }
+
+    pub fn compose(&self, text: &str) -> Result<PendingText, Error> {
+        let author = self.roster.post(Source::Local)?;
+        let post = DirectText::compose(text)?;
+        Ok(PendingText {
+            item: Item {
+                scope: self.scope.clone(),
+                author,
+                id: post.id(),
+            },
+            body: Zeroizing::new(post.encode()?),
+        })
+    }
+
+    /// The store must resolve the original item and check its edit window.
+    pub fn edit(&self, target: &Item, text: &str) -> Result<PendingText, Error> {
+        if !Arc::ptr_eq(&target.scope, &self.scope)
+            || self.roster.post(Source::Local)? != target.author
+        {
+            return Err(Denied::WrongAuthor.into());
+        }
+        Ok(PendingText {
+            item: target.clone(),
+            body: Zeroizing::new(DirectText::update(target.id, text)?),
+        })
+    }
+
+    /// Process one verified, ordered event. For forwarded traffic pass the
+    /// inner event and the verified pair of IDs, never a nested wrapper.
+    pub fn receive_authenticated(
+        &mut self,
+        source: Source,
+        bytes: &[u8],
+        directory: &[KnownRouter<'_>],
+    ) -> Result<Received, Error> {
+        if matches!(source, Source::Local) {
+            return Err(Denied::WrongAuthor.into());
+        }
+        let author = self.roster.author(source)?;
+        let json = Body::Message.decode(bytes)?;
+        let env = wire::envelope(&json)?;
+        let key = env
+            .id
+            .as_deref()
+            .map(decode_id)
+            .transpose()?
+            .map(|id| (author, id.0));
+        if let Some(key) = key {
+            // The same event can arrive both directly and via the host.
+            if self.seen.contains(&key) {
+                return Ok(Received::Repeated);
+            }
+            if self.seen.len() >= 16_384 {
+                return Err(Error::Full);
+            }
+        } else if env.event != "x.grp.mem.new" {
+            return Err(Error::Invalid);
+        }
+        let received = match env.event.as_str() {
+            "x.msg.new" | "x.msg.update" => {
+                self.roster.post(source)?;
+                wire::plain(&env)?;
+                match TextEvent::from_json(&json)? {
+                    TextEvent::New(message) => Received::Post {
+                        item: Item {
+                            scope: self.scope.clone(),
+                            author,
+                            id: message.id(),
+                        },
+                        text: message.text,
+                    },
+                    TextEvent::Edit { replacement, .. } => Received::Edit {
+                        target: Item {
+                            scope: self.scope.clone(),
+                            author,
+                            id: replacement.id(),
+                        },
+                        replacement: replacement.text,
+                    },
+                }
+            }
+            "x.grp.direct.inv" => {
+                let local = self.roster.author(Source::Local)?;
+                self.roster.private_invitation(source, local)?;
+                let link = wire::private_link(&env)?;
+                let request = invitation::parse(&link, directory).map_err(|_| Error::Invalid)?;
+                Received::PrivateInvitation {
+                    from: author,
+                    request: Box::new(request),
+                }
+            }
+            _ => {
+                let (change, requested_messages) = wire::change(&env)?;
+                self.roster.apply(source, change)?;
+                match change {
+                    Change::Remove(member) => Received::Removed {
+                        member,
+                        requested_messages,
+                    },
+                    _ => Received::Change(change),
+                }
+            }
+        };
+        if let Some(key) = key {
+            self.seen.insert(key);
+        }
+        Ok(received)
+    }
+}
