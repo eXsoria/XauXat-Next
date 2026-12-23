@@ -226,13 +226,30 @@ impl Thread {
         known: &[KnownRouter<'_>],
         expires_at: Option<u64>,
     ) -> Result<DirectInvitation> {
+        self.issue_granted(
+            direct,
+            role,
+            queue,
+            known,
+            batch::Grant {
+                batch: None,
+                expires_at,
+            },
+        )
+    }
+
+    pub(crate) fn issue_granted(
+        &mut self,
+        direct: &Scope,
+        role: Role,
+        queue: LocalQueue,
+        known: &[KnownRouter<'_>],
+        grant: batch::Grant,
+    ) -> Result<DirectInvitation> {
         self.check_contact(direct)?;
-        valid_deadline(expires_at)?;
-        if expired(expires_at) {
-            return Err(Failure::Stale);
-        }
         queue.require_managed()?;
         self.write(|s, _| {
+            let expires_at = s.authorize_invite(direct.conversation, role, grant)?;
             if expires_at.is_some() && s.session.roster.rules().shared_vault {
                 return Err(Error::Unsupported.into());
             }
@@ -241,6 +258,10 @@ impl Thread {
             }
             let guest = MemberId(fresh_id().map_err(Error::from)?.0);
             s.reserve_guest(guest, role, direct.conversation)?;
+            if grant.batch.is_some() {
+                s.spend(direct.conversation);
+                s.publishing_invite = Some(guest);
+            }
             let binding = Binding {
                 contact: direct.conversation,
                 message: fresh_id().map_err(Error::from)?,
