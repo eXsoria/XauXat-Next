@@ -190,14 +190,14 @@ final class XauGroups: ObservableObject {
     }
 
     func decide(_ offer: GroupResponse.Offer, from chat: PairedConversation, identity: DirectIdentity,
-                join: Bool, as account: UUID) async throws {
+                join: Bool, confirmedName: String?, as account: UUID) async throws {
         guard owner == account, !busy, foreground,
               let contact = chat.groupContact(for: account), contact.identity == identity else {
             throw PairedFailure.closed
         }
         if join {
             guard offer.available else { throw PairedFailure.invalid }
-            try await change(GroupCommand(op: "group_join", token: offer.token), as: account,
+            try await change(GroupCommand.join(token: offer.token, as: confirmedName), as: account,
                              chat: chat, contact: contact)
         } else {
             guard !offer.approved else { throw PairedFailure.refused }
@@ -241,7 +241,7 @@ final class XauGroups: ObservableObject {
         }
         guard engine === catalogue, foreground else { return }
         if let chat, let contact { await chat.groupChanged(on: contact) }
-        if let id = request.id, request.op == "group_post" { flush(id) }
+        if let id = request.id, request.op == "group_post" || request.op == "group_invite" { flush(id) }
         // A read failure after a committed post cannot make the UI resend it.
         do { try await update(engine) }
         catch { if engine === catalogue { failed = true } }

@@ -11,10 +11,14 @@ final class GroupModelTests: XCTestCase {
         XCTAssertEqual(name, "Amigos 👋")
         XCTAssertNil(GroupResponse.cleanName("   "))
         XCTAssertNil(GroupResponse.cleanName("nome\nnovo"))
-        let join = GroupCommand(op: "group_join", contact: 17, token: "selection")
+        var join = try GroupCommand.join(token: "selection", as: "  Ana 👋  ")
+        join.contact = 17
+        XCTAssertThrowsError(try GroupCommand.join(token: "selection", as: nil))
+        XCTAssertThrowsError(try GroupCommand.join(token: "selection", as: "  "))
         let parameters = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(join)) as? [String: Any])
         XCTAssertEqual(parameters["contact"] as? Int, 17)
-        XCTAssertEqual(Set(parameters.keys), Set(["op", "token", "contact"]))
+        XCTAssertEqual(parameters["name"] as? String, "Ana 👋")
+        XCTAssertEqual(Set(parameters.keys), Set(["op", "token", "contact", "name"]))
         let post = GroupCommand(op: "group_post", id: id, name: name, text: "Olá")
         let fields = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(post)) as? [String: Any])
         XCTAssertEqual(Set(fields.keys), Set(["op", "id", "name", "text"]))
@@ -25,8 +29,8 @@ final class GroupModelTests: XCTestCase {
         {"groups":[
           {"id":"A","phase":"ready","can_post":true,"can_invite":true},
           {"id":"B","phase":"confirming","can_post":false,"can_invite":false},
-          {"id":"C","phase":"connected","name":"Sala","member_count":2,"can_post":true,"can_invite":false},
-          {"id":"D","phase":"connected","can_post":false,"can_invite":false},
+          {"id":"C","phase":"connected","name":"Sala","member_count":2,"can_post":true,"can_invite":true},
+          {"id":"D","phase":"connected","member_count":3,"can_post":false,"can_invite":false},
           {"id":"E","phase":"unavailable","can_post":false,"can_invite":false}
         ]}
         """.utf8)
@@ -39,7 +43,8 @@ final class GroupModelTests: XCTestCase {
         }
         XCTAssertEqual(calls, 2)
         XCTAssertEqual(list.groups.filter(\.writable).map(\.id), ["C"])
-        XCTAssertEqual(list.groups.filter(\.mayInvite).map(\.id), ["A"])
+        XCTAssertEqual(list.groups.filter(\.mayInvite).map(\.id), ["A", "C"])
+        XCTAssertEqual(list.groups.filter(\.connectingMembers).map(\.id), ["D"])
         XCTAssertEqual(list.groups.filter(\.needsNetwork).map(\.id), ["B", "C", "D"])
         XCTAssertEqual(list.groups[2].memberCount, 2)
         XCTAssertThrowsError(try GroupResponse.read(GroupResponse.List.self) { _ in 16 * 1024 * 1024 + 1 })

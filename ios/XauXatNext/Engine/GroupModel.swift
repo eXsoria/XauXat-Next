@@ -8,6 +8,11 @@ struct GroupCommand: Encodable, Sendable {
     var role: String?
     var token: String?
     var text: String?
+
+    static func join(token: String, as name: String?) throws -> Self {
+        guard let name, let confirmed = GroupResponse.cleanName(name) else { throw PairedFailure.invalid }
+        return Self(op: "group_join", name: confirmed, token: token)
+    }
 }
 
 enum GroupResponse {
@@ -59,6 +64,7 @@ enum GroupResponse {
         var writable: Bool { phase == .connected && canPost }
         var mayInvite: Bool { canInvite && (phase == .ready || phase == .connected) }
         var mayRetryInvite: Bool { phase == .offering && role == "owner" }
+        var connectingMembers: Bool { phase == .connected && !canPost && role != "observer" }
         var needsNetwork: Bool {
             switch phase {
             case .offering, .joining, .confirming, .connected: return true
@@ -71,7 +77,10 @@ enum GroupResponse {
             case .ready: return "Convidar membros"
             case .offering: return "Convite enviado"
             case .joining, .confirming: return "A estabelecer ligação…"
-            case .connected: return memberCount.map { "\($0) membros" } ?? "Ligação estabelecida"
+            case .connected:
+                if connectingMembers { return "A ligar os membros…" }
+                if role == "observer" { return "Só leitura" }
+                return memberCount.map { "\($0) membros" } ?? "Ligação estabelecida"
             case .rejected: return "Convite recusado"
             case .closed: return "Grupo encerrado"
             case .recovery, .unavailable: return "Não foi possível abrir o grupo."
