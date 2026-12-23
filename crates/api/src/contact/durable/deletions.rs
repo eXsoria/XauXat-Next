@@ -44,12 +44,16 @@ impl<P: super::HistoryPeer> StateData<P> {
         timed: Option<super::Timed>,
     ) -> Row {
         let outgoing = m.state.is_some();
+        let delete_pending = outgoing && self.delete_pending(m.id);
         Row {
             attachment: None,
             id: m.id,
+            live: false,
+            live_finishing: false,
+            live_cancelling: delete_pending && self.seen.contains(&super::live::cancelled(m.id)),
             state: m.state,
             marked_deleted: timed.is_none(),
-            delete_pending: outgoing && self.delete_pending(m.id),
+            delete_pending,
             // Never provide the old body, quote or edit history in the
             // ordinary snapshot, even to a caller unaware of marked items.
             text: if timed.is_some() {
@@ -91,6 +95,11 @@ impl<P: super::HistoryPeer> StateData<P> {
 }
 
 impl StateData {
+    pub(super) fn can_retract_at(&self, id: MessageId, now: u64) -> bool {
+        self.created_at(id, true)
+            .is_some_and(|at| within(at, now, SEND_WINDOW))
+    }
+
     pub(super) fn received_delete(
         &mut self,
         ledger: &Ledger<Scratch>,
@@ -129,13 +138,12 @@ impl Thread {
     pub fn retract(&mut self, id: MessageId, expected: &str) -> Result<()> {
         self.run(true, |s, ledger| {
             if s.marked(true, id)
+                || s.is_live(true, id)
                 || s.attachments.contains(true, id)
                 || s.timers.get(true, id).is_some()
                 || s.edit_pending(id)
                 || s.reaction_pending(true, id)
-                || !s
-                    .created_at(id, true)
-                    .is_some_and(|at| within(at, changes::now(), SEND_WINDOW))
+                || !s.can_retract_at(id, changes::now())
                 || !ledger.history()?.any(|m| {
                     m.id == id
                         && m.text == expected

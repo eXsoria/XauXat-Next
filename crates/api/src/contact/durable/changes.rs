@@ -208,6 +208,9 @@ impl<P: super::HistoryPeer> StateData<P> {
         let legacy_edit = !outgoing && versions.is_none() && markers.contains(&edited(m.id));
         let previous_truncated = legacy_edit || versions.is_some_and(|v| v.truncated);
         let forwarded = self.replies.forwarded(outgoing, m.id);
+        let live = P::ACTIVE && super::live::visible(markers, outgoing, m.id);
+        let edit_pending = outgoing && self.edit_pending(m.id);
+        let edited = !previous.is_empty() || previous_truncated;
         Row {
             id: m.id,
             attachment: self.attachments.metadata(outgoing, m.id),
@@ -215,6 +218,11 @@ impl<P: super::HistoryPeer> StateData<P> {
             delete_pending: false,
             state: m.state,
             text: m.text.to_owned(),
+            live,
+            live_finishing: edit_pending
+                && !edited
+                && markers.contains(&super::live::stopped(true, m.id)),
+            live_cancelling: false,
             created_at: self.created_at(m.id, outgoing),
             timed: None,
             quote: None,
@@ -222,12 +230,13 @@ impl<P: super::HistoryPeer> StateData<P> {
             reactions: self.reactions.display(outgoing, m.id),
             reaction_pending: self.reaction_pending(outgoing, m.id),
             can_react: self.allows_reaction(m.id, m.state, m.text),
-            edited: !previous.is_empty() || previous_truncated,
+            edited,
             previous_truncated,
-            edit_pending: outgoing && self.edit_pending(m.id),
+            edit_pending,
             editable_until: if outgoing
                 && P::ACTIVE
                 && !forwarded
+                && !live
                 && !self.attachments.contains(true, m.id)
             {
                 self.changes.deadline(m.id)
@@ -246,6 +255,7 @@ impl Thread {
         self.run(true, |s, l| {
             let deadline = s.changes.deadline(id).ok_or(Failure::Stale)?;
             if !(deadline - DAY..deadline).contains(&now())
+                || s.is_live(true, id)
                 || s.attachments.contains(true, id)
                 || s.marked(true, id)
                 || s.replies.forwarded(true, id)

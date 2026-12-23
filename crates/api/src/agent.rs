@@ -240,7 +240,9 @@ pub(crate) fn frame(
 /// outstanding message from this exact conversation and direction.
 pub fn decode_authenticated(bytes: &[u8], last: Option<Reference>) -> Result<Incoming, Error> {
     let incoming = decode_for_contact(bytes, last)?;
-    if matches!(incoming.content, Content::UnsupportedDuration(_)) {
+    if matches!(incoming.content, Content::UnsupportedDuration(_))
+        || matches!(&incoming.content, Content::Edit { replacement, .. } if replacement.text().trim().is_empty())
+    {
         return Err(Error::InvalidText(TextError::Unsupported));
     }
     Ok(incoming)
@@ -277,7 +279,7 @@ pub(crate) fn decode_for_contact(bytes: &[u8], last: Option<Reference>) -> Resul
                 None if crate::chat::xftp::is_attachment(&json) => {
                     Content::Attachment(FilePacket(zeroize::Zeroizing::new(input.to_vec())))
                 }
-                None => match TextEvent::from_json(&json).map_err(Error::InvalidText)? {
+                None => match TextEvent::for_contact(&json).map_err(Error::InvalidText)? {
                     TextEvent::UnsupportedDuration(event) => Content::UnsupportedDuration(event),
                     TextEvent::New(t) => Content::Text(t),
                     TextEvent::Edit { event, replacement } => Content::Edit { event, replacement },
