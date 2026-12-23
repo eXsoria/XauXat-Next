@@ -67,6 +67,14 @@ Uma mensagem ainda na fila, sem tentativa de envio, pode ser retirada antes de q
 
 Referência funcional da 370 em [CIDMInternal](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/src/Simplex/Chat/Library/Commands.hs#L837-L853). Implementação independente. A marcação para todos e a eliminação negociada são operações distintas.
 
+## Limpar a conversa · #18 e #13
+
+Implementação independente da ação da [ficha da conversa na 370](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/apps/ios/Shared/Views/Chat/ChatInfoView.swift#L691-L713). A [lista da 370](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/apps/ios/Shared/Views/XauXatHomeView.swift#L839-L903) pede o PIN, volta a verificar o titular e só atualiza a vista após sucesso. O [contrato da ABI](DIRECT.md#limpar-a-conversa) separa a confirmação pelo cliente da comparação do conteúdo no motor.
+
+`clear_history` substitui uma única vez o ficheiro cifrado. Descarta os corpos das mensagens nas duas direções, incluindo as marcadas, o histórico de edições, as citações, as datas e as reações. Mantém o perfil e o estado do contacto. Conserva os pacotes de controlo, os recibos pendentes e os registos de repetição nas ligações ativas. Não cria um pedido de eliminação nem garante limpeza física de versões anteriores no armazenamento. Numa ligação bloqueada, sem sessão de transporte, pode também limpar texto de resultado incerto. A credencial para revogar a fila permanece disponível.
+
+O bloco opcional `H1` no registo ativo conserva até 16 384 identificadores por sentido e 16 384 referências exatas de recibos. Ocupa no máximo 1 179 656 bytes adicionais e só é escrito quando necessário. Assim as linhas apagadas libertam espaço para novas mensagens sem permitir que uma repetição noutro pacote restaure o texto. Um recibo tardio só é consumido se a sequência e o resumo corresponderem. Se um sentido já não couber nesse bloco, as referências desse sentido ficam nas tabelas de entrega. A operação continua a libertar os bytes dos textos, os lugares das mensagens nunca enviadas e os lugares do outro sentido quando possível. Os limites de repetição da sessão continuam em vigor. Versões anteriores sem suporte a `H1` devem preservar o ficheiro e recusar a abertura.
+
 ## Marcar como eliminada para todos · P04 e P05
 
 A política inicial da [370](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/src/Simplex/Chat/Types/Preferences.hs#L520) mantém o texto disponível por decisão explícita. O pedido direto `x.msg.del` identifica a mensagem partilhada pelo autor. Só se pode marcar uma mensagem própria aceite, durante as primeiras 24 horas, com o texto esperado e sem ação pendente. Um pacote preparado e a respetiva marca são gravados juntos. Uma falha de ligação conserva o mesmo pacote para retoma.

@@ -75,6 +75,43 @@ impl Protection for Fixture {
 }
 
 #[test]
+fn clear_history_refuses_retried_or_unsettled_sends_and_replaces_the_file_once() {
+    let dir = Sandbox::new();
+    let p = Fixture::default();
+    let file = FileCheckpoint::create(&dir.0, scope(), p.clone()).unwrap();
+    let mut ledger = Ledger::open(file).unwrap();
+    let live = ClearHistory::Live {
+        archived_incoming: false,
+        archived_outgoing: false,
+    };
+    ledger.receive_text(ID, "incoming").unwrap();
+    ledger.enqueue_text(ID, "outgoing").unwrap();
+    let attempt = ledger.begin(ID).unwrap();
+    assert_eq!(ledger.clear_history(live), Err(Error::InvalidTransition));
+    ledger.finish(&attempt, Outcome::DefinitelyNotSent).unwrap();
+    ledger.retry(ID).unwrap();
+    assert_eq!(ledger.clear_history(live), Err(Error::InvalidTransition));
+    let attempt = ledger.begin(ID).unwrap();
+    ledger.finish(&attempt, Outcome::Unknown).unwrap();
+    assert_eq!(ledger.clear_history(live), Err(Error::InvalidTransition));
+    ledger.finish(&attempt, Outcome::Accepted).unwrap();
+    ledger.enqueue_text(MessageId([3; 16]), "unsent").unwrap();
+    let before = p.records.borrow().len();
+    p.locked.set(true);
+    assert_eq!(ledger.clear_history(live), Err(Error::StorageUnavailable));
+    assert_eq!(ledger.history().unwrap().count(), 3);
+    p.locked.set(false);
+    ledger.clear_history(live).unwrap();
+    assert_eq!(p.records.borrow().len(), before + 1);
+    drop(ledger);
+    let mut ledger = Ledger::open(FileCheckpoint::existing(&dir.0, scope(), p).unwrap()).unwrap();
+    assert_eq!(ledger.history().unwrap().count(), 0);
+    assert_eq!(ledger.outgoing().unwrap().count(), 1);
+    assert!(!ledger.receive(ID).unwrap());
+    ledger.receipt(ID, Receipt::Delivered).unwrap();
+}
+
+#[test]
 fn single_writer_restart_and_uncommitted_stage() {
     let dir = Sandbox::new();
     let p = Fixture::default();

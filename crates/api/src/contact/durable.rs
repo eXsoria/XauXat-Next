@@ -1,6 +1,10 @@
 //! Single-writer contact checkpoints. Every change reloads the committed
 //! image into a disposable stage. No network bytes escape a failed change.
 mod changes;
+mod clear;
+pub use clear::HistorySelection;
+#[cfg(test)]
+mod clear_tests;
 mod deletions;
 #[cfg(test)]
 mod edit_tests;
@@ -49,7 +53,8 @@ const _: () = assert!(MAX_SEEN <= u16::MAX as usize);
 // photo. Each outgoing reference costs 56 bytes. Each received digest
 // can also require a 16-byte profile event identifier.
 const RESERVED: usize = 192 * 1024 + delivery::LIMIT * 56 + MAX_SEEN * (32 + 16);
-const ROW_METADATA: usize = changes::MAX_BYTES + replies::MAX_BYTES + reactions::MAX_BYTES + 2;
+const ROW_METADATA: usize =
+    changes::MAX_BYTES + replies::MAX_BYTES + reactions::MAX_BYTES + clear::MAX_BYTES + 2;
 pub(crate) const CONTACT_METADATA: usize = RESERVED + ROW_METADATA;
 #[derive(Debug, PartialEq, Eq)]
 pub enum Failure {
@@ -111,6 +116,7 @@ struct StateData<P = Contact> {
     changes: changes::Changes,
     replies: replies::References,
     reactions: reactions::Reactions,
+    cleared: clear::Cleared,
 }
 // Keep the build 371 edit markers. They are scoped to this contact
 // and stored inside the encrypted checkpoint alongside packet digests.
@@ -222,6 +228,7 @@ impl StateData {
         self.changes.save(&mut out)?;
         self.replies.save(&mut out)?;
         self.reactions.save(&mut out)?;
+        self.cleared.save(&mut out)?;
         pairing::put_profile(&mut out, &self.peer.profile, &self.profiles)?;
         Ok(out)
     }
@@ -267,6 +274,7 @@ impl StateData {
         let changes = changes::Changes::read(&mut d)?;
         let replies = replies::References::read(&mut d)?;
         let reactions = reactions::Reactions::read(&mut d)?;
+        let cleared = clear::Cleared::read(&mut d)?;
         let (profile, profiles) = pairing::read_profile(&mut d, seen.len(), name)?;
         if !d.is_empty() {
             return Err(Failure::Invalid);
@@ -286,6 +294,7 @@ impl StateData {
             changes,
             replies,
             reactions,
+            cleared,
         })
     }
 }
@@ -373,6 +382,7 @@ impl Thread {
             changes: changes::Changes::default(),
             replies: replies::References::default(),
             reactions: reactions::Reactions::default(),
+            cleared: Default::default(),
         };
         let saved = data.save();
         *slot = Some(data.peer);
@@ -428,6 +438,13 @@ impl Thread {
         write: bool,
         op: impl FnOnce(&mut Stored, &mut Ledger<Scratch>) -> Result<T>,
     ) -> Result<T> {
+        self.transaction_with_selection(write, |s, l, _| op(s, l))
+    }
+    fn transaction_with_selection<T>(
+        &mut self,
+        write: bool,
+        op: impl FnOnce(&mut Stored, &mut Ledger<Scratch>, &dyn Fn() -> HistorySelection) -> Result<T>,
+    ) -> Result<T> {
         let bytes = self
             .file
             .load()
@@ -436,7 +453,8 @@ impl Thread {
         let buffer = Rc::new(RefCell::new(Zeroizing::new(bytes)));
         let mut ledger = Ledger::open(Scratch(buffer.clone()))?;
         let mut state = Stored::read(&self.state.borrow())?;
-        let result = op(&mut state, &mut ledger)?;
+        let selection = || HistorySelection::of(&self.state.borrow(), &buffer.borrow());
+        let result = op(&mut state, &mut ledger, &selection)?;
         if write {
             *self.state.borrow_mut() = state.save_for_ledger(buffer.borrow().len())?;
             self.file.replace(&buffer.borrow()).map_err(|e| match e {
@@ -464,6 +482,9 @@ impl Thread {
                 chat::ChatError::Storage(delivery::Error::Full) => Failure::Full,
                 _ => Failure::Invalid,
             })?;
+            if s.cleared.contains(id) {
+                return Err(Failure::Invalid);
+            }
             s.changes.created(id);
             Ok(id)
         })
@@ -526,8 +547,9 @@ impl Thread {
             let is_reaction = matches!(incoming.content, agent::Content::Reaction(_));
             match incoming.content {
                 agent::Content::Text(t) => {
-                    let erased = l.incoming()?.contains(&t.id())
-                        && !l.history()?.any(|m| m.state.is_none() && m.id == t.id());
+                    let erased = s.cleared.received(t.id())
+                        || (l.incoming()?.contains(&t.id())
+                            && !l.history()?.any(|m| m.state.is_none() && m.id == t.id()));
                     if erased || s.marked(false, t.id()) {
                         // Consume a retry in a fresh authenticated frame without
                         // resurrecting locally erased text or stalling the chain.
@@ -566,6 +588,7 @@ impl Thread {
                     // retry in a new agent frame must not undo a later edit.
                     let event_marker = marker(b"x.msg.update/v1/", event, "");
                     if !s.seen.contains(&event_marker)
+                        && !s.cleared.received(event)
                         && !l.incoming()?.contains(&event)
                         && !s.marked(false, replacement.id())
                     {
@@ -593,6 +616,9 @@ impl Thread {
                 }
                 agent::Content::Receipts(list) => {
                     for r in list {
+                        if s.cleared.acknowledges(r) {
+                            continue;
+                        }
                         let id = s
                             .sent
                             .iter()
@@ -611,7 +637,10 @@ impl Thread {
                 } => {
                     // A retry in another envelope must not restore an old
                     // photo. A full profile without an image removes it.
-                    if !s.profiles.contains(&event) && !l.incoming()?.contains(&event) {
+                    if !s.profiles.contains(&event)
+                        && !s.cleared.received(event)
+                        && !l.incoming()?.contains(&event)
+                    {
                         s.peer.profile.image = image;
                         s.peer.profile.allow_reactions = allow_reactions;
                         s.profiles.push(event);

@@ -3,7 +3,7 @@
 use crate::{
     contact::{
         KnownRouter, Router, SharedPhoto,
-        durable::{Failure, JoinRequest, Phase, Thread},
+        durable::{Failure, HistorySelection, JoinRequest, Phase, Thread},
     },
     delivery::{State, files::Scope},
     history::HistoryCipher,
@@ -255,6 +255,37 @@ enum Disconnect {
     CancelInvitation,
     BlockContact,
 }
+
+// Neither the internal comparison value nor a PIN crosses the ABI.
+// Refreshes of an unchanged snapshot keep the same token while the user
+// confirms. Any different view, close or attempted use invalidates it.
+struct ClearToken {
+    value: Zeroizing<[u8; 32]>,
+    selection: HistorySelection,
+}
+
+impl ClearToken {
+    fn publish(
+        slot: &mut Option<Self>,
+        selection: Option<HistorySelection>,
+    ) -> Result<Option<String>> {
+        let Some(selection) = selection else {
+            *slot = None;
+            return Ok(None);
+        };
+        if let Some(current) = slot
+            && current.selection == selection
+        {
+            return Ok(Some(STANDARD.encode(*current.value)));
+        }
+        let mut value = Zeroizing::new([0; 32]);
+        getrandom::fill(value.as_mut()).map_err(|_| STORAGE)?;
+        let token = STANDARD.encode(*value);
+        *slot = Some(Self { value, selection });
+        Ok(Some(token))
+    }
+}
+
 struct Client {
     folder: PathBuf,
     key: Zeroizing<[u8; 32]>,
@@ -262,7 +293,7 @@ struct Client {
     ops: Vec<Operator>,
     gate: Arc<Mutex<TorGate>>,
     closed: AtomicBool,
-    io: Mutex<()>,
+    io: Mutex<Option<ClearToken>>,
     send: Mutex<()>,
     polling: Mutex<()>,
     inbox: Mutex<Subscription>,
@@ -325,7 +356,13 @@ impl Client {
         Worker::new(self.gate.clone())
     }
     fn db<T>(&self, f: impl FnOnce(&mut Thread) -> Result<T>) -> Result<T> {
-        let _lock = self.io.lock().map_err(|_| REOPEN)?;
+        self.with_selection(|t, _| f(t))
+    }
+    fn with_selection<T>(
+        &self,
+        f: impl FnOnce(&mut Thread, &mut Option<ClearToken>) -> Result<T>,
+    ) -> Result<T> {
+        let mut slot = self.io.lock().map_err(|_| REOPEN)?;
         self.live()?;
         if !self
             .folder
@@ -336,7 +373,22 @@ impl Client {
             return Err(ABSENT);
         }
         let mut t = Thread::reopen(&self.folder, self.scope(), self.cipher()).map_err(store)?;
-        f(&mut t)
+        f(&mut t, &mut slot)
+    }
+    fn clear_history(&self, expected: &str) -> Result<()> {
+        let token: [u8; 32] = STANDARD
+            .decode(expected)
+            .map_err(|_| INVALID)?
+            .try_into()
+            .map_err(|_| INVALID)?;
+        self.with_selection(|t, slot| {
+            self.live()?;
+            if !slot.as_ref().is_some_and(|s| *s.value == token) {
+                return Err(INVALID);
+            }
+            let selected = slot.take().ok_or(INVALID)?;
+            t.clear_history(selected.selection).map_err(store)
+        })
     }
     fn resolve(&self, mut link: invitation::Short) -> Result<(invitation::Full, Sender)> {
         use zeroize::Zeroize;
@@ -656,7 +708,7 @@ impl Client {
         Ok(())
     }
     fn snapshot(&self) -> Result<Vec<u8>> {
-        self.db(|t| {
+        self.with_selection(|t, slot| {
             let (phase, confirmation_pending, image) = t.snapshot_state().map_err(store)?;
             let revocation_pending = match &phase {
                 Phase::Cancelled { pending } | Phase::Blocked { pending, .. } => Some(*pending),
@@ -673,8 +725,11 @@ impl Client {
                 }
             };
             let mut rows = vec![];
+            let mut selection = None;
             if matches!(phase, "active" | "blocked") {
-                for r in t.history().map_err(store)? {
+                let (history, current) = t.history_selection().map_err(store)?;
+                selection = current;
+                for r in history {
                     let state = match r.state {
                         None => 0,
                         Some(State::Queued) => 1,
@@ -719,6 +774,9 @@ impl Client {
             if let Some(pending) = revocation_pending {
                 view["revocation_pending"] = pending.into();
             }
+            if let Some(token) = ClearToken::publish(slot, selection)? {
+                view["clear_token"] = token.into();
+            }
             serde_json::to_vec(&view).map_err(|_| INVALID)
         })
     }
@@ -743,7 +801,7 @@ fn legacy_short_alias_requires_the_reviewed_onion_pin_and_port() {
         scope: [2; 48],
         ops: operators(config.as_bytes()).unwrap(),
         gate: Default::default(),
-        io: Mutex::new(()),
+        io: Mutex::default(),
         send: Mutex::new(()),
         polling: Mutex::new(()),
         inbox: Mutex::default(),
