@@ -1,4 +1,4 @@
-"""A pinned SimpleX reference client invites Next. Isolated only."""
+"""A pinned SimpleX reference client pairs with Next in either direction. Isolated only."""
 import asyncio
 import base64
 from contextlib import ExitStack
@@ -246,9 +246,100 @@ async def exercise_offline(peer, device, target):
     print("Queued, accepted and delivered across restarts, one Unicode item on each side OK")
 
 
+async def next_invites(peer, device, image):
+    """Use the original iOS plan and connect commands with a full Next link."""
+    device.call("invite")
+    invite = device.call("snapshot")
+    assert invite["phase"] == "inviting" and not invite["confirmation_pending"]
+    assert invite["link"].startswith("simplex:/invitation#/?")
+    uid = (await peer.command("/user"))["user"]["userId"]
+    plan = await peer.command(f"/_connect plan {uid} " + invite["link"])
+    assert plan["type"] == "connectionPlan"
+    resolved = plan["connLink"]
+    assert resolved["connFullLink"] and not resolved.get("connShortLink")
+    print("Reference resolved full Next invitation")
+    sent = await peer.command(f"/_connect {uid} incognito=off " + resolved["connFullLink"] + " ")
+    assert sent["type"] == "sentConfirmation"
+    print("Reference sent confirmation, waiting for explicit consent")
+    for _ in range(8):
+        device.call("poll")
+        request = device.call("snapshot")
+        if request["phase"] != "inviting":
+            break
+    if request["phase"] == "invalidated":
+        print("Next invalidated the invitation before consent")
+    assert request["phase"] == "consent"
+    assert request["name"] == "Lima" and request.get("image") == image
+    assert not request["link"] and not request["rows"] and not request["confirmation_pending"]
+    assert device.call("flush") == 0
+    device.close()
+    device.open()
+    assert device.call("snapshot") == request
+    print("Next retained the request after restart, confirming")
+    device.call("confirm", name="Porto")
+    assert device.call("snapshot")["confirmation_pending"]
+    assert device.call("flush") == 1
+    assert device.call("flush") == 0
+    await asyncio.wait_for(expect(peer, "contactConnected"), timeout=12)
+
+
+async def reference_invites(a, b, image, server, invitation, reference):
+    short = invitation != "full"
+    print("Create one-time invitation")
+    result = await a.command("/connect")
+    links = result["connLinkInvitation"]
+    full = links["connFullLink"]
+    params = parse_qs(urlsplit(full).fragment.removeprefix("/?"))
+    flags = parse_qs(params["e2e"][0])
+    print("Short available", bool(links.get("connShortLink")), "KEM", "kem_key" in flags,
+          "client data", "data" in params, "queues", len(params["smp"][0].split(";")))
+    if not short and reference == "7.0.2":
+        # The legacy full link omits the hybrid offer. Require refusal
+        # before pairing, then explicitly use the short form of the
+        # same one-time invitation. Never downgrade a session.
+        assert "kem_key" not in flags
+        b.call("join", link=full, name="Porto", expect=-1)
+        b.close()
+        b.open()
+        b.call("snapshot", expect=-4)
+        print("Legacy full invitation without KEM refused, no contact persisted")
+        short = True
+    elif not short:
+        assert "kem_key" in flags
+    link = links["connShortLink"] if short else full
+    parsed = urlsplit(link)
+    print("shape", parsed.hostname == server.host, parsed.port, len(parsed.path),
+          [len(x) for x in parsed.fragment.partition("?")[0].split("/")],
+          [(k,len(v[0]))for k,v in parse_qs(parsed.fragment.partition("?")[2]).items() if k in ("c","h","p")])
+    print("Join", "short" if short else "full")
+    b.call("join", link=link, name="Porto")
+    b.close()
+    b.open()
+    print("Forward confirmation")
+    assert b.call("flush") == 1
+    print("Await reply")
+    if image:
+        # The sender-secured reply queue lets the reference report
+        # its own delivery before the joining side reopens the inbox.
+        await asyncio.wait_for(wait_for_large_reply(a), timeout=15)
+        print("Reference accepted the reply with a large profile")
+    for _ in range(5):
+        b.call("poll")
+        if b.call("snapshot")["phase"] == "active":
+            break
+    assert b.call("snapshot")["name"] == "Lima"
+    if not image:
+        print("Next active, waiting for reference")
+        await asyncio.wait_for(expect(a, "contactConnected"), timeout=12)
+
+
 async def run(root, library, invitation, reference, previous):
     if not __debug__ or os.getuid() == 0 or {n for _, n in socket.if_nameindex()} != {"lo"}:
         raise RuntimeError
+    reverse = invitation in ("next-invite", "next-invite-avatar", "next-explicit-avatar")
+    assert reverse or invitation in ("short", "full", "short-avatar", "upgrade-avatar")
+    assert not reverse or reference == "7.1.10"
+    assert bool(previous) == (invitation == "upgrade-avatar")
     with ExitStack() as stack:
         routes = {onion(1): 15223, onion(2): 25223}
         forward = [Socks(stack, {h: p for h, p in routes.items() if h != local}) for local in routes]
@@ -256,7 +347,9 @@ async def run(root, library, invitation, reference, previous):
         client.operators = {h: Relay(stack, root, i + 1, p, forward[i])
                             for i, (h, p) in enumerate(routes.items())}
         server = client.operators[onion(1)]
-        uri = "smp://" + server.pin + "@" + server.host + ":5223"
+        # A separate explicit-port control uses the same large synthetic photo.
+        port = "" if invitation in ("next-invite", "next-invite-avatar") else ":5223"
+        uri = "smp://" + server.pin + "@" + server.host + port
         print("Start reference peer with a private test directory")
         proc = subprocess.Popen([root/"old", "-d", str(root/"peer"), "--user-display-name", "Lima",
                                  "-p", "8525", "-s", uri, "--socks-proxy", "127.0.0.1:" + str(client.server_address[1]),
@@ -264,67 +357,25 @@ async def run(root, library, invitation, reference, previous):
                                 cwd=root, **QUIET)
         stack.callback(stop, proc)
         await wait_ready(proc, 8525)
-        assert invitation in ("short", "full", "short-avatar", "upgrade-avatar")
-        assert bool(previous) == (invitation == "upgrade-avatar")
         b = Device(load(previous or library), client, root / "B", True)
         stack.callback(b.close)
         async with websockets.connect("ws://127.0.0.1:8525", ping_interval=None) as ws:
             a = Peer(ws)
-            short = invitation != "full"
             image = large_image() if invitation.endswith("-avatar") else None
             if image:
                 await set_profile(a, image)
                 print("Large reference profile accepted", len(image))
-            print("Create one-time invitation")
-            result = await a.command("/connect")
-            links = result["connLinkInvitation"]
-            full = links["connFullLink"]
-            params = parse_qs(urlsplit(full).fragment.removeprefix("/?"))
-            flags = parse_qs(params["e2e"][0])
-            print("Short available", bool(links.get("connShortLink")), "KEM", "kem_key" in flags,
-                  "client data", "data" in params, "queues", len(params["smp"][0].split(";")))
-            if not short and reference == "7.0.2":
-                # The legacy full link omits the hybrid offer. Require refusal
-                # before pairing, then explicitly use the short form of the
-                # same one-time invitation. Never downgrade a session.
-                assert "kem_key" not in flags
-                b.call("join", link=full, name="Porto", expect=-1)
-                b.close()
-                b.open()
-                b.call("snapshot", expect=-4)
-                print("Legacy full invitation without KEM refused, no contact persisted")
-                short = True
-            elif not short:
-                assert "kem_key" in flags
-            link = links["connShortLink"] if short else full
-            parsed = urlsplit(link)
-            print("shape", parsed.hostname == server.host, parsed.port, len(parsed.path),
-                  [len(x) for x in parsed.fragment.partition("?")[0].split("/")],
-                  [(k,len(v[0]))for k,v in parse_qs(parsed.fragment.partition("?")[2]).items() if k in ("c","h","p")])
-            print("Join", "short" if short else "full")
-            b.call("join", link=link, name="Porto")
-            b.close()
-            b.open()
-            print("Forward confirmation")
-            assert b.call("flush") == 1
-            print("Await reply")
-            if image:
-                # The sender-secured reply queue lets the reference report
-                # its own delivery before the joining side reopens the inbox.
-                await asyncio.wait_for(wait_for_large_reply(a), timeout=15)
-                print("Reference accepted the reply with a large profile")
-            for _ in range(5):
-                b.call("poll")
-                if b.call("snapshot")["phase"] == "active":
-                    break
-            assert b.call("snapshot")["name"] == "Lima"
-            if not image:
-                print("Next active, waiting for reference")
-                await asyncio.wait_for(expect(a, "contactConnected"), timeout=12)
+            if reverse:
+                await next_invites(a, b, image)
+            else:
+                await reference_invites(a, b, image, server, invitation, reference)
             print("Reference connected")
             b.close()
             b.open()
-            assert b.call("snapshot").get("image") == (None if previous else image)
+            connected = b.call("snapshot")
+            assert connected["phase"] == "active" and connected["name"] == "Lima"
+            assert not connected["confirmation_pending"] and not connected["rows"]
+            assert connected.get("image") == (None if previous else image)
             b.call("enqueue", text="Porto-01")
             assert b.call("flush") == 1
             await asyncio.wait_for(expect(a, "newChatItems", "Porto-01"), timeout=12)
@@ -371,6 +422,6 @@ if __name__ == "__main__":
         print("Stopped", type(e).__name__, [(f.name, f.lineno) for f in traceback.extract_tb(e.__traceback__)[-5:]])
         if isinstance(e, AssertionError) and e.args and isinstance(e.args[0], tuple):
             op, code = e.args[0]
-            if op in ("invite", "join", "flush", "poll", "snapshot", "enqueue") and type(code) is int:
+            if op in ("invite", "join", "confirm", "flush", "poll", "snapshot", "enqueue") and type(code) is int:
                 print(op, code)
         sys.exit(1)
