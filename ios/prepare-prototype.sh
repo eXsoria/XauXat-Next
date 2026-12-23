@@ -23,8 +23,10 @@ fi
 umask 077
 mkdir "$out"
 ref=3d1abbbb916dc742f3fec82fe2901d813be73a40
+mq=efaad8e73436d60f5052f07dda6b71151ad5039b
 curl -fsS "https://raw.githubusercontent.com/simplex-chat/simplex-chat/$ref/src/Simplex/Chat/Operators/Presets.hs" -o "$out/Presets.hs"
-python3 -B ci/simplex_presets.py "$out/Presets.hs" "$out/operators.json"
+curl -fsS "https://raw.githubusercontent.com/simplex-chat/simplexmq/$mq/src/Simplex/FileTransfer/Client/Presets.hs" -o "$out/Files.hs"
+python3 -B ci/simplex_presets.py "$out/Presets.hs" "$out/operators.json" --release-order --xftp-source "$out/Files.hs"
 python3 -B ci/prepare_ios_access.py --commit "$2" --operators "$out/operators.json" --build "$3" --confirm-reviewed
 bash ios/verify-device.sh "$out" --candidate "$TEAM_ID" "$APP_ID" "$SHARE_ID" "$3"
 printf 'Validated local archive at %s/XauXatNext.xcarchive\n' "$out"
