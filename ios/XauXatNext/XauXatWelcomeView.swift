@@ -26,6 +26,7 @@ struct XauXatWelcomeView: View {
     }
     private var validPIN: Bool { pin.count == 6 }
     private var unlocking: Bool { profile.stage == .unlock }
+    private var waiting: Bool { unlocking && profile.pinStatus.blocked }
 
     var body: some View {
         GeometryReader { geometry in
@@ -42,6 +43,9 @@ struct XauXatWelcomeView: View {
                 case .unlock:
                     ScrollView {
                         pinStep(geometry).frame(minHeight: geometry.size.height)
+                    }
+                    .task(id: scenePhase == .active && !profile.busy ? waiting : nil) {
+                        if scenePhase == .active && !profile.busy { await profile.watchPIN() }
                     }
                 case .create:
                     if step == 3 {
@@ -271,11 +275,20 @@ struct XauXatWelcomeView: View {
                 .foregroundStyle(palette.ink)
                 .padding(.top, compact ? 48 : 78)
 
-            Text("Este PIN protege o teu **xauxat**\nneste dispositivo.")
-                .font(.system(size: compact ? 13 : 14, weight: .regular))
-                .multilineTextAlignment(.center)
-                .foregroundStyle(palette.muted)
-                .padding(.top, compact ? 24 : 44)
+            Group {
+                if unlocking, let message = profile.pinStatus.message {
+                    Text(verbatim: message)
+                        .foregroundStyle(palette.danger)
+                        .monospacedDigit()
+                        .accessibilityIdentifier("profile.pinStatus")
+                } else {
+                    Text("Este PIN protege o teu **xauxat**\nneste dispositivo.")
+                        .foregroundStyle(palette.muted)
+                }
+            }
+            .font(.system(size: compact ? 13 : 14, weight: .regular))
+            .multilineTextAlignment(.center)
+            .padding(.top, compact ? 24 : 44)
 
             ZStack {
                 HStack(spacing: compact ? 16 : 20) {
@@ -292,6 +305,7 @@ struct XauXatWelcomeView: View {
 
                 SecureField("", text: Binding(get: { pin }, set: { pin = Self.onboardingPIN($0) }))
                     .keyboardType(.numberPad)
+                    .disabled(waiting)
                     .focused($focusedField, equals: .pin)
                     .foregroundColor(.clear)
                     .tint(.clear)
@@ -300,7 +314,7 @@ struct XauXatWelcomeView: View {
                     .accessibilityIdentifier(unlocking ? "profile.pin" : "onboarding.pin")
             }
             .contentShape(Rectangle())
-            .onTapGesture { focusedField = .pin }
+            .onTapGesture { if !waiting { focusedField = .pin } }
             .padding(.top, compact ? 29 : 61)
 
             VStack(spacing: 0) {
@@ -328,7 +342,7 @@ struct XauXatWelcomeView: View {
 
             XauXatPrimaryButton(
                 label: unlocking ? "Desbloquear" : "Continuar",
-                enabled: validPIN,
+                enabled: validPIN && !waiting,
                 action: unlocking ? submit : advanceToNotifications
             )
             .accessibilityIdentifier(unlocking ? "profile.unlock" : "onboarding.pinContinue")
@@ -336,7 +350,15 @@ struct XauXatWelcomeView: View {
         }
         .padding(.horizontal, 22)
         .padding(.bottom, focusedField == nil ? 71 : 14)
-        .onAppear { if unlocking { focusedField = .pin } }
+        .onAppear { if unlocking && !waiting { focusedField = .pin } }
+        .onChange(of: waiting) { blocked in
+            if blocked {
+                focusedField = nil
+                pin = ""
+            } else if unlocking, scenePhase == .active {
+                focusedField = .pin
+            }
+        }
     }
 
     private func notificationsStep(_ geometry: GeometryProxy) -> some View {
@@ -399,7 +421,7 @@ struct XauXatWelcomeView: View {
     }
 
     private func submit() {
-        guard scenePhase == .active, !profile.busy else { return }
+        guard scenePhase == .active, !profile.busy, !waiting else { return }
         let credential = pin
         let accepted = ageConfirmed && (profile.stage == .approve || step == 3)
         pin = ""
@@ -408,6 +430,7 @@ struct XauXatWelcomeView: View {
             guard scenePhase == .active else { return }
             await profile.submit(displayName: compactName, pin: credential, access: access, agreed: accepted)
             if profile.stage == .create, profile.name == nil { step = 2 }
+            if unlocking, !waiting, profile.name == nil, scenePhase == .active { focusedField = .pin }
         }
     }
 

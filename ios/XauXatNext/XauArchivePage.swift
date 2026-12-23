@@ -30,7 +30,9 @@ struct XauArchivePage: View {
         scene == .active && profile.name != nil &&
         UIApplication.shared.applicationState == .active && UIApplication.shared.isProtectedDataAvailable
     }
-    private var canSubmit: Bool { active && pin.count == 6 && work == nil && !profile.busy }
+    private var canSubmit: Bool {
+        active && pin.count == 6 && work == nil && !profile.busy && !profile.pinStatus.blocked
+    }
 
     var body: some View {
         ZStack {
@@ -90,13 +92,18 @@ struct XauArchivePage: View {
                     .focused($focused)
                     .foregroundColor(.clear).tint(.clear)
                     .frame(height: 44)
-                    .disabled(work != nil)
+                    .disabled(work != nil || profile.pinStatus.blocked)
                     .accessibilityLabel("PIN de seis dígitos")
                     .accessibilityIdentifier("archive.pin")
                 }
                 .contentShape(Rectangle())
-                .onTapGesture { focused = true }
-                if let warning { Text(verbatim: warning).foregroundStyle(palette.danger) }
+                .onTapGesture { if !profile.pinStatus.blocked { focused = true } }
+                if let message = warning ?? profile.pinStatus.message {
+                    Text(verbatim: message)
+                        .monospacedDigit()
+                        .foregroundStyle(palette.danger)
+                        .accessibilityIdentifier("archive.pinStatus")
+                }
                 XauXatPrimaryButton(label: hiding == nil ? "Continuar" : "Arquivar",
                                     enabled: canSubmit, action: submit)
                     .accessibilityIdentifier("archive.submit")
@@ -106,7 +113,14 @@ struct XauArchivePage: View {
             .multilineTextAlignment(.center)
             .foregroundStyle(palette.ink)
         }
-        .onAppear { focused = true }
+        .onAppear { focused = !profile.pinStatus.blocked }
+        .onChange(of: profile.pinStatus.blocked) { blocked in
+            if blocked { pin = "" }
+            focused = !blocked && active
+        }
+        .task(id: profile.busy ? nil : profile.pinStatus.blocked) {
+            if !profile.busy { await profile.watchPIN() }
+        }
     }
 
     private func submit() {
@@ -131,8 +145,8 @@ struct XauArchivePage: View {
                 focused = false
                 grant = token
             case let .failure(message):
-                warning = message
-                focused = true
+                warning = message == profile.pinStatus.message ? nil : message
+                focused = !profile.pinStatus.blocked
             }
         }
     }

@@ -58,7 +58,7 @@ private struct XauSettingsLock: View {
             XauXatSettingsSection {
                 lockOption("Apagar todos os dados do XauXat neste dispositivo")
             } header: { Text("Após 3 PINs incorretos") } footer: {
-                Text("O XauXat aumenta o tempo de espera após tentativas falhadas. Os dados são preservados.")
+                Text("Após três PINs incorretos, tens de esperar uma hora para voltar a tentar. Os dados são preservados.")
             }
             XauXatSettingsSection {
                 lockOption("Permitir partilha com o bloqueio da aplicação ativo")
