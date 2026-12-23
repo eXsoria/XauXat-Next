@@ -51,6 +51,18 @@ impl Body {
     }
 }
 
+// Link metadata uses one raw Zstd frame after 'X' instead of a chat batch.
+#[cfg(feature = "direct")]
+pub(crate) fn link_metadata(bytes: &[u8]) -> Result<Cow<'_, [u8]>, TextError> {
+    if bytes.is_empty() || bytes.len() > 13784 {
+        return Err(TextError::Invalid);
+    }
+    match bytes.strip_prefix(b"X") {
+        Some(frame) => expand(frame, 65536).map(Cow::Owned),
+        None => Ok(Cow::Borrowed(bytes)),
+    }
+}
+
 fn expand(frame: &[u8], limit: usize) -> Result<Vec<u8>, TextError> {
     let mut stream = StreamingDecoder::new_with_max_window_size(frame, limit as u64)
         .map_err(|_| TextError::Invalid)?;

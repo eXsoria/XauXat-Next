@@ -66,6 +66,38 @@ impl Pending {
     }
 }
 impl Route {
+    pub(crate) fn lookup(
+        &self,
+        session: &Session,
+        lookup: &crate::smp::queue::link::Lookup<'_>,
+    ) -> Result<Transfer> {
+        let id = lookup.id_for(&self.0.fingerprint)?;
+        let correlation = random()?;
+        let payload = crate::smp::command::contact_lookup(&self.0.binding, correlation, id)?;
+        self.0
+            .forward_block(session, correlation, id, payload, seal)
+            .map(Transfer)
+    }
+
+    pub(crate) fn contact(
+        &self,
+        session: &Session,
+        target: &xauxat_domain::invitation::ContactAddress,
+        agent: &[u8],
+    ) -> Result<Transfer> {
+        let queue = target.queue();
+        if queue.router.fingerprint != self.0.fingerprint {
+            return Err(Error::BindingMismatch);
+        }
+        let encrypted = crate::smp::queue::seal_contact(target, agent)?;
+        let correlation = random()?;
+        let payload =
+            crate::smp::command::contact_payload(&self.0.binding, correlation, target, &encrypted)?;
+        self.0
+            .forward_block(session, correlation, &queue.sender_id, payload, seal)
+            .map(Transfer)
+    }
+
     pub(crate) fn resolve(
         &self,
         session: &Session,
@@ -91,6 +123,16 @@ impl Route {
     }
 }
 impl Transfer {
+    pub(crate) fn finish_lookup(
+        self,
+        session: &Session,
+        response: &Response<'_>,
+        lookup: crate::smp::queue::link::Lookup<'_>,
+    ) -> Result<crate::smp::queue::link::ResolvedContact> {
+        self.0
+            .finish_with(session, response, open, |event| lookup.accept(event))
+    }
+
     pub(crate) fn finish_claim(
         self,
         session: &Session,

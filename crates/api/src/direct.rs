@@ -31,8 +31,10 @@ use xauxat_transport::{
 };
 use zeroize::Zeroizing;
 mod abi;
+mod address;
 mod attachment;
 mod groups;
+mod journal;
 mod notifications;
 const INVALID: i64 = -1;
 const CLOSED: i64 = -2;
@@ -47,6 +49,23 @@ const REJECTED: i64 = -10;
 const CANCELLED: i64 = -11;
 type Result<T> = std::result::Result<T, i64>;
 type Secret = Zeroizing<Vec<u8>>;
+
+enum Creation<'a> {
+    Invite,
+    Join(&'a str, &'a str, SharedPhoto<'a>),
+    Contact(&'a str, &'a str, SharedPhoto<'a>),
+}
+
+enum Approval<'a> {
+    Profile(&'a str, SharedPhoto<'a>),
+    Contact,
+}
+
+enum Packet {
+    Confirmation(Vec<u8>),
+    Message(Vec<u8>),
+    Contact(Zeroizing<String>, Secret),
+}
 
 fn store(e: Failure) -> i64 {
     match e {
@@ -309,6 +328,7 @@ impl Credentials {
 struct Subscription {
     cancelled: bool,
     cached: Option<Inbox>,
+    address: Option<address::Subscription>,
 }
 
 enum Disconnect {
@@ -553,10 +573,20 @@ impl Client {
         link.link_key.zeroize();
         result
     }
-    fn create(
+    fn allocate(&self, local: &Operator) -> Result<Recipient> {
+        self.worker()
+            .create_queue(&local.r, local.auth())
+            .map_err(network)
+    }
+    fn create(&self, creation: Creation<'_>, expires_at: Option<u64>) -> Result<()> {
+        self.create_using(creation, expires_at, |op| self.allocate(op), || Ok(()))
+    }
+    fn create_using(
         &self,
-        join: Option<(&str, &str, SharedPhoto<'_>)>,
+        creation: Creation<'_>,
         expires_at: Option<u64>,
+        allocate: impl FnOnce(&Operator) -> Result<Recipient>,
+        before_join: impl FnOnce() -> Result<()>,
     ) -> Result<()> {
         let _send = self.send.lock().map_err(|_| REOPEN)?;
         self.live()?;
@@ -573,7 +603,7 @@ impl Client {
         }
         let known = self.known();
         let mut resolved = None;
-        let sender = if let Some((link, name, _)) = join {
+        let sender = if let Creation::Join(link, name, _) = creation {
             crate::contact::checked_name(name).map_err(|_| INVALID)?;
             let (f, claimed) = match invitation::parse(link, &known).map_err(|_| INVALID)? {
                 Invitation::Full(f) => (f, None),
@@ -604,6 +634,14 @@ impl Client {
                 },
             })
         } else {
+            if let Creation::Contact(link, name, _) = creation {
+                crate::contact::checked_name(name).map_err(|_| INVALID)?;
+                if invitation::parse_contact(link, &known).is_err() {
+                    let short =
+                        invitation::parse_short_contact(link, &known).map_err(|_| INVALID)?;
+                    resolved = Some(self.resolve_contact(short)?);
+                }
+            }
             None
         };
         // A short-link lookup can itself take the remaining time.
@@ -611,10 +649,7 @@ impl Client {
             return Err(REJECTED);
         }
         let local = &self.ops[0];
-        let recipient = self
-            .worker()
-            .create_queue(&local.r, local.auth())
-            .map_err(network)?;
+        let recipient = allocate(local)?;
         let q = recipient
             .invitation(&local.r.onion, local.r.port)
             .map_err(|_| INVALID)?;
@@ -627,8 +662,8 @@ impl Client {
         .encode()?;
         let _lock = self.io.lock().map_err(|_| REOPEN)?;
         self.live()?;
-        if let Some((link, name, photo)) = join {
-            Thread::join_until(
+        match creation {
+            Creation::Contact(link, name, photo) => Thread::request_contact(
                 &self.folder,
                 self.scope(),
                 self.cipher(),
@@ -641,9 +676,25 @@ impl Client {
                 &cred,
                 photo,
                 expires_at,
-            )
-        } else {
-            Thread::invite_until(
+            ),
+            Creation::Join(link, name, photo) => {
+                let commit = Thread::prepare_join(
+                    JoinRequest {
+                        link: resolved.as_ref().map_or(link, |s| s.as_str()),
+                        name,
+                        reply: &q,
+                        known: &known,
+                    },
+                    &cred,
+                    photo,
+                    expires_at,
+                )
+                .map_err(store)?;
+                self.live()?;
+                before_join()?;
+                commit(&self.folder, self.scope(), self.cipher())
+            }
+            Creation::Invite => Thread::invite_until(
                 &self.folder,
                 self.scope(),
                 self.cipher(),
@@ -651,7 +702,7 @@ impl Client {
                 &known,
                 &cred,
                 expires_at,
-            )
+            ),
         }
         .map_err(store)?;
         Ok(())
@@ -666,7 +717,7 @@ impl Client {
         Ok(())
     }
 
-    fn transmit(&self, confirm: Option<(&str, SharedPhoto<'_>)>) -> Result<i64> {
+    fn transmit(&self, confirm: Option<Approval<'_>>) -> Result<i64> {
         let _send = self.send.lock().map_err(|_| REOPEN)?;
         let stage = self.with_selection(|t, tokens| {
             let (phase, _, _, _, expires_at) = t.snapshot_profile().map_err(store)?;
@@ -682,11 +733,22 @@ impl Client {
                 return Err(REJECTED);
             }
             let mut cred = Credentials::load(t)?;
-            if let Some((name, _)) = confirm {
-                crate::contact::checked_name(name).map_err(|_| INVALID)?;
-                let Phase::Consent { target, .. } = phase else {
+            if let Some(approval) = &confirm {
+                let Phase::Consent {
+                    target,
+                    contact_request,
+                    ..
+                } = phase
+                else {
                     return Err(REJECTED);
                 };
+                match (contact_request, approval) {
+                    (true, Approval::Contact) => (),
+                    (false, Approval::Profile(name, _)) => {
+                        crate::contact::checked_name(name).map_err(|_| INVALID)?;
+                    }
+                    _ => return Err(REJECTED),
+                }
                 if cred.sender.is_none() {
                     cred.sender = Some(Destination {
                         pin: target.router.fingerprint,
@@ -697,19 +759,53 @@ impl Client {
                 }
                 return Ok(Some((cred, None, expires_at)));
             }
+            if matches!(phase, Phase::Request) {
+                if cred.sender.is_some() {
+                    return Err(REJECTED);
+                }
+                return Ok(t
+                    .pending_contact()
+                    .map_err(store)?
+                    .map(|(link, p)| (cred, Some(Packet::Contact(link, p)), expires_at)));
+            }
             if let Some(p) = t.pending_confirmation().map_err(store)? {
-                return Ok(Some((cred, Some((p, true)), expires_at)));
+                return Ok(Some((cred, Some(Packet::Confirmation(p)), expires_at)));
             }
             if !matches!(phase, Phase::Active { .. }) {
                 return Ok(None);
             }
             Ok(t.next_packet()
                 .map_err(store)?
-                .map(|p| (cred, Some((p, false)), None)))
+                .map(|p| (cred, Some(Packet::Message(p)), None)))
         })?;
         let Some((mut cred, packet, expires_at)) = stage else {
             return Ok(0);
         };
+        if let Some(Packet::Contact(link, p)) = &packet {
+            self.check_send_deadline(expires_at)?;
+            let target = invitation::parse_contact(link, &self.known()).map_err(|_| REJECTED)?;
+            let op = self.operator(target.queue().router.fingerprint)?;
+            let relays = self.ops.iter().map(|o| (&o.r, o.auth()));
+            let mut route = self
+                .worker()
+                .relay_candidates(relays, &op.r)
+                .map_err(network)?;
+            self.check_send_deadline(expires_at)?;
+            // A reply may have arrived while opening the proxy after a
+            // lost SEND response. Do not retry a consumed return link.
+            if !self.db(|t| {
+                Ok(t.pending_contact()
+                    .map_err(store)?
+                    .is_some_and(|(l, b)| l == *link && b == *p))
+            })? {
+                return Ok(0);
+            }
+            route.request_contact(&target, p).map_err(network)?;
+            return self.db(|t| match t.contact_accepted(p) {
+                Ok(()) | Err(Failure::Stale) => Ok(1),
+                Err(e) => Err(store(e)),
+            });
+        }
         let dest = cred.sender.as_mut().ok_or(REJECTED)?;
         let op = self.operator(dest.pin)?;
         self.check_send_deadline(expires_at)?;
@@ -723,7 +819,7 @@ impl Client {
             if route.claim_sender(&dest.keys).map_err(network)? == SenderClaim::Denied {
                 // Only the reader with an unsent first confirmation can
                 // lose this invitation. Protect an already accepted peer.
-                if let Some((request, true)) = packet.as_ref() {
+                if let Some(Packet::Confirmation(request)) = packet.as_ref() {
                     self.disconnect_locked(Disconnect::CancelInvitation, Some(request))?;
                 }
                 return Err(REJECTED);
@@ -736,14 +832,21 @@ impl Client {
             })?;
         }
         self.check_send_deadline(expires_at)?;
-        if let Some((name, photo)) = confirm {
-            self.db(|t| {
-                let creds = t.credentials().map_err(store)?;
-                t.confirm_with_photo(name, &creds, photo).map_err(store)
+        if let Some(approval) = confirm {
+            self.db(|t| match approval {
+                Approval::Contact => t.confirm_contact().map_err(store),
+                Approval::Profile(name, photo) => {
+                    let creds = t.credentials().map_err(store)?;
+                    t.confirm_with_photo(name, &creds, photo).map_err(store)
+                }
             })?;
             return Ok(0);
         }
-        let (p, confirmation) = packet.ok_or(INVALID)?;
+        let (p, confirmation) = match packet {
+            Some(Packet::Confirmation(p)) => (p, true),
+            Some(Packet::Message(p)) => (p, false),
+            _ => return Err(INVALID),
+        };
         if confirmation {
             route.confirmation(&dest.keys, &p)
         } else {
@@ -808,7 +911,10 @@ impl Client {
             }
             (
                 Disconnect::ExpireInvitation,
-                Phase::Inviting { .. } | Phase::Joining { .. } | Phase::Consent { .. },
+                Phase::Inviting { .. }
+                | Phase::Joining { .. }
+                | Phase::Request
+                | Phase::Consent { .. },
             ) => {
                 let saved = Credentials::deletion(t)?;
                 t.expire_invitation(&saved)
@@ -816,6 +922,7 @@ impl Client {
             (
                 Disconnect::CancelInvitation,
                 Phase::Inviting { .. }
+                | Phase::Request
                 | Phase::Joining { .. }
                 | Phase::Consent { .. }
                 | Phase::Invalidated,
@@ -978,11 +1085,19 @@ impl Client {
                 Phase::Cancelled { pending, .. } | Phase::Blocked { pending, .. } => Some(*pending),
                 _ => None,
             };
+            let contact_request = matches!(
+                phase,
+                Phase::Request
+                    | Phase::Consent {
+                        contact_request: true,
+                        ..
+                    }
+            );
             let (phase, name, link) = match phase {
                 Phase::Active { name } => ("active", name, String::new()),
                 Phase::Blocked { name, .. } => ("blocked", name, String::new()),
                 Phase::Inviting { link } => ("inviting", String::new(), link),
-                Phase::Joining { .. } => ("joining", String::new(), String::new()),
+                Phase::Joining { .. } | Phase::Request => ("joining", String::new(), String::new()),
                 Phase::Consent { name, .. } => ("consent", name, String::new()),
                 Phase::Invalidated | Phase::Cancelled { .. } => {
                     ("invalidated", String::new(), String::new())
@@ -1101,6 +1216,9 @@ impl Client {
             }
             if profile_private {
                 view["profile_private"] = true.into();
+            }
+            if contact_request {
+                view["contact_request"] = true.into();
             }
             if chat_deleted {
                 view["chat_deleted"] = true.into();

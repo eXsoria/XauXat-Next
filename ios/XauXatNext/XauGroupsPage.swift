@@ -245,7 +245,7 @@ struct XauGroupsPage: View {
             }
             challenge = XauGroupChallenge(purpose, groups: groups, profile: profile, finish: received)
         } content: {
-            GroupLabel(name: room.title, description: room.preview, palette: palette,
+            GroupLabel(name: room.title, description: MessageFormatting.preview(room.preview, truncated: true), palette: palette,
                        time: room.lastDate, unread: room.unread, locked: room.locked)
         }
     }
@@ -943,7 +943,7 @@ private struct XauGroupConversation: View {
             } label: {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(verbatim: preview.author).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                    Text(verbatim: preview.text).font(.subheadline).lineLimit(2)
+                    Text(verbatim: MessageFormatting.preview(preview.text, truncated: true)).font(.subheadline).lineLimit(2)
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 .padding(.horizontal, 12).padding(.vertical, 6)
@@ -1098,7 +1098,7 @@ private struct XauGroupConversation: View {
                 if row.revealable, let revealing, revealing.id == row.id,
                    current(revealing) != nil, let revealedText {
                     if XauHistory.Message.protectedContent(revealedText) { Text("Conteúdo protegido").italic() }
-                    else { Text(verbatim: revealedText) }
+                    else { XauMessageLinks(text: revealedText, allowsLinks: false) }
                 }
             } else if row.attachment != nil {
                 XauRoomFileBubble(row: row, enabled: groups.filesEnabled && room?.phase.canReadFiles == true) {

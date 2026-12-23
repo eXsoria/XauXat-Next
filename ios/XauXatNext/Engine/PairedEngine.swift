@@ -147,6 +147,7 @@ struct PairedSnapshot: Sendable {
     let name: String
     let localAlias: String?
     let profilePrivate: Bool
+    let contactRequest: Bool
     let nameConfirmationRequired: Bool
     private(set) var verified: Bool
     let photo: ContactPhoto?
@@ -205,6 +206,7 @@ struct PairedSnapshot: Sendable {
 
     var joiningTitle: String {
         if confirmationPending == true { return "A enviar pedido…" }
+        if contactRequest && confirmationPending == false { return "Pedido de ligação enviado" }
         if confirmationPending == false { return "A aguardar confirmação" }
         return "A estabelecer ligação…"
     }
@@ -251,6 +253,7 @@ struct PairedSnapshot: Sendable {
         let name: String
         let local_alias: String?
         let profile_private: Bool?
+        let contact_request: Bool?
         let name_confirmation_required: Bool?
         let verified: Bool?
         let name_changes: [ContactNameChange.Wire]?
@@ -271,8 +274,12 @@ struct PairedSnapshot: Sendable {
         chatDeleted = raw.chat_deleted == true
         contactDeleted = raw.contact_deleted == true
         profilePrivate = raw.profile_private == true
+        contactRequest = raw.contact_request == true
         nameConfirmationRequired = raw.name_confirmation_required == true
-        guard !profilePrivate || raw.phase == .joining || raw.phase == .active,
+        guard !contactRequest || (raw.phase == .joining && raw.confirmation_pending != nil) ||
+                    (raw.phase == .consent && raw.confirmation_pending == false),
+              !profilePrivate || raw.phase == .joining || raw.phase == .active ||
+                    (contactRequest && raw.phase == .consent),
               !nameConfirmationRequired || (raw.phase == .active && !profilePrivate) else {
             throw PairedFailure.invalid
         }
@@ -329,7 +336,8 @@ struct PairedSnapshot: Sendable {
         localAlias = try ContactAlias.decode(raw.local_alias, phase: raw.phase)
         guard raw.verified == nil || raw.phase == .active else { throw PairedFailure.invalid }
         verified = raw.verified == true
-        self.photo = raw.phase.hasHistory ? ContactPhoto(raw.image, reusing: photo) : nil
+        self.photo = raw.phase.hasHistory || (contactRequest && raw.phase == .consent)
+            ? ContactPhoto(raw.image, reusing: photo) : nil
         link = raw.link
         var earlier: [XauHistory.Message.RowID: XauHistory.Message] = [:]
         rows = try raw.rows.map { row -> XauHistory.Message in
@@ -595,6 +603,48 @@ final class PairedEngine: Sendable {
         var operation = request
         operation.contacts = contacts.map(\.handle)
         guard try groupWrite(operation) == 0 else { throw PairedFailure.uncertain }
+    }
+
+    func addressStatus() throws -> AddressInbox {
+        var buffer = Data(count: 1_048_576)
+        defer { buffer.resetBytes(in: 0..<buffer.count) }
+        let count = try invoke(["op": "address_status"], output: &buffer, memoryOnly: true)
+        guard count > 0, count <= Int64(buffer.count) else { throw PairedFailure.invalid }
+        try protectAddress()
+        return try AddressInbox.read(buffer.prefix(Int(count)))
+    }
+
+    private func protectAddress() throws {
+        let root = directory.appendingPathComponent("contact-address", isDirectory: true)
+        for (path, type) in [(root.path, S_IFDIR), (root.appendingPathComponent("current").path, S_IFREG)] {
+            var info = stat()
+            if lstat(path, &info) != 0 {
+                if errno == ENOENT { return }
+                throw PairedFailure.uncertain
+            }
+            guard info.st_mode & mode_t(S_IFMT) == mode_t(type) else { throw PairedFailure.uncertain }
+            try FileManager.default.setAttributes([.protectionKey: FileProtectionType.complete], ofItemAtPath: path)
+        }
+    }
+
+    func addressCommand(_ request: [String: String]) throws -> Int64 {
+        var buffer = Data(count: 1)
+        let result = try invoke(request, output: &buffer, memoryOnly: true)
+        if result == 0 { try protectAddress() }
+        return result
+    }
+
+    func acceptAddress(_ request: [String: String], approval: AddressApproval) throws -> Int64 {
+        guard approval.source !== self, request["op"] == "address_accept",
+              request["id"] == approval.request, request["source"] == nil else { throw PairedFailure.invalid }
+        var command = request
+        command["source"] = String(approval.source.handle)
+        var bytes = Data(count: 1)
+        guard try invoke(command, output: &bytes, verify: { try approval.permit.check() }) == 0 else {
+            throw PairedFailure.uncertain
+        }
+        try approval.source.protectAddress()
+        return 0
     }
 
     func pushStatus() throws -> XauPushStatus {

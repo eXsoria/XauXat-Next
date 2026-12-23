@@ -93,7 +93,8 @@ struct XauConversationComposer: View {
                 HStack(spacing: 12) {
                     Image(systemName: original == nil ? "arrowshape.turn.up.left" : "pencil")
                         .foregroundColor(.secondary)
-                    Text(verbatim: context).lineLimit(3).frame(maxWidth: .infinity, alignment: .leading)
+                    Text(verbatim: MessageFormatting.preview(context, truncated: true))
+                        .lineLimit(3).frame(maxWidth: .infinity, alignment: .leading)
                     Button(action: original == nil ? cancelReply : cancelEdit) {
                         Image(systemName: "multiply").frame(width: 44, height: 44).contentShape(Rectangle())
                     }

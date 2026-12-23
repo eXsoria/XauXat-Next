@@ -2,6 +2,7 @@ use super::*;
 use crate::contact::Queue;
 use serde_json::json;
 use std::fs;
+mod address;
 mod alias;
 mod calls;
 mod delete_chat;
@@ -723,19 +724,32 @@ fn clear_history_refuses_an_in_flight_packet_and_a_message_received_during_conse
     assert_eq!(xau_v3_close(k), 0);
 }
 
+// Every authorization belongs to the open handle. The conversation, its
+// choices and any pending disappearing messages must stay byte-for-byte equal.
+#[track_caller]
+fn assert_reopened(fresh: &serde_json::Value, old: &serde_json::Value) {
+    let mut expected = old.clone();
+    for token in [
+        "/clear_token",
+        "/delete_token",
+        "/contact_token",
+        "/local_retention/expected",
+    ] {
+        if let Some(previous) = expected.pointer_mut(token) {
+            let next = fresh.pointer(token).unwrap();
+            assert!(next.is_string());
+            assert_ne!(next, previous);
+            *previous = next.clone();
+        }
+    }
+    assert!(old["local_retention"]["expected"].is_string());
+    assert_eq!(fresh, &expected);
+}
+
 #[test]
 fn timed_abi_keeps_previews_private_and_only_a_successful_open_consumes_the_read() {
     fn after_reopen(k: i64, old: &serde_json::Value) {
-        let fresh = snapshot(k);
-        let mut expected = old.clone();
-        for token in ["clear_token", "delete_token", "contact_token"] {
-            if old.get(token).is_some() {
-                assert!(fresh[token].is_string());
-                assert_ne!(fresh[token], old[token]);
-                expected[token] = fresh[token].clone();
-            }
-        }
-        assert_eq!(fresh, expected);
+        assert_reopened(&snapshot(k), old);
     }
     let (_handles, a, b, h, k) = pair();
     let text = "privada \"texto\"";

@@ -37,6 +37,13 @@ pub(crate) enum Wire {
     V8,
 }
 impl Wire {
+    fn version(self) -> u16 {
+        match self {
+            Self::V7 => 7,
+            Self::V8 => 8,
+        }
+    }
+
     pub(crate) fn join(self) -> &'static [u8] {
         match self {
             Self::V7 => b"\0\x07C1",
@@ -89,7 +96,7 @@ pub(crate) fn check(q: &Queue, known: &[KnownRouter<'_>]) -> Result<()> {
     }
     Ok(())
 }
-fn quote(s: &str) -> String {
+pub(crate) fn quote(s: &str) -> String {
     use std::fmt::Write;
     let mut out = String::new();
     for b in s.bytes() {
@@ -231,6 +238,7 @@ pub struct Joining {
     pub(crate) sent: Reference,
 }
 pub struct Accepted {
+    wire: Wire,
     session: Option<Session>,
     received: Reference,
     queue: Queue,
@@ -246,6 +254,10 @@ pub struct Contact {
 impl Invite {
     /// Share the returned link only out of band with the intended peer.
     pub fn create(q: &Queue, known: &[KnownRouter<'_>]) -> Result<(Self, String)> {
+        Self::create_wire(q, known, Wire::V8)
+    }
+
+    fn create_wire(q: &Queue, known: &[KnownRouter<'_>], wire: Wire) -> Result<(Self, String)> {
         check(q, known)?;
         let (secret, p) = Offer::create().map_err(|_| Error::Encryption)?;
         let r = &q.router;
@@ -264,7 +276,8 @@ impl Invite {
             URL_SAFE.encode(p.kem.as_ref())
         );
         let link = format!(
-            "simplex:/invitation#/?v=8&smp={}&e2e={}",
+            "simplex:/invitation#/?v={}&smp={}&e2e={}",
+            wire.version(),
             quote(&smp),
             quote(&e2e)
         );
@@ -274,12 +287,22 @@ impl Invite {
     /// An authenticated first contact spends this invitation, including
     /// when the peer supplies an unsupported profile or an untrusted queue.
     pub fn receive(&mut self, bytes: &[u8], known: &[KnownRouter<'_>]) -> Result<Accepted> {
-        let rest = bytes.strip_prefix(JOIN).ok_or(Error::Invalid)?;
+        self.receive_wire(bytes, known, Wire::V8)
+    }
+
+    fn receive_wire(
+        &mut self,
+        bytes: &[u8],
+        known: &[KnownRouter<'_>],
+        wire: Wire,
+    ) -> Result<Accepted> {
+        let rest = bytes.strip_prefix(wire.join()).ok_or(Error::Invalid)?;
         let (params, sealed) = rest.split_at_checked(2343).ok_or(Error::Invalid)?;
         let (session, plain) =
             Offer::accept(&mut self.0, params, sealed).map_err(|_| Error::Encryption)?;
         let (queue, profile) = read_duplex(&plain, known)?;
         Ok(Accepted {
+            wire,
             session: Some(session),
             received: first(&plain)?,
             queue,
@@ -407,9 +430,13 @@ impl Accepted {
         name: &str,
         photo: SharedPhoto<'_>,
     ) -> Result<(Contact, Vec<u8>)> {
-        let mut info = vec![b'I'];
-        info.extend(photo.body(name, false)?);
-        let mut bytes = CONFIRM.to_vec();
+        self.confirm_with_info(&photo.body(name, false)?)
+    }
+
+    fn confirm_with_info(&mut self, body: &[u8]) -> Result<(Contact, Vec<u8>)> {
+        let mut info = zeroize::Zeroizing::new(vec![b'I']);
+        info.extend(body);
+        let mut bytes = self.wire.confirm().to_vec();
         bytes.extend(
             self.session
                 .as_mut()
@@ -419,7 +446,7 @@ impl Accepted {
         );
         Ok((
             Contact {
-                wire: Wire::V8,
+                wire: self.wire,
                 session: self.session.take().ok_or(Error::Sequence)?,
                 sent: first(&info)?,
                 received: self.received,

@@ -38,6 +38,13 @@ final class PairedConversation: NSObject, ObservableObject {
 
     @Published private(set) var stage: Stage = .permission
     @Published private(set) var snapshot: PairedSnapshot?
+    private var supportRequested = false
+
+    func isSupport(for owner: UUID) -> Bool {
+        guard supportRequested, owner == account, profileSource?.slotID == owner, stage == .ready,
+              !isArchived, !isConversationLocked, let snapshot else { return false }
+        return snapshot.contactRequest || snapshot.phase.hasHistory
+    }
     // The public snapshot always omits protected rows, even while a single
     // foreground destination holds an unlock for this conversation.
     private var protection = ConversationProtection()
@@ -289,6 +296,7 @@ final class PairedConversation: NSObject, ObservableObject {
     func useIncognito(_ enabled: Bool) async {
         guard stage == .ready, !busy, foreground, let current = engine,
               let owner = account, profileSource?.slotID == owner, let displayName = profileSource?.name,
+              snapshot?.contactRequest != true,
               snapshot == nil || snapshot?.phase == .inviting || snapshot?.phase == .consent else { return }
         busy = true
         let value = enabled ? ContactIncognito.generate(excluding: displayName, previous: incognito?.name) : nil
@@ -1552,6 +1560,7 @@ final class PairedConversation: NSObject, ObservableObject {
         changingMute = false
         mute = .unavailable
         snapshot = nil
+        supportRequested = false
         bookmark = ConversationBookmark()
         readMarker = nil
         unreadCount = 0
@@ -1744,6 +1753,7 @@ final class PairedConversation: NSObject, ObservableObject {
         // identity. On error, reopen the terminal record before retrying.
         try await local.run {
             try ContactIncognitoStore(identity).write(nil)
+            SupportReceipt(identity).remove()
             let store = try draft ?? ConversationDraft(identity: identity)
             try store.discardForDeletedContact()
         }
@@ -1813,7 +1823,10 @@ final class PairedConversation: NSObject, ObservableObject {
         guard engine === current, foreground, !Task.isCancelled, let slot, let identity = currentIdentity,
               snapshot?.phase == .invalidated, let pending = snapshot?.revocationPending,
               !pending || (localOnly && snapshot?.contactDeleted != true) else { return false }
-        try await local.run { try ContactIncognitoStore(identity).write(nil) }
+        try await local.run {
+            try ContactIncognitoStore(identity).write(nil)
+            SupportReceipt(identity).remove()
+        }
         guard engine === current, foreground else { return false }
         // The slot also checks that this identity is still first in Keychain.
         _ = try await slot.abandonInvitation(identity)
@@ -1857,6 +1870,11 @@ final class PairedConversation: NSObject, ObservableObject {
             engine = opened
             if opened.existing { try await refresh(opened) }
             guard engine === opened, foreground else { return }
+            if opened.existing, SupportContact.address != nil {
+                let match = try await local.run { SupportReceipt(identity).matches() }
+                guard engine === opened, foreground else { return }
+                supportRequested = match
+            }
             if snapshot?.phase == .invalidated, snapshot?.revocationPending == false {
                 // DEL was acknowledged before a lock or termination. Finish
                 // the interrupted local rotation without sending another DEL.
@@ -1868,7 +1886,8 @@ final class PairedConversation: NSObject, ObservableObject {
                 if waitingForTor { subscribeToTor() }
                 return
             }
-            if snapshot == nil || snapshot?.phase == .inviting || snapshot?.phase == .consent {
+            if snapshot == nil || snapshot?.phase == .inviting ||
+                (snapshot?.phase == .consent && snapshot?.contactRequest != true) {
                 let choice = try await local.run { try ContactIncognitoStore(identity).load() }
                 guard engine === opened, foreground else { return }
                 incognito = choice
@@ -1956,7 +1975,9 @@ final class PairedConversation: NSObject, ObservableObject {
         }
         var command = pairingProfile(named: name)
         guard ProfilePublication.authorized(command, approved: approved) else { return }
-        command["op"] = "join"
+        let operation = PersonalAddress.operation(for: link)
+        guard operation != "request_contact" || approved != nil else { return }
+        command["op"] = operation
         command["link"] = link
         if let expiresAt {
             guard Double(expiresAt) > Date().timeIntervalSince1970 else {
@@ -1968,8 +1989,21 @@ final class PairedConversation: NSObject, ObservableObject {
         await mutate(command)
     }
 
+    func acceptAddress(_ approval: AddressApproval, name: String, approved: [String: String],
+                       session: ConversationBookmark) async -> Bool {
+        guard session === bookmark, account == approval.owner, profileSource?.slotID == approval.owner,
+              snapshot == nil, !busy, connected, !isArchived, !isConversationLocked,
+              !incognitoIssue, ProfileName.valid(name), (try? approval.permit.check()) != nil else { return false }
+        var command = pairingProfile(named: name)
+        guard ProfilePublication.authorized(command, approved: approved) else { return false }
+        command["op"] = "address_accept"
+        command["id"] = approval.request
+        return await mutate(command, address: approval)
+    }
+
     func confirm(approved: [String: String]? = nil) async {
-        guard snapshot?.phase == .consent, connected, validName, !busy, !incognitoIssue else { return }
+        guard snapshot?.phase == .consent, snapshot?.contactRequest == false,
+              connected, validName, !busy, !incognitoIssue else { return }
         if let end = snapshot?.inviteExpiresAt, end <= Date() {
             notice = "O convite expirou."
             if let engine { await refreshTimers(engine) }
@@ -1979,6 +2013,16 @@ final class PairedConversation: NSObject, ObservableObject {
         guard ProfilePublication.authorized(command, approved: approved) else { return }
         command["op"] = "confirm"
         await mutate(command)
+    }
+
+    func acceptAddressReply(_ reply: PairedSnapshot, for owner: UUID, session: ConversationBookmark) async {
+        guard session === bookmark, owner == account, profileSource?.slotID == owner, connected, !busy,
+              let current = snapshot, current.phase == .consent, current.contactRequest,
+              reply.phase == .consent, reply.contactRequest, reply.profilePrivate == current.profilePrivate,
+              reply.name.utf8.elementsEqual(current.name.utf8) else { return }
+        // The engine reuses the originally approved identity, including
+        // incognito. Neither the latest profile nor its image may replace it.
+        await mutate(["op": "confirm_contact"])
     }
 
     func liveOffer(for route: UUID) -> ConversationLive.Offer? {
@@ -2118,7 +2162,7 @@ final class PairedConversation: NSObject, ObservableObject {
 
     @discardableResult
     private func mutate(_ command: [String: String], livePermit: ConversationLive.Permit? = nil,
-                        codePermit: ProfilePermit? = nil) async -> Bool {
+                        codePermit: ProfilePermit? = nil, address: AddressApproval? = nil) async -> Bool {
         guard let engine = engine, stage == .ready, !busy, foreground else { return false }
         busy = true
         defer { if self.engine === engine { busy = false } }
@@ -2128,13 +2172,18 @@ final class PairedConversation: NSObject, ObservableObject {
         let localCommand = livePermit != nil || onlyHere ||
             ["enqueue", "timed", "edit", "reply", "react", "retract"].contains(command["op"] ?? "")
         let lane = localCommand ? local : outbox
+        let support = SupportContact.approved(by: command)
         do {
             _ = try await lane.run {
                 try livePermit?.begin()
                 try codePermit?.check()
-                return try engine.perform(command)
+                if let address { return try engine.acceptAddress(command, approval: address) }
+                let result = try engine.perform(command)
+                if support { SupportReceipt(engine.identity).remember() }
+                return result
             }
             guard self.engine === engine, foreground else { return true }
+            if support { supportRequested = true }
             if clearing {
                 // Invalidate all sheet, search and reply selections. Discard
                 // the previous rows before yielding to a concurrent refresh.
@@ -2169,6 +2218,9 @@ final class PairedConversation: NSObject, ObservableObject {
                 case "retract": notice = "Confirma novamente a mensagem e a permissão de eliminação."
                 case "enqueue": notice = "Verifica o tamanho da mensagem."
                 case "timed": notice = "Não foi possível enviar a mensagem temporária. Verifica o tamanho e a duração."
+                case "request_contact": notice = "Este endereço não é compatível. Pede um convite privado de utilização única."
+                case "confirm_contact": notice = "A resposta já não está disponível. Confirma o estado da ligação."
+                case "address_accept": notice = "O pedido já não está disponível. Verifica a lista de pedidos."
                 default: notice = "Confirma o nome e o convite."
                 }
             case .full:

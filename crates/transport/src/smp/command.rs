@@ -17,6 +17,12 @@ pub enum Command<'a> {
         recipient_dh: &'a PublicKeyDer,
         password: Option<&'a [u8]>,
     },
+    /// Reusable contact queue. No SKEY, short link or notifier.
+    NewContact {
+        recipient_auth: &'a PublicKeyDer,
+        recipient_dh: &'a PublicKeyDer,
+        password: Option<&'a [u8]>,
+    },
     Subscribe,
     /// Dedicated notifier credentials, independent of the receiving key.
     NotificationKey {
@@ -53,6 +59,7 @@ pub struct Request {
 pub(super) enum Kind {
     Ping,
     New,
+    NewContact,
     Subscribe,
     NotificationKey,
     DeleteNotifier,
@@ -72,7 +79,10 @@ impl Session {
         command: Command<'_>,
         authorize: impl FnOnce(&[u8]) -> Option<Authorization>,
     ) -> Result<Request> {
-        if matches!(command, Command::New { .. } | Command::Ping) {
+        if matches!(
+            command,
+            Command::New { .. } | Command::NewContact { .. } | Command::Ping
+        ) {
             if !queue.is_empty() {
                 return Err(Error::InvalidCommand);
             }
@@ -93,13 +103,23 @@ impl Session {
                 recipient_auth,
                 recipient_dh,
                 password,
+            }
+            | Command::NewContact {
+                recipient_auth,
+                recipient_dh,
+                password,
             } => {
                 signed.extend(b"NEW ");
                 put_short(&mut signed, recipient_auth)?;
                 put_short(&mut signed, recipient_dh)?;
                 super::put_basic_auth(&mut signed, password)?;
-                signed.extend(b"S1M00");
-                Kind::New
+                if matches!(command, Command::NewContact { .. }) {
+                    signed.extend(b"S1C00");
+                    Kind::NewContact
+                } else {
+                    signed.extend(b"S1M00");
+                    Kind::New
+                }
             }
             Command::Subscribe => {
                 signed.extend(b"SUB");
@@ -142,11 +162,11 @@ impl Session {
 fn authorization(
     signed: &[u8],
     offset: usize,
-    ping: bool,
+    unsigned: bool,
     authorize: impl FnOnce(&[u8]) -> Option<Authorization>,
 ) -> Result<Vec<u8>> {
     let mut encoded = Vec::new();
-    if ping {
+    if unsigned {
         encoded.push(0);
     } else {
         match authorize(signed).ok_or(Error::Authentication)? {
@@ -186,15 +206,7 @@ pub fn proxy_payload(
     command: SenderCommand<'_>,
     authorize: impl FnOnce(&[u8]) -> Option<Authorization>,
 ) -> Result<Vec<u8>> {
-    check_queue(queue)?;
-    if destination_session.is_empty() {
-        return Err(Error::BindingMismatch);
-    }
-    let mut signed = Vec::new();
-    put_short(&mut signed, destination_session)?;
-    let offset = signed.len();
-    put_short(&mut signed, &correlation)?;
-    put_short(&mut signed, queue)?;
+    let (mut signed, offset) = proxy_prefix(destination_session, correlation, queue)?;
     match command {
         SenderCommand::SecureSender(key) => {
             signed.extend(b"SKEY ");
@@ -216,4 +228,53 @@ pub fn proxy_payload(
         }
     }
     single(&authorization(&signed, offset, false, authorize)?, 16226)
+}
+
+fn proxy_prefix(
+    destination_session: &[u8],
+    correlation: Correlation,
+    queue: &[u8],
+) -> Result<(Vec<u8>, usize)> {
+    check_queue(queue)?;
+    if destination_session.is_empty() {
+        return Err(Error::BindingMismatch);
+    }
+    let mut signed = Vec::new();
+    put_short(&mut signed, destination_session)?;
+    let offset = signed.len();
+    put_short(&mut signed, &correlation)?;
+    put_short(&mut signed, queue)?;
+    Ok((signed, offset))
+}
+
+/// Read a personal queue's signed public link data. The identifier is
+/// derived locally. No credentials, profile or link key go on the wire.
+#[cfg(feature = "smp-tls")]
+pub(super) fn contact_lookup(
+    destination_session: &[u8],
+    correlation: Correlation,
+    id: &[u8; 24],
+) -> Result<Vec<u8>> {
+    let (mut body, offset) = proxy_prefix(destination_session, correlation, id)?;
+    body.extend(b"LGET");
+    single(&authorization(&body, offset, true, |_| None)?, 16226)
+}
+
+/// Only public contact queues accept a request without a sender key.
+/// The ordinary message path above always requires authorization.
+#[cfg(feature = "smp-tls")]
+pub(super) fn contact_payload(
+    destination_session: &[u8],
+    correlation: Correlation,
+    target: &xauxat_domain::invitation::ContactAddress,
+    encrypted: &[u8],
+) -> Result<Vec<u8>> {
+    if encrypted.is_empty() || encrypted.len() > 16048 {
+        return Err(Error::InvalidCommand);
+    }
+    let (mut body, offset) =
+        proxy_prefix(destination_session, correlation, &target.queue().sender_id)?;
+    body.extend(b"SEND T ");
+    body.extend(encrypted);
+    single(&authorization(&body, offset, true, |_| None)?, 16226)
 }

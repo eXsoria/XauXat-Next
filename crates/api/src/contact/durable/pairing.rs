@@ -16,6 +16,7 @@ use crate::{
 };
 use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
+mod address;
 
 const MAGIC: &[u8] = b"XDP1";
 const MAX_CREDENTIALS: usize = 2048;
@@ -46,9 +47,11 @@ pub enum Phase {
     Joining {
         target: Queue,
     },
+    Request,
     Consent {
         name: String,
         target: Queue,
+        contact_request: bool,
     },
     Active {
         name: String,
@@ -67,7 +70,8 @@ pub enum Phase {
 enum Stage {
     Inviting(Box<Invite>, String),
     Joining(Box<Joining>, Queue),
-    Consent(Box<Accepted>),
+    Request(Box<address::Request>),
+    Consent(Box<Accepted>, Option<Secret>),
     Active(Box<StateData>),
     Blocked(Box<StateData<PeerProfile>>),
     Invalidated,
@@ -160,6 +164,17 @@ impl Thread {
         photo: SharedPhoto<'_>,
         expires_at: Option<u64>,
     ) -> Result<Self> {
+        Self::prepare_join(request, credentials, photo, expires_at)?(path, scope, cipher)
+    }
+
+    /// Validate the complete handshake before consuming a public request.
+    /// No authenticated bytes leave the device before this one-shot commit.
+    pub(crate) fn prepare_join(
+        request: JoinRequest<'_>,
+        credentials: &[u8],
+        photo: SharedPhoto<'_>,
+        expires_at: Option<u64>,
+    ) -> Result<impl FnOnce(&Path, Scope, HistoryCipher) -> Result<Self> + use<>> {
         let (joining, target, packet) = Joining::start_with_photo(
             request.link,
             request.reply,
@@ -179,7 +194,8 @@ impl Thread {
             verified: None,
             confirmation: Some(packet),
         };
-        Self::initialize(path, scope, cipher, stored.save()?)
+        let saved = stored.save()?;
+        Ok(move |path: &Path, scope, cipher| Self::initialize(path, scope, cipher, saved))
     }
 
     pub fn phase(&mut self) -> Result<Phase> {
@@ -207,14 +223,18 @@ impl Thread {
         self.transaction(false, |s, _| {
             // Read-only stages are disposable. Move the public fields out.
             let mut image = None;
+            let pending = s.confirmation.is_some()
+                || matches!(&s.stage,Stage::Request(r) if r.pending.is_some());
             let phase = match std::mem::replace(&mut s.stage, Stage::Invalidated) {
                 Stage::Inviting(_, link) => Phase::Inviting { link },
                 Stage::Joining(_, target) => Phase::Joining { target },
-                Stage::Consent(p) => {
+                Stage::Request(_) => Phase::Request,
+                Stage::Consent(p, approved) => {
                     image = p.profile.image;
                     Phase::Consent {
                         name: p.profile.name,
                         target: p.queue,
+                        contact_request: approved.is_some(),
                     }
                 }
                 Stage::Active(p) => {
@@ -238,7 +258,7 @@ impl Thread {
             };
             Ok((
                 phase,
-                s.confirmation.is_some(),
+                pending,
                 image,
                 s.publication == Publication::Private,
                 s.expires_at,
@@ -400,7 +420,7 @@ impl Thread {
             // The host must still be able to consent. A reply received by
             // the joining side proves its request reached the host, even
             // if the proxy lost the sender's OK.
-            if matches!(s.stage, Stage::Inviting(..) | Stage::Consent(_))
+            if matches!(s.stage, Stage::Inviting(..) | Stage::Consent(..))
                 && invitation_expired(s.expires_at)
             {
                 return Err(Failure::Rejected);
@@ -410,8 +430,21 @@ impl Thread {
             }
             s.stage = match &mut s.stage {
                 Stage::Inviting(invite, _) => match invite.receive(packet, known) {
-                    Ok(accepted) => Stage::Consent(Box::new(accepted)),
+                    Ok(accepted) => Stage::Consent(Box::new(accepted), None),
                     Err(_) if invite.0.is_none() => Stage::Invalidated,
+                    Err(_) => return Err(Failure::Rejected),
+                },
+                Stage::Request(r) => match r.invite.receive_wire(packet, known, r.wire) {
+                    // This reply proves the return link arrived even if the
+                    // public queue's OK was lost. Drop the pending request.
+                    Ok(accepted) => {
+                        Stage::Consent(Box::new(accepted), Some(std::mem::take(&mut r.profile)))
+                    }
+                    Err(_) if r.invite.0.is_none() => {
+                        s.publication = Publication::NoPhoto;
+                        s.published_name = None;
+                        Stage::Invalidated
+                    }
                     Err(_) => return Err(Failure::Rejected),
                 },
                 Stage::Joining(joining, _) => {
@@ -421,7 +454,7 @@ impl Thread {
                 }
                 _ => return Err(Failure::Stale),
             };
-            if !matches!(s.stage, Stage::Consent(_)) {
+            if !matches!(s.stage, Stage::Consent(_, None)) {
                 s.expires_at = None;
             }
             s.credentials = secret(credentials)?;
@@ -442,7 +475,7 @@ impl Thread {
         photo: SharedPhoto<'_>,
     ) -> Result<()> {
         self.transaction(true, |s, _| {
-            let Stage::Consent(peer) = &mut s.stage else {
+            let Stage::Consent(peer, None) = &mut s.stage else {
                 return Err(Failure::Stale);
             };
             if invitation_expired(s.expires_at) {
@@ -653,11 +686,12 @@ impl Stored {
             Some(0) => false,
             Some(_) => match self.stage {
                 Stage::Inviting(..)
-                | Stage::Consent(_)
+                | Stage::Consent(_, None)
                 | Stage::Cancelled {
                     contact_deleted: false,
                 } => true,
                 Stage::Joining(..) => self.confirmation.is_some(),
+                Stage::Request(ref r) => r.pending.is_some(),
                 _ => false,
             },
         }
@@ -671,6 +705,9 @@ impl Stored {
             return false;
         }
         match self.stage {
+            Stage::Request(_) | Stage::Consent(_, Some(_)) => {
+                (self.publication == Publication::Private) == self.published_name.is_none()
+            }
             Stage::Joining(..) | Stage::Active(_) => {
                 self.publication != Publication::Private || self.published_name.is_none()
             }
@@ -745,7 +782,8 @@ impl Stored {
         let mut out = Zeroizing::new(Vec::with_capacity(
             10240
                 + match &self.stage {
-                    Stage::Consent(_) => MAX_BYTES,
+                    Stage::Consent(..) => MAX_BYTES * 2,
+                    Stage::Request(_) => MAX_BYTES + JOIN_SIZE + 16384,
                     Stage::Blocked(p) => MAX_BYTES + p.metadata_size() + p.seen.len() * 32,
                     _ => 0,
                 }
@@ -814,8 +852,23 @@ impl Stored {
                 put_ref(&mut out, joining.sent);
                 write_queue(&mut out, target)?;
             }
-            Stage::Consent(accepted) => {
-                out.push(b'C');
+            Stage::Request(r) => {
+                out.push(match r.wire {
+                    crate::contact::Wire::V7 => b'q',
+                    crate::contact::Wire::V8 => b'Q',
+                });
+                r.save(&mut out)?;
+            }
+            Stage::Consent(accepted, approved) => {
+                if let Some(body) = approved {
+                    out.push(match accepted.wire {
+                        crate::contact::Wire::V7 => b'p',
+                        crate::contact::Wire::V8 => b'P',
+                    });
+                    put(&mut out, body)?;
+                } else {
+                    out.push(b'C');
+                }
                 accepted
                     .session
                     .as_ref()
@@ -952,27 +1005,48 @@ impl Stored {
                     target,
                 )
             }
-            [b'C'] if packet.is_empty() && received.is_some() => {
+            [tag @ (b'Q' | b'q')] if packet.is_empty() && received.is_none() => {
+                let wire = if tag == b'q' {
+                    crate::contact::Wire::V7
+                } else {
+                    crate::contact::Wire::V8
+                };
+                Stage::Request(Box::new(address::Request::read(&mut d, wire)?))
+            }
+            [tag @ (b'C' | b'P' | b'p')] if packet.is_empty() && received.is_some() => {
+                let approved = (tag != b'C')
+                    .then(|| address::read_profile(&mut d))
+                    .transpose()?;
                 let session = Session::restore(&mut d).map_err(|_| Failure::Invalid)?;
                 let received = reference(&mut d)?;
                 let queue = read_queue(&mut d)?;
                 let name = string(&mut d, DIRECT_NAME_BYTES)?;
                 checked_name(&name).map_err(|_| Failure::Invalid)?;
                 let (profile, _) = read_profile(&mut d, 0, name)?;
-                Stage::Consent(Box::new(Accepted {
-                    session: Some(session),
-                    received,
-                    queue,
-                    profile,
-                }))
+                Stage::Consent(
+                    Box::new(Accepted {
+                        wire: if tag == b'p' {
+                            crate::contact::Wire::V7
+                        } else {
+                            crate::contact::Wire::V8
+                        },
+                        session: Some(session),
+                        received,
+                        queue,
+                        profile,
+                    }),
+                    approved,
+                )
             }
-            [b'A']
-                if packet.is_empty()
-                    || (received.is_some()
-                        && packet.len() == REPLY_SIZE
-                        && packet.starts_with(crate::contact::CONFIRM)) =>
-            {
+            [b'A'] => {
                 let data = StateData::read(d)?;
+                if !packet.is_empty()
+                    && (received.is_none()
+                        || packet.len() != REPLY_SIZE
+                        || !packet.starts_with(data.peer.wire.confirm()))
+                {
+                    return Err(Failure::Invalid);
+                }
                 d = &[];
                 Stage::Active(Box::new(data))
             }
