@@ -27,6 +27,7 @@ struct XauXatWelcomeView: View {
     private var validPIN: Bool { pin.count == 6 }
     private var unlocking: Bool { profile.stage == .unlock }
     private var waiting: Bool { unlocking && profile.pinStatus.blocked }
+    private var offerBiometrics: Bool { scenePhase == .active && profile.canUseBiometrics }
 
     var body: some View {
         GeometryReader { geometry in
@@ -46,6 +47,10 @@ struct XauXatWelcomeView: View {
                     }
                     .task(id: scenePhase == .active && !profile.busy ? waiting : nil) {
                         if scenePhase == .active && !profile.busy { await profile.watchPIN() }
+                    }
+                    .onAppear { if offerBiometrics { unlockBiometrically(automatic: true) } }
+                    .onChange(of: offerBiometrics) { available in
+                        if available { unlockBiometrically(automatic: true) }
                     }
                 case .create:
                     if step == 3 {
@@ -84,7 +89,6 @@ struct XauXatWelcomeView: View {
                 pin = ""
                 ageConfirmed = false
                 if step == 3 { step = 2 }
-                profile.lock()
             }
         }
         .alert("XauXat", isPresented: Binding(
@@ -317,6 +321,22 @@ struct XauXatWelcomeView: View {
             .onTapGesture { if !waiting { focusedField = .pin } }
             .padding(.top, compact ? 29 : 61)
 
+            if unlocking, profile.biometricsEnabled && !waiting {
+                if profile.pinStatus == .ready {
+                    Button("Usar \(DeviceBiometrics.label)") { unlockBiometrically(automatic: false) }
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(palette.ink)
+                        .frame(minHeight: 44)
+                        .accessibilityIdentifier("profile.biometric")
+                } else {
+                    Text("Confirma o PIN para voltar a usar a biometria.")
+                        .font(.footnote)
+                        .multilineTextAlignment(.center)
+                        .foregroundStyle(palette.muted)
+                        .padding(.top, 14)
+                }
+            }
+
             VStack(spacing: 0) {
                 Image(systemName: "lock")
                     .font(.system(size: 22, weight: .light))
@@ -350,7 +370,7 @@ struct XauXatWelcomeView: View {
         }
         .padding(.horizontal, 22)
         .padding(.bottom, focusedField == nil ? 71 : 14)
-        .onAppear { if unlocking && !waiting { focusedField = .pin } }
+        .onAppear { if unlocking && !waiting && !profile.biometricsEnabled { focusedField = .pin } }
         .onChange(of: waiting) { blocked in
             if blocked {
                 focusedField = nil
@@ -418,6 +438,18 @@ struct XauXatWelcomeView: View {
         .font(.subheadline)
         .foregroundStyle(palette.ink)
         .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func unlockBiometrically(automatic: Bool) {
+        guard offerBiometrics, !automatic || pin.isEmpty else { return }
+        if !automatic {
+            pin = ""
+            focusedField = nil
+        }
+        Task { @MainActor in
+            guard offerBiometrics, !automatic || pin.isEmpty else { return }
+            await profile.biometricUnlock(access: access, automatic: automatic)
+        }
     }
 
     private func submit() {
