@@ -7,7 +7,7 @@ import re
 import subprocess
 
 ROOT = Path(__file__).resolve().parents[1]
-LOCK_DIGEST = "2f45298cbe334db64777ed2977b5661f6b5bb633d1d96540e33c2d9caf89fbd1"
+LOCK_DIGEST = "2972ea4853981cec135084cfbf98482e4483b5e2b1b83ebf5ecb3772d3c04d08"
 REGISTRY = "registry+https://github.com/rust-lang/crates.io-index"
 REGISTRY_PACKAGES = {
     "atomic-waker", "bytes", "equivalent", "fnv", "futures-core", "futures-sink",
