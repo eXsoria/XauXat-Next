@@ -85,6 +85,9 @@ struct PairedSnapshot: Sendable {
     // Missing on earlier engines. Only an explicit false while joining proves
     // that the outgoing confirmation is no longer waiting for the server.
     let confirmationPending: Bool?
+    // Missing for ordinary failures and earlier engines. Only a persisted
+    // false can release a cancelled invitation without further consent.
+    let revocationPending: Bool?
     let name: String
     let photo: ContactPhoto?
     let link: String
@@ -113,6 +116,7 @@ struct PairedSnapshot: Sendable {
         }
         let phase: Phase
         let confirmation_pending: Bool?
+        let revocation_pending: Bool?
         let name: String
         let image: ContactPhoto.Field?
         let link: String
@@ -122,12 +126,14 @@ struct PairedSnapshot: Sendable {
     init(data: Data, reusing photo: ContactPhoto? = nil) throws {
         let raw = try JSONDecoder().decode(Wire.self, from: data)
         guard raw.rows.count <= 512,
+              raw.revocation_pending == nil || (raw.phase == .invalidated && raw.confirmation_pending != true),
               raw.phase == .active || raw.rows.isEmpty,
               raw.phase == .inviting ? raw.link.hasPrefix("simplex:/invitation#") : raw.link.isEmpty else {
             throw PairedFailure.invalid
         }
         phase = raw.phase
         confirmationPending = raw.confirmation_pending
+        revocationPending = raw.revocation_pending
         name = raw.name
         self.photo = raw.phase == .active ? ContactPhoto(raw.image, reusing: photo) : nil
         link = raw.link

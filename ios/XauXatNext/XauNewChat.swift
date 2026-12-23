@@ -1,5 +1,6 @@
 // Adaptado de NewChatView.swift, eXsoria/XauXat 141caa446 (368).
 // 2026-12-22 · Convites reais do Next. Ver ios/NOTICE.md.
+// 2026-12-23 · Cancelamento local e confirmação de remoção pelo servidor.
 import SwiftUI
 
 struct XauConnectionStatus: View {
@@ -29,7 +30,7 @@ struct XauConnectionStatus: View {
             case .ready:
                 if chat.busy {
                     ProgressView()
-                } else if !chat.connected && chat.snapshot?.phase != .invalidated {
+                } else if chat.waitingForTor {
                     Text("A ligar ao Tor…")
                     Button("Voltar a ligar") { chat.startTor() }
                 } else if let notice = chat.notice {
@@ -58,7 +59,7 @@ struct XauNewChat: View {
     @State private var help = false
     @State private var candidate: String?
     @State private var issue: String?
-    @State private var abandon = false
+    @State private var confirmation: InvitationCancellation?
     private var palette: XauXatPalette { XauXatPalette(scheme) }
     private var available: Bool { !directory.restoring && chat.stage == .ready && chat.connected && !chat.busy }
 
@@ -72,7 +73,9 @@ struct XauNewChat: View {
     var body: some View {
         NavigationView {
             Group {
-                if chat.snapshot == nil && candidate == nil && issue == nil {
+                if chat.stage == .unavailable || chat.stage == .uncertain || chat.stage == .missing {
+                    XauConnectionStatus(chat: chat).padding()
+                } else if chat.snapshot == nil && candidate == nil && issue == nil {
                     if section == .menu {
                         menu
                     } else {
@@ -111,6 +114,17 @@ struct XauNewChat: View {
                     }
                 }
             }
+            .alert(item: $confirmation) { request in
+                let localOnly = request.choice == .forget
+                return Alert(
+                    title: Text(localOnly ? "Remover só neste dispositivo?" : "Cancelar este convite?"),
+                    message: Text(localOnly
+                        ? "O servidor ainda não confirmou a remoção. Se removeres o convite deste dispositivo, não poderás voltar a tentar."
+                        : "O convite deixará de funcionar neste dispositivo. Se houver ligação ao Tor, vamos também pedir a remoção da tua fila no servidor."),
+                    primaryButton: .destructive(Text(localOnly ? "Remover" : "Cancelar convite")) { submit(request) },
+                    secondaryButton: .cancel(Text("Voltar"))
+                )
+            }
             .background(palette.background.ignoresSafeArea())
             .navigationTitle(section == .scan && candidate == nil && chat.snapshot == nil ? "Ler código QR" : "Nova conversa")
             .navigationBarTitleDisplayMode(.inline)
@@ -135,13 +149,23 @@ struct XauNewChat: View {
         .xauUnavailable($unavailable)
         .overlay { if scene != .active { palette.background.ignoresSafeArea() } }
         .onChange(of: chat.snapshot?.phase) { phase in
+            if phase == nil || phase == .active { confirmation = nil }
             if phase == .active { dismiss() }
             if phase != nil { candidate = nil; section = .menu }
         }
+        .onChange(of: scene) { if $0 != .active { confirmation = nil } }
         .onDisappear {
+            confirmation = nil
             candidate = nil
             chat.invitation = ""
             chat.name = ""
+        }
+    }
+
+    private func submit(_ request: InvitationCancellation) {
+        Task { @MainActor in
+            guard scene == .active, !directory.restoring else { return }
+            if await chat.cancelInvitation(request) { dismiss() }
         }
     }
 
@@ -225,20 +249,7 @@ struct XauNewChat: View {
     @ViewBuilder private func pending(_ thread: PairedSnapshot) -> some View {
         switch thread.phase {
         case .inviting:
-            VStack(alignment: .leading, spacing: 8) {
-                Text("Partilha este código QR de utilização única")
-                    .font(.footnote).foregroundStyle(palette.muted).textCase(.uppercase)
-                XauInviteCode(link: thread.link)
-                    .padding()
-                    .background(Color(uiColor: .secondarySystemGroupedBackground),
-                                in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                Text("Toca no código QR para partilhar a imagem em privado. Também podes mostrá-lo pessoalmente ou numa videochamada.")
-                    .font(.footnote).foregroundStyle(palette.muted)
-            }
-            Button("Copiar link") {
-                UIPasteboard.general.setItems([["public.utf8-plain-text": thread.link]],
-                    options: [.localOnly: true, .expirationDate: Date().addingTimeInterval(300)])
-            }
+            if !chat.busy { shareCode(thread.link) }
         case .joining:
             Text(verbatim: thread.joiningTitle)
         case .consent:
@@ -254,7 +265,24 @@ struct XauNewChat: View {
                 }
             }
         case .invalidated:
-            Text("Este convite já não é válido.")
+            if let pending = thread.revocationPending {
+                Text("Convite cancelado").font(.title2.bold())
+                if pending && !chat.busy {
+                    Text("O convite foi cancelado neste dispositivo. Falta a confirmação do servidor.")
+                        .font(.footnote).foregroundStyle(palette.muted).multilineTextAlignment(.center)
+                    XauXatPrimaryButton(label: "Tentar novamente", enabled: available) {
+                        guard available, let request = chat.cancellation(.retry) else { return }
+                        submit(request)
+                    }
+                    .accessibilityIdentifier("invite.revoke")
+                    Button("Remover deste dispositivo", role: .destructive) {
+                        confirmation = chat.cancellation(.forget)
+                    }
+                    .accessibilityIdentifier("invite.forget")
+                }
+            } else {
+                Text("Este convite já não é válido.")
+            }
         case .active:
             Text("Contacto adicionado.")
         }
@@ -266,14 +294,26 @@ struct XauNewChat: View {
             .accessibilityIdentifier("invite.reconnect")
             .accessibilityHint("Mantém o mesmo convite e volta a verificar se chegou uma resposta.")
         }
-        if chat.canAbandon {
-            Button("Cancelar convite", role: .destructive) { abandon = true }
-                .alert("Cancelar este convite?", isPresented: $abandon) {
-                    Button("Cancelar convite", role: .destructive) {
-                        Task { await chat.abandon(); dismiss() }
-                    }
-                    Button("Voltar", role: .cancel) {}
-                } message: { Text("O convite deixará de funcionar neste dispositivo.") }
+        if let request = chat.cancellation(.cancel) {
+            Button("Cancelar convite", role: .destructive) { confirmation = request }
+                .accessibilityIdentifier("invite.cancel")
+        }
+    }
+
+    @ViewBuilder private func shareCode(_ link: String) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Partilha este código QR de utilização única")
+                .font(.footnote).foregroundStyle(palette.muted).textCase(.uppercase)
+            XauInviteCode(link: link)
+                .padding()
+                .background(Color(uiColor: .secondarySystemGroupedBackground),
+                            in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            Text("Toca no código QR para partilhar a imagem em privado. Também podes mostrá-lo pessoalmente ou numa videochamada.")
+                .font(.footnote).foregroundStyle(palette.muted)
+        }
+        Button("Copiar link") {
+            UIPasteboard.general.setItems([["public.utf8-plain-text": link]],
+                options: [.localOnly: true, .expirationDate: Date().addingTimeInterval(300)])
         }
     }
 

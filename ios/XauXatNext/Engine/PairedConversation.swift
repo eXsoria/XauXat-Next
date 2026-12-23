@@ -180,6 +180,10 @@ final class PairedConversation: NSObject, ObservableObject {
         stage == .ready && snapshot?.phase == .active && !busy && input.canSubmit
     }
 
+    var waitingForTor: Bool {
+        !connected && (snapshot?.phase != .invalidated || snapshot?.revocationPending == true)
+    }
+
     var validName: Bool {
         Self.validName(name)
     }
@@ -190,9 +194,8 @@ final class PairedConversation: NSObject, ObservableObject {
         value.rangeOfCharacter(from: .controlCharacters) == nil
     }
 
-    @objc func lock() {
-        let stay = stage == .permission || stage == .uncertain
-        token = UUID()
+    private func stopWorkers() {
+        reading &+= 1
         inboxTask?.cancel()
         inboxBackoff?.cancel()
         inboxBackoff = nil
@@ -200,6 +203,13 @@ final class PairedConversation: NSObject, ObservableObject {
         outboxTask?.cancel()
         inboxTask = nil
         outboxTask = nil
+        requestFlush = false
+    }
+
+    @objc func lock() {
+        let stay = stage == .permission || stage == .uncertain
+        token = UUID()
+        stopWorkers()
         profileNeedsSync = true
         if let engine = engine {
             engine.close()
@@ -246,29 +256,72 @@ final class PairedConversation: NSObject, ObservableObject {
         await open(replacing: replacingMissing ? currentIdentity : nil)
     }
 
-    var canAbandon: Bool {
-        guard let phase = snapshot?.phase else { return false }
-        return stage == .ready && !busy && phase != .active
+    func cancellation(_ choice: InvitationCancellation.Choice) -> InvitationCancellation? {
+        guard stage == .ready, !busy, currentIdentity != nil, engine != nil else { return nil }
+        let request = InvitationCancellation(id: token, choice: choice)
+        return request.accepts(snapshot) ? request : nil
     }
 
-    func abandon() async {
-        guard let slot, canAbandon, foreground, let identity = currentIdentity, let access = access else { return }
-        lock()
-        stage = .opening
-        let generation = token
-        do {
-            let pending = try await local.run {
-                let reader = try PairedEngine(identity: identity, access: access)
-                defer { reader.close() }
-                return try reader.snapshot().phase != .active
-            }
-            guard token == generation, foreground else { return }
-            if pending { _ = try await slot.abandonInvitation(identity) }
-            guard token == generation, foreground else { return }
-            await open()
-        } catch {
-            if token == generation { fail(.unavailable) }
+    func cancelInvitation(_ request: InvitationCancellation) async -> Bool {
+        guard cancellation(request.choice)?.id == request.id, let engine, foreground,
+              !Task.isCancelled else { return false }
+        busy = true
+        notice = nil
+        sendingIssue = false
+        receivingIssue = false
+        stopWorkers()
+        if request.choice == .cancel {
+            // Interrupt only this handle. A competing acceptance can still
+            // win in Rust, so both reads below use the same live engine.
+            connected = engine.route(nil)
         }
+        defer {
+            if self.engine === engine {
+                busy = false
+                if foreground {
+                    if waitingForTor { subscribeToTor() }
+                    if snapshot?.phase != .invalidated { startWorkers(engine) }
+                }
+            }
+        }
+        do {
+            let result = try await request.run(current: {
+                self.engine === engine && token == request.id && foreground && !Task.isCancelled
+            }, online: {
+                if !connected { subscribeToTor() }
+                return connected
+            }, read: {
+                try await refresh(engine)
+            }, perform: { operation in
+                let lane = operation == .cancel ? local : outbox
+                let code = try await lane.run { try engine.perform(["op": operation.rawValue]) }
+                guard code == 0 else { throw PairedFailure.uncertain }
+            })
+            guard self.engine === engine, foreground else { return false }
+            switch result {
+            case .release:
+                return try await releaseInvitation(engine, localOnly: request.choice == .forget)
+            case .refused:
+                notice = "Não foi possível cancelar o convite. Tenta novamente."
+            case .stale, .pending:
+                break
+            }
+        } catch {
+            if self.engine === engine { fail(.uncertain) }
+        }
+        return false
+    }
+
+    private func releaseInvitation(_ current: PairedEngine, localOnly: Bool) async throws -> Bool {
+        guard engine === current, foreground, !Task.isCancelled, let slot, let identity = currentIdentity,
+              snapshot?.phase == .invalidated, let pending = snapshot?.revocationPending,
+              !pending || localOnly else { return false }
+        // The slot also checks that this identity is still first in Keychain.
+        _ = try await slot.abandonInvitation(identity)
+        guard engine === current, foreground else { return false }
+        lock()
+        await open()
+        return stage == .ready
     }
 
     private func open(replacing previous: DirectIdentity? = nil) async {
@@ -293,6 +346,12 @@ final class PairedConversation: NSObject, ObservableObject {
             engine = opened
             if opened.existing { try await refresh(opened) }
             guard engine === opened, foreground else { return }
+            if snapshot?.revocationPending == false {
+                // DEL was acknowledged before a lock or termination. Finish
+                // the interrupted local rotation without sending another DEL.
+                _ = try await releaseInvitation(opened, localOnly: false)
+                return
+            }
             let restore = snapshot?.phase == .active
             let (store, restored) = try await local.run { () -> (ConversationDraft, ConversationInput?) in
                 let store = try ConversationDraft(identity: identity)
@@ -305,8 +364,8 @@ final class PairedConversation: NSObject, ObservableObject {
                 if restored == nil { notice = "Não foi possível ler o rascunho. Se escreveres, vais substituí-lo." }
             }
             stage = .ready
-            if snapshot?.phase != .invalidated { subscribeToTor() }
-            startWorkers(opened)
+            if waitingForTor { subscribeToTor() }
+            if snapshot?.phase != .invalidated { startWorkers(opened) }
         } catch {
             if token == generation { fail(.unavailable) }
         }
@@ -423,24 +482,26 @@ final class PairedConversation: NSObject, ObservableObject {
         return false
     }
 
-    private func refresh(_ engine: PairedEngine) async throws {
+    @discardableResult
+    private func refresh(_ engine: PairedEngine) async throws -> PairedSnapshot? {
         reading &+= 1
         let sequence = reading
         let photo = snapshot?.photo
         let result = try await local.run { try engine.snapshot(reusing: photo) }
-        guard self.engine === engine, foreground, reading == sequence else { return }
+        guard self.engine === engine, foreground, reading == sequence else { return nil }
         if result.phase == .active, readMarker == nil, let identity = currentIdentity {
             let marker = await ConversationReadMarker.load(identity)
-            guard self.engine === engine, foreground, reading == sequence else { return }
+            guard self.engine === engine, foreground, reading == sequence else { return nil }
             readMarker = marker
         }
         snapshot = result
         unreadCount = readMarker?.unread(in: result.rows) ?? 0
-        if result.phase == .invalidated {
+        if result.phase == .invalidated && result.revocationPending != true {
             _ = engine.route(nil)
             connected = false
             EmbeddedTor.shared.unsubscribe(subscriptionID)
         }
+        return result
     }
 
     private func startWorkers(_ current: PairedEngine) {
@@ -457,7 +518,7 @@ final class PairedConversation: NSObject, ObservableObject {
                     let backoff = Task<Void, Never> { try? await Task.sleep(nanoseconds: delay) }
                     self.inboxBackoff = backoff
                     await backoff.value
-                    guard self.engine === current else { return }
+                    guard !Task.isCancelled, self.engine === current else { return }
                     self.inboxBackoff = nil
                     continue
                 }
@@ -486,14 +547,14 @@ final class PairedConversation: NSObject, ObservableObject {
         let lane = receive ? inbox : outbox
         do {
             let code = try await lane.run { try current.perform(["op": receive ? "poll" : "flush"]) }
-            guard engine === current, foreground else { return idle }
+            guard !Task.isCancelled, engine === current, foreground else { return idle }
             // Drain the committed outbox first. Never overtake a pending
             // confirmation or let a full control queue prevent text retries.
             if !receive, code == 0, profileNeedsSync, snapshot?.phase == .active,
                snapshot?.confirmationPending == false, let account,
                let profile = profileSource?.publication, let command = profile.command(for: account) {
                 _ = try await outbox.run { try current.perform(command) }
-                guard engine === current, foreground else { return idle }
+                guard !Task.isCancelled, engine === current, foreground else { return idle }
                 profileNeedsSync = profileSource?.publication != profile
                 requestFlush = true
             }
@@ -502,14 +563,14 @@ final class PairedConversation: NSObject, ObservableObject {
             if receive || code > 0 {
                 do { try await refresh(current) }
                 catch {
-                    if engine === current { fail(.uncertain) }
+                    if !Task.isCancelled, engine === current { fail(.uncertain) }
                     return idle
                 }
-                if engine === current { requestFlush = true }
+                if !Task.isCancelled, engine === current { requestFlush = true }
             }
             return 50_000_000
         } catch {
-            guard engine === current else { return idle }
+            guard !Task.isCancelled, engine === current else { return idle }
             if let failure = error as? PairedFailure,
                failure == .uncertain || failure == .closed || failure == .unavailable {
                 fail(.uncertain)
@@ -521,10 +582,10 @@ final class PairedConversation: NSObject, ObservableObject {
             if receive { receivingIssue = true } else { sendingIssue = true }
             do { try await refresh(current) }
             catch {
-                if engine === current { fail(.uncertain) }
+                if !Task.isCancelled, engine === current { fail(.uncertain) }
                 return idle
             }
-            guard engine === current, foreground else { return idle }
+            guard !Task.isCancelled, engine === current, foreground else { return idle }
             requestFlush = true
             failures = min(failures + 1, 5)
             return UInt64(1 << failures) * 1_000_000_000
