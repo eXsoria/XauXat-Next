@@ -154,7 +154,14 @@ fn departure_uses_a_one_time_confirmation_bound_to_room_action_and_handle() {
     assert_eq!(xau_v3_close(h), 0);
     let h = d.open(55, Some(3));
     assert_eq!(action(h, close(9, "close", &selected)), INVALID);
-    let cmd = close(9, "close", &read(h));
+    let restored = read(h);
+    assert!(selected["policy"]["expected"].is_string());
+    assert!(restored["policy"]["expected"].is_string());
+    assert_ne!(
+        selected["policy"]["expected"],
+        restored["policy"]["expected"]
+    );
+    let cmd = close(9, "close", &restored);
     assert_eq!(action(h, cmd.clone()), 0);
     assert_eq!(action(h, cmd), INVALID);
     assert_eq!(xau_v3_close(h), 0);
@@ -193,6 +200,7 @@ fn catalogue_authenticates_the_account_and_never_replaces_missing_groups() {
         first,
         json!([{"id":id(9),"name":"Encontro privado","role":"owner",
         "member_count":1,"phase":"ready","can_post":false,"can_invite":true,
+        "posting_restricted":false,
         "pending_count":0,"unread_count":0,"last_ms":null,"cleanup_pending":false,
         "last_text":null,"last_outgoing":null,"last_name":null}])
     );
