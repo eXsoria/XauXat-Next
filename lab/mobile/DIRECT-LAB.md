@@ -22,6 +22,12 @@ Em macOS usar a extensão `.dylib`. Em Windows com PowerShell usar `.venv-direct
 
 Depois da troca de texto, um cliente sem rota apaga uma mensagem recebida, uma entregue e outra ainda por enviar. A reabertura tem de mostrar o histórico vazio e a fila sem trabalho. O outro cliente conserva as duas mensagens originais e nenhum pacote adicional deve chegar ao servidor.
 
+Uma subscrição em curso recebe a resposta inicial `SOK` só depois do cancelamento. O teste exige recusa nessa operação e nas duas leituras seguintes, sem revogar a rota Tor para mascarar uma eventual reutilização do socket.
+
+Quem leu o convite cancela o pedido com uma fotografia JPEG sintética e, noutro ensaio, com um perfil privado. O teste reabre a sessão antes e depois de remover a fila de resposta, confirma a transição de `revocation_pending` e verifica que o convite do outro participante continua disponível.
+
+O cenário de cancelamento usa duas filas de teste. Verifica falha de gravação local, operação sem Tor, reinício, recusa, resposta de outra fila, perda do recibo de remoção e repetição depois de sucesso. Confirma que um contacto ativo recusa o cancelamento. O servidor de teste só aceita o comando de remoção assinado pelo destinatário da fila correspondente.
+
 - Criação das filas através de SOCKS5, TLS 1.3, ALPN, identidade do operador e assinatura de NEW. Cada operador simulado tem a sua autoridade, identidade e fila.
 - Substituição da rota durante PRXY, limite de três tentativas e passagem para outro intermediário com autenticação própria após recusa. A perda de PRES depois de SEND não provoca nova seleção dentro da mesma operação.
 - Convite completo, aceitação explícita, reabertura e confirmação mútua. O destinatário valida SKEY e SEND recebidos por PFWD. O intermediário é sempre distinto do destino.

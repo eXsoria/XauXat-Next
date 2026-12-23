@@ -165,6 +165,38 @@ def exercise(a, b):
         print("OK text and delivery receipt", index + 1)
 
 
+def cancel_invitation(root, dll, owner_route, reader_route):
+    from test_direct import Device
+
+    with ExitStack() as stack:
+        owner = Device(dll, owner_route, root / "cancel-owner", False)
+        stack.callback(owner.close)
+        reader = Device(dll, reader_route, root / "cancel-reader", True)
+        stack.callback(reader.close)
+        owner.call("invite")
+        link = owner.call("snapshot")["link"]
+        owner.call("revoke", expect=-10)
+        owner.call("cancel", expect=0)
+        owner.close()
+        owner.open()
+        assert owner.call("snapshot")["revocation_pending"] is True
+        owner.call("revoke", expect=0)
+        owner.close()
+        owner.open()
+        state = owner.call("snapshot")
+        assert state["phase"] == "invalidated" and state["revocation_pending"] is False
+        assert not state["link"]
+        # A saved link can still be parsed. It must not be possible to
+        # confirm the request against the already deleted destination.
+        reader.call("join", link=link, name="B")
+        reader.call("flush", expect=-10)
+        assert reader.call("snapshot")["phase"] != "active"
+        reader.call("cancel", expect=0)
+        reader.call("revoke", expect=0)
+        assert reader.call("snapshot")["revocation_pending"] is False
+        print("OK invitation cancelled after reopen, stale destination refused and reply queue deleted")
+
+
 def same_directory(stack, root, dll, client):
     from test_direct import Device
 
@@ -255,6 +287,7 @@ def main(root, library):
             concurrent_contacts(stack, root, dll, client, a, b)
             a.close()
             b.close()
+            cancel_invitation(root, dll, client, client)
             same_directory(stack, root, dll, client)
             for listener in [client, *forward]:
                 listener.check()

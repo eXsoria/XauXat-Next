@@ -205,7 +205,7 @@ def main(root, library, *, run_reference=None):
 
 def network(root, library, run_reference, *, relay_count):
     require_isolated()
-    from next_smp import Relay, exercise
+    from next_smp import Relay, cancel_invitation, exercise
     from test_direct import Device, load
 
     print("Creating three private directory authorities")
@@ -274,6 +274,7 @@ def network(root, library, run_reference, *, relay_count):
             stack.callback(device.close)
             devices.append(device)
         exercise(*devices)
+        cancel_invitation(root, dll, *clients)
         for node in nodes:
             node.check()
         print("OK isolated Next / Tor / SMP exchange")

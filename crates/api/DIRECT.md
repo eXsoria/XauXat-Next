@@ -15,6 +15,8 @@ A opção Cargo `direct` liga a ABI v3 ao ficheiro de conversa, às filas SMP v4
 | join | link, name, image e sharing opcionais | Cria a fila de resposta, guarda o remetente e a primeira confirmação |
 | confirm | name, image e sharing opcionais | Só após aceitação explícita, protege a fila de resposta e prepara a segunda confirmação |
 | profile | name e image opcional | Guarda uma alteração de fotografia local para envio por flush. Omitir image para remover a fotografia |
+| cancel | | Invalida o convite ou pedido pendente no dispositivo, mesmo sem rede |
+| revoke | | Tenta remover do servidor a fila local de um convite já cancelado |
 | enqueue | text | Guarda o texto localmente no estado ativo |
 | reply | id, direction, expected, text | Responde ao alvo local na direção `sent` ou `received`, após confirmar o texto selecionado |
 | edit | id, expected, text | Substitui o texto enviado apenas se a versão local ainda corresponder a `expected` |
@@ -51,6 +53,12 @@ Executar uma tarefa de receção e outra de envio. Escoar após join, confirm, e
 Se houver desconexão ou recusa durante a abertura da rota, o motor pode tentar o intermediário seguinte com a credencial desse servidor. A revogação ou substituição da rota Tor cancela a seleção. A passagem a outro intermediário termina antes de SKEY e SEND. Não há repetição automática desses comandos durante a seleção.
 
 As linhas com `marked_deleted` mostram «Mensagem eliminada». Não usar uma captura antiga, uma prévia de citação ou uma seleção anterior para apresentar o corpo. Após `retract` é preciso chamar `flush`. Enquanto `delete_pending` está ativo, o pedido aguarda aceitação pelo destino. A aceitação não demonstra leitura nem eliminação remota. `reveal` devolve até 16 384 bytes, sem JSON nem terminador. A vista deve descartar o resultado ao sair, trancar ou trocar de sessão.
+
+## Cancelar um convite
+
+Depois de uma decisão do utilizador, chamar `cancel` e consultar o estado antes de libertar o lugar da conversa. Um contacto ativo recusa a operação. O cancelamento apaga o convite, a apresentação e a confirmação pendente. Um reinício não volta a ativá-los.
+
+Em `invalidated`, `revocation_pending: true` indica que ainda há uma remoção por confirmar. Usar `revoke` com a rota Tor disponível. A operação só utiliza a fila de receção do próprio convite. Após a confirmação, `revocation_pending` passa a `false` e a operação pode ser repetida sem tráfego. Uma falha de ligação ou recusa não prova que a fila foi eliminada, mesmo que o pedido anterior tenha chegado. Se o campo faltar, não presumir que o servidor confirmou a remoção.
 
 ## Verificação
 

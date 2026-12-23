@@ -48,6 +48,8 @@ O [ensaio de retoma](https://github.com/eXsoria/XauXat-Next/actions/runs/5091433
 
 ## Next com Tor e dois serviços onion
 
+Os dois ensaios `next-smp` e `next-onion` incluem um convite descartável. O criador cancela-o, reabre o estado e solicita a remoção da sua própria fila. Um segundo cliente tenta enviar a confirmação com a cópia anterior do convite. O teste exige recusa do destino e verifica também a remoção da fila de resposta. A prova de entrega entre dois perfis ativos corre em separado.
+
 O [ensaio com Tor](https://github.com/eXsoria/XauXat-Next/actions/runs/50913784682/job/157164916924) substitui o SOCKS simulado por uma rede Tor de teste local com três autoridades, cinco relays, dois serviços onion v3 e dois clientes. O teste confirmou a formação da rede e a acessibilidade dos dois serviços antes de criar o convite. Os dois perfis Next aceitaram a conversa e trocaram texto com recibos nos dois sentidos através de instâncias oficiais de SMP.
 
 Esta execução usa o pacote Tor de Ubuntu dentro de um espaço de rede sem saída externa. O Tor incorporado na aplicação iOS e o encaminhamento entre os operadores públicos requerem validação própria. Os serviços e os perfis do teste são descartados no fim. Nenhum deles é necessário em produção.
