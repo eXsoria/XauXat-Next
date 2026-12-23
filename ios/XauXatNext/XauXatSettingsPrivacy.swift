@@ -5,6 +5,7 @@ import SwiftUI
 
 struct XauSettingsPrivacy: View {
     let name: String
+    @EnvironmentObject private var profile: XauProfile
     @Environment(\.colorScheme) private var scheme
     @State private var unavailable = false
     private var palette: XauXatPalette { XauXatPalette(scheme) }
@@ -15,7 +16,8 @@ struct XauSettingsPrivacy: View {
             XauXatSettingsCard(palette: palette) {
                 NavigationLink { XauSettingsLock() } label: {
                     XauXatSettingsRow(palette: palette, symbol: "lock.fill",
-                                      title: "Bloqueio da aplicação", value: "PIN")
+                                      title: "Bloqueio da aplicação",
+                                      value: profile.biometricsEnabled ? DeviceBiometrics.label : "PIN")
                 }
                 .accessibilityIdentifier("account.appLock")
                 NavigationLink { XauArchivePage() } label: {
@@ -44,6 +46,8 @@ struct XauSettingsPrivacy: View {
 
 private struct XauSettingsLock: View {
     @State private var unavailable = false
+    @State private var modeChange: XauBiometricChange.Mode?
+    @EnvironmentObject private var profile: XauProfile
     @Environment(\.colorScheme) private var scheme
     private var palette: XauXatPalette { XauXatPalette(scheme) }
 
@@ -72,6 +76,9 @@ private struct XauSettingsLock: View {
         }
         .navigationBarHidden(false)
         .navigationTitle("Bloqueio da aplicação")
+        .sheet(item: $modeChange) { mode in
+            XauBiometricChange(profile: profile, mode: mode)
+        }
         .xauUnavailable($unavailable)
     }
 
@@ -79,7 +86,30 @@ private struct XauSettingsLock: View {
         XauXatSettingsSection {
             lockOption("Ativar bloqueio", active: true)
             XauXatSettingsDivider()
-            lockChoice("Modo de bloqueio", value: "PIN")
+            Menu {
+                Button {
+                    if profile.biometricsEnabled { modeChange = .pin }
+                } label: {
+                    if !profile.biometricsEnabled { Label("PIN", systemImage: "checkmark") }
+                    else { Text("PIN") }
+                }
+                Button {
+                    if !profile.biometricsEnabled { modeChange = .biometric }
+                } label: {
+                    if profile.biometricsEnabled { Label(DeviceBiometrics.label, systemImage: "checkmark") }
+                    else { Text(DeviceBiometrics.label) }
+                }
+                .accessibilityIdentifier("appLock.biometric")
+            } label: {
+                HStack {
+                    Text("Modo de bloqueio")
+                    Spacer()
+                    Text(profile.biometricsEnabled ? DeviceBiometrics.label : "PIN").foregroundStyle(palette.ivory)
+                    Image(systemName: "chevron.up.chevron.down").font(.caption2).foregroundStyle(palette.muted)
+                }
+            }
+            .buttonStyle(XauXatSettingsActionStyle())
+            .accessibilityIdentifier("appLock.mode")
             XauXatSettingsDivider()
             lockChoice("Bloquear após", value: "Imediatamente")
             XauXatSettingsDivider()
@@ -87,7 +117,11 @@ private struct XauSettingsLock: View {
                 .buttonStyle(XauXatSettingsActionStyle())
                 .accessibilityIdentifier("xauxat.settings.changeAppPIN")
         } footer: {
-            Text("O PIN da aplicação é necessário ao regressar do segundo plano.")
+            if profile.biometricsEnabled {
+                Text("Podes usar a biometria ou o PIN da aplicação ao regressar do segundo plano.")
+            } else {
+                Text("O PIN da aplicação é necessário ao regressar do segundo plano.")
+            }
         }
     }
 

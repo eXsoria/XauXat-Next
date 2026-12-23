@@ -1,0 +1,254 @@
+import CryptoKit
+import Security
+import XCTest
+@testable import XauXatNext
+
+// Only the biometric prompt and its protected item are simulated. The iOS
+// tests exercise the normal Keychain profile, derivation and sealed data.
+private final class BiometricFixture: @unchecked Sendable {
+    var tokens: [UUID: SymmetricKey] = [:]
+    var prompts = 0
+    var decline = false
+    var refuseRead = false
+    var cancelAfterRead = false
+    var afterPrompt: (@MainActor @Sendable () -> Void)?
+
+    func make() -> any AppBiometricRequest { Request(self) }
+
+    final class Request: AppBiometricRequest, @unchecked Sendable {
+        private let state: BiometricFixture
+        private var authenticated = false
+        private(set) var cancelled = false
+        init(_ state: BiometricFixture) { self.state = state }
+        func verify(_ reason: String) async throws {
+            state.prompts += 1
+            guard !state.decline else { throw AppBiometricError.cancelled }
+            authenticated = true
+            await state.afterPrompt?()
+        }
+        func enroll(_ key: SymmetricKey, id: UUID) throws {
+            guard authenticated, state.tokens[id] == nil else { throw AppBiometricError.unavailable }
+            state.tokens[id] = key
+        }
+        func read(_ id: UUID) throws -> SymmetricKey {
+            guard authenticated, !state.refuseRead, let key = state.tokens[id] else {
+                throw AppBiometricError.unavailable
+            }
+            if state.cancelAfterRead { cancel() }
+            return key
+        }
+        func remove(_ id: UUID) throws { state.tokens.removeValue(forKey: id) }
+        func cancel() { authenticated = false; cancelled = true }
+    }
+}
+
+final class AppBiometricTests: XCTestCase {
+    func testAppProvidesFaceIDPermissionText() throws {
+        let usage = try XCTUnwrap(Bundle.main.object(forInfoDictionaryKey: "NSFaceIDUsageDescription") as? String)
+        XCTAssertFalse(usage.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+    }
+
+    func testBindingNeedsTheOriginalItemAndSaltAndCleansUpFailedEnrollment() async throws {
+        let fixture = BiometricFixture()
+        let request = fixture.make()
+        let key = SymmetricKey(size: .bits256)
+        let salt = Data(repeating: 2, count: 16)
+        try await request.verify("Test")
+        fixture.refuseRead = true
+        XCTAssertThrowsError(try ProfileBiometricBinding(profile: key, salt: salt, request: request))
+        XCTAssertTrue(fixture.tokens.isEmpty)
+        fixture.refuseRead = false
+        let binding = try ProfileBiometricBinding(profile: key, salt: salt, request: request)
+        XCTAssertTrue(fixture.tokens[binding.id] != key)
+        XCTAssertTrue(try binding.recover(salt: salt, request: request) == key)
+        XCTAssertThrowsError(try binding.recover(salt: Data(repeating: 5, count: 16), request: request))
+        XCTAssertThrowsError(try binding.recover(salt: salt, request: fixture.make()))
+        fixture.tokens[binding.id] = SymmetricKey(size: .bits256)
+        XCTAssertThrowsError(try binding.recover(salt: salt, request: request))
+    }
+
+    #if DEBUG
+    private let id = UUID()
+    private let pin = String(Int.random(in: 100_000...899_999))
+    private let fixture = BiometricFixture()
+
+    override func tearDown() {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: "pt.exsoria.xauxat.next.profile.v1",
+            kSecAttrAccount as String: "test-\(id.uuidString)",
+            kSecAttrSynchronizable as String: false
+        ]
+        SecItemDelete(query as CFDictionary)
+        super.tearDown()
+    }
+
+    @MainActor
+    private func profile() async -> XauProfile {
+        let profile = XauProfile(testProfile: id, biometrics: fixture.make)
+        await profile.load()
+        if profile.stage == .create {
+            await profile.submit(displayName: "Perfil de teste", pin: pin, access: nil, agreed: true)
+        }
+        return profile
+    }
+
+    @MainActor
+    private func enrolled() async -> XauProfile {
+        let profile = await profile()
+        XCTAssertFalse(profile.biometricsEnabled)
+        let failure = await profile.changeBiometrics(enabled: true, pin: pin)
+        XCTAssertNil(failure)
+        XCTAssertTrue(profile.biometricsEnabled)
+        XCTAssertEqual(fixture.prompts, 1)
+        return profile
+    }
+
+    @MainActor
+    func testManualLockDoesNotAutoUnlockAndADeclineNeverLoops() async {
+        let owner = await enrolled()
+        let profileID = owner.slotID
+        owner.lock(automatic: false)
+        await owner.biometricUnlock(access: nil, automatic: true)
+        XCTAssertNil(owner.name)
+        XCTAssertEqual(fixture.prompts, 1)
+        await owner.biometricUnlock(access: nil, automatic: false)
+        XCTAssertEqual(owner.slotID, profileID)
+        owner.lock()
+        fixture.decline = true
+        let reopened = await profile()
+        for _ in 0..<3 { await reopened.biometricUnlock(access: nil, automatic: true) }
+        XCTAssertNil(reopened.name)
+        XCTAssertEqual(fixture.prompts, 3)
+        XCTAssertEqual(reopened.pinStatus, .ready)
+        fixture.decline = false
+        await reopened.biometricUnlock(access: nil, automatic: false)
+        XCTAssertEqual(reopened.slotID, profileID)
+    }
+
+    @MainActor
+    func testChangingModeRequiresFreshPINAndCannotBypassWrongAttempts() async {
+        let owner = await profile()
+        let attempt = await owner.changeBiometrics(enabled: true, pin: "999999")
+        XCTAssertNotNil(attempt)
+        XCTAssertEqual(fixture.prompts, 0)
+        XCTAssertFalse(owner.biometricsEnabled)
+        let enrolled = await owner.changeBiometrics(enabled: true, pin: pin)
+        XCTAssertNil(enrolled)
+        let denied = await owner.changeBiometrics(enabled: false, pin: "999999")
+        XCTAssertNotNil(denied)
+        XCTAssertTrue(owner.biometricsEnabled)
+        owner.lock()
+        let reopened = await profile()
+        XCTAssertEqual(reopened.pinStatus, .retry(2))
+        await reopened.biometricUnlock(access: nil, automatic: false)
+        XCTAssertNil(reopened.name)
+        for _ in 0..<2 {
+            await reopened.submit(displayName: "", pin: "999999", access: nil, agreed: false)
+        }
+        XCTAssertTrue(reopened.pinStatus.blocked)
+        await reopened.biometricUnlock(access: nil, automatic: false)
+        XCTAssertNil(reopened.name)
+        XCTAssertEqual(fixture.prompts, 1)
+    }
+
+    @MainActor
+    func testMissingBiometryRequiresPINAndCanBeDisabled() async {
+        let owner = await enrolled()
+        let profileID = owner.slotID
+        owner.lock()
+        fixture.tokens.removeAll()
+        await owner.biometricUnlock(access: nil, automatic: true)
+        XCTAssertNil(owner.name)
+        XCTAssertEqual(owner.pinStatus, .ready)
+        await owner.submit(displayName: "", pin: pin, access: nil, agreed: true)
+        XCTAssertEqual(owner.slotID, profileID)
+        XCTAssertTrue(owner.biometricsEnabled)
+        let result = await owner.changeBiometrics(enabled: false, pin: pin)
+        XCTAssertNil(result)
+        owner.lock()
+        let reopened = await profile()
+        XCTAssertFalse(reopened.biometricsEnabled)
+        await reopened.biometricUnlock(access: nil, automatic: true)
+        XCTAssertNil(reopened.name)
+        XCTAssertEqual(fixture.prompts, 2)
+    }
+
+    @MainActor
+    func testBackgroundingDuringEnrollmentOrUnlockRevokesThePrompt() async {
+        let owner = await profile()
+        fixture.afterPrompt = { [weak owner] in owner?.lock() }
+        let cancelled = await owner.changeBiometrics(enabled: true, pin: pin)
+        XCTAssertNotNil(cancelled)
+        XCTAssertTrue(fixture.tokens.isEmpty)
+        XCTAssertNil(owner.name)
+        fixture.afterPrompt = nil
+        await owner.submit(displayName: "", pin: pin, access: nil, agreed: true)
+        let enabled = await owner.changeBiometrics(enabled: true, pin: pin)
+        XCTAssertNil(enabled)
+        owner.lock()
+        fixture.afterPrompt = { [weak owner] in owner?.lock() }
+        await owner.biometricUnlock(access: nil, automatic: true)
+        XCTAssertNil(owner.name)
+        XCTAssertNil(owner.slotID)
+        XCTAssertFalse(owner.busy)
+        fixture.afterPrompt = nil
+        await owner.biometricUnlock(access: nil, automatic: true)
+        XCTAssertNil(owner.name)
+        await owner.biometricUnlock(access: nil, automatic: false)
+        XCTAssertNotNil(owner.name)
+    }
+
+    @MainActor
+    func testRevocationAtTheEndOfKeychainWorkPreventsCommitAndPresentation() async {
+        let owner = await profile()
+        fixture.cancelAfterRead = true
+        let failure = await owner.changeBiometrics(enabled: true, pin: pin)
+        XCTAssertNotNil(failure)
+        XCTAssertTrue(fixture.tokens.isEmpty)
+        XCTAssertFalse(owner.biometricsEnabled)
+        fixture.cancelAfterRead = false
+        let success = await owner.changeBiometrics(enabled: true, pin: pin)
+        XCTAssertNil(success)
+        owner.lock()
+        fixture.cancelAfterRead = true
+        await owner.biometricUnlock(access: nil, automatic: true)
+        XCTAssertNil(owner.name)
+        XCTAssertNil(owner.slotID)
+    }
+
+    @MainActor
+    func testBiometricUnlockDoesNotGrantArchiveOrBypassUpdatedTerms() async throws {
+        let owner = await enrolled()
+        let identity = DirectIdentity(environment: UUID(), profile: UUID(), conversation: UUID())
+        let entry = ConversationArchive.Entry(number: 3, identity: identity)
+        guard case .archived = await owner.authenticateArchive(pin: pin, hiding: entry, current: { true }) else {
+            return XCTFail("Archive setup failed")
+        }
+        owner.lock()
+        let rules = try JSONEncoder().encode([
+            "version": "2.0", "build": "3", "terms": "https://simplex.chat/privacy/",
+            "source": "https://github.com/eXsoria/XauXat-Next/tree/" + String(repeating: "1", count: 40)
+        ])
+        let routers: [[String: Any]] = ["a", "b"].enumerated().map { index, letter in
+            ["onion": String(repeating: letter, count: 56) + ".onion", "port": 5223,
+             "pin": Data(repeating: UInt8(index + 1), count: 32).base64EncodedString()]
+        }
+        let config = try JSONSerialization.data(withJSONObject: ["enabled": true, "routers": routers])
+        let access = try XCTUnwrap(PairedAccess(config: config, policy: rules, version: "2.0", build: "3"))
+        await owner.biometricUnlock(access: access, automatic: true)
+        XCTAssertEqual(owner.stage, .approve)
+        XCTAssertNil(owner.name)
+        await owner.submit(displayName: "", pin: "", access: access, agreed: true)
+        XCTAssertTrue(owner.isApproved(access))
+        owner.lock()
+        let reopened = await profile()
+        await reopened.biometricUnlock(access: access, automatic: true)
+        XCTAssertTrue(reopened.isApproved(access))
+        XCTAssertEqual(reopened.archive.entries, [entry])
+        guard case .failure = await reopened.authenticateArchive(pin: "999999", hiding: nil, current: { true }) else {
+            return XCTFail("Archive access needs the app PIN")
+        }
+    }
+    #endif
+}
