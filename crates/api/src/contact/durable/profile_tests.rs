@@ -321,10 +321,71 @@ fn photo_refresh_is_atomic_private_and_replay_safe() {
 }
 
 #[test]
+fn history_past_the_old_table_and_replay_limits_restarts_and_keeps_receipts() {
+    let folder = Folder::new();
+    let (mut db, mut peer) = pair(&folder, Some(PNG));
+    let first = packet(&mut peer, 41, None, "primeira");
+    assert!(db.receive(&first).unwrap());
+    let receipt = db.next_packet().unwrap().unwrap();
+    peer.receive(&receipt).unwrap();
+    db.accepted(&receipt).unwrap();
+    // Populate the old maximum with synthetic rows without requiring
+    // hundreds of fsyncs. The boundary messages use real session frames.
+    db.run(true, |s, l| {
+        for n in 0..256_u128 {
+            let id = MessageId(n.to_be_bytes());
+            if n > 0 {
+                assert!(l.receive_text(id, "recebida")?);
+            }
+            l.enqueue_text(id, "enviada")?;
+            let attempt = l.begin(id)?;
+            l.finish(&attempt, Outcome::Accepted)?;
+            let digest = Sha256::digest(id.0).into();
+            let reference = Reference::from_stored(100 + n as i64, digest).unwrap();
+            s.sent.push((id, reference));
+        }
+        for n in 1..512_u128 {
+            s.seen.push(Sha256::digest(n.to_be_bytes()).into());
+        }
+        Ok(())
+    })
+    .unwrap();
+    drop(db);
+    let mut db = folder.reopen();
+    assert_eq!(db.history().unwrap().len(), 512);
+    assert!(!db.receive(&first).unwrap());
+    let next = packet(&mut peer, 42, None, "seguinte 🌱");
+    assert!(db.receive(&next).unwrap());
+    let receipt = db.next_packet().unwrap().unwrap();
+    peer.receive(&receipt).unwrap();
+    db.accepted(&receipt).unwrap();
+    let id = db.enqueue("resposta").unwrap();
+    let pending = db.next_packet().unwrap().unwrap();
+    drop(db);
+    let mut db = folder.reopen();
+    assert_eq!(db.next_packet().unwrap().unwrap(), pending);
+    let sent = peer.receive(&pending).unwrap();
+    db.accepted(&pending).unwrap();
+    assert!(db.receive(&peer.receipt(sent.reference).unwrap()).unwrap());
+    drop(db);
+    let mut db = folder.reopen();
+    assert!(!db.receive(&first).unwrap());
+    assert!(!db.receive(&next).unwrap());
+    assert!(db.next_packet().unwrap().is_none());
+    assert_eq!(photo_of(&mut db).as_deref(), Some(PNG));
+    let rows = db.history().unwrap();
+    assert_eq!(rows.len(), 514);
+    assert_eq!(rows[0].text, "primeira");
+    assert_eq!(rows[512].text, "seguinte 🌱");
+    assert!(rows[513].id == id);
+    assert_eq!(rows[513].state, Some(State::Delivered));
+}
+
+#[test]
 fn preserve_the_373_ledger_budget_and_all_packet_slots() {
     let folder = Folder::new();
     let (mut db, mut peer) = pair(&folder, None);
-    let full = delivery::MAX_SNAPSHOT_BYTES - RESERVED;
+    let full = delivery::MAX_SNAPSHOT_BYTES;
     db.transaction(false, |state, _| {
         let s = state.active()?;
         // The build 373 record ended with the three reference/packet counts.
@@ -368,7 +429,7 @@ fn preserve_the_373_ledger_budget_and_all_packet_slots() {
         assert!(packed.len() + 4 <= RESERVED);
         let mut loaded = Stored::read(&packed)?;
         let s = loaded.active()?;
-        assert!(s.peer.profile.image.is_none());
+        assert!(s.peer.profile.image.is_some());
         assert_eq!(
             (s.seen.len(), s.profiles.len(), s.pending.len()),
             (MAX_SEEN, MAX_SEEN, MAX_PENDING)
@@ -376,7 +437,7 @@ fn preserve_the_373_ledger_budget_and_all_packet_slots() {
         Ok(())
     })
     .unwrap();
-    // No earlier saturation. Even with 510 distinct updates on file the
+    // No earlier saturation. Even with all but two markers in use the
     // last two slots must accept one more photo and the next text.
     db.run(true, |s, _| {
         s.seen = vec![[1; 32]; MAX_SEEN - 2];

@@ -12,8 +12,9 @@ const TAG: &[u8] = b"R1";
 const SLOTS: usize = 2 * delivery::LIMIT;
 // Separate from the text, edit and receipt replay budget. Even if a peer
 // keeps toggling one reaction we can still receive the full conversation.
-const WINDOW: usize = 8 * SLOTS;
-pub(super) const MAX_BYTES: usize = 8 + 19 * SLOTS + 17 * delivery::LIMIT + 48 * WINDOW;
+const WINDOW: usize = 4096;
+const EARLY: usize = 256;
+pub(super) const MAX_BYTES: usize = 8 + 19 * SLOTS + 17 * EARLY + 48 * WINDOW;
 
 #[derive(Serialize, PartialEq, Eq, Debug)]
 pub struct ReactionState {
@@ -108,7 +109,7 @@ impl Reactions {
         if let Some(mask) = changed(old, bit, add) {
             if mask == 0 {
                 self.early.remove(&id.0);
-            } else if old != 0 || self.early.len() < delivery::LIMIT {
+            } else if old != 0 || self.early.len() < EARLY {
                 self.early.insert(id.0, mask);
             }
         }
@@ -123,10 +124,7 @@ impl Reactions {
         if self.size() == 0 {
             return Ok(());
         }
-        if self.rows.len() > SLOTS
-            || self.early.len() > delivery::LIMIT
-            || self.recent.len() > WINDOW
-        {
+        if self.rows.len() > SLOTS || self.early.len() > EARLY || self.recent.len() > WINDOW {
             return Err(Failure::Full);
         }
         out.extend(TAG);
@@ -170,7 +168,7 @@ impl Reactions {
                 return Err(Failure::Invalid);
             }
         }
-        for _ in 0..count(input, delivery::LIMIT)? {
+        for _ in 0..count(input, EARLY)? {
             let id = take(input)?;
             let [mask] = take(input)?;
             if mask == 0 || mask.count_ones() > 3 || r.early.insert(id, mask).is_some() {
@@ -304,7 +302,7 @@ mod tests {
                 r.apply((direction, id), false, 1, true).unwrap();
                 r.apply((direction, id), true, 4, true).unwrap();
             }
-            r.defer(MessageId((n as u128 + 1000).to_be_bytes()), 2, true);
+            r.defer(MessageId((n as u128 + 10000).to_be_bytes()), 2, true);
         }
         r.defer(MessageId([255; 16]), 1, true);
         assert!(!r.early.contains_key(&[255; 16]));

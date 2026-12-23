@@ -35,11 +35,16 @@ const LEGACY: &[u8] = b"XDC7";
 const MAGIC: &[u8] = b"XDC1";
 const SIZE: usize = 15985;
 const MAX_PENDING: usize = 8;
-const MAX_SEEN: usize = delivery::LIMIT * 2;
-const RESERVED: usize = 180_000;
-pub(crate) const EDIT_BYTES: usize = 256 * 1024;
-pub(crate) const CONTACT_METADATA: usize =
-    EDIT_BYTES + replies::MAX_BYTES + reactions::MAX_BYTES + 2;
+// Incoming messages, receipts, edit markers and profile updates share
+// this append-only table. Allow controls in addition to two full tables.
+const MAX_SEEN: usize = delivery::LIMIT * 16;
+const _: () = assert!(MAX_SEEN <= u16::MAX as usize);
+// Session, queue credentials, eight pending packets, confirmation and
+// photo. Each outgoing reference costs 56 bytes. Each received digest
+// can also require a 16-byte profile event identifier.
+const RESERVED: usize = 192 * 1024 + delivery::LIMIT * 56 + MAX_SEEN * (32 + 16);
+const ROW_METADATA: usize = changes::MAX_BYTES + replies::MAX_BYTES + reactions::MAX_BYTES + 2;
+pub(crate) const CONTACT_METADATA: usize = RESERVED + ROW_METADATA;
 #[derive(Debug, PartialEq, Eq)]
 pub enum Failure {
     Unavailable,
@@ -278,24 +283,15 @@ impl StateData {
 
 impl Stored {
     fn save_for_ledger(mut self, ledger_bytes: usize) -> Result<Secret> {
-        // Keep the 373 ledger limit. The reserve fits all packet hashes
-        // and profile IDs, or a full photo with up to 256 profile changes.
+        // Session and replay data have a separate allowance. Filling the
+        // ledger can no longer consume space needed to commit a receipt.
         let metadata = self.active().map_or(0, |s| s.metadata_size());
-        if ledger_bytes > delivery::MAX_SNAPSHOT_BYTES - RESERVED || metadata > CONTACT_METADATA {
+        if ledger_bytes > delivery::MAX_SNAPSHOT_BYTES || metadata > ROW_METADATA {
             return Err(Failure::Full);
         }
-        // Only row metadata receives this extra space. The allowance for
-        // pending packets, replay markers and the profile stays unchanged.
-        let available = delivery::MAX_SNAPSHOT_BYTES - ledger_bytes - 4 + metadata;
-        let mut bytes = self.save()?;
-        if bytes.len() > available {
-            // Only the optional image can be omitted. Never trade away an
-            // acknowledgement, text row or replay marker to save a photo.
-            self.active()?.peer.profile.image = None;
-            bytes = self.save()?;
-            if bytes.len() > available {
-                return Err(Failure::Full);
-            }
+        let bytes = self.save()?;
+        if bytes.len() + 4 > RESERVED + metadata {
+            return Err(Failure::Full);
         }
         Ok(bytes)
     }
@@ -443,7 +439,10 @@ impl Thread {
     }
     pub fn history(&mut self) -> Result<Vec<Row>> {
         self.run(false, |s, l| {
-            let mut rows: Vec<_> = l.history()?.map(|m| s.row(m)).collect();
+            // Legacy edit flags share the received-event table. Avoid a
+            // complete scan of the replay log for every unedited message.
+            let markers = s.seen.iter().collect();
+            let mut rows: Vec<_> = l.history()?.map(|m| s.row(m, &markers)).collect();
             s.replies.resolve(&mut rows);
             reactions::disable_ambiguous(&mut rows);
             Ok(rows)

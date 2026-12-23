@@ -102,10 +102,12 @@ pub struct TextMessage<'a> {
 
 /// Until retention is implemented, apply backpressure instead of evicting
 /// records and losing the ability to recognise a duplicate.
-pub const LIMIT: usize = 256;
+pub const LIMIT: usize = 1024;
+// Indices and the total count across both tables are stored as u16.
+const _: () = assert!(LIMIT * 2 <= u16::MAX as usize);
 /// Storage limits in UTF-8 bytes. Protocol limits are enforced separately.
 pub const MAX_TEXT_BYTES: usize = 16 * 1024;
-pub const MAX_DIRECTION_BYTES: usize = 512 * 1024;
+pub const MAX_DIRECTION_BYTES: usize = 1024 * 1024;
 
 fn validate_text(text: &str) -> Result<(), Error> {
     if text.is_empty() || text.len() > MAX_TEXT_BYTES {

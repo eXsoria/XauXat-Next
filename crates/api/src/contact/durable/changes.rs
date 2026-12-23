@@ -5,7 +5,7 @@ use super::{
     delivery, edited, take,
 };
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashSet},
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -14,8 +14,10 @@ const TAG: &[u8] = b"E1";
 const MAX_VERSIONS: usize = 16;
 const HEADER_BYTES: usize = 4;
 const ENTRY_BYTES: usize = 27;
-// Even if every ledger slot eventually has an edit, its metadata still fits.
-const BODY_BUDGET: usize = super::EDIT_BYTES - HEADER_BYTES - 2 * delivery::LIMIT * ENTRY_BYTES;
+// Preserve the original E1 body budget on upgrade. Reserve the enlarged
+// index separately so older edit histories still reopen in full.
+const BODY_BUDGET: usize = 256 * 1024 - HEADER_BYTES - 512 * ENTRY_BYTES;
+pub(super) const MAX_BYTES: usize = BODY_BUDGET + HEADER_BYTES + 2 * delivery::LIMIT * ENTRY_BYTES;
 pub(super) fn now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -185,11 +187,11 @@ impl StateData {
         self.pending.iter().any(|p| p.kind == Pending::Edit(id))
     }
 
-    pub(super) fn row(&self, m: delivery::TextMessage<'_>) -> Row {
+    pub(super) fn row(&self, m: delivery::TextMessage<'_>, markers: &HashSet<&[u8; 32]>) -> Row {
         let outgoing = m.state.is_some();
         let versions = self.changes.0.get(&(outgoing, m.id.0));
         let previous = versions.map(|v| v.previous.clone()).unwrap_or_default();
-        let legacy_edit = !outgoing && versions.is_none() && self.seen.contains(&edited(m.id));
+        let legacy_edit = !outgoing && versions.is_none() && markers.contains(&edited(m.id));
         let previous_truncated = legacy_edit || versions.is_some_and(|v| v.truncated);
         Row {
             id: m.id,
@@ -262,7 +264,7 @@ mod tests {
         let mut bytes = vec![];
         changes.save(&mut bytes).unwrap();
         assert_eq!(bytes.len(), changes.size());
-        assert!(bytes.len() <= super::super::EDIT_BYTES);
+        assert!(bytes.len() <= MAX_BYTES);
         let mut input = bytes.as_slice();
         let loaded = Changes::read(&mut input).unwrap();
         assert!(input.is_empty());
