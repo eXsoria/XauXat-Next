@@ -65,6 +65,22 @@ struct XauContactNumber: View {
     }
 }
 
+struct XauUnreadBadge: View {
+    let unread: Int
+    let palette: XauXatPalette
+
+    var body: some View {
+        Text(verbatim: "\(unread)")
+            .font(.system(size: 11, weight: .semibold))
+            .foregroundStyle(palette.ivoryInk)
+            .padding(.horizontal, 4)
+            .frame(minWidth: 21, minHeight: 21)
+            .background(palette.ivory, in: Capsule())
+            .fixedSize()
+            .accessibilityLabel(unread == 1 ? Text("1 mensagem não lida") : Text("\(unread) mensagens não lidas"))
+    }
+}
+
 struct XauXatChatRow: View {
     let localNumber: Int
     let snapshot: PairedSnapshot
@@ -119,14 +135,7 @@ struct XauXatChatRow: View {
                         .lineLimit(1)
                         if unread > 0 {
                             Spacer(minLength: 8)
-                            Text(verbatim: "\(unread)")
-                                .font(.system(size: 11, weight: .semibold))
-                                .foregroundStyle(palette.ivoryInk)
-                                .padding(.horizontal, 4)
-                                .frame(minWidth: 21, minHeight: 21)
-                                .background(palette.ivory, in: Capsule())
-                                .fixedSize()
-                                .accessibilityLabel(unread == 1 ? Text("1 mensagem não lida") : Text("\(unread) mensagens não lidas"))
+                            XauUnreadBadge(unread: unread, palette: palette)
                         }
                     }
                 }

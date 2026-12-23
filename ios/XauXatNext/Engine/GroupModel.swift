@@ -8,6 +8,19 @@ struct GroupCommand: Encodable, Sendable {
     var role: String?
     var token: String?
     var text: String?
+    var ownerName: String?
+    var through: String?
+
+    private enum CodingKeys: String, CodingKey {
+        case op, id, name, contact, role, token, text, through
+        case ownerName = "owner_name"
+    }
+
+    static func create(id: String, title: String, as name: String?) throws -> Self {
+        guard let name, let owner = GroupResponse.cleanName(name),
+              let title = GroupResponse.cleanName(title) else { throw PairedFailure.invalid }
+        return Self(op: "group_create", id: id, name: title, ownerName: owner)
+    }
 
     static func join(token: String, as name: String?) throws -> Self {
         guard let name, let confirmed = GroupResponse.cleanName(name) else { throw PairedFailure.invalid }
@@ -21,6 +34,49 @@ enum GroupResponse {
     struct History: Decodable, Sendable {
         let id: String
         let rows: [Row]
+        let members: [Member]?
+    }
+
+    enum InviteRole: String, CaseIterable, Identifiable, Sendable {
+        case observer, member, moderator, admin, owner
+        var id: String { rawValue }
+        var title: String {
+            switch self {
+            case .observer: return "Observador"
+            case .member: return "Membro"
+            case .moderator: return "Moderador"
+            case .admin: return "Administrador"
+            case .owner: return "Proprietário"
+            }
+        }
+    }
+
+    struct Member: Decodable, Equatable, Identifiable, Sendable {
+        let id: String
+        let name: String?
+        let role: String
+        let phase: String
+        let isMe: Bool
+        let isCreator: Bool
+        var displayName: String {
+            if isMe { return name.map { "\($0) (tu)" } ?? "Tu" }
+            return name ?? (phase == "offering" ? "Convidado" : "Membro")
+        }
+        var roleName: String {
+            InviteRole(rawValue: role)?.title ?? (role == "author" ? "Autor" : "Membro")
+        }
+        var status: String? {
+            switch phase {
+            case "offering": return "Convite enviado"
+            case "joining", "confirming", "announced": return "A estabelecer ligação…"
+            case "rejected": return "Convite recusado"
+            case "recovery": return "Ligação interrompida"
+            case "closed": return "Ligação encerrada"
+            case "left": return "Saiu do grupo"
+            case "removed": return "Removido do grupo"
+            default: return nil
+            }
+        }
     }
 
     struct Row: Decodable, Identifiable, Equatable, Sendable {
@@ -58,12 +114,31 @@ enum GroupResponse {
         let name: String?
         let role: String?
         let memberCount: Int?
+        let pendingCount: Int?
+        let unreadCount: Int?
+        let lastText: String?
+        let lastName: String?
+        let lastMs: UInt64?
+        let lastOutgoing: Bool?
         let canPost: Bool
         let canInvite: Bool
+        var unread: Int { phase == .unavailable ? 0 : max(0, unreadCount ?? 0) }
+        var lastDate: Date? { lastMs.map { Date(timeIntervalSince1970: Double($0) / 1000) } }
+        var preview: String {
+            guard phase != .unavailable, let lastText, !lastText.isEmpty else { return detail }
+            // The engine truncates the preview before the protected payload marker.
+            let body = lastText.hasPrefix("🔒 XauXat protected content.") ? "🔒 Conteúdo protegido" : lastText
+            if lastOutgoing == true { return "Tu: \(body)" }
+            return lastName.map { "\($0): \(body)" } ?? body
+        }
         var title: String { name ?? "Grupo indisponível" }
         var writable: Bool { phase == .connected && canPost }
         var mayInvite: Bool { canInvite && (phase == .ready || phase == .connected) }
-        var mayRetryInvite: Bool { phase == .offering && role == "owner" }
+        func pendingInvitation(in members: [Member]) -> InviteRole? {
+            guard role == "owner", members.contains(where: { $0.isMe && $0.isCreator }),
+                  let offering = members.first(where: { $0.phase == "offering" && !$0.isMe }) else { return nil }
+            return InviteRole(rawValue: offering.role)
+        }
         var connectingMembers: Bool { phase == .connected && !canPost && role != "observer" }
         var needsNetwork: Bool {
             switch phase {
@@ -85,6 +160,19 @@ enum GroupResponse {
             case .closed: return "Grupo encerrado"
             case .recovery, .unavailable: return "Não foi possível abrir o grupo."
             }
+        }
+    }
+
+    // The marker is scoped to the current account and presentation of one room.
+    struct ReadTarget: Equatable, Sendable {
+        let account: UUID
+        let room: String
+        let session: UUID
+        let through: String
+
+        func matches(account: UUID?, room: String?, session: UUID, rows: [Row]) -> Bool {
+            self.account == account && self.room == room && self.session == session &&
+            rows.contains { $0.id == through }
         }
     }
 

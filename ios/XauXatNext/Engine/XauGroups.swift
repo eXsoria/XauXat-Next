@@ -10,6 +10,7 @@ final class XauGroups: ObservableObject {
 
     @Published private(set) var rooms: [Room] = []
     @Published private(set) var history: [GroupResponse.Row] = []
+    @Published private(set) var members: [GroupResponse.Member] = []
     @Published private(set) var connected = false
     @Published private(set) var opening = false
     @Published private(set) var busy = false
@@ -124,6 +125,13 @@ final class XauGroups: ObservableObject {
 
     func room(_ id: String) -> Room? { rooms.first { $0.id == id } }
 
+    func pendingInvite(in id: String) -> GroupResponse.InviteRole? {
+        guard selected == id else { return nil }
+        return room(id)?.pendingInvitation(in: members)
+    }
+
+    var unreadCount: Int { rooms.reduce(0) { $0 + $1.unread } }
+
     @discardableResult
     func select(_ id: String) async -> UUID {
         deselect()
@@ -140,6 +148,7 @@ final class XauGroups: ObservableObject {
         selectionTicket = UUID()
         selected = nil
         history = []
+        members = []
     }
 
     private func loadHistory(_ engine: PairedEngine) async {
@@ -154,9 +163,26 @@ final class XauGroups: ObservableObject {
             guard ticket == selectionTicket, revision == reading, foreground, engine === catalogue,
                   response.id == id else { return }
             if history != response.rows { history = response.rows }
+            let roster = response.members ?? []
+            if members != roster { members = roster }
         } catch {
             if ticket == selectionTicket && revision == reading { failed = true }
         }
+    }
+
+    func markVisible(_ target: GroupResponse.ReadTarget) async {
+        guard !Task.isCancelled, foreground, let engine = catalogue,
+              target.matches(account: owner, room: selected, session: selectionTicket, rows: history),
+              let current = room(target.room), current.unread > 0 else { return }
+        do {
+            _ = try await local.run {
+                try engine.groupWrite(GroupCommand(op: "group_mark_read", id: target.room, through: target.through))
+            }
+        } catch {
+            // A removed row is not a reason to mark a newer one. Refresh
+            // the list below and wait until the UI reports another edge.
+        }
+        if foreground && engine === catalogue { try? await update(engine) }
     }
 
     private func update(_ engine: PairedEngine) async throws {
@@ -171,12 +197,12 @@ final class XauGroups: ObservableObject {
         await loadHistory(engine)
     }
 
-    func create(_ input: String, as account: UUID) async throws -> String {
-        guard let name = GroupResponse.cleanName(input), owner == account, !busy, foreground else {
+    func create(_ input: String, ownerName: String, as account: UUID) async throws -> String {
+        guard owner == account, !busy, foreground else {
             throw PairedFailure.invalid
         }
         let id = GroupResponse.groupID()
-        try await change(GroupCommand(op: "group_create", id: id, name: name), as: account)
+        try await change(GroupCommand.create(id: id, title: input, as: ownerName), as: account)
         return id
     }
 
@@ -209,11 +235,12 @@ final class XauGroups: ObservableObject {
         }
     }
 
-    func invite(_ chat: PairedConversation, identity: DirectIdentity, to id: String, as account: UUID) async throws {
-        guard let room = room(id), room.mayInvite || room.mayRetryInvite,
+    func invite(_ chat: PairedConversation, identity: DirectIdentity, to id: String,
+                role: GroupResponse.InviteRole, retry: Bool, as account: UUID) async throws {
+        guard let room = room(id), (retry ? pendingInvite(in: id) == role : room.mayInvite),
               let contact = chat.groupContact(for: account),
               contact.identity == identity else { throw PairedFailure.refused }
-        try await change(GroupCommand(op: "group_invite", id: id, role: "member"), as: account,
+        try await change(GroupCommand(op: "group_invite", id: id, role: role.rawValue), as: account,
                          chat: chat, contact: contact)
     }
 

@@ -52,7 +52,10 @@ private struct XauXatHomeView: View {
 
     var body: some View {
         NavigationView {
-            XauXatBottomNavigation(palette: palette, selection: $tab, unreadCounts: (phase == .active ? directory.unreadCount : 0, 0)) { page in
+            XauXatBottomNavigation(palette: palette, selection: $tab,
+                                    unreadCounts: (phase == .active ? directory.unreadCount : 0,
+                                                   phase == .active && directory.groups.owner == profile.slotID
+                                                   ? directory.groups.unreadCount : 0)) { page in
                 VStack(spacing: 0) {
                     XauXatHeader(
                         showsMask: page != .settings, palette: palette,

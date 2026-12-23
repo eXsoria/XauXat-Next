@@ -102,6 +102,9 @@ final class XauConversations: ObservableObject {
         if activeProfile != id {
             lock()
             activeProfile = id
+            groups.$rooms.map { $0.reduce(0) { $0 + $1.unread } }.removeDuplicates().dropFirst()
+                .sink { [weak self] _ in self?.objectWillChange.send() }
+                .store(in: &observations)
             members = (0..<XauContactSlots.count).map { index in
                 let session = PairedConversation(access: access)
                 session.bind(to: id, position: index, source: profile)
