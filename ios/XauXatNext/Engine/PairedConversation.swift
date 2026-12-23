@@ -207,6 +207,12 @@ final class PairedConversation: NSObject, ObservableObject {
         return context.select(row)
     }
 
+    func exportText(_ selection: ConversationExport, in session: ConversationBookmark) -> String? {
+        guard session === bookmark, foreground, stage == .ready,
+              let snapshot, snapshot.phase == .active else { return nil }
+        return selection.text(in: snapshot.rows)
+    }
+
     func react(_ change: ConversationReactions.Change, in session: ConversationBookmark) async {
         guard session === bookmark, foreground, canSelectMessage, let snapshot,
               let command = change.command(in: snapshot.rows) else { return }

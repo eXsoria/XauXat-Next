@@ -13,6 +13,7 @@ struct XauXatConversationView: View {
     @State private var searching = false
     @State private var details = false
     @State private var messageInfo: MessageSelection?
+    @State private var sharing: MessageShare?
     @State private var unavailable = false
     @State private var presented = false
     @State private var query = ""
@@ -30,7 +31,7 @@ struct XauXatConversationView: View {
     }
 
     private var reading: Bool {
-        presented && !searching && !details && messageInfo == nil && !unavailable && live != nil
+        presented && !searching && !details && messageInfo == nil && sharing == nil && !unavailable && live != nil
     }
 
     var body: some View {
@@ -56,6 +57,8 @@ struct XauXatConversationView: View {
                                         closeSearch: clearSearch, unavailable: notImplemented)
                         .id(ObjectIdentifier(chat.bookmark))
                         .environment(\.messageActions, messageActions(for: chat.bookmark))
+                        .modifier(MessageExportHost(chat: chat, sharing: $sharing,
+                                                    enabled: !details && messageInfo == nil && !unavailable))
                     composer
                 }
                 .background(ConversationWallpaper(scheme: scheme))
@@ -175,6 +178,8 @@ struct XauXatConversationView: View {
     private func clearPresentation() {
         details = false
         messageInfo = nil
+        sharing?.cancel()
+        sharing = nil
         unavailable = false
         clearSearch()
     }
@@ -528,7 +533,8 @@ private struct ConversationTimeline: View {
         }
         .modifier(ChatBubbleStyle(outgoing: id.outgoing, unavailable: unavailable, rowID: id,
                                   editable: message.canEdit(), replyable: message.canReply,
-                                  selection: ConversationReactions.Selection(message)))
+                                  selection: ConversationReactions.Selection(message),
+                                  export: ConversationExport(message)))
     }
 
     private func messageText(_ message: XauHistory.Message) -> some View {
@@ -590,6 +596,7 @@ struct ChatBubbleStyle: ViewModifier {
     var editable = false
     var replyable = false
     var selection: ConversationReactions.Selection?
+    var export: ConversationExport?
 
     private var replyAction: (() -> Void)? {
         guard replyable, let rowID, let reply = actions?.reply else { return nil }
@@ -623,7 +630,7 @@ struct ChatBubbleStyle: ViewModifier {
                 }
                 .contextMenu {
                     XauMessageActions(outgoing: outgoing, unavailable: unavailable, reply: replyAction,
-                                      edit: editAction, information: information,
+                                      edit: editAction, information: information, export: export,
                                       selection: selection, react: actions?.react)
                 }
                 .accessibilityElement(children: .combine)
