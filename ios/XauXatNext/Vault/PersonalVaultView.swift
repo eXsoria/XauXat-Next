@@ -28,7 +28,7 @@ extension PersonalVault.Tint {
 
 @MainActor
 struct PersonalVaultView: View {
-    private enum Step: Equatable { case choose, app, unlock, create, confirm, edit, notes }
+    private enum Step: Equatable { case choose, app, unlock, create, confirm, edit, notes, clear }
     let request: VaultRequest
     @ObservedObject var profile: XauProfile
     @Environment(\.colorScheme) private var scheme
@@ -66,6 +66,7 @@ struct PersonalVaultView: View {
         case .confirm: return "Confirma o PIN do cofre"
         case .edit: return "Editar cofre"
         case .notes: return "Cofre"
+        case .clear: return "Limpar cofre"
         }
     }
 
@@ -76,6 +77,8 @@ struct PersonalVaultView: View {
                 if current {
                     if session != nil, step == .notes {
                         VaultTimeline(session: $session, profile: profile)
+                    } else if let session, step == .clear {
+                        clearConfirmation(session)
                     } else if step == .edit {
                         editor
                     } else {
@@ -101,6 +104,26 @@ struct PersonalVaultView: View {
         .onChange(of: phase) { if $0 != .active { close() } }
         .onChange(of: profile.slotID) { _ in close() }
         .onDisappear(perform: clear)
+    }
+
+    private func clearConfirmation(_ current: PersonalVault.Session) -> some View {
+        VStack(spacing: 18) {
+            Image(systemName: "trash").font(.largeTitle).foregroundStyle(palette.danger)
+            if current.document.notes.isEmpty {
+                Text("O cofre está vazio.").font(.headline)
+            } else {
+                Text("Apagar todo o conteúdo de «\(current.header.title)»?").font(.title2.bold())
+                Text("As notas e os ficheiros deste cofre serão apagados definitivamente. O cofre e o PIN serão mantidos.")
+                Button("Apagar conteúdo", role: .destructive, action: submit)
+                    .accessibilityIdentifier("vault.clear.confirm")
+            }
+            Button("Fechar", role: .cancel, action: close)
+            if let feedback { Text(verbatim: feedback).foregroundStyle(palette.danger) }
+            if working { ProgressView() }
+        }
+        .multilineTextAlignment(.center)
+        .disabled(working)
+        .padding(22)
     }
 
     private var challenge: some View {
@@ -270,6 +293,10 @@ struct PersonalVaultView: View {
             guard let session else { throw PersonalVault.Failure.stale }
             _ = try await store.rename(session, title: title, tint: tint)
             close()
+        case .clear:
+            guard let session, request.action == .clear else { throw PersonalVault.Failure.stale }
+            _ = try await store.mutate(session, .delete(session.document.notes))
+            close()
         default: break
         }
     }
@@ -285,6 +312,7 @@ struct PersonalVaultView: View {
             tint = result.header.tint
             step = .edit
         case .open: step = .notes
+        case .clear: step = .clear
         }
     }
 }

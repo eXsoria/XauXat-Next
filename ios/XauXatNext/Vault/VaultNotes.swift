@@ -7,10 +7,16 @@ enum PersonalVault {
         case free, plus
         static let current = Plan.plus
         func canCreate(existing: Int) -> Bool { existing == 0 || self == .plus }
+
+        func checkAddition(primary: Bool, accountFiles: Int, file: Bool) throws {
+            guard self == .free else { return }
+            guard primary else { throw Failure.readOnly }
+            if file && accountFiles >= 5 { throw Failure.quota }
+        }
     }
 
     enum Failure: Error, Equatable {
-        case stale, unavailable, invalid, samePIN, rejected(PINStatus)
+        case stale, unavailable, invalid, samePIN, rejected(PINStatus), quota, readOnly
 
         var message: String {
             switch self {
@@ -19,6 +25,8 @@ enum PersonalVault {
             case .invalid: return "Verifica o conteúdo e volta a tentar."
             case .samePIN: return "Escolhe um PIN diferente do atual e do PIN da aplicação."
             case .rejected(let status): return status.message ?? "PIN incorreto."
+            case .quota: return "O plano Free permite guardar até 5 ficheiros nos cofres pessoais."
+            case .readOnly: return "O plano Free permite adicionar conteúdo ao cofre principal."
             }
         }
     }
@@ -54,9 +62,22 @@ enum PersonalVault {
         let date: Date
         var text: String
         var edited = false
+        var attachment: Attachment?
 
         static func accepts(_ value: String) -> Bool {
             value.utf8.count <= 65_536 && !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
+    }
+
+    struct Attachment: Codable, Equatable, Sendable {
+        let name: String
+        let image: Bool
+        let size: Int
+
+        var valid: Bool {
+            (1...8_388_608).contains(size) && name.utf8.count <= 255 &&
+                !["", ".", ".."].contains(name.trimmingCharacters(in: .whitespacesAndNewlines)) &&
+                !name.contains(where: { "/\\:".contains($0) }) && name.rangeOfCharacter(from: .controlCharacters) == nil
         }
     }
 
@@ -69,17 +90,41 @@ enum PersonalVault {
         let vault: UUID
         private(set) var version = UUID()
         private(set) var notes: [Note] = []
+        // Optional for the original notes-only format. No keys in UI rows.
+        private(set) var fileKeys: [String: Data]?
 
         func matches(owner: UUID, id: UUID) -> Bool {
             owner == self.owner && vault == id &&
                 Set(notes.map(\.id)).count == notes.count &&
-                notes.allSatisfy { Note.accepts($0.text) && $0.date.timeIntervalSince1970.isFinite }
+                (fileKeys?.count ?? 0) == notes.filter({ $0.attachment != nil }).count &&
+                notes.allSatisfy { note in
+                    guard note.date.timeIntervalSince1970.isFinite else { return false }
+                    guard let file = note.attachment else { return Note.accepts(note.text) }
+                    return file.valid && fileKeys?[note.id.uuidString]?.count == 32 &&
+                        (note.text.isEmpty || Note.accepts(note.text))
+                }
+        }
+
+        mutating func attach(_ file: Attachment, caption: String, key: Data) throws -> Note {
+            guard file.valid, key.count == 32, caption.isEmpty || Note.accepts(caption) else { throw Failure.invalid }
+            let note = Note(id: UUID(), date: Date(), text: caption, attachment: file)
+            if fileKeys == nil { fileKeys = [:] }
+            fileKeys?[note.id.uuidString] = key
+            notes.append(note)
+            version = UUID()
+            return note
+        }
+
+        func key(for note: Note) throws -> Data {
+            guard note.attachment != nil, notes.contains(note), let key = fileKeys?[note.id.uuidString],
+                  key.count == 32 else { throw Failure.stale }
+            return key
         }
 
         mutating func apply(_ change: Mutation) throws {
             switch change {
             case let .save(expected, text):
-                guard Note.accepts(text) else { throw Failure.invalid }
+                guard Note.accepts(text) || (text.isEmpty && expected?.attachment != nil) else { throw Failure.invalid }
                 if let expected {
                     guard let index = notes.firstIndex(of: expected) else { throw Failure.stale }
                     notes[index].text = text
@@ -92,6 +137,8 @@ enum PersonalVault {
                 guard !ids.isEmpty, ids.count == targets.count,
                       notes.filter({ ids.contains($0.id) }) == targets else { throw Failure.stale }
                 notes.removeAll { ids.contains($0.id) }
+                for id in ids { fileKeys?[id.uuidString] = nil }
+                if fileKeys?.isEmpty == true { fileKeys = nil }
             }
             version = UUID()
         }
