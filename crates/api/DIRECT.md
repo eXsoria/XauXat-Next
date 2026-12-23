@@ -86,6 +86,10 @@ As linhas com `marked_deleted` mostram «Mensagem eliminada». Não usar uma cap
 
 ## Cancelar um convite
 
+Ao ler um convite completo, dois clientes podem guardar pedidos independentes antes de qualquer deles reservar a fila do destino. Só um pode completar a operação `SKEY`. Se o destino responder exatamente `ERR AUTH` à reserva do leitor, o motor verifica a autenticação, a fila e a correlação, confere que o mesmo pedido ainda está em `joining` e termina-o localmente. O primeiro `flush` devolve -10. Consultar `snapshot` para distinguir este resultado pela fase `invalidated`, sem confirmação a repetir e com `revocation_pending` a indicar que falta remover a própria fila de resposta. A fila do autor e o pedido da outra pessoa permanecem independentes.
+
+Uma recusa do intermediário, outra resposta de erro ou a perda da resposta à reserva deixam o pedido pendente. Ao retomar, o motor usa a mesma chave de remetente. Um erro de gravação local exige consultar de novo o estado. Esta transição automática só se aplica à reserva inicial do leitor. A aceitação do autor, as confirmações já entregues, o envio de mensagens e a eliminação de filas mantêm os seus próprios critérios.
+
 Depois de uma decisão do utilizador, chamar `cancel` e consultar o estado antes de libertar o lugar da conversa. Um contacto ativo recusa a operação. O cancelamento apaga o convite, a apresentação e a confirmação pendente. Um reinício não volta a ativá-los.
 
 Em `invalidated`, `revocation_pending: true` indica que ainda há uma remoção por confirmar. Usar `revoke` com a rota Tor disponível. A operação só utiliza a fila de receção do próprio convite. Após a confirmação, `revocation_pending` passa a `false` e a operação pode ser repetida sem tráfego. Uma falha de ligação ou recusa não prova que a fila foi eliminada, mesmo que o pedido anterior tenha chegado. Se o campo faltar, não presumir que o servidor confirmou a remoção.

@@ -94,6 +94,8 @@ Para repetir no Ubuntu 24.04 x86-64, executar o [workflow SMP](../../.github/wor
 
 O [ensaio de retoma](https://github.com/eXsoria/XauXat-Next/actions/runs/50914337052) repete o percurso com a mesma ordem de operadores em duas instalações novas. Fecha o destinatário antes de enviar e reabre os clientes entre o envio, a receção e o recibo. Confirma o histórico após nova abertura e verifica que não resta trabalho nas filas de saída. O processo de retoma usa armazenamento persistente da ABI num diretório temporário. A suspensão do iOS exige um ensaio adicional em dispositivos.
 
+Para [#13](https://github.com/eXsoria/XauXat-Next/issues/13), o mesmo workflow também submete concorrentemente dois pedidos com o mesmo convite completo e perfis distintos. Só um pode chegar à aceitação. Uma leitura posterior deve falhar tanto depois da aceitação como depois da recusa. O [ensaio de utilização única](../mobile/invitation_race.py) reabre as instalações de teste, valida a fotografia, a mensagem e o recibo e remove as filas de resposta recusadas. O teste da ABI [com servidor simulado](../mobile/DIRECT-LAB.md) sincroniza adicionalmente a chegada dos dois pedidos ao destino.
+
 ## Next com Tor e dois serviços onion
 
 Os dois ensaios `next-smp` e `next-onion` incluem um convite descartável. O criador cancela-o, reabre o estado e solicita a remoção da sua própria fila. Um segundo cliente tenta enviar a confirmação com a cópia anterior do convite. O teste exige recusa do destino e verifica também a remoção da fila de resposta. A prova de entrega entre dois perfis ativos corre em separado.

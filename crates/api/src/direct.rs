@@ -26,7 +26,7 @@ use std::{
 use xauxat_domain::invitation::{self, Invitation};
 use xauxat_transport::{
     Path, TorGate,
-    driver::{Inbox, Worker},
+    driver::{Inbox, SenderClaim, Worker},
     smp::queue::{Body, Deletion, Recipient, Sender},
 };
 use zeroize::Zeroizing;
@@ -594,7 +594,14 @@ impl Client {
             .relay_candidates(relays, &op.r)
             .map_err(network)?;
         if !dest.secured {
-            route.secure(&dest.keys).map_err(network)?;
+            if route.claim_sender(&dest.keys).map_err(network)? == SenderClaim::Denied {
+                // Only the reader with an unsent first confirmation can
+                // lose this invitation. Protect an already accepted peer.
+                if let Some((request, true)) = packet.as_ref() {
+                    self.disconnect_locked(Disconnect::CancelInvitation, Some(request))?;
+                }
+                return Err(REJECTED);
+            }
             dest.secured = true;
             self.db(|t| {
                 let mut latest = Credentials::load(t)?;
@@ -632,8 +639,20 @@ impl Client {
         // Wait for a pending confirm, SKEY, SEND or DEL. Revalidate the
         // selected checkpoint under the same lock as late incoming data.
         let _send = self.send.lock().map_err(|_| REOPEN)?;
+        self.disconnect_locked(action, None)
+    }
+
+    // Called with the send lock held. Re-read the phase and the pending
+    // request under the same lock as the receiver before discarding either.
+    fn disconnect_locked(&self, action: Disconnect, refused: Option<&[u8]>) -> Result<()> {
         self.with_selection(|t, tokens| {
             let phase = t.phase().map_err(store)?;
+            if let Some(packet) = refused
+                && (!matches!(phase, Phase::Joining { .. })
+                    || t.pending_confirmation().map_err(store)?.as_deref() != Some(packet))
+            {
+                return Err(REJECTED);
+            }
             // A poll can be waiting on SUB. Only lock the cache, before
             // committing, so a failed cache lock cannot hide a local success.
             let mut slot = self.inbox.lock().map_err(|_| REOPEN)?;
