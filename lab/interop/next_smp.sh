@@ -18,8 +18,16 @@ case "$#" in
     1) script=next_smp.py; duration=180 ;;
     3|4|5)
         test "$2" = --mixed
-        [[ "$3" == full || "$3" == short || "$3" == short-avatar || "$3" == next-invite || "$3" == next-invite-avatar || -n "$previous" ]]
-        reference=${4-7.0.2}
+        case "$3" in
+            full|short|short-avatar) reference=${4-7.0.2} ;;
+            upgrade-avatar) test -n "$previous"; reference=7.0.2 ;;
+            next-invite|next-invite-avatar|next-explicit-avatar)
+                # Only this pinned upstream CLI supports agent v8 invitations.
+                reference=${4-7.1.10}
+                test "$reference" = 7.1.10
+                ;;
+            *) exit 2 ;;
+        esac
         case "$reference" in
             7.0.2) digest=895fb14cfaa662d1c0947f2f871141fc89680fe3e70bff64c366cbe9e59aa4f0 ;;
             7.1.10) digest=bbfb8b691ecc2ccbe08fa262a70490634635816f1183aaa19ad44a8450e7b9ee ;;

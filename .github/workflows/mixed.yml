@@ -12,12 +12,18 @@ jobs:
       fail-fast: false
       matrix:
         reference: ['7.0.2', '7.1.10']
-        invitation: [short, full, next-invite, next-invite-avatar]
+        invitation: [short, full]
         include:
           - reference: '7.0.2'
             invitation: short-avatar
           - reference: '7.0.2'
             invitation: upgrade-avatar
+          - reference: '7.1.10'
+            invitation: next-invite
+          - reference: '7.1.10'
+            invitation: next-invite-avatar
+          - reference: '7.1.10'
+            invitation: next-explicit-avatar
     runs-on: ubuntu-24.04
     timeout-minutes: 18
     env:
