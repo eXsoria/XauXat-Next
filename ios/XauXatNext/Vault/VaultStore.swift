@@ -29,6 +29,13 @@ extension PersonalVault {
         fileprivate let key: SymmetricKey
         fileprivate let header: Header
     }
+
+    struct ClearAuthorization: Sendable {
+        fileprivate let proof: LockAuthorization
+        fileprivate let selection: UUID
+        fileprivate let version: UUID
+        var header: Header { proof.header }
+    }
 }
 
 /// Keep names and wrapped keys in the non-synchronising device Keychain.
@@ -249,6 +256,32 @@ actor VaultStore {
             }
         }
         return Session(scope: scope, key: key, header: header, document: document)
+    }
+
+    func authorizeClear(_ scope: Scope, selection: PersonalVault.Selection, header: Header,
+                        authority: XauProfile.VaultAuthority?, pin: String?) throws -> PersonalVault.ClearAuthorization {
+        guard selection.owner == scope.owner, selection.targets.contains(header),
+              try headers(scope) == selection.previous else { throw Failure.stale }
+        let proof = try authorizeLock(scope, header: header, authority: authority, pin: pin)
+        // Do not open a timeline or remove files while assembling consent.
+        let version = try notes(scope, id: header.id, key: proof.key).version
+        try scope.check()
+        return .init(proof: proof, selection: selection.id, version: version)
+    }
+
+    func clear(_ scope: Scope, selection: PersonalVault.Selection,
+               authorized: [PersonalVault.ClearAuthorization], at index: Int) throws {
+        guard scope.owner == selection.owner, authorized.indices.contains(index),
+              authorized.map(\.header) == selection.targets, authorized.allSatisfy({
+                  $0.selection == selection.id && $0.proof.scope.owner == scope.owner &&
+                  $0.proof.scope.view === scope.view && $0.proof.scope.account === scope.account
+              }), try headers(scope) == selection.previous else { throw Failure.stale }
+        let item = authorized[index]
+        let document = try notes(scope, id: item.header.id, key: item.proof.key)
+        guard document.version == item.version else { throw Failure.stale }
+        guard !document.notes.isEmpty else { return }
+        let session = Session(scope: scope, key: item.proof.key, header: item.header, document: document)
+        _ = try mutate(session, .delete(document.notes))
     }
 
     private func checked(_ session: Session) throws -> [Header] {

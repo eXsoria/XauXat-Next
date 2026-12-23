@@ -31,6 +31,8 @@ struct PersonalVaultView: View {
     private enum Step: Equatable { case choose, app, unlock, create, confirm, edit, notes, clear }
     let request: VaultRequest
     @ObservedObject var profile: XauProfile
+    let batch: PersonalVault.Selection?
+    let approved: (@MainActor (PersonalVault.ClearAuthorization) -> Void)?
     @Environment(\.colorScheme) private var scheme
     @Environment(\.scenePhase) private var phase
     @Environment(\.dismiss) private var dismiss
@@ -50,9 +52,12 @@ struct PersonalVaultView: View {
     @State private var updated = false
     @FocusState private var focused: Bool
 
-    init(request: VaultRequest, profile: XauProfile) {
+    init(request: VaultRequest, profile: XauProfile, batch: PersonalVault.Selection? = nil,
+         approved: (@MainActor (PersonalVault.ClearAuthorization) -> Void)? = nil) {
         self.request = request
         self.profile = profile
+        self.batch = batch
+        self.approved = approved
         if case .protection(.use(let target)) = request.action {
             _method = State(initialValue: target)
             _step = State(initialValue: request.header == nil ? .app : .unlock)
@@ -121,7 +126,9 @@ struct PersonalVaultView: View {
         .alert("Bloqueio do cofre atualizado", isPresented: $updated) { Button("OK") { close() } }
         .onChange(of: phase) { if $0 != .active { close() } }
         .onChange(of: profile.slotID) { _ in close() }
-        .onDisappear(perform: clear)
+        // The parent owns the one-shot scope until all selected vaults
+        // have been verified. Leaving the parent always revokes it.
+        .onDisappear { clear(revoke: batch == nil) }
     }
 
     private func clearConfirmation(_ current: PersonalVault.Session) -> some View {
@@ -149,6 +156,10 @@ struct PersonalVaultView: View {
             VStack(spacing: 20) {
                 Image(systemName: "lock.fill").font(.largeTitle).padding(.top, 30)
                 Text(prompt).font(.title2.bold())
+                if let batch, let header = request.header, let i = batch.targets.firstIndex(of: header) {
+                    Text("Limpar cofre \(i + 1) de \(batch.targets.count) · \(header.title)")
+                        .font(.subheadline).foregroundStyle(palette.muted)
+                }
                 if step == .choose {
                     XauXatSettingsCard(palette: palette) {
                         Button { method = .separate; step = .app } label: {
@@ -256,8 +267,8 @@ struct PersonalVaultView: View {
         .padding(22)
     }
 
-    private func clear() {
-        request.scope.view.revoke()
+    private func clear(revoke: Bool = true) {
+        if revoke { request.scope.view.revoke() }
         focused = false
         pin = ""
         first = ""
@@ -323,6 +334,14 @@ struct PersonalVaultView: View {
                 guard current else { return }
             } else { grant = nil }
             let separate = header.method == .separate ? pin : nil
+            if let batch {
+                guard request.action == .clear, let approved else { throw PersonalVault.Failure.stale }
+                let result = try await store.authorizeClear(scope, selection: batch, header: header,
+                                                           authority: grant, pin: separate)
+                guard current else { return }
+                approved(result)
+                return
+            }
             if case .protection(let change) = request.action {
                 let approved = try await store.authorizeLock(scope, header: header, authority: grant, pin: separate)
                 guard current else { return }

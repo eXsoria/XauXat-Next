@@ -88,6 +88,36 @@ enum PersonalVault {
         }
     }
 
+    /// Only personal vault headers can be part of a bulk clear. Equal
+    /// names are allowed. The identity and revision must match exactly.
+    struct Selection: Identifiable, Sendable {
+        let id = UUID()
+        let owner: UUID
+        let previous: [Header]
+        let targets: [Header]
+
+        init?(owner: UUID, headers: [Header], selected: Set<UUID>) {
+            guard !selected.isEmpty, headers.allSatisfy(\.valid),
+                  Set(headers.map(\.id)).count == headers.count else { return nil }
+            let targets = headers.filter { selected.contains($0.id) }
+            guard targets.count == selected.count else { return nil }
+            self.owner = owner
+            previous = headers
+            self.targets = targets
+        }
+
+        func current(owner: UUID?, headers: [Header]?, selected: Set<UUID>?, completed: Int) -> Bool {
+            guard owner == self.owner, headers == previous, targets.indices.contains(completed)
+            else { return false }
+            return selected == Set(targets.dropFirst(completed).map(\.id))
+        }
+
+        var warning: String {
+            let names = targets.map { "«\($0.title)»" }.joined(separator: "\n")
+            return "Todas as notas e os ficheiros destes cofres serão apagados definitivamente. Os cofres e os seus bloqueios mantêm-se. A limpeza começa depois de confirmares todos os PINs.\n\n" + names
+        }
+    }
+
     struct Note: Codable, Equatable, Identifiable, Sendable {
         let id: UUID
         let date: Date
