@@ -44,8 +44,8 @@ class Access(unittest.TestCase):
                 ops.write_text(json.dumps(valid | {"xftp": bad}))
                 with self.assertRaises(ValueError):
                     check(app, commit)
-            for name in ("local_owner", "group_root"):
-                for value in (None, True, "AAECAwQFBgcICQoLDA0ODw=="):
+            for name in ("local_owner", "group_root", "ntf"):
+                for value in (None, True, "AAECAwQFBgcICQoLDA0ODw==", entry(3)):
                     ops.write_text(json.dumps(valid | {name: value}))
                     with self.assertRaises(ValueError):
                         check(app, commit)
@@ -54,6 +54,16 @@ class Access(unittest.TestCase):
                 check(app, commit)
             ops.write_text(json.dumps(valid).ljust(65536 - 64))
             check(app, commit)
+            info = app / "Info.plist"
+            original_info = info.read_bytes()
+            info.write_bytes(plistlib.dumps(plistlib.loads(original_info) | {
+                "XauXatNotificationServerBase64": "synthetic"}))
+            ops.write_text(json.dumps(valid).ljust(65536 - 255))
+            with self.assertRaises(ValueError):
+                check(app, commit)
+            ops.write_text(json.dumps(valid).ljust(65536 - 256))
+            check(app, commit)
+            info.write_bytes(original_info)
             ops.write_text(json.dumps(valid))
             check(app, commit)
             for file, field, alternate in [

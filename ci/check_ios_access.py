@@ -8,6 +8,8 @@ import plistlib
 import re
 import sys
 
+PUSH_ADDRESS = "XauXatNotificationServerBase64"
+
 
 def require(condition):
     if not condition:
@@ -48,6 +50,12 @@ def check_alias(name):
                 for label in name.split(".")))
 
 
+def check_operator_fields(config):
+    # local_owner, group_root and ntf are injected by the app at runtime.
+    require(isinstance(config, dict))
+    require(set(config) in ({"enabled", "routers"}, {"enabled", "routers", "xftp"}))
+
+
 def check(app, commit):
     require(re.fullmatch("[0-9a-f]{40}", commit))
     info = plistlib.loads((app / "Info.plist").read_bytes())
@@ -58,10 +66,11 @@ def check(app, commit):
         "version": info["CFBundleShortVersionString"],
         "build": info["CFBundleVersion"],
     })
-    # Keep the 64 KiB native input limit after binding the local session.
-    config = read(app / "XauOperators.json", 65536 - 64)
-    require(isinstance(config, dict) and config["enabled"] is True)
-    require("local_owner" not in config and "group_root" not in config)
+    # Group sessions can also insert a bounded onion, pin and port.
+    reserve = 256 if PUSH_ADDRESS in info else 64
+    config = read(app / "XauOperators.json", 65536 - reserve)
+    check_operator_fields(config)
+    require(config["enabled"] is True)
     routers = config["routers"]
     require(isinstance(routers, list) and 2 <= len(routers) <= 64)
     files = config.get("xftp", [])

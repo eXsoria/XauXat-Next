@@ -116,6 +116,8 @@ class Preparation(unittest.TestCase):
             self.refused()
 
     def test_bad_operators(self):
+        self.external.write_text(json.dumps(self.config | {"ntf": entry(3)}))
+        self.refused()
         for extra in [dict(port=0), dict(pin=entry(1)["pin"]), dict(unexpected="extra")]:
             self.config["routers"][0] = dict(entry(2), **extra)
             self.external.write_text(json.dumps(self.config))

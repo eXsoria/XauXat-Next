@@ -10,11 +10,10 @@ import sys
 import tempfile
 
 sys.dont_write_bytecode = True
-from check_ios_access import check_alias, check_onion, check_pin, require
+from check_ios_access import PUSH_ADDRESS as ADDRESS, check_alias, check_onion, check_pin, require
 
 SERVER = "XAUXAT_NTF_SERVER"
 ENVIRONMENT = "XAUXAT_PUSH_ENVIRONMENT"
-ADDRESS = "XauXatNotificationServerBase64"
 PROVIDER = "XauPushEnvironment"
 PLIST = "XAU_PUSH_PLIST"
 RIGHTS = "XAU_PUSH_ENTITLEMENTS"
