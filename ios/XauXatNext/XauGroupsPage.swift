@@ -8,6 +8,16 @@ private struct GroupRequestRow: Identifiable {
     let identity: DirectIdentity
     let profileName: String?
     var id: String { offer.id }
+
+    func description(from contact: String) -> String {
+        if offer.hasExpired() { return "Convite expirado de \(contact)" }
+        let sender = "Convite de \(contact)"
+        return offer.expiresAt == nil ? sender : sender + " · " + GroupInvitation.detail(offer.expiresAt)
+    }
+
+    var validity: String {
+        offer.expiresAt == nil ? "" : " \(GroupInvitation.detail(offer.expiresAt))."
+    }
 }
 
 private func groupFailure(_ error: Error) -> String {
@@ -79,7 +89,7 @@ struct XauGroupsPage: View {
                             if let chat = source(row) {
                                 Button { prompt = row } label: {
                                     GroupLabel(name: row.offer.name ?? "Convite de grupo",
-                                               description: "Convite de \(chat.snapshot?.contactName ?? "contacto")",
+                                               description: row.description(from: chat.snapshot?.contactName ?? "contacto"),
                                                palette: palette, invite: true)
                                 }
                                 .disabled(groups.busy)
@@ -111,19 +121,23 @@ struct XauGroupsPage: View {
             get: { prompt != nil && prompt.flatMap { source($0) } != nil },
             set: { if !$0 { prompt = nil } }
         ), titleVisibility: .visible, presenting: prompt) { item in
-            if item.offer.available && item.profileName != nil {
+            if item.offer.mayJoin && item.profileName != nil {
                 Button(item.offer.approved ? "Retomar adesão" : "Entrar no grupo") { decide(item, join: true) }
             }
-            if !item.offer.approved {
-                Button("Recusar convite", role: .destructive) { decide(item, join: false) }
+            if item.offer.mayDecline {
+                Button(item.offer.hasExpired() ? "Descartar convite" : "Recusar convite", role: .destructive) {
+                    decide(item, join: false)
+                }
             }
             Button("Cancelar", role: .cancel) {}
         } message: { item in
-            if let name = item.profileName {
+            if item.offer.hasExpired() {
+                Text("Este convite expirou. Pede um novo convite para entrar no grupo.")
+            } else if let name = item.profileName {
                 if item.offer.role == "observer" {
-                    Text("Vais entrar em \(item.offer.name ?? "este grupo") como observador. Podes ler as mensagens. Os membros vão ver o teu nome «\(name)».")
+                    Text("Vais entrar em \(item.offer.name ?? "este grupo") como observador. Podes ler as mensagens. Os membros vão ver o teu nome «\(name)».\(item.validity)")
                 } else {
-                    Text("Ao entrares em \(item.offer.name ?? "este grupo"), os membros vão ver o teu nome «\(name)».")
+                    Text("Ao entrares em \(item.offer.name ?? "este grupo"), os membros vão ver o teu nome «\(name)».\(item.validity)")
                 }
             } else {
                 Text("Para entrares no grupo, define um nome de perfil válido com até 50 caracteres.")
@@ -249,10 +263,17 @@ struct XauGroupsPage: View {
         }
         guard owner == profile.slotID, owner == groups.owner, scene == .active, !Task.isCancelled else { return }
         requests = next
+        if let prompt, !next.contains(where: {
+            $0.contact == prompt.contact && $0.identity == prompt.identity && $0.offer == prompt.offer
+        }) { self.prompt = nil }
     }
 
     private func decide(_ row: GroupRequestRow, join: Bool) {
         guard let chat = source(row), let owner = profile.slotID else { return }
+        guard join ? row.offer.mayJoin : row.offer.mayDecline else {
+            issue = row.offer.hasExpired() ? "Este convite expirou." : "O convite mudou. Abre-o novamente."
+            return
+        }
         guard !join || row.profileName == profile.name.flatMap(GroupResponse.cleanName) else {
             issue = "O teu nome mudou. Abre o convite novamente."
             return
@@ -391,11 +412,11 @@ struct XauCreateGroup: View {
 
 struct XauInviteGroupMember: View {
     private struct Choice {
-        let account: UUID
         let subscription: UUID
         let identity: DirectIdentity
-        let role: GroupResponse.InviteRole
-        let retry: Bool
+        let invitation: GroupInvitation.Selection
+        var account: UUID { invitation.account }
+        var retry: Bool { invitation.pending != nil }
     }
 
     let id: String
@@ -407,6 +428,9 @@ struct XauInviteGroupMember: View {
     @State private var query = ""
     @State private var unavailable = false
     @State private var role: GroupResponse.InviteRole = .member
+    @State private var lifetime = XauInviteLifetime.never
+    @State private var custom = Date().addingTimeInterval(86_400)
+    @State private var originalOffer: GroupResponse.Member?
     @State private var confirmation: Choice?
     @Environment(\.scenePhase) private var scene
 
@@ -418,12 +442,15 @@ struct XauInviteGroupMember: View {
     }
 
     private func confirm(_ choice: Choice) {
+        guard GroupInvitation.valid(choice.invitation.expiresAt) else {
+            issue = "O prazo do convite terminou. Escolhe outra data."
+            return
+        }
         issue = nil
         Task {
             guard let chat = contact(for: choice) else { return }
             do {
-                try await groups.invite(chat, identity: choice.identity, to: id,
-                                        role: choice.role, retry: choice.retry, as: choice.account)
+                try await groups.invite(chat, identity: choice.identity, choice: choice.invitation)
                 if choice.account == profile.slotID { finish() }
             } catch {
                 if choice.account == profile.slotID { issue = groupFailure(error) }
@@ -433,7 +460,10 @@ struct XauInviteGroupMember: View {
 
     var body: some View {
         let owner = profile.slotID
-        let pending = groups.pendingInvite(in: id)
+        let currentOffer = groups.pendingMember(in: id)
+        let member = originalOffer ?? currentOffer
+        let expiredOrReplaced = originalOffer != nil && originalOffer != currentOffer
+        let pending = member.flatMap { GroupResponse.InviteRole(rawValue: $0.role) }
         let choice = pending ?? role
         let contacts = directory.sessions.filter { chat in
             guard let owner, chat.groupContact(for: owner) != nil else { return false }
@@ -458,13 +488,25 @@ struct XauInviteGroupMember: View {
                 else if role == .observer { Text("Um observador pode ler as mensagens do grupo, mas não pode escrever.") }
                 else if role == .owner { Text("A pessoa será também proprietária do grupo.") }
             }
+            expiry(member)
             Section {
                 if let owner {
                     ForEach(contacts, id: \.subscriptionID) { chat in
                         if let endpoint = chat.groupContact(for: owner), let snapshot = chat.snapshot {
                             Button {
-                                confirmation = Choice(account: owner, subscription: chat.subscriptionID,
-                                                      identity: endpoint.identity, role: choice, retry: pending != nil)
+                                let deadline = member == nil ? lifetime.deadline(custom: custom) : member?.inviteExpiresAt
+                                guard GroupInvitation.valid(deadline) else {
+                                    issue = "Escolhe uma data futura para o convite."
+                                    return
+                                }
+                                guard let invitation = groups.selectInvite(to: id, role: choice, expiresAt: deadline,
+                                                                           pending: member, account: owner) else {
+                                    issue = "O grupo ou o convite mudou. Volta a abrir a lista de membros."
+                                    return
+                                }
+                                issue = nil
+                                confirmation = Choice(subscription: chat.subscriptionID, identity: endpoint.identity,
+                                                      invitation: invitation)
                             } label: {
                                 HStack {
                                     Text(verbatim: snapshot.contactName)
@@ -473,7 +515,7 @@ struct XauInviteGroupMember: View {
                                     Image(systemName: "person.badge.plus")
                                 }
                             }
-                            .disabled(groups.busy || !groups.connected ||
+                            .disabled(groups.busy || !groups.connected || expiredOrReplaced ||
                                       (groups.room(id)?.mayInvite != true && pending == nil))
                         }
                     }
@@ -482,6 +524,7 @@ struct XauInviteGroupMember: View {
             } header: {
                 Text(pending != nil ? "Seleciona o contacto do convite anterior" : "Convidar membros")
             } footer: {
+                if expiredOrReplaced { Text("O convite mudou ou expirou. Fecha esta lista e volta a abrir para criar outro.") }
                 if !groups.connected { Button("A ligar ao Tor… Tentar novamente") { Task { await groups.retry() } } }
                 if groups.busy { ProgressView() }
                 if let issue { Text(verbatim: issue).foregroundStyle(.red) }
@@ -496,10 +539,15 @@ struct XauInviteGroupMember: View {
             Button("Cancelar", role: .cancel) {}
         } message: { item in
             if let chat = contact(for: item), let name = chat.snapshot?.contactName {
-                Text("Convidar \(name) (#\(chat.localNumber)) para \(groups.room(id)?.title ?? "este grupo") com o papel de \(item.role.title.lowercased())?")
+                Text("Convidar \(name) (#\(chat.localNumber)) para \(item.invitation.title) com o papel de \(item.invitation.role.title.lowercased())? \(GroupInvitation.detail(item.invitation.expiresAt)).")
             }
         }
         .onChange(of: scene) { if $0 != .active { confirmation = nil } }
+        .onAppear { if originalOffer == nil { originalOffer = currentOffer } }
+        .onChange(of: currentOffer) { offer in
+            if originalOffer == nil { originalOffer = offer }
+            if confirmation?.invitation.pending != offer { confirmation = nil }
+        }
         .navigationTitle("Adicionar membros")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -507,6 +555,34 @@ struct XauInviteGroupMember: View {
         }
         .xauUnavailable($unavailable)
         .privacySensitive()
+    }
+
+    private func expiry(_ pending: GroupResponse.Member?) -> some View {
+        Section {
+            if let pending {
+                Text(verbatim: GroupInvitation.detail(pending.inviteExpiresAt))
+            } else {
+                Picker("Expira", selection: $lifetime) {
+                    ForEach(XauInviteLifetime.allCases, id: \.self) { value in
+                        Text(verbatim: value.title).tag(value)
+                    }
+                }
+                .pickerStyle(.menu)
+                .accessibilityIdentifier("group.invite.expiry")
+                if lifetime == .custom {
+                    DatePicker("Data de validade", selection: $custom, in: Date()...,
+                               displayedComponents: [.date, .hourAndMinute])
+                        .accessibilityIdentifier("group.invite.customExpiry")
+                }
+            }
+        } header: {
+            Text("Validade do convite")
+        } footer: {
+            if pending != nil { Text("Retomar mantém o prazo original.") }
+            else if lifetime == .never { Text("O convite permanece válido até ser utilizado ou revogado.") }
+            else { Text("A adesão tem de ser concluída antes do fim do prazo.") }
+        }
+        .disabled(groups.busy)
     }
 }
 
@@ -1002,7 +1078,7 @@ private struct XauGroupConversation: View {
                     [session] in showFiles(.open(row), ticket: session)
                 }
                 .disabled(groups.busy || submitting)
-            } else if let text = row.normalText { Text(verbatim: text) }
+            } else if let text = row.normalText { XauMessageLinks(text: text) }
             else if row.codeText != nil {
                 XauCodeTextButton { [session] in showCodeText(ticket: session, row: row) }
             }

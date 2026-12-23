@@ -33,10 +33,10 @@ enum XauLegacyInvite {
 
     static func read(_ input: String, now: Date = Date()) throws -> Invitation {
         guard printable(input) else { throw Failure.invalid }
-        if input.hasPrefix("simplex:/invitation#/?") {
-            guard validLink(input) else { throw Failure.invalid }
+        if !input.contains("?xau_invite="), validLink(input) {
             return Invitation(link: input, expiresAt: nil)
         }
+        if input.hasPrefix("simplex:/contact#") { throw Failure.unsupported }
         if input.hasPrefix("https://xauxat.app/group-access?") { throw Failure.unsupported }
 
         let parts = input.components(separatedBy: "?xau_invite=")

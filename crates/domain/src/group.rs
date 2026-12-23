@@ -295,6 +295,19 @@ impl Group {
         }
     }
 
+    /// Cancel only the owner's unconfirmed direct reservation. Retain the
+    /// terminal identity so a stale confirmation can never address a new guest.
+    pub fn revoke_reservation(&mut self, peer: MemberId) -> Result<(), Denied> {
+        let host = self.author(Source::Local)?;
+        if !self.pending_invitation(peer)
+            || self.member(peer).and_then(|m| m.invited_by) != Some(host)
+        {
+            return Err(Denied::Inactive);
+        }
+        self.members.get_mut(&peer).ok_or(Denied::Inactive)?.status = Status::Removed;
+        Ok(())
+    }
+
     pub fn member(&self, id: MemberId) -> Option<Member> {
         self.members.get(&id).copied()
     }

@@ -11,6 +11,7 @@ struct XauGroupMemberInformation: View {
     @ObservedObject var profile: XauProfile
     @Environment(\.scenePhase) private var scene
     @State private var choice: GroupResponse.MemberChange?
+    @State private var revoking: GroupInvitation.Revocation?
     @State private var issue: String?
     @State private var submitting = false
     @State private var unavailable = false
@@ -55,8 +56,20 @@ struct XauGroupMemberInformation: View {
                         .accessibilityIdentifier("group.member.role")
                     }
                     if member.isCreator { Text("Criador do grupo").foregroundStyle(.secondary) }
+                    if member.phase == "offering" || member.inviteExpiresAt != nil {
+                        info("Validade do convite", GroupInvitation.detail(member.inviteExpiresAt))
+                    }
                 }
                 if let issue { Text(verbatim: issue).foregroundStyle(.secondary) }
+                if member.revocable && !group.departing {
+                    Section {
+                        Button(role: .destructive) {
+                            revoking = groups.revocation(for: member, in: room, account: account)
+                        } label: { Label("Revogar convite", systemImage: "xmark.circle") }
+                            .accessibilityIdentifier("group.member.revoke")
+                            .disabled(groups.busy || groups.failed || submitting)
+                    }
+                }
                 if member.removable {
                     Section {
                         Button(role: .destructive) { ask(.remove, member) } label: {
@@ -78,9 +91,31 @@ struct XauGroupMemberInformation: View {
         .privacySensitive()
         .xauUnavailable($unavailable)
         .alert(item: $choice, content: confirm)
-        .onChange(of: scene) { if $0 != .active { choice = nil; issue = nil } }
-        .onChange(of: profile.slotID) { _ in choice = nil; issue = nil }
-        .onChange(of: groups.selected) { _ in choice = nil; issue = nil }
+        .confirmationDialog("Revogar convite?", isPresented: Binding(
+            get: { revoking != nil && revoking?.member == current }, set: { if !$0 { revoking = nil } }
+        ), titleVisibility: .visible, presenting: revoking) { target in
+            Button("Revogar convite", role: .destructive) { revoke(target) }
+            Button("Cancelar", role: .cancel) {}
+        } message: { target in
+            Text("O convite de «\(target.member.displayName)» deixa de permitir a entrada neste grupo. Para convidar novamente, terás de enviar outro convite.")
+        }
+        .onChange(of: scene) { if $0 != .active { clear() } }
+        .onChange(of: profile.slotID) { _ in clear() }
+        .onChange(of: groups.selected) { _ in clear() }
+    }
+
+    private func clear() { choice = nil; revoking = nil; issue = nil }
+
+    private func revoke(_ target: GroupInvitation.Revocation) {
+        guard !submitting, current == target.member else { return }
+        submitting = true
+        issue = nil
+        Task { @MainActor in
+            defer { submitting = false }
+            guard target.member == current else { return }
+            do { try await groups.revoke(target) }
+            catch { issue = "Não foi possível revogar o convite. Confirma o estado do grupo." }
+        }
     }
 
     private func info(_ title: LocalizedStringKey, _ value: String) -> some View {

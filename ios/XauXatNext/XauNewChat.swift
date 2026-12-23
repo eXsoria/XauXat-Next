@@ -60,6 +60,7 @@ struct XauNewChat: View {
     @State private var unavailable = false
     @State private var help = false
     @State private var candidate: XauLegacyInvite.Invitation?
+    @State private var inbound: String?
     @State private var copyFailed = false
     @State private var issue: String?
     @State private var confirmation: InvitationCancellation?
@@ -69,12 +70,14 @@ struct XauNewChat: View {
             chat.stage == .ready && chat.connected && !chat.busy && !chat.incognitoIssue
     }
 
-    init(name: String, chat: PairedConversation, directory: XauConversations, scan: Bool, finishGroup: @escaping () -> Void) {
+    init(name: String, chat: PairedConversation, directory: XauConversations, scan: Bool,
+         invitation: String? = nil, finishGroup: @escaping () -> Void) {
         self.finishGroup = finishGroup
         self.name = name
         self.chat = chat
         self.directory = directory
         _section = State(initialValue: scan ? .scan : .menu)
+        _inbound = State(initialValue: invitation)
     }
 
     var body: some View {
@@ -173,6 +176,11 @@ struct XauNewChat: View {
         .navigationViewStyle(.stack)
         .tint(palette.ink)
         .interactiveDismissDisabled(chat.busy)
+        .onAppear {
+            guard let raw = inbound, chat.snapshot == nil else { return }
+            inbound = nil
+            candidate = checked(raw)
+        }
         .sheet(isPresented: $help) { XauInviteHelp() }
         .xauUnavailable($unavailable)
         .overlay { if scene != .active { palette.background.ignoresSafeArea() } }

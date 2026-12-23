@@ -27,6 +27,8 @@ struct Offer {
     business: Option<Box<RawValue>>,
     group_link_id: Option<Box<RawValue>>,
     group_size: Option<u32>,
+    #[serde(default, deserialize_with = "deadline")]
+    xauxat_expires_at: Option<u64>,
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -166,6 +168,7 @@ pub(crate) struct Description {
     stamp: profiles::Comparison,
     request: Zeroizing<String>,
     pub(crate) group_size: Option<u32>,
+    pub(crate) expires_at: Option<u64>,
 }
 
 // A retired operator can make the route unavailable, but the original
@@ -222,6 +225,9 @@ pub(crate) fn describe(
         }
     }
     let (rules, profile, stamp) = wire::group_profile(&invitation.group_profile)?;
+    if rules.shared_vault && invitation.xauxat_expires_at.is_some() {
+        return Err(Error::Unsupported.into());
+    }
     let profile = profile.ok_or(Failure::Invalid)?;
     Group::check_inviter(host_role, role, rules).map_err(Error::Denied)?;
     let request = Zeroizing::new(invitation.conn_request);
@@ -260,6 +266,7 @@ pub(crate) fn describe(
         stamp,
         request,
         group_size: invitation.group_size,
+        expires_at: invitation.xauxat_expires_at,
     })
 }
 
@@ -385,6 +392,9 @@ impl IncomingInvitation {
 
 impl Description {
     fn join(self, queue: LocalQueue, known: &[KnownRouter<'_>]) -> Result<State> {
+        if expired(self.expires_at) {
+            return Err(Failure::Stale);
+        }
         queue.require_managed()?;
         let d = self;
         let roster = Group::joining(d.ticket.local, d.role, d.host, d.host_role, d.rules)
