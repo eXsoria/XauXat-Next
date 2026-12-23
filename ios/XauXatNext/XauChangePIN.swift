@@ -5,6 +5,7 @@ import SwiftUI
 struct XauChangePIN: View {
     @ObservedObject var profile: XauProfile
     let owner: UUID
+    var alternate = false
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scene
     @Environment(\.colorScheme) private var scheme
@@ -12,6 +13,7 @@ struct XauChangePIN: View {
     @State private var step: Step = .current
     @State private var pin = ""
     @State private var chosen = ""
+    @State private var displayName = ""
     @State private var grant: UUID?
     @State private var warning: String?
     @State private var work: Task<Void, Never>?
@@ -30,9 +32,25 @@ struct XauChangePIN: View {
     }
 
     private var palette: XauXatPalette { XauXatPalette(scheme) }
+    private var title: String {
+        guard alternate else { return step.title }
+        switch step {
+        case .current: return "Confirma o PIN da aplicação"
+        case .create: return "Escolhe o PIN de disfarce"
+        case .confirm: return "Confirma o PIN de disfarce"
+        case .done: return "Perfil criado"
+        }
+    }
+
+    private var action: LocalizedStringKey {
+        guard step == .confirm else { return "Continuar" }
+        return alternate ? "Criar perfil" : "Alterar PIN"
+    }
+
     private var ready: Bool {
         profile.slotID == owner && scene == .active && !profile.pinStatus.blocked &&
-        work == nil && !profile.busy && pin.utf8.count == 6
+        work == nil && !profile.busy && pin.utf8.count == 6 &&
+        (!alternate || step == .current || PairedConversation.validName(displayName))
     }
 
     var body: some View {
@@ -48,9 +66,13 @@ struct XauChangePIN: View {
                 }
                 Image(systemName: step == .done ? "checkmark.circle" : "lock")
                     .font(.largeTitle).padding(.top, 22)
-                Text(verbatim: step.title).font(.title2.bold())
+                Text(verbatim: title).font(.title2.bold())
                 if step == .done {
-                    Text("Usa o novo PIN para abrir a aplicação e tudo o que protegeste com o PIN da aplicação.")
+                    if alternate {
+                        Text("Tranca a aplicação e introduz o PIN de disfarce para abrir o novo perfil. Usa o PIN habitual para regressar a este perfil.")
+                    } else {
+                        Text("Usa o novo PIN para abrir a aplicação e tudo o que protegeste com o PIN da aplicação.")
+                    }
                     XauXatPrimaryButton(label: "Concluído", enabled: true) { dismiss() }
                 } else {
                     fields
@@ -82,7 +104,28 @@ struct XauChangePIN: View {
     }
 
     @ViewBuilder private var fields: some View {
-        Text("Os PINs próprios de conversas e cofres mantêm-se.").foregroundStyle(palette.muted)
+        if alternate {
+            if step == .create {
+                TextField("Nome do novo perfil", text: $displayName)
+                    .disableAutocorrection(true)
+                    .textInputAutocapitalization(.never)
+                    .frame(minHeight: 44)
+                    .accessibilityIdentifier("appLock.alternate.name")
+                if !displayName.isEmpty, !PairedConversation.validName(displayName) {
+                    Text("Escolhe um nome válido para o perfil.").foregroundStyle(palette.danger)
+                }
+            } else if step == .confirm {
+                Text(verbatim: displayName).font(.headline)
+            }
+            Text("O novo perfil começa sem conversas, contactos ou cofres. O acesso à aplicação será sempre por PIN.")
+                .foregroundStyle(palette.muted)
+            if step == .confirm {
+                Text("Guarda o novo PIN. Não é possível recuperar o acesso se o perderes.")
+                    .font(.footnote).foregroundStyle(palette.muted)
+            }
+        } else {
+            Text("Os PINs próprios de conversas e cofres mantêm-se.").foregroundStyle(palette.muted)
+        }
         if step == .confirm, profile.biometricsEnabled {
             Text("Confirma também com \(DeviceBiometrics.label) para manter o desbloqueio biométrico.")
                 .font(.footnote).foregroundStyle(palette.muted)
@@ -102,7 +145,7 @@ struct XauChangePIN: View {
         if work != nil {
             ProgressView()
         } else {
-            XauXatPrimaryButton(label: step == .confirm ? "Alterar PIN" : "Continuar", enabled: ready, action: submit)
+            XauXatPrimaryButton(label: action, enabled: ready, action: submit)
                 .accessibilityIdentifier("appLock.changePIN.submit")
         }
     }
@@ -147,7 +190,12 @@ struct XauChangePIN: View {
             focused = false
             work = Task {
                 defer { work = nil }
-                let failure = await profile.changePIN(candidate, grant: grant)
+                let failure: String?
+                if alternate {
+                    failure = await profile.createAlternate(name: displayName, pin: candidate, grant: grant)
+                } else {
+                    failure = await profile.changePIN(candidate, grant: grant)
+                }
                 profile.cancelPINChange(grant)
                 guard !Task.isCancelled, profile.slotID == owner else { return }
                 self.grant = nil
@@ -166,6 +214,7 @@ struct XauChangePIN: View {
         grant = nil
         pin = ""
         chosen = ""
+        displayName = ""
         warning = nil
         focused = false
     }
