@@ -19,6 +19,8 @@ final class XauHistory: NSObject {
         var editableUntil: Date?
         var previous: [String] = []
         var previousTruncated = false
+        var quote: ConversationQuote?
+        var createdAt: Date?
     }
 
     enum Failure: Error, Equatable {

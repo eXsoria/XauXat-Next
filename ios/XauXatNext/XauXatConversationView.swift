@@ -56,7 +56,8 @@ struct XauXatConversationView: View {
                                         closeSearch: clearSearch, unavailable: notImplemented)
                         .id(ObjectIdentifier(chat.bookmark))
                         .environment(\.messageActions, MessageActionSet(
-                            edit: chat.canBeginEditing ? editMessage : nil, information: showInformation
+                            reply: chat.canSelectMessage ? replyTo : nil,
+                            edit: chat.canSelectMessage ? editMessage : nil, information: showInformation
                         ))
                     composer
                 }
@@ -211,6 +212,12 @@ struct XauXatConversationView: View {
         .background(.regularMaterial)
     }
 
+    private func replyTo(_ id: XauHistory.Message.RowID) {
+        guard presented, live != nil, chat.beginReply(id) else { return }
+        if searching { clearSearch() }
+        composing = true
+    }
+
     private func editMessage(_ id: XauHistory.Message.RowID) {
         guard presented, live != nil, chat.beginEditing(id) else { return }
         if searching { clearSearch() }
@@ -225,6 +232,7 @@ struct XauXatConversationView: View {
 
     private var composer: some View {
         let session = chat.messageEdit?.session
+        let reply = chat.replySession
         let draft = Binding<String>(get: {
             guard live != nil, chat.messageEdit?.session == session else { return "" }
             return chat.messageEdit?.text ?? chat.draft
@@ -235,20 +243,23 @@ struct XauXatConversationView: View {
             else { chat.draft = value }
         })
         return XauConversationComposer(draft: draft, focus: $composing, canSend: chat.canSend,
-                                       submit: { submit(session: session) }, unavailable: notImplemented,
+                                       submit: { submit(session: session, reply: reply) }, unavailable: notImplemented,
                                        original: chat.messageEdit?.original,
-                                       cancelEdit: { if let session { chat.cancelEdit(session: session) } })
+                                       cancelEdit: { if let session { chat.cancelEdit(session: session) } },
+                                       reply: chat.replyPreview,
+                                       cancelReply: { if let reply { chat.cancelReply(session: reply) } })
             // Replace the editor as well as its binding. Undo and marked
             // text must not cross from an edit to the restored draft.
             .id(session)
-            .disabled(chat.messageEdit?.saving == true)
+            .disabled(chat.messageEdit?.saving == true || chat.savingReply)
     }
 
-    private func submit(session: UUID?) {
-        guard live != nil, chat.messageEdit?.session == session, chat.canSend else { return }
+    private func submit(session: UUID?, reply: UUID?) {
+        guard live != nil, chat.messageEdit?.session == session,
+              chat.replySession == reply, chat.canSend else { return }
         if searching { clearSearch() }
         if let session { chat.saveEdit(session: session) }
-        else { chat.enqueue() }
+        else { chat.enqueue(reply: reply) }
     }
 }
 
@@ -278,7 +289,7 @@ private struct ConversationHistory: View {
             ConversationTimeline(rows: rows, query: "", composing: composing,
                                  covered: !query.isEmpty, dismissKeyboard: dismissKeyboard,
                                  tail: reading ? chat.unreadTail : nil, bookmark: bookmark,
-                                 unread: chat.unreadCount, unavailable: unavailable)
+                                 unread: chat.unreadCount, openQuote: openQuote, unavailable: unavailable)
                 .id(navigation)
                 .onPreferenceChange(VisibleReadTail.self) { tail in
                     guard reading, let tail else { return }
@@ -290,7 +301,7 @@ private struct ConversationHistory: View {
             if !query.isEmpty {
                 ConversationTimeline(rows: rows, query: query, composing: composing,
                                      covered: false, dismissKeyboard: dismissKeyboard,
-                                     openResult: openResult, unavailable: unavailable)
+                                     openResult: openResult, openQuote: openQuote, unavailable: unavailable)
             }
         }
     }
@@ -299,6 +310,14 @@ private struct ConversationHistory: View {
         guard chat.bookmark === bookmark, chat.stage == .ready,
               let snapshot = chat.snapshot, snapshot.phase == .active,
               bookmark.openResult(id, in: snapshot.rows, query: query) else { return }
+        navigation = UUID()
+        closeSearch()
+    }
+
+    private func openQuote(_ source: XauHistory.Message.RowID, _ target: XauHistory.Message.RowID) {
+        guard chat.bookmark === bookmark, chat.stage == .ready,
+              let snapshot = chat.snapshot, snapshot.phase == .active,
+              bookmark.openQuote(from: source, target: target, in: snapshot.rows) else { return }
         navigation = UUID()
         closeSearch()
     }
@@ -314,6 +333,7 @@ private struct ConversationTimeline: View {
     let bookmark: ConversationBookmark?
     let unread: Int
     let openResult: ((XauHistory.Message.RowID) -> Void)?
+    let openQuote: (XauHistory.Message.RowID, XauHistory.Message.RowID) -> Void
     let unavailable: () -> Void
     @Namespace private var viewport
     @State private var window: ConversationWindow
@@ -324,6 +344,7 @@ private struct ConversationTimeline: View {
          dismissKeyboard: @escaping () -> Void, tail: ConversationReadMarker.Tail? = nil,
          bookmark: ConversationBookmark? = nil, unread: Int = 0,
          openResult: ((XauHistory.Message.RowID) -> Void)? = nil,
+         openQuote: @escaping (XauHistory.Message.RowID, XauHistory.Message.RowID) -> Void,
          unavailable: @escaping () -> Void) {
         self.tail = tail
         let matches = ConversationWindow.matches(rows, query: query)
@@ -335,6 +356,7 @@ private struct ConversationTimeline: View {
         self.bookmark = bookmark
         self.unread = unread
         self.openResult = openResult
+        self.openQuote = openQuote
         self.unavailable = unavailable
         let index = bookmark?.opening(in: matches, unread: unread)
         _opening = State(initialValue: index.map { matches[$0].rowID })
@@ -452,12 +474,8 @@ private struct ConversationTimeline: View {
     }
 
     @ViewBuilder private func row(_ message: XauHistory.Message, height: CGFloat) -> some View {
-        if let openResult {
+        if openResult != nil {
             bubble(message)
-                .onTapGesture { openResult(message.rowID) }
-                .accessibilityAddTraits(.isButton)
-                .accessibilityHint("Abrir mensagem na conversa")
-                .accessibilityAction { openResult(message.rowID) }
         } else {
             bubble(message)
                 .background(GeometryReader { proxy in
@@ -469,12 +487,37 @@ private struct ConversationTimeline: View {
     }
 
     private func bubble(_ message: XauHistory.Message) -> some View {
+        let id = message.rowID
+        return VStack(alignment: .leading, spacing: 5) {
+            if let quote = message.quote {
+                XauQuotedText(quote: quote, open: { openQuote(id, $0) })
+            }
+            if let openResult {
+                messageText(message)
+                    .contentShape(Rectangle())
+                    .onTapGesture { openResult(id) }
+                    .accessibilityAddTraits(.isButton)
+                    .accessibilityHint("Abrir mensagem na conversa")
+                    .accessibilityAction { openResult(id) }
+            } else {
+                messageText(message)
+            }
+        }
+        .modifier(ChatBubbleStyle(outgoing: id.outgoing, unavailable: unavailable, rowID: id,
+                                  editable: message.canEdit(), replyable: message.canReply))
+        .accessibilityIdentifier("message.bubble")
+    }
+
+    private func messageText(_ message: XauHistory.Message) -> some View {
         VStack(alignment: .trailing, spacing: 3) {
             Text(verbatim: message.displayText).fixedSize(horizontal: false, vertical: true)
-            if message.edited || message.state != .received {
+            if message.edited || message.createdAt != nil || message.state != .received {
                 HStack(spacing: 4) {
                     if message.edited {
                         Image(systemName: "pencil").accessibilityLabel("Editada")
+                    }
+                    if let created = message.createdAt {
+                        Text(created, style: .time).monospacedDigit()
                     }
                     if message.state != .received {
                         Text(verbatim: message.status)
@@ -483,9 +526,6 @@ private struct ConversationTimeline: View {
                 .font(.caption2).foregroundColor(.secondary)
             }
         }
-        .modifier(ChatBubbleStyle(outgoing: message.state != .received, unavailable: unavailable,
-                                  rowID: message.rowID, editable: message.canEdit()))
-        .accessibilityIdentifier("message.bubble")
     }
 }
 
@@ -525,6 +565,12 @@ struct ChatBubbleStyle: ViewModifier {
     let unavailable: () -> Void
     var rowID: XauHistory.Message.RowID?
     var editable = false
+    var replyable = false
+
+    private var replyAction: (() -> Void)? {
+        guard replyable, let rowID, let reply = actions?.reply else { return nil }
+        return { reply(rowID) }
+    }
 
     private var editAction: (() -> Void)? {
         guard editable, let rowID, let edit = actions?.edit else { return nil }
@@ -551,9 +597,10 @@ struct ChatBubbleStyle: ViewModifier {
                     .offset(x: outgoing ? 5 : -5)
             }
             .contextMenu {
-                XauMessageActions(outgoing: outgoing, unavailable: unavailable, edit: editAction,
-                                  information: information)
+                XauMessageActions(outgoing: outgoing, unavailable: unavailable, reply: replyAction,
+                                  edit: editAction, information: information)
             }
+            .modifier(XauReplyGesture(outgoing: outgoing, reply: replyAction))
             .padding(outgoing ? .leading : .trailing, 46)
             .frame(maxWidth: .infinity, alignment: outgoing ? .trailing : .leading)
             .accessibilityElement(children: .combine)

@@ -3,6 +3,7 @@ import SwiftUI
 
 struct MessageActionSet {
     typealias RowID = XauHistory.Message.RowID
+    let reply: ((RowID) -> Void)?
     let edit: ((RowID) -> Void)?
     let information: (RowID) -> Void
 }
@@ -43,6 +44,19 @@ struct XauMessageInfo: View {
                     List {
                         Section("Estado da mensagem") {
                             Text(verbatim: row.status)
+                            if let date = row.createdAt {
+                                HStack {
+                                    Text(date, style: .date)
+                                    Spacer()
+                                    Text(date, style: .time)
+                                }
+                                .foregroundColor(.secondary)
+                            }
+                        }
+                        if let quote = row.quote {
+                            Section("Mensagem citada") {
+                                XauQuotedText(quote: quote)
+                            }
                         }
                         Section("Histórico") {
                             version(row.displayText, label: "Atual")

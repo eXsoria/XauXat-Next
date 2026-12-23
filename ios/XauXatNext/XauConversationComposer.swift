@@ -10,6 +10,8 @@ struct XauConversationComposer: View {
     let unavailable: () -> Void
     var original: String?
     var cancelEdit: () -> Void = {}
+    var reply: String?
+    var cancelReply: () -> Void = {}
     @Environment(\.colorScheme) private var scheme
     @State private var attaching = false
 
@@ -19,15 +21,16 @@ struct XauConversationComposer: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            if let original {
+            if let context = original ?? reply {
                 HStack(spacing: 12) {
-                    Image(systemName: "pencil").foregroundColor(.secondary)
-                    Text(verbatim: original).lineLimit(3).frame(maxWidth: .infinity, alignment: .leading)
-                    Button(action: cancelEdit) {
+                    Image(systemName: original == nil ? "arrowshape.turn.up.left" : "pencil")
+                        .foregroundColor(.secondary)
+                    Text(verbatim: context).lineLimit(3).frame(maxWidth: .infinity, alignment: .leading)
+                    Button(action: original == nil ? cancelReply : cancelEdit) {
                         Image(systemName: "multiply").frame(width: 44, height: 44).contentShape(Rectangle())
                     }
-                    .accessibilityLabel("Cancelar edição")
-                    .accessibilityIdentifier("composer.cancelEdit")
+                    .accessibilityLabel(original == nil ? "Cancelar resposta" : "Cancelar edição")
+                    .accessibilityIdentifier(original == nil ? "composer.cancelReply" : "composer.cancelEdit")
                 }
                 .padding(.leading, 14)
                 .padding(.trailing, 4)

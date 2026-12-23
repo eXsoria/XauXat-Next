@@ -5,6 +5,7 @@ import SwiftUI
 struct XauMessageActions: View {
     let outgoing: Bool
     let unavailable: () -> Void
+    let reply: (() -> Void)?
     let edit: (() -> Void)?
     let information: () -> Void
 
@@ -12,7 +13,10 @@ struct XauMessageActions: View {
 
     var body: some View {
         reactions
-        Button(action: unavailable) { Label("Responder", systemImage: "arrowshape.turn.up.left") }
+        if let reply {
+            Button(action: reply) { Label("Responder", systemImage: "arrowshape.turn.up.left") }
+                .accessibilityIdentifier("message.reply")
+        }
         Button(action: unavailable) { Label("Partilhar", systemImage: "square.and.arrow.up") }
         Button(action: unavailable) { Label("Copiar", systemImage: "doc.on.doc") }
         if outgoing, let edit {
