@@ -50,15 +50,15 @@ fn byte(input: &mut &[u8]) -> Result<u8> {
 fn word(input: &mut &[u8]) -> Result<u16> {
     Ok(u16::from_be_bytes(take(input, 2)?.try_into().unwrap()))
 }
-fn short<'a>(input: &mut &'a [u8]) -> Result<&'a [u8]> {
+pub(crate) fn short<'a>(input: &mut &'a [u8]) -> Result<&'a [u8]> {
     let n = byte(input)?;
     take(input, n.into())
 }
-fn large<'a>(input: &mut &'a [u8]) -> Result<&'a [u8]> {
+pub(crate) fn large<'a>(input: &mut &'a [u8]) -> Result<&'a [u8]> {
     let n = word(input)?;
     take(input, n.into())
 }
-fn padded(data: &[u8], size: usize) -> Result<Vec<u8>> {
+pub(crate) fn padded(data: &[u8], size: usize) -> Result<Vec<u8>> {
     if data.len() > size - 2 {
         return Err(Error::TooLarge);
     }
@@ -68,7 +68,7 @@ fn padded(data: &[u8], size: usize) -> Result<Vec<u8>> {
     buf.resize(size, b'#');
     Ok(buf)
 }
-fn unpad(mut data: &[u8], size: usize) -> Result<&[u8]> {
+pub(crate) fn unpad(mut data: &[u8], size: usize) -> Result<&[u8]> {
     if data.len() != size {
         return Err(Error::InvalidBlock);
     }
@@ -78,12 +78,12 @@ fn unpad(mut data: &[u8], size: usize) -> Result<&[u8]> {
     }
     Ok(body)
 }
-fn put_short(out: &mut Vec<u8>, s: &[u8]) -> Result<()> {
+pub(crate) fn put_short(out: &mut Vec<u8>, s: &[u8]) -> Result<()> {
     out.push(u8::try_from(s.len()).map_err(|_| Error::TooLarge)?);
     out.extend(s);
     Ok(())
 }
-fn put_basic_auth(out: &mut Vec<u8>, password: Option<&[u8]>) -> Result<()> {
+pub(crate) fn put_basic_auth(out: &mut Vec<u8>, password: Option<&[u8]>) -> Result<()> {
     let Some(password) = password else {
         out.push(b'0');
         return Ok(());

@@ -60,7 +60,6 @@ COMMON = """TestingTorNetwork 1
 PathsNeededToBuildCircuits 0.67
 TestingDirAuthVoteGuard *
 TestingDirAuthVoteHSDir *
-TestingDirAuthVoteExit *
 TestingMinExitFlagThreshold 0
 V3AuthNIntervalsValid 2
 Address 127.0.0.1
@@ -72,7 +71,7 @@ Log notice stdout
 AUTH = """AuthoritativeDirectory 1
 V3AuthoritativeDirectory 1
 ContactInfo local@test.invalid
-AssumeReachable 1
+AuthDirTestReachability 1
 TestingV3AuthInitialVotingInterval 20
 TestingV3AuthInitialVoteDelay 4
 TestingV3AuthInitialDistDelay 4
@@ -80,6 +79,53 @@ V3AuthVotingInterval 20
 V3AuthVoteDelay 4
 V3AuthDistDelay 4
 """
+
+
+def relay_settings(index):
+    # Publish every disposable relay from the start. Otherwise the five
+    # non-authorities need a working self-test circuit to publish their
+    # descriptors, when only the three authorities may be in the directory.
+    # The authorities still check each ORPort before voting Running.
+    return (f"ORPort {17000 + index}\nDirPort {18000 + index}\n"
+            "AssumeReachable 1\nSocksPort 0\nExitRelay 0\nExitPolicy reject *:*\n"
+            + (AUTH if index < 3 else ""))
+
+
+def directory_counts(directory):
+    # Tor atomically writes cached-consensus after validating the signed
+    # directory. Never use a draft vote or log any router entry.
+    try:
+        consensus = (directory / "cached-consensus").read_bytes()
+    except FileNotFoundError:
+        return 0, 0
+    running = stable = 0
+    for line in consensus.splitlines():
+        if not line.startswith(b"s "):
+            continue
+        flags = set(line.split()[1:])
+        if b"Exit" in flags:
+            raise RuntimeError("Unexpected exit in the isolated Tor network")
+        if {b"Running", b"Valid", b"Fast", b"Guard", b"HSDir"} <= flags:
+            running += 1
+            stable += int(b"Stable" in flags)
+    return running, stable
+
+
+def wait_for_directory(relays, deadline):
+    # Do not let the first clients sample an authorities-only consensus.
+    # Require capacity for at least three additional relays and a stable
+    # internal path. This is a startup condition, never a success criterion.
+    while True:
+        for relay in relays:
+            relay.check()
+        counts = [directory_counts(relay.directory) for relay in relays[:3]]
+        if any(usable >= 6 and stable >= 3 for usable, stable in counts):
+            print("OK isolated Tor directory with non-authority relays", counts)
+            return
+        if time.monotonic() >= deadline:
+            print("Tor directory counts (usable, stable)", counts)
+            raise TimeoutError
+        time.sleep(2)
 
 
 class Node:
@@ -153,6 +199,10 @@ def exercise_group(root, executable):
     )
     run = subprocess.run([executable], cwd=root, stdin=subprocess.DEVNULL,
                          stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=330)
+    check_markers(run, steps)
+
+
+def check_markers(run, steps):
     lines = run.stdout.splitlines()
     for i, (marker, description) in enumerate(steps):
         if lines[i:i + 1] != [marker]:
@@ -161,6 +211,99 @@ def exercise_group(root, executable):
         print("OK group", description)
     if run.returncode or len(lines) != len(steps):
         raise RuntimeError
+
+
+SENTINEL = "Depois do convite"
+
+
+def paired_step(root, executable, devices, phase, steps):
+    # Only the two disposable profiles created by this run. No CLI inputs,
+    # credentials in arguments, environment variables or temporary key files.
+    require_isolated()
+    if len(devices) != 2 or phase not in (b"I", b"J"):
+        raise RuntimeError
+    inputs = []
+    for i, device in enumerate(devices):
+        path, key, scope, _ = device.args
+        if (device.handle is not None or path != str(root / f"device{i}").encode()
+                or len(key) != 32 or len(scope) != 48):
+            raise RuntimeError
+        inputs.extend((key, scope))
+    run = subprocess.run([executable], cwd=root, input=phase + b"".join(inputs),
+                         stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=170)
+    check_markers(run, steps)
+
+
+def paired_exchange(root, a, b):
+    # The invitation was already sealed and both senders secured in the
+    # preceding exchange. Fail the local publication after the destination
+    # OK. Require B to receive the invitation before allowing A's retry.
+    require_isolated()
+    a.open()
+    blocked = root / "device0" / "pending"
+    blocked.mkdir()
+    try:
+        a.call("flush", expect=-5)
+    finally:
+        blocked.rmdir()
+        a.close()
+    b.open()
+    for _ in range(6):
+        b.call("poll")
+        if b.call("flush") == 1:
+            break
+    else:
+        raise RuntimeError
+    assert b.call("flush") == 0
+    b.close()
+    print("OK group direct receipt sent before retry")
+
+    # A has not polled its receipt. A second flush must resend the same
+    # queued frame. The next text forces the receiver past that duplicate.
+    a.open()
+    assert a.call("flush") == 1
+    assert a.call("flush") == 0
+    a.call("enqueue", text=SENTINEL)
+    assert a.call("flush") == 1
+    a.close()
+    b.open()
+    for _ in range(8):
+        b.call("poll")
+        rows = b.rows()
+        if len(rows) == 3 and rows[-1] == (SENTINEL, 0):
+            break
+    else:
+        raise RuntimeError
+    b.close()
+    b.open()
+    # Exactly one further receipt, for the later text only.
+    assert b.call("flush") == 1
+    assert b.call("flush") == 0
+    b.close()
+    a.open()
+    for _ in range(8):
+        a.call("poll")
+        rows = a.rows()
+        if len(rows) == 3 and rows[-1] == (SENTINEL, 6):
+            break
+    else:
+        raise RuntimeError
+    assert a.call("flush") == 0
+    a.close()
+    print("OK group direct retry followed by one acknowledged text")
+
+
+def exercise_paired(root, executable, devices):
+    paired_step(root, executable, devices, b"I", (
+        (b"reserved", "invitation recovered on the original direct outbox"),
+    ))
+    paired_exchange(root, *devices)
+    paired_step(root, executable, devices, b"J", (
+        (b"delivered", "one invitation and its exact direct receipt before consent"),
+        (b"approved", "explicit approval and hybrid request recovered after restart"),
+        (b"admitted", "two verified members and roles without a seeded roster"),
+        (b"messaged", "profile, authors, two texts, queue acceptances and separate histories"),
+    ))
 
 
 def wait_for_bootstrap(nodes, participants, deadline):
@@ -215,18 +358,17 @@ def network(root, library, run_reference, *, group, relay_count):
     print("Creating three private directory authorities")
     authorities = "\n".join(authority(root, i) for i in range(3))
     with ExitStack() as stack:
-        relays = []
-        for i in range(relay_count):
-            settings = (f"ORPort {17000 + i}\nDirPort {18000 + i}\n"
-                        "SocksPort 0\nExitRelay 0\nExitPolicy reject *:*\n")
-            relays.append(Node(stack, root, authorities, f"r{i}", settings + (AUTH if i < 3 else "")))
+        relays = [Node(stack, root, authorities, f"r{i}", relay_settings(i))
+                  for i in range(relay_count)]
+        # Directory voting, client bootstrap and onion reachability share the
+        # original budget. A directory timeout must not trigger a retry.
+        deadline = time.monotonic() + 330
+        wait_for_directory(relays, deadline)
         ports = (15223, 25223)
         services = [Client(stack, root, authorities, i, p) for i, p in enumerate(ports)]
         clients = [Client(stack, root, authorities, i + 2) for i in range(2)]
         nodes = relays + services + clients
         # Onion descriptor publication can span multiple directory votes.
-        # Leave time for the direct exchange and the optional group run.
-        deadline = time.monotonic() + 330
         wait_for_bootstrap(nodes, services + clients, deadline)
         if group:
             # Keep the original network startup. Join the additional client
@@ -274,6 +416,7 @@ def network(root, library, run_reference, *, group, relay_count):
                 device.close()
             assert [c.server_address for c in clients] == [("127.0.0.1", p) for p in (19052, 19053, 19054)]
             exercise_group(root, group)
+            exercise_paired(root, group, devices)
         for node in nodes:
             node.check()
         print("OK isolated Next / Tor / SMP exchange")

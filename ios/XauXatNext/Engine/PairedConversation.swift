@@ -252,6 +252,7 @@ final class PairedConversation: NSObject, ObservableObject {
     private var currentIdentity: DirectIdentity?
     private var aliasPermit: ContactAlias.Permit?
     private var verificationPermit: ContactAlias.Permit?
+    private var forwardPermit: ProfilePermit?
     private var archive = ConversationArchive()
 
     var isArchived: Bool {
@@ -268,6 +269,7 @@ final class PairedConversation: NSObject, ObservableObject {
         if value.hides(number: localNumber, identity: currentIdentity) {
             aliasPermit?.revoke()
             verificationPermit?.revoke()
+            forwardPermit?.revoke()
         }
         objectWillChange.send()
         archive = value
@@ -355,6 +357,7 @@ final class PairedConversation: NSObject, ObservableObject {
     // another tab, sheet, shortcut or future navigation to the same contact.
     func closeMessages(for route: UUID) {
         cancelTimedReads(for: route)
+        forwardPermit?.revoke()
         guard protection.route == route else { return }
         verificationPermit?.revoke()
         if busy && input.saving {
@@ -490,6 +493,76 @@ final class PairedConversation: NSObject, ObservableObject {
     func exportText(_ selection: ConversationExport, in session: ConversationBookmark) -> String? {
         guard erasing == nil, let snapshot = messages(in: session) else { return nil }
         return selection.text(in: snapshot.rows)
+    }
+
+    func forwardCandidate(owner: UUID) -> PairedSnapshot? {
+        guard account == owner, lockScope?.owner == owner, profileSource?.slotID == owner,
+              !isConversationLocked, !isArchived, let view = messages(in: bookmark),
+              view.phase == .active, !view.chatDeleted, view.confirmationPending == false else { return nil }
+        return view
+    }
+
+    // Recheck both authorized sessions on the main actor immediately before
+    // handing off to the destination's local lane. Preserve both drafts.
+    func forward(_ selection: ConversationExport, in session: ConversationBookmark,
+                 to destination: PairedConversation, session target: ConversationBookmark) async {
+        guard !Task.isCancelled, let owner = account, bookmark === session,
+              let view = forwardCandidate(owner: owner) else { return }
+        guard destination.bookmark === target, destination.profileSource === profileSource,
+              destination.forwardCandidate(owner: owner) != nil,
+              canSelectMessage, destination.canSelectMessage,
+              let origin = engine, let recipient = destination.engine,
+              let request = selection.forward(in: view.rows) else {
+            notice = "A mensagem ou o destino mudou. Escolhe novamente."
+            return
+        }
+        let permit = ProfilePermit()
+        forwardPermit = permit
+        destination.forwardPermit = permit
+        busy = true
+        destination.busy = true
+        defer {
+            if engine === origin, forwardPermit === permit {
+                forwardPermit = nil
+                busy = false
+            }
+            if destination.engine === recipient, destination.forwardPermit === permit {
+                destination.forwardPermit = nil
+                destination.busy = false
+            }
+        }
+        do {
+            try await withTaskCancellationHandler(operation: {
+                try await destination.local.run {
+                    try permit.check()
+                    try recipient.forward(request, from: origin)
+                }
+            }, onCancel: { permit.revoke() })
+        } catch is CancellationError {
+            return
+        } catch {
+            let issue: String
+            switch error as? PairedFailure {
+            case .invalid: issue = "Verifica o tamanho da mensagem e se ainda está disponível."
+            case .full: issue = "A fila está cheia. Tenta novamente mais tarde."
+            case .closed, .refused, .unavailable: issue = "Não foi possível guardar a mensagem no destino."
+            default:
+                if destination.engine === recipient { destination.fail(.uncertain) }
+                issue = "Verifica a conversa de destino antes de voltar a reencaminhar."
+            }
+            if engine === origin, bookmark === session { notice = issue }
+            return
+        }
+        // Zero confirms a local commit. The worker will send over Tor after
+        // reconnection. Never repeat the operation after a superseded read.
+        if destination.engine === recipient, destination.foreground {
+            destination.requestFlush = true
+            do { try await destination.refresh(recipient) }
+            catch { if destination.engine === recipient { destination.fail(.uncertain) } }
+        }
+        if engine === origin, bookmark === session, foreground {
+            notice = "Mensagem guardada para envio."
+        }
     }
 
     func react(_ change: ConversationReactions.Change, in session: ConversationBookmark) async {
@@ -870,6 +943,8 @@ final class PairedConversation: NSObject, ObservableObject {
         aliasPermit = nil
         verificationPermit?.revoke()
         verificationPermit = nil
+        forwardPermit?.revoke()
+        forwardPermit = nil
         stopWorkers()
         attemptedRevocation = false
         profileNeedsSync = true

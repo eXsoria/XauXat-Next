@@ -59,7 +59,44 @@ O `msgId` recebido fica reservado ao convite desse contacto mesmo após recusa o
 
 A [API de baixo nível](src/chat/group/durable/admission/incoming.rs) com `XGI1` e `XGD1` continua a servir o ensaio de uma fronteira de entrega já autenticada. O agente direto guarda o pedido no próprio contacto e não cria uma segunda cópia pendente em `XGI1`.
 
-Os [testes de dois contactos](src/chat/group/durable/peers/network/tests/invitations/direct.rs) usam emparelhamento, fila, recibo, consentimento e sessões híbridas do Next, com entrega local dos pacotes. Cobrem falhas entre os dois ficheiros, bloqueio, recusa e mensagens de grupo nos dois sentidos. Os [testes de receção](src/contact/durable/groups/tests.rs) exercitam versões e perfis incompatíveis, repetição, capacidade e mensagens seguintes. O ensaio de três perfis em loopback continua a usar uma lista inicial já conhecida. Falta a prova do convite por Tor e SMP, o catálogo e a gestão de filas pela aplicação, a ponte móvel, o cancelamento e reemissão após recusa e as apresentações a terceiros.
+Os [testes de dois contactos](src/chat/group/durable/peers/network/tests/invitations/direct.rs) usam emparelhamento, fila, recibo, consentimento e sessões híbridas do Next, com entrega local dos pacotes. Cobrem falhas entre os dois ficheiros, bloqueio, recusa e mensagens de grupo nos dois sentidos. Os [testes de receção](src/contact/durable/groups/tests.rs) exercitam versões e perfis incompatíveis, repetição, capacidade e mensagens seguintes. O ensaio de três perfis em loopback continua a usar uma lista inicial já conhecida. O [ensaio de dois contactos](../../lab/interop/README.md#primeiro-convite-por-uma-conversa-direta) exige o envio e a repetição do convite por Tor e SMP e verifica o recibo, o consentimento e o texto do grupo. A confirmação depende do resultado no laboratório Linux isolado. Faltam a integração com a aplicação, o cancelamento e reemissão após recusa e as apresentações a terceiros.
+
+## Catálogo de grupos na ABI v3
+
+Usar [o ciclo de vida da ABI](DIRECT.md) com uma pasta privada fora das cópias de segurança, uma chave de 32 bytes e um âmbito de 48 bytes próprios para o catálogo de cada conta. Na configuração validada de `xau_v3_new`, acrescentar `"group_root":true` apenas no catálogo e `local_owner` com os 16 bytes do UUID da conta ativa em Base64 padrão nos dois tipos de sessão. O catálogo autentica esta associação também ao reabrir o ficheiro. As sessões diretas antigas sem esse campo exigem um catálogo sem o campo e os mesmos 32 bytes de ambiente e perfil. Os dois diretórios têm de confiar nos mesmos operadores. Há oito lugares para contactos e oito para catálogos. Usar um catálogo estável por conta, com o seu próprio `xau_v3_route`, e fechar tudo ao trancar.
+
+Enviar os pedidos UTF-8 abaixo em `xau_v3_call`. Os comandos devolvem 0 em caso de sucesso. As leituras devolvem o número de bytes. Se não couberem, o buffer fica intacto e a aplicação pode repetir a leitura com mais espaço. Os valores abreviados `G` e `T` representam Base64 padrão com preenchimento. Gerar `G` localmente com 16 bytes aleatórios para a criação. `T` é um token aleatório de 32 bytes válido apenas no contacto aberto. O valor numérico de `contact` é o handle desse contacto.
+
+| Sessão | Pedido de exemplo | Resultado |
+|---|---|---|
+| Catálogo | `{"op":"group_init"}` | 0 só na criação explícita da pasta nova. Nunca recriar se a leitura de um catálogo existente falhar. |
+| Catálogo | `{"op":"group_create","id":"G","name":"Sala"}` | 0 após guardar o grupo com o proprietário. |
+| Catálogo | `{"op":"group_list"}` | `{"groups":[{"id":"G","name":"Sala","role":"owner","phase":"ready","member_count":1,"can_post":false,"can_invite":true}]}` |
+| Catálogo | `{"op":"group_invite","id":"G","contact":123,"role":"member"}` | 0 após guardar o convite na fila da conversa direta. Continuar o envio normal com `flush` no contacto. |
+| Contacto | `{"op":"group_invitations"}` | `{"invitations":[{"token":"T","available":true,"approved":false,"name":"Sala","role":"member"}]}` |
+| Contacto | `{"op":"group_decline","token":"T"}` | 0 após descartar o pedido localmente antes de qualquer aprovação. |
+| Catálogo | `{"op":"group_join","contact":123,"token":"T"}` | 0 após aprovação explícita e gravação da sessão de adesão. Atualizar a lista de grupos para obter o novo identificador. |
+
+O [catálogo cifrado](src/direct/groups/catalogue.rs) guarda até 64 grupos. Cada reserva precede a criação do ficheiro do grupo. Após interrupção, o catálogo autentica e conclui a reserva que já tem ficheiro ou liberta o lugar se ainda não o tiver. Um grupo anteriormente confirmado e agora inacessível aparece como `unavailable` sem nome, papel ou contagem. Os restantes estados são `ready`, `offering`, `joining`, `confirming`, `connected`, `rejected`, `recovery` e `closed`.
+
+O [motor](src/direct/groups.rs) só cria filas com a rota Tor validada. Se o convite ficar em `offering` após falha local, repetir com o mesmo contacto e papel recupera o mesmo evento. Após uma falha de adesão, reler os grupos e os pedidos. Um pedido com `approved` verdadeiro pode ser retomado com o token atual. Se o grupo já foi gravado, o motor termina o registo no contacto sem obter outra fila. Um pedido com `available` falso não tem nome nem papel disponíveis. A utilização da ABI requer confirmar o acesso ao contacto e ao perfil na interface antes de cada operação.
+
+Os [testes da ponte](src/direct/abi/tests/groups.rs) cobrem duas conversas diretas emparelhadas, falhas de disco, recusas, tentativas entre contas e recuperação após fecho. Usam destinatários SMP sintéticos para a criação bem sucedida e verificam a recusa da ABI sem Tor. Esta etapa tem apenas o primeiro convite individual. A criação de uma fila no servidor seguida de uma interrupção antes da gravação local pode deixar uma fila sem referência. Faltam o acompanhamento dessa limpeza, as apresentações aos restantes membros, os códigos, as quotas por plano e os testes iOS.
+
+### Adesão e texto com a ABI v3
+
+Continuar o envio e a receção no catálogo enquanto o perfil estiver desbloqueado. A ligação do grupo é independente do contacto que entregou o convite. Usar cada chamada de rede fora da thread principal. Emitir `group_flush` após o pedido de adesão, cada alteração recebida e cada publicação, até devolver 0. Manter um `group_poll` por grupo com ligação e atualizar a vista no fim de cada operação. Revalidar a rota após mudar de rede e repetir com espera progressiva em caso de falha. Rever `phase` antes de retomar. Um grupo `ready` só tem o proprietário e ainda não recebe mensagens.
+
+| Pedido de exemplo no catálogo | Resultado |
+|---|---|
+| `{"op":"group_flush","id":"G"}` | 1 se enviou um pacote confirmado pelo servidor do destinatário. 0 se não havia nada a fazer. O primeiro perfil e o texto são eventos distintos. |
+| `{"op":"group_poll","id":"G"}` | 0 após um bloco, incluindo uma resposta sem novas mensagens. Uma segunda espera no mesmo grupo devolve -3. |
+| `{"op":"group_post","id":"G","text":"Olá","name":"Ana"}` | 0 após guardar o texto e a escolha do perfil localmente. O campo opcional `image` recebe a imagem explicitamente selecionada para esta adesão. Omitir ou passar nulo para publicar sem fotografia. |
+| `{"op":"group_snapshot","id":"G"}` | Os campos de um registo de `group_list` e `rows`. Exemplo de uma linha em fila, `{"id":"L","author":"A","outgoing":true,"text":"Olá","name":"Ana","state":"queued","created_ms":1000,"broker_ms":null,"edited":false,"deleted":false}`. |
+
+O nome pode estar ausente. As referências de autor e linha são opacas e locais ao grupo. Uma linha marcada devolve o texto vazio. O campo `state` de uma mensagem própria pode ser `queued`, `sending`, `accepted`, `uncertain` ou `cancelled`. A aceitação pelo servidor não comprova leitura. Nas mensagens recebidas é nulo. Os tempos locais e do servidor estão em milissegundos desde a época Unix.
+
+Esta versão da [ponte](src/direct/groups/messaging.rs) permite enviar em grupos de dois membros com a ligação híbrida verificada. A receção revê a identidade e grava o pacote antes do ACK, sem manter o ficheiro aberto durante a espera. O [cenário `exercise_group_abi`](../../lab/mobile/test_direct.py) usa duas sessões da ABI pública com SOCKS e operadores SMP simulados em loopback. Verifica a adesão com os contactos já fechados, envio durante SUB, perda de rota, reabertura, nova entrega após perda de ACK e os nomes e textos nos dois sentidos. A prova de rede Tor com o protocolo de grupos e a integração iOS são verificações separadas.
 
 ## Integração no agente
 

@@ -3,6 +3,7 @@
 
 mod cleanup;
 mod lab;
+mod paired;
 mod publication;
 
 use lab::Profile;
@@ -48,17 +49,25 @@ struct Device {
     inboxes: BTreeMap<MemberId, MemberInbox>,
 }
 
+fn validated_gate(socks: u16) -> Arc<Mutex<TorGate>> {
+    let mut gate = TorGate::default();
+    gate.path_changed(Path::OtherOnline);
+    let token = gate.begin_validation().unwrap();
+    gate.finish_validation(token, Some(socks)).unwrap();
+    Arc::new(Mutex::new(gate))
+}
+
 impl Device {
     fn open(profile: &Profile) -> Self {
-        let mut gate = TorGate::default();
-        gate.path_changed(Path::OtherOnline);
-        let token = gate.begin_validation().unwrap();
-        gate.finish_validation(token, Some(profile.socks)).unwrap();
-        let gate = Arc::new(Mutex::new(gate));
+        Self::attach(profile.id, profile.relay, profile.socks, profile.open())
+    }
+
+    fn attach(id: MemberId, relay: usize, socks: u16, thread: Thread) -> Self {
+        let gate = validated_gate(socks);
         Self {
-            id: profile.id,
-            relay: profile.relay,
-            thread: profile.open(),
+            id,
+            relay,
+            thread,
             worker: Worker::new(gate.clone()),
             gate,
             inboxes: BTreeMap::new(),
@@ -308,6 +317,9 @@ fn main() {
         }),
     };
     let root = std::env::current_dir().unwrap();
+    if paired::run(&root, &lab) {
+        return;
+    }
     exercise(&lab, &std::array::from_fn(|i| Profile::create(&root, i)));
     cleanup::exercise(&root, &lab);
 }

@@ -1,0 +1,189 @@
+//! Direct XFTP file messages. Only the authenticated session can supply the
+//! conversation and author. These are plaintext chat bodies, never SMP commands.
+//! A complete description is not authority to fetch anything. Obtain a fresh
+//! plan under the current local XFTP policy before each transfer or resume.
+mod description;
+mod wire;
+
+use super::{MessageId, TextError, fresh_id};
+use crate::delivery::files::Scope;
+use std::collections::BTreeSet;
+pub use xauxat_domain::invitation::{KnownRouter, Router};
+use zeroize::Zeroizing;
+
+pub use description::{Chunk, Description, Plan, Redirect, Replica};
+pub use wire::Packet;
+
+const MAX_FILE: u64 = 5 * 1024 * 1024 * 1024;
+const MAX_DESCRIPTION: usize = 1024 * 1024;
+const MAX_PARTS: u16 = 1024;
+const MAX_PART: usize = 14_000;
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Error {
+    Invalid,
+    Unsupported,
+    TooLarge,
+    WrongTransfer,
+    OutOfOrder,
+    Incomplete,
+    Cancelled,
+    UnknownOperator,
+    Unavailable,
+}
+
+type Result<T> = std::result::Result<T, Error>;
+
+impl From<TextError> for Error {
+    fn from(error: TextError) -> Self {
+        match error {
+            TextError::Unsupported => Self::Unsupported,
+            TextError::TooLarge => Self::TooLarge,
+            TextError::RandomUnavailable => Self::Unavailable,
+            _ => Self::Invalid,
+        }
+    }
+}
+
+/// Display metadata only. Never use a peer's name as a filesystem path.
+pub struct Offer {
+    pub id: MessageId,
+    pub name: String,
+    pub size: u64,
+    pub caption: String,
+}
+
+impl Offer {
+    pub fn compose(name: &str, size: u64, caption: &str) -> Result<Self> {
+        let offer = Self {
+            id: fresh_id()?,
+            name: name.to_owned(),
+            size,
+            caption: caption.to_owned(),
+        };
+        offer.invitation()?;
+        Ok(offer)
+    }
+
+    fn validate(&self) -> Result<()> {
+        if self.size == 0
+            || self.name.len() > 255
+            || matches!(self.name.trim(), "" | "." | "..")
+            || self.name.contains(['/', '\\', ':'])
+            || self.name.chars().any(char::is_control)
+        {
+            return Err(Error::Invalid);
+        }
+        if self.size > MAX_FILE || self.caption.len() > super::MAX_BODY {
+            return Err(Error::TooLarge);
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum State {
+    Waiting,
+    Assembled,
+    Cancelled,
+}
+
+/// Replay committed, authenticated messages in order to rebuild this state.
+/// The caller commits both the message and the replay record before ACK.
+pub struct Incoming {
+    scope: Scope,
+    offer: Offer,
+    events: BTreeSet<[u8; 16]>,
+    state: State,
+    text: Zeroizing<String>,
+    last: u16,
+}
+
+impl Incoming {
+    pub fn open_authenticated(scope: Scope, body: &[u8]) -> Result<Self> {
+        let (offer, first) = wire::open(body)?;
+        if first.number != 0 {
+            return Err(Error::OutOfOrder);
+        }
+        let mut incoming = Self {
+            scope,
+            offer,
+            events: BTreeSet::new(),
+            state: State::Waiting,
+            text: Zeroizing::default(),
+            last: 0,
+        };
+        incoming.append(first)?;
+        Ok(incoming)
+    }
+
+    pub fn offer(&self) -> &Offer {
+        &self.offer
+    }
+
+    pub fn state(&self) -> State {
+        self.state
+    }
+
+    pub fn apply_authenticated(&mut self, scope: &Scope, body: &[u8]) -> Result<State> {
+        if self.scope.environment != scope.environment
+            || self.scope.profile != scope.profile
+            || self.scope.conversation != scope.conversation
+        {
+            return Err(Error::WrongTransfer);
+        }
+        if self.state == State::Cancelled {
+            return Err(Error::Cancelled);
+        }
+        let (event, target, part) = wire::update(body)?;
+        if target != self.offer.id || event == target {
+            return Err(Error::WrongTransfer);
+        }
+        if self.events.contains(&event.0) {
+            return Err(Error::OutOfOrder);
+        }
+        if let Some(part) = part {
+            if self.state != State::Waiting || part.number != self.last + 1 {
+                return Err(Error::OutOfOrder);
+            }
+            self.append(part)?;
+        } else {
+            self.text = Zeroizing::default();
+            self.state = State::Cancelled;
+        }
+        self.events.insert(event.0);
+        Ok(self.state)
+    }
+
+    fn append(&mut self, part: wire::Part) -> Result<()> {
+        // This YAML subset is ASCII. The peer's character and our byte
+        // ceilings are therefore identical, including across fragment cuts.
+        if !part.text.is_ascii() || (part.text.is_empty() && (part.number != 0 || part.complete)) {
+            return Err(Error::Invalid);
+        }
+        if part.number > MAX_PARTS
+            || part.text.len() > MAX_PART
+            || self.text.len() + part.text.len() > MAX_DESCRIPTION
+            || (!part.complete
+                && (part.number == MAX_PARTS
+                    || self.text.len() + part.text.len() == MAX_DESCRIPTION))
+        {
+            return Err(Error::TooLarge);
+        }
+        self.text.push_str(&part.text);
+        self.last = part.number;
+        if part.complete {
+            self.state = State::Assembled;
+        }
+        Ok(())
+    }
+
+    /// The directory is local, enabled for XFTP and never taken from a message.
+    pub fn plan(&self, directory: &[KnownRouter<'_>]) -> Result<Plan> {
+        match self.state {
+            State::Waiting => Err(Error::Incomplete),
+            State::Cancelled => Err(Error::Cancelled),
+            State::Assembled => Plan::parse(&self.text, self.offer.size, directory),
+        }
+    }
+}

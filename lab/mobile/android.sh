@@ -52,13 +52,22 @@ adb install "$RUNNER_TEMP/ui.apk"
 adb shell input keyevent KEYCODE_WAKEUP
 adb shell wm dismiss-keyguard
 wait_state() {
-  local state
+  local state expected
   for _ in {1..45}; do
     state=$(adb exec-out run-as lab.nextm0 cat files/state 2>/dev/null || true)
-    if [[ "$state" == "$1" ]]; then return 0; fi
+    for expected in "$@"; do
+      if [[ "$state" == "$expected" ]]; then
+        echo "Session UI reached $expected"
+        return 0
+      fi
+    done
     sleep 1
   done
-  echo "Session UI did not reach $1" >&2
+  case "$state" in
+    ready|paused|resumed|recreated) ;;
+    *) state=unavailable ;;
+  esac
+  echo "Session UI did not reach $* (last state $state)" >&2
   return 1
 }
 adb shell am start -W -n lab.nextm0/.ProbeActivity
@@ -66,5 +75,12 @@ wait_state ready
 adb shell input keyevent KEYCODE_HOME
 wait_state paused
 adb shell am start -W -n lab.nextm0/.ProbeActivity
-wait_state resumed
+# HOME can leave the task stopped or cause an Activity relaunch.
+wait_state resumed recreated
+adb shell input keyevent KEYCODE_HOME
+wait_state paused
+# FLAG_ACTIVITY_NEW_TASK | FLAG_ACTIVITY_CLEAR_TASK. Require a different
+# instance, still in the process that closed and rejected the old handle.
+adb shell am start -W -f 0x10008000 -n lab.nextm0/.ProbeActivity
+wait_state recreated
 echo "kotlin-session-ui-ok"

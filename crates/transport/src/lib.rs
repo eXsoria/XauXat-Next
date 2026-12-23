@@ -12,6 +12,8 @@ mod socks;
 #[cfg(feature = "smp-tls")]
 pub mod tls;
 mod tunnel;
+#[cfg(feature = "smp-tls")]
+pub mod xftp;
 pub use tunnel::{Dial, DialResult, Tunnel};
 
 use std::io::{self, Read, Write};

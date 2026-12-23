@@ -26,6 +26,13 @@ struct Preview {
 }
 
 impl GroupInvitation {
+    // Local comparison only. The ABI publishes a short-lived random token
+    // for the active handle rather than this stable event digest.
+    #[cfg(feature = "direct")]
+    pub(crate) fn selection(&self) -> [u8; 32] {
+        self.selection
+    }
+
     /// A removed router or an unsupported directory disables joining, but
     /// does not stop the caller from declining an undecided invitation.
     pub fn group(&self) -> Option<&Profile> {

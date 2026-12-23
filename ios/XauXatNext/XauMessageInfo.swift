@@ -4,6 +4,7 @@ import SwiftUI
 struct MessageActionSet {
     typealias RowID = XauHistory.Message.RowID
     let reply: ((RowID) -> Void)?
+    let forward: ((ConversationExport) -> Void)?
     let edit: ((RowID) -> Void)?
     let information: (RowID) -> Void
     let react: ((ConversationReactions.Change) -> Void)?
@@ -51,6 +52,9 @@ struct XauMessageInfo: View {
                     List {
                         Section("Estado da mensagem") {
                             Text(verbatim: row.status)
+                            if row.forwarded {
+                                Label("Reencaminhada", systemImage: "arrowshape.turn.up.forward")
+                            }
                             if let date = row.createdAt {
                                 HStack {
                                     Text(date, style: .date)

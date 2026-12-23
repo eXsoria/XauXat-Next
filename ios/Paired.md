@@ -130,6 +130,14 @@ Premir uma mensagem e escolher **Partilhar** ou **Copiar**. Em **Informação**,
 
 Para validar P04 e P05 (#18 e #19), usar apenas dados de teste. Copiar uma mensagem recebida e outra enviada, incluindo emoji, espaços, uma edição e uma citação. Conferir os bytes de cada seleção e a expiração. Abrir **Partilhar**, cancelar e repetir com a mensagem alterada ou a aplicação trancada antes da leitura. Confirmar que não aparecem opções de exportação em conteúdo protegido. Os testes de [seleção](HistoryTests/ConversationExportTests.swift) e [partilha](HistoryTests/MessageShareTests.swift) abrangem estas verificações sem escrever na área de transferência do aparelho nem enviar texto a terceiros. Confirmar a apresentação e a expiração em iPhone.
 
+## Reencaminhar texto individual
+
+Manter premida uma mensagem recebida ou aceite pelo servidor, escolher **Reencaminhar**, pesquisar a conversa e confirmar o texto e o destino antes de tocar em **Enviar**. É possível escolher a mesma conversa. A lista inclui apenas ligações ativas e confirmadas da mesma conta. Conversas arquivadas, trancadas, bloqueadas ou apagadas ficam fora desta ação.
+
+A confirmação usa um ecrã separado para conservar os dois rascunhos. Uma edição ou eliminação da mensagem durante a seleção invalida o pedido. O aviso de gravação refere-se à fila local. Verificar a entrega na conversa de destino, onde a cópia tem a indicação **Reencaminhada**. Ao copiar uma resposta, só segue o corpo atual da mensagem. Ficam de fora temporárias, conteúdo protegido, versões anteriores, seleção múltipla, grupos e anexos.
+
+Os testes de [seleção](HistoryTests/ConversationExportTests.swift) e [leitura](HistoryTests/ConversationReplyTests.swift) cobrem a direção, o texto exato, as versões e a marca sem permissão de edição. A validação visual em aparelhos e a verificação de entrega com a 0.0.1 continuam pendentes.
+
 ## Eliminar uma mensagem neste iPhone
 
 Manter a mensagem premida, escolher **Apagar** e confirmar **Eliminar para mim**. A ação local funciona sem rede e só atua na conversa e na versão escolhidas. Quando a mensagem ainda está na fila e o envio não começou, a eliminação impede o envio. Se já chegou à outra pessoa, esta mantém a sua cópia. A opção local fica indisponível durante um envio por confirmar, uma edição pendente ou uma reação pendente.

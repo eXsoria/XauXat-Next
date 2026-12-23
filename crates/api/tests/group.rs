@@ -345,6 +345,21 @@ fn idless_announcement_retains_the_original_decision_per_author() {
 }
 
 #[test]
+fn direct_forward_marker_is_not_a_group_relay_or_an_editable_post() {
+    let (_, mut reader, _) = setup();
+    let params = json!({"content":{"type":"text","text":"copy"},"forward":true});
+    let body = event(2, "x.msg.new", params);
+    assert_eq!(
+        reader.receive_authenticated(peer(3), &body, &[]).err(),
+        Some(Error::Unsupported)
+    );
+    assert!(
+        matches!(reader.receive_authenticated(peer(3), &post(2, "next"), &[]),
+                 Ok(Received::Post { text, .. }) if text == "next")
+    );
+}
+
+#[test]
 fn temporary_text_and_edits_are_never_imported_as_permanent_group_posts() {
     let (_, mut reader, _) = setup();
     for (id, seconds) in [(20, 0), (21, 60)] {

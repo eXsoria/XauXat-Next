@@ -6,7 +6,7 @@ static NEXT: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(1 
 fn guard(f: impl FnOnce() -> Result<i64> + std::panic::UnwindSafe) -> i64 {
     catch_unwind(f).unwrap_or(Err(REOPEN)).unwrap_or_else(|e| e)
 }
-fn client(handle: i64) -> Result<Arc<Client>> {
+pub(super) fn client(handle: i64) -> Result<Arc<Client>> {
     CLIENTS
         .lock()
         .map_err(|_| CLOSED)?
@@ -52,6 +52,8 @@ pub unsafe extern "C" fn xau_v3_new(
         let directory = operators(unsafe { read(config, config_len, 65536)? })?;
         let candidate = Client {
             folder,
+            group_root: directory.group_root,
+            group_inboxes: Mutex::default(),
             key,
             scope,
             local_owner: directory.local_owner,
@@ -72,7 +74,13 @@ pub unsafe extern "C" fn xau_v3_new(
             }
             return Err(FULL);
         }
-        if map.len() >= 8 {
+        // A group catalogue never consumes a direct conversation slot.
+        if map
+            .values()
+            .filter(|c| c.group_root == candidate.group_root)
+            .count()
+            >= 8
+        {
             return Err(FULL);
         }
         let handle = NEXT
@@ -153,6 +161,12 @@ struct AliasRequest {
     alias: String,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GroupDecline {
+    token: String,
+}
+
 // Keep disappearing messages a distinct operation, including on earlier
 // engines. Never accept a duration as an ignored field on a normal send.
 #[derive(Deserialize)]
@@ -168,6 +182,52 @@ struct Reply {
     direction: Direction,
     expected: String,
     text: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Forward {
+    source: String,
+    id: String,
+    direction: Direction,
+    expected: String,
+}
+
+impl Forward {
+    fn enqueue(self, handle: i64, destination: &Client) -> Result<()> {
+        let id = target_id(self.id)?;
+        let outgoing = matches!(self.direction, Direction::Sent);
+        let source = self.source.parse::<i64>().map_err(|_| INVALID)?;
+        if source <= 0 || self.source != source.to_string() {
+            return Err(INVALID);
+        }
+        if source == handle {
+            return destination.db(|dest| {
+                dest.forward(None, id, outgoing, &self.expected)
+                    .map(|_| ())
+                    .map_err(store)
+            });
+        }
+        let origin = client(source)?;
+        if !origin.same_owner(destination) {
+            return Err(REJECTED);
+        }
+        // Never hold the registry mutex over disk access. Always take
+        // both client locks and both file writers in ascending handle order,
+        // including a simultaneous forward in the opposite direction.
+        let enqueue = |from: &mut Thread, dest: &mut Thread| {
+            origin.live()?;
+            destination.live()?;
+            dest.forward(Some(from), id, outgoing, &self.expected)
+                .map(|_| ())
+                .map_err(store)
+        };
+        if source < handle {
+            origin.db(|from| destination.db(|dest| enqueue(from, dest)))
+        } else {
+            destination.db(|dest| origin.db(|from| enqueue(from, dest)))
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -231,6 +291,10 @@ impl Profile {
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "lowercase")]
 enum Operation {
+    #[serde(rename = "group_invitations")]
+    GroupInvitations(LocalQueue),
+    #[serde(rename = "group_decline")]
+    GroupDecline(GroupDecline),
     Invite,
     #[serde(rename = "security_code")]
     SecurityCode(LocalQueue),
@@ -263,6 +327,7 @@ enum Operation {
     #[serde(rename = "open_timed")]
     OpenTimed(OpenTimed),
     Reply(Reply),
+    Forward(Forward),
     Edit(Edit),
     Erase {
         id: String,
@@ -308,10 +373,26 @@ pub unsafe extern "C" fn xau_v3_call(
 ) -> i64 {
     guard(|| {
         let c = client(handle)?;
-        let op = serde_json::from_slice(unsafe { read(input, input_len, 131072)? })
-            .map_err(|_| INVALID)?;
+        let bytes = unsafe { read(input, input_len, 131072)? };
         c.live()?;
+        let view = |bytes: Secret| {
+            c.live()?;
+            if capacity >= bytes.len() {
+                if output.is_null() || output.addr().checked_add(bytes.len()).is_none() {
+                    return Err(INVALID);
+                }
+                unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), output, bytes.len()) };
+            }
+            Ok(bytes.len() as i64)
+        };
+        if c.group_root {
+            let (status, payload) = c.call_group(bytes)?;
+            return payload.map_or(Ok(status), view);
+        }
+        let op = serde_json::from_slice(bytes).map_err(|_| INVALID)?;
         match op {
+            Operation::GroupInvitations(_) => return view(c.group_invitations()?),
+            Operation::GroupDecline(request) => c.decline_group(&request.token)?,
             Operation::Invite => c.create(None)?,
             Operation::Verify(request) => {
                 c.db(|t| t.set_verified(&request.code, true).map_err(store))?
@@ -372,6 +453,7 @@ pub unsafe extern "C" fn xau_v3_call(
                         .map_err(store)
                 })?;
             }
+            Operation::Forward(request) => request.enqueue(handle, &c)?,
             Operation::Cancel(_) => c.disconnect(Disconnect::CancelInvitation)?,
             Operation::Block(_) => c.disconnect(Disconnect::BlockContact)?,
             Operation::Revoke(_) => c.revoke()?,

@@ -24,6 +24,7 @@ final class XauHistory: NSObject {
         var previous: [String] = []
         var previousTruncated = false
         var quote: ConversationQuote?
+        var forwarded = false
         var createdAt: Date?
         var reactions = ConversationReactions()
         var markedDeleted = false

@@ -126,6 +126,10 @@ impl State {
 }
 
 impl Thread {
+    pub(crate) fn valid_owned_name(name: &str) -> bool {
+        profiles::display_name_valid(name) && name.chars().count() <= 50
+    }
+
     /// Create a new named ordinary group with the 370 default policy. Save
     /// the returned local id with the group scope for subsequent reopens.
     pub fn create_owned_group(
@@ -134,21 +138,26 @@ impl Thread {
         cipher: HistoryCipher,
         name: &str,
     ) -> Result<(Self, MemberId)> {
-        if !profiles::display_name_valid(name) || name.chars().count() > 50 {
+        let local = MemberId(fresh_id().map_err(Error::from)?.0);
+        let thread = Self::create_reserved_group(path, scope, cipher, name, local)?;
+        Ok((thread, local))
+    }
+
+    // The mobile catalogue must commit this freshly generated member ID
+    // before creating the file whose authenticated context includes it.
+    pub(crate) fn create_reserved_group(
+        path: &Path,
+        scope: Scope,
+        cipher: HistoryCipher,
+        name: &str,
+        local: MemberId,
+    ) -> Result<Self> {
+        if !Self::valid_owned_name(name) {
             return Err(Failure::Invalid);
         }
-        let local = MemberId(fresh_id().map_err(Error::from)?.0);
         let roster = Group::create(local, Rules::default());
         let raw = Zeroizing::new(group_profile(name).to_string());
-        let thread = Self::create_for_profile_updates(
-            path,
-            scope,
-            cipher,
-            roster,
-            Some(raw.as_bytes()),
-            [],
-        )?;
-        Ok((thread, local))
+        Self::create_for_profile_updates(path, scope, cipher, roster, Some(raw.as_bytes()), [])
     }
 
     fn check_contact(&self, direct: &Scope) -> Result<()> {
