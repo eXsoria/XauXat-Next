@@ -341,10 +341,20 @@ final class PairedConversationTests: XCTestCase {
         let primary = try await legacy.resolve()
         let restored = try await slots[0].resolve()
         XCTAssertEqual(primary, restored)
+        _ = try await slots[7].resolve()
+        let last = try await slots[63].resolve()
+        let scope = HistoryScope(environment: last.environment, profile: last.profile,
+                                 conversation: last.conversation, paired: true)
+        let directory = try scope.prepareDirectory(creating: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        // Even a directory without a matching key belongs to recovery.
+        // New addresses without a directory are still available on demand.
+        let known = await XauContactSlots.positions(profile: id)
+        XCTAssertEqual(known, [63])
         var identities = Set<DirectIdentity>()
         for (index, slot) in slots.enumerated() {
             let exists = try await slot.hasStoredIdentity()
-            XCTAssertEqual(exists, index == 0)
+            XCTAssertEqual(exists, [0, 7, 63].contains(index))
             let identity = try await slot.resolve()
             XCTAssertTrue(identities.insert(identity).inserted)
             let reopened = try await XauContactSlots.slot(profile: id, position: index).resolve()
