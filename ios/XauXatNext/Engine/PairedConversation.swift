@@ -451,6 +451,37 @@ final class PairedConversation: NSObject, ObservableObject {
             return ConversationClear.changed
         }
         try await profile.verifyDeletionPIN(pin, owner: request.scope.owner)
+        return await commitDeletion(request, profile: profile)
+    }
+
+    func listRequest(contacts: Bool) -> ConversationClear? {
+        guard !isConversationLocked, let snapshot, snapshot.phase.hasHistory,
+              contacts ? snapshot.phase == .active : !snapshot.chatDeleted else { return nil }
+        return clearRequest(in: bookmark, purpose: contacts || snapshot.phase == .blocked ? .contact : .chat)
+    }
+
+    static func deleteSelection(_ deletion: ConversationDeletion, pin: String, profile: XauProfile,
+                                visible: (UUID) -> PairedConversation?) async throws -> String? {
+        func target(_ id: UUID) -> PairedConversation? {
+            guard profile.slotID == deletion.owner, let chat = visible(id), chat.subscriptionID == id,
+                  chat.profileSource === profile, !chat.isConversationLocked else { return nil }
+            return chat
+        }
+        return try await deletion.run(current: { id in
+            target(id)?.listRequest(contacts: deletion.contacts)
+        }, verify: {
+            try await profile.verifyDeletionPIN(pin, owner: deletion.owner)
+        }, apply: { id, request in
+            guard let chat = target(id) else { return ConversationDeletion.changed }
+            if let error = await chat.commitDeletion(request, profile: profile) { return error }
+            guard chat.foreground, chat.stage == .ready else {
+                return "Não foi possível confirmar a última eliminação. Verifica a lista antes de continuar."
+            }
+            return nil
+        })
+    }
+
+    private func commitDeletion(_ request: ConversationClear, profile: XauProfile) async -> String? {
         guard profileSource === profile, !Task.isCancelled,
               let command = request.command(matching: clearRequest(in: bookmark, purpose: request.purpose)),
               let current = engine else { return ConversationClear.changed }

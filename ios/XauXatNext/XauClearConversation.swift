@@ -117,6 +117,19 @@ struct ClearConversationButton<Label: View>: View {
 private struct XauClearConversation: View {
     @ObservedObject var chat: PairedConversation
     let request: ConversationClear
+
+    var body: some View {
+        XauDeletionPIN(owner: request.scope.owner, ready: chat.stage == .ready) { candidate in
+            try await chat.clearHistory(request, pin: candidate)
+        }
+    }
+}
+
+@MainActor
+struct XauDeletionPIN: View {
+    let owner: UUID
+    let ready: Bool
+    let submitPIN: @MainActor (String) async throws -> String?
     @EnvironmentObject private var profile: XauProfile
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scene
@@ -128,7 +141,7 @@ private struct XauClearConversation: View {
 
     private var palette: XauXatPalette { XauXatPalette(scheme) }
     private var active: Bool {
-        scene == .active && chat.stage == .ready && request.scope.owner == profile.slotID &&
+        scene == .active && ready && owner == profile.slotID &&
         UIApplication.shared.isProtectedDataAvailable && UIApplication.shared.applicationState == .active
     }
     private var canEnter: Bool {
@@ -217,7 +230,7 @@ private struct XauClearConversation: View {
         work = Task {
             defer { work = nil }
             do {
-                failure = try await chat.clearHistory(request, pin: candidate)
+                failure = try await submitPIN(candidate)
                 if failure == nil { dismiss() }
             } catch ConversationLock.Issue.denied {
                 // The profile publishes the shared PIN counter and cooldown.
