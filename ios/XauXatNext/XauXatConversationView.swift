@@ -257,7 +257,9 @@ struct XauXatConversationView: View {
             Menu {
                 Button(action: startSearch) { Label("Pesquisar", systemImage: "magnifyingglass") }
                 Button(action: notImplemented) { Label("Apagar automaticamente", systemImage: "clock.arrow.circlepath") }
-                Button(action: notImplemented) { Label("Silenciar", systemImage: "bell.slash") }
+                Button(action: chat.toggleMute) { Label(chat.mute.title, systemImage: chat.mute.icon) }
+                    .disabled(chat.changingMute)
+                    .accessibilityIdentifier("message.mute")
                 Divider()
                 filters
                 Divider()

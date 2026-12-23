@@ -134,7 +134,10 @@ struct XauConversationDetails: View {
                     search()
                 }
                 quickAction("Áudio", icon: "phone.fill") { unavailable = true }
-                quickAction("Silenciar", icon: "bell.slash.fill") { unavailable = true }
+                quickAction(LocalizedStringKey(chat.mute.title), icon: chat.mute.icon + ".fill",
+                            action: chat.toggleMute)
+                    .disabled(chat.changingMute)
+                    .accessibilityIdentifier("people.mute")
             }
             .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 8))
             .listRowBackground(Color.clear)

@@ -259,7 +259,6 @@ private struct XauThreadMore: View {
     @Environment(\.scenePhase) private var scene
     @ObservedObject var chat: PairedConversation
     let palette: XauXatPalette
-    @State private var unavailable = false
     @State private var archiveTarget: ConversationArchive.Entry?
     @State private var lockRequest: ConversationLock.Request?
     @State private var removal: DeleteChatPrompt?
@@ -300,7 +299,12 @@ private struct XauThreadMore: View {
 
             ScrollView {
                 VStack(spacing: 0) {
-                    action("Silenciar", "bell.slash")
+                    Button(action: chat.toggleMute) {
+                        moreRow(title: chat.mute.title, systemImage: chat.mute.icon)
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(chat.changingMute)
+                    .accessibilityIdentifier("xauxat.more.mute")
                     insetDivider
                     Button { archiveTarget = chat.archiveTarget } label: {
                         moreRow(title: "Arquivar conversa", systemImage: "archivebox", destructive: false)
@@ -352,15 +356,7 @@ private struct XauThreadMore: View {
             .padding(.bottom, 12)
         }
         .background(palette.background.ignoresSafeArea())
-        .xauUnavailable($unavailable)
         .privacySensitive()
-    }
-
-    private func action(_ title: String, _ symbol: String, destructive: Bool = false) -> some View {
-        Button { unavailable = true } label: {
-            moreRow(title: title, systemImage: symbol, destructive: destructive)
-        }
-        .buttonStyle(.plain)
     }
 
     private var divider: some View {

@@ -80,9 +80,31 @@ final class PairedConversation: NSObject, ObservableObject {
         return content
     }
     @Published private(set) var unreadCount = 0
+    @Published private(set) var mute = ConversationMute.unavailable
+    @Published private(set) var changingMute = false
     private(set) var bookmark = ConversationBookmark()
     private var readMarker: ConversationReadMarker?
     @Published private var erasing: ConversationErasure.Pending?
+
+    func toggleMute() {
+        guard !changingMute, let scope = lockScope, scope.owner == account,
+              scope.owner == profileSource?.slotID, foreground, stage == .ready,
+              snapshot?.phase.hasHistory == true, !isArchived else { return }
+        let generation = token
+        changingMute = true
+        Task { @MainActor [weak self] in
+            guard let self, self.token == generation else { return }
+            defer { if self.token == generation { self.changingMute = false } }
+            guard self.snapshot?.phase.hasHistory == true, self.foreground, !self.isArchived else { return }
+            let updated = await ConversationMuteStore.shared.change(self.mute, for: scope)
+            guard self.token == generation, self.lockScope == scope,
+                  self.snapshot?.phase.hasHistory == true else { return }
+            self.mute = updated
+            let failure = "Não foi possível atualizar o som desta conversa."
+            if updated == .unavailable { self.notice = failure }
+            else if self.notice == failure { self.notice = nil }
+        }
+    }
 
     var unreadTail: ConversationReadMarker.Tail? {
         guard stage == .ready, erasing == nil, let snapshot = content, snapshot.phase.hasHistory else { return nil }
@@ -1040,6 +1062,8 @@ final class PairedConversation: NSObject, ObservableObject {
         draftStore = nil
         protection = ConversationProtection()
         lockScope = nil
+        changingMute = false
+        mute = .unavailable
         snapshot = nil
         bookmark = ConversationBookmark()
         readMarker = nil
@@ -1223,6 +1247,7 @@ final class PairedConversation: NSObject, ObservableObject {
         bookmark = ConversationBookmark()
         readMarker = nil
         unreadCount = 0
+        mute = .unavailable
         protection = ConversationProtection()
         profileNeedsSync = false
         requestFlush = false
@@ -1236,6 +1261,7 @@ final class PairedConversation: NSObject, ObservableObject {
             try store.discardForDeletedContact()
         }
         try await ConversationReadMarker.discardForDeletedContact(identity)
+        guard await ConversationMuteStore.shared.remove(scope) else { throw PairedFailure.unavailable }
         try await ConversationLockStore.shared.discardForDeletedContact(scope)
     }
 
@@ -1326,8 +1352,10 @@ final class PairedConversation: NSObject, ObservableObject {
             guard let account else { throw PairedFailure.invalid }
             let scope = ConversationLock.Scope(owner: account, identity: identity)
             let stamp = try await ConversationLockStore.shared.stamp(for: scope)
+            let sound = await ConversationMuteStore.shared.read(scope)
             guard token == generation, foreground else { return }
             lockScope = scope
+            mute = sound
             if unsavedDraft?.scope != scope { unsavedDraft = nil }
             protection = ConversationProtection(stamp: stamp)
             let missing = try await slot.missingDirectory(for: identity)

@@ -87,6 +87,7 @@ struct XauXatChatRow: View {
     let unread: Int
     var contactStyle = false
     var locked = false
+    var muted = false
     @Environment(\.colorScheme) private var scheme
     @Environment(\.scenePhase) private var phase
 
@@ -102,6 +103,12 @@ struct XauXatChatRow: View {
                             .foregroundStyle(palette.ink)
                             .lineLimit(1)
                         XauContactNumber(number: localNumber)
+                        if muted && !locked {
+                            Image(systemName: "speaker.slash.fill")
+                                .font(.caption)
+                                .foregroundStyle(palette.muted)
+                                .accessibilityLabel("Conversa silenciada")
+                        }
                         Spacer(minLength: 10)
                         if !locked, snapshot.phase == .blocked {
                             Image(systemName: "hand.raised.fill")
@@ -133,7 +140,7 @@ struct XauXatChatRow: View {
                         .font(.system(size: 13.5))
                         .foregroundStyle(palette.muted)
                         .lineLimit(1)
-                        if unread > 0 {
+                        if !locked, unread > 0 {
                             Spacer(minLength: 8)
                             XauUnreadBadge(unread: unread, palette: palette)
                         }
