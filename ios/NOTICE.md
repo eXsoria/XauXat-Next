@@ -212,6 +212,7 @@ As Definições de 23 de dezembro de 2026 adaptam [CallSettings](https://github.
 O alvo da app usa os pacotes Swift da versão 370, fixados por revisão. Os avisos acompanham a aplicação.
 
 - [WebRTC M110](https://github.com/simplex-chat/WebRTC/tree/34bedc50f9c58dccf4967ea59c7e6a47d620803b), [licença do binário](XauXatNext/WebRTC-LICENSE.txt) e [licença do pacote](XauXatNext/WebRTCPackage-LICENSE.txt), BSD de três cláusulas.
+- O dispositivo de áudio, efeitos e buffers de chamada de 23 de dezembro de 2026 adaptam [XauXatRealtimeAudioDevice e XauXatLLVCCapture da 370](https://github.com/eXsoria/XauXat/tree/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/apps/ios/Shared/Views/Call). Direitos dos autores do XauXat e SimpleX Chat, [AGPLv3](LICENSE.reference). Incluem partes de [RTCAudioDevice](https://github.com/mstyura/RTCAudioDevice), Copyright (c) 2022 Yury Yaroshevich, [MIT](XauXatNext/Calls/RTCAudioDevice-LICENSE.txt). A autorização do microfone, síntese dos fundos e ligação ao motor de chamadas são próprias do Next.
 - [LZString](https://github.com/Ibrahimhass/lzstring-swift/tree/7f62f21de5b18582a950e1753b775cc614722407), [WTFPL v2](XauXatNext/LZString-LICENSE.txt). A leitura em XauCallWire limita a expansão de dados recebidos.
 
 ### Motor Rust no iPhone

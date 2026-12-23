@@ -35,6 +35,14 @@ Definir `XAUXAT_CALL_RELAYS_FILE` com o caminho absoluto do ficheiro antes de ex
 
 Para uma compilação sem estes servidores, executar `unset XAUXAT_CALL_RELAYS_FILE`. O simulador, os arquivos sem assinatura e as extensões ficam sem a lista predefinida.
 
+## Máscara de voz
+
+Em chamadas entre clientes Next, o botão **Stealth** permite atender ou ligar com a voz modificada desde o início. Durante a chamada, o botão da máscara permite mudar de efeito ou adicionar os fundos Chuva e Exterior. Os efeitos de pitch requerem Plus, incluído nesta beta. Stealth e os fundos não dependem de Plus.
+
+O dispositivo de áudio só abre a captura depois da confirmação do utilizador e da validação dos dois relays. Quando o microfone é silenciado, a rota é interrompida ou o efeito muda, o cliente invalida os blocos de áudio anteriores. Cada chamada começa com o som de fundo desligado. O modelo Stealth usa entradas de 16 ou 48 kHz. A falha de processamento termina a chamada. Os fundos são gerados no iPhone.
+
+Os testes de modelo cobrem a seleção, a rejeição de áudio desatualizado e a mistura estéreo. Falta experimentar com microfone, Bluetooth, auricular e altifalante em dois iPhones e medir o atraso.
+
 ## Ligação
 
 Em dois iPhones com Next, configurar os servidores em Definições → Chamadas → Servidores TURN, caso o distribuidor não os tenha incluído. Manter as duas aplicações abertas e os contactos desbloqueados. O ícone do telefone na conversa e o botão Áudio nos detalhes apresentam a mesma confirmação. Ligar não inicia a captura antes de o outro lado atender. O contador começa quando o WebRTC confirma a ligação por relay. Experimentar em ambos os sentidos, recusar o convite, silenciar, mudar para altifalante e desligar. Bloquear o dispositivo deve parar a captura.
