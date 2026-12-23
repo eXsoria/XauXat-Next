@@ -313,6 +313,7 @@ final class PairedConversation: NSObject, ObservableObject {
     private var aliasPermit: ContactAlias.Permit?
     private var verificationPermit: ContactAlias.Permit?
     private var forwardPermit: ForwardPermit?
+    private var sharePermit: ProfilePermit?
     private var archive = ConversationArchive()
 
     var isArchived: Bool {
@@ -330,6 +331,7 @@ final class PairedConversation: NSObject, ObservableObject {
             aliasPermit?.revoke()
             verificationPermit?.revoke()
             forwardPermit?.revoke()
+            sharePermit?.revoke()
         }
         objectWillChange.send()
         archive = value
@@ -659,6 +661,56 @@ final class PairedConversation: NSObject, ObservableObject {
               !isConversationLocked, !isArchived, let view = messages(in: bookmark),
               view.phase == .active, !view.chatDeleted, view.confirmationPending == false else { return nil }
         return view
+    }
+
+    func shareCandidate(owner: UUID) -> PairedSnapshot? {
+        guard let view = forwardCandidate(owner: owner), !view.profilePrivate else { return nil }
+        return view
+    }
+
+    func canImport(_ share: XauSharePreview, owner: UUID, session: ConversationBookmark) -> Bool {
+        connected && foreground && bookmark === session && shareCandidate(owner: owner) != nil &&
+        canSelectMessage && replySession == nil && (share.file == nil || canAttach)
+    }
+
+    /// External shares have their own preview and confirmation. Reserve the
+    /// same local/XFTP lanes as the composer, keeping the open draft intact.
+    func sendShare(_ share: XauSharePreview, owner: UUID, session: ConversationBookmark,
+                   inbox: XauShareInbox) async throws {
+        guard !Task.isCancelled, canImport(share, owner: owner, session: session),
+              let engine else { throw XauShareCommit.pending }
+        let permit = ProfilePermit()
+        sharePermit = permit
+        busy = true
+        defer {
+            if self.engine === engine, sharePermit === permit { sharePermit = nil; busy = false }
+        }
+        do {
+            try await withTaskCancellationHandler(operation: {
+                if let file = share.file {
+                    try await transfers.run(engine: engine, lane: files, upload: true) { id in
+                        try share.send(using: inbox, permit: permit) {
+                            try engine.upload(file, caption: share.item.message, transfer: id, reply: nil)
+                        }
+                    }
+                } else {
+                    try await local.run {
+                        try share.send(using: inbox, permit: permit) {
+                            guard try engine.perform(["op": "enqueue", "text": share.item.message]) == 0
+                            else { throw PairedFailure.uncertain }
+                        }
+                    }
+                }
+            }, onCancel: { permit.revoke() })
+        } catch {
+            if self.engine === engine, (error as? XauShareCommit) == .uncertain { fail(.uncertain) }
+            throw error
+        }
+        // A refresh failure cannot undo an enqueue that already succeeded.
+        guard self.engine === engine, foreground else { return }
+        requestFlush = true
+        do { try await refresh(engine) }
+        catch { if self.engine === engine { fail(.uncertain) } }
     }
 
     enum ForwardResult { case done, needsDownload }
@@ -1152,6 +1204,8 @@ final class PairedConversation: NSObject, ObservableObject {
     }
 
     private func stopWorkers() {
+        sharePermit?.revoke()
+        sharePermit = nil
         reading &+= 1
         inboxTask?.cancel()
         inboxBackoff?.cancel()
@@ -1570,6 +1624,7 @@ final class PairedConversation: NSObject, ObservableObject {
         EmbeddedTor.shared.subscribe(subscriptionID) { [weak self, weak engine] route in
             guard let self = self, let engine = engine, self.engine === engine else { return }
             self.connected = engine.route(self.foreground ? route : nil)
+            if !self.connected { self.sharePermit?.revoke() }
             if self.connected && self.snapshot?.phase == .blocked {
                 self.resumeBlockedQueueIfReady()
             } else if self.connected && self.snapshot?.contactDeleted == true {

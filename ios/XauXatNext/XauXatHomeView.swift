@@ -76,6 +76,7 @@ private struct XauXatHomeView: View {
         .navigationViewStyle(.stack)
         .environmentObject(profile)
         .environmentObject(directory)
+        .modifier(XauReceiveShares(shares: directory.shares, directory: directory))
         .tint(palette.ink)
         .sheet(isPresented: $addingGroup) {
             NavigationView {

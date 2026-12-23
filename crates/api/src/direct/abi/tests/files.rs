@@ -57,6 +57,119 @@ fn cache(folder: &Folder) -> Option<PathBuf> {
 }
 
 #[test]
+fn forward_attachment_uses_only_cached_ordinary_bytes_and_new_xftp_ciphertext() {
+    let (_handles, a, b, h, k) = pair();
+    let (c, d, p, q) = linked_slots();
+    for handle in [h, k, p, q] {
+        assert_eq!(xau_v3_close(handle), 0);
+    }
+    let open = |folder: &Folder, key, owner: u8| {
+        let mut profile: serde_json::Value = serde_json::from_slice(&config()).unwrap();
+        let mut op = entry('c', 3);
+        op["port"] = json!(443);
+        profile["xftp"] = json!([op]);
+        profile["local_owner"] = json!(STANDARD.encode([owner; 16]));
+        folder.open(key, &serde_json::to_vec(&profile).unwrap())
+    };
+    // A -> B and C -> D are independent pairs. Only B and C share an account.
+    let (h, k, p, q) = (
+        open(&a, 1, 1),
+        open(&b, 2, 2),
+        open(&c, 1, 2),
+        open(&d, 2, 3),
+    );
+    let sender = client(h).unwrap();
+    let receiver = client(k).unwrap();
+    let destination = client(p).unwrap();
+    let peer = client(q).unwrap();
+    let send = |from: &Client, to: &Client| {
+        for _ in 0..2 {
+            let packet = from
+                .db(|t| t.next_packet().map_err(store))
+                .unwrap()
+                .unwrap();
+            assert!(to.db(|t| t.receive(&packet).map_err(store)).unwrap());
+            from.db(|t| t.accepted(&packet).map_err(store)).unwrap();
+        }
+    };
+    let mut net = Broker {
+        chunks: Default::default(),
+        recipient: &b,
+        corrupt: false,
+        fail_put: false,
+        cancel: None,
+    };
+    let data = b"\xff\xd8\xffsynthetic image\xff\xd9";
+    let photo = json!({"op":"attach","name":"praia.jpg","kind":"image","caption":"mar",
+        "data":STANDARD.encode(data),"preview":"data:image/jpg;base64,/9j/4P/Z"});
+    let attach = |request, net: &mut Broker<'_>| {
+        let Operation::Attach(offer) = serde_json::from_value(request).unwrap() else {
+            unreachable!()
+        };
+        sender.upload(offer, net, &Default::default()).unwrap();
+        send(&sender, &receiver);
+    };
+    attach(photo.clone(), &mut net);
+    let original_ciphertext = net.chunks.values().next().unwrap().clone();
+    let original = snapshot(k)["rows"][0]["id"].clone();
+    let request = json!({"op":"forward_attachment","source":k.to_string(),"direction":"received",
+        "id":original,"expected":"mar"});
+    assert_eq!(call(h, request.clone(), &mut []), REJECTED); // wrong account
+    assert_eq!(call(k, request.clone(), &mut []), ABSENT); // same handle, no cache
+    assert_eq!(call(p, request.clone(), &mut []), ABSENT);
+    let Operation::ForwardAttachment(selection) = serde_json::from_value(request.clone()).unwrap()
+    else {
+        unreachable!()
+    };
+    let source = selection.file(p).unwrap();
+    receiver
+        .download(false, source.id, |_| true, &mut net, &Default::default())
+        .unwrap();
+    assert!(net.chunks.is_empty());
+    net.recipient = &d;
+    destination
+        .forward_upload(&source, &mut net, &Default::default())
+        .unwrap();
+    assert!(net.chunks.len() == 1 && net.chunks.values().next().unwrap() != &original_ciphertext);
+    let erase = json!({"op":"erase","direction":"received","id":original,"expected":"mar"});
+    assert_eq!(call(k, erase, &mut []), 0);
+    assert!(call(p, request.clone(), &mut []) < 0);
+    // The destination can still flush after removing the source.
+    send(&destination, &peer);
+    let copy = snapshot(q)["rows"][0]["id"].clone();
+    assert_ne!(copy, original);
+    let id = target_id(copy.as_str().unwrap().to_owned()).unwrap();
+    let bytes = peer
+        .download(false, id, |_| true, &mut net, &Default::default())
+        .unwrap();
+    assert!(net.chunks.is_empty() && bytes.as_slice() == data);
+    assert_eq!(xau_v3_close(p), 0);
+    let p = open(&c, 1, 2);
+    for handle in [p, q] {
+        let row = &snapshot(handle)["rows"][0];
+        assert_eq!(row["forwarded"], true);
+        assert_eq!(row["attachment"]["kind"], "image");
+        assert_eq!(row["text"], "mar");
+        assert!(row["quote"].is_null());
+    }
+    let mut single = photo;
+    single.as_object_mut().unwrap().remove("preview");
+    single["mode"] = json!("view_once");
+    single["allow_save"] = json!(true);
+    attach(single, &mut net);
+    let mut denied = request;
+    denied["id"] = snapshot(k)["rows"][0]["id"].clone();
+    assert_eq!(call(p, denied, &mut []), REJECTED);
+    assert_eq!(snapshot(k)["rows"][0]["attachment"]["open_count"], 0);
+    for (folder, handle) in [(&a, h), (&b, k), (&c, p), (&d, q)] {
+        assert_eq!(xau_v3_close(handle), 0);
+        if let Some(path) = cache(folder) {
+            fs::remove_file(path).unwrap();
+        }
+    }
+}
+
+#[test]
 fn file_reply_round_trip_preserves_context_in_both_directions() {
     let (_handles, a, b, h, k) = pair();
     assert_eq!(xau_v3_close(h), 0);

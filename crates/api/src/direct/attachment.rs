@@ -1,6 +1,7 @@
 //! Direct attachments. SMP carries only the authenticated offer and
 //! recipient description. File bytes move over the independent XFTP channel.
 mod cache;
+mod forward;
 mod network;
 mod progress;
 mod single;
@@ -19,6 +20,7 @@ use crate::{
     delivery::MessageId,
 };
 use base64::Engine;
+pub(super) use forward::FileSource;
 use network::ViaTor;
 pub(super) use network::{FileEntry, Operators, Transfer};
 use progress::Progress;
@@ -167,12 +169,38 @@ impl Client {
         net: &mut impl Transfer,
         job: &Progress,
     ) -> Result<()> {
-        job.check()?;
-        let op = self.xftp.choose()?;
         // Serialize against disconnect/revoke, not against incoming chat.
         let _send = job.send_lock(&self.send)?;
         self.db(|t| t.check_upload(&offer, reply.as_ref()).map_err(store))?;
-        let encrypted = Encrypted::seal(&offer.name, &bytes).map_err(|_| INVALID)?;
+        self.upload_replicas(&offer, &bytes, net, job, |description| {
+            self.db(|t| {
+                job.commit()?;
+                t.enqueue_file_reply(
+                    &offer,
+                    reply.as_ref(),
+                    description,
+                    &self.xftp.known(),
+                    |key| self.save_file(true, offer.id, key, &bytes),
+                )
+                .map(|_| ())
+                .map_err(store)
+            })
+        })
+    }
+
+    // Both a new attachment and a forward allocate fresh file credentials,
+    // encrypted chunks and a recipient-only description for this destination.
+    fn upload_replicas(
+        &self,
+        offer: &Offer,
+        bytes: &[u8],
+        net: &mut impl Transfer,
+        job: &Progress,
+        commit: impl FnOnce(&Description) -> Result<()>,
+    ) -> Result<()> {
+        job.check()?;
+        let op = self.xftp.choose()?;
+        let encrypted = Encrypted::seal(&offer.name, bytes).map_err(|_| INVALID)?;
         job.start(encrypted.chunks().len())?;
         let mut reserved = Vec::new();
         let result = (|| {
@@ -207,18 +235,7 @@ impl Client {
                 chunks,
                 redirect: None,
             };
-            self.db(|t| {
-                job.commit()?;
-                t.enqueue_file_reply(
-                    &offer,
-                    reply.as_ref(),
-                    &description,
-                    &self.xftp.known(),
-                    |key| self.save_file(true, offer.id, key, &bytes),
-                )
-                .map(|_| ())
-                .map_err(store)
-            })
+            commit(&description)
         })();
         // An uncertain checkpoint may already have published the offer. Never
         // invalidate its replicas until reopening has resolved the outcome.

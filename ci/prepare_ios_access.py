@@ -33,7 +33,7 @@ def checkout(root, commit):
     require(not git("status", "--porcelain", "--untracked-files=all"))
     # Xcode synchronizes these directories, including files ignored by Git.
     require(not git("status", "--porcelain", "--untracked-files=all", "--ignored",
-                    "--", APP.as_posix(), "ios/Share", "ios/SharedShare"))
+                    "--", APP.as_posix(), "ios/Share", "ios/SharedShare", "ios/NotificationService"))
     app = root / APP
     require(app.resolve() == app and app.is_dir())
     for name in (OPERATORS, ACCESS):
