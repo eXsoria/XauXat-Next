@@ -32,6 +32,8 @@ pub enum Event<'a> {
 
 pub struct Response<'a> {
     pub(super) session: Arc<()>,
+    #[cfg(feature = "smp-tls")]
+    pub(super) auth_denied: bool,
     correlation: Option<&'a Correlation>,
     queue: &'a [u8],
     event: Event<'a>,
@@ -133,6 +135,8 @@ impl Session {
             let event = event(raw, queue, correlation.is_some())?;
             replies.push(Response {
                 session: self.id.clone(),
+                #[cfg(feature = "smp-tls")]
+                auth_denied: raw == b"ERR AUTH",
                 correlation,
                 queue,
                 event,

@@ -26,6 +26,7 @@ A opção Cargo `direct` liga a ABI v3 ao ficheiro de conversa, às filas SMP v4
 | forget_contact | | Após decisão explícita de desistir da remoção remota, descarta a credencial pendente de um contacto já apagado |
 | enqueue | text | Guarda o texto localmente no estado ativo |
 | reply | id, direction, expected, text | Responde ao alvo local na direção `sent` ou `received`, após confirmar o texto selecionado |
+| forward | source, id, direction, expected | Guarda uma cópia do texto escolhido na sessão de destino da mesma conta |
 | edit | id, expected, text | Substitui o texto enviado apenas se a versão local ainda corresponder a `expected` |
 | erase | id, direction, expected | Elimina apenas neste dispositivo a versão indicada de uma mensagem `sent` ou `received` |
 | clear_history | expected | Limpa todo o histórico local da conversa selecionada após confirmação com PIN na aplicação |
@@ -82,6 +83,12 @@ Executar uma tarefa de receção e outra de envio. Escoar após join, confirm, e
 
 Se houver desconexão ou recusa durante a abertura da rota, o motor pode tentar o intermediário seguinte com a credencial desse servidor. A revogação ou substituição da rota Tor cancela a seleção. A passagem a outro intermediário termina antes de SKEY e SEND. Não há repetição automática desses comandos durante a seleção.
 
+## Reencaminhar texto direto
+
+Confirmar o acesso à conversa de origem e ao destino no perfil ativo. Chamar `forward` no destino com o handle de origem em `source` como string decimal, o `id` da linha, a direção `sent` ou `received` e o texto exato em `expected`. Pode ser a mesma conversa. O motor valida as duas sessões e o texto novamente com acesso exclusivo. Rejeita destinos removidos da lista, mensagens temporárias, protegidas ou eliminadas, uma edição pendente e texto enviado sem confirmação do servidor. O retorno zero confirma a gravação local. Usar `flush` no destino ao recuperar a ligação. Nunca repetir `forward` automaticamente.
+
+Cada cópia recebe um identificador novo. O evento `x.msg.new` inclui apenas o conteúdo de texto e `forward: true` nos parâmetros. A captura indica `forwarded: true` nas linhas visíveis correspondentes. A extensão opcional `F1` de `Q1` guarda somente a direção e o identificador da cópia no registo cifrado do destino. Não guarda a autoria, a alcunha, a conversa de origem ou uma citação. As cópias admitem eliminação e recusam edição, como na [0.0.1](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/src/Simplex/Chat/Messages.hs#L538). O formato segue o [comportamento de referência](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/src/Simplex/Chat/Protocol.hs#L715) em código Rust independente. Ficam de fora grupos e anexos.
+
 ## Convites de grupo no motor Rust
 
 O cliente usa o diretório de operadores do perfil na receção de `x.grp.inv`. Um [convite de grupo](GROUPS.md#primeiro-convite-de-grupo-pela-conversa-direta) pode ter recibo na fila da conversa direta antes de haver uma decisão sobre a adesão. O estado dessa decisão permanece no ficheiro cifrado do contacto até à recusa, limpeza ou criação da sessão de grupo. A ABI móvel ainda não expõe os pedidos nem as ações de adesão. O campo `link` da captura continua reservado ao emparelhamento direto.
@@ -90,7 +97,19 @@ O cliente usa o diretório de operadores do perfil na receção de `x.grp.inv`. 
 
 As linhas com `marked_deleted` mostram «Mensagem eliminada». Não usar uma captura antiga, uma prévia de citação ou uma seleção anterior para apresentar o corpo. Após `retract` é preciso chamar `flush`. Enquanto `delete_pending` está ativo, o pedido aguarda aceitação pelo destino. A aceitação não demonstra leitura nem eliminação remota. `reveal` devolve até 16 384 bytes, sem JSON nem terminador. A vista deve descartar o resultado ao sair, trancar ou trocar de sessão.
 
+## Verificar o código de um contacto
+
+1. Abrir o ecrã protegido do contacto em `active` e chamar `{"op":"security_code"}` com espaço para 93 bytes. O resultado positivo dá o comprimento do texto ASCII para comparação em pessoa ou por outro canal de confiança. O QR contém exatamente esse texto. A operação é local e funciona sem rede. O código nunca faz parte de `snapshot`.
+2. Comparar ambos os códigos. Usar `{"op":"verify","code":"…"}` com o texto do outro aparelho, ou o código que o utilizador confirmou explicitamente ter comparado por outro canal. São aceites algarismos ASCII, com ou sem espaços ASCII, até 78 algarismos e 128 bytes. Um formato inválido devolve −1. Um código diferente devolve −10 e preserva o estado anterior. Apenas o sucesso, zero, permite mostrar a marca.
+3. Reler `snapshot`. O indicador local `verified` só aparece com valor verdadeiro para a ligação ativa já verificada. Para o remover, enviar `{"op":"unverify","code":"…"}` com o código apresentado e reler. Bloquear ou eliminar o contacto apaga a marca. Nenhuma operação publica uma mensagem ou altera a marca no outro aparelho.
+
+A representação segue a 0.0.1 (370), em `Simplex.Chat.Types.verificationCode` e `Simplex.Messaging.Agent.getConnectionRatchetAdHash`. O resumo SHA-256 dos dados públicos associados à sessão é apresentado em decimal sem preenchimento, em grupos de cinco algarismos contados da esquerda. A marca fica associada a esse resumo no registo cifrado. Os contactos de versões anteriores começam sem marca. O código identifica a ligação. Não o incluir em análises, notificações, registos ou mensagens enviadas pela própria conversa que se pretende verificar.
+
 ## Cancelar um convite
+
+Ao ler um convite completo, dois clientes podem guardar pedidos independentes antes de qualquer deles reservar a fila do destino. Só um pode completar a operação `SKEY`. Se o destino responder exatamente `ERR AUTH` à reserva do leitor, o motor verifica a autenticação, a fila e a correlação, confere que o mesmo pedido ainda está em `joining` e termina-o localmente. O primeiro `flush` devolve -10. Consultar `snapshot` para distinguir este resultado pela fase `invalidated`, sem confirmação a repetir e com `revocation_pending` a indicar que falta remover a própria fila de resposta. A fila do autor e o pedido da outra pessoa permanecem independentes.
+
+Uma recusa do intermediário, outra resposta de erro ou a perda da resposta à reserva deixam o pedido pendente. Ao retomar, o motor usa a mesma chave de remetente. Um erro de gravação local exige consultar de novo o estado. Esta transição automática só se aplica à reserva inicial do leitor. A aceitação do autor, as confirmações já entregues, o envio de mensagens e a eliminação de filas mantêm os seus próprios critérios.
 
 Depois de uma decisão do utilizador, chamar `cancel` e consultar o estado antes de libertar o lugar da conversa. Um contacto ativo recusa a operação. O cancelamento apaga o convite, a apresentação e a confirmação pendente. Um reinício não volta a ativá-los.
 

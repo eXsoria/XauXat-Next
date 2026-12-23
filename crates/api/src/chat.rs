@@ -13,6 +13,7 @@ pub mod group;
 pub(crate) mod profile;
 pub(crate) mod reaction;
 mod reply;
+pub mod xftp;
 pub use profile::{ContactPhoto, TimedPreference};
 pub use reaction::Reaction;
 pub(crate) use reply::{QuotedText, reply_body};
@@ -78,6 +79,11 @@ pub fn receive_authenticated<C: Checkpoint>(
     plaintext: &[u8],
 ) -> Result<bool, ChatError> {
     let msg = DirectText::decode_authenticated(plaintext).map_err(ChatError::Payload)?;
+    // The standalone ledger cannot preserve the forward marker and its
+    // editing policy. Only the durable contact client can accept this row.
+    if msg.forwarded() {
+        return Err(ChatError::Payload(TextError::Unsupported));
+    }
     ledger
         .receive_text(msg.id(), msg.text())
         .map_err(ChatError::Storage)
@@ -89,6 +95,7 @@ pub struct DirectText {
     id: MessageId,
     text: String,
     pub(crate) quote: Option<QuotedText>,
+    forwarded: bool,
     ttl: Option<u32>,
 }
 
@@ -117,6 +124,8 @@ struct Envelope<P> {
 #[serde(deny_unknown_fields)]
 struct Params<C> {
     content: C,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    forward: bool,
     #[serde(
         default,
         deserialize_with = "wire_ttl",
@@ -376,6 +385,8 @@ pub(crate) fn control(bytes: &[u8]) -> Option<Control> {
 struct ReplyParams {
     content: Box<RawValue>,
     quote: Box<RawValue>,
+    #[serde(default)]
+    forward: bool,
     #[serde(default, deserialize_with = "wire_ttl")]
     ttl: Option<i128>,
 }
@@ -426,6 +437,13 @@ impl DirectText {
         Ok(msg)
     }
 
+    #[cfg(any(feature = "direct", test))]
+    pub(crate) fn forward(text: &str) -> Result<Self, TextError> {
+        let mut msg = Self::compose(text)?;
+        msg.forwarded = true;
+        Ok(msg)
+    }
+
     /// Reconstruct the same uncompressed chat body from a committed outgoing row.
     pub fn restore(id: MessageId, text: &str) -> Result<Self, TextError> {
         validate(text)?;
@@ -433,6 +451,7 @@ impl DirectText {
             id,
             text: text.to_owned(),
             quote: None,
+            forwarded: false,
             ttl: None,
         };
         message.encode()?;
@@ -448,6 +467,9 @@ impl DirectText {
     pub fn ttl(&self) -> Option<u32> {
         self.ttl
     }
+    pub fn forwarded(&self) -> bool {
+        self.forwarded
+    }
 
     pub fn encode(&self) -> Result<Vec<u8>, TextError> {
         let msg = Envelope {
@@ -456,6 +478,7 @@ impl DirectText {
             id: encode_id(self.id)?,
             event: "x.msg.new".to_owned(),
             params: Params {
+                forward: self.forwarded,
                 ttl: self.ttl.map(i128::from),
                 content: Content {
                     kind: "text".to_owned(),
@@ -526,12 +549,21 @@ impl TextEvent {
         version(env.v.as_deref().unwrap_or("1"))?;
         let event = decode_id(&env.id)?;
         let raw = env.params.get().as_bytes();
-        let (target, body, quote, ttl) = match env.event.as_str() {
+        let (target, body, quote, ttl, forwarded) = match env.event.as_str() {
             "x.msg.new" => match object::<Params<Box<RawValue>>>(raw) {
-                Ok(p) => (None, p.content, None, p.ttl),
+                Ok(p) => (None, p.content, None, p.ttl, p.forward),
                 Err(_) => {
                     let p: ReplyParams = object(raw)?;
-                    (None, p.content, Some(reply_content(&p.quote)?), p.ttl)
+                    if p.forward {
+                        return Err(TextError::Invalid);
+                    }
+                    (
+                        None,
+                        p.content,
+                        Some(reply_content(&p.quote)?),
+                        p.ttl,
+                        false,
+                    )
                 }
             },
             "x.msg.update" => {
@@ -540,7 +572,7 @@ impl TextEvent {
                 if target == event {
                     return Err(TextError::Invalid);
                 }
-                (Some(target), p.content, None, p.ttl)
+                (Some(target), p.content, None, p.ttl, false)
             }
             _ => return Err(TextError::Unsupported),
         };
@@ -563,6 +595,7 @@ impl TextEvent {
                 id: event,
                 text: content.text,
                 quote,
+                forwarded,
                 ttl,
             }),
             Some(id) => Self::Edit {
@@ -571,6 +604,7 @@ impl TextEvent {
                     id,
                     text: content.text,
                     quote: None,
+                    forwarded: false,
                     ttl,
                 },
             },

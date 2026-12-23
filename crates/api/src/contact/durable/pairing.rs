@@ -69,6 +69,7 @@ pub(super) struct Stored {
     pub(super) publication: Publication,
     pub(super) published_name: Option<[u8; 32]>,
     pub(super) local_alias: String,
+    pub(super) verified: Option<[u8; 32]>,
     pub(super) confirmation: Option<Vec<u8>>,
 }
 
@@ -90,6 +91,7 @@ impl Thread {
             received: None,
             publication: Publication::NoPhoto,
             published_name: None,
+            verified: None,
             confirmation: None,
         };
         Self::initialize(path, scope, cipher, stored.save()?)
@@ -136,6 +138,7 @@ impl Thread {
             received: None,
             publication: photo.publication(),
             published_name: photo.confirmed_name(request.name),
+            verified: None,
             confirmation: Some(packet),
         };
         Self::initialize(path, scope, cipher, stored.save()?)
@@ -268,6 +271,7 @@ impl Thread {
             s.credentials = secret(deletion)?;
             s.publication = Publication::NoPhoto;
             s.published_name = None;
+            s.verified = None;
             s.received = None;
             s.confirmation = None;
             Ok(())
@@ -567,6 +571,7 @@ impl Stored {
         self.local_alias.clear();
         self.publication = Publication::NoPhoto;
         self.published_name = None;
+        self.verified = None;
         self.received = None;
         self.confirmation = None;
     }
@@ -602,7 +607,9 @@ impl Stored {
     }
 
     pub(super) fn save(&self) -> Result<Secret> {
-        if !self.valid_publication() {
+        if !self.valid_publication() || self.verified.is_some_and(|id| {
+            !matches!(&self.stage, Stage::Active(p) if p.peer.session.connection_fingerprint() == id)
+        }) {
             return Err(Failure::Invalid);
         }
         let active = if let Stage::Active(data) = &self.stage {
@@ -649,6 +656,10 @@ impl Stored {
             }
             out.extend(b"L1");
             put(&mut out, self.local_alias.as_bytes())?;
+        }
+        if let Some(id) = self.verified {
+            out.extend(super::verification::TAG);
+            out.extend(id);
         }
         match &self.stage {
             Stage::Inviting(invite, link) => {
@@ -731,6 +742,7 @@ impl Stored {
                 received: None,
                 publication: Publication::NoPhoto,
                 published_name: None,
+                verified: None,
                 confirmation: None,
             });
         }
@@ -766,6 +778,12 @@ impl Stored {
             value
         } else {
             String::new()
+        };
+        let verified = if let Some(rest) = d.strip_prefix(super::verification::TAG) {
+            d = rest;
+            Some(take(&mut d)?)
+        } else {
+            None
         };
         let stage = match take::<1>(&mut d)? {
             [b'I'] if packet.is_empty() && received.is_none() => {
@@ -858,6 +876,15 @@ impl Stored {
             return Err(Failure::Invalid);
         }
         let confirmation = (!packet.is_empty()).then(|| packet.to_vec());
+        // A replaced session must never inherit the old trust indicator.
+        // Older checkpoints have no indicator and remain readable.
+        let verified = match (&stage, verified) {
+            (Stage::Active(p), Some(id)) => {
+                (id == p.peer.session.connection_fingerprint()).then_some(id)
+            }
+            (_, None) => None,
+            _ => return Err(Failure::Invalid),
+        };
         let stored = Self {
             stage,
             local_alias,
@@ -865,6 +892,7 @@ impl Stored {
             received,
             publication,
             published_name,
+            verified,
             confirmation,
         };
         if !d.is_empty() || !stored.valid_publication() {

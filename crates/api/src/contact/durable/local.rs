@@ -28,6 +28,7 @@ impl HistoryPeer for PeerProfile {
 
 pub(super) trait LocalHistory {
     fn metadata_size(&self) -> usize;
+    fn validate_references(&self, ledger: &Ledger<Scratch>) -> Result<()>;
     fn expire(&mut self, ledger: &mut Ledger<Scratch>, now: u64) -> Result<bool>;
     fn open_timed(
         &mut self,
@@ -55,6 +56,10 @@ pub(super) trait LocalHistory {
 }
 
 impl<P: HistoryPeer> LocalHistory for StateData<P> {
+    fn validate_references(&self, ledger: &Ledger<Scratch>) -> Result<()> {
+        self.replies.validate(ledger)
+    }
+
     fn metadata_size(&self) -> usize {
         self.changes.size()
             + self.replies.size()

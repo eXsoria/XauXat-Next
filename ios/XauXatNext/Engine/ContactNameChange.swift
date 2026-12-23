@@ -46,25 +46,8 @@ struct ContactNameChange: Sendable {
     }
 
     private static func display(_ value: String, initial: Bool) throws -> String {
-        let scalars = value.unicodeScalars
-        guard !value.isEmpty, value.utf8.count <= 200, value.utf8.count <= 128 || scalars.count <= 50,
-              scalars.first?.properties.isWhitespace == false,
-              scalars.last?.properties.isWhitespace == false else { throw PairedFailure.invalid }
-        var text = ""
-        for scalar in scalars {
-            switch scalar.value {
-            case 0...0x1F, 0x7F...0x9F, 0x202A...0x202E, 0x2066...0x2069:
-                throw PairedFailure.invalid
-            case 0x061C, 0x200E, 0x200F, 0x2028, 0x2029:
-                // Legacy invitation names could contain these scalars.
-                // Keep the history available without rendering their effects.
-                guard initial else { throw PairedFailure.invalid }
-                text.append("\u{FFFD}")
-            default:
-                text.unicodeScalars.append(scalar)
-            }
-        }
-        return text
+        guard ProfileName.valid(value, legacy: initial) else { throw PairedFailure.invalid }
+        return initial ? ProfileName.singleLine(value) : value
     }
 }
 
