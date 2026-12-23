@@ -47,7 +47,7 @@ A lista soma as mensagens recebidas após a última leitura local de cada conver
 
 Para validar P04 e P05 (#18, #15), receber duas mensagens numa conversa e outra numa segunda. Confirmar três no separador e os totais de cada linha. Abrir a primeira, chegar ao fim e voltar. Confirmar que resta uma após trancar e desbloquear. Na segunda, procurar uma mensagem antiga, receber outra e sair durante a pesquisa. Repetir com a conversa deslocada para cima. Confirmar que o contador só desaparece ao ver o fim da conversa fora da pesquisa. O teste automático [ConversationReadMarkerTests](HistoryTests/ConversationReadMarkerTests.swift) cobre o marcador, as direções, a reabertura e o isolamento.
 
-Como na abertura do ChatView da 0.0.1 (revisão b69f3e3b), ao entrar com mensagens por ler o histórico inclui a primeira recebida por ler, mesmo antes da última página. A posição de leitura manual tem precedência enquanto a conversa estiver desbloqueada. É apenas o identificador local da primeira mensagem visível e a respetiva direção. Perde-se ao trancar. O marcador de leitura no Keychain continua independente. A paginação da vista usa as linhas disponíveis na memória do motor e mantém o limite atual do histórico.
+Como na abertura do ChatView da 0.0.1 (revisão b69f3e3b), ao entrar com mensagens por ler o histórico inclui a primeira recebida por ler, mesmo antes da última página. A posição de leitura manual tem precedência enquanto a conversa estiver desbloqueada. Guarda apenas o identificador e o tipo da primeira linha visível, incluindo a direção se for uma mensagem. Perde-se ao trancar. O marcador de leitura no Keychain continua independente. A paginação da vista usa as linhas disponíveis na memória do motor e mantém o limite atual do histórico.
 
 Ensaiar com mais de 48 mensagens sintéticas. Tocar num resultado de pesquisa da primeira página, voltar à lista e reabrir a conversa. Confirmar que se vê o contexto da mensagem escolhida. Cancelar uma nova pesquisa sem escolher um resultado deve conservar a posição. Receber mais mensagens sem saltar para o fim, verificar o contador no botão de descida e tocar nesse botão. Confirmar que o fim visível limpa o contador. Os [testes da posição de leitura](HistoryTests/ConversationBookmarkTests.swift) cobrem páginas, direções, alterações ao histórico, geometria e bloqueio. Não simulam os gestos de um iPhone.
 
@@ -127,11 +127,26 @@ A operação `local_alias` compara o nome anterior byte a byte e grava a altera�
 Para validar as issues #13 e #18, usar contactos de ensaio.
 
 1. Sem rede, dar nomes locais diferentes a dois contactos com o mesmo nome de perfil. Confirmar a pesquisa nos dois separadores, o título, a reação e a ficha. Reiniciar e confirmar os nomes.
-2. Alterar a fotografia no outro dispositivo. Confirmar a atualização na ficha e a manutenção do nome local. Conferir que o interlocutor não recebe a alteração local. O [motor desta etapa](https://github.com/eXsoria/XauXat-Next/pull/212) ainda conserva o nome recebido na apresentação inicial. A atualização posterior do nome remoto está por implementar.
+2. Alterar a fotografia no outro dispositivo. Confirmar a atualização na ficha e a manutenção do nome local. Alterar depois o nome do perfil remoto e confirmar que o cabeçalho da ficha acompanha o novo nome. O título da conversa deve manter o nome local. Conferir que o interlocutor não recebe a alteração local.
 3. Repetir com uma conversa trancada e uma bloqueada. Confirmar que as prévias protegidas continuam ocultas. Verificar a listagem do arquivo apenas com autorização. Testar a remoção do nome e da conversa em separado.
 4. Alterar o nome e fechar a ficha por gesto antes de tocar em **Concluído**. Confirmar a gravação ao voltar à conversa. Repetir com um nome demasiado longo. A conversa original deve mostrar o aviso sem reproduzir o texto introduzido. Ao trancar ou sair da conversa, o aviso e a edição em memória devem desaparecer.
 
 Os [testes do nome local](HistoryTests/ContactAliasTests.swift) cobrem o contrato, a pesquisa, a validação de Unicode, alterações concorrentes e a privacidade da lista. Os [testes do campo](HistoryTests/ContactAliasFieldTests.swift) verificam a apresentação em ecrãs compactos e com texto grande.
+
+## Mudanças de nome do contacto
+
+Quando o contacto muda o nome do perfil, surge um aviso discreto na conversa, por exemplo «contacto Ana alterado para Eva». O aviso usa os nomes anunciados pelo contacto e inclui a hora quando disponível. Alterar só a fotografia ou o nome local não gera aviso. Remover o nome local volta a mostrar o nome de perfil mais recente.
+
+O [motor](../crates/api/DIRECT.md) fornece até 64 avisos em `name_changes`. A app intercala os avisos com as mensagens pela posição `after_rows` e pela ordem de receção. A paginação conta os dois tipos de linha. Só as mensagens entram na pesquisa, nas prévias, nas ações de mensagem e na contagem de não lidas. A marca de leitura exige que o fim da última mensagem fique visível. Ver uma página só com avisos não basta.
+
+Para validar com perfis de ensaio na 0.0.1 (370) e na 2.0, seguir estes passos.
+
+1. Na 370, mudar o nome antes da primeira mensagem, duas vezes entre mensagens e depois da última. Na 2.0, conferir a ordem e a hora. Pesquisar uma mensagem, saltar para o resultado e confirmar o contexto. Os avisos não devem ter menu de mensagem nem aparecer nos resultados.
+2. Com nome local definido, confirmar o aviso e a atualização da ficha. Retirar o nome local e confirmar o nome novo nas listas e na conversa. Trancar e reabrir com o PIN. Os nomes antigos só devem aparecer no histórico autorizado.
+3. Apagar só a conversa na 2.0 e mudar o nome na 370. Confirmar que a conversa continua fora de **Conversas**. Abrir por **Contactos** e confirmar que há apenas o novo aviso. Em **Limpar conversa**, confirmar com o PIN e reabrir. A conversa deve estar vazia e continuar fora da lista até haver uma nova mensagem.
+4. Repetir a limpeza com um contacto bloqueado. Se entretanto tiver chegado outro aviso numa conversa ativa, a confirmação antiga deve falhar sem apagar o histórico novo.
+
+Os [testes do histórico misto](HistoryTests/ContactNameChangeTests.swift) cobrem a ordem, a paginação, a pesquisa, a leitura, a proteção, os nomes Unicode e a limpeza. O [teste de apresentação](HistoryTests/ContactNameChangeViewTests.swift) cobre nomes compridos em ecrãs compactos e tamanhos de texto de acessibilidade.
 
 ## Fotografia do contacto
 

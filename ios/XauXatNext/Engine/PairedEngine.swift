@@ -98,6 +98,8 @@ struct PairedSnapshot: Sendable {
     let photo: ContactPhoto?
     let link: String
     private(set) var rows: [XauHistory.Message]
+    private(set) var nameChanges: [ContactNameChange]
+    var isHistoryEmpty: Bool { rows.isEmpty && nameChanges.isEmpty }
     private(set) var clearToken: String?
     private(set) var deleteToken: String?
     private(set) var contactToken: String?
@@ -113,6 +115,7 @@ struct PairedSnapshot: Sendable {
     func withoutMessages() -> Self {
         var result = self
         result.rows = []
+        result.nameChanges = []
         result.clearToken = nil
         result.deleteToken = nil
         result.contactToken = nil
@@ -162,6 +165,7 @@ struct PairedSnapshot: Sendable {
         let contact_deleted: Bool?
         let name: String
         let local_alias: String?
+        let name_changes: [ContactNameChange.Wire]?
         let image: ContactPhoto.Field?
         let link: String
         let rows: [Row]
@@ -178,7 +182,12 @@ struct PairedSnapshot: Sendable {
         }
         chatDeleted = raw.chat_deleted == true
         contactDeleted = raw.contact_deleted == true
-        guard raw.clear_token == nil || (raw.phase.hasHistory && !raw.rows.isEmpty),
+        nameChanges = try ContactNameChange.decode(raw.name_changes, current: raw.name,
+                                                   phase: raw.phase, rows: raw.rows.count)
+        // A rename can be the entire clearable history. It cannot restore
+        // a deleted chat to the list or substitute for a new message.
+        let hasContent = !raw.rows.isEmpty || !nameChanges.isEmpty
+        guard raw.clear_token == nil || (raw.phase.hasHistory && hasContent),
               raw.delete_token == nil || (raw.phase == .active && !chatDeleted && raw.clear_token != raw.delete_token),
               raw.contact_token == nil || (raw.phase.hasHistory && raw.contact_token != raw.clear_token &&
                                              raw.contact_token != raw.delete_token),
