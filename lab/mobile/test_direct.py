@@ -414,13 +414,16 @@ def load(path):
 
 
 class Device:
-    def __init__(self, dll, network, folder, reverse):
+    def __init__(self, dll, network, folder, reverse, *, owner=None):
         self.dll, self.network = dll, network
         folder.mkdir()
         entries = [op.entry() for op in network.operators.values()]
         if reverse:
             entries[:2] = entries[:2][::-1]
-        config = json.dumps({"enabled": True, "routers": entries})
+        directory = {"enabled": True, "routers": entries}
+        if owner is not None:
+            directory["local_owner"] = base64.b64encode(owner).decode()
+        config = json.dumps(directory)
         self.args = (str(folder).encode(), secrets.token_bytes(32), secrets.token_bytes(48), config.encode())
         self.buffer = ctypes.create_string_buffer(8 * 1024 * 1024)
         self.handle = None
@@ -1084,6 +1087,82 @@ def exercise_local_alias(a, b, network):
     print("OK local alias offline, no publication, peer profile update, block and contact removal")
 
 
+def exercise_forward(a, b, network):
+    # a and c are separate contacts of the same account. Each has its own
+    # storage scope, session, profile of the remote contact and SMP queues.
+    pair_for_removal(a, b)
+    with ExitStack() as stack:
+        root = pathlib.Path(a.args[0].decode()).parent
+        c = Device(a.dll, network, root / "c", False, owner=bytes([1]) * 16)
+        stack.callback(c.close)
+        d = Device(a.dll, network, root / "d", True, owner=bytes([3]) * 16)
+        stack.callback(d.close)
+        pair_for_removal(c, d)
+        a.call("local_alias", expected="", alias="só no primeiro contacto")
+        quote, text = "referência do primeiro contacto", "  texto escolhido 👋"
+        a.call("enqueue", text=quote)
+        a.call("flush", expect=1)
+        b.receive()
+        b.call("flush", expect=1)
+        a.receive()
+        b.call("reply", id=b.call("snapshot")["rows"][0]["id"],
+               direction="received", expected=quote, text=text)
+        b.call("flush", expect=1)
+        a.receive()
+        a.call("flush", expect=1)
+        b.receive()
+        selected = a.call("snapshot")["rows"][1]
+        assert selected["quote"]["version"] == 0
+        request = dict(source=str(a.handle), id=selected["id"], direction="received", expected=text)
+        d.call("forward", **request, expect=-10)
+        c.call("forward", **request, text="alterada", expect=-1)
+        c.call("forward", **(request | {"expected": text.strip()}), expect=-1)
+        assert not c.rows() and not d.rows()
+        assert c.dll.xau_v3_route(c.handle, 0, 0) == 0
+        before = list(network.attempts)
+        pending = root / "c" / "pending"
+        pending.mkdir()
+        try:
+            c.call("forward", **request, expect=-5)
+        finally:
+            pending.rmdir()
+        assert not c.rows()
+        c.call("forward", **request, expect=0)
+        assert before == network.attempts
+        copied = c.call("snapshot")["rows"][0]
+        assert copied["forwarded"] and copied["id"] != selected["id"]
+        a.call("erase", id=selected["id"], direction="received", expected=text)
+        c.call("forward", **request, expect=-1)
+        a.close()
+        c.call("forward", **request, expect=-2)
+        c.close()
+        c.open()
+        # A lost destination confirmation forces a retransmission of the
+        # same sealed agent packet after restart. Only one row may survive.
+        network.drop_pres = True
+        c.call("flush", expect=-8)
+        c.close()
+        c.open()
+        c.call("flush", expect=1)
+        first = d.receive()
+        assert d.receive() != first
+        d.call("flush", expect=1)
+        d.call("flush", expect=0)
+        c.receive()
+        assert c.rows() == [(text, 6)] and d.rows() == [(text, 0)]
+        for device in (c, d):
+            view = device.call("snapshot")
+            row = view["rows"][0]
+            assert row["forwarded"] and row["id"] == copied["id"]
+            assert row["quote"] is None and row["editable_until"] is None
+            assert row["previous"] == [] and "local_alias" not in view
+            assert quote not in str(view) and selected["id"] not in str(view)
+        c.call("edit", id=copied["id"], expected=text, text="outra", expect=-1)
+        c.call("flush", expect=0)
+        assert not any(q.pending for op in network.storage for q in op.queues.values())
+        print("OK same-owner forward across two contacts, offline retry, one receipt and no source metadata")
+
+
 def exercise_delete_contact(a, b, network):
     pair_for_removal(a, b)
     before = [set(op.queues) for op in network.storage]
@@ -1516,16 +1595,17 @@ def main():
     for accept in (True, False):
         run_scenario(dll, functools.partial(exercise_race, accept=accept))
     run_scenario(dll, exercise_claim_recovery)
+    run_scenario(dll, exercise_forward, owners=(bytes([1]) * 16, bytes([2]) * 16))
 
 
-def run_scenario(dll, scenario):
+def run_scenario(dll, scenario, *, owners=(None, None)):
     with tempfile.TemporaryDirectory() as root, Network() as network:
         thread = threading.Thread(target=network.serve_forever)
         thread.start()
         devices = []
         try:
             for i in range(2):
-                devices.append(Device(dll, network, pathlib.Path(root) / str(i), i))
+                devices.append(Device(dll, network, pathlib.Path(root) / str(i), i, owner=owners[i]))
             scenario(*devices, network)
         finally:
             for device in devices:

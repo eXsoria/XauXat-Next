@@ -203,6 +203,7 @@ impl<P: super::HistoryPeer> StateData<P> {
         let previous = versions.map(|v| v.previous.clone()).unwrap_or_default();
         let legacy_edit = !outgoing && versions.is_none() && markers.contains(&edited(m.id));
         let previous_truncated = legacy_edit || versions.is_some_and(|v| v.truncated);
+        let forwarded = self.replies.forwarded(outgoing, m.id);
         Row {
             id: m.id,
             marked_deleted: false,
@@ -212,13 +213,14 @@ impl<P: super::HistoryPeer> StateData<P> {
             created_at: self.created_at(m.id, outgoing),
             timed: None,
             quote: None,
+            forwarded,
             reactions: self.reactions.display(outgoing, m.id),
             reaction_pending: self.reaction_pending(outgoing, m.id),
             can_react: self.allows_reaction(m.id, m.state, m.text),
             edited: !previous.is_empty() || previous_truncated,
             previous_truncated,
             edit_pending: outgoing && self.edit_pending(m.id),
-            editable_until: if outgoing && P::ACTIVE {
+            editable_until: if outgoing && P::ACTIVE && !forwarded {
                 self.changes.deadline(m.id)
             } else {
                 None
@@ -236,6 +238,7 @@ impl Thread {
             let deadline = s.changes.deadline(id).ok_or(Failure::Stale)?;
             if !(deadline - DAY..deadline).contains(&now())
                 || s.marked(true, id)
+                || s.replies.forwarded(true, id)
                 || s.timers.get(true, id).is_some()
                 || s.edit_pending(id)
                 || s.reaction_pending(true, id)

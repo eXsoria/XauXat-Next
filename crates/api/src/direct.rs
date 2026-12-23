@@ -929,6 +929,9 @@ impl Client {
                     if let Some(timed) = r.timed {
                         row["timed"] = serde_json::json!(timed);
                     }
+                    if r.forwarded {
+                        row["forwarded"] = true.into();
+                    }
                     rows.push(row);
                 }
             }

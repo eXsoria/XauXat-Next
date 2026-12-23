@@ -172,6 +172,52 @@ struct Reply {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct Forward {
+    source: String,
+    id: String,
+    direction: Direction,
+    expected: String,
+}
+
+impl Forward {
+    fn enqueue(self, handle: i64, destination: &Client) -> Result<()> {
+        let id = target_id(self.id)?;
+        let outgoing = matches!(self.direction, Direction::Sent);
+        let source = self.source.parse::<i64>().map_err(|_| INVALID)?;
+        if source <= 0 || self.source != source.to_string() {
+            return Err(INVALID);
+        }
+        if source == handle {
+            return destination.db(|dest| {
+                dest.forward(None, id, outgoing, &self.expected)
+                    .map(|_| ())
+                    .map_err(store)
+            });
+        }
+        let origin = client(source)?;
+        if !origin.same_owner(destination) {
+            return Err(REJECTED);
+        }
+        // Never hold the registry mutex over disk access. Always take
+        // both client locks and both file writers in ascending handle order,
+        // including a simultaneous forward in the opposite direction.
+        let enqueue = |from: &mut Thread, dest: &mut Thread| {
+            origin.live()?;
+            destination.live()?;
+            dest.forward(Some(from), id, outgoing, &self.expected)
+                .map(|_| ())
+                .map_err(store)
+        };
+        if source < handle {
+            origin.db(|from| destination.db(|dest| enqueue(from, dest)))
+        } else {
+            destination.db(|dest| origin.db(|from| enqueue(from, dest)))
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Edit {
     id: String,
     expected: String,
@@ -263,6 +309,7 @@ enum Operation {
     #[serde(rename = "open_timed")]
     OpenTimed(OpenTimed),
     Reply(Reply),
+    Forward(Forward),
     Edit(Edit),
     Erase {
         id: String,
@@ -372,6 +419,7 @@ pub unsafe extern "C" fn xau_v3_call(
                         .map_err(store)
                 })?;
             }
+            Operation::Forward(request) => request.enqueue(handle, &c)?,
             Operation::Cancel(_) => c.disconnect(Disconnect::CancelInvitation)?,
             Operation::Block(_) => c.disconnect(Disconnect::BlockContact)?,
             Operation::Revoke(_) => c.revoke()?,
