@@ -119,6 +119,9 @@ impl<'a> Reader<'a> {
                 code => Some(read_role(code)?),
             }
         };
+        // The high bit is reserved for a shared vault. Old readers see
+        // an unknown invitation role and cannot reopen it as a group.
+        let invite = self.byte()?;
         let rules = Rules {
             permissions: Permissions {
                 members_can_send: flags & 1 != 0,
@@ -126,7 +129,8 @@ impl<'a> Reader<'a> {
                 direct_messages,
                 full_delete,
             },
-            invite_role: read_role(self.byte()?)?,
+            invite_role: read_role(invite & 0x7f)?,
+            shared_vault: invite & 0x80 != 0,
         };
         let mut members = BTreeMap::new();
         for _ in 0..self.count(MAX_MEMBERS)? {
@@ -395,7 +399,7 @@ impl State {
                 .map_or(NO_DIRECT, role_code),
         );
         out.push(rules.permissions.full_delete.map_or(NO_DIRECT, role_code));
-        out.push(role_code(rules.invite_role));
+        out.push(role_code(rules.invite_role) | (u8::from(rules.shared_vault) << 7));
         put_count(&mut out, group.members().len(), MAX_MEMBERS)?;
         for (id, m) in group.members() {
             out.extend(id.0);
@@ -734,6 +738,27 @@ impl State {
             return Err(Failure::Invalid);
         }
         state.reactions = data.reactions(&state)?;
+        // A legacy or ordinary journal must not become a vault through a
+        // type bit alone. Bind the independent roster to the signed-off
+        // profile projection and to the supported append-only history.
+        if roster.rules().shared_vault
+            && (!publishing
+                || !profiled
+                || state
+                    .session
+                    .profiles
+                    .verified_group(roster.rules())
+                    .is_err()
+                || state.pending_role.is_some()
+                || !state.deferred.is_empty()
+                || !state.reactions.rows.is_empty()
+                || !state.reactions.early.is_empty()
+                || state.rows.iter().any(|row| {
+                    row.deletion.is_some() || row.last_edit_ms.is_some() || row.quote.is_some()
+                }))
+        {
+            return Err(Failure::Invalid);
+        }
         if !data.0.is_empty() {
             return Err(Failure::Invalid);
         }

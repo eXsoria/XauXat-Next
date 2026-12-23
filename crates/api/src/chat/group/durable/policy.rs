@@ -21,7 +21,9 @@ impl Profile {
             group["memberAdmission"] = json!({"inviteRole":wire::role_name(rules.invite_role)?});
         }
         let p = rules.permissions;
-        if p != Permissions::default() {
+        if rules.shared_vault {
+            group["groupPreferences"] = wire::vault::preferences();
+        } else if p != Permissions::default() {
             let mut preferences = json!({"membersCanSend":p.members_can_send});
             if !p.reactions {
                 preferences["reactions"] = json!({"enable":"off"});
@@ -74,7 +76,7 @@ impl PolicySelection {
         // departure_selection also excludes outstanding invitations, partial
         // meshes, unconfirmed grants and all undelivered controls or posts.
         let membership = membership?;
-        if group.member(group.local_id())?.role != Role::Owner {
+        if group.rules().shared_vault || group.member(group.local_id())?.role != Role::Owner {
             return None;
         }
         let rules = group.rules();

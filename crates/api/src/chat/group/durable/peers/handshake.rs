@@ -8,6 +8,7 @@ use serde_json::{json, value::RawValue};
 #[derive(PartialEq, Eq)]
 pub(super) enum Mode {
     Invite,
+    Vault,
     Introduction,
 }
 
@@ -18,17 +19,22 @@ pub(super) fn mode(group: &Group, peer: MemberId, offering: bool) -> Result<Mode
     let me = group.local_id();
     let local = group.member(me).ok_or(Failure::Invalid)?;
     let other = group.member(peer).ok_or(Failure::Invalid)?;
+    let invitation = if group.rules().shared_vault {
+        Mode::Vault
+    } else {
+        Mode::Invite
+    };
     if other.invited_by == Some(me) {
         if !offering {
             return Err(Failure::RejectedPacket);
         }
-        return Ok(Mode::Invite);
+        return Ok(invitation);
     }
     if local.invited_by == Some(peer) {
         if offering {
             return Err(Failure::RejectedPacket);
         }
-        return Ok(Mode::Invite);
+        return Ok(invitation);
     }
     Ok(Mode::Introduction)
 }
@@ -39,7 +45,10 @@ fn info(mode: Mode, answer: bool, id: MemberId, profile: Option<&str>) -> Result
         (Mode::Invite, false, None) => {
             json!({"v":"1-8","event":"x.grp.acpt","params":{"memberId":id}})
         }
-        (Mode::Invite, true, None) => json!({"v":"1-8","event":"x.ok","params":{}}),
+        (Mode::Vault, false, None) => {
+            json!({"v":"1-8","event":"x.grp.acpt","params":{"memberId":id,"sharedVault":true}})
+        }
+        (Mode::Invite | Mode::Vault, true, None) => json!({"v":"1-8","event":"x.ok","params":{}}),
         (Mode::Introduction, _, Some(name)) => {
             if !profiles::display_name_valid(name) {
                 return Err(Failure::Invalid);
@@ -109,11 +118,11 @@ pub(super) fn verify(mode: Mode, answer: bool, peer: MemberId, data: &[u8]) -> R
         .is_some_and(|max| max >= 7);
     let params = env.params.get().as_bytes();
     let matches = match (mode, answer, env.event.as_str()) {
-        (Mode::Invite, false, "x.grp.acpt") => {
+        (kind @ (Mode::Invite | Mode::Vault), false, "x.grp.acpt") => {
             let value: Acceptance = object(params).map_err(bad)?;
-            !value.shared_vault && member_id(&value.member_id) == Ok(peer)
+            value.shared_vault == (kind == Mode::Vault) && member_id(&value.member_id) == Ok(peer)
         }
-        (Mode::Invite, true, "x.ok") => object::<OkParams>(params).is_ok(),
+        (Mode::Invite | Mode::Vault, true, "x.ok") => object::<OkParams>(params).is_ok(),
         (Mode::Introduction, _, "x.grp.mem.info") => {
             let value: MemberInfo = object(params).map_err(bad)?;
             if member_id(&value.member_id) == Ok(peer) {

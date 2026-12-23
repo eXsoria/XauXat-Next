@@ -99,7 +99,7 @@ fn allocate(h: i64, command: Value, seed: u8, after: impl FnOnce()) -> Result<()
     let c = client(h)?;
     let v = c.execute_group(&serde_json::to_vec(&command).unwrap(), || {
         let mut keys = Zeroizing::new(b"XQR1".to_vec());
-        keys.extend([1; 32]);
+        keys.extend(c.known()[0].fingerprint);
         keys.extend([seed; 24]);
         keys.extend([seed + 1; 24]);
         for n in 2..5 {
@@ -276,6 +276,206 @@ fn reservation_before_a_failed_first_group_write_is_recoverable() {
     assert_eq!(create(h, 115), 0);
     assert_eq!(groups(h)[0]["phase"], "ready");
     assert_eq!(xau_v3_close(h), 0);
+}
+
+#[test]
+fn vault_admission_and_notes_have_no_ordinary_group_fallback() {
+    let (_handles, a, b, h, k) = pair();
+    assert_eq!(action(k, json!({"op":"vault_invitations"})), REJECTED);
+    assert_eq!(xau_v3_close(h), 0);
+    assert_eq!(xau_v3_close(k), 0);
+    let cfg = |owner: u8, root| {
+        let mut d: Value = serde_json::from_slice(&settings(Some(owner), root)).unwrap();
+        d["routers"] = json!([entry('a', 42), entry('b', 2)]);
+        serde_json::to_vec(&d).unwrap()
+    };
+    let h = a.open(1, &cfg(1, false));
+    let k = b.open(2, &cfg(2, false));
+    let (own, guest) = (Root::new(), Root::new());
+    let ga = own.0.open_as(50, [50; 48], &cfg(1, true));
+    let gb = guest.0.open_as(60, [60; 48], &cfg(2, true));
+    for root in [ga, gb] {
+        assert_eq!(action(root, json!({"op":"group_init"})), 0);
+    }
+    for (contact, name) in [(h, "Bia"), (k, "Ana")] {
+        assert_eq!(
+            action(
+                contact,
+                json!({"op":"publish_name","expected":name,"name":name})
+            ),
+            0
+        );
+    }
+    let list = |root| view(root, "vault_list")["groups"].take();
+    let incoming = || view(k, "vault_invitations")["invitations"].take();
+    let read = |handle, room: &Value| {
+        let mut bytes = vec![0; 16384];
+        let n = call(handle, json!({"op":"vault_snapshot","id":room}), &mut bytes);
+        assert!(n > 0);
+        serde_json::from_slice::<Value>(&bytes[..n as usize]).unwrap()
+    };
+    let relay = |from, source: &Value, to, destination: &Value, seed| {
+        let key = |id: &Value| {
+            STANDARD
+                .decode(id.as_str().unwrap())
+                .unwrap()
+                .try_into()
+                .unwrap()
+        };
+        client(from)
+            .unwrap()
+            .with_group(key(source), true, |sender| {
+                client(to)
+                    .unwrap()
+                    .with_group(key(destination), true, |receiver| {
+                        sender.relay_vault_fixture(receiver, seed);
+                        Ok(())
+                    })
+            })
+            .unwrap();
+    };
+    // Keep an ordinary invitation pending across both vault decisions.
+    assert_eq!(create(ga, 19), 0);
+    allocate(ga, invite(h, 19), 2, || {}).unwrap();
+    deliver(h, k);
+    deliver(k, h);
+    let pending = invitations(k);
+    assert_eq!(pending.as_array().unwrap().len(), 1);
+    assert_eq!(list(ga), json!([]));
+    assert_eq!(
+        action(ga, json!({"op":"vault_snapshot","id":id(19)})),
+        ABSENT
+    );
+    for (index, leave) in [true, false].into_iter().enumerate() {
+        let owner = json!(id(20 + index as u8));
+        let rx_owner = 10 + 3 * index as u8;
+        let rx_guest = rx_owner + 1;
+        assert_eq!(
+            action(
+                ga,
+                json!({"op":"vault_create","id":owner,"name":"Notas privadas","owner_name":"Bia"})
+            ),
+            0
+        );
+        assert_eq!(
+            action(ga, json!({"op":"group_snapshot","id":owner})),
+            ABSENT
+        );
+        assert_eq!(action(ga, json!({"op":"group_poll","id":owner})), ABSENT);
+        assert_eq!(groups(ga).as_array().unwrap().len(), 1);
+        let invitation = json!({"op":"vault_invite","id":owner,"contact":h,"role":"member"});
+        let mut elevated = invitation.clone();
+        elevated["role"] = "admin".into();
+        assert_eq!(action(ga, elevated), INVALID);
+        allocate(ga, invitation, rx_owner, || {}).unwrap();
+        deliver(h, k);
+        deliver(k, h);
+        let choice = &incoming()[0];
+        assert_eq!(choice["name"], "Notas privadas");
+        assert_eq!(invitations(k), pending);
+        assert_eq!(action(gb, join(k, choice)), REJECTED);
+        assert_eq!(
+            action(k, json!({"op":"group_decline","token":choice["token"]})),
+            REJECTED
+        );
+        let accept = |offer: &Value| json!({"op":"vault_join","contact":k,"token":offer["token"],"name":"Ana"});
+        assert_eq!(action(gb, accept(&pending[0])), REJECTED);
+        allocate(gb, accept(choice), rx_guest, || {}).unwrap();
+        assert_eq!(incoming(), json!([]));
+        assert_eq!(groups(gb), json!([]));
+        let member = &list(gb)[index]["id"];
+        relay(gb, member, ga, &owner, rx_owner);
+        relay(ga, &owner, gb, member, rx_guest);
+        assert_eq!(read(gb, member)["can_post"], true);
+        let note = json!({"op":"vault_post","id":member,"text":"nota sintética","name":"Ana"});
+        assert_eq!(action(gb, note.clone()), 0);
+        relay(gb, member, ga, &owner, rx_owner);
+        let host = read(ga, &owner);
+        assert!(host["policy"]["expected"].is_null());
+        let row = &host["rows"][0];
+        assert!(
+            row["text"] == "nota sintética"
+                && row["can_edit"] == false
+                && row["can_forward"] == false
+                && row["forwarded"] == false
+                && row["can_reply"] == false
+                && row["can_react"] == false
+                && row["can_moderate"] == false
+        );
+        for op in ["group_forward_to_contact", "vault_forward_to_contact"] {
+            let copy =
+                json!({"op":op,"id":owner,"contact":h,"row":row["id"],"expected":row["text"]});
+            assert!(action(ga, copy) < 0);
+        }
+        assert!(list(ga)[index].get("last_text").is_none());
+        assert_eq!(snapshot(k)["rows"], json!([]));
+        if leave {
+            let selected = read(gb, member);
+            assert_eq!(
+                action(
+                    gb,
+                    json!({"op":"vault_leave","id":member,
+                "action":"leave","expected":selected["leave_token"]})
+                ),
+                0
+            );
+            relay(gb, member, ga, &owner, rx_owner);
+        } else {
+            let target = host["members"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|m| m["can_remove"] == true)
+                .unwrap();
+            assert_eq!(
+                action(
+                    ga,
+                    json!({"op":"vault_remove","id":owner,"member":target["id"],
+                "expected":target["action_token"]})
+                ),
+                0
+            );
+            relay(ga, &owner, gb, member, rx_guest);
+        }
+        assert!(action(gb, note) < 0);
+        assert_eq!(read(ga, &owner)["rows"][0]["text"], "nota sintética");
+        assert_eq!(read(gb, member)["phase"], "left");
+    }
+    // Refusal must consume exactly the selected pending vault, and
+    // reopening cannot restore it or leak earlier notes to group_list.
+    let third = id(22);
+    assert_eq!(
+        action(
+            ga,
+            json!({"op":"vault_create","id":third,"name":"Outra","owner_name":"Bia"})
+        ),
+        0
+    );
+    allocate(
+        ga,
+        json!({"op":"vault_invite","id":third,"contact":h,"role":"member"}),
+        29,
+        || {},
+    )
+    .unwrap();
+    deliver(h, k);
+    deliver(k, h);
+    let refuse = json!({"op":"vault_decline","token":incoming()[0]["token"]});
+    assert_eq!(action(k, refuse.clone()), 0);
+    assert_eq!(action(k, refuse), REJECTED);
+    assert_eq!(incoming(), json!([]));
+    assert_eq!(xau_v3_close(gb), 0);
+    let gb = guest.0.open_as(60, [60; 48], &cfg(2, true));
+    assert_eq!(groups(gb), json!([]));
+    assert_eq!(list(gb).as_array().unwrap().len(), 2);
+    assert_eq!(
+        read(gb, &list(gb)[1]["id"])["rows"][0]["text"],
+        "nota sintética"
+    );
+    assert_eq!(invitations(k), pending);
+    for handle in [ga, gb, h, k] {
+        assert_eq!(xau_v3_close(handle), 0);
+    }
 }
 
 #[test]

@@ -68,27 +68,27 @@ fn encode(value: Value) -> Result<Secret> {
 enum Request {
     #[serde(rename = "group_init")]
     Init {},
-    #[serde(rename = "group_list")]
+    #[serde(rename = "group_list", alias = "vault_list")]
     List {},
-    #[serde(rename = "group_create")]
+    #[serde(rename = "group_create", alias = "vault_create")]
     Create {
         id: String,
         name: String,
         owner_name: Option<String>,
     },
-    #[serde(rename = "group_invite")]
+    #[serde(rename = "group_invite", alias = "vault_invite")]
     Invite {
         id: String,
         contact: i64,
         role: String,
     },
-    #[serde(rename = "group_join")]
+    #[serde(rename = "group_join", alias = "vault_join")]
     Join {
         contact: i64,
         token: String,
         name: Option<String>,
     },
-    #[serde(rename = "group_snapshot")]
+    #[serde(rename = "group_snapshot", alias = "vault_snapshot")]
     Snapshot { id: String },
     #[serde(rename = "group_update_profile")]
     UpdateProfile {
@@ -107,19 +107,19 @@ enum Request {
         role: String,
         expected: String,
     },
-    #[serde(rename = "group_remove")]
+    #[serde(rename = "group_remove", alias = "vault_remove")]
     Remove {
         id: String,
         member: String,
         expected: String,
     },
-    #[serde(rename = "group_leave")]
+    #[serde(rename = "group_leave", alias = "vault_leave")]
     Leave {
         id: String,
         action: durable::Departure,
         expected: String,
     },
-    #[serde(rename = "group_mark_read")]
+    #[serde(rename = "group_mark_read", alias = "vault_mark_read")]
     MarkRead { id: String, through: String },
     #[serde(rename = "group_message")]
     Message {
@@ -137,7 +137,7 @@ enum Request {
         emoji: String,
         action: String,
     },
-    #[serde(rename = "group_post")]
+    #[serde(rename = "group_post", alias = "vault_post")]
     Post {
         id: String,
         text: String,
@@ -148,7 +148,7 @@ enum Request {
         #[serde(default, deserialize_with = "reply_field")]
         expected: Option<String>,
     },
-    #[serde(rename = "group_flush")]
+    #[serde(rename = "group_flush", alias = "vault_flush")]
     Flush { id: String },
     #[serde(rename = "group_forward")]
     Forward(forward::BetweenGroups),
@@ -156,7 +156,7 @@ enum Request {
     FromContact(forward::FromContact),
     #[serde(rename = "group_forward_to_contact")]
     ToContact(forward::ToContact),
-    #[serde(rename = "group_poll")]
+    #[serde(rename = "group_poll", alias = "vault_poll")]
     Poll { id: String },
 }
 
@@ -173,14 +173,16 @@ fn selection(
     slot: &HistoryTokens,
     token: &str,
     known: &[KnownRouter<'_>],
+    vault: bool,
 ) -> Result<GroupInvitation> {
     let token = confirmation_token(token)?;
-    let choice = slot
-        .invitations
-        .iter()
-        .find(|r| *r.value == token)
-        .ok_or(REJECTED)?;
-    t.group_invitations(known)
+    let tokens = if vault {
+        &slot.vault_invitations
+    } else {
+        &slot.invitations
+    };
+    let choice = tokens.iter().find(|r| *r.value == token).ok_or(REJECTED)?;
+    t.invitations_for(known, vault)
         .map_err(store)?
         .into_iter()
         .find(|event| event.selection() == choice.selection)
@@ -188,18 +190,25 @@ fn selection(
 }
 
 impl Client {
-    pub(super) fn group_invitations(&self) -> Result<Secret> {
+    pub(super) fn group_invitations(&self, vault: bool) -> Result<Secret> {
+        if vault && self.local_owner.is_none() {
+            return Err(REJECTED);
+        }
         self.with_selection(|t, slot| {
-            let invitations = t.group_invitations(&self.known()).map_err(store)?;
+            let invitations = t.invitations_for(&self.known(), vault).map_err(store)?;
+            let tokens = if vault {
+                &mut slot.vault_invitations
+            } else {
+                &mut slot.invitations
+            };
             let mut rows = Vec::new();
             let mut next = Vec::new();
             for invitation in invitations {
                 let key = invitation.selection();
-                let mut selected = slot
-                    .invitations
+                let mut selected = tokens
                     .iter()
                     .position(|v| v.selection == key)
-                    .map(|index| slot.invitations.swap_remove(index));
+                    .map(|index| tokens.swap_remove(index));
                 let token = Confirmation::publish(&mut selected, Some(key))?.ok_or(STORAGE)?;
                 next.push(selected.ok_or(STORAGE)?);
                 let profile = invitation.group();
@@ -211,14 +220,17 @@ impl Client {
                     "role":invitation.role().and_then(|r| role_name(r).ok()),
                 }));
             }
-            slot.invitations = next;
+            *tokens = next;
             encode(json!({"invitations":rows}))
         })
     }
 
-    pub(super) fn decline_group(&self, token: &str) -> Result<()> {
+    pub(super) fn decline_group(&self, token: &str, vault: bool) -> Result<()> {
+        if vault && self.local_owner.is_none() {
+            return Err(REJECTED);
+        }
         self.with_selection(|t, slot| {
-            let choice = selection(t, slot, token, &self.known())?;
+            let choice = selection(t, slot, token, &self.known(), vault)?;
             if choice.approved() {
                 return Err(REJECTED);
             }
@@ -287,9 +299,20 @@ impl Client {
         bytes: &[u8],
         queue: impl FnOnce() -> Result<LocalQueue>,
     ) -> Result<(i64, Option<Secret>)> {
+        // Only explicit aliases above can address a vault. No fallback to
+        // ordinary commands, even if a caller knows the local identifier.
+        #[derive(Deserialize)]
+        struct Tag<'a> {
+            op: &'a str,
+        }
+        let tag: Tag<'_> = serde_json::from_slice(bytes).map_err(|_| INVALID)?;
+        let vault = tag.op.starts_with("vault_");
         let op: Request = serde_json::from_slice(bytes).map_err(|_| INVALID)?;
+        if vault && self.local_owner.is_none() {
+            return Err(REJECTED);
+        }
         if let Request::Poll { id } = &op {
-            self.group_poll(identifier(id)?)?;
+            self.group_poll(identifier(id)?, vault)?;
             return Ok((0, None));
         }
         // Fixed order: catalogue, then at most one direct contact. No direct
@@ -297,6 +320,7 @@ impl Client {
         let mut lock = self.io.lock().map_err(|_| REOPEN)?;
         self.live()?;
         let mut index = Catalogue::load(self, matches!(op, Request::Init {}))?;
+        index.vault = vault;
         match op {
             Request::Init {} => (),
             Request::List {} => {
@@ -326,7 +350,7 @@ impl Client {
             } => {
                 let contact = self.account_contact(contact)?;
                 let role = role(&value).map_err(|_| INVALID)?;
-                if role == Role::Unknown {
+                if role == Role::Unknown || (vault && role != Role::Member) {
                     return Err(INVALID);
                 }
                 let mut group = index.get(identifier(&id)?)?.open(self)?;
@@ -464,7 +488,7 @@ impl Client {
                 let mut thread = index.get(identifier(&id)?)?.open(self)?;
                 let reply = match (row, expected) {
                     (None, None) => None,
-                    (Some(row), Some(expected)) => {
+                    (Some(row), Some(expected)) if !vault => {
                         Some(posts::selected(&mut thread, &id, &row, &expected)?)
                     }
                     _ => return Err(INVALID),
@@ -534,7 +558,7 @@ impl Client {
         let known = self.known();
         let consent = contact.with_selection(|t, slot| {
             self.live()?;
-            let choice = selection(t, slot, token, &known)?;
+            let choice = selection(t, slot, token, &known, index.vault)?;
             if !choice.supports_named_join(name.is_some()) {
                 return Err(REJECTED);
             }

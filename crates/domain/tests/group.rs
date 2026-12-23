@@ -133,6 +133,7 @@ fn an_administrator_can_set_the_invitation_role_without_changing_permissions() {
         group.rules(),
         Rules {
             invite_role: Role::Member,
+            shared_vault: false,
             permissions
         }
     );

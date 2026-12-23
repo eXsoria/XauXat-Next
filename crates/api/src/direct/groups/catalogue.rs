@@ -27,6 +27,8 @@ struct Origin {
 #[serde(deny_unknown_fields)]
 pub(super) struct Entry {
     pub id: Id,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    vault: bool,
     local: Id,
     origin: Option<Origin>,
 }
@@ -56,16 +58,20 @@ impl Entry {
                 profile: s.profile,
                 conversation: s.conversation,
             };
-            Ticket::from_parts(s.queue, local)
-                .open_group(&root.folder, &contact, root.cipher())
-                .map_err(failure)
-        } else {
-            let path = self.path(root);
-            if !directory(&path)? {
-                return Err(STORAGE);
-            }
-            Group::reopen(&path, self.scope(root), root.cipher(), local).map_err(failure)
+            return Ticket::from_parts(s.queue, local)
+                .open_as(&root.folder, &contact, root.cipher(), self.vault)
+                .map_err(failure);
         }
+        let path = self.path(root);
+        if !directory(&path)? {
+            return Err(STORAGE);
+        }
+        let mut group =
+            Group::reopen(&path, self.scope(root), root.cipher(), local).map_err(failure)?;
+        if group.roster().map_err(failure)?.rules().shared_vault != self.vault {
+            return Err(REJECTED);
+        }
+        Ok(group)
     }
 
     fn published(self, root: &Client) -> Result<bool> {
@@ -172,6 +178,7 @@ impl Protection for Protected {
 
 pub(super) struct Catalogue<'a> {
     root: &'a Client,
+    pub(super) vault: bool,
     file: FileCheckpoint<Protected>,
     state: Rc<RefCell<Manifest>>,
     ledger: Vec<u8>,
@@ -215,6 +222,7 @@ impl<'a> Catalogue<'a> {
         let ledger = file.load().map_err(|_| STORAGE)?.ok_or(STORAGE)?;
         let mut catalogue = Self {
             root,
+            vault: false,
             file,
             state,
             ledger,
@@ -266,7 +274,13 @@ impl<'a> Catalogue<'a> {
     }
 
     pub fn entries(&self) -> Vec<Entry> {
-        self.state.borrow().entries.clone()
+        self.state
+            .borrow()
+            .entries
+            .iter()
+            .copied()
+            .filter(|e| e.vault == self.vault)
+            .collect()
     }
 
     pub fn full(&self) -> bool {
@@ -279,7 +293,7 @@ impl<'a> Catalogue<'a> {
             .entries
             .iter()
             .copied()
-            .find(|e| e.id == id)
+            .find(|e| e.id == id && e.vault == self.vault)
             .ok_or(ABSENT)
     }
 
@@ -292,6 +306,7 @@ impl<'a> Catalogue<'a> {
         }
         let e = Entry {
             id,
+            vault: self.vault,
             local: fresh_id().map_err(|_| STORAGE)?.0,
             origin: None,
         };
@@ -307,6 +322,7 @@ impl<'a> Catalogue<'a> {
             name,
             MemberId(e.local),
             owner_name,
+            self.vault,
         )
         .map_err(failure)?;
         self.commit()
@@ -325,7 +341,7 @@ impl<'a> Catalogue<'a> {
         };
         for r in &self.state.borrow().entries {
             if r.origin.is_some_and(|o| o.queue == queue) {
-                return if r.origin == Some(origin) && r.local == local.0 {
+                return if r.origin == Some(origin) && r.local == local.0 && r.vault == self.vault {
                     Ok(true)
                 } else {
                     Err(REJECTED)
@@ -336,6 +352,7 @@ impl<'a> Catalogue<'a> {
         getrandom::fill(&mut id).map_err(|_| STORAGE)?;
         let e = Entry {
             id,
+            vault: self.vault,
             local: local.0,
             origin: Some(origin),
         };
