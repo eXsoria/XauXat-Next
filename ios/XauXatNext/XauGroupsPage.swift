@@ -921,7 +921,7 @@ private struct XauGroupConversation: View {
                     if XauHistory.Message.protectedContent(revealedText) { Text("Conteúdo protegido").italic() }
                     else { Text(verbatim: revealedText) }
                 }
-            } else if let text = row.normalText { Text(verbatim: text) }
+            } else if let text = row.normalText { XauMessageLinks(text: text) }
             else if row.codeText != nil {
                 XauCodeTextButton { [session] in showCodeText(ticket: session, row: row) }
             }

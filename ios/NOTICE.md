@@ -122,6 +122,8 @@ O modo de escrita em direto adapta em 23 de dezembro de 2026 o aviso, o interval
 
 O registo do esquema de convites e a abertura após desbloqueio de 23 de dezembro de 2026 seguem [SimpleXApp.swift da 0.0.1](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/apps/ios/Shared/SimpleXApp.swift) e a configuração iOS dessa versão. Direitos dos autores do XauXat e do SimpleX Chat, [AGPLv3](LICENSE.reference). O Next não escreve o endereço recebido no registo do sistema.
 
+O tratamento de hiperligações nas conversas e nos grupos de 23 de dezembro de 2026 adapta o percurso de [MsgContentView da 0.0.1](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/apps/ios/Shared/Views/Chat/ChatItem/MsgContentView.swift) com deteção local e confirmação antes de sair da app. Direitos dos autores do XauXat e do SimpleX Chat, [AGPLv3](LICENSE.reference).
+
 ## Outras revisões da interface
 
 O [trabalho de integração ecf631b](https://github.com/eXsoria/XauXat-Next/tree/ecf631b33a845dc096e02b3702c7c918b10a4ea4/ios) inclui outras adaptações de 21 de dezembro de 2026. Confirmar quais entram na revisão de cada build.
