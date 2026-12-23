@@ -402,6 +402,8 @@ struct XauInviteGroupMember: View {
 }
 
 private struct XauGroupConversation: View {
+    typealias Target = GroupResponse.MessageTarget
+
     let id: String
     @ObservedObject var groups: XauGroups
     @ObservedObject var directory: XauConversations
@@ -409,6 +411,16 @@ private struct XauGroupConversation: View {
     @Environment(\.colorScheme) private var scheme
     @Environment(\.scenePhase) private var scene
     @State private var draft = ""
+    @State private var replying: Target?
+    @State private var interruptedReply = false
+    @State private var editing: Target?
+    @State private var replacement = ""
+    @State private var deleting: Target?
+    @State private var moderating: Target?
+    @State private var information: Target?
+    @State private var sharing: MessageShare?
+    @State private var revealing: Target?
+    @State private var revealedText: String?
     @State private var issue: String?
     @State private var inviting = false
     @State private var showingInfo = false
@@ -425,13 +437,32 @@ private struct XauGroupConversation: View {
     private var canRetry: Bool { groups.pendingInvite(in: id) != nil }
     private var readTarget: GroupResponse.ReadTarget? {
         guard scene == .active, confirmation == nil, !showingInfo, !inviting, !unavailable, !covered,
+              deleting == nil, moderating == nil, information == nil, sharing == nil,
               let owner = profile.slotID, owner == groups.owner, let session, let visibleID,
               groups.selected == id, let room, room.unread > 0 else { return nil }
         return .init(account: owner, room: id, session: session, through: visibleID)
     }
     private var canSend: Bool {
-        scene == .active && room?.writable == true && groups.selected == id && !submitting && !groups.busy
-            && draft.utf8.count <= 12_000 && !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        guard scene == .active, !interruptedReply, room?.writable == true, groups.selected == id,
+              groups.owner == profile.slotID, !submitting, !groups.busy else { return false }
+        if let editing { return current(editing)?.editable == true && editing.canReplace(with: replacement) }
+        if let replying, current(replying)?.replyable != true { return false }
+        return draft.utf8.count <= 12_000 && !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    private var replyContext: String? {
+        if interruptedReply { return "Resposta interrompida. Escolhe outra vez a mensagem ou cancela a resposta." }
+        guard let replying else { return nil }
+        guard let row = current(replying), row.replyable, let text = row.normalText else {
+            return "Mensagem indisponível. Cancela a resposta ou escolhe outra mensagem."
+        }
+        return row.quoteAuthor + "\n" + String(text.prefix(240))
+    }
+
+    private func current(_ target: Target) -> GroupResponse.Row? {
+        guard scene == .active, target.room == id, target.session == session,
+              target.account == profile.slotID else { return nil }
+        return groups.message(target)
     }
 
     var body: some View {
@@ -445,9 +476,10 @@ private struct XauGroupConversation: View {
                         .padding(.horizontal, 22).padding(.bottom, 12)
                     if let issue { Text(verbatim: issue).foregroundStyle(.red).font(.footnote) }
                 } else {
-                    if room.phase != .connected || room.connectingMembers {
+                    if room.phase != .connected || room.connectingMembers || room.postingRestricted == true {
                         HStack(spacing: 9) {
-                            if room.needsNetwork { ProgressView() }
+                            if room.postingRestricted == true { Image(systemName: "lock") }
+                            else if room.needsNetwork { ProgressView() }
                             Text(verbatim: room.detail)
                         }
                         .font(.subheadline).padding(10).background(.regularMaterial, in: Capsule())
@@ -468,9 +500,16 @@ private struct XauGroupConversation: View {
                             .frame(maxWidth: .infinity).padding(10).background(.regularMaterial)
                     }
                     if room.writable {
-                        XauConversationComposer(draft: $draft, focus: $composing, canSend: canSend,
-                                                submit: submit, unavailable: { unavailable = true },
+                        XauConversationComposer(draft: editing == nil ? $draft : $replacement,
+                                                focus: $composing, canSend: canSend,
+                                                submit: { [editing, replying] in
+                                                    if editing == self.editing && replying == self.replying { submit() }
+                                                },
+                                                unavailable: { unavailable = true },
+                                                original: editing?.row.normalText, cancelEdit: cancelEdit,
+                                                reply: replyContext, cancelReply: cancelReply,
                                                 covering: { covered = $0 })
+                            .disabled((editing != nil || replying != nil) && submitting)
                             .background(.regularMaterial)
                     }
                 }
@@ -531,7 +570,9 @@ private struct XauGroupConversation: View {
                 Text("Deixar de participar em «\(room?.title ?? "este grupo")»? O histórico vai continuar disponível neste dispositivo.")
             }
         }
-        .onChange(of: scene) { if $0 != .active { confirmation = nil } }
+        .onChange(of: scene) { if $0 != .active { confirmation = nil; clearActions() } }
+        .onChange(of: profile.slotID) { _ in clearActions(); cancelReply(); draft = "" }
+        .onChange(of: groups.owner) { _ in clearActions(); cancelReply(); draft = "" }
         .sheet(isPresented: $showingInfo) {
             NavigationView {
                 XauGroupInformation(id: id, groups: groups, directory: directory, profile: profile) {
@@ -555,6 +596,7 @@ private struct XauGroupConversation: View {
             session = nil
             confirmation = nil
             visibleID = nil
+            clearActions()
         }
     }
 
@@ -579,7 +621,7 @@ private struct XauGroupConversation: View {
                     LazyVStack(spacing: 7) {
                         if groups.selected == id {
                             ForEach(groups.history) { row in
-                                bubble(row).id(row.id)
+                                bubble(row, reader: reader).id(row.id)
                                     .background(GeometryReader { proxy in
                                         let bottom = proxy.frame(in: .named(viewport)).maxY
                                         Color.clear.preference(key: GroupReadEdge.self,
@@ -606,17 +648,97 @@ private struct XauGroupConversation: View {
             guard target == readTarget else { return }
             await groups.markVisible(target)
         }
+        .sheet(item: $information) { target in
+            XauGroupMessageInfo(groups: groups, profile: profile, target: target)
+        }
+        .sheet(item: Binding(get: { sharing }, set: { if $0 == nil { cancelShare() } })) { request in
+            MessageShareSheet(request: request).privacySensitive()
+        }
+        .confirmationDialog("Eliminar mensagem?", isPresented: Binding(
+            get: { deleting.flatMap(current) != nil },
+            set: { if !$0 { deleting = nil } }
+        ), titleVisibility: .visible, presenting: deleting) { target in
+            Button("Eliminar para mim", role: .destructive) { change(target, action: .deleteLocal) }
+            if target.row.retractable, current(target)?.retractable == true, room?.departing == false {
+                Button("Eliminar para todos", role: .destructive) { change(target, action: .deleteEveryone) }
+            }
+            Button("Cancelar", role: .cancel) {}
+        } message: { target in
+            if target.row.retractable {
+                Text("Consoante as definições do grupo, os outros membros poderão revelar uma mensagem marcada como eliminada.")
+            }
+        }
+        .onChange(of: sharing?.available) { if $0 == false { cancelShare() } }
+        .onChange(of: editing.flatMap(current)?.editable) { if $0 != true { cancelEdit() } }
+        .onChange(of: revealing.flatMap(current)?.revealable) { if $0 != true { hide() } }
+        .task(id: revealing) { await reveal() }
+        .alert("Eliminar mensagem do membro?", isPresented: Binding(
+            get: { moderating != nil },
+            set: { if !$0 { moderating = nil } }
+        ), presenting: moderating) { target in
+            Button("Eliminar", role: .destructive) { change(target, action: .moderate) }
+                .disabled(!canModerateSelection)
+            Button("Cancelar", role: .cancel) {}
+        } message: { _ in
+            Text("A moderação será enviada aos membros. Se a eliminação completa estiver desativada, os membros poderão revelar a mensagem.")
+        }
+        .onChange(of: canModerateSelection) { if !$0 { moderating = nil } }
     }
 
-    private func bubble(_ row: GroupResponse.Row) -> some View {
+    private var canModerateSelection: Bool {
+        room?.mayModerateMessages == true && moderating.flatMap(current)?.moderatable == true
+    }
+
+    private func replyAction(_ row: GroupResponse.Row) -> (() -> Void)? {
+        guard let account = profile.slotID, let session, !groups.busy, !submitting, editing == nil,
+              row.replyable, room?.writable == true else { return nil }
+        let target = Target(account: account, room: id, session: session, row: row)
+        return { perform(.reply, on: target) }
+    }
+
+    @ViewBuilder
+    private func quotePreview(_ quote: GroupResponse.Quote, for row: GroupResponse.Row, reader: ScrollViewProxy) -> some View {
+        if let preview = quote.preview(in: groups.history, for: row) {
+            Button {
+                guard scene == .active, groups.selected == id, groups.owner == profile.slotID,
+                      groups.history.contains(where: { $0.id == preview.id && $0.normalText != nil }) else { return }
+                withAnimation { reader.scrollTo(preview.id, anchor: .center) }
+            } label: {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(verbatim: preview.author).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    Text(verbatim: preview.text).font(.subheadline).lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(.horizontal, 12).padding(.vertical, 6)
+                .background(Color.secondary.opacity(0.13), in: RoundedRectangle(cornerRadius: 8))
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityHint("Ir para a mensagem citada")
+            .accessibilityIdentifier("group.message.quote")
+        } else {
+            Text("Mensagem indisponível").font(.subheadline).italic().foregroundStyle(.secondary)
+        }
+    }
+
+    private func bubble(_ row: GroupResponse.Row, reader: ScrollViewProxy) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             if !row.outgoing {
                 Text(verbatim: row.name ?? "Membro").font(.subheadline.weight(.semibold))
                     .foregroundStyle(XauXatPalette(scheme).selectedTab).lineLimit(1)
             }
-            if row.deleted { Text("Mensagem apagada").italic() }
-            else if XauHistory.Message.protectedContent(row.text) { Text("Conteúdo protegido").italic() }
-            else { Text(verbatim: row.text).textSelection(.enabled) }
+            if let quote = row.quote, row.normalText != nil {
+                quotePreview(quote, for: row, reader: reader)
+            }
+            if row.hidden {
+                Text(verbatim: row.placeholder).italic()
+                if row.revealable, let revealing, revealing.id == row.id,
+                   current(revealing) != nil, let revealedText {
+                    if XauHistory.Message.protectedContent(revealedText) { Text("Conteúdo protegido").italic() }
+                    else { Text(verbatim: revealedText) }
+                }
+            } else if let text = row.normalText { Text(verbatim: text) }
+            else { Text("Conteúdo protegido").italic() }
             HStack(spacing: 5) {
                 if row.edited { Text("Editada") }
                 if let date = row.date { Text(date, style: .time) }
@@ -624,22 +746,135 @@ private struct XauGroupConversation: View {
             }.font(.caption2).foregroundStyle(.secondary)
         }
         .modifier(ChatBubbleFace(outgoing: row.outgoing))
+        .contextMenu {
+            if let session, let account = profile.slotID, !groups.busy, !submitting {
+                let target = Target(account: account, room: id, session: session, row: row)
+                if current(target) != nil {
+                    XauGroupMessageMenu(row: row, revealed: revealing?.id == row.id,
+                                        canEdit: editing == nil && replying == nil && !interruptedReply && room?.writable == true,
+                                        canReply: replyAction(row) != nil,
+                                        mayModerate: room?.mayModerateMessages == true) { action in
+                        perform(action, on: target)
+                    }
+                }
+            }
+        }
+        .modifier(XauReplyGesture(outgoing: row.outgoing, reply: replyAction(row)))
         .padding(row.outgoing ? .leading : .trailing, 46)
         .frame(maxWidth: .infinity, alignment: row.outgoing ? .trailing : .leading)
     }
 
+    private func perform(_ action: XauGroupMessageMenu.Action, on target: Target) {
+        guard !groups.busy, !submitting, let row = current(target) else { return }
+        issue = nil
+        switch action {
+        case .unavailable: unavailable = true
+        case .reply:
+            guard editing == nil, room?.writable == true, row.replyable else { return }
+            interruptedReply = false
+            replying = target
+            composing = true
+        case .edit:
+            guard editing == nil, replying == nil, !interruptedReply, room?.writable == true, row.editable else { return }
+            replacement = row.text
+            editing = target
+            composing = true
+        case .information:
+            composing = false
+            information = target
+        case .erase:
+            composing = false
+            deleting = target
+        case .moderate:
+            guard row.moderatable, room?.mayModerateMessages == true else { return }
+            composing = false
+            moderating = target
+        case .hide: hide()
+        case .reveal:
+            guard row.revealable else { return }
+            revealedText = nil
+            revealing = target
+        case .share, .copy:
+            guard row.normalText != nil, sharing == nil else { return }
+            let request = MessageShare { [weak groups, weak profile] in
+                guard profile?.slotID == target.account else { return nil }
+                return groups?.message(target)?.normalText
+            }
+            if action == .share {
+                guard request.available else { return }
+                composing = false
+                sharing = request
+            } else {
+                request.copy { UIPasteboard.general.setItems($0, options: $1) }
+            }
+        }
+    }
+
+    private func reveal() async {
+        guard let target = revealing, current(target)?.revealable == true else { return }
+        do {
+            let result = try await groups.messageDetail(target, action: .reveal)
+            guard !Task.isCancelled, target == revealing, current(target)?.revealable == true else { return }
+            revealedText = result.text
+        } catch {
+            guard !Task.isCancelled, target == revealing, current(target) != nil else { return }
+            hide()
+            issue = groupFailure(error)
+        }
+    }
+
+    private func hide() { revealedText = nil; revealing = nil }
+    private func cancelEdit() { editing = nil; replacement = "" }
+    private func cancelReply() { replying = nil; interruptedReply = false }
+    private func cancelShare() { sharing?.cancel(); sharing = nil }
+    private func clearActions() {
+        cancelShare()
+        cancelEdit()
+        if replying != nil { interruptedReply = true; replying = nil }
+        hide()
+        deleting = nil
+        moderating = nil
+        information = nil
+    }
+
+    private func change(_ target: Target, action: Target.Action, text: String? = nil) {
+        guard !submitting, !groups.busy, current(target) != nil else { return }
+        issue = nil
+        submitting = true
+        Task {
+            defer { submitting = false }
+            guard current(target) != nil else { return }
+            do {
+                try await groups.changeMessage(target, action: action, text: text)
+                if editing == target { cancelEdit() }
+                if revealing == target { hide() }
+            } catch {
+                if session == target.session, target.account == profile.slotID {
+                    issue = groupFailure(error)
+                }
+            }
+        }
+    }
+
     private func submit() {
         guard canSend, let owner = profile.slotID else { return }
+        if let editing { change(editing, action: .edit, text: replacement); return }
         let value = draft
+        let target = replying
+        let ticket = session
         submitting = true
         issue = nil
         Task {
             defer { submitting = false }
+            guard scene == .active, owner == profile.slotID, let ticket, ticket == session,
+                  target == replying else { return }
             do {
-                try await groups.post(value, to: id, profile: profile)
-                if owner == profile.slotID && draft.utf8.elementsEqual(value.utf8) { draft = "" }
+                try await groups.post(value, to: id, profile: profile, replyingTo: target)
+                guard owner == profile.slotID, ticket == session else { return }
+                if draft.utf8.elementsEqual(value.utf8) { draft = "" }
+                if target == replying || (target != nil && interruptedReply && draft.isEmpty) { cancelReply() }
             } catch {
-                if owner == profile.slotID { issue = groupFailure(error) }
+                if owner == profile.slotID, ticket == session { issue = groupFailure(error) }
             }
         }
     }
