@@ -128,6 +128,14 @@ enum Request {
         action: posts::Action,
         text: Option<String>,
     },
+    #[serde(rename = "group_react")]
+    React {
+        id: String,
+        row: String,
+        expected: String,
+        emoji: String,
+        action: String,
+    },
     #[serde(rename = "group_post")]
     Post {
         id: String,
@@ -407,6 +415,24 @@ impl Client {
             Request::MarkRead { id, through } => {
                 let mut thread = index.get(identifier(&id)?)?.open(self)?;
                 info::mark_read(&mut thread, &id, &through)?;
+            }
+            Request::React {
+                id,
+                row,
+                expected,
+                emoji,
+                action,
+            } => {
+                let add = match action.as_str() {
+                    "add" => true,
+                    "remove" => false,
+                    _ => return Err(INVALID),
+                };
+                let mut thread = index.get(identifier(&id)?)?.open(self)?;
+                let target = posts::selected(&mut thread, &id, &row, &expected)?;
+                thread
+                    .react(target.author, target.id, &expected, &emoji, add)
+                    .map_err(failure)?;
             }
             Request::Message {
                 id,

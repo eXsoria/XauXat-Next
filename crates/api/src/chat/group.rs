@@ -77,6 +77,13 @@ pub enum Received {
         target: Item,
         replacement: String,
     },
+    Reaction {
+        reactor: MemberId,
+        /// A disabled, scoped or unsupported reaction only advances replay state.
+        target: Option<Item>,
+        emoji: Option<&'static str>,
+        add: bool,
+    },
     /// The history layer must still enforce the ordinary deletion window.
     Delete {
         target: Item,
@@ -124,6 +131,7 @@ impl PendingText {
 
 enum Input {
     Post(DirectText),
+    Reaction(Option<MemberId>, super::Reaction),
     Edit(DirectText),
     Delete(MessageId, Option<MemberId>),
     PrivateInvitation(Box<Invitation>),
@@ -254,6 +262,10 @@ impl Session {
                 (TextEvent::Edit { replacement, .. }, _) => Input::Edit(replacement),
                 (TextEvent::UnsupportedDuration(_), _) => return Err(Error::Unsupported),
             },
+            "x.msg.react" => {
+                let (member, reaction) = wire::reaction(&env)?;
+                Input::Reaction(member, reaction)
+            }
             "x.msg.del" => {
                 let (id, member) = wire::deletion(&env)?;
                 if member.unwrap_or(author) == author
@@ -376,6 +388,18 @@ impl Session {
                     text: message.text,
                 }
             }
+            Input::Reaction(member, reaction) => Received::Reaction {
+                reactor: author,
+                target: member
+                    .filter(|_| self.roster.can_react(source) && reaction.emoji.is_some())
+                    .map(|member| Item {
+                        scope: self.scope.clone(),
+                        author: member,
+                        id: reaction.target,
+                    }),
+                emoji: reaction.emoji,
+                add: reaction.add,
+            },
             Input::Edit(replacement) => {
                 self.roster.post(source)?;
                 Received::Edit {

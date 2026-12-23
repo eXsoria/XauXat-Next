@@ -103,6 +103,9 @@ pub(super) fn snapshot(group: &mut Group, id: &str, tokens: &mut GroupTokens) ->
             "edited":row.edited,"deleted":row.deletion.is_some(),
             "can_edit":own && view.can_post,
             "can_reply":row.can_reply && view.can_post,
+            "can_react":row.can_react && view.ready_audience,
+            "reaction_pending":row.reaction_pending,
+            "reactions":row.reactions,
             "quote":quote,
             "can_delete_everyone":own && may_delete,
             "can_moderate":!outgoing && row.deletion.is_none() && view.ready_audience

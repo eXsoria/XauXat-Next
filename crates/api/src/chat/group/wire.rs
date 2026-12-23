@@ -73,6 +73,7 @@ pub(super) fn role_change(id: MemberId, role: Role) -> Result<Zeroizing<Vec<u8>>
 #[serde(rename_all = "camelCase")]
 struct Preferences {
     members_can_send: Option<bool>,
+    reactions: Option<Box<RawValue>>,
     direct_messages: Option<Box<RawValue>>,
     full_delete: Option<Box<RawValue>>,
     shared_vault: Option<bool>,
@@ -107,6 +108,14 @@ fn permissions(raw: &RawValue) -> Result<Permissions, Error> {
     }
     Ok(Permissions {
         members_can_send: p.members_can_send.unwrap_or(true),
+        reactions: match p.reactions.as_deref() {
+            None => true,
+            Some(raw) => match read::<Feature>(raw)?.enable.as_str() {
+                "on" => true,
+                "off" => false,
+                _ => return Err(Error::Invalid),
+            },
+        },
         direct_messages: feature(p.direct_messages.as_deref(), Role::Author)?,
         full_delete: feature(p.full_delete.as_deref(), Role::Observer)?,
     })
@@ -398,6 +407,42 @@ pub(super) fn text(
         }
         _ => Err(Error::Unsupported),
     }
+}
+
+// memberId identifies the original message's author. The reactor is always
+// the authenticated source of this packet, including for forwarded events.
+pub(super) fn reaction(env: &Packet) -> Result<(Option<MemberId>, crate::chat::Reaction), Error> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Context {
+        member_id: Option<String>,
+        scope: Option<Box<RawValue>>,
+    }
+    let c: Context = read(&env.params)?;
+    let event = super::decode_id(env.id.as_deref().ok_or(Error::Invalid)?)?;
+    let Some(crate::chat::Control::Reaction(r)) =
+        crate::chat::reaction::read(event, env.params.get().as_bytes())
+    else {
+        return Err(Error::Invalid);
+    };
+    let member = c.member_id.as_deref().map(member_id).transpose()?;
+    Ok((member.filter(|_| c.scope.is_none()), r))
+}
+
+#[cfg(feature = "direct")]
+pub(super) fn reaction_body(
+    author: MemberId,
+    target: MessageId,
+    emoji: &str,
+    add: bool,
+) -> Result<Zeroizing<Vec<u8>>, Error> {
+    let direct = crate::chat::reaction::encode(target, emoji, add)?;
+    let mut event: serde_json::Value =
+        serde_json::from_slice(&direct).map_err(|_| Error::Invalid)?;
+    event["params"]["memberId"] = encode_id(MessageId(author.0))?.into();
+    Ok(Zeroizing::new(
+        serde_json::to_vec(&event).map_err(|_| Error::Invalid)?,
+    ))
 }
 
 #[cfg(feature = "direct")]

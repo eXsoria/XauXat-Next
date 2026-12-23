@@ -3,6 +3,7 @@ mod directory;
 mod mesh;
 mod outgoing;
 mod publication;
+mod reaction_store;
 mod sessions;
 use super::*;
 use crate::chat::encode_id;
@@ -100,7 +101,12 @@ impl<'a> Reader<'a> {
             return Err(Failure::Invalid);
         }
         let deleted = self.flag()?;
-        let members_can_send = self.flag()?;
+        // Old snapshots only used bit 0. Absence of the opt-out means
+        // reactions are enabled, as in the 370 default group profile.
+        let flags = self.byte()?;
+        if flags > 3 || (legacy && flags > 1) {
+            return Err(Failure::Invalid);
+        }
         let direct_messages = match self.byte()? {
             NO_DIRECT => None,
             code => Some(read_role(code)?),
@@ -115,7 +121,8 @@ impl<'a> Reader<'a> {
         };
         let rules = Rules {
             permissions: Permissions {
-                members_can_send,
+                members_can_send: flags & 1 != 0,
+                reactions: flags & 2 == 0,
                 direct_messages,
                 full_delete,
             },
@@ -370,7 +377,10 @@ impl State {
         }
         out.extend(group.local_id().0);
         out.push(u8::from(group.deleted()));
-        out.push(u8::from(rules.permissions.members_can_send));
+        out.push(
+            u8::from(rules.permissions.members_can_send)
+                | (u8::from(!rules.permissions.reactions) << 1),
+        );
         out.push(
             rules
                 .permissions
@@ -454,6 +464,7 @@ impl State {
         if profiled {
             self.session.profiles.put(&mut out)?;
         }
+        self.reactions.put(&mut out)?;
         Ok(out)
     }
 
@@ -715,6 +726,7 @@ impl State {
         {
             return Err(Failure::Invalid);
         }
+        state.reactions = data.reactions(&state)?;
         if !data.0.is_empty() {
             return Err(Failure::Invalid);
         }

@@ -23,6 +23,9 @@ impl Profile {
         let p = rules.permissions;
         if p != Permissions::default() {
             let mut preferences = json!({"membersCanSend":p.members_can_send});
+            if !p.reactions {
+                preferences["reactions"] = json!({"enable":"off"});
+            }
             if let Some(role) = p.direct_messages {
                 preferences["directMessages"] =
                     json!({"enable":"on","role":wire::role_name(role)?});
