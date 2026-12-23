@@ -4,6 +4,7 @@
 mod catalogue;
 mod info;
 mod messaging;
+mod posts;
 pub(super) use messaging::Inboxes;
 
 use super::*;
@@ -108,6 +109,14 @@ enum Request {
     },
     #[serde(rename = "group_mark_read")]
     MarkRead { id: String, through: String },
+    #[serde(rename = "group_message")]
+    Message {
+        id: String,
+        row: String,
+        expected: String,
+        action: posts::Action,
+        text: Option<String>,
+    },
     #[serde(rename = "group_post")]
     Post {
         id: String,
@@ -346,6 +355,18 @@ impl Client {
             Request::MarkRead { id, through } => {
                 let mut thread = index.get(identifier(&id)?)?.open(self)?;
                 info::mark_read(&mut thread, &id, &through)?;
+            }
+            Request::Message {
+                id,
+                row,
+                expected,
+                action,
+                text,
+            } => {
+                let mut thread = index.get(identifier(&id)?)?.open(self)?;
+                let response =
+                    posts::apply(&mut thread, &id, &row, &expected, action, text.as_deref())?;
+                return Ok((0, response));
             }
             Request::Post {
                 id,
