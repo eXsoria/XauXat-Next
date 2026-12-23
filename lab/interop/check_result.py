@@ -10,6 +10,8 @@ BASE = Path(__file__).parent
 REPO = "eXsoria/XauXat-Next"
 REFERENCE = "7741a8109cf254c428d151070e943bdb7fa00ded"
 MIXED = "49513e0851b5f4089d5e8119b3af5e5a58dac2eb"
+TOR = "5cece364fbfe2bb2e0f509413b8044e2e692357f"
+TOR_TEXT = ["A→B texto longo", "B→A texto longo", "retoma do Next com os dois recibos por Tor"]
 TEXT = ["A→B texto", "B→A texto", "fila offline sem duplicação"]
 UPGRADE = ["A→B texto na 373", "B→A texto na 373", "fila offline sem duplicação na 373",
            "histórico preservado e perfil atualizado na nova revisão"]
@@ -25,6 +27,20 @@ PENDING = {
 # Keep the allowed conclusions independent of the catalogue. A green run
 # does not validate skipped jobs, other clients, or newly added expectations.
 PROOFS = {
+    "TOR-01": (51366835713, TOR, ["next-5cece36", "simplex-cli-7.0.2"], TOR_TEXT, {
+        "short": 158701130045,
+    }),
+    "TOR-02": (51366835713, TOR, ["next-5cece36", "simplex-cli-7.1.10"], TOR_TEXT, {
+        "short": 158701130209, "next-invite": 158701130209,
+    }),
+    "TOR-03": (51366843226, TOR, ["next-5cece36", "xauxat-cli-370"], TOR_TEXT, {
+        "short": 158701160549, "next-invite": 158701160549,
+    }),
+    "XX-02": (51364720971, "397a9bcd893d361b0018ff55e80869af42a2459f",
+              ["simplex-cli-7.0.2", "xauxat-cli-370"],
+              ["A→B texto", "B→A texto", "recibos e retoma sem duplicação após reiniciar ambos",
+               "grupo com dois membros, restrição de escrita e reposição"],
+              {"restart": 158693823465, "group-roles": 158693823465}),
     "REF-01": (50842897720, REFERENCE, ["simplex-cli-7.0.2", "simplex-cli-7.1.10"],
                ["A→B directRcv", "B→A directRcv"], {"direct": 156919465682}),
     "NEXT-01": (51251731801, MIXED, ["next-49513e0", "simplex-cli-7.1.10"], TEXT, {
@@ -73,17 +89,20 @@ def verify(cases, records):
     for key, (clients, scope) in PENDING.items():
         require(catalogue[key] == {"id": key, "status": "pending", "clients": clients, "expect": scope})
     for key, (run, commit, versions, scope, jobs) in PROOFS.items():
+        network = "isolated-tor-lab" if key.startswith("TOR-") else "isolated-loopback"
         require(catalogue[key] == {
             "id": key, "status": "verified", "expect": scope, "clients": versions,
-            "transport": "isolated-loopback", "relay": "smp-server-7.1.0",
+            "transport": network, "relay": "smp-server-7.1.0",
             "evidence": f"https://github.com/{REPO}/actions/runs/{run}",
         })
         result = by_id[key]
-        require(result["versions"] == versions and result["network"] == "isolated-loopback")
+        require(result["versions"] == versions and result["network"] == network)
         require(result["run"] == run and result["commit"] == commit and result["jobs"] == jobs)
         require(result["failure"] == "none" and result["ab"] == result["ba"] == "received")
         require(("offline" in result) == (key != "REF-01"))
         require(("upgrade" in result) == (key == "UPGRADE-01"))
+        require(("group" in result) == (key == "XX-02"))
+        require(("receipts" in result) == (network == "isolated-tor-lab"))
 
 
 def check_jobs(fetch):
@@ -96,18 +115,23 @@ def check_jobs(fetch):
         for scenario, ident in jobs.items():
             if key == "REF-01":
                 name = "referencia"
-            elif key == "NEXT-04":
+            elif "xauxat-cli-370" in versions:
                 name = "original-370"
+            elif key.startswith("TOR-"):
+                name = f"reference-onion ({versions[1].removeprefix('simplex-cli-')})"
             else:
                 version = versions[1].removeprefix("simplex-cli-")
                 name = f"mixed-invitation ({version}, {scenario})"
+            require(ident in runs[run])
             job = runs[run][ident]
             require(job["head_sha"] == commit and job["name"] == name)
             require(job["run_id"] == run and job["conclusion"] == "success")
 
 
 def public_jobs(run):
-    url = f"https://api.github.com/repos/{REPO}/actions/runs/{run}/jobs?per_page=100"
+    # A rerun creates new job IDs even for jobs copied from a prior attempt.
+    # Keep verifying the exact reviewed job, never a later job with the same name.
+    url = f"https://api.github.com/repos/{REPO}/actions/runs/{run}/jobs?filter=all&per_page=100"
     with urlopen(url, timeout=20) as response:
         return json.load(response)["jobs"]
 

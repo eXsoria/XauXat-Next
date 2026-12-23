@@ -20,6 +20,8 @@ Em macOS usar a extensão `.dylib`. Em Windows com PowerShell usar `.venv-direct
 
 ## Cobertura e limites
 
+Depois da troca de texto, um cliente sem rota apaga uma mensagem recebida, uma entregue e outra ainda por enviar. A reabertura tem de mostrar o histórico vazio e a fila sem trabalho. O outro cliente conserva as duas mensagens originais e nenhum pacote adicional deve chegar ao servidor.
+
 O [ensaio de convite único](invitation_race.py) usa quatro instalações descartáveis do Next. Duas leem o mesmo convite com o autor desligado. O destino simulado só liberta as duas operações `SKEY` quando ambas chegaram. Só um perfil pode chegar ao pedido de aceitação. Depois da resposta do autor, a quarta instalação repete a leitura do QR guardado. O teste verifica a persistência do nome e da fotografia certos, uma mensagem e um recibo após reabrir, a remoção das duas filas de resposta recusadas e a continuação da conversa autorizada.
 
 Num segundo percurso o autor recusa o pedido sem rede e apaga a sua fila após reabrir. A recusa é silenciosa. O leitor que conseguiu reservar o convite ainda vê o pedido enviado até o cancelar. O ensaio verifica a remoção independente das quatro filas e a ausência de contactos ativos. Estes dois percursos também correm no [ensaio com servidores oficiais](../interop/README.md#next-com-dois-servidores-smp-oficiais).

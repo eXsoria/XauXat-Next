@@ -1,5 +1,11 @@
 import Foundation
 
+extension ConversationWindow {
+    static func matches(_ rows: [XauHistory.Message], query: String) -> [XauHistory.Message] {
+        matches(rows, query: query, text: \.displayText)
+    }
+}
+
 /// One per unlocked chat. Keeps only a direction-scoped ID, never message
 /// text, an index into an old snapshot, or the user's search query.
 final class ConversationBookmark {
@@ -15,6 +21,15 @@ final class ConversationBookmark {
         }
     }
 
+    // A received edit can change the visible text between rendering a hit
+    // and tapping it. Recheck the latest snapshot before moving the bookmark.
+    func openResult(_ id: Row.RowID, in rows: [Row], query: String) -> Bool {
+        guard !query.isEmpty, ConversationWindow.matches(rows, query: query).contains(where: { $0.rowID == id })
+        else { return false }
+        record(id, atEnd: false, covered: false)
+        return true
+    }
+
     func opening(in rows: [Row], unread: Int) -> Int? {
         if let first, let index = rows.firstIndex(where: { $0.rowID == first }) {
             return index
@@ -26,6 +41,24 @@ final class ConversationBookmark {
             if remaining == 0 { return index }
         }
         return nil
+    }
+
+    // The top bubble can disappear while the timeline is covered by search.
+    // Keep the closest surviving row below it, or the one immediately above.
+    func reconcile(from old: [Row], to rows: [Row]) {
+        guard let first, !rows.contains(where: { $0.rowID == first }),
+              let index = old.firstIndex(where: { $0.rowID == first }) else { return }
+        let present = Set(rows.map(\.rowID))
+        self.first = old[(index + 1)...].first(where: { present.contains($0.rowID) })?.rowID
+            ?? old[..<index].last(where: { present.contains($0.rowID) })?.rowID
+    }
+
+    func visible(in rows: [Row], window: ConversationWindow) -> ArraySlice<Row> {
+        let visible = window.rows(in: rows)
+        guard !window.following, let first,
+              let earlier = rows[..<visible.startIndex].firstIndex(where: { $0.rowID == first })
+        else { return visible }
+        return rows[earlier...]
     }
 }
 

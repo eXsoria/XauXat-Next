@@ -1,0 +1,434 @@
+//! Authorization in an ordinary peer-to-peer group. A connection identifies
+//! one member of this group. Never look up an author by display name or by
+//! an ID from another group, and never trust a role carried by a message.
+use std::collections::{BTreeMap, BTreeSet};
+
+/// Includes former members. An identifier is never reused in a group.
+pub const MAX_MEMBERS: usize = 4096;
+
+/// Opaque to the UI. The session layer supplies authenticated member IDs.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct MemberId(pub [u8; 16]);
+
+// Wire order. An unrecognized role must not retain an earlier privilege.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Role {
+    Unknown,
+    Observer,
+    Author,
+    Member,
+    Moderator,
+    Admin,
+    Owner,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Permissions {
+    pub members_can_send: bool,
+    /// Minimum role for starting a private contact. None disables creation.
+    /// Existing, independent direct conversations do not consult this policy.
+    pub direct_messages: Option<Role>,
+}
+
+impl Default for Permissions {
+    fn default() -> Self {
+        Self {
+            members_can_send: true,
+            direct_messages: None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Rules {
+    pub permissions: Permissions,
+    pub invite_role: Role,
+}
+
+impl Default for Rules {
+    fn default() -> Self {
+        Self {
+            permissions: Permissions::default(),
+            invite_role: Role::Admin,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Status {
+    /// Introduced by the host. A proper forward can precede a direct connection.
+    Announced,
+    Connected,
+    Left,
+    Removed,
+}
+
+#[derive(Clone, Copy)]
+pub struct Member {
+    pub role: Role,
+    pub status: Status,
+    pub invited_by: Option<MemberId>,
+}
+
+#[derive(Clone, Copy)]
+pub enum Source {
+    Local,
+    Peer(MemberId),
+    /// Both IDs are supplied by the session verifier, outside the inner body.
+    Forwarded {
+        via: MemberId,
+        author: MemberId,
+    },
+}
+
+#[derive(Clone, Copy)]
+pub enum Change {
+    Announce { id: MemberId, role: Role },
+    SetRole { id: MemberId, role: Role },
+    Remove(MemberId),
+    Leave,
+    Delete,
+    Preferences(Permissions),
+    Profile(Rules),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Denied {
+    Inactive,
+    AlreadyKnown,
+    WrongAuthor,
+    UnexpectedForwarder,
+    Requires(Role),
+    DirectDisabled,
+    UnknownRole,
+    Full,
+}
+
+/// The local role and all peer roles are looked up again on every operation.
+/// Announcements cannot revive a removed member or replace a stored inviter.
+pub struct Group {
+    local: MemberId,
+    members: BTreeMap<MemberId, Member>,
+    rules: Rules,
+    deleted: bool,
+}
+
+impl Group {
+    pub fn create(owner: MemberId, rules: Rules) -> Self {
+        let mut members = BTreeMap::new();
+        members.insert(
+            owner,
+            Member {
+                role: Role::Owner,
+                status: Status::Connected,
+                invited_by: None,
+            },
+        );
+        Self {
+            local: owner,
+            members,
+            rules,
+            deleted: false,
+        }
+    }
+
+    /// Only after accepting a verified group invitation and connecting to
+    /// the host. A pending knock or a support chat never opens this scope.
+    pub fn joined(
+        local: MemberId,
+        role: Role,
+        host: MemberId,
+        host_role: Role,
+        rules: Rules,
+    ) -> Result<Self, Denied> {
+        Self::check_inviter(host_role, role, rules)?;
+        if local == host {
+            return Err(Denied::WrongAuthor);
+        }
+        let mut members = BTreeMap::new();
+        members.insert(
+            local,
+            Member {
+                role,
+                status: Status::Connected,
+                invited_by: Some(host),
+            },
+        );
+        members.insert(
+            host,
+            Member {
+                role: host_role,
+                status: Status::Connected,
+                invited_by: None,
+            },
+        );
+        Ok(Self {
+            local,
+            members,
+            rules,
+            deleted: false,
+        })
+    }
+
+    pub fn rules(&self) -> Rules {
+        self.rules
+    }
+
+    pub fn member(&self, id: MemberId) -> Option<Member> {
+        self.members.get(&id).copied()
+    }
+
+    pub fn local_id(&self) -> MemberId {
+        self.local
+    }
+
+    pub fn deleted(&self) -> bool {
+        self.deleted
+    }
+
+    pub fn members(&self) -> &BTreeMap<MemberId, Member> {
+        &self.members
+    }
+
+    /// Only for an authenticated checkpoint. Every member, even one who
+    /// left, has a path to the original host. Never infer old invitations
+    /// from current roles, which may have changed since admission.
+    pub fn restore(
+        local: MemberId,
+        members: BTreeMap<MemberId, Member>,
+        rules: Rules,
+        deleted: bool,
+    ) -> Option<Self> {
+        let me = members.get(&local)?;
+        let host = me.invited_by.unwrap_or(local);
+        let root = members.get(&host)?;
+        if members.len() > MAX_MEMBERS
+            || me.status == Status::Announced
+            || root.status == Status::Announced
+            || root.invited_by.is_some()
+        {
+            return None;
+        }
+        let mut rooted = BTreeSet::from([host]);
+        for &id in members.keys() {
+            let mut path = BTreeSet::new();
+            let mut next = id;
+            while !rooted.contains(&next) {
+                if !path.insert(next) {
+                    return None;
+                }
+                next = members.get(&next)?.invited_by?;
+            }
+            rooted.extend(path);
+        }
+        Some(Self {
+            local,
+            members,
+            rules,
+            deleted,
+        })
+    }
+
+    fn current(&self, id: MemberId) -> Result<Member, Denied> {
+        self.member(id)
+            .filter(|m| matches!(m.status, Status::Announced | Status::Connected))
+            .ok_or(Denied::Inactive)
+    }
+
+    fn connected(&self, id: MemberId) -> Result<Member, Denied> {
+        self.current(id).and_then(|member| {
+            if member.status == Status::Connected {
+                Ok(member)
+            } else {
+                Err(Denied::Inactive)
+            }
+        })
+    }
+
+    /// Called only by the agent after binding this exact membership to a
+    /// verified connection. Losing the network does not revoke membership.
+    pub fn connected_peer(&mut self, id: MemberId) -> Result<(), Denied> {
+        self.author(Source::Local)?;
+        self.current(id)?;
+        if id == self.local {
+            return Err(Denied::WrongAuthor);
+        }
+        self.members.get_mut(&id).ok_or(Denied::Inactive)?.status = Status::Connected;
+        Ok(())
+    }
+
+    pub fn author(&self, source: Source) -> Result<MemberId, Denied> {
+        if self.deleted {
+            return Err(Denied::Inactive);
+        }
+        let local = self.connected(self.local)?;
+        match source {
+            Source::Local => Ok(self.local),
+            Source::Peer(id) if id != self.local => {
+                self.connected(id)?;
+                Ok(id)
+            }
+            Source::Forwarded { via, author }
+                if via != self.local && author != self.local && author != via =>
+            {
+                let forwarder = self.connected(via)?;
+                let origin = self.current(author)?;
+                if forwarder.role < Role::Admin
+                    || (local.invited_by != Some(via) && origin.invited_by != Some(via))
+                {
+                    return Err(Denied::UnexpectedForwarder);
+                }
+                Ok(author)
+            }
+            _ => Err(Denied::WrongAuthor),
+        }
+    }
+
+    fn require(actual: Role, minimum: Role) -> Result<(), Denied> {
+        if minimum == Role::Unknown || actual == Role::Unknown {
+            return Err(Denied::UnknownRole);
+        }
+        if actual < minimum {
+            return Err(Denied::Requires(minimum));
+        }
+        Ok(())
+    }
+
+    fn check_inviter(actor: Role, assigned: Role, rules: Rules) -> Result<(), Denied> {
+        if rules.invite_role < Role::Member || assigned == Role::Unknown {
+            return Err(Denied::UnknownRole);
+        }
+        Self::require(actor, rules.invite_role.max(assigned))
+    }
+
+    /// Both new posts and edits require the author's current posting role.
+    pub fn post(&self, source: Source) -> Result<MemberId, Denied> {
+        let author = self.author(source)?;
+        let threshold = if self.rules.permissions.members_can_send {
+            Role::Author
+        } else {
+            Role::Admin
+        };
+        Self::require(self.current(author)?.role, threshold)?;
+        Ok(author)
+    }
+
+    /// Check the two ends before forwarding an already authenticated group
+    /// post. An admin does not lend their own posting privileges to its author.
+    pub fn forward(&self, author: MemberId, to: MemberId) -> Result<(), Denied> {
+        self.post(Source::Peer(author))?;
+        self.author(Source::Peer(to))?;
+        let local = self.connected(self.local)?;
+        Self::require(local.role, Role::Admin)?;
+        if author == to
+            || (self.connected(author)?.invited_by != Some(self.local)
+                && self.connected(to)?.invited_by != Some(self.local))
+        {
+            return Err(Denied::UnexpectedForwarder);
+        }
+        Ok(())
+    }
+
+    /// A private contact invitation travels over one established peer
+    /// connection. It cannot be forwarded or turned into a public post.
+    pub fn private_invitation(&self, source: Source, to: MemberId) -> Result<(), Denied> {
+        let from = self.author(source)?;
+        if from == to
+            || (from != self.local && to != self.local)
+            || matches!(source, Source::Forwarded { .. })
+        {
+            return Err(Denied::WrongAuthor);
+        }
+        self.connected(to)?;
+        let minimum = self
+            .rules
+            .permissions
+            .direct_messages
+            .ok_or(Denied::DirectDisabled)?;
+        if minimum == Role::Unknown {
+            return Err(Denied::UnknownRole);
+        }
+        Self::require(self.connected(from)?.role, minimum.max(Role::Author))
+    }
+
+    /// Validate a local intent without granting the proposed role. The caller
+    /// retains the effective role until the same command can be committed.
+    pub fn check_local_role(&self, id: MemberId, role: Role) -> Result<Role, Denied> {
+        self.check_role(self.author(Source::Local)?, id, role)
+    }
+
+    fn check_role(&self, author: MemberId, id: MemberId, role: Role) -> Result<Role, Denied> {
+        if id == author {
+            return Err(Denied::WrongAuthor);
+        }
+        let previous = self.current(id)?.role;
+        // Build 370 requires admin in the command path, but accepts a
+        // moderator updating lower roles in an incoming event.
+        let floor = if author != self.local && previous <= Role::Member && role <= Role::Member {
+            Role::Moderator
+        } else {
+            Role::Admin
+        };
+        if author == self.local && role == Role::Unknown {
+            return Err(Denied::UnknownRole);
+        }
+        Self::require(self.current(author)?.role, floor.max(previous).max(role))?;
+        Ok(previous)
+    }
+
+    /// All permission checks use the pre-change roster. No mutation is made
+    /// on failure. Event replay suppression belongs to the group transaction.
+    pub fn apply(&mut self, source: Source, change: Change) -> Result<(), Denied> {
+        let author = self.author(source)?;
+        let actor = self.current(author)?.role;
+        match change {
+            Change::Preferences(permissions) => {
+                Self::require(actor, Role::Owner)?;
+                self.rules.permissions = permissions;
+            }
+            Change::Profile(rules) => {
+                Self::require(actor, Role::Owner)?;
+                self.rules = rules;
+            }
+            Change::Announce { id, role } => {
+                Self::check_inviter(actor, role, self.rules)?;
+                if self.members.contains_key(&id) {
+                    return Err(Denied::AlreadyKnown);
+                }
+                if self.members.len() >= MAX_MEMBERS {
+                    return Err(Denied::Full);
+                }
+                self.members.insert(
+                    id,
+                    Member {
+                        role,
+                        status: Status::Announced,
+                        invited_by: Some(author),
+                    },
+                );
+            }
+            Change::SetRole { id, role } => {
+                self.check_role(author, id, role)?;
+                self.members.get_mut(&id).ok_or(Denied::Inactive)?.role = role;
+            }
+            Change::Remove(id) => {
+                if id == author {
+                    return Err(Denied::WrongAuthor);
+                }
+                Self::require(actor, Role::Admin.max(self.current(id)?.role))?;
+                self.members.get_mut(&id).ok_or(Denied::Inactive)?.status = Status::Removed;
+            }
+            Change::Leave => {
+                self.members
+                    .get_mut(&author)
+                    .ok_or(Denied::Inactive)?
+                    .status = Status::Left;
+            }
+            Change::Delete => {
+                Self::require(actor, Role::Owner)?;
+                self.deleted = true;
+            }
+        }
+        Ok(())
+    }
+}

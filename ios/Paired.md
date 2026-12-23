@@ -37,6 +37,50 @@ Como na abertura do ChatView da 0.0.1 (revisão b69f3e3b), ao entrar com mensage
 
 Ensaiar com mais de 48 mensagens sintéticas. Tocar num resultado de pesquisa da primeira página, voltar à lista e reabrir a conversa. Confirmar que se vê o contexto da mensagem escolhida. Cancelar uma nova pesquisa sem escolher um resultado deve conservar a posição. Receber mais mensagens sem saltar para o fim, verificar o contador no botão de descida e tocar nesse botão. Confirmar que o fim visível limpa o contador. Os [testes da posição de leitura](HistoryTests/ConversationBookmarkTests.swift) cobrem páginas, direções, alterações ao histórico, geometria e bloqueio. Não simulam os gestos de um iPhone.
 
+## Editar mensagens de texto
+
+Em conversas individuais, manter premida uma mensagem própria e escolher **Editar**. O compositor mostra a mensagem original. A cruz cancela a edição e o visto confirma a alteração. O rascunho de uma nova mensagem fica separado e volta ao compositor quando a edição termina. Trancar a app descarta a edição em curso. Uma edição já guardada na fila sobrevive ao reinício.
+
+Como na 0.0.1, a janela de edição dura 24 horas desde a criação. O Next exige também que o servidor tenha aceite o original e que não exista outra edição por enviar dessa mensagem. Mensagens antigas sem data local de criação continuam legíveis e não ganham um prazo novo na atualização.
+
+O lápis identifica uma mensagem editada. **Informação → Histórico** mostra a versão atual e as anteriores disponíveis, da mais recente para a mais antiga. Se o motor tiver limitado o histórico, a app assinala a falta de versões. O estado **A enviar edição…** refere-se à alteração em curso. Após a aceitação pelo servidor, o estado de entrega volta a descrever a mensagem original. As edições não recebem um recibo próprio.
+
+Para verificar P04 e P05 (#19), deixar um rascunho, editar uma mensagem anterior e cancelar. Confirmar que o rascunho se manteve. Repetir sem rede, confirmar, trancar e reabrir. Voltar a ligar e verificar no outro iPhone a mesma linha atualizada, sem duplicação. Editar no sentido inverso e consultar o histórico nos dois aparelhos. Repetir na pesquisa e com uma mensagem recebida, que não deve oferecer **Editar**. Os [testes do compositor](HistoryTests/ConversationEditTests.swift) cobrem permissões, validade, reenvio após falha local e versões incompletas.
+
+## Responder com citação
+
+Manter premida uma mensagem de texto e escolher **Responder**. Também se pode deslizar uma mensagem recebida para a direita ou uma enviada para a esquerda. O texto já escrito fica no compositor. A cruz remove a citação e mantém o rascunho. A seleção desaparece ao trancar a app e ao iniciar uma edição. Se o original mudar enquanto se escreve, voltar a selecioná-lo para confirmar o novo conteúdo.
+
+O Next permite responder a mensagens recebidas e a mensagens próprias já aceites pelo servidor, sem edição pendente. Não oferece esta ação em envelopes protegidos por código. No histórico, a citação usa o texto local confirmado pelo motor para aquela versão. Se faltar o original ou a versão, aparece **Mensagem indisponível**. Tocar numa citação verificada abre a mensagem no contexto da conversa, mesmo que esteja numa página anterior. A hora só aparece nos balões e na ficha de informação quando existe uma data local.
+
+Para validar P04 e P05 (#19), escrever um rascunho e experimentar os dois gestos e o cancelamento. Verificar que deslizar na vertical continua a percorrer as mensagens. Enviar uma resposta em cada sentido, editar um original e confirmar que a citação preserva a versão anterior. Abrir a resposta pela pesquisa e tocar na citação. Confirmar o regresso à mensagem original. Trancar e reabrir com uma resposta por enviar e conferir que o rascunho não contém o texto citado. Os [testes da resposta](HistoryTests/ConversationReplyTests.swift) cobrem a direção do gesto, o comando, a versão, os limites da navegação e os estados do compositor.
+
+## Reagir numa conversa individual
+
+Manter premida uma mensagem de texto e escolher um emoji. O menu omite as reações próprias e desaparece ao atingir três. Tocar numa reação sob o balão para acompanhar o contacto ou retirar a própria reação. Manter o emoji premido para consultar os autores e tocar no nome do contacto para abrir a ficha. O número **2** aparece quando ambos usaram o mesmo emoji. Se a mensagem mudar durante a seleção, a app ignora o toque para evitar reagir ao texto errado. Voltar a abrir o menu na mensagem atualizada.
+
+Para validar P04 e P05 (#19), repetir nos dois sentidos com a 0.0.1. Experimentar um coração partilhado, chegar ao limite e retirar um emoji. Sem rede, confirmar que **A enviar reação…** impede outro toque na mesma mensagem. Trancar e reabrir, voltar a ligar e verificar uma única alteração, com o rascunho intacto. Os [testes de reações](HistoryTests/ConversationReactionTests.swift) cobrem permissões, direção, limites, duplicados e comandos atrasados.
+
+## Copiar e partilhar texto individual
+
+Premir uma mensagem e escolher **Partilhar** ou **Copiar**. Em **Informação**, premir uma versão concreta ou uma citação verificada para usar apenas esse texto. A aplicação exclui citações indisponíveis e conteúdos protegidos por código. Não junta nomes, datas, ficheiros, reações ou outras versões à seleção.
+
+**Copiar** segue a regra dos convites. A cópia fica na área de transferência local do iPhone durante cinco minutos, com [Handoff desativado para este item](https://developer.apple.com/documentation/uikit/uipasteboard/optionskey/localonly). Bloquear a aplicação não apaga uma cópia já pedida.
+
+**Partilhar** abre a folha do sistema com [um fornecedor de texto UTF-8](https://developer.apple.com/documentation/uikit/uiactivityitemsconfiguration/init(itemproviders:)). O fornecedor volta a verificar a sessão, a direção e a versão quando o iOS pede os bytes. Cancelar, bloquear ou mudar de sessão invalida pedidos pendentes. Um destino que já recebeu o texto passa a controlar a sua própria cópia. A opção de cópia geral do sistema fica excluída para manter a política de cópia local.
+
+Para validar P04 e P05 (#18 e #19), usar apenas dados de teste. Copiar uma mensagem recebida e outra enviada, incluindo emoji, espaços, uma edição e uma citação. Conferir os bytes de cada seleção e a expiração. Abrir **Partilhar**, cancelar e repetir com a mensagem alterada ou a aplicação trancada antes da leitura. Confirmar que não aparecem opções de exportação em conteúdo protegido. Os testes de [seleção](HistoryTests/ConversationExportTests.swift) e [partilha](HistoryTests/MessageShareTests.swift) abrangem estas verificações sem escrever na área de transferência do aparelho nem enviar texto a terceiros. Confirmar a apresentação e a expiração em iPhone.
+
+## Eliminar uma mensagem neste iPhone
+
+Manter a mensagem premida, escolher **Apagar** e confirmar **Eliminar para mim**. A ação local funciona sem rede e só atua na conversa e na versão escolhidas. Quando a mensagem ainda está na fila e o envio não começou, a eliminação impede o envio. Se já chegou à outra pessoa, esta mantém a sua cópia. A opção local fica indisponível durante um envio por confirmar, uma edição pendente ou uma reação pendente.
+
+O Next envia ao motor o comando local `erase` com o identificador, a direção e o texto exato verificado no momento da confirmação. O menu guarda apenas o identificador, a direção, o prazo e um resumo do texto. Ao apagar a última mensagem recebida que ficou marcada como lida, a app aguarda que o Keychain guarde também o identificador da recebida anterior, quando existe. Se esta gravação falhar, a mensagem é mantida. Após a gravação, a app verifica de novo a sessão e a versão da mensagem antes de concluir a eliminação.
+
+Para validar P04 e P05 (#19), testar a eliminação durante uma pesquisa e com uma resposta em preparação. Verificar que o texto do rascunho continua disponível, a citação desaparece do editor e uma resposta existente apresenta **Mensagem indisponível**. Confirmar que as mensagens por ler continuam certas após trancar e reabrir. Repetir com uma mensagem local por enviar, outra já recebida pela outra pessoa e uma mensagem alterada enquanto o diálogo está aberto. A operação não remove cópias já partilhadas fora da app.
+
+A marcação para todos, disponível na referência em mensagens enviadas elegíveis, mantém a indicação de função por implementar. A seleção de várias mensagens é tratada separadamente. Os testes [ConversationErasureTests](HistoryTests/ConversationErasureTests.swift) e [ConversationReadMarkerTests](HistoryTests/ConversationReadMarkerTests.swift) cobrem o modelo e a reabertura. A interação com o diálogo e o transporte entre aparelhos requerem validação própria.
+
 ## Vários contactos
 
 1. Com uma conversa ativa, ler um segundo convite privado. Verificar os dois contactos em Conversas e Contactos. A pesquisa por nome deve abrir a conversa escolhida.

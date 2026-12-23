@@ -7,11 +7,13 @@ import XCTest
 private struct EditorSample: View {
     @FocusState private var focused: Bool
     @State var draft: String
+    var original: String?
+    var reply: String?
 
     var body: some View {
         XauConversationComposer(draft: $draft, focus: $focused, canSend: !draft.isEmpty,
                                 submit: { XCTFail("Unexpected submit") },
-                                unavailable: { XCTFail("Unexpected menu action") })
+                                unavailable: { XCTFail("Unexpected menu action") }, original: original, reply: reply)
     }
 }
 
@@ -39,6 +41,68 @@ private struct ComposerSample: View {
 
 final class ConversationComposerTests: XCTestCase {
     private let paragraphs = String(repeating: "Olá 👋\nLinha seguinte\n\n", count: 15)
+
+    @MainActor
+    func testSixReactionsAndPendingStatusFitCompactBubbles() async {
+        if #available(iOS 16, *) {
+            let size = CGSize(width: 320, height: 640)
+            let entries = ConversationReactions.Emoji.allCases.prefix(6).enumerated().map { index, icon in
+                ConversationReactions.Wire(emoji: icon.glyph, mine: index < 3, peer: index >= 3)
+            }
+            let reactions = ConversationReactions(entries, enabled: true, pending: true)
+            XCTAssertEqual(reactions.entries.count, 6)
+            for outgoing in [true, false] {
+                let message = XauHistory.Message(id: Data(repeating: 3, count: 16), text: "Olá",
+                                                 state: outgoing ? .delivered : .received, reactions: reactions)
+                for category in [ContentSizeCategory.large, .accessibilityLarge] {
+                    let sample = Text(verbatim: message.text)
+                        .modifier(ChatBubbleStyle(outgoing: outgoing, unavailable: {}, rowID: message.rowID,
+                                                  selection: ConversationReactions.Selection(message)))
+                        .padding(.horizontal, 16)
+                        .environment(\.sizeCategory, category)
+                    let fit = UIHostingController(rootView: sample).sizeThatFits(in: size)
+                    XCTAssertGreaterThan(fit.height, 60)
+                    XCTAssertLessThanOrEqual(fit.height, size.height + 1)
+                    XCTAssertLessThanOrEqual(fit.width, size.width + 1)
+                }
+            }
+        }
+    }
+
+    @MainActor
+    func testReplyContextAndQuoteFitACompactConversation() async {
+        if #available(iOS 16, *) {
+            let size = CGSize(width: 320, height: 330)
+            let message = XauHistory.Message(id: Data(repeating: 3, count: 16),
+                                             text: paragraphs, state: .delivered)
+            let reference = ConversationQuote.Reference(id: message.id.base64EncodedString(),
+                                                        outgoing: true, version: 0)
+            let quote = ConversationQuote(reference, earlier: [message.rowID: message])
+            let sample = VStack(spacing: 0) {
+                XauQuotedText(quote: quote, open: { _ in XCTFail("Unexpected jump") })
+                EditorSample(draft: "Rascunho", reply: message.displayText)
+            }
+            let fit = UIHostingController(rootView: sample).sizeThatFits(in: size)
+            XCTAssertGreaterThan(fit.height, 130)
+            XCTAssertLessThanOrEqual(fit.height, size.height + 1)
+            XCTAssertLessThanOrEqual(fit.width, size.width + 1)
+        }
+    }
+
+    @MainActor
+    func testEditingShowsContextWithAnEmptyOrLongReplacement() async {
+        if #available(iOS 16, *) {
+            let size = CGSize(width: 320, height: 550)
+            for draft in ["", paragraphs] {
+                let sample = EditorSample(draft: draft, original: "Mensagem anterior")
+                let editor = UIHostingController(rootView: sample)
+                let fit = editor.sizeThatFits(in: size)
+                XCTAssertGreaterThan(fit.height, 94)
+                XCTAssertLessThanOrEqual(fit.height, size.height + 1)
+                XCTAssertLessThanOrEqual(fit.width, size.width + 1)
+            }
+        }
+    }
 
     @MainActor
     func testCompactMultilineEditorGrowsWithinCap() async {

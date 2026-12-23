@@ -1,0 +1,310 @@
+//! Versioned local format, decoded only after file authentication.
+use super::*;
+use crate::chat::encode_id;
+use std::collections::BTreeMap;
+use xauxat_domain::group::{Member, Permissions, Rules, Status};
+
+// Experimental XGR1 already applied pending grants and did not store their
+// previous role. That authority cannot be reconstructed safely.
+const MAGIC: &[u8] = b"XGR2";
+const NO_DIRECT: u8 = 255;
+const ROLE_BYTES: usize = 512;
+
+fn role_code(role: Role) -> u8 {
+    match role {
+        Role::Unknown => 0,
+        Role::Observer => 1,
+        Role::Author => 2,
+        Role::Member => 3,
+        Role::Moderator => 4,
+        Role::Admin => 5,
+        Role::Owner => 6,
+    }
+}
+
+fn read_role(code: u8) -> Result<Role> {
+    match code {
+        0 => Ok(Role::Unknown),
+        1 => Ok(Role::Observer),
+        2 => Ok(Role::Author),
+        3 => Ok(Role::Member),
+        4 => Ok(Role::Moderator),
+        5 => Ok(Role::Admin),
+        6 => Ok(Role::Owner),
+        _ => Err(Failure::Invalid),
+    }
+}
+
+struct Reader<'a>(&'a [u8]);
+
+impl<'a> Reader<'a> {
+    fn take<const N: usize>(&mut self) -> Result<[u8; N]> {
+        self.0
+            .split_off(..N)
+            .ok_or(Failure::Invalid)?
+            .try_into()
+            .map_err(|_| Failure::Invalid)
+    }
+
+    fn byte(&mut self) -> Result<u8> {
+        Ok(self.take::<1>()?[0])
+    }
+
+    fn flag(&mut self) -> Result<bool> {
+        match self.byte()? {
+            0 => Ok(false),
+            1 => Ok(true),
+            _ => Err(Failure::Invalid),
+        }
+    }
+
+    fn count(&mut self, max: usize) -> Result<usize> {
+        let n = usize::from(u16::from_be_bytes(self.take()?));
+        if n > max {
+            return Err(Failure::Invalid);
+        }
+        Ok(n)
+    }
+
+    fn bytes(&mut self, max: usize) -> Result<&'a [u8]> {
+        let len = self.count(max)?;
+        self.0.split_off(..len).ok_or(Failure::Invalid)
+    }
+
+    fn roster(&mut self, local: MemberId) -> Result<Group> {
+        if MemberId(self.take()?) != local {
+            return Err(Failure::Invalid);
+        }
+        let deleted = self.flag()?;
+        let members_can_send = self.flag()?;
+        let direct_messages = match self.byte()? {
+            NO_DIRECT => None,
+            code => Some(read_role(code)?),
+        };
+        let rules = Rules {
+            permissions: Permissions {
+                members_can_send,
+                direct_messages,
+            },
+            invite_role: read_role(self.byte()?)?,
+        };
+        let mut members = BTreeMap::new();
+        for _ in 0..self.count(MAX_MEMBERS)? {
+            let id = MemberId(self.take()?);
+            let role = read_role(self.byte()?)?;
+            let status = match self.byte()? {
+                0 => Status::Announced,
+                1 => Status::Connected,
+                2 => Status::Left,
+                3 => Status::Removed,
+                _ => return Err(Failure::Invalid),
+            };
+            let invited_by = if self.flag()? {
+                Some(MemberId(self.take()?))
+            } else {
+                None
+            };
+            if members
+                .insert(
+                    id,
+                    Member {
+                        role,
+                        status,
+                        invited_by,
+                    },
+                )
+                .is_some()
+            {
+                return Err(Failure::Invalid);
+            }
+        }
+        Group::restore(local, members, rules, deleted).ok_or(Failure::Invalid)
+    }
+}
+
+fn put_count(bytes: &mut Vec<u8>, count: usize, max: usize) -> Result<()> {
+    if count > max {
+        return Err(Failure::Full);
+    }
+    bytes.extend(
+        u16::try_from(count)
+            .map_err(|_| Failure::Full)?
+            .to_be_bytes(),
+    );
+    Ok(())
+}
+
+impl State {
+    pub(super) fn save(&self) -> Result<Secret> {
+        let group = &self.session.roster;
+        let rules = group.rules();
+        let mut out = Zeroizing::new(Vec::with_capacity(
+            48 + group.members().len() * 35
+                + self.session.seen.len() * 33
+                + (self.terminal.len() + self.incoming.len()) * 32
+                + self
+                    .deferred
+                    .iter()
+                    .map(|p| p.body.len() + 18)
+                    .sum::<usize>()
+                + self.pending_role.as_ref().map_or(0, |p| p.body.len()),
+        ));
+        out.extend(MAGIC);
+        out.extend(group.local_id().0);
+        out.push(u8::from(group.deleted()));
+        out.push(u8::from(rules.permissions.members_can_send));
+        out.push(
+            rules
+                .permissions
+                .direct_messages
+                .map_or(NO_DIRECT, role_code),
+        );
+        out.push(role_code(rules.invite_role));
+        put_count(&mut out, group.members().len(), MAX_MEMBERS)?;
+        for (id, m) in group.members() {
+            out.extend(id.0);
+            out.push(role_code(m.role));
+            out.push(match m.status {
+                Status::Announced => 0,
+                Status::Connected => 1,
+                Status::Left => 2,
+                Status::Removed => 3,
+            });
+            out.push(u8::from(m.invited_by.is_some()));
+            if let Some(parent) = m.invited_by {
+                out.extend(parent.0);
+            }
+        }
+        put_count(&mut out, self.session.seen.len(), MAX_SEEN)?;
+        for (author, event) in &self.session.seen {
+            out.extend(author.0);
+            let (kind, id) = match event {
+                EventId::Message(id) => (0, *id),
+                EventId::Announcement(id) => (1, id.0),
+            };
+            out.push(kind);
+            out.extend(id);
+        }
+        put_count(&mut out, self.terminal.len(), MAX_MEMBERS)?;
+        for digest in &self.terminal {
+            out.extend(digest);
+        }
+        put_count(&mut out, self.incoming.len(), delivery::LIMIT)?;
+        for (author, id) in &self.incoming {
+            out.extend(author.0);
+            out.extend(id.0);
+        }
+        put_count(&mut out, self.deferred.len(), MAX_ACTIONS)?;
+        for action in &self.deferred {
+            out.extend(action.author.0);
+            put_count(&mut out, action.body.len(), MAX_BODY)?;
+            out.extend_from_slice(&action.body);
+        }
+        if let Some(pending) = &self.pending_role {
+            put_count(&mut out, pending.body.len(), ROLE_BYTES)?;
+            out.extend_from_slice(&pending.body);
+            out.push(role_code(pending.previous));
+        } else {
+            out.extend(0u16.to_be_bytes());
+        }
+        if out.len() + 4 > STATE_BYTES {
+            return Err(Failure::Full);
+        }
+        Ok(out)
+    }
+
+    pub(super) fn read(bytes: &[u8], local: MemberId) -> Result<Self> {
+        if bytes.len() > STATE_BYTES - 4 {
+            return Err(Failure::Invalid);
+        }
+        let mut data = Reader(bytes.strip_prefix(MAGIC).ok_or(Failure::Invalid)?);
+        let mut state = State::new(data.roster(local)?);
+        let roster = &state.session.roster;
+        for _ in 0..data.count(MAX_SEEN)? {
+            let author = MemberId(data.take()?);
+            let kind = data.byte()?;
+            let id = data.take()?;
+            encode_id(MessageId(id)).map_err(|_| Failure::Invalid)?;
+            let event = match kind {
+                0 => EventId::Message(id),
+                1 => EventId::Announcement(MemberId(id)),
+                _ => return Err(Failure::Invalid),
+            };
+            if author == local
+                || roster.member(author).is_none()
+                || !state.session.seen.insert((author, event))
+            {
+                return Err(Failure::Invalid);
+            }
+        }
+        // A forwarded demotion can close the route without a departure.
+        for _ in 0..data.count(MAX_MEMBERS.min(state.session.seen.len()))? {
+            if !state.terminal.insert(data.take()?) {
+                return Err(Failure::Invalid);
+            }
+        }
+        let mut used = BTreeSet::new();
+        for _ in 0..data.count(delivery::LIMIT)? {
+            let author = MemberId(data.take()?);
+            let id = MessageId(data.take()?);
+            let key = (author, EventId::Message(id.0));
+            if !state.session.seen.contains(&key) || !used.insert(key) {
+                return Err(Failure::Invalid);
+            }
+            state.incoming.push((author, id));
+        }
+        for _ in 0..data.count(MAX_ACTIONS)? {
+            let author = MemberId(data.take()?);
+            let action = Deferred::parse(author, data.bytes(MAX_BODY)?)?;
+            let key = (author, EventId::Message(action.event.0));
+            if !state.session.seen.contains(&key) || !used.insert(key) {
+                return Err(Failure::Invalid);
+            }
+            state.deferred.push(action);
+        }
+        let body = data.bytes(ROLE_BYTES)?;
+        if !body.is_empty() {
+            let packet = wire::envelope(body).map_err(|_| Failure::Invalid)?;
+            decode_id(packet.id.as_deref().ok_or(Failure::Invalid)?)
+                .map_err(|_| Failure::Invalid)?;
+            let Ok((Change::SetRole { id, role }, false)) = wire::change(&packet) else {
+                return Err(Failure::Invalid);
+            };
+            let pending = PendingRole {
+                body: Zeroizing::new(body.to_vec()),
+                target: id,
+                assigned: role,
+                previous: read_role(data.byte()?)?,
+            };
+            if !pending.current(roster) {
+                return Err(Failure::Invalid);
+            }
+            state.pending_role = Some(pending);
+        }
+        if !data.0.is_empty() {
+            return Err(Failure::Invalid);
+        }
+        Ok(state)
+    }
+
+    pub(super) fn check_ledger(&self, ledger: &Ledger<Scratch>) -> Result<()> {
+        if ledger.outgoing()?.next().is_some() || self.incoming.len() != ledger.incoming()?.len() {
+            return Err(Failure::Invalid);
+        }
+        let mut rows = ledger.history()?;
+        for &(author, id) in &self.incoming {
+            let row = rows.next().ok_or(Failure::Invalid)?;
+            if row.id != row_key(author, id)
+                || row.state.is_some()
+                || row.text.trim().is_empty()
+                || row.text.len() > crate::compressed::MAX_MESSAGE
+            {
+                return Err(Failure::Invalid);
+            }
+        }
+        if rows.next().is_some() {
+            return Err(Failure::Invalid);
+        }
+        Ok(())
+    }
+}
