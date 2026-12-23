@@ -9,14 +9,13 @@ struct XauMessageActions: View {
     let edit: (() -> Void)?
     let information: () -> Void
 
-    let rowID: XauHistory.Message.RowID?
-    let reactions: ConversationReactions
+    let selection: ConversationReactions.Selection?
     let react: ((ConversationReactions.Change) -> Void)?
 
     var body: some View {
-        if let rowID, let react, !reactions.available.isEmpty {
-            reactionMenu(reactions.available) { emoji in
-                react(.init(target: rowID, emoji: emoji, add: true))
+        if let selection, let react, !selection.available.isEmpty {
+            reactionMenu(selection.available) { emoji in
+                if let change = selection.change(emoji), change.add { react(change) }
             }
         }
         if let reply {

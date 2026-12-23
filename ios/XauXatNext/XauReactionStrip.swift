@@ -3,13 +3,13 @@
 import SwiftUI
 
 struct XauReactionStrip: View {
-    let target: XauHistory.Message.RowID
-    let reactions: ConversationReactions
+    let selection: ConversationReactions.Selection
+    private var reactions: ConversationReactions { selection.reactions }
     @Environment(\.messageActions) private var actions
     @Environment(\.sizeCategory) private var size
 
     var body: some View {
-        VStack(alignment: target.outgoing ? .trailing : .leading, spacing: 0) {
+        VStack(alignment: selection.target.outgoing ? .trailing : .leading, spacing: 0) {
             if size.isAccessibilityCategory {
                 badges
             } else {
@@ -52,7 +52,7 @@ struct XauReactionStrip: View {
         .accessibilityElement(children: .combine)
         .accessibilityValue(entry.mine ? (entry.peer ? "Tu e o contacto" : "Tu") : "Contacto")
 
-        if let react = actions?.react, let change = reactions.change(entry.emoji, on: target) {
+        if let react = actions?.react, let change = selection.change(entry.emoji) {
             Button { react(change) } label: { label }
                 .buttonStyle(.plain)
                 .accessibilityHint(change.add ? "Adicionar reação" : "Retirar reação")

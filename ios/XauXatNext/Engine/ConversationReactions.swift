@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 /// One snapshot per direct message. Ownership is independent of who sent the message.
@@ -52,26 +53,45 @@ struct ConversationReactions: Equatable, Sendable {
         return Emoji.allCases.filter { !mine.contains($0) }
     }
 
-    /// Capture the intended action at render time. A delayed second tap must
-    /// never toggle the new state back or follow an ID to the other direction.
+    /// Keep a fingerprint of the exact UTF-8 bytes the user saw. The menu
+    /// and badge actions outlive a render and must never retain message text.
+    struct Selection {
+        let target: XauHistory.Message.RowID
+        let reactions: ConversationReactions
+        private let fingerprint: Data?
+
+        init(_ row: XauHistory.Message) {
+            target = row.rowID
+            reactions = row.reactions
+            fingerprint = row.reactions.enabled && row.canReply
+                ? Data(SHA256.hash(data: Data(row.text.utf8))) : nil
+        }
+
+        var available: [Emoji] { fingerprint == nil ? [] : reactions.available }
+
+        func change(_ emoji: Emoji) -> Change? {
+            guard let fingerprint else { return nil }
+            let mine = reactions.entries.contains { $0.emoji == emoji && $0.mine }
+            guard mine || available.contains(emoji) else { return nil }
+            return Change(target: target, emoji: emoji, add: !mine, fingerprint: fingerprint)
+        }
+    }
+
+    /// A delayed second tap must never toggle the new state back or follow
+    /// an ID to the other direction. Rust checks expected again on enqueue.
     struct Change: Equatable, Sendable {
         let target: XauHistory.Message.RowID
         let emoji: Emoji
         let add: Bool
+        fileprivate let fingerprint: Data
 
         func command(in rows: [XauHistory.Message]) -> [String: String]? {
             guard let row = rows.first(where: { $0.rowID == target }),
-                  row.reactions.change(emoji, on: target) == self else { return nil }
+                  Selection(row).change(emoji) == self else { return nil }
             return ["op": "react", "id": target.bytes.base64EncodedString(),
                     "direction": target.outgoing ? "sent" : "received",
-                    "emoji": emoji.rawValue, "action": add ? "add" : "remove"]
+                    "emoji": emoji.rawValue, "action": add ? "add" : "remove",
+                    "expected": row.text]
         }
-    }
-
-    func change(_ emoji: Emoji, on target: XauHistory.Message.RowID) -> Change? {
-        guard enabled else { return nil }
-        let mine = entries.contains { $0.emoji == emoji && $0.mine }
-        guard mine || available.contains(emoji) else { return nil }
-        return Change(target: target, emoji: emoji, add: !mine)
     }
 }

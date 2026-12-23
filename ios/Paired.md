@@ -57,7 +57,7 @@ Para validar P04 e P05 (#19), escrever um rascunho e experimentar os dois gestos
 
 ## Reagir numa conversa individual
 
-Manter premida uma mensagem de texto e escolher um emoji. O menu omite as reações próprias e desaparece ao atingir três. Tocar numa reação sob o balão para acompanhar o contacto ou retirar a própria reação. Manter o emoji premido para consultar os autores e tocar no nome do contacto para abrir a ficha. O número **2** aparece quando ambos usaram o mesmo emoji.
+Manter premida uma mensagem de texto e escolher um emoji. O menu omite as reações próprias e desaparece ao atingir três. Tocar numa reação sob o balão para acompanhar o contacto ou retirar a própria reação. Manter o emoji premido para consultar os autores e tocar no nome do contacto para abrir a ficha. O número **2** aparece quando ambos usaram o mesmo emoji. Se a mensagem mudar durante a seleção, a app ignora o toque para evitar reagir ao texto errado. Voltar a abrir o menu na mensagem atualizada.
 
 Para validar P04 e P05 (#19), repetir nos dois sentidos com a 0.0.1. Experimentar um coração partilhado, chegar ao limite e retirar um emoji. Sem rede, confirmar que **A enviar reação…** impede outro toque na mesma mensagem. Trancar e reabrir, voltar a ligar e verificar uma única alteração, com o rascunho intacto. Os [testes de reações](HistoryTests/ConversationReactionTests.swift) cobrem permissões, direção, limites, duplicados e comandos atrasados.
 

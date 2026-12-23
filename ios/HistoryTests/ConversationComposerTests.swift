@@ -52,10 +52,12 @@ final class ConversationComposerTests: XCTestCase {
             let reactions = ConversationReactions(entries, enabled: true, pending: true)
             XCTAssertEqual(reactions.entries.count, 6)
             for outgoing in [true, false] {
-                let id = XauHistory.Message.RowID(outgoing: outgoing, bytes: Data(repeating: 3, count: 16))
+                let message = XauHistory.Message(id: Data(repeating: 3, count: 16), text: "Olá",
+                                                 state: outgoing ? .delivered : .received, reactions: reactions)
                 for category in [ContentSizeCategory.large, .accessibilityLarge] {
-                    let sample = Text("Olá")
-                        .modifier(ChatBubbleStyle(outgoing: outgoing, unavailable: {}, rowID: id, reactions: reactions))
+                    let sample = Text(verbatim: message.text)
+                        .modifier(ChatBubbleStyle(outgoing: outgoing, unavailable: {}, rowID: message.rowID,
+                                                  selection: ConversationReactions.Selection(message)))
                         .padding(.horizontal, 16)
                         .environment(\.sizeCategory, category)
                     let fit = UIHostingController(rootView: sample).sizeThatFits(in: size)

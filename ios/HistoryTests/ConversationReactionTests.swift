@@ -5,6 +5,7 @@ final class ConversationReactionTests: XCTestCase {
     typealias JSON = [String: Any]
     typealias Row = XauHistory.Message
     typealias Emoji = ConversationReactions.Emoji
+    typealias Selection = ConversationReactions.Selection
     private let id = Data(repeating: 71, count: 16).base64EncodedString()
 
     private func entry(_ symbol: String, mine: Bool = false, peer: Bool = true) -> JSON {
@@ -30,7 +31,7 @@ final class ConversationReactionTests: XCTestCase {
         XCTAssertTrue(rows[0].reactions.available.isEmpty)
         XCTAssertEqual(rows[1].reactions.available.map(\.glyph), ["👍", "👎", "😀", "😂", "😢", "❤️", "🚀", "✅"])
         for emoji in Emoji.allCases {
-            let change = try XCTUnwrap(rows[1].reactions.change(emoji, on: rows[1].rowID))
+            let change = try XCTUnwrap(Selection(rows[1]).change(emoji))
             XCTAssertEqual(change.command(in: rows)?["emoji"], emoji.rawValue)
         }
         XCTAssertEqual(Array(Emoji.heart.rawValue.unicodeScalars), ["\u{2764}"])
@@ -45,12 +46,14 @@ final class ConversationReactionTests: XCTestCase {
         XCTAssertEqual(rows[1].reactions.entries.map(\.total), [2])
         XCTAssertTrue(rows[0].reactions.available.contains(.heart))
         XCTAssertFalse(rows[0].reactions.available.contains(.sad))
-        let add = try XCTUnwrap(rows[0].reactions.change(.heart, on: rows[0].rowID))
-        let remove = try XCTUnwrap(rows[1].reactions.change(.heart, on: rows[1].rowID))
+        let add = try XCTUnwrap(Selection(rows[0]).change(.heart))
+        let remove = try XCTUnwrap(Selection(rows[1]).change(.heart))
         XCTAssertEqual(add.command(in: rows),
-                       ["op": "react", "id": id, "direction": "received", "emoji": "❤", "action": "add"])
+                       ["op": "react", "id": id, "direction": "received", "emoji": "❤",
+                        "action": "add", "expected": "Olá"])
         XCTAssertEqual(remove.command(in: rows),
-                       ["op": "react", "id": id, "direction": "sent", "emoji": "❤", "action": "remove"])
+                       ["op": "react", "id": id, "direction": "sent", "emoji": "❤",
+                        "action": "remove", "expected": "Olá"])
         XCTAssertNil(add.command(in: [rows[1]]))
         XCTAssertNil(remove.command(in: [rows[0]]))
     }
@@ -62,8 +65,8 @@ final class ConversationReactionTests: XCTestCase {
         XCTAssertEqual(rows[0].reactions.available.count, 8)
         XCTAssertEqual(rows[1].reactions.entries.count, 6)
         XCTAssertTrue(rows[1].reactions.available.isEmpty)
-        XCTAssertNil(rows[1].reactions.change(.up, on: rows[1].rowID))
-        let remove = try XCTUnwrap(rows[1].reactions.change(.check, on: rows[1].rowID))
+        XCTAssertNil(Selection(rows[1]).change(.up))
+        let remove = try XCTUnwrap(Selection(rows[1]).change(.check))
         XCTAssertEqual(remove.command(in: rows)?["action"], "remove")
     }
 
@@ -72,8 +75,8 @@ final class ConversationReactionTests: XCTestCase {
         let both = [entry("😂", mine: true)]
         let before = try snapshot([row(theirs)])[0]
         let after = try snapshot([row(both)])[0]
-        let add = try XCTUnwrap(before.reactions.change(.laugh, on: before.rowID))
-        let remove = try XCTUnwrap(after.reactions.change(.laugh, on: after.rowID))
+        let add = try XCTUnwrap(Selection(before).change(.laugh))
+        let remove = try XCTUnwrap(Selection(after).change(.laugh))
         XCTAssertNil(add.command(in: [after]))
         XCTAssertNil(remove.command(in: [before]))
         XCTAssertNil(remove.command(in: []))
@@ -84,6 +87,35 @@ final class ConversationReactionTests: XCTestCase {
             XCTAssertTrue(current[0].reactions.available.isEmpty)
             XCTAssertNil(add.command(in: current))
             XCTAssertNil(remove.command(in: current))
+        }
+    }
+
+    func testMenuAndBadgeRejectEditsBetweenRenderAndDispatch() throws {
+        let locked = "🔒 XauXat protected content. Update XauXat to unlock it. xauxat-code-lock:v1:abc"
+        for state in [0, 6] {
+            for mine in [true, false] {
+                var wire = row([entry("👍", mine: mine)], state: state)
+                let selection = Selection(try snapshot([wire])[0])
+                let action = try XCTUnwrap(selection.change(.up))
+                XCTAssertEqual(action.add, !mine)
+                wire["edited"] = true
+                wire["text"] = "Novo texto"
+                let edited = try snapshot([wire])
+                XCTAssertNil(action.command(in: edited))
+                let current = try XCTUnwrap(Selection(edited[0]).change(.up))
+                XCTAssertEqual(current.command(in: edited)?["expected"], "Novo texto")
+
+                // Swift compares these strings as equal, but the engine compares bytes.
+                wire["text"] = "Ola\u{301}"
+                XCTAssertEqual(wire["text"] as? String, "Olá")
+                XCTAssertNil(action.command(in: try snapshot([wire])))
+
+                wire["text"] = locked
+                let protected = try snapshot([wire])
+                XCTAssertNil(action.command(in: protected))
+                XCTAssertNil(Selection(protected[0]).change(.up))
+                XCTAssertTrue(Selection(protected[0]).available.isEmpty)
+            }
         }
     }
 

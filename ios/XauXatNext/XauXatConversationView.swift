@@ -527,7 +527,7 @@ private struct ConversationTimeline: View {
         }
         .modifier(ChatBubbleStyle(outgoing: id.outgoing, unavailable: unavailable, rowID: id,
                                   editable: message.canEdit(), replyable: message.canReply,
-                                  reactions: message.reactions))
+                                  selection: ConversationReactions.Selection(message)))
     }
 
     private func messageText(_ message: XauHistory.Message) -> some View {
@@ -588,7 +588,7 @@ struct ChatBubbleStyle: ViewModifier {
     var rowID: XauHistory.Message.RowID?
     var editable = false
     var replyable = false
-    var reactions = ConversationReactions()
+    var selection: ConversationReactions.Selection?
 
     private var replyAction: (() -> Void)? {
         guard replyable, let rowID, let reply = actions?.reply else { return nil }
@@ -622,13 +622,13 @@ struct ChatBubbleStyle: ViewModifier {
                 }
                 .contextMenu {
                     XauMessageActions(outgoing: outgoing, unavailable: unavailable, reply: replyAction,
-                                      edit: editAction, information: information, rowID: rowID,
-                                      reactions: reactions, react: actions?.react)
+                                      edit: editAction, information: information,
+                                      selection: selection, react: actions?.react)
                 }
                 .accessibilityElement(children: .combine)
                 .accessibilityIdentifier("message.bubble")
-            if let rowID, !reactions.entries.isEmpty || reactions.pending {
-                XauReactionStrip(target: rowID, reactions: reactions)
+            if let selection, !selection.reactions.entries.isEmpty || selection.reactions.pending {
+                XauReactionStrip(selection: selection)
                     .padding(.bottom, 4)
             }
         }
