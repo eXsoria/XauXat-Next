@@ -19,7 +19,7 @@ struct ConversationErasure {
     }
 
     private static func allowed(_ message: Row) -> Bool {
-        guard message.id.count == 16, !message.editPending, !message.deletePending,
+        guard message.id.count == 16, !message.live, !message.editPending, !message.deletePending,
               !message.reactions.pending else { return false }
         if message.markedDeleted { return message.acceptedOriginal || message.state == .received }
         switch message.state {
