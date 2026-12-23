@@ -414,6 +414,7 @@ private struct XauGroupConversation: View {
     @State private var editing: Target?
     @State private var replacement = ""
     @State private var deleting: Target?
+    @State private var moderating: Target?
     @State private var information: Target?
     @State private var sharing: MessageShare?
     @State private var revealing: Target?
@@ -434,7 +435,7 @@ private struct XauGroupConversation: View {
     private var canRetry: Bool { groups.pendingInvite(in: id) != nil }
     private var readTarget: GroupResponse.ReadTarget? {
         guard scene == .active, confirmation == nil, !showingInfo, !inviting, !unavailable, !covered,
-              deleting == nil, information == nil, sharing == nil,
+              deleting == nil, moderating == nil, information == nil, sharing == nil,
               let owner = profile.slotID, owner == groups.owner, let session, let visibleID,
               groups.selected == id, let room, room.unread > 0 else { return nil }
         return .init(account: owner, room: id, session: session, through: visibleID)
@@ -653,8 +654,23 @@ private struct XauGroupConversation: View {
         }
         .onChange(of: sharing?.available) { if $0 == false { cancelShare() } }
         .onChange(of: editing.flatMap(current)?.editable) { if $0 != true { cancelEdit() } }
-        .onChange(of: revealing.flatMap(current)?.marked) { if $0 != true { hide() } }
+        .onChange(of: revealing.flatMap(current)?.revealable) { if $0 != true { hide() } }
         .task(id: revealing) { await reveal() }
+        .alert("Eliminar mensagem do membro?", isPresented: Binding(
+            get: { moderating != nil },
+            set: { if !$0 { moderating = nil } }
+        ), presenting: moderating) { target in
+            Button("Eliminar", role: .destructive) { change(target, action: .moderate) }
+                .disabled(!canModerateSelection)
+            Button("Cancelar", role: .cancel) {}
+        } message: { _ in
+            Text("A moderação será enviada aos membros. Se a eliminação completa estiver desativada, os membros poderão revelar a mensagem.")
+        }
+        .onChange(of: canModerateSelection) { if !$0 { moderating = nil } }
+    }
+
+    private var canModerateSelection: Bool {
+        room?.mayModerateMessages == true && moderating.flatMap(current)?.moderatable == true
     }
 
     private func bubble(_ row: GroupResponse.Row) -> some View {
@@ -665,7 +681,7 @@ private struct XauGroupConversation: View {
             }
             if row.hidden {
                 Text(verbatim: row.placeholder).italic()
-                if row.marked == true, let revealing, revealing.id == row.id,
+                if row.revealable, let revealing, revealing.id == row.id,
                    current(revealing) != nil, let revealedText {
                     if XauHistory.Message.protectedContent(revealedText) { Text("Conteúdo protegido").italic() }
                     else { Text(verbatim: revealedText) }
@@ -684,7 +700,8 @@ private struct XauGroupConversation: View {
                 let target = Target(account: account, room: id, session: session, row: row)
                 if current(target) != nil {
                     XauGroupMessageMenu(row: row, revealed: revealing?.id == row.id,
-                                        canEdit: editing == nil && room?.writable == true) { action in
+                                        canEdit: editing == nil && room?.writable == true,
+                                        mayModerate: room?.mayModerateMessages == true) { action in
                         perform(action, on: target)
                     }
                 }
@@ -710,9 +727,13 @@ private struct XauGroupConversation: View {
         case .erase:
             composing = false
             deleting = target
+        case .moderate:
+            guard row.moderatable, room?.mayModerateMessages == true else { return }
+            composing = false
+            moderating = target
         case .hide: hide()
         case .reveal:
-            guard row.marked == true else { return }
+            guard row.revealable else { return }
             revealedText = nil
             revealing = target
         case .share, .copy:
@@ -732,10 +753,10 @@ private struct XauGroupConversation: View {
     }
 
     private func reveal() async {
-        guard let target = revealing, current(target)?.marked == true else { return }
+        guard let target = revealing, current(target)?.revealable == true else { return }
         do {
             let result = try await groups.messageDetail(target, action: .reveal)
-            guard !Task.isCancelled, target == revealing, current(target)?.marked == true else { return }
+            guard !Task.isCancelled, target == revealing, current(target)?.revealable == true else { return }
             revealedText = result.text
         } catch {
             guard !Task.isCancelled, target == revealing, current(target) != nil else { return }
@@ -752,6 +773,7 @@ private struct XauGroupConversation: View {
         cancelEdit()
         hide()
         deleting = nil
+        moderating = nil
         information = nil
     }
 

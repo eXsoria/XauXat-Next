@@ -3,6 +3,37 @@ import XCTest
 @testable import XauXatNext
 
 final class GroupModelTests: XCTestCase {
+    func testModerationRequiresAnotherAuthorAndLivePermissionWithoutAnEditDeadline() throws {
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        let data = Data("""
+        {"id":"G","phase":"connected","role":"moderator","can_post":false,"can_invite":false}
+        """.utf8)
+        let room = try decoder.decode(GroupResponse.Room.self, from: data)
+        XCTAssertFalse(room.writable)
+        XCTAssertTrue(room.mayModerateMessages)
+        func row(own: Bool = false, allowed: Bool = true, moderated: Bool = false) throws -> GroupResponse.Row {
+            let json = """
+            {"id":"R","author":"A","text":"Olá","outgoing":\(own),"edited":false,"deleted":\(moderated),
+             "created_ms":1,"can_moderate":\(allowed),"moderated":\(moderated),"marked":\(moderated)}
+            """
+            return try decoder.decode(GroupResponse.Row.self, from: Data(json.utf8))
+        }
+        let other = try row()
+        let target = GroupResponse.MessageTarget(account: UUID(), room: room.id, session: UUID(), row: other)
+        let command = try target.command(.moderate, live: other)
+        let fields = try JSONSerialization.jsonObject(with: JSONEncoder().encode(command)) as? [String: String]
+        XCTAssertEqual(fields, ["op":"group_message", "id":"G", "row":"R", "action":"moderate", "expected":"Olá"])
+        XCTAssertThrowsError(try target.command(.moderate, live: row(allowed: false)))
+        XCTAssertThrowsError(try target.command(.moderate, live: other, text: "123"))
+        XCTAssertFalse(try row(own: true).moderatable)
+        // Even a conflicting snapshot cannot expose a permanently moderated row.
+        let removed = try row(moderated: true)
+        XCTAssertNil(removed.normalText)
+        XCTAssertFalse(removed.revealable)
+        XCTAssertFalse(removed.moderatable)
+    }
+
     func testChangesUseExactVisibleRevisionAndMarkedMessagesNeedExplicitReveal() throws {
         let decoder = JSONDecoder()
         decoder.keyDecodingStrategy = .convertFromSnakeCase

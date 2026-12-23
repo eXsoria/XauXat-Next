@@ -243,6 +243,7 @@ final class XauGroups: ObservableObject {
         guard !busy, !Task.isCancelled, action != .versions, action != .reveal,
               let live = message(target), let engine = catalogue, let room = room(target.room),
               action != .edit || room.writable,
+              action != .moderate || room.mayModerateMessages,
               action != .deleteEveryone || !room.departing else { throw PairedFailure.refused }
         let request = try target.command(action, live: live, text: text)
         let permit = messagePermit

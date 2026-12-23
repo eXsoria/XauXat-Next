@@ -2,14 +2,15 @@
 import SwiftUI
 
 struct XauGroupMessageMenu: View {
-    enum Action { case share, copy, edit, information, reveal, hide, erase, unavailable }
+    enum Action { case share, copy, edit, information, reveal, hide, erase, moderate, unavailable }
     let row: GroupResponse.Row
     let revealed: Bool
     let canEdit: Bool
+    let mayModerate: Bool
     let perform: (Action) -> Void
 
     var body: some View {
-        if row.marked == true {
+        if row.revealable {
             Button { perform(revealed ? .hide : .reveal) } label: {
                 if revealed { Label("Ocultar", systemImage: "eye.slash") }
                 else { Label("Revelar", systemImage: "eye") }
@@ -28,7 +29,10 @@ struct XauGroupMessageMenu: View {
         Button { perform(.information) } label: { Label("Informação", systemImage: "info.circle") }
         Button(role: .destructive) { perform(.erase) } label: { Label("Apagar", systemImage: "trash") }
             .accessibilityIdentifier("group.message.erase")
-        if !row.outgoing && !row.hidden {
+        if mayModerate && row.moderatable {
+            Button(role: .destructive) { perform(.moderate) } label: { Label("Moderar", systemImage: "flag") }
+                .accessibilityIdentifier("group.message.moderate")
+        } else if !row.outgoing && !row.hidden {
             Button { perform(.unavailable) } label: { Label("Denunciar", systemImage: "flag") }
         }
         Button { perform(.unavailable) } label: { Label("Selecionar", systemImage: "checkmark.circle") }

@@ -182,6 +182,7 @@ enum GroupResponse {
         let canDeleteEveryone: Bool?
         let marked: Bool?
         let moderated: Bool?
+        let canModerate: Bool?
         var date: Date? {
             (createdMs ?? brokerMs).map { Date(timeIntervalSince1970: Double($0) / 1000) }
         }

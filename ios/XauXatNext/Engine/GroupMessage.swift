@@ -1,7 +1,17 @@
 import Foundation
 
+extension GroupResponse.Room {
+    var mayModerateMessages: Bool {
+        phase == .connected && (role == "owner" || role == "admin" || role == "moderator")
+    }
+}
+
 extension GroupResponse.Row {
     var hidden: Bool { deleted || marked == true || moderated == true }
+    var revealable: Bool { marked == true && moderated != true }
+    // The engine checks both roles and the current audience. Moderation is
+    // independent of the window and posting permission for the author's edits.
+    var moderatable: Bool { !outgoing && !hidden && canModerate == true }
     var placeholder: String { moderated == true ? "Mensagem moderada" : "Mensagem apagada" }
     var normalText: String? {
         guard !hidden, !text.isEmpty, !XauHistory.Message.protectedContent(text) else { return nil }
@@ -29,7 +39,7 @@ extension GroupResponse {
 
     struct MessageTarget: Identifiable, Equatable, Sendable {
         enum Action: String, Sendable {
-            case edit, deleteLocal = "delete_local", deleteEveryone = "delete_everyone", versions, reveal
+            case edit, deleteLocal = "delete_local", deleteEveryone = "delete_everyone", moderate, versions, reveal
         }
 
         let account: UUID
@@ -60,11 +70,13 @@ extension GroupResponse {
                 guard live.editable, let text, canReplace(with: text) else { throw PairedFailure.refused }
             case .deleteEveryone:
                 guard row.retractable, live.retractable else { throw PairedFailure.refused }
+            case .moderate:
+                guard row.moderatable, live.moderatable else { throw PairedFailure.refused }
             case .deleteLocal: break
             case .versions:
                 guard live.edited, live.normalText != nil else { throw PairedFailure.refused }
             case .reveal:
-                guard live.marked == true else { throw PairedFailure.refused }
+                guard live.revealable else { throw PairedFailure.refused }
             }
             return GroupCommand(op: "group_message", id: room, text: text, action: action.rawValue,
                                 expected: row.hidden ? "" : row.text, row: id)
@@ -74,7 +86,7 @@ extension GroupResponse {
             switch action {
             case .versions: return row.edited && !row.hidden && !response.marked &&
                 response.text.utf8.elementsEqual(row.text.utf8)
-            case .reveal: return row.marked == true && response.marked && !response.text.isEmpty
+            case .reveal: return row.revealable && response.marked && !response.text.isEmpty
             default: return false
             }
         }
