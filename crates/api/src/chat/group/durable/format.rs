@@ -746,6 +746,12 @@ impl State {
         if profiled {
             state.session.profiles = data.profiles(roster)?;
         }
+        if classic
+            && roster.member(local).is_some_and(|m| m.invited_by.is_none())
+            && !share_owner_name
+        {
+            return Err(Failure::Invalid);
+        }
         if share_owner_name
             && (state.session.profiles.member(local).is_none()
                 || roster.member(local).is_none_or(|m| m.invited_by.is_some()))

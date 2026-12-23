@@ -215,14 +215,33 @@ impl State {
         self.available(to, &local)?;
         let roster = &self.session.roster;
         let mode = mode(roster, to, true)?;
-        if self.peers.classic() != classic
-            || classic
-                && (mode != Mode::Introduction
-                    || route.is_none()
-                    || direct.is_some()
-                    || !self.classic_introduction(to, name))
-        {
+        if self.peers.classic() != classic {
             return Err(Failure::RejectedPacket);
+        }
+        if classic {
+            let allowed = match mode {
+                Mode::Invite => {
+                    self.share_owner_name
+                        && self.publication.is_some()
+                        && name.is_none()
+                        && roster.pending_invitation(to)
+                        && direct.is_some_and(|binding| {
+                            binding.expires_at.is_none()
+                                && self.introductions.guests.last() == Some(&(to, binding.contact))
+                        })
+                        && roster
+                            .member(roster.local_id())
+                            .is_some_and(|m| m.invited_by.is_none() && m.role == Role::Owner)
+                        && roster
+                            .member(to)
+                            .is_some_and(|m| matches!(m.role, Role::Member | Role::Observer))
+                }
+                Mode::Introduction => direct.is_none() && self.classic_introduction(to, name),
+                Mode::Vault => false,
+            };
+            if route.is_none() || !allowed {
+                return Err(Failure::RejectedPacket);
+            }
         }
         let response = info(mode, true, roster.local_id(), name)?;
         let (secret, link, wire) = OfferState::create(&local, known, classic)?;

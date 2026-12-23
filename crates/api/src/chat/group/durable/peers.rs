@@ -280,12 +280,13 @@ impl Link {
             && (self.wire != Wire::V7
                 || self.route.is_none()
                 || group.rules().shared_vault
-                || group
-                    .member(group.local_id())
-                    .and_then(|m| m.invited_by)
-                    .is_none_or(|host| {
-                        peer != host && group.member(peer).and_then(|m| m.invited_by) != Some(host)
-                    }))
+                || !group.member(group.local_id()).is_some_and(|me| {
+                    let inviter = group.member(peer).and_then(|m| m.invited_by);
+                    match me.invited_by {
+                        Some(host) => peer == host || inviter == Some(host),
+                        None => me.role == Role::Owner && inviter == Some(group.local_id()),
+                    }
+                }))
         {
             return false;
         }
@@ -296,8 +297,16 @@ impl Link {
                 return false;
             }
             Stage::Offering {
-                direct: Some(_), ..
-            } if self.classic => return false,
+                direct: Some(binding),
+                ..
+            } if self.classic
+                && (binding.expires_at.is_some()
+                    || group
+                        .member(peer)
+                        .is_none_or(|m| !matches!(m.role, Role::Member | Role::Observer))) =>
+            {
+                return false;
+            }
             _ => {}
         }
         if self.route.as_ref().is_some_and(|keys| !keys.valid(self)) {
@@ -382,7 +391,9 @@ impl Link {
                     return false;
                 };
                 secret.matches(&f, self.wire, self.classic)
-                    && (!self.classic || mode == handshake::Mode::Introduction)
+                    && (!self.classic
+                        || mode == handshake::Mode::Introduction
+                        || mode == handshake::Mode::Invite && group.pending_invitation(peer))
                     && self.target.is_none()
                     && kind.is_none()
                     && f.queues.len() == 1

@@ -5,6 +5,7 @@ use crate::chat::xftp;
 use crate::contact::{durable::Thread as Direct, quote};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE};
 mod mesh;
+mod owner;
 
 fn file_offer(directory: &[KnownRouter<'_>]) -> (xftp::Offer, xftp::Description) {
     let bytes = b"ficheiro de teste";
