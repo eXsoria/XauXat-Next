@@ -4,6 +4,7 @@ use super::*;
 use base64::{Engine, engine::general_purpose::URL_SAFE};
 use std::fs;
 use xauxat_api::chat::group::Status;
+use xauxat_transport::smp::LabSubscription;
 
 const OWNER: MemberId = MemberId([b'Z'; 16]);
 const X: MemberId = MemberId([b'X'; 16]);
@@ -61,15 +62,15 @@ fn remove_both(x: &mut Thread, y: &mut Thread) {
     remove(y, Y);
 }
 
-fn subscribe(device: &Device, lab: &Lab, credential: &[u8]) -> Result<usize, driver::Failure> {
+fn subscribe(
+    device: &Device,
+    lab: &Lab,
+    credential: &[u8],
+) -> Result<LabSubscription, driver::Failure> {
     let recipient = Recipient::restore(credential).unwrap();
-    let mut inbox = device
+    device
         .worker
-        .subscribe(lab.relays[device.relay].router, recipient)
-        .unwrap();
-    // Require a broker reply on this exact subscription. Never ACK a
-    // message using the pre-handshake copy of the receiving credential.
-    inbox.receive(|_, _| panic!())
+        .lab_subscription(lab.relays[device.relay].router, recipient)
 }
 
 pub fn exercise(root: &std::path::Path, lab: &Lab) {
@@ -99,7 +100,10 @@ pub fn exercise(root: &std::path::Path, lab: &Lab) {
                 .is_empty()
         );
         drop(inbox);
-        assert_eq!(subscribe(device, lab, &probes[&device.id]), Ok(0));
+        assert_eq!(
+            subscribe(device, lab, &probes[&device.id]),
+            Ok(LabSubscription::Subscribed)
+        );
     }
     println!("subscribed");
 
@@ -138,7 +142,7 @@ pub fn exercise(root: &std::path::Path, lab: &Lab) {
         assert_eq!(device.thread.member_phase(peer).unwrap(), None);
         assert_eq!(
             subscribe(&device, lab, &probes[&device.id]),
-            Err(driver::Failure::Rejected)
+            Ok(LabSubscription::AuthRejected)
         );
     }
     println!("deleted");
