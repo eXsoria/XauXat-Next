@@ -1,4 +1,4 @@
-"""Two ABI v3 clients, in-memory SMP operators and loopback SOCKS/TLS only.
+"""ABI v3 clients, in-memory SMP operators and loopback SOCKS/TLS only.
 
 Run with a --features direct shared library. See DIRECT-LAB.md.
 This is a synthetic interoperability fixture, not a production server.
@@ -7,6 +7,7 @@ import argparse
 import base64
 import collections
 import concurrent.futures
+from contextlib import ExitStack
 import ctypes
 import datetime
 import functools
@@ -190,6 +191,7 @@ class Mailbox:
         self.tx = secrets.token_bytes(24)
         self.ids = b"IDS " + short(self.rx) + short(self.tx) + short(spki(secret)) + b"1M000"
         self.sender = None
+        self.claim = threading.Lock()
         self.pending = collections.deque()
         self.ready = threading.Event()
 
@@ -197,9 +199,15 @@ class Mailbox:
         assert req.entity == self.tx
         if req.body.startswith(b"SKEY "):
             key, rest = split(req.body[5:])
-            assert not rest and self.sender is None
-            self.sender = serialization.load_der_public_key(key)
-            req.verify(self.sender, binding)
+            assert not rest
+            sender = serialization.load_der_public_key(key)
+            req.verify(sender, binding)
+            with self.claim:
+                # Identical keys may retry a lost SKEY result, different
+                # readers may never replace the first authenticated sender.
+                if self.sender is not None and self.sender != sender:
+                    return b"ERR AUTH"
+                self.sender = sender
         else:
             assert req.body.startswith((b"SEND T ", b"SEND F "))
             req.verify(self.sender, binding)
@@ -209,6 +217,7 @@ class Mailbox:
             wrapped = self.wrap.encrypt(pad(payload, 16066), msg_id).ciphertext
             self.pending.append((msg_id, b"MSG " + short(msg_id) + wrapped))
             self.ready.set()
+        return b"OK"
 
 
 class Broker(socketserver.BaseRequestHandler):
@@ -318,16 +327,24 @@ class Broker(socketserver.BaseRequestHandler):
             nonce[1] ^= 23
             inner = Request(box.decrypt(data, bytes(nonce)))
             assert inner.corr == fwd.corr
-            mailbox = destination.queues[inner.entity]
-            mailbox.submit(inner, binding)
+            barrier = self.server.claim_barrier
+            if barrier is not None and inner.body.startswith(b"SKEY "):
+                barrier.wait()
+                self.server.claim_barrier = None
+            mailbox = destination.queues.get(inner.entity)
+            if mailbox is None:
+                assert inner.body.startswith(b"SKEY ")
+                result = b"ERR AUTH"
+            else:
+                result = mailbox.submit(inner, binding)
             if inner.body.startswith(b"SEND ") and self.server.drop_pres:
                 self.server.drop_pres = False
                 return
             nonce = secrets.token_bytes(24)
-            clear = reply(inner.corr, mailbox.tx, b"OK", 16226)
+            clear = reply(inner.corr, inner.entity, result, 16226)
             pres = b"PRES 1" + nonce + box.encrypt(clear, nonce).ciphertext
             ch.send(fwd.corr, binding, pres)
-            if inner.body.startswith(b"SEND "):
+            if result != b"OK" or inner.body.startswith(b"SEND "):
                 return
 
 
@@ -346,6 +363,7 @@ class Network(socketserver.ThreadingTCPServer):
         self.replace_route = None
         self.renewing = None
         self.delayed_sub = None
+        self.claim_barrier = None
         self.errors = queue.Queue()
         self.acked = queue.Queue()
         self.drop_ack = False
@@ -402,6 +420,9 @@ class Device:
         request = json.dumps({"op": op, **options}).encode()
         code = self.dll.xau_v3_call(self.handle, request, len(request), self.buffer, len(self.buffer))
         self.network.check()
+        if isinstance(expect, tuple):
+            assert code in expect, (op, code)
+            return code
         if expect is not None:
             assert code == expect, (op, code)
             return
@@ -419,6 +440,32 @@ class Device:
 
     def rows(self):
         return [(r["text"], r["state"]) for r in self.call("snapshot")["rows"]]
+
+
+def invitation_race(a, b, root, receive, *, accept):
+    from invitation_race import compete
+
+    with ExitStack() as stack:
+        others = []
+        for folder in ("competitor", "late"):
+            device = Device(a.dll, b.network, root / folder, True)
+            stack.callback(device.close)
+            others.append(device)
+        compete(a, b, *others, receive, profile_picture, accept=accept)
+
+
+def exercise_race(a, b, network, *, accept):
+    def receive(device, predicate):
+        device.receive()
+        assert predicate(device.call("snapshot"))
+
+    # Hold both SKEY operations at the destination before releasing either.
+    network.claim_barrier = threading.Barrier(2, timeout=10)
+    invitation_race(a, b, pathlib.Path(a.args[0].decode()).parent, receive, accept=accept)
+    assert network.claim_barrier is None
+    expected_queues = 1 if accept else 0
+    assert [len(op.queues) for op in network.storage] == [expected_queues * 2] * 2
+    assert network.deletions == (2 if accept else 4)
 
 
 def cancel_during_poll(a, _b, network):
@@ -704,6 +751,8 @@ def main():
         run_scenario(dll, scenario)
     for sharing in ("standard", "private"):
         run_scenario(dll, functools.partial(cancel_profile_join, sharing=sharing))
+    for accept in (True, False):
+        run_scenario(dll, functools.partial(exercise_race, accept=accept))
 
 
 def run_scenario(dll, scenario):

@@ -1,4 +1,4 @@
-"""Two Next profiles against two official SMP servers in a loopback-only namespace."""
+"""Next profiles against two official SMP servers in a loopback-only namespace."""
 import base64
 from contextlib import ExitStack
 import hashlib
@@ -267,7 +267,7 @@ def main(root, library):
     if not __debug__ or os.getuid() == 0 or {n for _, n in socket.if_nameindex()} != {"lo"}:
         raise RuntimeError
     sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "mobile"))
-    from test_direct import Device, load
+    from test_direct import Device, invitation_race, load
 
     with ExitStack() as stack:
         # The proxy on each real SMP server can reach only the opposite server.
@@ -288,6 +288,15 @@ def main(root, library):
             a.close()
             b.close()
             cancel_invitation(root, dll, client, client)
+            for accept in (True, False):
+                folder = root / ("accept" if accept else "refuse")
+                folder.mkdir()
+                with ExitStack() as race:
+                    owner = Device(dll, client, folder / "owner", False)
+                    race.callback(owner.close)
+                    first = Device(dll, client, folder / "first", True)
+                    race.callback(first.close)
+                    invitation_race(owner, first, folder, receive, accept=accept)
             same_directory(stack, root, dll, client)
             for listener in [client, *forward]:
                 listener.check()
