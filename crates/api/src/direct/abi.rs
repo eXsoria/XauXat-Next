@@ -148,6 +148,13 @@ struct LocalQueue {}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct RetentionRequest {
+    expected: String,
+    choice: RetentionChoice,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct HistoryRequest {
     expected: String,
 }
@@ -435,6 +442,8 @@ enum Operation {
     Revoke(LocalQueue),
     #[serde(rename = "clear_history")]
     ClearHistory(HistoryRequest),
+    #[serde(rename = "local_retention")]
+    LocalRetention(RetentionRequest),
     #[serde(rename = "delete_chat")]
     DeleteChat(HistoryRequest),
     #[serde(rename = "delete_contact")]
@@ -701,6 +710,9 @@ pub unsafe extern "C" fn xau_v3_call(
             Operation::Block(_) => c.disconnect(Disconnect::BlockContact)?,
             Operation::Revoke(_) => c.revoke()?,
             Operation::ForgetContact(_) => c.forget_contact()?,
+            Operation::LocalRetention(request) => {
+                c.change_history(HistoryAction::Retention(request.choice), &request.expected)?
+            }
             Operation::ClearHistory(request) => {
                 c.change_history(HistoryAction::Clear, &request.expected)?
             }

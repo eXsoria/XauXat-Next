@@ -61,6 +61,7 @@ O pedido `ntf_notice` recebe os textos `nonce` e `message` de `notificationData`
 | edit | id, expected, text | Substitui o texto enviado apenas se a versão local ainda corresponder a `expected` |
 | erase | id, direction, expected | Elimina apenas neste dispositivo a versão indicada de uma mensagem `sent` ou `received` |
 | clear_history | expected | Limpa todo o histórico local da conversa selecionada após confirmação com PIN na aplicação |
+| local_retention | expected, choice | Define o prazo local de conservação desta conversa após confirmação |
 | delete_chat | expected | Apaga o histórico e remove a conversa ativa da lista até à próxima mensagem, conservando o contacto |
 | retract | id, expected | Marca uma mensagem própria e prepara o pedido de marcação para a outra pessoa |
 | reveal | id, direction | Após uma ação explícita, lê o texto de uma linha marcada em UTF-8 no buffer de saída e devolve o número de bytes |
@@ -272,6 +273,16 @@ Em `active` e `blocked`, o campo opcional `local_alias` é o nome atribuído ape
 O nome local aceita até 1024 bytes UTF-8 após retirar espaços Unicode das extremidades. São recusados caracteres de controlo, os separadores U+2028 e U+2029 e os controlos de escrita bidirecional U+061C, U+200E, U+200F, U+202A a U+202E e U+2066 a U+2069. Um nome só com espaços equivale a remover o nome local.
 
 O prefixo opcional `L1` fica dentro do registo cifrado do contacto, separado das publicações de perfil. Não há pacote a enviar, pedido de sincronização ou alteração da fotografia. Limpar ou apagar a conversa e bloquear o contacto preservam o nome local. Apagar o contacto retira-o também do estado terminal.
+
+## Apagar automaticamente
+
+Em `active` e `blocked`, o campo `local_retention` de `snapshot` inclui a opção atual `choice`, uma autorização descartável `expected` e a próxima remoção local prevista `next_at` em segundos Unix ou `null`. O prazo é específico desta conversa no aparelho. A escolha `default` usa a regra da conta, atualmente sem limite. A escolha `never` desativa expressamente este prazo. Os restantes valores são as cadeias `900`, `1800`, `3600`, `18000`, `86400`, `604800`, `2592000` e `31536000`, em segundos.
+
+Avisar que a mudança pode apagar imediatamente mensagens e anexos locais. Após confirmação e nova verificação do acesso ao perfil e à conversa, enviar `{"op":"local_retention","choice":"900","expected":"<expected>"}` com o valor original. Não guardar nem registar a autorização. Consultas sem mudanças mantêm o valor. Uma mensagem entretanto recebida, uma mudança do conteúdo ou uma sessão reaberta exigem nova seleção. Em resultado incerto, reabrir e reler antes de propor outra mudança.
+
+O resultado zero confirma a gravação da regra e a remoção das linhas elegíveis no mesmo registo cifrado. Voltar a ler a conversa após o pedido e ao atingir `next_at` enquanto visível. O motor também aplica o prazo ao reabrir o registo, antes de o consultar e nas escritas. O campo opcional `H2` está ausente nos registos de origem e quando se usa `default`.
+
+A idade conta desde a criação local ou a hora original de receção no servidor. Mensagens antigas sem hora conhecida conservam-se. No contacto ativo, o envio, a edição, a reação ou a transferência pendente mantêm os dados necessários até à resolução. As mensagens temporárias conservam em separado a sua própria expiração. O prazo local não inicia a leitura de uma mensagem temporária. Esta escolha não envia comandos ao par, dispensa `flush` e não altera as regras de grupos ou cofres.
 
 ## Limpar a conversa
 
