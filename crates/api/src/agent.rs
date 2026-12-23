@@ -47,9 +47,14 @@ pub enum Order {
     Gap,
 }
 
+/// Only the authenticated direct receiver can inspect the embedded offer.
+/// The wire body contains a one-use connection request. Do not log it.
+pub struct GroupPacket(pub(crate) zeroize::Zeroizing<Vec<u8>>);
+
 pub enum Content {
     Hello,
     Control,
+    GroupInvitation(GroupPacket),
     /// Valid chat event whose duration cannot be honoured. Only its
     /// replay identifier is exposed to the authenticated contact path.
     UnsupportedDuration(MessageId),
@@ -248,6 +253,9 @@ pub(crate) fn decode_for_contact(bytes: &[u8], last: Option<Reference>) -> Resul
                 .decode(input)
                 .map_err(Error::InvalidText)?;
             match crate::chat::control(&json) {
+                Some(Control::GroupInvitation) => {
+                    Content::GroupInvitation(GroupPacket(zeroize::Zeroizing::new(input.to_vec())))
+                }
                 Some(Control::Other) => Content::Control,
                 Some(Control::Delete { event, target }) => Content::Delete { event, target },
                 Some(Control::Reaction(r)) => Content::Reaction(r),
