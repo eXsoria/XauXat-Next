@@ -1,6 +1,24 @@
 // Wire fields of XauXat 370, KeyChain.swift. See ios/NOTICE.md.
 import Foundation
 
+enum XauInvitePermissions: String, Codable, Hashable, Sendable {
+    case both, messages, calls
+    var canMessage: Bool { self != .calls }
+    var canCall: Bool { self != .messages }
+    var label: String {
+        switch self {
+        case .both: return "Mensagens e chamadas de áudio"
+        case .messages: return "Apenas mensagens"
+        case .calls: return "Apenas chamadas de áudio"
+        }
+    }
+
+    static func checked(messages: Bool, calls: Bool) -> Self? {
+        if messages { return calls ? .both : .messages }
+        return calls ? .calls : nil
+    }
+}
+
 /// A QR or pasted URL only selects a local challenge. No recipient is
 /// contacted until the decrypted, signed invitation is separately approved.
 struct XauInviteGuard: Identifiable, Sendable {
@@ -43,6 +61,8 @@ struct XauInviteGuard: Identifiable, Sendable {
         let position: Int
         let material: String
         let expiresAt: Int64?
+        var access: XauInvitePermissions = .both
+        var requiresCode = true
 
         func check(now: Date = Date()) throws {
             guard position > 0, material.hasPrefix("simplex:/i#"), material.utf8.count <= 256,

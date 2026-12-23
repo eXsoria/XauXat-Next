@@ -33,15 +33,17 @@ enum XauInviteLifetime: CaseIterable, Hashable {
 @MainActor
 struct XauInviteOptions: View {
     let available: Bool
-    let create: (Int64?, XauInviteGuard.Draft?) -> Void
+    let create: (Int64?, XauInviteGuard.Draft?, XauInvitePermissions) -> Void
     @EnvironmentObject private var profile: XauProfile
     @Environment(\.scenePhase) private var scene
     @ObservedObject private var plus = XauXatPlusEntitlements.shared
     @State private var requireCode = false
+    @State private var messages = true
+    @State private var calls = true
     @State private var draft: XauInviteGuard.Draft?
     @State private var failed = false
 
-    init(available: Bool, create: @escaping (Int64?, XauInviteGuard.Draft?) -> Void) {
+    init(available: Bool, create: @escaping (Int64?, XauInviteGuard.Draft?, XauInvitePermissions) -> Void) {
         self.available = available
         self.create = create
     }
@@ -88,11 +90,16 @@ struct XauInviteOptions: View {
             }
             heading("PERMISSÕES DE CONTACTO")
             card {
-                option("Mensagens", enabled: true)
+                option("Mensagens", value: $messages, other: calls)
                 Divider()
-                option("Chamadas de áudio", enabled: true)
+                option("Chamadas de áudio", value: $calls, other: messages)
             }
-            note("Este convite permite mensagens e chamadas de áudio. As chamadas dependem da compatibilidade do contacto e da configuração do servidor de chamadas.")
+            if !messages || !calls {
+                note("A escolha fica associada a este contacto. Outros clientes podem ignorar as permissões do convite.")
+            }
+            if calls {
+                note("As chamadas dependem da compatibilidade do contacto e da configuração do servidor de chamadas.")
+            }
             card {
                 Toggle("Exigir código de convite", isOn: $requireCode)
                     .tint(Color(red: 222 / 255, green: 206 / 255, blue: 175 / 255))
@@ -102,7 +109,7 @@ struct XauInviteOptions: View {
             }
             .padding(.top, 17)
             if !plus.isAuthorized(for: .advancedContactInvites) {
-                note("A criação de convites com código requer XauXat Plus.")
+                note("O código e as permissões do convite requerem XauXat Plus.")
             } else if requireCode {
                 note("Vais receber um código de 12 caracteres. Partilha-o por outro canal.")
             }
@@ -120,7 +127,7 @@ struct XauInviteOptions: View {
                                 in: RoundedRectangle(cornerRadius: 18, style: .continuous))
             }
             .buttonStyle(.plain)
-            .disabled(!available || (requireCode && !plus.isAuthorized(for: .advancedContactInvites)))
+            .disabled(!available || ((requireCode || !messages || !calls) && !plus.isAuthorized(for: .advancedContactInvites)))
             .opacity(available ? 1 : 0.5)
             .padding(.top, 24)
             .accessibilityIdentifier("invite.create")
@@ -134,7 +141,8 @@ struct XauInviteOptions: View {
                   primaryButton: .default(Text("Guardei o código")) {
                       guard scene == .active, available, requireCode,
                             value.owner == profile.slotID, plus.isAuthorized(for: .advancedContactInvites) else { return }
-                      create(lifetime.deadline(custom: custom), value)
+                      guard let access = XauInvitePermissions.checked(messages: messages, calls: calls) else { return }
+                      create(lifetime.deadline(custom: custom), value, access)
                   }, secondaryButton: .cancel(Text("Cancelar")))
         }
         .alert("Não foi possível gerar o código.", isPresented: $failed) {
@@ -152,12 +160,15 @@ struct XauInviteOptions: View {
             do { draft = try XauInviteAccess.draft(owner: owner) }
             catch { failed = true }
         } else {
-            create(lifetime.deadline(custom: custom), nil)
+            guard let access = XauInvitePermissions.checked(messages: messages, calls: calls),
+                  access == .both || plus.isAuthorized(for: .advancedContactInvites) else { return }
+            create(lifetime.deadline(custom: custom), nil, access)
         }
     }
 
-    private func option(_ title: LocalizedStringKey, enabled: Bool) -> some View {
-        Toggle(title, isOn: Binding(get: { enabled }, set: { _ in unavailable = true }))
+    private func option(_ title: LocalizedStringKey, value: Binding<Bool>, other: Bool) -> some View {
+        Toggle(title, isOn: value)
+            .disabled(!other || (value.wrappedValue && !plus.isAuthorized(for: .advancedContactInvites)))
             .tint(Color(red: 222 / 255, green: 206 / 255, blue: 175 / 255))
             .frame(minHeight: 50)
     }

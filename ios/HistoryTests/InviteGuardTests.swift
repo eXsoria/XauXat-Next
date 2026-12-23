@@ -6,6 +6,15 @@ final class InviteGuardTests: XCTestCase {
     let owner = UUID()
     let now = Date(timeIntervalSince1970: 1_800_000_000)
 
+    func testInvitePermissionsMustAllowAtLeastOneAction() throws {
+        XCTAssertNil(XauInvitePermissions.checked(messages: false, calls: false))
+        for value in [XauInvitePermissions.calls, .messages, .both] {
+            XCTAssertEqual(XauInvitePermissions.checked(messages: value.canMessage, calls: value.canCall), value)
+            let data = try JSONEncoder().encode(value)
+            XCTAssertEqual(try JSONDecoder().decode(XauInvitePermissions.self, from: data), value)
+        }
+    }
+
     func testProtectedIssuerUsesSeparateCodeAndRecognizesTheSameShortLink() throws {
         let code = try XauInviteGuard.displayCode(Array(UInt8(0)..<12))
         XCTAssertEqual(code, "2345-6789-ABCD")

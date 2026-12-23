@@ -56,7 +56,17 @@ actor XauInviteAccess {
         try Task.checkCancellation()
         try permit.check()
         try request.check()
-        let binding = Data(SHA256.hash(data: Data("\(request.material)/\(request.expiresAt ?? 0)".utf8)))
+        if !request.requiresCode {
+            guard code == nil else { throw Failure.malformed }
+            let link = try XauLegacyInvite.signedLink(request.material, expiresAt: request.expiresAt,
+                                                       access: request.access)
+            guard link.utf8.count <= 2953 else { throw Failure.malformed }
+            try permit.check()
+            return .init(link: link)
+        }
+        // Preserve the binding for QRs created before restrictions existed.
+        let suffix = request.access == .both ? "" : "/\(request.access.rawValue)"
+        let binding = Data(SHA256.hash(data: Data("\(request.material)/\(request.expiresAt ?? 0)\(suffix)".utf8)))
         let query = issuingQuery(request)
         var lookup = query
         lookup[kSecReturnData as String] = true
@@ -104,7 +114,8 @@ actor XauInviteAccess {
         var entropy = [UInt8](repeating: 0, count: 16)
         guard SecRandomCopyBytes(kSecRandomDefault, 16, &entropy) == errSecSuccess else { throw Failure.unavailable }
         let salt = Data(entropy)
-        let signed = try XauLegacyInvite.signedLink(request.material, expiresAt: request.expiresAt)
+        let signed = try XauLegacyInvite.signedLink(request.material, expiresAt: request.expiresAt,
+                                                    access: request.access)
         let payload = XauInviteGuard.Payload(link: signed, expiresAt: request.expiresAt)
         let encoder = JSONEncoder()
         encoder.outputFormatting = .withoutEscapingSlashes

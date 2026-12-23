@@ -23,7 +23,11 @@ struct XauIssuedInvite: View {
     var body: some View {
         VStack(spacing: 16) {
             if current, let share {
-                Label("Convite com código", systemImage: "lock.fill").font(.headline)
+                if request.requiresCode {
+                    Label("Convite com código", systemImage: "lock.fill").font(.headline)
+                } else {
+                    Text("Partilha este código QR de utilização única").font(.footnote)
+                }
                 if showingCode, let code {
                     Text("Partilha o código em separado. Só aparece durante a criação.")
                         .font(.footnote).foregroundStyle(.secondary)
@@ -43,7 +47,7 @@ struct XauIssuedInvite: View {
                     if code != nil {
                         Button("Mostrar código de convite") { showingCode = true }
                             .accessibilityIdentifier("invite.code.reveal")
-                    } else {
+                    } else if request.requiresCode {
                         Text("Usa o código que guardaste ao criar este convite. Se o perdeste, cancela o convite e cria outro.")
                             .font(.footnote).foregroundStyle(.secondary)
                     }

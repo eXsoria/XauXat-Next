@@ -557,13 +557,13 @@ final class PairedConversation: NSObject, ObservableObject {
 
     var canSend: Bool {
         guard liveWriting == nil, stage == .ready, let snapshot = content, snapshot.phase == .active,
-              !busy, erasing == nil else { return false }
+              snapshot.inviteAccess.canMessage, !busy, erasing == nil else { return false }
         if let messageEdit { return messageEdit.canSubmit }
         return input.canSubmit && (context.reply?.valid(in: snapshot.rows) ?? true)
     }
 
     var canSelectMessage: Bool {
-        canEraseMessage && snapshot?.phase == .active
+        canEraseMessage && snapshot?.phase == .active && snapshot?.inviteAccess.canMessage == true
     }
 
     var canReadTimed: Bool { erasing == nil }
@@ -847,7 +847,7 @@ final class PairedConversation: NSObject, ObservableObject {
     func forwardCandidate(owner: UUID) -> PairedSnapshot? {
         guard account == owner, lockScope?.owner == owner, profileSource?.slotID == owner,
               !isConversationLocked, !isArchived, let view = messages(in: bookmark),
-              view.phase == .active, !view.chatDeleted, view.confirmationPending == false else { return nil }
+              view.phase == .active, view.inviteAccess.canMessage, !view.chatDeleted, view.confirmationPending == false else { return nil }
         return view
     }
 
@@ -1212,7 +1212,7 @@ final class PairedConversation: NSObject, ObservableObject {
 
     func callView(for owner: UUID, in session: ConversationBookmark) -> PairedSnapshot? {
         guard account == owner, !isArchived, !isConversationLocked, let view = verificationView(in: session),
-              !view.contactDeleted, view.confirmationPending == false else { return nil }
+              view.inviteAccess.canCall, !view.contactDeleted, view.confirmationPending == false else { return nil }
         return view
     }
 
@@ -2018,13 +2018,16 @@ final class PairedConversation: NSObject, ObservableObject {
         }
     }
 
-    func invite(expiresAt: Int64? = nil, requiringCode: Bool = false) async {
+    func invite(expiresAt: Int64? = nil, requiringCode: Bool = false,
+                permissions: XauInvitePermissions = .both) async {
         guard snapshot == nil, connected else { return }
-        guard !requiringCode || XauPlusAccess.current.isAuthorized(for: .advancedContactInvites) else {
-            notice = "A criação de convites com código requer XauXat Plus."
+        guard (!requiringCode && permissions == .both) || XauPlusAccess.current.isAuthorized(for: .advancedContactInvites) else {
+            notice = "O código e as permissões do convite requerem XauXat Plus."
             return
         }
-        var command = ["op": requiringCode ? "invite_code" : "invite"]
+        let signed = permissions != .both || expiresAt != nil
+        var command = ["op": requiringCode ? "invite_code" : (signed ? "invite_signed" : "invite")]
+        if permissions != .both { command["invite_access"] = permissions.rawValue }
         if let expiresAt {
             guard Double(expiresAt) > Date().timeIntervalSince1970 else {
                 notice = "Escolhe uma data no futuro."
@@ -2038,12 +2041,14 @@ final class PairedConversation: NSObject, ObservableObject {
     func outboundInvitation() -> XauInviteGuard.Outbound? {
         guard let owner = account, profileSource?.slotID == owner, foreground, stage == .ready,
               !isArchived, !isConversationLocked, let snapshot, snapshot.phase == .inviting,
-              let material = snapshot.protectedLink else { return nil }
+              let material = snapshot.protectedLink ?? snapshot.signedLink else { return nil }
         return .init(owner: owner, position: localNumber, material: material,
-                     expiresAt: snapshot.inviteExpiresAt.map { Int64($0.timeIntervalSince1970) })
+                     expiresAt: snapshot.inviteExpiresAt.map { Int64($0.timeIntervalSince1970) },
+                     access: snapshot.inviteAccess, requiresCode: snapshot.protectedLink != nil)
     }
 
-    func join(approved: [String: String]? = nil, expiresAt: Int64? = nil) async {
+    func join(approved: [String: String]? = nil, expiresAt: Int64? = nil,
+              permissions: XauInvitePermissions = .both) async {
         guard snapshot == nil, connected, validName, !busy, !incognitoIssue else { return }
         let link = invitation.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !link.isEmpty, link.utf8.count <= 16_384 else {
@@ -2054,6 +2059,10 @@ final class PairedConversation: NSObject, ObservableObject {
         guard ProfilePublication.authorized(command, approved: approved) else { return }
         let operation = PersonalAddress.operation(for: link)
         guard operation != "request_contact" || approved != nil else { return }
+        if permissions != .both {
+            guard operation == "join" else { return }
+            command["invite_access"] = permissions.rawValue
+        }
         command["op"] = operation
         command["link"] = link
         if let expiresAt {
@@ -2105,7 +2114,8 @@ final class PairedConversation: NSObject, ObservableObject {
 
     func liveOffer(for route: UUID) -> ConversationLive.Offer? {
         guard canSelectMessage, context.reply == nil, let current = messages(for: route),
-              current.phase == .active, current.confirmationPending == false else { return nil }
+              current.phase == .active, current.inviteAccess.canMessage,
+              current.confirmationPending == false else { return nil }
         return ConversationLive.Offer(route: route, bookmark: bookmark, draft: input.text, rows: current.rows)
     }
 

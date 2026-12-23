@@ -155,6 +155,8 @@ struct PairedSnapshot: Sendable {
     let link: String
     // Never use this value for the standard QR or copy action.
     let protectedLink: String?
+    let signedLink: String?
+    let inviteAccess: XauInvitePermissions
     private(set) var rows: [XauHistory.Message]
     private(set) var nameChanges: [ContactNameChange]
     var isHistoryEmpty: Bool { rows.isEmpty && nameChanges.isEmpty }
@@ -267,6 +269,8 @@ struct PairedSnapshot: Sendable {
         let description: String?
         let link: String
         let protected_link: String?
+        let signed_link: String?
+        let invite_access: XauInvitePermissions?
         let rows: [Row]
     }
 
@@ -312,14 +316,19 @@ struct PairedSnapshot: Sendable {
               raw.revocation_pending == nil || (!raw.phase.runsWorkers && raw.confirmation_pending != true),
               raw.phase != .blocked || (raw.revocation_pending != nil && raw.confirmation_pending == false),
               raw.phase.hasHistory || raw.rows.isEmpty,
-              raw.phase == .inviting ? raw.link.hasPrefix("simplex:/invitation#") || raw.protected_link != nil : raw.link.isEmpty else {
+              raw.phase == .inviting ? raw.link.hasPrefix("simplex:/invitation#") ||
+                  raw.protected_link != nil || raw.signed_link != nil : raw.link.isEmpty else {
             throw PairedFailure.invalid
         }
-        if let secret = raw.protected_link {
-            guard raw.phase == .inviting, raw.link.isEmpty, secret.hasPrefix("simplex:/i#"),
+        inviteAccess = raw.invite_access ?? .both
+        if let secret = raw.protected_link ?? raw.signed_link {
+            guard raw.protected_link == nil || raw.signed_link == nil,
+                  raw.phase == .inviting, raw.link.isEmpty, secret.hasPrefix("simplex:/i#"),
                   secret.utf8.count <= 256, !secret.contains("?xau_invite=") else {
                 throw PairedFailure.invalid
             }
+        } else if raw.phase == .inviting && inviteAccess != .both {
+            throw PairedFailure.invalid
         }
         let received = raw.rows.lazy.filter { $0.state == XauHistory.State.received.rawValue }.count
         guard received <= XauHistory.rowsPerDirection,
@@ -356,6 +365,7 @@ struct PairedSnapshot: Sendable {
             ? ProfileDetails.received(bio: raw.bio, description: raw.description) : ProfileDetails()
         link = raw.link
         protectedLink = raw.protected_link
+        signedLink = raw.signed_link
         var earlier: [XauHistory.Message.RowID: XauHistory.Message] = [:]
         rows = try raw.rows.map { row -> XauHistory.Message in
             guard row.id.count == 16, let state = XauHistory.State(rawValue: row.state) else {

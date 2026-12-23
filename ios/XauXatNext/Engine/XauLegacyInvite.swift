@@ -9,6 +9,7 @@ enum XauLegacyInvite {
     struct Invitation: Equatable, Sendable {
         let link: String
         let expiresAt: Int64?
+        var access: XauInvitePermissions = .both
         var isAddress: Bool { PersonalAddress.matches(link) }
     }
 
@@ -27,8 +28,8 @@ enum XauLegacyInvite {
     /// Rust must still validate the invitation and resolve its server from local pins.
     static func unwrap(_ input: String, now: Date = Date()) throws -> String {
         let invitation = try read(input, now: now)
-        // A caller asking only for the URI cannot preserve the deadline.
-        guard invitation.expiresAt == nil else { throw Failure.unsupported }
+        // A caller asking only for the URI cannot preserve signed policy.
+        guard invitation.expiresAt == nil, invitation.access == .both else { throw Failure.unsupported }
         return invitation.link
     }
 
@@ -63,24 +64,26 @@ enum XauLegacyInvite {
             guard now.timeIntervalSince1970 < Double(deadline) else { throw Failure.expired }
             guard deadline <= 253_402_300_799 else { throw Failure.invalid }
         }
-        guard envelope.messages, envelope.calls, envelope.links.count == 1 else {
+        guard envelope.links.count == 1,
+              let access = XauInvitePermissions.checked(messages: envelope.messages, calls: envelope.calls) else {
             throw Failure.unsupported
         }
-        return Invitation(link: envelope.link, expiresAt: envelope.expiresAt)
+        return Invitation(link: envelope.link, expiresAt: envelope.expiresAt, access: access)
     }
 
     /// The issuer also checks the deadline in the engine, including for a
     /// plain QR when the v3 envelope exceeds the capacity of one symbol.
-    static func signedLink(_ link: String, expiresAt: Int64?, now: Date = Date()) throws -> String {
+    static func signedLink(_ link: String, expiresAt: Int64?, access: XauInvitePermissions = .both,
+                           now: Date = Date()) throws -> String {
         if let expiresAt {
             guard now.timeIntervalSince1970 < Double(expiresAt) else { throw Failure.expired }
             guard expiresAt <= 253_402_300_799 else { throw Failure.invalid }
         }
         guard validLink(link) else { throw Failure.invalid }
         let key = P256.Signing.PrivateKey()
-        let bytes = canonical([link], expiresAt, true, true)
+        let bytes = canonical([link], expiresAt, access.canMessage, access.canCall)
         let signature = try key.signature(for: bytes)
-        let envelope = Envelope(version: 3, link: link, links: [link], messages: true, calls: true,
+        let envelope = Envelope(version: 3, link: link, links: [link], messages: access.canMessage, calls: access.canCall,
                                 expiresAt: expiresAt, publicKey: encode(key.publicKey.x963Representation),
                                 signature: encode(signature.rawRepresentation))
         let encoder = JSONEncoder()
