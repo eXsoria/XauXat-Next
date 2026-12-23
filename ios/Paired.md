@@ -41,3 +41,9 @@ Para validar P04 e P05 (#18, #15), receber duas mensagens numa conversa e outra 
 4. Preencher os oito lugares com contactos ou convites. Confirmar que adicionar outro não substitui qualquer contacto e que cancelar um convite liberta um lugar.
 
 O teste de integração em lab/interop/next_smp.py verifica duas sessões simultâneas atrás do mesmo proxy SOCKS de ensaio. Fecha e reabre uma enquanto a outra recebe mensagens. Os testes de iOS verificam as oito entradas de Keychain e a separação por perfil. A validação num iPhone com mudanças físicas de rede continua necessária.
+
+## Fotografia do contacto
+
+Uma conversa ativa pode incluir `image` no snapshot do motor. A aplicação aceita PNG e JPEG em base64 até 12 500 bytes com o prefixo, com uma única imagem e dimensões até 2048 × 2048. O iOS gera uma miniatura de até 576 píxeis na fila local da conversa. A vista conserva apenas a miniatura e uma impressão digital no snapshot para evitar leituras repetidas. O bloqueio limpa o snapshot. Não há pedidos de rede para obter a imagem, ficheiros auxiliares ou cache partilhada entre perfis.
+
+Um perfil antigo, ausente, removido ou com imagem inválida mantém o ícone habitual até o motor receber uma fotografia válida. Para verificar P01, mudar a fotografia na 0.0.1 sem mudar o nome nem enviar mensagens. Conferir a atualização em Conversas, Contactos, no título, em Mais e na ficha aberta. Remover a fotografia e testar novamente depois de bloquear e desbloquear. Confirmar que um segundo contacto com o mesmo nome conserva a sua própria imagem. Os [testes do componente](HistoryTests/ContactPhotoTests.swift) usam apenas imagens sintéticas.

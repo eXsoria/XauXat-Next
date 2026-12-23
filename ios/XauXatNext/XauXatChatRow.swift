@@ -3,18 +3,49 @@
 
 import SwiftUI
 
-// XauXatHomeView.swift · imagem predefinida para contactos sem fotografia.
+// Recortes da 0.0.1 adaptados de ProfileImage e ImageUtils.swift.
+// Copyright © 2022 SimpleX Chat. Ver ios/NOTICE.md.
 struct XauXatAvatar: View {
+    enum Placement: CaseIterable {
+        case row, title, more, details
+
+        var size: CGFloat {
+            switch self {
+            case .row: return 50
+            case .title: return 32
+            case .more: return 48
+            case .details: return 192
+            }
+        }
+    }
+
     @Environment(\.colorScheme) private var colorScheme
-    let size: CGFloat
+    let placement: Placement
+    let image: CGImage?
 
     var body: some View {
-        let palette = XauXatPalette(colorScheme)
-        Image(systemName: "person.crop.circle.fill")
-            .resizable().scaledToFit()
-            .foregroundStyle(palette.raised)
-            .frame(width: size, height: size)
-            .accessibilityHidden(true)
+        let size = placement.size
+        Group {
+            if let image {
+                // The original list is circular. The toolbar and more menu
+                // override the default corner percentage used by details.
+                let percent: CGFloat = placement == .details ? 22.5 : size
+                let edge = size * (0.935 + 0.065 * percent / 50)
+                Image(decorative: image, scale: 1)
+                    .renderingMode(.original)
+                    .resizable().scaledToFill()
+                    .frame(width: edge, height: edge)
+                    .clipShape(RoundedRectangle(cornerRadius: edge * percent / 100,
+                                                style: placement == .row ? .circular : .continuous))
+            } else {
+                Image(systemName: "person.crop.circle.fill")
+                    .resizable().scaledToFit()
+                    .foregroundStyle(XauXatPalette(colorScheme).raised)
+            }
+        }
+        .frame(width: size, height: size)
+        .accessibilityHidden(true)
+        .privacySensitive()
     }
 }
 
@@ -46,7 +77,7 @@ struct XauXatChatRow: View {
         let palette = XauXatPalette(scheme)
         if phase == .active, snapshot.phase == .active {
             HStack(spacing: 14) {
-                XauXatAvatar(size: 50)
+                XauXatAvatar(placement: .row, image: snapshot.photo?.thumbnail)
                 VStack(alignment: .leading, spacing: 6) {
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
                         Text(verbatim: snapshot.name)
