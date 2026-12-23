@@ -21,6 +21,8 @@ struct XauXatConversationView: View {
     @State private var callWarning = false
     @State private var messageInfo: MessageSelection?
     @State private var forwarding: ForwardSelection?
+    @State private var selection: ConversationSelection?
+    @State private var removingSelection = false
     @State private var sharing: MessageShare?
     @State private var deletion: PendingErasure?
     @State private var timedPrompt: ConversationTimed.Selection?
@@ -48,7 +50,7 @@ struct XauXatConversationView: View {
     }
 
     private var reading: Bool {
-        presented && !searching && !details && !showingRetention && !showingReport && directory.calls.current == nil &&
+        presented && selection == nil && !searching && !details && !showingRetention && !showingReport && directory.calls.current == nil &&
         messageInfo == nil && forwarding == nil && sharing == nil &&
         deletion == nil && !unavailable && !attaching && fileSheet == nil && codeText == nil &&
         timedPrompt == nil && customTime == nil && live != nil
@@ -86,7 +88,14 @@ struct XauXatConversationView: View {
                         .modifier(MessageExportHost(chat: chat, sharing: $sharing,
                                                     enabled: !details && messageInfo == nil && forwarding == nil &&
                                                         deletion == nil && fileSheet == nil && codeText == nil && !unavailable))
-                    if snapshot.phase == .blocked {
+                    if let selection, selection.session === chat.bookmark {
+                        XauSelectionTools(chat: chat, route: route, selection: selection, removing: $removingSelection,
+                                          forward: { self.selection = nil; forwarding = $0 },
+                                          finish: { self.selection = nil })
+                            .onChange(of: snapshot.rows.map(\.rowID)) { ids in
+                                if !removingSelection { self.selection?.retain(Set(ids)) }
+                            }
+                    } else if snapshot.phase == .blocked {
                         blockedFooter(pending: snapshot.revocationPending == true)
                     } else {
                         if fileSheet == nil { XauTransferStatus(transfers: chat.transfers) }
@@ -107,8 +116,17 @@ struct XauXatConversationView: View {
                 .onDisappear { appearance.clear() }
                 .privacySensitive()
                 .toolbar {
-                    ToolbarItem(placement: .principal) { title(snapshot.contactName, image: snapshot.photo?.thumbnail) }
-                    ToolbarItem(placement: .navigationBarTrailing) { options }
+                    ToolbarItem(placement: .principal) {
+                        if let selection {
+                            Text(selection.count == 0 ? "Nada selecionado" : "Selecionadas \(selection.count)")
+                                .font(.headline)
+                        } else { title(snapshot.contactName, image: snapshot.photo?.thumbnail) }
+                    }
+                    ToolbarItem(placement: .navigationBarTrailing) {
+                        if selection != nil {
+                            Button("Cancelar") { selection = nil }.disabled(removingSelection)
+                        } else { options }
+                    }
                 }
                 .sheet(isPresented: $showingReport) { XauSupport(origin: .message) }
                 .sheet(isPresented: $details, onDismiss: closeDetails) {
@@ -189,6 +207,8 @@ struct XauXatConversationView: View {
         .onAppear { presented = true }
         .onDisappear {
             presented = false
+            selection = nil
+            removingSelection = false
             livePrompt = nil
             alias = ContactAlias.Editor()
             deletion = nil
@@ -310,6 +330,14 @@ struct XauXatConversationView: View {
                 .accessibilityIdentifier("call.start")
             Menu {
                 Button(action: startSearch) { Label("Pesquisar", systemImage: "magnifyingglass") }
+                Button {
+                    guard let view = live, !view.rows.isEmpty, chat.canEraseMessage else { return }
+                    dismissKeyboard()
+                    clearSearch()
+                    selection = ConversationSelection(chat.bookmark)
+                } label: { Label("Selecionar mensagens", systemImage: "checkmark.circle") }
+                .disabled(live?.rows.isEmpty != false || !chat.canEraseMessage)
+                .accessibilityIdentifier("message.selectMany")
                 Button { showingRetention = true } label: {
                     Label("Apagar automaticamente", systemImage: "clock.arrow.circlepath")
                 }
@@ -363,6 +391,8 @@ struct XauXatConversationView: View {
         details = false
         showingRetention = false
         showingReport = false
+        selection = nil
+        removingSelection = false
         callWarning = false
         alias = ContactAlias.Editor()
         messageInfo = nil
@@ -436,6 +466,18 @@ struct XauXatConversationView: View {
 
     private func messageActions(for bookmark: ConversationBookmark) -> MessageActionSet {
         let canSelect = chat.canSelectMessage
+        func select(_ id: XauHistory.Message.RowID) {
+            guard presented, scene == .active, !removingSelection, chat.canEraseMessage,
+                  chat.bookmark === bookmark, let message = live?.rows.first(where: { $0.rowID == id }),
+                  selection != nil || ConversationErasure(message) != nil else { return }
+            if selection == nil {
+                dismissKeyboard()
+                clearSearch()
+                selection = ConversationSelection(bookmark)
+            }
+            guard selection?.session === bookmark else { return }
+            selection?.toggle(message)
+        }
         func forward(_ selection: ConversationExport) {
             guard presented, !details, messageInfo == nil, !unavailable, forwarding == nil,
                   sharing == nil, deletion == nil, chat.canSelectMessage, !chat.isConversationLocked,
@@ -505,7 +547,9 @@ struct XauXatConversationView: View {
                       !details, messageInfo == nil, !unavailable, sharing == nil, deletion == nil else { return }
                 dismissKeyboard()
                 showingReport = true
-            }
+            },
+            selected: selection?.ids,
+            select: chat.canEraseMessage && !removingSelection ? select : nil
         )
     }
 
@@ -902,6 +946,32 @@ private struct ConversationTimeline: View {
     }
 
     @ViewBuilder private func bubble(_ message: XauHistory.Message, height: CGFloat) -> some View {
+        if let selected = actions?.selected {
+            let checked = selected.contains(message.rowID)
+            let enabled = actions?.select != nil && (checked ||
+                (selected.count < ConversationSelection.eraseLimit && ConversationErasure(message) != nil))
+            HStack(spacing: 8) {
+                Image(systemName: checked ? "checkmark.circle.fill" : "circle")
+                    .font(.title2).foregroundStyle(checked ? Color.accentColor : Color.secondary)
+                bubbleContent(message, height: height)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
+            .onTapGesture { if enabled { actions?.select?(message.rowID) } }
+            .opacity(enabled ? 1 : 0.55)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(message.rowID.outgoing ? "Mensagem enviada" : "Mensagem recebida")
+            .accessibilityValue(checked ? "Selecionada" : "Não selecionada")
+            .accessibilityAddTraits(.isButton)
+            .accessibilityAction { if enabled { actions?.select?(message.rowID) } }
+        } else {
+            bubbleContent(message, height: height)
+        }
+    }
+
+    @ViewBuilder private func bubbleContent(_ message: XauHistory.Message, height: CGFloat) -> some View {
         if message.markedDeleted {
             XauMarkedMessage(row: message, unavailable: unavailable)
         } else if let timer = message.timed {
@@ -1026,6 +1096,11 @@ struct ChatBubbleStyle: ViewModifier {
         return { erase(erasure) }
     }
 
+    private var selectAction: (() -> Void)? {
+        guard erasure != nil, let rowID, let select = actions?.select else { return nil }
+        return { select(rowID) }
+    }
+
     private var replyAction: (() -> Void)? {
         guard replyable, let rowID, let reply = actions?.reply else { return nil }
         return { reply(rowID) }
@@ -1067,6 +1142,7 @@ struct ChatBubbleStyle: ViewModifier {
                             .accessibilityIdentifier("message.erase")
                     } else {
                         XauMessageActions(outgoing: outgoing, unavailable: unavailable, report: actions?.report,
+                                          select: selectAction,
                                           reply: replyAction,
                                           forward: forwardAction,
                                           edit: editAction, information: information, export: export,

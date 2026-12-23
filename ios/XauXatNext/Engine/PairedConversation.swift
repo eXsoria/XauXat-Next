@@ -879,7 +879,7 @@ final class PairedConversation: NSObject, ObservableObject {
         catch { if self.engine === engine { fail(.uncertain) } }
     }
 
-    enum ForwardResult { case done, needsDownload }
+    enum ForwardResult { case done, needsDownload, failed }
 
     // Both chats own this permit. Closing either can also interrupt a file
     // operation already running on the other chat's transfer lane.
@@ -928,20 +928,20 @@ final class PairedConversation: NSObject, ObservableObject {
                  to destination: PairedConversation, session target: ConversationBookmark,
                  downloadFirst: Bool = false) async -> ForwardResult {
         guard !Task.isCancelled, let owner = account, bookmark === session,
-              let view = forwardCandidate(owner: owner) else { return .done }
+              let view = forwardCandidate(owner: owner) else { return .failed }
         guard destination.bookmark === target, destination.profileSource === profileSource,
               destination.forwardCandidate(owner: owner) != nil,
               canSelectMessage, destination.canSelectMessage,
               let origin = engine, let recipient = destination.engine,
               let item = selection.resolveForward(in: view.rows), !downloadFirst || item.canDownload else {
             notice = "A mensagem ou o destino mudou. Escolhe novamente."
-            return .done
+            return .failed
         }
         if item.file != nil {
             guard access?.fileTransfersEnabled == true, destination.access?.fileTransfersEnabled == true,
                   destination.connected, !downloadFirst || connected else {
                 notice = "Liga-te ao serviço de ficheiros para reencaminhar o anexo."
-                return .done
+                return .failed
             }
         }
         let permit = ForwardPermit()
@@ -990,19 +990,19 @@ final class PairedConversation: NSObject, ObservableObject {
                 }
             }, onCancel: { permit.revoke() })
         } catch is CancellationError {
-            return .done
+            return .failed
         } catch is PairedEngine.MissingForwardFile {
-            guard !Task.isCancelled, engine === origin, bookmark === session, foreground else { return .done }
+            guard !Task.isCancelled, engine === origin, bookmark === session, foreground else { return .failed }
             if item.canDownload && !downloadFirst { return .needsDownload }
             notice = "A cópia do anexo já não está disponível neste dispositivo."
-            return .done
+            return .failed
         } catch {
             if downloading {
                 if engine === origin, bookmark === session, foreground {
                     if (error as? PairedFailure) == .uncertain { fail(.uncertain) }
-                    else { notice = "Não foi possível descarregar o anexo. Nada foi enviado." }
+                    else { notice = "Não foi possível descarregar este anexo. O anexo não foi reencaminhado." }
                 }
-                return .done
+                return .failed
             }
             let issue: String
             switch error as? PairedFailure {
@@ -1015,7 +1015,7 @@ final class PairedConversation: NSObject, ObservableObject {
                 issue = "Verifica a conversa de destino antes de voltar a reencaminhar."
             }
             if engine === origin, bookmark === session { notice = issue }
-            return .done
+            return .failed
         }
         // Zero confirms a local commit. The worker will send over Tor after
         // reconnection. Never repeat the operation after a superseded read.

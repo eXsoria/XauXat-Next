@@ -6,6 +6,7 @@ struct XauMessageActions: View {
     let outgoing: Bool
     let unavailable: () -> Void
     let report: (() -> Void)?
+    let select: (() -> Void)?
     let reply: (() -> Void)?
     let forward: (() -> Void)?
     let edit: (() -> Void)?
@@ -43,7 +44,9 @@ struct XauMessageActions: View {
             Button(action: report) { Label("Denunciar", systemImage: "flag") }
                 .accessibilityIdentifier("message.report")
         }
-        Button(action: unavailable) { Label("Selecionar", systemImage: "checkmark.circle") }
+        Button { select?() } label: { Label("Selecionar", systemImage: "checkmark.circle") }
+            .disabled(select == nil)
+            .accessibilityIdentifier("message.select")
     }
 
     @ViewBuilder static func reactionMenu(_ emoji: [ConversationReactions.Emoji],

@@ -260,6 +260,10 @@ pub struct Recipient {
     deferred: Option<(MessageId, Box<[u8]>)>,
 }
 impl Recipient {
+    pub fn belongs_to(&self, router: &Router) -> bool {
+        self.fingerprint == router.fingerprint
+    }
+
     /// Validate a local credential against its stored queue even after
     /// the first confirmation. No new invitation or peer key is exposed.
     pub fn matches_queue(&self, queue: &Queue) -> bool {
