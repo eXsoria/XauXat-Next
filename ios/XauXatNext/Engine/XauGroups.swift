@@ -1,0 +1,315 @@
+import Foundation
+import Combine
+import UIKit
+
+/// One local catalogue per unlocked account. Only the engine knows the
+/// membership queues. A room continues receiving without its inviting chat.
+@MainActor
+final class XauGroups: ObservableObject {
+    typealias Room = GroupResponse.Room
+
+    @Published private(set) var rooms: [Room] = []
+    @Published private(set) var history: [GroupResponse.Row] = []
+    @Published private(set) var connected = false
+    @Published private(set) var opening = false
+    @Published private(set) var busy = false
+    @Published private(set) var failed = false
+    @Published private(set) var owner: UUID?
+    @Published private(set) var selected: String?
+
+    private let local = PairedLane("group.local")
+    private let outgoing = PairedLane("group.outgoing")
+    private let subscription = UUID()
+    private var generation = UUID()
+    private var openTicket = UUID()
+    private var selectionTicket = UUID()
+    private var readers: [String: Task<Void, Never>] = [:]
+    private var senders: [String: Task<Void, Never>] = [:]
+    private var requested = Set<String>()
+    private var catalogue: PairedEngine?
+    private var access: PairedAccess?
+    private var reading = UUID()
+
+    private var foreground: Bool {
+        UIApplication.shared.applicationState == .active && UIApplication.shared.isProtectedDataAvailable
+    }
+
+    func lock() {
+        generation = UUID()
+        openTicket = UUID()
+        reading = UUID()
+        deselect()
+        stopWorkers()
+        EmbeddedTor.shared.unsubscribe(subscription)
+        catalogue?.close()
+        catalogue = nil
+        access = nil
+        owner = nil
+        rooms = []
+        connected = false
+        opening = false
+        busy = false
+        failed = false
+    }
+
+    func activate(_ id: UUID, access: PairedAccess) async {
+        guard foreground else { return }
+        if owner != id {
+            lock()
+            owner = id
+            self.access = access
+        }
+        if catalogue == nil && !opening { try? await open(create: false) }
+    }
+
+    func retry() async {
+        guard foreground, owner != nil, !busy, !opening else { return }
+        if let catalogue {
+            do { try await update(catalogue) }
+            catch { if catalogue === self.catalogue { failed = true } }
+            EmbeddedTor.shared.retry(subscription)
+        } else {
+            try? await open(create: false)
+        }
+    }
+
+    private func open(create: Bool) async throws {
+        guard !opening, let owner, let access, foreground else { throw PairedFailure.closed }
+        if catalogue != nil { return }
+        opening = true
+        let ticket = UUID()
+        openTicket = ticket
+        defer { if ticket == openTicket { opening = false } }
+        let slots = LocalThreadSlot(account: "groups-\(owner.uuidString)", paired: true)
+        do {
+            if !create {
+                let present = try await slots.hasStoredIdentity()
+                if !present {
+                    if openTicket == ticket { failed = false }
+                    return
+                }
+            }
+            let identity = try await slots.resolve()
+            guard openTicket == ticket, foreground else { throw PairedFailure.closed }
+            let result = try await local.run { () -> (PairedEngine, [Room]) in
+                let engine = try PairedEngine(identity: identity, owner: owner, access: access, groupCatalogue: true)
+                do {
+                    if !engine.existing { try engine.groupWrite(GroupCommand(op: "group_init")) }
+                    let list = try engine.groupRead(GroupCommand(op: "group_list"), as: GroupResponse.List.self)
+                    return (engine, list.groups)
+                } catch {
+                    engine.close()
+                    throw error
+                }
+            }
+            guard openTicket == ticket, foreground else {
+                result.0.close()
+                throw PairedFailure.closed
+            }
+            let engine = result.0
+            catalogue = engine
+            rooms = result.1
+            failed = false
+            EmbeddedTor.shared.subscribe(subscription) { [weak self, weak engine] route in
+                guard let self, let engine, engine === self.catalogue else { return }
+                self.stopWorkers()
+                self.connected = engine.route(self.foreground ? route : nil)
+                self.startWorkers()
+            }
+        } catch {
+            if openTicket == ticket { failed = true }
+            throw error
+        }
+    }
+
+    func room(_ id: String) -> Room? { rooms.first { $0.id == id } }
+
+    @discardableResult
+    func select(_ id: String) async -> UUID {
+        deselect()
+        let ticket = selectionTicket
+        if foreground, let catalogue, room(id) != nil {
+            selected = id
+            await loadHistory(catalogue)
+        }
+        return ticket
+    }
+
+    func deselect(_ ticket: UUID? = nil) {
+        if let ticket, ticket != selectionTicket { return }
+        selectionTicket = UUID()
+        selected = nil
+        history = []
+    }
+
+    private func loadHistory(_ engine: PairedEngine) async {
+        guard let id = selected, foreground, engine === catalogue else { return }
+        let ticket = selectionTicket
+        let revision = UUID()
+        reading = revision
+        do {
+            let response = try await local.run {
+                try engine.groupRead(GroupCommand(op: "group_snapshot", id: id), as: GroupResponse.History.self)
+            }
+            guard ticket == selectionTicket, revision == reading, foreground, engine === catalogue,
+                  response.id == id else { return }
+            if history != response.rows { history = response.rows }
+        } catch {
+            if ticket == selectionTicket && revision == reading { failed = true }
+        }
+    }
+
+    private func update(_ engine: PairedEngine) async throws {
+        guard foreground, engine === catalogue else { throw PairedFailure.closed }
+        let response = try await local.run {
+            try engine.groupRead(GroupCommand(op: "group_list"), as: GroupResponse.List.self)
+        }
+        guard engine === catalogue, foreground else { throw PairedFailure.closed }
+        if rooms != response.groups { rooms = response.groups }
+        failed = false
+        startWorkers()
+        await loadHistory(engine)
+    }
+
+    func create(_ input: String, as account: UUID) async throws -> String {
+        guard let name = GroupResponse.cleanName(input), owner == account, !busy, foreground else {
+            throw PairedFailure.invalid
+        }
+        let id = GroupResponse.groupID()
+        try await change(GroupCommand(op: "group_create", id: id, name: name), as: account)
+        return id
+    }
+
+    func invites(from chat: PairedConversation) async -> [GroupResponse.Offer] {
+        guard let owner, let engine = chat.groupContact(for: owner), foreground else { return [] }
+        let offers = try? await local.run {
+            try engine.groupRead(GroupCommand(op: "group_invitations"), as: GroupResponse.Offers.self)
+        }
+        guard self.owner == owner, engine === chat.groupContact(for: owner) else { return [] }
+        return offers?.invitations ?? []
+    }
+
+    func decide(_ offer: GroupResponse.Offer, from chat: PairedConversation, identity: DirectIdentity,
+                join: Bool, as account: UUID) async throws {
+        guard owner == account, !busy, foreground,
+              let contact = chat.groupContact(for: account), contact.identity == identity else {
+            throw PairedFailure.closed
+        }
+        if join {
+            guard offer.available else { throw PairedFailure.invalid }
+            try await change(GroupCommand(op: "group_join", token: offer.token), as: account,
+                             chat: chat, contact: contact)
+        } else {
+            guard !offer.approved else { throw PairedFailure.refused }
+            busy = true
+            let revision = generation
+            defer { if revision == generation { busy = false } }
+            _ = try await local.run { try contact.groupWrite(GroupCommand(op: "group_decline", token: offer.token)) }
+            await chat.groupChanged(on: contact)
+        }
+    }
+
+    func invite(_ chat: PairedConversation, identity: DirectIdentity, to id: String, as account: UUID) async throws {
+        guard let room = room(id), room.mayInvite || room.mayRetryInvite,
+              let contact = chat.groupContact(for: account),
+              contact.identity == identity else { throw PairedFailure.refused }
+        try await change(GroupCommand(op: "group_invite", id: id, role: "member"), as: account,
+                         chat: chat, contact: contact)
+    }
+
+    func post(_ text: String, to id: String, profile: XauProfile) async throws {
+        guard let account = profile.slotID, let name = profile.name, selected == id, room(id)?.writable == true,
+              !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw PairedFailure.invalid }
+        try await change(GroupCommand(op: "group_post", id: id, name: name, text: text), as: account)
+    }
+
+    private func change(_ request: GroupCommand, as account: UUID, chat: PairedConversation? = nil,
+                        contact: PairedEngine? = nil) async throws {
+        guard owner == account, !busy, foreground else { throw PairedFailure.closed }
+        busy = true
+        let revision = generation
+        defer { if revision == generation { busy = false } }
+        try await open(create: true)
+        guard revision == generation, let engine = catalogue, foreground else { throw PairedFailure.closed }
+        if let chat, chat.groupContact(for: account) !== contact { throw PairedFailure.refused }
+        if contact != nil && !connected { throw PairedFailure.network }
+        do {
+            _ = try await local.run { try engine.groupWrite(request, with: contact) }
+        } catch {
+            try? await update(engine)
+            throw error
+        }
+        guard engine === catalogue, foreground else { return }
+        if let chat, let contact { await chat.groupChanged(on: contact) }
+        if let id = request.id, request.op == "group_post" { flush(id) }
+        // A read failure after a committed post cannot make the UI resend it.
+        do { try await update(engine) }
+        catch { if engine === catalogue { failed = true } }
+    }
+
+    private func stopWorkers() {
+        for task in readers.values { task.cancel() }
+        for task in senders.values { task.cancel() }
+        readers.removeAll()
+        senders.removeAll()
+        requested.removeAll()
+    }
+
+    private func startWorkers() {
+        guard connected, foreground, let engine = catalogue else { return }
+        let active = Set(rooms.filter(\.needsNetwork).map(\.id))
+        for id in Array(readers.keys) where !active.contains(id) {
+            readers.removeValue(forKey: id)?.cancel()
+            senders.removeValue(forKey: id)?.cancel()
+            requested.remove(id)
+        }
+        for id in active where readers[id] == nil {
+            flush(id)
+            let lane = PairedLane("group.incoming")
+            readers[id] = Task { [weak self] in
+                var delay: UInt64 = 1
+                while !Task.isCancelled {
+                    do {
+                        _ = try await lane.run { try engine.groupWrite(GroupCommand(op: "group_poll", id: id)) }
+                        guard let self, !Task.isCancelled, self.catalogue === engine else { return }
+                        self.flush(id)
+                        try await self.update(engine)
+                        delay = 1
+                        try? await Task.sleep(nanoseconds: 120_000_000)
+                    } catch {
+                        if Task.isCancelled { return }
+                        try? await Task.sleep(nanoseconds: delay * 1_000_000_000)
+                        delay = min(20, delay * 2)
+                    }
+                }
+            }
+        }
+    }
+
+    private func flush(_ id: String) {
+        guard let engine = catalogue, connected, foreground else { return }
+        requested.insert(id)
+        guard senders[id] == nil else { return }
+        let lane = outgoing
+        senders[id] = Task { [weak self] in
+            var delay: UInt64 = 1
+            while let self, !Task.isCancelled, self.catalogue === engine, self.requested.remove(id) != nil {
+                do {
+                    let sent = try await lane.run { try engine.groupWrite(GroupCommand(op: "group_flush", id: id)) }
+                    guard !Task.isCancelled, self.catalogue === engine else { return }
+                    if sent == 1 {
+                        self.requested.insert(id)
+                        try await self.update(engine)
+                    }
+                    delay = 1
+                } catch {
+                    if Task.isCancelled { return }
+                    self.requested.insert(id)
+                    try? await Task.sleep(nanoseconds: delay * 1_000_000_000)
+                    delay = min(20, delay * 2)
+                }
+            }
+            if !Task.isCancelled { self?.senders[id] = nil }
+        }
+    }
+}

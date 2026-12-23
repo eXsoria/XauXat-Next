@@ -43,6 +43,19 @@ final class PairedConversation: NSObject, ObservableObject {
     private var protection = ConversationProtection()
     private var lockScope: ConversationLock.Scope?
     var isConversationLocked: Bool { protection.locked }
+
+    func groupContact(for owner: UUID) -> PairedEngine? {
+        guard account == owner, profileSource?.slotID == owner, foreground, stage == .ready,
+              !isConversationLocked, !isArchived, !busy, snapshot?.phase == .active,
+              snapshot?.profilePrivate == false else { return nil }
+        return engine
+    }
+
+    func groupChanged(on current: PairedEngine) async {
+        guard current === engine, foreground else { return }
+        requestFlush = true
+        _ = try? await refresh(current)
+    }
     private var content: PairedSnapshot? {
         guard !isArchived else { return nil }
         if protection.locked {

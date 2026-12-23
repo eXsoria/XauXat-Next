@@ -46,6 +46,7 @@ private struct XauXatHomeView: View {
     @Environment(\.scenePhase) private var phase
     @State private var tab: XauXatTab = .chats
     @State private var atCapacity = false
+    @State private var addingGroup = false
     @State private var route: NewChatRoute?
     private var palette: XauXatPalette { XauXatPalette(colorScheme) }
 
@@ -55,7 +56,7 @@ private struct XauXatHomeView: View {
                 VStack(spacing: 0) {
                     XauXatHeader(
                         showsMask: page != .settings, palette: palette,
-                        action: page == .settings ? nil : { add(scan: false) },
+                        action: page == .settings ? nil : { if page == .groups { addingGroup = true } else { add(scan: false) } },
                         qrAction: page == .settings ? nil : { add(scan: true) }
                     )
                     .disabled(directory.restoring)
@@ -71,8 +72,22 @@ private struct XauXatHomeView: View {
         .environmentObject(profile)
         .environmentObject(directory)
         .tint(palette.ink)
+        .sheet(isPresented: $addingGroup) {
+            NavigationView {
+                XauCreateGroup(groups: directory.groups, directory: directory, profile: profile) {
+                    addingGroup = false
+                    tab = .groups
+                }
+            }
+            .navigationViewStyle(.stack)
+            .tint(palette.ink)
+        }
         .sheet(item: $route) { target in
-            XauNewChat(name: name, chat: target.chat, directory: directory, scan: target.scan)
+            XauNewChat(name: name, chat: target.chat, directory: directory, scan: target.scan) {
+                route = nil
+                tab = .groups
+            }
+                .environmentObject(profile)
                 .task(id: phase) {
                     if phase == .active { await directory.prepare(target.chat, profile: profile) }
                 }
@@ -102,7 +117,10 @@ private struct XauXatHomeView: View {
             }
         case .notes:
             XauXatVaultView()
-        case .groups, .chats, .contacts:
+        case .groups:
+            XauGroupsPage(groups: directory.groups, directory: directory, profile: profile,
+                          palette: palette, create: { addingGroup = true })
+        case .chats, .contacts:
             XauThreadList(page: page, directory: directory, palette: palette,
                           create: { add(scan: false) }, resume: { route = NewChatRoute(chat: $0, scan: false) })
         }
@@ -276,10 +294,6 @@ private struct XauThreadList: View {
 
     @ViewBuilder private var emptyState: some View {
         switch page {
-        case .groups:
-            XauXatEmptyState(palette: palette, title: "Ainda não tens grupos.",
-                             subtitle: "Usa o + para criar um grupo ou lê o código QR de um grupo para entrar.",
-                             actionTitle: "Novo grupo ou convite", action: create)
         case .contacts:
             XauXatEmptyState(palette: palette, title: "Ainda não tens contactos.",
                              subtitle: "Cria um código QR privado para te ligares a alguém.", action: create)
@@ -459,7 +473,7 @@ private struct XauThreadList: View {
     }
 }
 
-private struct XauXatEmptyState: View {
+struct XauXatEmptyState: View {
     let palette: XauXatPalette
     let title: LocalizedStringKey
     let subtitle: LocalizedStringKey

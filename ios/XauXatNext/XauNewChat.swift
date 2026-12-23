@@ -48,6 +48,8 @@ struct XauConnectionStatus: View {
 
 struct XauNewChat: View {
     let name: String
+    let finishGroup: () -> Void
+    @EnvironmentObject private var profile: XauProfile
     @ObservedObject var directory: XauConversations
     @ObservedObject var chat: PairedConversation
     @Environment(\.dismiss) private var dismiss
@@ -66,7 +68,8 @@ struct XauNewChat: View {
             chat.stage == .ready && chat.connected && !chat.busy
     }
 
-    init(name: String, chat: PairedConversation, directory: XauConversations, scan: Bool) {
+    init(name: String, chat: PairedConversation, directory: XauConversations, scan: Bool, finishGroup: @escaping () -> Void) {
+        self.finishGroup = finishGroup
         self.name = name
         self.chat = chat
         self.directory = directory
@@ -195,7 +198,9 @@ struct XauNewChat: View {
                                       value: "Conversa privada")
                 }
                 .accessibilityIdentifier("people.conversation")
-                Button { unavailable = true } label: {
+                NavigationLink {
+                    XauCreateGroup(groups: directory.groups, directory: directory, profile: profile, finish: finishGroup)
+                } label: {
                     XauXatSettingsRow(palette: palette, symbol: "person.3", title: "Criar grupo",
                                       value: "Convidar membros")
                 }
