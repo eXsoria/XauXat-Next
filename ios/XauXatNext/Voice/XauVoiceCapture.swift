@@ -212,7 +212,9 @@ final class XauVoiceCapture: ObservableObject {
         guard submission == ticket else { return }
         submission = nil
         if let error {
-            if (error as? PairedFailure) == .uncertain || (error as? PairedFailure) == .closed {
+            if error is CancellationError {
+                problem = "Envio cancelado. A gravação está pronta para ouvir ou enviar."
+            } else if (error as? PairedFailure) == .uncertain || (error as? PairedFailure) == .closed {
                 discard()
             } else {
                 problem = "Não foi possível enviar a gravação. Podes ouvi-la e tentar novamente."

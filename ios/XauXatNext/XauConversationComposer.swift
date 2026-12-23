@@ -16,6 +16,7 @@ struct XauConversationComposer: View {
     var cancelReply: () -> Void = {}
     var timed: (() -> Void)?
     var expressions: XauExpressionScope?
+    var transfers: XauFileTransfers?
     var sendExpression: ((XauPickedAttachment) async throws -> Void)? = nil
     var covering: (Bool) -> Void = { _ in }
     var pickAttachment: ((XauPickedAttachment) -> Void)? = nil
@@ -60,6 +61,9 @@ struct XauConversationComposer: View {
                                       chosenSound = sound
                                       collection = nil
                                   })
+                .safeAreaInset(edge: .bottom) {
+                    if let transfers { XauTransferStatus(transfers: transfers) }
+                }
         }
     }
 

@@ -485,6 +485,7 @@ final class PairedConversation: NSObject, ObservableObject {
     private let inbox = PairedLane("inbox")
     private let outbox = PairedLane("outbox")
     private let files = PairedLane("files")
+    let transfers = XauFileTransfers()
 
     init(access: PairedAccess? = PairedAccess.bundled()) {
         self.access = access
@@ -529,7 +530,9 @@ final class PairedConversation: NSObject, ObservableObject {
         notice = nil
         defer { if self.engine === engine { busy = false } }
         do {
-            try await files.run { try engine.upload(file, caption: caption) }
+            try await transfers.run(engine: engine, lane: files, upload: true) { id in
+                try engine.upload(file, caption: caption, transfer: id)
+            }
         } catch {
             if self.engine === engine, (error as? PairedFailure) == .uncertain { fail(.uncertain) }
             throw error
@@ -557,7 +560,9 @@ final class PairedConversation: NSObject, ObservableObject {
               let file = fileInfo(id, for: route, in: session), file.available else { throw PairedFailure.refused }
         busy = true
         defer { if self.engine === engine { busy = false } }
-        let result = try await files.run { try engine.attachment(file, id: id) }
+        let result = try await transfers.run(engine: engine, lane: files, upload: false) { transfer in
+            try engine.attachment(file, id: id, transfer: transfer)
+        }
         guard !Task.isCancelled, self.engine === engine,
               fileInfo(id, for: route, in: session) == file else { throw PairedFailure.closed }
         return result
@@ -571,7 +576,11 @@ final class PairedConversation: NSObject, ObservableObject {
         if file.prepared == true { return }
         busy = true
         defer { if self.engine === engine { busy = false } }
-        let result = try await files.run { try engine.perform(command) }
+        let result = try await transfers.run(engine: engine, lane: files, upload: false) { transfer in
+            var request = command
+            request["transfer"] = transfer.uuidString
+            return try engine.perform(request)
+        }
         guard result == 0, engine === self.engine, foreground else { throw PairedFailure.closed }
         try await refresh(engine)
     }
@@ -1063,6 +1072,7 @@ final class PairedConversation: NSObject, ObservableObject {
     }
 
     @objc func lock() {
+        transfers.reset()
         cancelTimedReads()
         expiryTask?.cancel()
         expiryTask = nil
