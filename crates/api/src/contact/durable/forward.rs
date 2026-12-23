@@ -1,6 +1,6 @@
 //! A forward copies just the selected text under a new ID. Both writers
 //! are held by the local client until the destination commit finishes.
-use super::{Failure, MessageId, Result, Thread, chat};
+use super::{Failure, Ledger, MessageId, Result, Scratch, StateData, Thread, chat};
 
 impl Thread {
     /// None means the selection is in the destination itself. The ABI
@@ -17,34 +17,81 @@ impl Thread {
                 return Err(Failure::Stale);
             }
             let compose =
-                |text: &str| chat::DirectText::forward(text).map_err(|_| Failure::Invalid);
+                |text: &str| chat::DirectText::forward(target, text).map_err(|_| Failure::Invalid);
             let message = match source {
                 Some(other) => other.run(false, |origin, rows| {
                     compose(origin.selected_text(rows, target, outgoing, expected)?)
                 })?,
                 None => compose(s.selected_text(ledger, target, outgoing, expected)?)?,
             };
-            let id = message.id();
-            if id == target || s.cleared.contains(id) {
-                return Err(Failure::Invalid);
-            }
-            // Validate the size with the marker before advancing any
-            // earlier sends. Once staged, retries use the sealed packet.
-            let plaintext = message.encode().map_err(|_| Failure::Invalid)?;
-            s.stage_earlier(ledger)?;
-            ledger.enqueue_text(id, message.text())?;
-            s.changes.created(id);
-            s.replies.sent_forward(id);
-            s.stage_text(
-                id,
-                chat::Dispatch {
-                    attempt: ledger.begin(id)?,
-                    plaintext,
-                },
-            )?;
-            Ok(id)
+            stage(s, ledger, message)
         })
     }
+
+    #[cfg(feature = "direct")]
+    pub(crate) fn copy_for_group(
+        &mut self,
+        target: MessageId,
+        outgoing: bool,
+        expected: &str,
+    ) -> Result<chat::DirectText> {
+        self.transaction(false, |stored, ledger| {
+            if stored.confirmation.is_some() {
+                return Err(Failure::Stale);
+            }
+            let active = stored.active()?;
+            if active.cleared.chat_deleted {
+                return Err(Failure::Stale);
+            }
+            let text = active.selected_text(ledger, target, outgoing, expected)?;
+            chat::DirectText::forward(target, text).map_err(|_| Failure::Invalid)
+        })
+    }
+
+    #[cfg(feature = "direct")]
+    pub(crate) fn forward_from_group(&mut self, message: chat::DirectText) -> Result<()> {
+        self.transaction(true, |stored, ledger| {
+            if stored.confirmation.is_some() {
+                return Err(Failure::Stale);
+            }
+            let active = stored.active()?;
+            if active.cleared.chat_deleted {
+                return Err(Failure::Stale);
+            }
+            stage(active, ledger, message).map(|_| ())
+        })
+    }
+}
+
+fn stage(
+    s: &mut StateData,
+    ledger: &mut Ledger<Scratch>,
+    message: chat::DirectText,
+) -> Result<MessageId> {
+    let id = message.id();
+    if !message.forwarded()
+        || message.live()
+        || message.ttl().is_some()
+        || message.quote.is_some()
+        || s.cleared.contains(id)
+    {
+        return Err(Failure::Invalid);
+    }
+    // Validate the size with the marker before advancing any
+    // earlier sends. Once staged, retries use the sealed packet.
+    let plaintext = message.encode().map_err(|_| Failure::Invalid)?;
+    s.stage_earlier(ledger)?;
+    ledger.enqueue_text(id, message.text())?;
+    s.changes.created(id);
+    s.replies.sent_forward(id);
+    s.stage_text(
+        id,
+        chat::Dispatch {
+            attempt: ledger.begin(id)?,
+            plaintext,
+        },
+    )?;
+    Ok(id)
 }
 
 #[cfg(test)]

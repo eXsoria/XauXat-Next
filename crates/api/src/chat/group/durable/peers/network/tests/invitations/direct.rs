@@ -1,6 +1,7 @@
 //! Two ordinary named direct contacts paired through the real durable
 //! confirmation flow. Only the broker callbacks and credentials are fixtures.
 use super::*;
+mod forward;
 use crate::contact::{
     SharedPhoto,
     durable::{Failure as DirectFailure, InvitationStatus, JoinRequest, Phase, Thread as Direct},

@@ -2,6 +2,7 @@
 //! belong to an independent account catalogue. Only preview and refusal
 //! operate directly on an authenticated named contact.
 mod catalogue;
+mod forward;
 mod info;
 mod messaging;
 mod posts;
@@ -149,6 +150,12 @@ enum Request {
     },
     #[serde(rename = "group_flush")]
     Flush { id: String },
+    #[serde(rename = "group_forward")]
+    Forward(forward::BetweenGroups),
+    #[serde(rename = "group_forward_from_contact")]
+    FromContact(forward::FromContact),
+    #[serde(rename = "group_forward_to_contact")]
+    ToContact(forward::ToContact),
     #[serde(rename = "group_poll")]
     Poll { id: String },
 }
@@ -464,6 +471,9 @@ impl Client {
                 };
                 messaging::post(&mut thread, &text, &name, image.as_deref(), reply)?;
             }
+            Request::Forward(request) => request.enqueue(self, &index)?,
+            Request::FromContact(request) => request.enqueue(self, &index)?,
+            Request::ToContact(request) => request.enqueue(self, &index)?,
             Request::Flush { id } => {
                 let mut thread = index.get(identifier(&id)?)?.open(self)?;
                 return Ok((
