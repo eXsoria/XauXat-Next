@@ -138,6 +138,8 @@ Os ícones claro e escuro, a máscara e os dois fundos em [Assets.xcassets](XauX
 
 A licença do código não concede direitos sobre marcas, logótipos ou recursos gráficos. Confirmar os direitos de utilização e distribuição de cada recurso. Os [termos dos recursos SimpleX](https://github.com/simplex-chat/simplex-chat/blob/4df04bdb3ff94059734ad2da7d2766de6dba2cc7/assets/ASSETS_LICENSE.md) são separados da licença do código. O XauXat Next é um cliente independente para a rede SimpleX.
 
+A apresentação de ficheiros com código de 23 de dezembro de 2026 adapta [CIFileView, CIImageView, CIVideoView e FramedCIVoiceView da 0.0.1](https://github.com/eXsoria/XauXat/tree/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/apps/ios/Shared/Views/Chat/ChatItem). Direitos dos autores do XauXat e do SimpleX Chat, [AGPLv3](LICENSE.reference). O Next apresenta os formatos suportados em memória após autorização.
+
 ## Dependências e distribuição
 
 O [pacote TorRuntime](Tor.md) tem [avisos próprios](XauXatNext/TorNotices.txt) para iCepa, Tor, libevent e OpenSSL. Para cada build, verificar as versões ligadas, incluir os avisos aplicáveis às dependências nativas e Rust e validar a [disponibilização das fontes](../docs/LICENCAS.md#3-fontes-públicas-por-build).

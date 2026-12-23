@@ -61,6 +61,11 @@ struct XauFileBubble: View {
 
     private var detail: String {
         if file.cancelled { return "Transferência cancelada" }
+        if file.codeKind != nil {
+            if file.open_count == 1 { return "Vista" }
+            if !file.ready { return "A receber informação do ficheiro…" }
+            return "Toca para desbloquear"
+        }
         if !file.supported { return "Ficheiro indisponível nesta versão" }
         if file.open_count == 1 { return file.single == .listenOnce ? "Ouvida" : "Vista" }
         if !file.ready { return "A receber informação do ficheiro…" }
@@ -73,6 +78,7 @@ struct XauFileBubble: View {
     }
 
     private var title: String {
+        if let kind = file.codeKind { return kind.attachmentTitle }
         if file.restricted { return file.single?.label ?? "Conteúdo protegido" }
         switch file.kind {
         case "voice": return "Mensagem de voz"
@@ -92,7 +98,8 @@ struct XauFileBubble: View {
                         .clipShape(RoundedRectangle(cornerRadius: 10))
                 }
                 HStack(spacing: 9) {
-                    Image(systemName: file.cancelled ? "xmark.circle" : (file.single?.icon ?? (file.kind == "voice" ? "waveform" : "arrow.down.circle")))
+                    Image(systemName: file.cancelled ? "xmark.circle" : (file.codeKind != nil ? "lock.doc.fill" :
+                        (file.single?.icon ?? (file.kind == "voice" ? "waveform" : "arrow.down.circle"))))
                         .font(.title2)
                     VStack(alignment: .leading, spacing: 2) {
                         Text(verbatim: title)
@@ -104,7 +111,12 @@ struct XauFileBubble: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .disabled(!file.canPresent(id) || actions?.openAttachment == nil)
+        .disabled(!canOpen || actions?.openAttachment == nil)
         .accessibilityIdentifier("message.attachment")
+    }
+
+    private var canOpen: Bool {
+        if file.codeKind != nil { return file.ready && !file.cancelled && (file.open_count ?? 0) == 0 }
+        return file.canPresent(id)
     }
 }
