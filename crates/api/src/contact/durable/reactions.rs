@@ -255,6 +255,7 @@ impl StateData {
             return Ok(());
         };
         if targets.next().is_none()
+            && !self.marked(row.state.is_some(), row.id)
             && !matches!(row.state, Some(State::Queued | State::Rejected))
             && !replies::protected(row.text)
         {
@@ -284,6 +285,7 @@ impl Thread {
             if targets.next().is_some()
                 || (ledger.incoming()?.contains(&id) && ledger.state(id)?.is_some())
                 || row.state.is_some() != outgoing
+                || s.marked(outgoing, id)
                 || row.text != expected
                 || !s.allows_reaction(id, row.state, row.text)
             {

@@ -144,6 +144,19 @@ enum Operation {
         direction: Direction,
         expected: String,
     },
+    Retract {
+        id: String,
+        expected: String,
+    },
+    Reveal {
+        id: String,
+        direction: Direction,
+    },
+    #[serde(rename = "erase_marked")]
+    EraseMarked {
+        id: String,
+        direction: Direction,
+    },
     React {
         id: String,
         direction: Direction,
@@ -215,8 +228,24 @@ pub unsafe extern "C" fn xau_v3_call(
                 let outgoing = matches!(direction, Direction::Sent);
                 c.db(|t| t.erase(id, outgoing, &expected).map_err(store))?;
             }
-            Operation::Snapshot => {
-                let bytes = Zeroizing::new(c.snapshot()?);
+            Operation::Retract { id, expected } => {
+                let id = target_id(id)?;
+                c.db(|t| t.retract(id, &expected).map_err(store))?;
+            }
+            Operation::EraseMarked { id, direction } => {
+                let id = target_id(id)?;
+                let outgoing = matches!(direction, Direction::Sent);
+                c.db(|t| t.erase_marked(id, outgoing).map_err(store))?;
+            }
+            read @ (Operation::Snapshot | Operation::Reveal { .. }) => {
+                let bytes = if let Operation::Reveal { id, direction } = read {
+                    let id = target_id(id)?;
+                    let outgoing = matches!(direction, Direction::Sent);
+                    let body = c.db(|t| t.reveal(id, outgoing).map_err(store))?;
+                    Zeroizing::new(body.as_bytes().to_vec())
+                } else {
+                    Zeroizing::new(c.snapshot()?)
+                };
                 if output.is_null()
                     || capacity < bytes.len()
                     || output.addr().checked_add(bytes.len()).is_none()

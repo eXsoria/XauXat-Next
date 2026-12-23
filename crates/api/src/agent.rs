@@ -50,6 +50,10 @@ pub enum Order {
 pub enum Content {
     Hello,
     Control,
+    Delete {
+        event: MessageId,
+        target: MessageId,
+    },
     Reaction(crate::chat::Reaction),
     Profile {
         event: MessageId,
@@ -222,6 +226,7 @@ pub fn decode_authenticated(bytes: &[u8], last: Option<Reference>) -> Result<Inc
                 .map_err(Error::InvalidText)?;
             match crate::chat::control(&json) {
                 Some(Control::Other) => Content::Control,
+                Some(Control::Delete { event, target }) => Content::Delete { event, target },
                 Some(Control::Reaction(r)) => Content::Reaction(r),
                 Some(Control::Profile {
                     event,
