@@ -228,7 +228,10 @@ pub(crate) fn control(bytes: &[u8]) -> Option<Control> {
     if bytes.len() > crate::compressed::MAX_MESSAGE {
         return None;
     }
-    let env = object::<Envelope<Box<RawValue>>>(bytes).ok()?;
+    let env = match object::<Envelope<Box<RawValue>>>(bytes) {
+        Ok(env) => env,
+        Err(_) => return reaction::extended_envelope(bytes),
+    };
     let event = decode_id(&env.id).ok()?;
     version(env.v.as_deref().unwrap_or("1")).ok()?;
     let params = env.params.get().as_bytes();

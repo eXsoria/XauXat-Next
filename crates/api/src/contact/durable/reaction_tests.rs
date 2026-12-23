@@ -26,6 +26,61 @@ fn send(db: &mut Thread, peer: &mut Contact) -> agent::Content {
 }
 
 #[test]
+fn unknown_reactions_commit_once_and_allow_the_next_text_after_reopen() {
+    let folder = Folder::new();
+    let (mut db, mut peer) = pair(&folder, None);
+    db.receive(&packet(&mut peer, 1, None, "antes")).unwrap();
+    assert!(matches!(
+        send(&mut db, &mut peer),
+        agent::Content::Receipts(_)
+    ));
+    let mut extended = |event: u8, reaction: serde_json::Value| {
+        let body = json!({"event":"x.msg.react","msgId":URL_SAFE.encode([event;12]),"params":{
+            "msgId":URL_SAFE.encode([1;12]), "add":true, "optional":{"id":1}, "reaction":reaction
+        }});
+        seal(&mut peer, body.to_string().as_bytes())
+    };
+    let known = extended(2, json!({"type":"emoji","emoji":"👍","extra":3}));
+    assert!(db.receive(&known).unwrap());
+    let unknown = [
+        extended(3, json!({"type":"sticker","id":"a"})),
+        extended(4, json!({"type":"future","emoji":"👎"})),
+        extended(5, json!({"type":"emoji","emoji":{"custom":true}})),
+        extended(6, json!({"type":"emoji"})),
+    ];
+    for packet in &unknown {
+        assert!(db.receive(packet).unwrap());
+    }
+    drop(db);
+    let mut db = folder.reopen();
+    for packet in &unknown {
+        assert!(!db.receive(packet).unwrap());
+    }
+    // The logical event id was committed too, even for an unknown type.
+    assert!(db.receive(&react(&mut peer, 3, 1, "👍", false)).unwrap());
+    assert!(db.next_packet().unwrap().is_none());
+    assert!(db.receive(&packet(&mut peer, 7, None, "depois")).unwrap());
+    let rows = db.history().unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].text, "antes");
+    assert_eq!(
+        rows[0].reactions,
+        [ReactionState {
+            emoji: "👍",
+            mine: false,
+            peer: true
+        }]
+    );
+    assert_eq!(rows[1].text, "depois");
+    assert!(rows[1].reactions.is_empty());
+    assert!(matches!(
+        send(&mut db, &mut peer),
+        agent::Content::Receipts(_)
+    ));
+    assert!(db.next_packet().unwrap().is_none());
+}
+
+#[test]
 fn replayed_events_early_reactions_and_out_of_order_packets_survive_restart() {
     let folder = Folder::new();
     let (mut db, mut peer) = pair(&folder, None);

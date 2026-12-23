@@ -49,6 +49,8 @@ Cada ação tem um identificador de evento e indica o identificador da mensagem 
 
 O bloco cifrado opcional `R1` reserva até 210 696 bytes. Guarda as escolhas nas duas direções, até 256 alvos de reações recebidas antes do texto e os últimos 4096 pares de resumo de pacote e identificador de evento. Um alvo antecipado só pode ser associado a texto recebido. Quando a lista de antecipados está cheia, outros alvos desconhecidos são ignorados. A deteção de eventos repetidos em novos envelopes limita-se à janela de 4096 pacotes de reação. O marcador `N1` acrescenta dois bytes quando as reações estão desativadas. A leitura de sessões antigas mantém-se. Para reabrir ficheiros com estes campos ou pacotes de reação pendentes, usar uma versão compatível.
 
+Como na 370, `reaction` exige um objeto com `type` textual. Uma modalidade desconhecida ou um valor de emoji que a referência classifica como `MRUnknown` avança a sessão e fica registado para detetar repetições, sem alterar as escolhas dos autores. As propriedades adicionais de `x.msg.react` são ignoradas. Os identificadores de evento e alvo e o booleano `add` continuam obrigatórios.
+
 Os testes `contact::durable::reaction_tests` e `direct_reactions_commit_once_with_packets_and_recover_after_failed_writes` usam contactos sintéticos. Cobrem falhas de escrita, recuperação, limites, preferências e repetição. O [laboratório misto](../../lab/interop/README.md) verifica os estados na CLI e no Next.
 
 ## Edições de texto · P04 e P05

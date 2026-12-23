@@ -16,13 +16,12 @@ pub(crate) fn bit(emoji: &str) -> Option<u8> {
 pub struct Reaction {
     pub event: MessageId,
     pub target: MessageId,
-    /// Unknown emoji only advance the authenticated chain and replay log.
+    /// Unknown reaction types and emoji only advance the chain and replay log.
     pub emoji: Option<&'static str>,
     pub add: bool,
 }
 
 #[derive(Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
 struct Params<R> {
     #[serde(rename = "msgId")]
     id: String,
@@ -30,25 +29,57 @@ struct Params<R> {
     add: bool,
 }
 
-#[derive(Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Serialize)]
 struct Emoji {
     #[serde(rename = "type")]
     kind: String,
     emoji: String,
 }
 
-pub(super) fn read(event: MessageId, params: &[u8]) -> Option<Control> {
-    let p = object::<Params<Box<RawValue>>>(params).ok()?;
-    let target = decode_id(&p.id).ok()?;
-    let e = object::<Emoji>(p.reaction.get().as_bytes()).ok()?;
-    if e.kind != "emoji" || e.emoji.is_empty() || e.emoji.len() > 64 {
+// Permit extension properties only on x.msg.react. Keep the strict
+// envelope used by direct text, edits, probes and profile updates.
+pub(super) fn extended_envelope(bytes: &[u8]) -> Option<Control> {
+    #[derive(Deserialize)]
+    struct Extended {
+        v: Option<String>,
+        #[serde(rename = "msgId")]
+        id: String,
+        event: String,
+        params: Box<RawValue>,
+    }
+    let env = object::<Extended>(bytes).ok()?;
+    if env.event != "x.msg.react" {
         return None;
     }
+    super::version(env.v.as_deref().unwrap_or("1")).ok()?;
+    read(decode_id(&env.id).ok()?, env.params.get().as_bytes())
+}
+
+pub(super) fn read(event: MessageId, params: &[u8]) -> Option<Control> {
+    // The reference requires a tagged object. Only the tag is common to
+    // every reaction. A future type can even use "emoji" for a different
+    // purpose and must never be treated as one of our supported reactions.
+    #[derive(Deserialize)]
+    struct Tagged {
+        #[serde(rename = "type")]
+        kind: String,
+        emoji: Option<Box<RawValue>>,
+    }
+    let p = object::<Params<Box<RawValue>>>(params).ok()?;
+    let target = decode_id(&p.id).ok()?;
+    let tagged = object::<Tagged>(p.reaction.get().as_bytes()).ok()?;
+    // Protocol.hs decodes an unrecognised emoji payload as MRUnknown.
+    // Skip it without copying any peer-supplied payload into the UI.
+    let emoji = tagged
+        .emoji
+        .filter(|_| tagged.kind == "emoji")
+        .and_then(|raw| serde_json::from_str::<String>(raw.get()).ok())
+        .and_then(|s| bit(&s))
+        .map(|mask| EMOJI[mask.trailing_zeros() as usize]);
     Some(Control::Reaction(Reaction {
         event,
         target,
-        emoji: bit(&e.emoji).map(|mask| EMOJI[mask.trailing_zeros() as usize]),
+        emoji,
         add: p.add,
     }))
 }
@@ -74,6 +105,54 @@ pub(crate) fn encode(target: MessageId, emoji: &str, add: bool) -> Result<Vec<u8
         },
     })
     .map_err(|_| TextError::Invalid)
+}
+
+#[test]
+fn extensions_do_not_relax_required_fields_or_other_events() {
+    use serde_json::json;
+    let target = fresh_id().unwrap();
+    let mut body: serde_json::Value =
+        serde_json::from_slice(&encode(target, "👍", true).unwrap()).unwrap();
+    body["future"] = json!({"optional":1});
+    body["params"]["feature"] = json!("value");
+    body["params"]["reaction"]["extra"] = json!([true, null]);
+    let parse = |v: &serde_json::Value| super::control(v.to_string().as_bytes());
+    assert!(
+        matches!(parse(&body), Some(Control::Reaction(r)) if r.emoji == Some("👍") && r.target == target && r.add)
+    );
+    for (field, invalid) in [
+        ("/msgId", json!(5)),
+        ("/msgId", json!("bad")),
+        ("/v", json!(1)),
+        ("/v", json!("7-2")),
+        ("/event", json!(["x.msg.react"])),
+        ("/params", json!([])),
+        ("/params/msgId", json!(false)),
+        ("/params/msgId", json!("bad")),
+        ("/params/add", json!(1)),
+        ("/params/add", json!("false")),
+        ("/params/reaction", json!("👍")),
+        ("/params/reaction", json!(["emoji", "👍"])),
+        ("/params/reaction", json!({})),
+        ("/params/reaction/type", json!(false)),
+        ("/params/reaction/type", json!(null)),
+    ] {
+        let mut bad = body.clone();
+        *bad.pointer_mut(field).unwrap() = invalid;
+        assert!(parse(&bad).is_none());
+    }
+    for key in ["add", "msgId", "reaction"] {
+        let mut bad = body.clone();
+        bad["params"].as_object_mut().unwrap().remove(key);
+        assert!(parse(&bad).is_none());
+    }
+    let duplicate = body
+        .to_string()
+        .replace("\"add\":true", "\"add\":true,\"add\":false");
+    assert!(super::control(duplicate.as_bytes()).is_none());
+    body["event"] = json!("x.info");
+    body["params"] = json!({"profile":{"displayName":"Ana"}});
+    assert!(parse(&body).is_none());
 }
 
 #[test]
