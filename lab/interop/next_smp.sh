@@ -3,6 +3,13 @@ set -euo pipefail
 umask 077
 library=$(realpath -e "$1")
 previous=""
+mode=$#
+if [[ "$#" == 4 && "$2" == --original-370 ]]; then
+    [[ "$3" == next-invite-avatar || "$3" == next-invite || "$3" == short-avatar ]]
+    original=$(realpath -e "$4")
+    test -x "$original"
+    mode=original
+fi
 if [[ "$#" == 5 ]]; then
     [[ "$2" == --mixed && "$3" == upgrade-avatar && "$4" == 7.0.2 ]]
     previous=$(realpath -e "$5")
@@ -14,8 +21,15 @@ trap 'rm -rf -- "$tmp"' EXIT
 curl -fsSL --retry 3 https://github.com/simplex-chat/simplexmq/releases/download/v7.1.0/smp-server-ubuntu-24_04-x86-64 -o "$tmp/relay"
 echo "a121a139e7a5b36c9132e9b74fa0730eb23b1661e811066db5a26cd7e6e3063b  $tmp/relay" | sha256sum -c -
 chmod 700 "$tmp/relay"
-case "$#" in
+case "$mode" in
     1) script=next_smp.py; duration=180 ;;
+    original)
+        echo "XauXat 0.0.1 (370), $3 invitation"
+        ln -s "$original" "$tmp/old"
+        reference=xauxat-370
+        script=mixed.py
+        duration=160
+        ;;
     3|4|5)
         test "$2" = --mixed
         case "$3" in
