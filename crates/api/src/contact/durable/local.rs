@@ -27,6 +27,8 @@ impl HistoryPeer for PeerProfile {
 }
 
 pub(super) trait LocalHistory {
+    #[cfg(feature = "direct")]
+    fn attachments(&self) -> &super::attachments::Table;
     fn metadata_size(&self) -> usize;
     fn validate_references(&self, ledger: &Ledger<Scratch>) -> Result<()>;
     fn expire(&mut self, ledger: &mut Ledger<Scratch>, now: u64) -> Result<bool>;
@@ -58,6 +60,11 @@ pub(super) trait LocalHistory {
 impl<P: HistoryPeer> LocalHistory for StateData<P> {
     fn validate_references(&self, ledger: &Ledger<Scratch>) -> Result<()> {
         self.replies.validate(ledger)
+    }
+
+    #[cfg(feature = "direct")]
+    fn attachments(&self) -> &super::attachments::Table {
+        &self.attachments
     }
 
     fn metadata_size(&self) -> usize {

@@ -34,6 +34,12 @@ impl HistoryCipher {
         self
     }
 
+    #[cfg(feature = "direct")]
+    pub(crate) fn for_attachment(mut self) -> Self {
+        self.max_bytes = xauxat_transport::xftp::file::LIMIT;
+        self
+    }
+
     pub(crate) fn for_group(mut self) -> Self {
         self.max_bytes = MAX_SNAPSHOT_BYTES + crate::chat::group::durable::STATE_BYTES;
         self

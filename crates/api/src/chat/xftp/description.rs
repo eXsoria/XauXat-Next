@@ -157,7 +157,7 @@ impl Description {
     }
 }
 
-fn check_directory(directory: &[KnownRouter<'_>]) -> Result<()> {
+pub(crate) fn check_directory(directory: &[KnownRouter<'_>]) -> Result<()> {
     if directory.is_empty() || directory.len() > MAX_GROUPS {
         return Err(Error::UnknownOperator);
     }

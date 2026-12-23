@@ -25,6 +25,8 @@ A opção Cargo `direct` liga a ABI v3 ao ficheiro de conversa, às filas SMP v4
 | delete_contact | expected | Apaga localmente o contacto ativo ou bloqueado e as mensagens sem avisar a outra pessoa |
 | forget_contact | | Após decisão explícita de desistir da remoção remota, descarta a credencial pendente de um contacto já apagado |
 | enqueue | text | Guarda o texto localmente no estado ativo |
+| attach | name, kind, caption, data e preview para imagem | Carrega um anexo e guarda os eventos para flush |
+| attachment | id, direction | Devolve os bytes do ficheiro após autenticação |
 | reply | id, direction, expected, text | Responde ao alvo local na direção `sent` ou `received`, após confirmar o texto selecionado |
 | forward | source, id, direction, expected | Guarda uma cópia do texto escolhido na sessão de destino da mesma conta |
 | edit | id, expected, text | Substitui o texto enviado apenas se a versão local ainda corresponder a `expected` |
@@ -82,6 +84,14 @@ Após substituir uma rota Tor, o primeiro `poll` descarta a subscrição revogad
 Executar uma tarefa de receção e outra de envio. Escoar após join, confirm, enqueue, receção ou retoma. Respeitar o recuo após erros. O OK do destino não implica entrega. A aplicação não liga diretamente ao servidor de destino se o relay falhar. O limite do protótipo é uma conversa por handle e receção em primeiro plano.
 
 Se houver desconexão ou recusa durante a abertura da rota, o motor pode tentar o intermediário seguinte com a credencial desse servidor. A revogação ou substituição da rota Tor cancela a seleção. A passagem a outro intermediário termina antes de SKEY e SEND. Não há repetição automática desses comandos durante a seleção.
+
+## Anexos diretos
+
+A aplicação pode incluir `xftp` na configuração de `xau_v3_new`. A ausência ou uma lista vazia desativa transferências. Fornecer até 64 operadores XFTP autorizados com `onion`, `port`, `pin` em base64url com preenchimento, `host` opcional para comparar descrições e `password` opcional para reservar blocos. O motor escolhe um operador para carregar cada ficheiro. Ambos os sentidos usam exclusivamente o Tor. Reabrir o handle ao mudar a política.
+
+- Executar ambos os pedidos num worker. O limite habitual de 128 KiB para JSON aumenta apenas em `attach`, pelo tamanho em Base64 de 8 MiB. Codificar sem escapar as barras. `name` é o nome visível, até 255 bytes UTF-8. `caption` pode ser vazia. `data` contém entre 1 byte e 8 MiB em Base64 padrão com preenchimento. Usar `kind=file` para um ficheiro ou `kind=image` para JPEG ou PNG com `preview` em data URI de até 6 KiB de imagem. A legenda, o nome, a pré-visualização e o restante envelope têm de caber em 13 380 bytes. Após o retorno 0, atualizar a conversa e executar `flush` até escoar a fila.
+- O campo opcional `row.attachment` inclui `name`, `size`, `kind`, `ready`, `cancelled` e, para a imagem, `preview`. Validar dimensões antes de apresentar a miniatura. `ready` indica que a descrição chegou por inteiro. O motor só usa a rede por pedido explícito. Para abrir, indicar `id` e `direction` (`sent` ou `received`) da mesma linha e reservar `size` bytes de saída. O retorno positivo indica a quantidade de bytes binários copiados. Verificar o tipo do ficheiro antes de o apresentar e gerar um caminho seguro para exportar.
+- As cópias locais cifradas continuam acessíveis mesmo após bloqueio do contacto ou desativação do XFTP. A abertura de uma cópia em falta requer o contacto ativo e a política atual. Ao apagar a linha, o motor remove a chave da cópia local e limpa o ficheiro cifrado. Ver [XFTP](../../docs/XFTP.md) para os limites do protótipo.
 
 ## Reencaminhar texto direto
 

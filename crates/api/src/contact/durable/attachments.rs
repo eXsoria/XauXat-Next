@@ -295,6 +295,82 @@ impl Thread {
     }
 }
 
+#[cfg(feature = "direct")]
+pub(crate) struct LocalFile {
+    pub key: Zeroizing<[u8; 32]>,
+    pub name: String,
+    pub size: usize,
+}
+
+#[cfg(feature = "direct")]
+impl Thread {
+    pub(crate) fn check_upload(&mut self) -> Result<()> {
+        self.transaction(false, |stored, _| {
+            if stored.confirmation.is_some() {
+                return Err(Failure::Stale);
+            }
+            let active = stored.active()?;
+            if active.pending.len() + 2 > MAX_PENDING {
+                return Err(Failure::Full);
+            }
+            Ok(())
+        })
+    }
+
+    // Blocked contacts keep their cached bytes, never access to the network.
+    pub(crate) fn local_file(&mut self, sent: bool, id: MessageId) -> Result<LocalFile> {
+        self.transaction(false, |stored, _| {
+            let entry = stored
+                .local()?
+                .attachments()
+                .0
+                .get(&(sent, id.0))
+                .filter(|e| e.transfer.state() == State::Assembled)
+                .ok_or(Failure::Stale)?;
+            let offer = entry.transfer.offer();
+            Ok(LocalFile {
+                key: entry.key.clone(),
+                name: offer.name.clone(),
+                size: offer.size as usize,
+            })
+        })
+    }
+
+    pub(crate) fn attachment_plan(
+        &mut self,
+        id: MessageId,
+        file: &LocalFile,
+        known: &[KnownRouter<'_>],
+    ) -> Result<xftp::Plan> {
+        self.run(false, |state, _| {
+            let entry = state
+                .attachments
+                .0
+                .get(&(false, id.0))
+                .filter(|entry| entry.key == file.key)
+                .ok_or(Failure::Stale)?;
+            entry.transfer.plan(known).map_err(|_| Failure::Rejected)
+        })
+    }
+
+    pub(crate) fn cache_names(
+        &self,
+        name: impl Fn(&[u8; 32]) -> String,
+    ) -> Result<std::collections::BTreeSet<String>> {
+        let mut stored = super::Stored::read(&self.state.borrow())?;
+        let Ok(local) = stored.local() else {
+            return Ok(Default::default());
+        };
+        Ok(local
+            .attachments()
+            .0
+            .values()
+            .filter(|e| e.transfer.state() == State::Assembled)
+            .map(|e| name(&e.key))
+            .collect())
+    }
+}
+
 #[test]
 fn attachment_survives_an_early_receipt_and_restart_between_parts() {
     use super::profile_tests::{Folder, pair};
