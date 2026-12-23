@@ -30,7 +30,7 @@ enum XauSingleMode: String, Encodable, Sendable {
 
 /// The snapshot carries only a description and a small inline preview.
 /// The engine chooses the server, resolves the local cache and verifies the bytes.
-struct ConversationAttachment: Decodable, Equatable, Sendable {
+struct ConversationAttachment: Codable, Equatable, Sendable {
     let name: String
     let kind: String
     let size: UInt64
