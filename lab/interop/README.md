@@ -36,6 +36,12 @@ No [workflow de convites](../../.github/workflows/mixed.yml), ativar `original_3
 
 O caso `short-avatar` exercita um convite curto criado pela 0.0.1. Os três casos da tabela usam convites completos do Next. Cada um verifica a ligação e a troca de mensagens com perfis novos num espaço de rede local isolado. O ensaio cobre parte de [#8](https://github.com/eXsoria/XauXat-Next/issues/8) e [#15](https://github.com/eXsoria/XauXat-Next/issues/15). A CLI usa JSON de Linux e OpenSSL. A confirmação no iPhone, incluindo a leitura do QR e a interface Swift, continua a exigir um ensaio no dispositivo.
 
+### Nome confirmado e fotografia de contactos anteriores
+
+Nos casos com fotografia, o laboratório lê o perfil pelo identificador do contacto na CLI. Altera o nome de apresentação duas vezes, reabre o motor e repete cada decisão. Exige um único pacote por mudança, a mesma fotografia no outro extremo e o histórico de texto intacto. Seguem-se a substituição e a remoção da fotografia.
+
+O caso `upgrade-avatar` cria primeiro a ligação com a 373. Depois da atualização, uma fotografia local diferente deve ficar por publicar, inclusive depois de reabrir. A confirmação explícita do nome anterior guarda a decisão sem emitir uma mensagem. Só depois se ensaiam a edição do nome e da fotografia.
+
 ## Next com dois servidores SMP oficiais
 
 O [ensaio de referência](https://github.com/eXsoria/XauXat-Next/actions/runs/50912554039) usa a biblioteca Rust do Next através da ABI v3 e duas instâncias descartáveis de `smp-server` 7.1.0. Passaram o convite, a aceitação explícita, o envio e a leitura dos recibos de entrega nos dois sentidos. Os servidores fazem o encaminhamento PRXY. O SOCKS local só pode alcançar o serviço esperado em loopback. Este ensaio não mede a disponibilidade dos operadores públicos.

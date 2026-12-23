@@ -11,6 +11,7 @@ use serde_json::json;
 use std::{fs, path::PathBuf};
 use xauxat_domain::invitation::{self, Invitation};
 
+mod publish_name;
 mod renames;
 
 // A synthetic, single-pixel image.
@@ -414,12 +415,17 @@ fn cancelling_after_join_delivery_discards_publication_only_on_commit() {
         assert!(matches!(db.phase(), Ok(Phase::Joining { .. })));
         assert_eq!(db.credentials().unwrap().as_slice(), b"original");
         assert!(
-            db.transaction(false, |s, _| Ok(s.publication == share.publication()))
+            db.transaction(false, |s, _| Ok(s.publication == share.publication()
+                && s.published_name == share.confirmed_name("Ana")))
                 .unwrap()
         );
         db.cancel_invitation(b"deletion").unwrap();
         drop(db);
         let mut db = folder.reopen();
+        assert!(
+            db.transaction(false, |s, _| Ok(s.published_name.is_none()))
+                .unwrap()
+        );
         assert!(matches!(
             db.snapshot_state(),
             Ok((
@@ -510,6 +516,7 @@ fn published_photo_survives_both_confirmations_and_private_scope() {
         drop(b);
         for folder in [&owner, &visitor] {
             let mut t = folder.reopen();
+            assert_eq!(t.snapshot_profile().unwrap().3, private);
             assert_eq!(
                 t.snapshot_state()
                     .unwrap()
@@ -521,11 +528,24 @@ fn published_photo_survives_both_confirmations_and_private_scope() {
             assert!(!t.publish_photo(&name, photo).unwrap());
             assert!(t.next_packet().unwrap().is_none());
             if private {
+                assert!(!t.history_snapshot().unwrap().name_confirmation_required);
+                assert!(
+                    !t.publish_name(&name, "Real account", SharedPhoto::default())
+                        .unwrap()
+                );
+                assert!(
+                    !t.publish_name("Real account", "Real account", SharedPhoto::default())
+                        .unwrap()
+                );
                 assert!(
                     !t.publish_photo("Other", SharedPhoto::jpeg(&avatar(16)).unwrap())
                         .unwrap()
                 );
                 assert!(t.next_packet().unwrap().is_none());
+                assert!(
+                    t.transaction(false, |s, _| Ok(s.published_name.is_none()))
+                        .unwrap()
+                );
             }
         }
     }

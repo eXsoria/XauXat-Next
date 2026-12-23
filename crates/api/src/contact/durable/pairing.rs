@@ -67,6 +67,7 @@ pub(super) struct Stored {
     credentials: Secret,
     received: Option<[u8; 32]>,
     pub(super) publication: Publication,
+    pub(super) published_name: Option<[u8; 32]>,
     pub(super) confirmation: Option<Vec<u8>>,
 }
 
@@ -86,6 +87,7 @@ impl Thread {
             credentials: secret(credentials)?,
             received: None,
             publication: Publication::NoPhoto,
+            published_name: None,
             confirmation: None,
         };
         Self::initialize(path, scope, cipher, stored.save()?)
@@ -130,6 +132,7 @@ impl Thread {
             credentials: secret(credentials)?,
             received: None,
             publication: photo.publication(),
+            published_name: photo.confirmed_name(request.name),
             confirmation: Some(packet),
         };
         Self::initialize(path, scope, cipher, stored.save()?)
@@ -141,6 +144,12 @@ impl Thread {
 
     /// Read the phase, pending flag and optional image from one checkpoint.
     pub(crate) fn snapshot_state(&mut self) -> Result<(Phase, bool, Option<ContactPhoto>)> {
+        self.snapshot_profile()
+            .map(|(phase, pending, image, _)| (phase, pending, image))
+    }
+
+    /// The local policy comes from the same checkpoint as the phase.
+    pub(crate) fn snapshot_profile(&mut self) -> Result<(Phase, bool, Option<ContactPhoto>, bool)> {
         self.transaction(false, |s, _| {
             // Read-only stages are disposable. Move the public fields out.
             let mut image = None;
@@ -173,7 +182,12 @@ impl Thread {
                     contact_deleted,
                 },
             };
-            Ok((phase, s.confirmation.is_some(), image))
+            Ok((
+                phase,
+                s.confirmation.is_some(),
+                image,
+                s.publication == Publication::Private,
+            ))
         })
     }
 
@@ -248,6 +262,7 @@ impl Thread {
             }));
             s.credentials = secret(deletion)?;
             s.publication = Publication::NoPhoto;
+            s.published_name = None;
             s.received = None;
             s.confirmation = None;
             Ok(())
@@ -344,6 +359,7 @@ impl Thread {
                 .map_err(|_| Failure::Rejected)?;
             s.stage = active(contact);
             s.publication = photo.publication();
+            s.published_name = photo.confirmed_name(name);
             s.confirmation = Some(reply);
             s.credentials = secret(credentials)?;
             Ok(())
@@ -494,12 +510,28 @@ fn read_queue(input: &mut &[u8]) -> Result<Queue> {
 }
 
 impl Stored {
+    fn valid_publication(&self) -> bool {
+        match self.stage {
+            Stage::Joining(..) | Stage::Active(_) => {
+                self.publication != Publication::Private || self.published_name.is_none()
+            }
+            _ => self.publication == Publication::NoPhoto && self.published_name.is_none(),
+        }
+    }
+
+    pub(super) fn name_confirmation_required(&self) -> bool {
+        matches!(self.stage, Stage::Active(_))
+            && self.publication != Publication::Private
+            && self.published_name.is_none()
+    }
+
     #[cfg(feature = "direct")]
     fn cancel(&mut self, contact_deleted: bool) {
         // A terminal record carries only the operation kind and possibly
         // our recipient DEL credential. In particular no profile survives.
         self.stage = Stage::Cancelled { contact_deleted };
         self.publication = Publication::NoPhoto;
+        self.published_name = None;
         self.received = None;
         self.confirmation = None;
     }
@@ -535,6 +567,9 @@ impl Stored {
     }
 
     pub(super) fn save(&self) -> Result<Secret> {
+        if !self.valid_publication() {
+            return Err(Failure::Invalid);
+        }
         let active = if let Stage::Active(data) = &self.stage {
             Some(data.save()?)
         } else {
@@ -559,9 +594,8 @@ impl Stored {
         } else {
             out.push(0)
         }
-        // Optional prefix before the stage tag, outside the legacy active
-        // payload. No image bytes are persisted twice. Name-only accounts
-        // retain the original encoding.
+        // U0 and U1 retain their previous meaning. Absence of U2 on an
+        // older contact cannot establish which account name was shared.
         match self.publication {
             Publication::NoPhoto => {}
             Publication::Private => out.extend(b"U0"),
@@ -569,6 +603,10 @@ impl Stored {
                 out.extend(b"U1");
                 out.extend(digest);
             }
+        }
+        if let Some(digest) = self.published_name {
+            out.extend(b"U2");
+            out.extend(digest);
         }
         match &self.stage {
             Stage::Inviting(invite, link) => {
@@ -644,6 +682,7 @@ impl Stored {
                 credentials: Zeroizing::default(),
                 received: None,
                 publication: Publication::NoPhoto,
+                published_name: None,
                 confirmation: None,
             });
         }
@@ -663,6 +702,12 @@ impl Stored {
             Publication::Photo(take(&mut d)?)
         } else {
             Publication::NoPhoto
+        };
+        let published_name = if let Some(rest) = d.strip_prefix(b"U2") {
+            d = rest;
+            Some(take(&mut d)?)
+        } else {
+            None
         };
         let stage = match take::<1>(&mut d)? {
             [b'I'] if packet.is_empty() && received.is_none() => {
@@ -748,19 +793,18 @@ impl Stored {
             },
             _ => return Err(Failure::Invalid),
         };
-        if !d.is_empty()
-            || (publication != Publication::NoPhoto
-                && !matches!(stage, Stage::Joining(..) | Stage::Active(_)))
-        {
-            return Err(Failure::Invalid);
-        }
         let confirmation = (!packet.is_empty()).then(|| packet.to_vec());
-        Ok(Self {
+        let stored = Self {
             stage,
             credentials,
             received,
             publication,
+            published_name,
             confirmation,
-        })
+        };
+        if !d.is_empty() || !stored.valid_publication() {
+            return Err(Failure::Invalid);
+        }
+        Ok(stored)
     }
 }

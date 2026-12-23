@@ -23,6 +23,16 @@ pub(crate) fn valid_direct_name(name: &str) -> bool {
         })
 }
 
+pub(crate) fn valid_direct_update(name: &str) -> bool {
+    valid_direct_name(name)
+        && !name.chars().any(|c| {
+            matches!(
+                c,
+                '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{2028}' | '\u{2029}'
+            )
+        })
+}
+
 struct Format {
     tag: u8,
     prefix: &'static str,
