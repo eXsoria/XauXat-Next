@@ -27,6 +27,7 @@ struct XauConversationComposer: View {
     var sendVoice: ((XauPickedAttachment) async throws -> Void)? = nil
     var protectVoice: ((XauPickedAttachment) -> Bool)? = nil
     var supportsListenOnce = true
+    var textOnly = false
     @Environment(\.colorScheme) private var scheme
     @Environment(\.scenePhase) private var scene
     @StateObject private var voice = XauVoiceCapture()
@@ -285,7 +286,7 @@ struct XauConversationComposer: View {
 
     private var controls: some View {
         HStack(alignment: .bottom) {
-            if original == nil && !writingLive {
+            if !textOnly && original == nil && !writingLive {
                 Button { attaching = true } label: {
                     Image(systemName: "plus").font(.title2.weight(.medium))
                         .frame(width: 32, height: 44)
@@ -312,12 +313,12 @@ struct XauConversationComposer: View {
                 }
             }
 
-            if draft.isEmpty && original == nil && !writingLive {
+            if !textOnly && draft.isEmpty && original == nil && !writingLive {
                 effectsButton
             }
             HStack(alignment: .bottom, spacing: 4) {
                 editor
-                if draft.isEmpty && original == nil && !writingLive {
+                if !textOnly && draft.isEmpty && original == nil && !writingLive {
                     idleControls
                 } else {
                     send
@@ -334,7 +335,7 @@ struct XauConversationComposer: View {
         let outline = RoundedRectangle(cornerRadius: 21)
         return HStack(alignment: .bottom, spacing: 0) {
             messageInput
-            if original == nil && !writingLive {
+            if !textOnly && original == nil && !writingLive {
                 Button { showExpressions(.sound) } label: {
                     Image(systemName: "waveform").font(.body).frame(width: 36, height: 44)
                         .contentShape(Rectangle())
