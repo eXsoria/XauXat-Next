@@ -111,4 +111,23 @@ final class ProfilePINTests: XCTestCase {
         XCTAssertTrue(PINStatus.waiting(3600).message?.contains("60:00") == true)
         XCTAssertTrue(PINStatus.waiting(59).message?.contains("00:59") == true)
     }
+
+    func testExistingProfilesOptOutAndBindingSurvivesPINLockWithoutBypass() throws {
+        var record = try legacy(0)
+        XCTAssertFalse(record.biometricAvailable)
+        let binding = ProfileBiometricBinding(id: UUID(), wrapped: Data(repeating: 3, count: 60))
+        record.biometric = binding
+        record = try persisted(record)
+        XCTAssertTrue(record.biometricAvailable)
+        for expected in [PINStatus.retry(2), .retry(1), .waiting(3600)] {
+            XCTAssertEqual(record.reserve(at: time()), expected)
+            record = try persisted(record)
+            XCTAssertFalse(record.biometricAvailable)
+        }
+        XCTAssertEqual(record.status(at: time(3599)), .waiting(1))
+        XCTAssertFalse(record.biometricAvailable)
+        XCTAssertEqual(record.status(at: time(3600)), .ready)
+        XCTAssertTrue(record.biometricAvailable)
+        XCTAssertEqual(record.biometric, binding)
+    }
 }

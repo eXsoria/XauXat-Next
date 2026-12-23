@@ -98,7 +98,7 @@ private struct XauXatHomeView: View {
         case .settings:
             XauXatSettingsHome(name: name, account: profile, directory: directory, theme: $theme) {
                 directory.lock()
-                profile.lock()
+                profile.lock(automatic: false)
             }
         case .notes:
             XauXatVaultView()
