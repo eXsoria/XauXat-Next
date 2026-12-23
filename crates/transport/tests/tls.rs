@@ -22,6 +22,8 @@ use xauxat_transport::{
     tls::{BlockCipher, Error},
 };
 const WAIT: Duration = Duration::from_secs(8);
+#[path = "tls/ntf.rs"]
+mod ntf;
 #[path = "tls/xftp.rs"]
 mod xftp;
 struct Refuse;
