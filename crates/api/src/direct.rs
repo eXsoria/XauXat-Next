@@ -5,7 +5,7 @@ use crate::{
         KnownRouter, Router, SharedPhoto,
         durable::{
             ContactSelection, DeleteSelection, Failure, HistorySelection, JoinRequest, Phase,
-            Thread,
+            Thread, invitation_expired,
         },
     },
     delivery::{State, files::Scope},
@@ -302,6 +302,7 @@ struct Subscription {
 
 enum Disconnect {
     CancelInvitation,
+    ExpireInvitation,
     BlockContact,
     DeleteContact([u8; 32]),
 }
@@ -520,9 +521,16 @@ impl Client {
         link.link_key.zeroize();
         result
     }
-    fn create(&self, join: Option<(&str, &str, SharedPhoto<'_>)>) -> Result<()> {
+    fn create(
+        &self,
+        join: Option<(&str, &str, SharedPhoto<'_>)>,
+        expires_at: Option<u64>,
+    ) -> Result<()> {
         let _send = self.send.lock().map_err(|_| REOPEN)?;
         self.live()?;
+        if invitation_expired(expires_at) {
+            return Err(REJECTED);
+        }
         if self
             .folder
             .join("current")
@@ -566,6 +574,10 @@ impl Client {
         } else {
             None
         };
+        // A short-link lookup can itself take the remaining time.
+        if invitation_expired(expires_at) {
+            return Err(REJECTED);
+        }
         let local = &self.ops[0];
         let recipient = self
             .worker()
@@ -584,7 +596,7 @@ impl Client {
         let _lock = self.io.lock().map_err(|_| REOPEN)?;
         self.live()?;
         if let Some((link, name, photo)) = join {
-            Thread::join_with_photo(
+            Thread::join_until(
                 &self.folder,
                 self.scope(),
                 self.cipher(),
@@ -596,23 +608,46 @@ impl Client {
                 },
                 &cred,
                 photo,
+                expires_at,
             )
         } else {
-            Thread::invite(&self.folder, self.scope(), self.cipher(), &q, &known, &cred)
+            Thread::invite_until(
+                &self.folder,
+                self.scope(),
+                self.cipher(),
+                &q,
+                &known,
+                &cred,
+                expires_at,
+            )
         }
         .map_err(store)?;
         Ok(())
     }
+    // Called with the send lock held. Reuse the same durable retirement
+    // as manual cancellation, including when time ran out during Tor I/O.
+    fn check_send_deadline(&self, expires_at: Option<u64>) -> Result<()> {
+        if invitation_expired(expires_at) {
+            self.disconnect_locked(Disconnect::ExpireInvitation, None)?;
+            return Err(REJECTED);
+        }
+        Ok(())
+    }
+
     fn transmit(&self, confirm: Option<(&str, SharedPhoto<'_>)>) -> Result<i64> {
         let _send = self.send.lock().map_err(|_| REOPEN)?;
-        let stage = self.db(|t| {
-            let phase = t.phase().map_err(store)?;
+        let stage = self.with_selection(|t, tokens| {
+            let (phase, _, _, _, expires_at) = t.snapshot_profile().map_err(store)?;
             if matches!(phase, Phase::Cancelled { .. } | Phase::Blocked { .. }) {
                 return if confirm.is_none() {
                     Ok(None)
                 } else {
                     Err(REJECTED)
                 };
+            }
+            if invitation_expired(expires_at) {
+                self.disconnect_local(t, tokens, Disconnect::ExpireInvitation, None)?;
+                return Err(REJECTED);
             }
             let mut cred = Credentials::load(t)?;
             if let Some((name, _)) = confirm {
@@ -628,29 +663,31 @@ impl Client {
                     });
                     t.set_credentials(&cred.encode()?).map_err(store)?;
                 }
-                return Ok(Some((cred, None)));
+                return Ok(Some((cred, None, expires_at)));
             }
             if let Some(p) = t.pending_confirmation().map_err(store)? {
-                return Ok(Some((cred, Some((p, true)))));
+                return Ok(Some((cred, Some((p, true)), expires_at)));
             }
             if !matches!(phase, Phase::Active { .. }) {
                 return Ok(None);
             }
             Ok(t.next_packet()
                 .map_err(store)?
-                .map(|p| (cred, Some((p, false)))))
+                .map(|p| (cred, Some((p, false)), None)))
         })?;
-        let Some((mut cred, packet)) = stage else {
+        let Some((mut cred, packet, expires_at)) = stage else {
             return Ok(0);
         };
         let dest = cred.sender.as_mut().ok_or(REJECTED)?;
         let op = self.operator(dest.pin)?;
+        self.check_send_deadline(expires_at)?;
         let relays = self.ops.iter().map(|o| (&o.r, o.auth()));
         let mut route = self
             .worker()
             .relay_candidates(relays, &op.r)
             .map_err(network)?;
         if !dest.secured {
+            self.check_send_deadline(expires_at)?;
             if route.claim_sender(&dest.keys).map_err(network)? == SenderClaim::Denied {
                 // Only the reader with an unsent first confirmation can
                 // lose this invitation. Protect an already accepted peer.
@@ -666,6 +703,7 @@ impl Client {
                 t.set_credentials(&latest.encode()?).map_err(store)
             })?;
         }
+        self.check_send_deadline(expires_at)?;
         if let Some((name, photo)) = confirm {
             self.db(|t| {
                 let creds = t.credentials().map_err(store)?;
@@ -702,68 +740,83 @@ impl Client {
     // Called with the send lock held. Re-read the phase and the pending
     // request under the same lock as the receiver before discarding either.
     fn disconnect_locked(&self, action: Disconnect, refused: Option<&[u8]>) -> Result<()> {
-        self.with_selection(|t, tokens| {
-            let phase = t.phase().map_err(store)?;
-            if let Some(packet) = refused
-                && (!matches!(phase, Phase::Joining { .. })
-                    || t.pending_confirmation().map_err(store)?.as_deref() != Some(packet))
-            {
-                return Err(REJECTED);
+        self.with_selection(|t, tokens| self.disconnect_local(t, tokens, action, refused))
+    }
+
+    fn disconnect_local(
+        &self,
+        t: &mut Thread,
+        tokens: &mut HistoryTokens,
+        action: Disconnect,
+        refused: Option<&[u8]>,
+    ) -> Result<()> {
+        let phase = t.phase().map_err(store)?;
+        if let Some(packet) = refused
+            && (!matches!(phase, Phase::Joining { .. })
+                || t.pending_confirmation().map_err(store)?.as_deref() != Some(packet))
+        {
+            return Err(REJECTED);
+        }
+        // A poll can be waiting on SUB. Only lock the cache, before
+        // committing, so a failed cache lock cannot hide a local success.
+        let mut slot = self.inbox.lock().map_err(|_| REOPEN)?;
+        self.live()?;
+        let result = match (action, phase) {
+            (Disconnect::BlockContact, Phase::Blocked { .. })
+            | (
+                Disconnect::CancelInvitation,
+                Phase::Cancelled {
+                    contact_deleted: false,
+                    ..
+                },
+            ) => return Ok(()),
+            (Disconnect::BlockContact, Phase::Active { .. }) => {
+                let saved = Credentials::deletion(t)?;
+                t.block_contact(&saved)
             }
-            // A poll can be waiting on SUB. Only lock the cache, before
-            // committing, so a failed cache lock cannot hide a local success.
-            let mut slot = self.inbox.lock().map_err(|_| REOPEN)?;
-            self.live()?;
-            let result = match (action, phase) {
-                (Disconnect::BlockContact, Phase::Blocked { .. })
-                | (
-                    Disconnect::CancelInvitation,
-                    Phase::Cancelled {
-                        contact_deleted: false,
-                        ..
-                    },
-                ) => return Ok(()),
-                (Disconnect::BlockContact, Phase::Active { .. }) => {
-                    let saved = Credentials::deletion(t)?;
-                    t.block_contact(&saved)
-                }
-                (
-                    Disconnect::CancelInvitation,
-                    Phase::Inviting { .. }
-                    | Phase::Joining { .. }
-                    | Phase::Consent { .. }
-                    | Phase::Invalidated,
-                ) => {
-                    let saved = Credentials::deletion(t)?;
-                    t.cancel_invitation(&saved)
-                }
-                (Disconnect::DeleteContact(token), current) => {
-                    let selected = Confirmation::consume(&mut tokens.contact, token)?;
-                    *tokens = HistoryTokens::default();
-                    let saved = match current {
-                        Phase::Active { .. } => Some(Credentials::deletion(t)?),
-                        Phase::Blocked { pending, .. } => {
-                            if pending {
-                                Deletion::restore(&t.credentials().map_err(store)?)
-                                    .map_err(|_| INVALID)?;
-                            }
-                            None
-                        }
-                        _ => return Err(INVALID),
-                    };
-                    self.live()?;
-                    t.delete_contact(selected, saved.as_ref().map(|value| value.as_slice()))
-                }
-                _ => return Err(REJECTED),
-            };
-            if matches!(result, Ok(()) | Err(Failure::Indeterminate)) {
+            (
+                Disconnect::ExpireInvitation,
+                Phase::Inviting { .. } | Phase::Joining { .. } | Phase::Consent { .. },
+            ) => {
+                let saved = Credentials::deletion(t)?;
+                t.expire_invitation(&saved)
+            }
+            (
+                Disconnect::CancelInvitation,
+                Phase::Inviting { .. }
+                | Phase::Joining { .. }
+                | Phase::Consent { .. }
+                | Phase::Invalidated,
+            ) => {
+                let saved = Credentials::deletion(t)?;
+                t.cancel_invitation(&saved)
+            }
+            (Disconnect::DeleteContact(token), current) => {
+                let selected = Confirmation::consume(&mut tokens.contact, token)?;
                 *tokens = HistoryTokens::default();
-                self.cache_dirty.store(true, Ordering::Release);
-                slot.cancelled = true;
-                slot.cached = None;
+                let saved = match current {
+                    Phase::Active { .. } => Some(Credentials::deletion(t)?),
+                    Phase::Blocked { pending, .. } => {
+                        if pending {
+                            Deletion::restore(&t.credentials().map_err(store)?)
+                                .map_err(|_| INVALID)?;
+                        }
+                        None
+                    }
+                    _ => return Err(INVALID),
+                };
+                self.live()?;
+                t.delete_contact(selected, saved.as_ref().map(|value| value.as_slice()))
             }
-            result.map_err(store)
-        })
+            _ => return Err(REJECTED),
+        };
+        if matches!(result, Ok(()) | Err(Failure::Indeterminate)) {
+            *tokens = HistoryTokens::default();
+            self.cache_dirty.store(true, Ordering::Release);
+            slot.cancelled = true;
+            slot.cached = None;
+        }
+        result.map_err(store)
     }
 
     fn forget_contact(&self) -> Result<()> {
@@ -808,10 +861,10 @@ impl Client {
             i
         } else {
             let data = self.db(|t| {
-                if matches!(
-                    t.phase().map_err(store)?,
-                    Phase::Cancelled { .. } | Phase::Blocked { .. }
-                ) {
+                let (phase, _, _, _, expires_at) = t.snapshot_profile().map_err(store)?;
+                if invitation_expired(expires_at)
+                    || matches!(phase, Phase::Cancelled { .. } | Phase::Blocked { .. })
+                {
                     return Err(REJECTED);
                 }
                 Credentials::load(t)
@@ -868,8 +921,20 @@ impl Client {
     }
     fn snapshot(&self) -> Result<Vec<u8>> {
         self.with_selection(|t, slot| {
-            let (phase, confirmation_pending, image, profile_private) =
-                t.snapshot_profile().map_err(store)?;
+            let mut state = t.snapshot_profile().map_err(store)?;
+            // Never interrupt an in-flight SEND to retire an invitation.
+            // A correlated OK, even late, disarms the joiner's deadline.
+            if !matches!(state.0, Phase::Cancelled { .. }) && invitation_expired(state.4) {
+                match self.send.try_lock() {
+                    Ok(_sender) => {
+                        self.disconnect_local(t, slot, Disconnect::ExpireInvitation, None)?;
+                        state = t.snapshot_profile().map_err(store)?;
+                    }
+                    Err(std::sync::TryLockError::WouldBlock) => return Err(FULL),
+                    Err(std::sync::TryLockError::Poisoned(_)) => return Err(REOPEN),
+                }
+            }
+            let (phase, confirmation_pending, image, profile_private, expires_at) = state;
             let contact_deleted = matches!(
                 phase,
                 Phase::Cancelled {
@@ -972,6 +1037,13 @@ impl Client {
             });
             if let Some(pending) = revocation_pending {
                 view["revocation_pending"] = pending.into();
+            }
+            if let Some(end) = expires_at {
+                if phase == "invalidated" {
+                    view["invite_expired"] = true.into();
+                } else {
+                    view["invite_expires_at"] = end.into();
+                }
             }
             if !name_changes.is_empty() {
                 view["name_changes"] = name_changes.into();
