@@ -70,8 +70,8 @@ Enviar os pedidos UTF-8 abaixo em `xau_v3_call`. Os comandos devolvem 0 em caso 
 | Sessão | Pedido de exemplo | Resultado |
 |---|---|---|
 | Catálogo | `{"op":"group_init"}` | 0 só na criação explícita da pasta nova. Nunca recriar se a leitura de um catálogo existente falhar. |
-| Catálogo | `{"op":"group_create","id":"G","name":"Sala"}` | 0 após guardar o grupo com o proprietário. |
-| Catálogo | `{"op":"group_list"}` | `{"groups":[{"id":"G","name":"Sala","role":"owner","phase":"ready","member_count":1,"can_post":false,"can_invite":true}]}` |
+| Catálogo | `{"op":"group_create","id":"G","name":"Sala","owner_name":"Ana"}` | 0 após guardar o grupo. O campo opcional `owner_name` autoriza partilhar o nome do criador nesta adesão. |
+| Catálogo | `{"op":"group_list"}` | `{"groups":[{"id":"G","name":"Sala","role":"owner","phase":"ready","member_count":1,"can_post":false,"can_invite":true,"pending_count":0,"unread_count":0,"last_text":null,"last_ms":null,"last_name":null,"last_outgoing":null}]}` |
 | Catálogo | `{"op":"group_invite","id":"G","contact":123,"role":"member"}` | 0 após guardar o convite na fila da conversa direta. Continuar o envio normal com `flush` no contacto. |
 | Contacto | `{"op":"group_invitations"}` | `{"invitations":[{"token":"T","available":true,"approved":false,"name":"Sala","role":"member"}]}` |
 | Contacto | `{"op":"group_decline","token":"T"}` | 0 após descartar o pedido localmente antes de qualquer aprovação. |
@@ -92,11 +92,22 @@ Continuar o envio e a receção no catálogo enquanto o perfil estiver desbloque
 | `{"op":"group_flush","id":"G"}` | 1 se enviou um pacote confirmado pelo servidor do destinatário. 0 se não havia nada a fazer. O primeiro perfil e o texto são eventos distintos. |
 | `{"op":"group_poll","id":"G"}` | 0 após um bloco, incluindo uma resposta sem novas mensagens. Uma segunda espera no mesmo grupo devolve -3. |
 | `{"op":"group_post","id":"G","text":"Olá","name":"Ana"}` | 0 após guardar o texto e a escolha do perfil localmente. O campo opcional `image` recebe a imagem explicitamente selecionada para esta adesão. Omitir ou passar nulo para publicar sem fotografia. |
-| `{"op":"group_snapshot","id":"G"}` | Os campos de um registo de `group_list` e `rows`. Exemplo de uma linha em fila, `{"id":"L","author":"A","outgoing":true,"text":"Olá","name":"Ana","state":"queued","created_ms":1000,"broker_ms":null,"edited":false,"deleted":false}`. |
+| `{"op":"group_snapshot","id":"G"}` | Os campos de um registo de `group_list`, `members` e `rows`. Exemplo de uma linha em fila, `{"id":"L","author":"A","outgoing":true,"text":"Olá","name":"Ana","state":"queued","created_ms":1000,"broker_ms":null,"edited":false,"deleted":false}`. |
+| `{"op":"group_mark_read","id":"G","through":"L"}` | 0 após marcar como lidas as mensagens recebidas até à linha visível `L` deste grupo. Uma linha desconhecida devolve -10. |
 
 O nome pode estar ausente. As referências de autor e linha são opacas e locais ao grupo. Uma linha marcada devolve o texto vazio. O campo `state` de uma mensagem própria pode ser `queued`, `sending`, `accepted`, `uncertain` ou `cancelled`. A aceitação pelo servidor não comprova leitura. Nas mensagens recebidas é nulo. Os tempos locais e do servidor estão em milissegundos desde a época Unix.
 
 A [ponte](src/direct/groups/messaging.rs) permite enviar em grupos de dois ou três membros com ligações híbridas verificadas. A receção revê a identidade e grava o pacote antes do ACK, sem manter o ficheiro aberto durante a espera. O [cenário `exercise_group_abi`](../../lab/mobile/test_direct.py) usa duas sessões da ABI pública com SOCKS e operadores SMP simulados em loopback. Verifica a adesão com os contactos já fechados, envio durante SUB, perda de rota, reabertura, nova entrega após perda de ACK e os nomes e textos nos dois sentidos. A prova de rede Tor com o protocolo de grupos e a integração iOS são verificações separadas.
+
+### Informação do grupo e não lidas
+
+Cada elemento de `members` tem a forma `{"id":"A","name":"Ana","role":"owner","phase":"local","is_me":true,"is_creator":true}`. O [motor](src/direct/groups/info.rs) usa em `id` a mesma referência opaca de `rows[].author`, limitada ao grupo. O nome só aparece quando o perfil dessa adesão o fornece e pode ser nulo durante o convite. O papel atual é independente de quem criou o grupo. As fases de membro são `local`, `offering`, `joining`, `confirming`, `announced`, `connected`, `rejected`, `recovery`, `closed`, `left` e `removed`. A contagem `pending_count` inclui as ligações conhecidas em preparação, inclusive quando outra ligação já permite a fase de grupo `connected`.
+
+Ao fornecer `owner_name`, o criador autoriza o envio automático do seu nome de apresentação em `x.info` após cada confirmação de adesão compatível. A autorização acompanha o grupo e usa o nome atualizado quando o criador o altera numa publicação. Este envio omite sempre fotografia, nome completo e alcunhas. Omitir o campo mantém a criação anterior sem envio automático. O convidado recebe o nome após confirmar a ligação, sem esperar por um texto do criador.
+
+O [resumo](src/chat/group/durable/overview.rs) apresenta até 240 caracteres da última mensagem visível, excluindo as apagadas. `last_ms` vem do relógio de composição ou do servidor que entregou a mensagem. A ausência de mensagem deixa nulos os quatro campos `last_*`. As leituras do catálogo e do histórico preservam `unread_count`. Chamar `group_mark_read` com a referência da última linha que o utilizador chegou a ver. O marcador local só avança. Mensagens posteriores continuam por ler. Esta operação não envia recibos. Em ficheiros anteriores, as mensagens recebidas visíveis começam por contar como não lidas.
+
+O [formato XGRA](src/chat/group/durable/format.rs) guarda o marcador e a autorização do criador no mesmo ficheiro cifrado da adesão. O [teste `exercise_three_members`](../../lab/mobile/test_direct.py) cobre o nome do criador antes da primeira mensagem, o convite com o grupo já ligado, a associação de autores e membros, uma referência de outro grupo, reabertura e uma leitura tardia.
 
 ### Adicionar o terceiro participante
 

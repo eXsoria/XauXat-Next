@@ -507,7 +507,10 @@ impl State {
             .ok_or(Failure::Stale)?;
         match sealed.kind {
             Kind::Join => {}
-            Kind::Confirm => self.session.connected_peer(to)?,
+            Kind::Confirm => {
+                self.session.connected_peer(to)?;
+                self.share_join_name(to)?;
+            }
             Kind::Message(id, token) => self.outbox.accepted_packet(to, id, token)?,
         }
         Ok(())

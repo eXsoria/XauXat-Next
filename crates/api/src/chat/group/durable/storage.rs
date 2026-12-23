@@ -146,11 +146,20 @@ impl Thread {
         members: impl IntoIterator<Item = (MemberId, &'a [u8])>,
         publication: Option<super::Publication>,
     ) -> Result<Self> {
-        let local = roster.local_id();
         let mut state = State::new(roster);
         state.publication = publication;
         state.session.profiles =
             super::Profiles::enrollment(&state.session.roster, group, members)?;
+        Self::commit_enrollment(path, scope, cipher, state)
+    }
+
+    pub(super) fn commit_enrollment(
+        path: &Path,
+        scope: Scope,
+        cipher: HistoryCipher,
+        state: State,
+    ) -> Result<Self> {
+        let local = state.session.roster.local_id();
         let saved = state.save()?;
         State::read(&saved, local)?;
         Self::open(path, scope, cipher, local, Some(saved))

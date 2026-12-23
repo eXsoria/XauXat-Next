@@ -1740,6 +1740,11 @@ def exercise_three_members(a, b, network):
                 assert state(owner)["can_post"] and state(first)["can_post"]
                 assert not state(owner)["can_invite"]
                 assert state(owner)["rows"][0]["state"] == "accepted"
+                summary, = owner.call("group_list")["groups"]
+                assert summary["phase"] == "connected" and summary["pending_count"] == 1
+                assert "members" not in summary
+                pending, = [m for m in state(owner)["members"] if m["phase"] == "offering"]
+                assert pending["name"] is None and not pending["is_me"] and not pending["is_creator"]
             from_contact.call("flush", expect=1)
             to_contact.receive()
             to_contact.call("flush", expect=1)
@@ -1752,8 +1757,13 @@ def exercise_three_members(a, b, network):
             ids[guest] = guest.call("group_list")["groups"][0]["id"]
             send(guest)
             receive(owner)
-            send(owner)
-            receive(guest)
+            send(owner, 2)  # Confirmation and the explicitly authorized creator name.
+            receive(guest, 2)
+            snapshot = state(guest)
+            creator, = [m for m in snapshot["members"] if m["is_creator"]]
+            assert creator["name"] == "Ana" and creator["role"] == "owner" and not creator["is_me"]
+            assert creator["phase"] == "connected" and not snapshot["rows"]
+            assert snapshot["unread_count"] == 0 and snapshot["last_text"] is None
             send(guest)  # Only the name approved for this membership.
             receive(owner)
 
@@ -1767,13 +1777,18 @@ def exercise_three_members(a, b, network):
             for direct in contacts:
                 attach(direct, principal)
         ids = {owner: random_id()}
-        owner.call("group_create", name="Três", id=ids[owner], expect=0)
+        owner.call("group_create", name="Três", id=ids[owner], owner_name="Ana", expect=0)
+        reopen(owner)
         invite(a, b, first, "Bruno")
         assert state(owner)["can_invite"] and not state(first)["can_invite"]
         owner.call("group_invite", contact=a.handle, id=ids[owner], role="member", expect=-10)
         owner.call("group_post", id=ids[owner], name="Ana", text="antes", expect=0)
         send(owner, 2)
         receive(first, 2)
+        saved = state(first)
+        assert saved["unread_count"] == 1 and saved["last_text"] == "antes"
+        assert saved["last_name"] == "Ana" and saved["last_outgoing"] is False
+        assert saved["last_ms"] == saved["rows"][0]["broker_ms"]
         reopen(owner)
         invite(ac, c, second, "Carla")
         assert not state(second)["can_post"] and not state(owner)["can_invite"]
@@ -1801,6 +1816,12 @@ def exercise_three_members(a, b, network):
             reopen(root)
             snapshot = state(root)
             assert snapshot["member_count"] == 3 and snapshot["can_post"] and not snapshot["can_invite"]
+            assert snapshot["pending_count"] == 0
+            assert {m["name"] for m in snapshot["members"]} == {"Ana", "Bruno", "Carla"}
+            me, = [m for m in snapshot["members"] if m["is_me"]]
+            assert me["phase"] == "local" and me["is_creator"] == (root is owner)
+            assert all(set(m) == {"id", "name", "role", "phase", "is_me", "is_creator"}
+                       for m in snapshot["members"])
             assert [r["text"] for r in snapshot["rows"]] == ([] if root is second else ["antes"])
         owner.close()
         for sender, receiver, name in ((first, second, "Bruno"), (second, first, "Carla")):
@@ -1824,6 +1845,22 @@ def exercise_three_members(a, b, network):
             assert {row["name"] for row in rows} == {"Ana", "Bruno", "Carla"}
             assert all(row["text"] == row["name"] + " aqui" for row in rows)
             assert [row["state"] for row in rows if row["outgoing"]] == ["accepted"]
+            assert {r["author"] for r in rows} == {m["id"] for m in state(root)["members"]}
+        # A stale view must not clear messages that arrived while it was open.
+        newest = state(first)["rows"][-1]["id"]
+        oldest = saved["rows"][0]["id"]
+        assert state(first)["unread_count"] == 3
+        first.call("group_mark_read", id=ids[first], through=state(owner)["rows"][-1]["id"], expect=-10)
+        first.call("group_mark_read", id=ids[first], through=oldest, expect=0)
+        reopen(first)
+        assert first.call("group_list")["groups"][0]["unread_count"] == 2
+        first.call("group_mark_read", id=ids[first], through=newest, expect=0)
+        first.call("group_mark_read", id=ids[first], through=oldest, expect=0)
+        reopen(first)
+        assert state(first)["unread_count"] == 0 and state(owner)["unread_count"] == 2
+        assert state(owner)["last_outgoing"] and state(owner)["last_ms"] == state(owner)["rows"][-1]["created_ms"]
+        send(first, 0)
+        print("OK ABI group members, early creator name, live pending count and durable local read cursor")
         print("OK ABI three-member mesh, cold introductions, original audience and direct guest exchange with host offline")
 
 
