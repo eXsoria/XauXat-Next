@@ -4,6 +4,10 @@ import XCTest
 
 final class GroupAttachmentTests: XCTestCase {
     func testRoomFileCommandsAndRestrictedSnapshot() throws {
+        XCTAssertTrue(GroupResponse.Room.Phase.ready.canReadFiles)
+        XCTAssertTrue(GroupResponse.Room.Phase.offering.canReadFiles)
+        XCTAssertFalse(GroupResponse.Room.Phase.leaving.canReadFiles)
+        XCTAssertFalse(GroupResponse.Room.Phase.deleted.canReadFiles)
         let group = XauCatalogueQueue.group("room")
         let vault = XauCatalogueQueue.vault("room")
         let transfer = UUID()

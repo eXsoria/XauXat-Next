@@ -8,6 +8,8 @@ final class XauCatalogueFiles {
     private let lane = PairedLane("catalogue.files")
     private var active: (room: XauCatalogueQueue, permit: ProfilePermit)?
 
+    func isActive(in room: XauCatalogueQueue) -> Bool { active?.room == room }
+
     private func start(_ room: XauCatalogueQueue) throws -> ProfilePermit {
         guard active == nil, !Task.isCancelled else { throw PairedFailure.closed }
         let permit = ProfilePermit()

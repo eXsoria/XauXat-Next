@@ -2,28 +2,52 @@ import SwiftUI
 
 @MainActor
 struct XauMultipleAttachments: View {
-    @ObservedObject private var chat: PairedConversation
-    private let selection: XauAttachmentSelection
+    @ObservedObject var chat: PairedConversation
+    let selection: XauAttachmentSelection
+    let recipient: String
+    let files: [XauPickedAttachment]
+    @Binding var task: Task<Void, Never>?
+
+    var body: some View {
+        XauAttachmentBatch(recipient: recipient, files: files, task: $task, transfers: chat.transfers,
+                           supportsSingle: true, current: {
+            chat.bookmark === selection.bookmark &&
+            chat.messages(for: selection.route)?.phase == .active && chat.canAttach &&
+            chat.replySession == nil && selection.reply == nil
+        }) { file, caption in
+            try await chat.upload(file, caption: caption, for: selection.route,
+                                  in: selection.bookmark, replyingTo: nil)
+        }
+    }
+}
+
+@MainActor
+struct XauAttachmentBatch: View {
     private let recipient: String
+    private let transfers: XauFileTransfers
+    private let supportsSingle: Bool
+    private let current: () -> Bool
+    private let upload: (XauPickedAttachment, String) async throws -> Void
     @Binding private var task: Task<Void, Never>?
     @State private var queue: XauAttachmentQueue
     @State private var problem: String?
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scene
 
-    init(chat: PairedConversation, selection: XauAttachmentSelection, recipient: String,
-         files: [XauPickedAttachment], task: Binding<Task<Void, Never>?>) {
-        self.chat = chat
-        self.selection = selection
+    init(recipient: String, files: [XauPickedAttachment], task: Binding<Task<Void, Never>?>,
+         transfers: XauFileTransfers, supportsSingle: Bool, current: @escaping () -> Bool,
+         upload: @escaping (XauPickedAttachment, String) async throws -> Void) {
         self.recipient = recipient
+        self.transfers = transfers
+        self.supportsSingle = supportsSingle
+        self.current = current
+        self.upload = upload
         _task = task
         _queue = State(initialValue: XauAttachmentQueue(files))
     }
 
     private var canSend: Bool {
-        scene == .active && chat.bookmark === selection.bookmark &&
-        chat.messages(for: selection.route)?.phase == .active && chat.canAttach &&
-        chat.replySession == nil && selection.reply == nil
+        scene == .active && current()
     }
 
     private var invalid: Int? {
@@ -37,7 +61,7 @@ struct XauMultipleAttachments: View {
             VStack(spacing: 16) {
                 Text("Enviar a \(recipient)").font(.headline)
                 if let current = queue.current, let index = queue.pending.firstIndex(where: { $0.id == current.id }) {
-                    strip(current)
+                    if queue.total > 1 { strip(current) }
                     HStack {
                         Text("Anexo \(queue.committed + index + 1) de \(queue.total)").font(.subheadline)
                         Spacer()
@@ -138,7 +162,7 @@ struct XauMultipleAttachments: View {
                 }
                 if queue.phase == .sending {
                     Text("A enviar \(queue.committed + 1) de \(queue.total)…").font(.subheadline)
-                    XauTransferStatus(transfers: chat.transfers, pending: "A preparar…", showsCancel: false)
+                    XauTransferStatus(transfers: transfers, pending: "A preparar…", showsCancel: false)
                 } else {
                     XauMetadataWarning(hasVideo: queue.pending.contains { $0.file.kind == "video" },
                                        hasDocument: queue.pending.contains { $0.file.kind == "file" })
@@ -149,7 +173,7 @@ struct XauMultipleAttachments: View {
                     if let invalid {
                         Text("Revê o anexo \(queue.committed + invalid + 1) e a respetiva legenda.").font(.footnote)
                     }
-                    if queue.pending.contains(where: { $0.file.kind == "image" }) {
+                    if supportsSingle, queue.pending.contains(where: { $0.file.kind == "image" }) {
                         Text("Para enviar uma fotografia de abertura única, escolhe só essa fotografia.")
                             .font(.footnote).foregroundStyle(.secondary)
                     }
@@ -170,8 +194,7 @@ struct XauMultipleAttachments: View {
                 while let item = queue.pending.first {
                     try Task.checkCancellation()
                     guard canSend else { throw PairedFailure.closed }
-                    try await chat.upload(item.file, caption: item.caption, for: selection.route,
-                                          in: selection.bookmark, replyingTo: nil)
+                    try await upload(item.file, item.caption)
                     // This is a local commit. The user may have tapped Stop while
                     // the engine was sealing it. Never offer this item again.
                     guard queue.acknowledge(item.id) else { throw PairedFailure.uncertain }

@@ -606,7 +606,7 @@ final class XauGroups: ObservableObject {
 
     func acceptsFiles(_ route: GroupPrivacy.Route, session: UUID) -> Bool {
         foreground && !failed && filesEnabled && selectionTicket == session && selected == route.room &&
-        authorized(route) && room(route.room)?.departing == false
+        authorized(route) && room(route.room)?.phase.canReadFiles == true
     }
 
     func upload(_ file: XauPickedAttachment, caption: String, to route: GroupPrivacy.Route,
@@ -636,12 +636,13 @@ final class XauGroups: ObservableObject {
 
     func download(_ target: GroupResponse.MessageTarget) async throws -> Data {
         guard !busy, filesEnabled, let engine = catalogue, let row = message(target),
-              room(target.room)?.departing == false, row.file?.available == true else {
+              room(target.room)?.phase.canReadFiles == true, row.file?.available == true else {
             throw PairedFailure.refused
         }
         let permit = messagePermit
         let data = try await files.receive(row, in: .group(target.room), engine: engine) { try permit.check() }
-        guard catalogue === engine, message(target)?.file?.available == true else { throw PairedFailure.closed }
+        guard catalogue === engine, room(target.room)?.phase.canReadFiles == true,
+              message(target)?.file?.available == true else { throw PairedFailure.closed }
         return data
     }
 

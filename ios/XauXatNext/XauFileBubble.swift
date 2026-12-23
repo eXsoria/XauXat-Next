@@ -59,6 +59,38 @@ struct XauFileBubble: View {
     let id: XauHistory.Message.RowID
     @Environment(\.messageActions) private var actions
 
+    var body: some View {
+        XauFileButton(file: file, outgoing: id.outgoing, canOpen: canOpen) { actions?.openAttachment?(id) }
+            .disabled(actions?.openAttachment == nil)
+    }
+
+    private var canOpen: Bool {
+        if file.codeKind != nil { return file.ready && !file.cancelled && (file.open_count ?? 0) == 0 }
+        return file.canPresent(id)
+    }
+}
+
+struct XauRoomFileBubble: View {
+    let row: GroupResponse.Row
+    let enabled: Bool
+    let open: () -> Void
+
+    var body: some View {
+        if enabled, let file = row.file {
+            XauFileButton(file: file, outgoing: row.outgoing, canOpen: file.available, open: open)
+            if !row.text.isEmpty, row.text != file.name { Text(verbatim: row.text) }
+        } else {
+            Label("Anexo indisponível", systemImage: "doc").foregroundStyle(.secondary)
+        }
+    }
+}
+
+private struct XauFileButton: View {
+    let file: ConversationAttachment
+    let outgoing: Bool
+    let canOpen: Bool
+    let open: () -> Void
+
     private var detail: String {
         if file.cancelled { return "Transferência cancelada" }
         if file.codeKind != nil {
@@ -70,8 +102,8 @@ struct XauFileBubble: View {
         if file.open_count == 1 { return file.single == .listenOnce ? "Ouvida" : "Vista" }
         if !file.ready { return "A receber informação do ficheiro…" }
         if file.restricted {
-            if id.outgoing { return "Enviada" }
-            return file.canPresent(id) ? "Toca para abrir" : "Indisponível"
+            if outgoing { return "Enviada" }
+            return canOpen ? "Toca para abrir" : "Indisponível"
         }
         if let seconds = file.duration { return xauVoiceTime(seconds) + " · " + xauFileSize(file.size) }
         return xauFileSize(file.size)
@@ -89,7 +121,7 @@ struct XauFileBubble: View {
     }
 
     var body: some View {
-        Button { actions?.openAttachment?(id) } label: {
+        Button(action: open) {
             VStack(alignment: .leading, spacing: 6) {
                 if (file.kind == "image" || file.kind == "video"), !file.cancelled, !file.restricted,
                    let data = ConversationAttachment.previewBytes(file.preview) {
@@ -111,12 +143,7 @@ struct XauFileBubble: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .disabled(!canOpen || actions?.openAttachment == nil)
+        .disabled(!canOpen)
         .accessibilityIdentifier("message.attachment")
-    }
-
-    private var canOpen: Bool {
-        if file.codeKind != nil { return file.ready && !file.cancelled && (file.open_count ?? 0) == 0 }
-        return file.canPresent(id)
     }
 }

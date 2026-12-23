@@ -33,6 +33,15 @@ extension GroupResponse.Row {
     }
 }
 
+extension GroupResponse.Room.Phase {
+    var canReadFiles: Bool {
+        switch self {
+        case .connected, .ready, .offering: return true
+        default: return false
+        }
+    }
+}
+
 extension XauCatalogueQueue {
     struct Upload: Encodable, Sendable {
         let op: String

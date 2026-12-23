@@ -263,7 +263,7 @@ func attachmentIssue(_ error: Error, sending: Bool) -> String {
     }
 }
 
-private struct XauReceivedFile: View {
+struct XauReceivedFile: View {
     let file: ConversationAttachment
     let transfers: XauFileTransfers
     let fetch: () async throws -> Data

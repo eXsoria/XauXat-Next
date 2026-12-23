@@ -26,6 +26,7 @@ struct XauConversationComposer: View {
     var pickAttachment: (([XauPickedAttachment]) -> Void)? = nil
     var sendVoice: ((XauPickedAttachment) async throws -> Void)? = nil
     var protectVoice: ((XauPickedAttachment) -> Bool)? = nil
+    var supportsListenOnce = true
     @Environment(\.colorScheme) private var scheme
     @Environment(\.scenePhase) private var scene
     @StateObject private var voice = XauVoiceCapture()
@@ -126,7 +127,7 @@ struct XauConversationComposer: View {
                             guard canRecord, scene == .active else { return }
                             focus.wrappedValue = false
                             voiceReply = replySession
-                            if voiceReply != nil { voice.listenOnce = false }
+                            if !supportsListenOnce || voiceReply != nil { voice.listenOnce = false }
                             voice.begin(locked: locked)
                         },
                         move: { voice.move(x: $0, y: $1) }, release: voice.release,
@@ -211,7 +212,7 @@ struct XauConversationComposer: View {
         if voice.gesture.active {
             VoiceRecordingStatus(interaction: voice.gesture, time: voice.elapsed, levels: voice.levels,
                                  color: champagne, deleteRecording: voice.discard,
-                                 listenOnce: voiceReply == nil ? $voice.listenOnce : nil)
+                                 listenOnce: supportsListenOnce && voiceReply == nil ? $voice.listenOnce : nil)
                 .padding(.leading, 14).padding(.trailing, 64)
         } else if voice.hasRecording {
             HStack(spacing: 2) {
@@ -229,7 +230,7 @@ struct XauConversationComposer: View {
                         Text("Efeito indisponível").font(.caption).frame(maxWidth: .infinity)
                     }
                     effectsButton
-                    if voiceReply == nil {
+                    if supportsListenOnce && voiceReply == nil {
                         XauListenOnceButton(enabled: $voice.listenOnce).disabled(voice.processing)
                     }
                     if !voice.processing && voice.elapsed + 0.3 < XauVoiceCapture.maximum {
