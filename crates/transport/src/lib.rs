@@ -6,6 +6,8 @@
 pub mod block_cipher;
 #[cfg(feature = "smp-tls")]
 pub mod driver;
+#[cfg(feature = "smp-tls")]
+pub mod ntf;
 pub mod recovery;
 pub mod smp;
 mod socks;
