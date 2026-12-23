@@ -8,6 +8,7 @@ mod addresses;
 mod attachments;
 mod batch;
 mod classic;
+mod support;
 
 struct Root(Folder);
 

@@ -18,6 +18,7 @@ mod reactions;
 mod replies;
 mod reports;
 mod storage;
+mod support;
 
 use super::{
     Change, Denied, Error, EventId, Group, MAX_SEEN, MemberId, Profile, Profiles, Received, Role,
@@ -59,6 +60,8 @@ use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 use storage::Scratch;
 pub use storage::Thread;
+#[cfg(feature = "direct")]
+pub(crate) use support::Selection as SupportSelection;
 use xauxat_domain::{
     group::{MAX_MEMBERS, MAX_MESH_MEMBERS},
     invitation::KnownRouter,
@@ -84,7 +87,8 @@ pub(crate) const STATE_BYTES: usize = CORE_BYTES
     + format::LOCAL_BYTES
     + reactions::EXTRA
     + batch::EXTRA
-    + reports::EXTRA;
+    + reports::EXTRA
+    + support::EXTRA;
 const MAX_ACTIONS: usize = 8;
 type Secret = Zeroizing<Vec<u8>>;
 
@@ -285,6 +289,7 @@ struct State {
     publishing_invite: Option<MemberId>,
     rows: Vec<Record>,
     reports: Vec<reports::Entry>,
+    support: Vec<support::Entry>,
     reactions: reactions::Reactions,
     outbox: Outbox,
     publication: Option<Publication>,
@@ -307,6 +312,7 @@ impl State {
             publishing_invite: None,
             rows: Vec::new(),
             reports: Vec::new(),
+            support: Vec::new(),
             reactions: reactions::Reactions::default(),
             outbox: Outbox::default(),
             publication: None,
@@ -334,6 +340,11 @@ impl State {
         let json = Body::Message.decode(bytes).map_err(Error::from)?;
         if let Some(report) = wire::report::decode(&json)? {
             let result = self.receive_report(source, report, broker_ms)?;
+            self.discard_unreachable();
+            return Ok(result);
+        }
+        if let Some(message) = wire::support::decode(&json)? {
+            let result = self.receive_support(source, message, broker_ms)?;
             self.discard_unreachable();
             return Ok(result);
         }
