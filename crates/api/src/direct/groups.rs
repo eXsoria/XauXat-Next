@@ -7,6 +7,7 @@ pub(super) mod info;
 mod invites;
 mod messaging;
 mod posts;
+mod reports;
 pub(super) use messaging::Inboxes;
 pub(super) use posts::now_ms;
 
@@ -146,6 +147,18 @@ enum Request {
     },
     #[serde(rename = "group_mark_read", alias = "vault_mark_read")]
     MarkRead { id: String, through: String },
+    #[serde(rename = "group_report")]
+    Report {
+        id: String,
+        row: String,
+        expected: String,
+        reason: String,
+        comment: String,
+    },
+    #[serde(rename = "group_reports")]
+    Reports { id: String },
+    #[serde(rename = "group_archive_report")]
+    ArchiveReport { id: String, report: String },
     #[serde(rename = "group_message")]
     Message {
         id: String,
@@ -512,6 +525,33 @@ impl Client {
             Request::MarkRead { id, through } => {
                 let mut thread = index.get(identifier(&id)?)?.open(self)?;
                 info::mark_read(&mut thread, &id, &through)?;
+            }
+            Request::Report {
+                id,
+                row,
+                expected,
+                reason,
+                comment,
+            } => {
+                let mut thread = index.get(identifier(&id)?)?.open(self)?;
+                let target = posts::selected(&mut thread, &id, &row, &expected)?;
+                thread
+                    .report(
+                        (target.author, target.id),
+                        &expected,
+                        &reason,
+                        &comment,
+                        now_ms()?,
+                    )
+                    .map_err(failure)?;
+            }
+            Request::Reports { id } => {
+                let mut thread = index.get(identifier(&id)?)?.open(self)?;
+                return Ok((0, Some(reports::list(&mut thread, &id)?)));
+            }
+            Request::ArchiveReport { id, report } => {
+                let mut thread = index.get(identifier(&id)?)?.open(self)?;
+                reports::archive(&mut thread, &id, &report)?;
             }
             Request::React {
                 id,

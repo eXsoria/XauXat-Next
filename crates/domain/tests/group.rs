@@ -112,6 +112,8 @@ fn an_administrator_can_set_the_invitation_role_without_changing_permissions() {
     let permissions = Permissions {
         members_can_send: false,
         reactions: true,
+        reports: true,
+        support: true,
         direct_messages: Some(Role::Author),
         full_delete: None,
     };
