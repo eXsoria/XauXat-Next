@@ -294,8 +294,9 @@ struct XauConversationDetails: View {
     }
 
     @ViewBuilder private var controls: some View {
-        XauContactRoute(chat: chat, bookmark: bookmark) { unavailable = true }
+        XauContactRoute(chat: chat, bookmark: bookmark)
             .id(ObjectIdentifier(bookmark))
+            .disabled(alias.saving)
         Section {
             Button(role: .destructive) { showingReport = true } label: {
                 Label("Denunciar contacto", systemImage: "flag").foregroundColor(palette.danger)
