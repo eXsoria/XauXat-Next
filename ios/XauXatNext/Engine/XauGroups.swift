@@ -355,15 +355,22 @@ final class XauGroups: ObservableObject {
                          chat: chat, contact: contact)
     }
 
-    func post(_ text: String, to id: String, profile: XauProfile) async throws {
+    func post(_ text: String, to id: String, profile: XauProfile,
+              replyingTo reply: GroupResponse.MessageTarget? = nil) async throws {
         guard let account = profile.slotID, let name = profile.name, selected == id, room(id)?.writable == true,
               !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw PairedFailure.invalid }
-        try await change(GroupCommand(op: "group_post", id: id, name: name, text: text), as: account)
+        if let reply {
+            guard reply.room == id, reply.account == account, let live = message(reply) else { throw PairedFailure.refused }
+            try await change(reply.reply(text, as: name, live: live), as: account, replyingTo: reply)
+        } else {
+            try await change(GroupCommand(op: "group_post", id: id, name: name, text: text), as: account)
+        }
     }
 
     private func change(_ request: GroupCommand, as account: UUID, chat: PairedConversation? = nil,
                         contact: PairedEngine? = nil, confirmation: GroupResponse.MemberChange? = nil,
-                        policySelection: GroupResponse.PolicySelection? = nil) async throws {
+                        policySelection: GroupResponse.PolicySelection? = nil,
+                        replyingTo reply: GroupResponse.MessageTarget? = nil) async throws {
         guard owner == account, !busy, foreground else { throw PairedFailure.closed }
         busy = true
         let revision = generation
@@ -377,8 +384,16 @@ final class XauGroups: ObservableObject {
         }
         if let chat, chat.groupContact(for: account) !== contact { throw PairedFailure.refused }
         if contact != nil && !connected { throw PairedFailure.network }
+        if let reply {
+            guard !Task.isCancelled, room(reply.room)?.writable == true,
+                  message(reply)?.replyable == true else { throw PairedFailure.refused }
+        }
+        let permit = reply == nil ? nil : messagePermit
         do {
-            _ = try await local.run { try engine.groupWrite(request, with: contact) }
+            _ = try await local.run {
+                try permit?.check()
+                return try engine.groupWrite(request, with: contact)
+            }
         } catch {
             try? await update(engine)
             throw error
