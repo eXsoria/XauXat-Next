@@ -20,7 +20,9 @@ Em macOS usar a extensão `.dylib`. Em Windows com PowerShell usar `.venv-direct
 
 ## Cobertura e limites
 
-O ensaio `exercise_peer_rename` muda o nome e a fotografia de um contacto e perde a primeira confirmação de receção. Depois de reabrir, o aviso aparece uma única vez. Uma alteração posterior apenas de fotografia mantém o aviso original. O perfil privado do outro cliente mantém-se reservado. A mensagem seguinte recebe o recibo de entrega. Apagar uma linha anterior reajusta a posição do aviso. Bloquear mantém o histórico e limpá-lo conserva o nome e a fotografia atuais.
+O ensaio `exercise_publish_name` muda apenas o nome, nos dois sentidos e sem fotografia. Recusa uma imagem nova, uma edição obsoleta e pedidos com campos de alcunha ou partilha. Repetir a confirmação depois de reabrir cria uma única atualização por sentido. A mensagem seguinte recebe o recibo de entrega.
+
+O ensaio `exercise_peer_rename` muda o nome preservando a fotografia existente e perde a primeira confirmação de receção. Depois de reabrir, o aviso aparece uma única vez. Uma alteração posterior apenas de fotografia mantém o aviso original. O perfil privado do outro cliente mantém-se reservado. A mensagem seguinte recebe o recibo de entrega. Apagar uma linha anterior reajusta a posição do aviso. Bloquear mantém o histórico e limpá-lo conserva o nome e a fotografia atuais.
 
 O ensaio `exercise_unicode_profiles` usa dois nomes de 135 e 200 bytes UTF-8. Verifica a recusa de nomes inválidos antes de criar a fila, a confirmação nos dois sentidos e a reabertura durante o consentimento, com a ligação ativa e depois do bloqueio. Uma atualização da fotografia sobrevive ao reinício e a mensagem seguinte recebe o recibo de entrega. O teste Rust `legacy_unicode_confirmation_and_updates_allow_the_next_text_after_reopen` cobre também os perfis comprimidos e a receção de atualizações com nomes incompatíveis.
 

@@ -810,6 +810,7 @@ impl Client {
             };
             let mut rows = vec![];
             let mut name_changes = vec![];
+            let mut name_confirmation_required = false;
             let mut clear = None;
             let mut delete = None;
             let mut contact = None;
@@ -820,6 +821,7 @@ impl Client {
                 delete = history.delete;
                 contact = Some(history.contact);
                 chat_deleted = history.chat_deleted;
+                name_confirmation_required = history.name_confirmation_required;
                 for event in history.name_changes {
                     name_changes.push(serde_json::json!({
                         "id": STANDARD.encode(event.id.0),
@@ -876,6 +878,9 @@ impl Client {
             }
             if !name_changes.is_empty() {
                 view["name_changes"] = name_changes.into();
+            }
+            if name_confirmation_required {
+                view["name_confirmation_required"] = true.into();
             }
             if chat_deleted {
                 view["chat_deleted"] = true.into();

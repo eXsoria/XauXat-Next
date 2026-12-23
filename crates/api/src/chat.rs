@@ -308,14 +308,7 @@ pub(crate) fn control(bytes: &[u8]) -> Option<Control> {
             else {
                 return Some(Control::Other);
             };
-            if !profile::valid_direct_name(&p.name)
-                || p.name.chars().any(|c| {
-                    matches!(
-                        c,
-                        '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{2028}' | '\u{2029}'
-                    )
-                })
-            {
+            if !profile::valid_direct_update(&p.name) {
                 return Some(Control::Other);
             }
             return Some(Control::Profile {

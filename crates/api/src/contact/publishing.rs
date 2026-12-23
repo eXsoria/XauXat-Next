@@ -25,6 +25,15 @@ pub(super) enum Publication {
     Photo([u8; 32]),
 }
 
+// Never expose this local comparison value in a snapshot or on the wire.
+pub(super) fn name_digest(name: &str) -> [u8; 32] {
+    Sha256::new()
+        .chain_update(b"xauxat/direct-name/v1/")
+        .chain_update(name.as_bytes())
+        .finalize()
+        .into()
+}
+
 impl<'a> SharedPhoto<'a> {
     pub fn jpeg(data: &'a str) -> Result<Self> {
         if data.len() > MAX_INLINE || !data.starts_with("data:image/jpg;base64,") {
@@ -54,6 +63,10 @@ impl<'a> SharedPhoto<'a> {
             (false, None) => Publication::NoPhoto,
             (false, Some(image)) => Publication::Photo(Sha256::digest(image).into()),
         }
+    }
+
+    pub(super) fn confirmed_name(self, name: &str) -> Option<[u8; 32]> {
+        (!self.private).then(|| name_digest(name))
     }
 
     pub(super) fn body(self, name: &str, update: bool) -> Result<Vec<u8>> {

@@ -606,8 +606,9 @@ def exercise_unicode_profiles(a, b, network):
 
 
 def exercise_peer_rename(a, b, network):
+    first, second = profile_picture(), profile_picture(white=True)
     a.call("invite")
-    b.call("join", link=a.call("snapshot")["link"], name="Bruno")
+    b.call("join", link=a.call("snapshot")["link"], name="Bruno", image=first)
     b.call("flush", expect=1)
     a.receive()
     a.call("confirm", name="Local", sharing="private")
@@ -623,12 +624,19 @@ def exercise_peer_rename(a, b, network):
 
     # Publishing remains opt-in for the photo. Reconciliation alone is
     # not a new authorization to advertise this device's account name.
-    b.call("profile", name="ignored")
+    b.call("profile", name="ignored", image=first)
     b.call("flush", expect=0)
-    first, second = profile_picture(), profile_picture(white=True)
     updated = "新" * 45
-    b.call("profile", name=updated, image=first)
+    b.call("publish_name", expected="Bruno", name=updated, expect=-1)
+    b.call("publish_name", expected="Bruno", name=updated, image=second, expect=-1)
+    b.call("profile", name=updated, image=second, expect=-1)
+    b.call("flush", expect=0)
+    b.call("publish_name", expected="Bruno", name=updated, image=first)
+    b.close()
+    b.open()
+    b.call("publish_name", expected="Bruno", name=updated, image=first)
     b.call("flush", expect=1)
+    b.call("flush", expect=0)
     network.drop_ack = True
     marker = a.receive()
     changed = a.call("snapshot")
@@ -642,6 +650,7 @@ def exercise_peer_rename(a, b, network):
     assert event["from_name"] == "Bruno" and event["to_name"] == updated
     assert event["created_at"] > 0 and event["after_rows"] == 1
     a.call("clear_history", expected=original["clear_token"], expect=-1)
+    a.call("publish_name", expected="Local", name="Local private account")
     a.call("profile", name="Local private account", image=first)
     a.call("flush", expect=0)
     assert b.call("snapshot")["name"] == "Local" and not b.call("snapshot")["image"]
@@ -672,6 +681,57 @@ def exercise_peer_rename(a, b, network):
     assert "name_changes" not in cleared and not cleared["rows"]
     assert cleared["name"] == updated and cleared["image"] == second
     print("OK remote rename, replay, private profile, text delivery, erase, block and history clear")
+
+
+def exercise_publish_name(a, b, network):
+    a.call("invite")
+    b.call("join", link=a.call("snapshot")["link"], name="Bruno")
+    b.call("publish_name", expected="Bruno", name="B", expect=-1)
+    b.call("flush", expect=1)
+    a.receive()
+    a.call("confirm", name="Ana")
+    a.call("publish_name", expected="Ana", name="A", expect=-1)
+    a.call("flush", expect=1)
+    b.receive()
+    for device, peer, before, after in ((a, b, "Ana", "A"), (b, a, "Bruno", "B")):
+        device.close()
+        device.open()
+        state = device.call("snapshot")
+        assert "name_confirmation_required" not in state
+        device.call("profile", name=after)
+        device.call("profile", name=after, image=profile_picture(), expect=-1)
+        device.call("publish_name", expected=before, name=after, image=profile_picture(), expect=-1)
+        device.call("publish_name", expected="wrong", name=after, expect=-1)
+        device.call("publish_name", expected=before, name=before)
+        device.call("publish_name", name=after, expect=-1)
+        device.call("publish_name", expected=before, name=after, alias="private", expect=-1)
+        device.call("publish_name", expected=before, name=after, sharing="standard", expect=-1)
+        assert device.call("snapshot") == state
+        device.call("flush", expect=0)
+        device.call("publish_name", expected=before, name=after)
+        device.close()
+        device.open()
+        device.call("publish_name", expected=before, name=after)
+        device.call("profile", name=after)
+        device.call("flush", expect=1)
+        peer.receive()
+        received = peer.call("snapshot")
+        assert received["name"] == after and not received["image"] and not received["rows"]
+        event, = received["name_changes"]
+        assert event["from_name"] == before and event["to_name"] == after and event["after_rows"] == 0
+        device.call("publish_name", expected=before, name=after)
+        device.call("publish_name", expected=before, name="stale", expect=-1)
+        device.call("profile", name=before, image=profile_picture(), expect=-1)
+        device.call("flush", expect=0)
+        peer.call("flush", expect=0)
+    a.call("enqueue", text="depois do novo nome")
+    a.call("flush", expect=1)
+    b.receive()
+    assert b.rows() == [("depois do novo nome", 0)]
+    b.call("flush", expect=1)
+    a.receive()
+    assert a.rows() == [("depois do novo nome", 6)]
+    print("OK confirmed name-only publication in both directions, idempotent restart and next text")
 
 
 def exercise_clear(a, b, network):
@@ -1234,7 +1294,7 @@ def main():
             dll = load(args.library)
     else:
         dll = load(args.library)
-    for scenario in (exercise, exercise_unicode_profiles, exercise_peer_rename,
+    for scenario in (exercise, exercise_unicode_profiles, exercise_peer_rename, exercise_publish_name,
                      exercise_clear, exercise_delete_chat, exercise_delete_contact,
                      exercise_contact_races, exercise_cancellation, cancel_during_poll):
         run_scenario(dll, scenario)
