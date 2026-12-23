@@ -2,7 +2,7 @@
 //! explicit reveal commits a one-use receipt and returns the plaintext.
 use super::{
     Attach, Client, Deserialize, Failure, INVALID, Kind, MessageId, Mode, Offer, Ordering,
-    REJECTED, REOPEN, Result, Secret, Transfer, ViaTor, fetch, file::PhotoFile, store,
+    Progress, REJECTED, Result, Secret, Transfer, ViaTor, fetch, file::PhotoFile, store,
 };
 use crate::chat::xftp::{PhotoKey, Single};
 
@@ -53,8 +53,15 @@ impl Attach {
 }
 
 impl Client {
-    pub(in crate::direct) fn prepare_attachment(&self, id: MessageId, mode: Mode) -> Result<()> {
-        self.prepare_single(id, mode, &mut ViaTor::new(self))
+    pub(in crate::direct) fn prepare_attachment(
+        &self,
+        id: MessageId,
+        mode: Mode,
+        transfer: Option<String>,
+    ) -> Result<()> {
+        self.transfers.run(transfer, |job| {
+            self.prepare_single(id, mode, &mut ViaTor::new(self, job), job)
+        })
     }
 
     pub(in crate::direct) fn prepare_single(
@@ -62,21 +69,22 @@ impl Client {
         id: MessageId,
         mode: Mode,
         net: &mut impl Transfer,
+        job: &Progress,
     ) -> Result<()> {
-        let _send = self.send.lock().map_err(|_| REOPEN)?;
+        let _send = job.send_lock(&self.send)?;
         let (file, ready) = self.db(|t| {
             let (file, prepared) = t.prepare_file(id, mode).map_err(store)?;
             let ready = prepared && self.cached(false, id, &file)?.is_some();
             Ok((file, ready))
         })?;
         if ready {
-            return Ok(());
+            return job.commit();
         }
         let plan = self.db(|t| {
             t.attachment_plan(id, &file, &self.xftp.known())
                 .map_err(store)
         })?;
-        let (bytes, fetched) = fetch(net, &file, &plan)?;
+        let (bytes, fetched) = fetch(net, &file, &plan, job)?;
         let data = if let Some(photo) = &file.photo {
             PhotoFile::open(&photo.key, &photo.nonce, bytes).map_err(|_| REJECTED)?
         } else {
@@ -90,6 +98,7 @@ impl Client {
             return Err(REJECTED);
         }
         self.db(|t| {
+            job.commit()?;
             t.file_prepared(id, mode, &file, || {
                 self.save_file(false, id, &file.key, &data)
             })

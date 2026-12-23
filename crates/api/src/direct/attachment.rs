@@ -2,6 +2,7 @@
 //! recipient description. File bytes move over the independent XFTP channel.
 mod cache;
 mod network;
+mod progress;
 mod single;
 
 use super::{
@@ -20,6 +21,8 @@ use crate::{
 use base64::Engine;
 use network::ViaTor;
 pub(super) use network::{FileEntry, Operators, Transfer};
+use progress::Progress;
+pub(super) use progress::Transfers;
 use xauxat_transport::xftp::{
     Credential, Recipient, Spec,
     file::{self, Encrypted},
@@ -33,6 +36,13 @@ pub(super) const REQUEST_LIMIT: usize = 131_072 + ENCODED_LIMIT;
 // Playback still requires the platform decoder to verify the tracks.
 fn media_container(bytes: &[u8]) -> bool {
     bytes.len() >= 16 && &bytes[4..8] == b"ftyp"
+}
+
+pub(super) fn read_transfer<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<Option<String>, D::Error> {
+    // Omission is the legacy call. A supplied null must not opt out.
+    String::deserialize(d).map(Some)
 }
 
 #[derive(Deserialize)]
@@ -56,6 +66,8 @@ pub(super) struct Attach {
     #[serde(default, deserialize_with = "single::read_mode")]
     mode: Option<Mode>,
     allow_save: Option<bool>,
+    #[serde(default, deserialize_with = "read_transfer")]
+    transfer: Option<String>,
 }
 
 impl Drop for Attach {
@@ -117,13 +129,20 @@ impl Attach {
 }
 
 impl Client {
-    pub(super) fn attach(&self, request: Attach) -> Result<()> {
-        self.upload(request, &mut ViaTor::new(self))
+    pub(super) fn attach(&self, mut request: Attach) -> Result<()> {
+        self.transfers.run(request.transfer.take(), |job| {
+            self.upload(request, &mut ViaTor::new(self, job), job)
+        })
     }
 
-    pub(super) fn upload(&self, request: Attach, net: &mut impl Transfer) -> Result<()> {
+    pub(super) fn upload(
+        &self,
+        request: Attach,
+        net: &mut impl Transfer,
+        job: &Progress,
+    ) -> Result<()> {
         let (offer, bytes) = request.prepare()?;
-        self.upload_prepared(offer, bytes, net)
+        self.upload_prepared(offer, bytes, net, job)
     }
 
     #[cfg(test)]
@@ -131,23 +150,34 @@ impl Client {
         // Simulate a remote peer with a valid XFTP envelope around invalid media.
         let (offer, mut bytes) = request.prepare()?;
         bytes[4..8].fill(0);
-        self.upload_prepared(offer, bytes, net)
+        self.upload_prepared(offer, bytes, net, &Progress::default())
     }
 
-    fn upload_prepared(&self, offer: Offer, bytes: Secret, net: &mut impl Transfer) -> Result<()> {
+    fn upload_prepared(
+        &self,
+        offer: Offer,
+        bytes: Secret,
+        net: &mut impl Transfer,
+        job: &Progress,
+    ) -> Result<()> {
+        job.check()?;
         let op = self.xftp.choose()?;
         // Serialize against disconnect/revoke, not against incoming chat.
-        let _send = self.send.lock().map_err(|_| REOPEN)?;
+        let _send = job.send_lock(&self.send)?;
         self.db(|t| t.check_upload().map_err(store))?;
         let encrypted = Encrypted::seal(&offer.name, &bytes).map_err(|_| INVALID)?;
+        job.start(encrypted.chunks().len())?;
         let mut reserved = Vec::new();
         let result = (|| {
             let mut chunks = Vec::new();
             for (spec, data) in encrypted.chunks() {
+                job.check()?;
                 let slot = net.reserve(op, spec)?;
                 reserved.push(slot);
+                job.check()?;
                 let slot = reserved.last().ok_or(REJECTED)?;
                 net.put(&op.r, slot, data)?;
+                job.completed()?;
                 let recipient = &slot.recipient;
                 chunks.push(Chunk {
                     size: spec.size,
@@ -171,6 +201,7 @@ impl Client {
                 redirect: None,
             };
             self.db(|t| {
+                job.commit()?;
                 t.enqueue_attachment(&offer, &description, &self.xftp.known(), |key| {
                     self.save_file(true, offer.id, key, &bytes)
                 })
@@ -193,8 +224,11 @@ impl Client {
         sent: bool,
         id: MessageId,
         fits: impl Fn(usize) -> bool,
+        transfer: Option<String>,
     ) -> Result<Secret> {
-        self.download(sent, id, fits, &mut ViaTor::new(self))
+        self.transfers.run(transfer, |job| {
+            self.download(sent, id, fits, &mut ViaTor::new(self, job), job)
+        })
     }
 
     pub(super) fn download(
@@ -203,8 +237,9 @@ impl Client {
         id: MessageId,
         fits: impl Fn(usize) -> bool,
         net: &mut impl Transfer,
+        job: &Progress,
     ) -> Result<Secret> {
-        let _send = self.send.lock().map_err(|_| REOPEN)?;
+        let _send = job.send_lock(&self.send)?;
         let (file, cached) = self.db(|t| {
             let file = t.local_file(sent, id).map_err(store)?;
             if !fits(file.size) {
@@ -214,6 +249,7 @@ impl Client {
             Ok((file, cached))
         })?;
         if let Some(data) = cached {
+            job.commit()?;
             return Ok(data);
         }
         // Never consume the intended recipient's capabilities for our copy.
@@ -224,12 +260,13 @@ impl Client {
             t.attachment_plan(id, &file, &self.xftp.known())
                 .map_err(store)
         })?;
-        let (data, fetched) = fetch(net, &file, &plan)?;
+        let (data, fetched) = fetch(net, &file, &plan, job)?;
         self.db(|t| {
             // Erase, cancellation or history clearing may have happened while
             // receiving. The same active record must still own the cache key.
             t.attachment_plan(id, &file, &self.xftp.known())
                 .map_err(store)?;
+            job.commit()?;
             self.save_file(false, id, &file.key, &data).map_err(store)
         })?;
         // FACK may delete the remote copy. A durable local copy comes first.
@@ -252,11 +289,13 @@ fn fetch<'a>(
     net: &mut impl Transfer,
     file: &LocalFile,
     plan: &'a Plan,
+    job: &Progress,
 ) -> Result<(Secret, Fetched<'a>)> {
     let description = plan.description();
     if description.redirect.is_some() || plan.encrypted_size() > file::MAX_ENCRYPTED as u64 {
         return Err(REJECTED);
     }
+    job.start(description.chunks.len())?;
     let mut encrypted = Zeroizing::new(Vec::with_capacity(plan.encrypted_size() as usize));
     let mut fetched = Vec::new();
     for chunk in &description.chunks {
@@ -267,6 +306,7 @@ fn fetch<'a>(
         let mut last_error = REJECTED;
         let mut received = false;
         for replica in &chunk.replicas {
+            job.check()?;
             let r = &replica.destination;
             let Ok(key) = Credential::restore(r.fingerprint, replica.id, &replica.key_der) else {
                 continue;
@@ -278,6 +318,7 @@ fn fetch<'a>(
                     }
                     encrypted.extend_from_slice(&data);
                     fetched.push((r, key));
+                    job.completed()?;
                     received = true;
                     break;
                 }
@@ -288,6 +329,7 @@ fn fetch<'a>(
             return Err(last_error);
         }
     }
+    job.check()?;
     let data = file::open(
         &file.name,
         file.wire_size,

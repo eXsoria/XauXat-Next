@@ -16,6 +16,7 @@ use zeroize::Zeroizing;
 
 mod client;
 pub mod file;
+pub use crate::tunnel::Cancellation;
 pub use client::Client;
 
 #[cfg(test)]

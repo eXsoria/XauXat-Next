@@ -9,6 +9,43 @@ struct Broker<'a> {
     recipient: &'a Folder,
     corrupt: bool,
     fail_put: bool,
+    cancel: Option<(i64, &'static str, usize)>,
+}
+
+impl Broker<'_> {
+    // Exercise the real control ABI from inside a simulated network
+    // exchange, while the file worker owns the contact's send lock.
+    fn observe(&self) {
+        let Some((handle, transfer, at)) = self.cancel else {
+            return;
+        };
+        let mut bytes = [0; 128];
+        let n = call(
+            handle,
+            json!({"op":"transfer_progress","transfer":transfer}),
+            &mut bytes,
+        );
+        assert!(n > 0);
+        let p: serde_json::Value = serde_json::from_slice(&bytes[..n as usize]).unwrap();
+        assert_eq!(p["total"], 2);
+        if p["completed"] == at {
+            let committing = at == 2;
+            assert_eq!(
+                p["phase"],
+                if committing {
+                    "committing"
+                } else {
+                    "transferring"
+                }
+            );
+            let result = call(
+                handle,
+                json!({"op":"transfer_cancel","transfer":transfer}),
+                &mut [],
+            );
+            assert_eq!(result, i64::from(!committing));
+        }
+    }
 }
 
 fn cache(folder: &Folder) -> Option<PathBuf> {
@@ -63,6 +100,7 @@ fn single_media_requires_an_explicit_durable_one_use_open() {
         recipient: &b,
         corrupt: false,
         fail_put: false,
+        cancel: None,
     };
     let photo = b"\xff\xd8\xffsynthetic\xff\xd9".as_slice();
     let audio = b"\0\0\0\x10ftypM4A \0\0\0\0".as_slice();
@@ -88,7 +126,7 @@ fn single_media_requires_an_explicit_durable_one_use_open() {
         if bad_header {
             sender.upload_bad_header(offer, &mut net).unwrap();
         } else {
-            sender.upload(offer, &mut net).unwrap();
+            sender.upload(offer, &mut net, &Default::default()).unwrap();
         }
         assert!(cache(&a).is_none());
         for _ in 0..2 {
@@ -118,14 +156,19 @@ fn single_media_requires_an_explicit_durable_one_use_open() {
         let mut out = vec![7; bytes.len()];
         assert!(call(k, normal.clone(), &mut out) < 0 && call(k, open.clone(), &mut out) < 0);
         if bad_header {
-            assert_eq!(receiver.prepare_single(id, mode, &mut net), Err(REJECTED));
+            assert_eq!(
+                receiver.prepare_single(id, mode, &mut net, &Default::default()),
+                Err(REJECTED)
+            );
             let after = &snapshot(k)["rows"][0]["attachment"];
             assert!(after["prepared"] == false && after["open_count"] == 0);
             assert!(cache(&b).is_none() && net.chunks.len() == 1);
             assert!(call(k, open, &mut out) < 0);
             continue;
         }
-        receiver.prepare_single(id, mode, &mut net).unwrap();
+        receiver
+            .prepare_single(id, mode, &mut net, &Default::default())
+            .unwrap();
         assert!(cache(&b).is_some() && net.chunks.is_empty());
         assert_eq!(xau_v3_close(k), 0);
         k = b.open(2, &cfg);
@@ -188,6 +231,7 @@ fn voice_and_video_use_build_370_fields_and_never_expose_protected_variants() {
         recipient: &b,
         corrupt: false,
         fail_put: false,
+        cancel: None,
     };
     let thumbnail = "data:image/jpg;base64,/9j/4P/Z";
     let payload = b"\x00\x00\x00\x10ftypM4A \0\0\0\0";
@@ -234,7 +278,7 @@ fn voice_and_video_use_build_370_fields_and_never_expose_protected_variants() {
         let Operation::Attach(offer) = serde_json::from_value(request.clone()).unwrap() else {
             unreachable!()
         };
-        sender.upload(offer, &mut net).unwrap();
+        sender.upload(offer, &mut net, &Default::default()).unwrap();
         for _ in 0..2 {
             let packet = sender
                 .db(|t| t.next_packet().map_err(store))
@@ -250,7 +294,9 @@ fn voice_and_video_use_build_370_fields_and_never_expose_protected_variants() {
             assert_eq!(row["attachment"][field], request[field]);
         }
         let id = target_id(row["id"].as_str().unwrap().to_owned()).unwrap();
-        let fetched = receiver.download(false, id, |_| true, &mut net).unwrap();
+        let fetched = receiver
+            .download(false, id, |_| true, &mut net, &Default::default())
+            .unwrap();
         assert!(fetched.as_slice() == data);
         for (handle, direction) in [(h, "sent"), (k, "received")] {
             let erase =
@@ -280,6 +326,7 @@ impl attachment::Transfer for Broker<'_> {
     }
 
     fn put(&mut self, _: &Router, slot: &Reservation, data: &[u8]) -> Result<()> {
+        self.observe();
         if self.fail_put {
             return Err(NETWORK);
         }
@@ -294,6 +341,7 @@ impl attachment::Transfer for Broker<'_> {
     }
 
     fn get(&mut self, r: &Router, key: &Credential<Recipient>, spec: Spec) -> Result<Secret> {
+        self.observe();
         assert!(r.fingerprint == [3; 32] && r.port == 443);
         assert!(key.key_der().unwrap()[47] == 9);
         let mut b = self.chunks[&key.id()].clone();
@@ -305,6 +353,7 @@ impl attachment::Transfer for Broker<'_> {
     }
 
     fn ack(&mut self, _: &Router, key: &Credential<Recipient>) -> Result<()> {
+        self.observe();
         assert!(cache(self.recipient).is_some());
         self.chunks.remove(&key.id()).unwrap();
         Ok(())
@@ -343,11 +392,43 @@ fn attachment_round_trip_uses_tor_policy_and_encrypted_cache_before_ack() {
         recipient: &b,
         corrupt: true,
         fail_put: true,
+        cancel: None,
     };
-    assert_eq!(sender.upload(upload(), &mut net), Err(NETWORK));
+    assert_eq!(
+        sender.upload(upload(), &mut net, &Default::default()),
+        Err(NETWORK)
+    );
     assert!(net.chunks.is_empty() && cache(&a).is_none());
     net.fail_put = false;
-    sender.upload(upload(), &mut net).unwrap();
+    const A: &str = "00000000-0000-4000-8000-000000000001";
+    const B: &str = "00000000-0000-4000-8000-000000000002";
+    let begin = |h, key: &str| {
+        assert_eq!(
+            call(h, json!({"op":"transfer_begin","transfer":key}), &mut []),
+            0
+        )
+    };
+    let cancel = |h, key: &str| call(h, json!({"op":"transfer_cancel","transfer":key}), &mut []);
+    begin(h, A);
+    assert_eq!(cancel(h, A), 1);
+    let mut early = request.clone();
+    early["transfer"] = json!(A);
+    assert_eq!(call(h, early, &mut []), CANCELLED);
+    begin(h, B);
+    assert_eq!(cancel(h, A), 0);
+    net.cancel = Some((h, B, 1));
+    assert_eq!(
+        sender
+            .transfers
+            .run(Some(B.into()), |job| sender.upload(upload(), &mut net, job)),
+        Err(CANCELLED)
+    );
+    assert!(net.chunks.is_empty() && cache(&a).is_none());
+    assert!(snapshot(h)["rows"].as_array().unwrap().is_empty());
+    net.cancel = None;
+    sender
+        .upload(upload(), &mut net, &Default::default())
+        .unwrap();
     assert_eq!(net.chunks.len(), 2);
     for _ in 0..2 {
         let packet = sender
@@ -372,12 +453,35 @@ fn attachment_round_trip_uses_tor_policy_and_encrypted_cache_before_ack() {
     assert_eq!(call(h, open("sent"), &mut output), data.len() as i64);
     assert!(output == data);
     assert!(matches!(
-        receiver.download(false, id, |_| true, &mut net),
+        receiver.download(false, id, |_| true, &mut net, &Default::default()),
         Err(REJECTED)
     ));
     assert!(cache(&b).is_none() && net.chunks.len() == 2);
     net.corrupt = false;
-    let received = receiver.download(false, id, |_| true, &mut net).unwrap();
+    begin(k, A);
+    net.cancel = Some((k, A, 1));
+    assert!(matches!(
+        receiver
+            .transfers
+            .run(Some(A.into()), |job| receiver.download(
+                false,
+                id,
+                |_| true,
+                &mut net,
+                job
+            )),
+        Err(CANCELLED)
+    ));
+    assert!(cache(&b).is_none() && net.chunks.len() == 2);
+    begin(k, B);
+    net.cancel = Some((k, B, 2));
+    let received = receiver
+        .transfers
+        .run(Some(B.into()), |job| {
+            receiver.download(false, id, |_| true, &mut net, job)
+        })
+        .unwrap();
+    assert_eq!(cancel(k, B), 0);
     assert!(received.as_slice() == data && net.chunks.is_empty());
     assert_eq!(xau_v3_close(k), 0);
     let k = b.open(2, &config());

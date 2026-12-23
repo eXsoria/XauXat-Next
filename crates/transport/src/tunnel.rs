@@ -19,6 +19,36 @@ struct Registry {
     sockets: Mutex<Vec<Weak<TcpStream>>>,
 }
 
+/// A second, narrower lifetime on a single transfer's sockets. Closing it
+/// never suspends the listener or revokes the contact's other connections.
+#[derive(Default)]
+pub struct Cancellation {
+    sockets: Registry,
+    deadline: Option<Instant>,
+}
+
+impl Cancellation {
+    pub(crate) fn cancelled(&self) -> bool {
+        self.sockets.closed() || self.deadline.is_some_and(|t| t <= Instant::now())
+    }
+}
+
+#[cfg(feature = "smp-tls")]
+impl Cancellation {
+    /// A short cleanup deadline is a local cancellation, independent
+    /// of the listener's ordinary SOCKS negotiation timeout.
+    pub fn until(deadline: Instant) -> Self {
+        Self {
+            sockets: Registry::default(),
+            deadline: Some(deadline),
+        }
+    }
+
+    pub fn cancel(&self) {
+        self.sockets.close();
+    }
+}
+
 impl Registry {
     fn closed(&self) -> bool {
         self.closed.load(Ordering::Acquire)
@@ -159,12 +189,27 @@ impl Dial {
     /// Blocking worker operation. A failed handshake revokes sibling sockets
     /// immediately, even before the event loop receives the completion.
     pub fn run(self) -> DialResult {
+        self.run_with(None)
+    }
+
+    pub(crate) fn run_with(mut self, stop: Option<&Cancellation>) -> DialResult {
+        if let Some(deadline) = stop.and_then(|s| s.deadline) {
+            self.limit(deadline);
+        }
         let result = match remaining(self.deadline) {
             // A worker queued past the deadline never attempted network I/O.
             Err(_) => Err(Blocked::Unavailable),
-            Ok(timeout) => match self.connect(timeout) {
+            Ok(timeout) => match self.connect(timeout, stop) {
                 Ok((socks::Reply::Connected, stream)) => Ok(stream),
                 Ok((socks::Reply::DestinationFailed, _)) => Err(Blocked::DestinationFailed),
+                // Closing this one socket during SOCKS negotiation is not
+                // a failed proxy. Malformed SOCKS replies still fail closed.
+                Err(e)
+                    if e.kind() != io::ErrorKind::InvalidData
+                        && stop.is_some_and(Cancellation::cancelled) =>
+                {
+                    Err(Blocked::Unavailable)
+                }
                 Err(_) => {
                     self.registry.close();
                     Err(Blocked::ProxyFailed)
@@ -177,13 +222,20 @@ impl Dial {
         }
     }
 
-    fn connect(&self, timeout: Duration) -> io::Result<(socks::Reply, Stream)> {
-        if self.registry.closed() {
+    fn connect(
+        &self,
+        timeout: Duration,
+        stop: Option<&Cancellation>,
+    ) -> io::Result<(socks::Reply, Stream)> {
+        if self.registry.closed() || stop.is_some_and(Cancellation::cancelled) {
             return Err(io::ErrorKind::NotConnected.into());
         }
         let local = SocketAddr::from((Ipv4Addr::LOCALHOST, self.proxy));
         let socket = Arc::new(TcpStream::connect_timeout(&local, timeout)?);
         self.registry.register(&socket)?;
+        if let Some(stop) = stop {
+            stop.sockets.register(&socket)?;
+        }
         let mut stream = Stream {
             socket,
             registry: self.registry.clone(),
