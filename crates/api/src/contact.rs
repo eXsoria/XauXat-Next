@@ -407,8 +407,12 @@ impl Accepted {
         name: &str,
         photo: SharedPhoto<'_>,
     ) -> Result<(Contact, Vec<u8>)> {
-        let mut info = vec![b'I'];
-        info.extend(photo.body(name, false)?);
+        self.confirm_with_info(&photo.body(name, false)?)
+    }
+
+    fn confirm_with_info(&mut self, body: &[u8]) -> Result<(Contact, Vec<u8>)> {
+        let mut info = zeroize::Zeroizing::new(vec![b'I']);
+        info.extend(body);
         let mut bytes = CONFIRM.to_vec();
         bytes.extend(
             self.session

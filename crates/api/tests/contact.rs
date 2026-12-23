@@ -297,7 +297,7 @@ fn durable_join_and_consent_resume_after_each_transition() {
     drop(owner);
     let mut owner = Thread::reopen(&a.0, scope(1), key(3)).unwrap();
     assert!(
-        matches!(owner.phase().unwrap(),Phase::Consent{name,target} if name=="Beatriz" && target.sender_id==queue(5).sender_id)
+        matches!(owner.phase().unwrap(),Phase::Consent{name,target,contact_request:false} if name=="Beatriz" && target.sender_id==queue(5).sender_id)
     );
     assert!(!owner.receive_confirmation(&join, known, b"stale").unwrap());
     assert_eq!(owner.credentials().unwrap().as_slice(), &[3; 2048]);
