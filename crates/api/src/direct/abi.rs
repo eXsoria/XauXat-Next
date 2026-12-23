@@ -122,7 +122,7 @@ struct LocalQueue {}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct ClearHistory {
+struct HistoryRequest {
     expected: String,
 }
 
@@ -162,7 +162,9 @@ enum Operation {
     Block(LocalQueue),
     Revoke(LocalQueue),
     #[serde(rename = "clear_history")]
-    ClearHistory(ClearHistory),
+    ClearHistory(HistoryRequest),
+    #[serde(rename = "delete_chat")]
+    DeleteChat(HistoryRequest),
     Join {
         link: String,
         #[serde(flatten)]
@@ -263,7 +265,12 @@ pub unsafe extern "C" fn xau_v3_call(
             Operation::Cancel(_) => c.disconnect(Disconnect::CancelInvitation)?,
             Operation::Block(_) => c.disconnect(Disconnect::BlockContact)?,
             Operation::Revoke(_) => c.revoke()?,
-            Operation::ClearHistory(request) => c.clear_history(&request.expected)?,
+            Operation::ClearHistory(request) => {
+                c.change_history(HistoryAction::Clear, &request.expected)?
+            }
+            Operation::DeleteChat(request) => {
+                c.change_history(HistoryAction::Delete, &request.expected)?
+            }
             Operation::React {
                 id,
                 direction,

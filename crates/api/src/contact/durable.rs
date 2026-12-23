@@ -2,9 +2,11 @@
 //! image into a disposable stage. No network bytes escape a failed change.
 mod changes;
 mod clear;
-pub use clear::HistorySelection;
+pub use clear::{DeleteSelection, HistorySelection, HistorySnapshot};
 #[cfg(test)]
 mod clear_tests;
+#[cfg(test)]
+mod delete_chat_tests;
 mod deletions;
 #[cfg(test)]
 mod edit_tests;
@@ -37,7 +39,11 @@ use local::{HistoryPeer, LocalHistory};
 use pairing::Stored;
 pub use pairing::{JoinRequest, Phase};
 use sha2::{Digest, Sha256};
-use std::{cell::RefCell, path::Path, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    path::Path,
+    rc::Rc,
+};
 use zeroize::Zeroizing;
 type Secret = Zeroizing<Vec<u8>>;
 type Buffer = Rc<RefCell<Secret>>;
@@ -320,6 +326,7 @@ impl Stored {
 struct Combined {
     cipher: HistoryCipher,
     state: Buffer,
+    capture: Rc<Cell<clear::Capture>>,
 }
 fn context(scope: &[u8]) -> Vec<u8> {
     [b"contact/v1/".as_slice(), scope].concat()
@@ -349,6 +356,10 @@ impl Protection for Combined {
         let n = u32::from_be_bytes(take(&mut d).map_err(|_| ProtectionFailure)?) as usize;
         let stage = d.split_off(..n).ok_or(ProtectionFailure)?;
         *self.state.borrow_mut() = Zeroizing::new(stage.to_vec());
+        if matches!(self.capture.take(), clear::Capture::Requested) {
+            self.capture
+                .set(clear::Capture::Loaded(HistorySelection::of(bytes)));
+        }
         Ok(d.to_vec())
     }
 }
@@ -365,6 +376,7 @@ impl Checkpoint for Scratch {
 pub struct Thread {
     file: FileCheckpoint<Combined>,
     state: Buffer,
+    capture: Rc<Cell<clear::Capture>>,
 }
 impl Thread {
     pub fn create(
@@ -395,12 +407,14 @@ impl Thread {
 
     fn initialize(path: &Path, scope: Scope, cipher: HistoryCipher, saved: Secret) -> Result<Self> {
         let state = Rc::new(RefCell::new(saved));
+        let capture = Rc::new(Cell::default());
         let file = match FileCheckpoint::create(
             path,
             scope,
             Combined {
                 cipher: cipher.for_contact(),
                 state: state.clone(),
+                capture: capture.clone(),
             },
         ) {
             Ok(file) => file,
@@ -409,20 +423,30 @@ impl Thread {
             }
             Err(_) => return Err(Failure::Unavailable),
         };
-        Ok(Self { file, state })
+        Ok(Self {
+            file,
+            state,
+            capture,
+        })
     }
     pub fn reopen(path: &Path, scope: Scope, cipher: HistoryCipher) -> Result<Self> {
         let state = Rc::new(RefCell::new(Zeroizing::new(vec![])));
+        let capture = Rc::new(Cell::default());
         let file = FileCheckpoint::existing(
             path,
             scope,
             Combined {
                 cipher: cipher.for_contact(),
                 state: state.clone(),
+                capture: capture.clone(),
             },
         )
         .map_err(|_| Failure::Unavailable)?;
-        let mut thread = Self { file, state };
+        let mut thread = Self {
+            file,
+            state,
+            capture,
+        };
         thread.transaction(false, |_, _| Ok(()))?;
         Ok(thread)
     }
@@ -438,13 +462,6 @@ impl Thread {
         write: bool,
         op: impl FnOnce(&mut Stored, &mut Ledger<Scratch>) -> Result<T>,
     ) -> Result<T> {
-        self.transaction_with_selection(write, |s, l, _| op(s, l))
-    }
-    fn transaction_with_selection<T>(
-        &mut self,
-        write: bool,
-        op: impl FnOnce(&mut Stored, &mut Ledger<Scratch>, &dyn Fn() -> HistorySelection) -> Result<T>,
-    ) -> Result<T> {
         let bytes = self
             .file
             .load()
@@ -453,9 +470,16 @@ impl Thread {
         let buffer = Rc::new(RefCell::new(Zeroizing::new(bytes)));
         let mut ledger = Ledger::open(Scratch(buffer.clone()))?;
         let mut state = Stored::read(&self.state.borrow())?;
-        let selection = || HistorySelection::of(&self.state.borrow(), &buffer.borrow());
-        let result = op(&mut state, &mut ledger, &selection)?;
+        let result = op(&mut state, &mut ledger)?;
         if write {
+            // Reappearance is part of the very first commit with a new
+            // body, even if it is erased before the UI reads another view.
+            if let Ok(active) = state.active()
+                && active.cleared.chat_deleted
+                && ledger.history()?.next().is_some()
+            {
+                active.cleared.chat_deleted = false;
+            }
             *self.state.borrow_mut() = state.save_for_ledger(buffer.borrow().len())?;
             self.file.replace(&buffer.borrow()).map_err(|e| match e {
                 WriteFailure::Indeterminate => Failure::Indeterminate,
