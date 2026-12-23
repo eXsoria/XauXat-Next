@@ -9,13 +9,20 @@ struct ConversationAttachment: Decodable, Equatable, Sendable {
     let ready: Bool
     let cancelled: Bool
     let preview: String?
+    var duration: Int?
 
     var supported: Bool {
-        guard kind == "file" || kind == "image", size > 0, size <= UInt64(XauPickedAttachment.maxBytes),
+        guard !name.lowercased().hasPrefix("xauxat-voice-once-"),
+              size > 0, size <= UInt64(XauPickedAttachment.maxBytes),
               !["", ".", ".."].contains(name.trimmingCharacters(in: .whitespacesAndNewlines)),
               name.utf8.count <= 255, !name.contains(where: { "/\\:".contains($0) }),
               name.rangeOfCharacter(from: .controlCharacters) == nil else { return false }
-        return true
+        switch kind {
+        case "file", "image": return duration == nil
+        case "voice": return (1...300).contains(duration ?? 0)
+        case "video": return (0...86_400).contains(duration ?? -1)
+        default: return false
+        }
     }
 
     var available: Bool { ready && !cancelled && supported }
@@ -41,17 +48,25 @@ struct ConversationAttachment: Decodable, Equatable, Sendable {
                 "id": id.bytes.base64EncodedString()]
     }
 
-    static func upload(_ file: XauPickedAttachment, caption: String) throws -> [String: String] {
-        guard validCaption(caption), !file.data.isEmpty, file.data.count <= XauPickedAttachment.maxBytes else {
-            throw PairedFailure.invalid
-        }
-        var fields = ["op": "attach", "kind": file.kind, "name": file.name, "caption": caption]
-        if file.kind == "image" {
+    struct Upload: Encodable, Sendable {
+        let op = "attach"
+        let kind: String
+        let name: String
+        let caption: String
+        let preview: String?
+        let duration: Int?
+        let data: Data
+    }
+
+    static func upload(_ file: XauPickedAttachment, caption: String) throws -> Upload {
+        let check = Self(name: file.name, kind: file.kind, size: UInt64(file.data.count),
+                         ready: true, cancelled: false, preview: file.preview, duration: file.duration)
+        guard validCaption(caption), check.supported else { throw PairedFailure.invalid }
+        if file.kind == "image" || file.kind == "video" {
             guard let preview = file.preview, let data = previewBytes(preview),
                   !data.isEmpty, data.count <= 6144 else { throw PairedFailure.invalid }
-            fields["preview"] = preview
-        } else if file.kind != "file" || file.preview != nil { throw PairedFailure.invalid }
-        fields["data"] = file.data.base64EncodedString()
-        return fields
+        } else if file.preview != nil { throw PairedFailure.invalid }
+        return Upload(kind: file.kind, name: file.name, caption: caption, preview: file.preview,
+                      duration: file.duration, data: file.data)
     }
 }

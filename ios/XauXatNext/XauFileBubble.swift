@@ -63,23 +63,33 @@ struct XauFileBubble: View {
         if file.cancelled { return "Transferência cancelada" }
         if !file.supported { return "Ficheiro indisponível nesta versão" }
         if !file.ready { return "A receber informação do ficheiro…" }
+        if let seconds = file.duration { return xauVoiceTime(seconds) + " · " + xauFileSize(file.size) }
         return xauFileSize(file.size)
+    }
+
+    private var title: String {
+        switch file.kind {
+        case "voice": return "Mensagem de voz"
+        case "video": return "Vídeo"
+        case "image": return "Fotografia"
+        default: return file.name
+        }
     }
 
     var body: some View {
         Button { actions?.openAttachment?(id) } label: {
             VStack(alignment: .leading, spacing: 6) {
-                if file.kind == "image", !file.cancelled,
+                if (file.kind == "image" || file.kind == "video"), !file.cancelled,
                    let data = ConversationAttachment.previewBytes(file.preview) {
                     XauAttachmentImage(data: data, pixels: 480)
                         .frame(maxWidth: 232, maxHeight: 240)
                         .clipShape(RoundedRectangle(cornerRadius: 10))
                 }
                 HStack(spacing: 9) {
-                    Image(systemName: file.cancelled ? "xmark.circle" : "arrow.down.circle")
+                    Image(systemName: file.cancelled ? "xmark.circle" : (file.kind == "voice" ? "waveform" : "arrow.down.circle"))
                         .font(.title2)
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(verbatim: file.kind == "image" ? "Fotografia" : file.name)
+                        Text(verbatim: title)
                             .font(.subheadline.weight(.medium)).lineLimit(2).truncationMode(.middle)
                         Text(verbatim: detail).font(.caption).foregroundStyle(.secondary)
                     }
