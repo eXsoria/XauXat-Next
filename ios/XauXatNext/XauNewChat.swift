@@ -121,17 +121,21 @@ struct XauNewChat: View {
             }
             .alert(item: $confirmation) { request in
                 let localOnly = request.choice == .forget
+                let forgetMessage = chat.snapshot?.contactDeleted == true
+                    ? "O contacto já foi apagado. O servidor ainda não confirmou a remoção da fila. Se desistires, não poderás voltar a tentar."
+                    : "O servidor ainda não confirmou a remoção. Se removeres o convite deste dispositivo, não poderás voltar a tentar."
                 return Alert(
                     title: Text(localOnly ? "Remover só neste dispositivo?" : "Cancelar este convite?"),
                     message: Text(localOnly
-                        ? "O servidor ainda não confirmou a remoção. Se removeres o convite deste dispositivo, não poderás voltar a tentar."
+                        ? forgetMessage
                         : "O convite deixará de funcionar neste dispositivo. Se houver ligação ao Tor, vamos também pedir a remoção da tua fila no servidor."),
                     primaryButton: .destructive(Text(localOnly ? "Remover" : "Cancelar convite")) { submit(request) },
                     secondaryButton: .cancel(Text("Voltar"))
                 )
             }
             .background(palette.background.ignoresSafeArea())
-            .navigationTitle(section == .scan && candidate == nil && chat.snapshot == nil ? "Ler código QR" : "Nova conversa")
+            .navigationTitle(chat.snapshot?.contactDeleted == true ? "Apagar contacto" :
+                                (section == .scan && candidate == nil && chat.snapshot == nil ? "Ler código QR" : "Nova conversa"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .navigationBarLeading) {
@@ -271,9 +275,11 @@ struct XauNewChat: View {
             }
         case .invalidated:
             if let pending = thread.revocationPending {
-                Text("Convite cancelado").font(.title2.bold())
+                Text(thread.contactDeleted ? "Contacto apagado" : "Convite cancelado").font(.title2.bold())
                 if pending && !chat.busy {
-                    Text("O convite foi cancelado neste dispositivo. Falta a confirmação do servidor.")
+                    Text(thread.contactDeleted
+                         ? "O contacto e o histórico foram apagados deste dispositivo. Falta confirmar a remoção da fila no servidor."
+                         : "O convite foi cancelado neste dispositivo. Falta a confirmação do servidor.")
                         .font(.footnote).foregroundStyle(palette.muted).multilineTextAlignment(.center)
                     XauXatPrimaryButton(label: "Tentar novamente", enabled: available) {
                         guard available, let request = chat.cancellation(.retry) else { return }

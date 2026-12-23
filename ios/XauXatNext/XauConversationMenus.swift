@@ -74,6 +74,7 @@ struct XauConversationDetails: View {
     @State private var unavailable = false
     @State private var archiveTarget: ConversationArchive.Entry?
     @State private var confirmation: ContactBlock?
+    @State private var removal: DeleteChatPrompt?
     @State private var lockRequest: ConversationLock.Request?
     private var palette: XauXatPalette { XauXatPalette(scheme) }
 
@@ -84,6 +85,7 @@ struct XauConversationDetails: View {
                     .privacySensitive()
                     .xauArchiveCover(chat: chat, target: $archiveTarget)
                     .xauLockCover(chat: chat, request: $lockRequest)
+                    .modifier(DeleteChatCover(chat: chat, prompt: $removal))
                     .xauUnavailable($unavailable)
             } else {
                 palette.background.ignoresSafeArea()
@@ -220,7 +222,10 @@ struct XauConversationDetails: View {
                     .foregroundColor(palette.danger)
             }
             .accessibilityIdentifier("people.clear")
-            row("Apagar contacto", "person.badge.minus", destructive: true)
+            Button(role: .destructive) { removal = DeleteChatPrompt(chat, contact: true, details: bookmark) } label: {
+                Label("Apagar contacto", systemImage: "person.badge.minus").foregroundColor(palette.danger)
+            }
+            .accessibilityIdentifier("people.deleteContact")
         }
     }
 

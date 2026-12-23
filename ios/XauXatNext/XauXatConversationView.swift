@@ -139,6 +139,12 @@ struct XauXatConversationView: View {
         .navigationBarTitleDisplayMode(.inline)
         .onChange(of: scene) { if $0 != .active { clearPresentation() } }
         .onChange(of: chat.stage) { if $0 != .ready { clearPresentation() } }
+        .onChange(of: chat.snapshot?.contactDeleted) { deleted in
+            if deleted == true {
+                clearPresentation()
+                dismiss()
+            }
+        }
         .onChange(of: chat.isArchived) { if $0 { clearPresentation() } }
         .onChange(of: chat.isConversationLocked) { protected in
             if protected && details {

@@ -9,7 +9,7 @@ final class ConversationClearTests: XCTestCase {
     private let token = Data(repeating: 1, count: 32).base64EncodedString()
 
     private func snapshot(_ token: String?, blocked: Bool = false, empty: Bool = false,
-                          delete: String? = nil, hidden: Bool = false) throws -> PairedSnapshot {
+                          delete: String? = nil, hidden: Bool = false, contact: String? = nil) throws -> PairedSnapshot {
         let row: [String: Any] = ["id": Data(repeating: 3, count: 16).base64EncodedString(),
                                   "state": 0, "text": "uma mensagem"]
         var wire: [String: Any] = ["phase": blocked ? "blocked" : "active", "link": "",
@@ -17,6 +17,7 @@ final class ConversationClearTests: XCTestCase {
         if blocked { wire["revocation_pending"] = true }
         if let token { wire["clear_token"] = token }
         if let delete { wire["delete_token"] = delete }
+        if let contact { wire["contact_token"] = contact }
         if hidden { wire["chat_deleted"] = true }
         return try PairedSnapshot(data: JSONSerialization.data(withJSONObject: wire))
     }
@@ -72,6 +73,33 @@ final class ConversationClearTests: XCTestCase {
                         String(token.dropLast(2)) + "!="] {
             XCTAssertThrowsError(try snapshot(invalid))
         }
+    }
+
+    func testDeletingAContactIsBoundToOneSessionAndWorksAfterChatRemovalOrBlock() throws {
+        let contact = Data(repeating: 6, count: 32).base64EncodedString()
+        let removal = Data(repeating: 4, count: 32).base64EncodedString()
+        let full = try snapshot(token, delete: removal, contact: contact)
+        let blocked = try snapshot(token, blocked: true, contact: contact)
+        let hidden = try snapshot(nil, empty: true, hidden: true, contact: contact)
+        for value in [full, blocked, hidden] {
+            let request = try XCTUnwrap(select(value, purpose: .contact))
+            XCTAssertEqual(request.command(matching: select(value, purpose: .contact)),
+                           ["op": "delete_contact", "expected": contact])
+            XCTAssertNil(request.command(matching: select(value, session: UUID(), purpose: .contact)))
+            XCTAssertNil(request.command(matching: select(value, owner: UUID(), purpose: .contact)))
+            XCTAssertNil(request.command(matching: select(value, purpose: .history)))
+            XCTAssertNil(request.command(matching: select(value, purpose: .chat)))
+            XCTAssertNil(value.withoutMessages().contactToken)
+        }
+        XCTAssertThrowsError(try snapshot(token, contact: token))
+        XCTAssertThrowsError(try snapshot(nil, delete: token, contact: token))
+        XCTAssertThrowsError(try snapshot(nil, contact: "incompleto"))
+        var state = ConversationProtection(stamp: .init(id: UUID(), method: .separatePIN))
+        XCTAssertNil(select(full, protection: state, purpose: .contact))
+        state.open(UUID(), snapshot: full)
+        let choice = try XCTUnwrap(select(full, protection: state, purpose: .contact))
+        state.close()
+        XCTAssertNil(choice.command(matching: select(full, protection: state, purpose: .contact)))
     }
 
     func testConsentBoundToOwnerSessionAndSnapshotWithoutSendingThePINOrBody() throws {
