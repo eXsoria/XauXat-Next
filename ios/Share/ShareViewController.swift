@@ -1,114 +1,160 @@
-// Adapted from eXsoria/XauXat 141caa446, SimpleX SE/ShareView.swift.
-// Created by Levitating Pineapple on 09/07/2024.
+// Adapted from eXsoria/XauXat b69f3e3b6, SimpleX SE/ShareViewController.swift.
+// Created by Levitating Pineapple on 08/07/2024.
 // Copyright © 2024 SimpleX Chat. All rights reserved.
-// 2026-12-22 · Standalone extension UI. See ios/NOTICE.md and LICENSE.reference.
+// 2026-12-23 · Local encrypted handoff. See ios/NOTICE.md and LICENSE.reference.
 import SwiftUI
 import UIKit
 
+@MainActor
 final class ShareViewController: UIViewController {
+    private let state = ShareState()
+    private var target: XauShareInbox.Destination?
+    private var loading: Progress?
+    private var saving: Task<Void, Never>?
     private var finished = false
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        // Leave the host's data untouched until a signed, shared inbox exists.
-        let host = UIHostingController(rootView: UnavailableShareView { [weak self] in
-            guard let self, !self.finished else { return }
-            self.finished = true
-            self.extensionContext?.cancelRequest(withError: NSError(domain: NSCocoaErrorDomain,
-                                                                    code: NSUserCancelledError))
-        })
+        let content = ShareView(state: state, cancel: { [weak self] in self?.cancel() },
+                                save: { [weak self] in self?.save() })
+        let host = UIHostingController(rootView: content)
         addChild(host)
         host.view.frame = view.bounds
         host.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         view.addSubview(host.view)
         host.didMove(toParent: self)
-    }
-}
 
-private struct UnavailableShareView: View {
-    let close: () -> Void
-    @State private var unavailable = false
-
-    var body: some View {
-        NavigationView {
-            VStack(spacing: 0) {
-                search
-                List {
-                    Text("A partilha para o XauXat ainda não está disponível nesta versão. Nada foi enviado.")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                        .listRowBackground(Color.clear)
-                }
-                .listStyle(.insetGrouped)
-            }
-            .background(Color(uiColor: .systemGroupedBackground))
-            .navigationTitle("Partilhar")
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancelar", action: close)
-                        .accessibilityIdentifier("share.cancel")
-                }
-            }
-            .safeAreaInset(edge: .bottom, spacing: 0) { compose }
-            .alert("not implemented", isPresented: $unavailable) {
-                Button("OK", role: .cancel) {}
+        // Never ask the host for input items or even provider metadata until
+        // a consenting profile has published its receiving key.
+        Task.detached(priority: .userInitiated) { [weak self] in
+            do {
+                let destination = try XauShareInbox.destination()
+                await self?.prepare(destination)
+            } catch {
+                await self?.unavailable(error as? XauShareInbox.Failure)
             }
         }
-        .navigationViewStyle(.stack)
-        .accessibilityAction(.escape) { close() }
     }
 
-    // Keep unavailable actions as buttons so no search or comment is collected.
-    private var search: some View {
-        Button { unavailable = true } label: {
-            HStack(spacing: 6) {
-                Image(systemName: "magnifyingglass")
-                Text("Pesquisar")
-                Spacer()
-            }
-            .foregroundStyle(.secondary)
-            .padding(.horizontal, 10)
-            .frame(minHeight: 36)
-            .background(Color(uiColor: .tertiarySystemFill), in: RoundedRectangle(cornerRadius: 10))
-            .frame(minHeight: 44)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .padding(.horizontal, 16)
-        .accessibilityIdentifier("share.search")
+    override func viewDidDisappear(_ animated: Bool) {
+        super.viewDidDisappear(animated)
+        if isBeingDismissed || parent?.isBeingDismissed == true { cancel() }
     }
 
-    private var compose: some View {
-        VStack(spacing: 0) {
-            Divider()
-            HStack {
-                Button { unavailable = true } label: {
-                    Text("Comentário")
-                        .foregroundStyle(.secondary)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 4)
-                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityIdentifier("share.comment")
-                Button { unavailable = true } label: {
-                    Image(systemName: "arrow.up.circle.fill")
-                        .resizable()
-                        .frame(width: 28, height: 28)
-                        .foregroundStyle(.secondary)
-                        .frame(width: 44, height: 44)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Enviar")
-                .accessibilityIdentifier("share.send")
-            }
-            .background(Color(uiColor: .systemBackground))
-            .clipShape(RoundedRectangle(cornerRadius: 20))
-            .overlay(RoundedRectangle(cornerRadius: 20).strokeBorder(.secondary, lineWidth: 0.5).opacity(0.7))
-            .padding(8)
+    private func unavailable(_ failure: XauShareInbox.Failure?) {
+        guard !finished else { return }
+        target = nil
+        if case .full = failure {
+            state.failed("A caixa de partilha está cheia. Abre o XauXat e revê os itens guardados.")
+        } else {
+            state.unavailable()
         }
-        .background(.thinMaterial)
+    }
+
+    private func prepare(_ destination: XauShareInbox.Destination) {
+        guard !finished else { return }
+        target = destination
+        guard let items = extensionContext?.inputItems, items.count == 1,
+              let item = items.first as? NSExtensionItem, (item.attachments?.count ?? 0) <= 1 else {
+            state.failed("Escolhe apenas um item para partilhar.")
+            return
+        }
+        do {
+            if let provider = item.attachments?.first {
+                let representation = try ShareRepresentation(provider)
+                loading = representation.load(provider) { [weak self] result in
+                    Task { @MainActor in self?.received(result) }
+                }
+            } else if let value = item.attributedContentText {
+                guard value.length <= XauSharedItem.maxTextBytes else { throw ShareInput.Issue.tooLong }
+                let data = Data(value.string.utf8)
+                guard data.count <= XauSharedItem.maxTextBytes else { throw ShareInput.Issue.tooLong }
+                received(.success(try ShareDraft(kind: .text, data: data)))
+            } else {
+                throw ShareInput.Issue.unsupported
+            }
+        } catch {
+            received(.failure(error as? ShareInput.Issue ?? .unsupported))
+        }
+    }
+
+    private func received(_ result: Result<ShareDraft, ShareInput.Issue>) {
+        guard !finished, state.draft == nil else { return }
+        loading = nil
+        switch result {
+        case .success(let draft):
+            state.draft = draft
+        case .failure(let issue):
+            switch issue {
+            case .tooLarge: state.failed("Escolhe um ficheiro com até 8 MB.")
+            case .tooLong: state.failed("O texto é demasiado longo. Partilha um trecho mais curto.")
+            case .unsupported: state.failed("Escolhe um texto, uma ligação web, uma fotografia, um vídeo ou um documento.")
+            case .unreadable: state.failed("Não foi possível abrir o item. Volta à aplicação de origem e tenta novamente.")
+            }
+        }
+    }
+
+    private func save() {
+        guard !finished, saving == nil, let target, let draft = state.draft else { return }
+        guard let item = try? draft.withComment(state.comment) else {
+            state.problem = "Revê o comentário ou reduz o tamanho do texto."
+            return
+        }
+        state.problem = nil
+        state.saving = true
+        isModalInPresentation = true
+        saving = Task.detached(priority: .userInitiated) { [weak self] in
+            do {
+                try XauShareInbox.save(item, to: target)
+                // A cancellation racing with commit cannot undo a saved item.
+                await self?.finish(saved: true)
+            } catch {
+                if Task.isCancelled || error is CancellationError {
+                    await self?.finish(saved: false)
+                } else {
+                    await self?.failedSave(error as? XauShareInbox.Failure)
+                }
+            }
+        }
+    }
+
+    private func failedSave(_ failure: XauShareInbox.Failure?) {
+        guard !finished else { return }
+        saving = nil
+        isModalInPresentation = false
+        state.saving = false
+        switch failure {
+        case .unavailable, .full:
+            unavailable(failure)
+        case .invalid:
+            state.problem = "Revê o conteúdo e o comentário antes de guardares."
+        default:
+            state.problem = "Não foi possível guardar. Tenta novamente."
+        }
+    }
+
+    private func cancel() {
+        guard !finished else { return }
+        if let saving {
+            saving.cancel()
+            return
+        }
+        finish(saved: false)
+    }
+
+    private func finish(saved: Bool) {
+        guard !finished else { return }
+        finished = true
+        loading?.cancel()
+        loading = nil
+        saving = nil
+        target = nil
+        state.clear()
+        if saved {
+            extensionContext?.completeRequest(returningItems: nil, completionHandler: nil)
+        } else {
+            extensionContext?.cancelRequest(withError: NSError(domain: NSCocoaErrorDomain,
+                                                               code: NSUserCancelledError))
+        }
     }
 }
