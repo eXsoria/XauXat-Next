@@ -7,6 +7,7 @@ import secrets
 import socket
 import subprocess
 import sys
+import tempfile
 import time
 import traceback
 
@@ -131,10 +132,33 @@ def reachable(client, host):
         return False
 
 
-def main(root, library, *, run_reference=None):
+class InitialCircuits(TimeoutError):
+    """All four disposable clients stalled before any SMP process started."""
+
+
+def require_isolated():
     if not __debug__ or os.getuid() == 0 or {n for _, n in socket.if_nameindex()} != {"lo"}:
         raise RuntimeError
+
+
+def main(root, library, *, run_reference=None):
+    require_isolated()
     sys.path[:0] = [str(Path(__file__).resolve().parent), str(Path(__file__).resolve().parents[1] / "mobile")]
+    try:
+        network(root, library, run_reference, relay_count=8)
+    except InitialCircuits:
+        # All first-attempt Tor processes are already stopped by ExitStack.
+        # Never retry a failed readiness probe, SMP operation or assertion.
+        print("Initial Tor circuits stalled at 95%. Creating a fresh test network once")
+        with tempfile.TemporaryDirectory(dir=root) as folder:
+            fresh = Path(folder)
+            for name in ("tor-bin", "relay", "old") if run_reference else ("tor-bin", "relay"):
+                (fresh / name).symlink_to(root / name)
+            network(fresh, library, run_reference, relay_count=12)
+
+
+def network(root, library, run_reference, *, relay_count):
+    require_isolated()
     from next_smp import Relay, exercise
     from test_direct import Device, load
 
@@ -142,7 +166,7 @@ def main(root, library, *, run_reference=None):
     authorities = "\n".join(authority(root, i) for i in range(3))
     with ExitStack() as stack:
         relays = []
-        for i in range(8):
+        for i in range(relay_count):
             settings = (f"ORPort {17000 + i}\nDirPort {18000 + i}\n"
                         "SocksPort 0\nExitRelay 0\nExitPolicy reject *:*\n")
             relays.append(Node(stack, root, authorities, f"r{i}", settings + (AUTH if i < 3 else "")))
@@ -163,6 +187,8 @@ def main(root, library, *, run_reference=None):
                 print("Tor bootstrap percentages", progress)
                 for n in (relays[0], relays[-1], clients[0]):
                     print(n.directory.name, diagnostic(n.log.read_text(errors="replace")))
+                if progress == [95, 95, 95, 95]:
+                    raise InitialCircuits
                 raise TimeoutError
             time.sleep(2)
 

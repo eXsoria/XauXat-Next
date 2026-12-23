@@ -78,11 +78,11 @@ case "$mode" in
                 fetch_reference "$reference"
             fi
             script=onion_reference.py
-            duration=600
+            duration=990
         else
             test "$2" = --onion
             script=next_onion.py
-            duration=420
+            duration=780
         fi
         # Fetch via Ubuntu's signed archive. Do not start a system service.
         (cd "$tmp" && apt-get download tor && dpkg-deb -x tor_*.deb tor-bin)
