@@ -32,12 +32,12 @@ final class PairedConversation: NSObject, ObservableObject {
     @Published private var erasing: ConversationErasure.Pending?
 
     var unreadTail: ConversationReadMarker.Tail? {
-        guard stage == .ready, erasing == nil, let snapshot, snapshot.phase == .active else { return nil }
+        guard stage == .ready, erasing == nil, let snapshot, snapshot.phase.hasHistory else { return nil }
         return readMarker?.tail(in: snapshot.rows)
     }
 
     func markVisible(_ tail: ConversationReadMarker.Tail) {
-        guard foreground, stage == .ready, erasing == nil, let snapshot, snapshot.phase == .active,
+        guard foreground, stage == .ready, erasing == nil, let snapshot, snapshot.phase.hasHistory,
               readMarker?.mark(tail, in: snapshot.rows) == true else { return }
         unreadCount = 0
     }
@@ -142,6 +142,7 @@ final class PairedConversation: NSObject, ObservableObject {
     }
 
     func profileChanged() {
+        guard snapshot?.phase != .blocked else { return }
         objectWillChange.send()
         profileNeedsSync = true
         requestFlush = true
@@ -175,7 +176,7 @@ final class PairedConversation: NSObject, ObservableObject {
     }
 
     var archiveTarget: ConversationArchive.Entry? {
-        guard stage == .ready, snapshot?.phase == .active, let currentIdentity else { return nil }
+        guard stage == .ready, snapshot?.phase.hasHistory == true, let currentIdentity else { return nil }
         return ConversationArchive.Entry(number: localNumber, identity: currentIdentity)
     }
 
@@ -214,11 +215,15 @@ final class PairedConversation: NSObject, ObservableObject {
     }
 
     var canSelectMessage: Bool {
+        canEraseMessage && snapshot?.phase == .active
+    }
+
+    var canEraseMessage: Bool {
         erasing == nil && selectionAvailable
     }
 
     private var selectionAvailable: Bool {
-        stage == .ready && snapshot?.phase == .active && !busy && !input.saving &&
+        stage == .ready && snapshot?.phase.hasHistory == true && !busy && !input.saving &&
         !hasRejectedDraft && messageEdit == nil
     }
 
@@ -230,7 +235,7 @@ final class PairedConversation: NSObject, ObservableObject {
 
     func exportText(_ selection: ConversationExport, in session: ConversationBookmark) -> String? {
         guard session === bookmark, foreground, stage == .ready, erasing == nil,
-              let snapshot, snapshot.phase == .active else { return nil }
+              let snapshot, snapshot.phase.hasHistory else { return nil }
         return selection.text(in: snapshot.rows)
     }
 
@@ -241,10 +246,13 @@ final class PairedConversation: NSObject, ObservableObject {
     }
 
     func erase(_ selection: ConversationErasure, in session: ConversationBookmark) async {
-        guard session === bookmark, foreground, canSelectMessage, !Task.isCancelled else { return }
+        guard session === bookmark, foreground, canEraseMessage, !Task.isCancelled else { return }
         // A concurrent inbox refresh can supersede the refresh in mutate.
         // Keep stale actions disabled until a snapshot omits the row.
         erasing = .local(selection.target)
+        // A Tor route can arrive while the read marker or deletion owns
+        // this session. There need not be a second route notification.
+        defer { if session === bookmark { resumeBlockedQueueIfReady() } }
         if let checkpoint = readMarker?.prepareToErase(selection.target, in: snapshot?.rows ?? []) {
             let prepared = await checkpoint.persist()
             guard session === bookmark, erasing == .local(selection.target) else { return }
@@ -283,7 +291,7 @@ final class PairedConversation: NSObject, ObservableObject {
         guard let engine else { return nil }
         func available() -> Bool {
             self.engine === engine && session === bookmark && foreground && stage == .ready &&
-            !Task.isCancelled && erasing == nil && snapshot?.phase == .active &&
+            !Task.isCancelled && erasing == nil && snapshot?.phase.hasHistory == true &&
             snapshot?.rows.contains(where: { $0.rowID == id && $0.markedDeleted }) == true
         }
         guard available() else { return nil }
@@ -336,7 +344,7 @@ final class PairedConversation: NSObject, ObservableObject {
     }
 
     var waitingForTor: Bool {
-        !connected && (snapshot?.phase != .invalidated || snapshot?.revocationPending == true)
+        !connected && (snapshot?.phase.runsWorkers != false || snapshot?.revocationPending == true)
     }
 
     var validName: Bool {
@@ -365,6 +373,7 @@ final class PairedConversation: NSObject, ObservableObject {
         let stay = stage == .permission || stage == .uncertain
         token = UUID()
         stopWorkers()
+        attemptedRevocation = false
         profileNeedsSync = true
         if let engine = engine {
             engine.close()
@@ -414,6 +423,85 @@ final class PairedConversation: NSObject, ObservableObject {
         await open(replacing: replacingMissing ? currentIdentity : nil)
     }
 
+    private var attemptedRevocation = false
+
+    private func resumeBlockedQueueIfReady() {
+        guard let engine, foreground, stage == .ready,
+              ContactBlock.resumeRemoval(snapshot, connected: connected,
+                                         occupied: busy || erasing != nil, attempted: attemptedRevocation) else { return }
+        Task { @MainActor [weak self, weak engine] in
+            guard let self, let engine, self.engine === engine, self.connected,
+                  !self.attemptedRevocation else { return }
+            await self.retryBlockedQueue()
+        }
+    }
+
+    var blockRequest: ContactBlock? {
+        guard stage == .ready, !busy, erasing == nil, !input.saving,
+              messageEdit?.saving != true, currentIdentity != nil, engine != nil,
+              ContactBlock.permits(.block, snapshot) else { return nil }
+        return ContactBlock(id: token)
+    }
+
+    func blockContact(_ request: ContactBlock) async {
+        guard blockRequest?.id == request.id, foreground, !Task.isCancelled, let engine else { return }
+        busy = true
+        notice = nil
+        stopWorkers()
+        // Interrupt only this contact's live sockets before committing.
+        EmbeddedTor.shared.unsubscribe(subscriptionID)
+        connected = engine.route(nil)
+        sendingIssue = false
+        receivingIssue = false
+        defer {
+            if self.engine === engine {
+                busy = false
+                if foreground {
+                    if waitingForTor { subscribeToTor() }
+                    if snapshot?.phase == .active { startWorkers(engine) }
+                }
+            }
+        }
+        do {
+            let result = try await runBlock(request, .block, on: engine)
+            if result == .stale && self.engine === engine { fail(.uncertain) }
+            if result == .refused { notice = "Não foi possível bloquear o contacto." }
+        } catch {
+            if self.engine === engine { fail(.uncertain) }
+        }
+    }
+
+    func retryBlockedQueue() async {
+        guard foreground, !busy, erasing == nil, stage == .ready, !Task.isCancelled, let engine,
+              ContactBlock.permits(.revoke, snapshot) else { return }
+        guard connected else {
+            attemptedRevocation = false
+            startTor()
+            return
+        }
+        busy = true
+        attemptedRevocation = true
+        defer { if self.engine === engine { busy = false } }
+        do {
+            _ = try await runBlock(ContactBlock(id: token), .revoke, on: engine)
+        } catch {
+            if self.engine === engine { fail(.uncertain) }
+        }
+    }
+
+    private func runBlock(_ request: ContactBlock, _ operation: ContactBlock.Operation,
+                          on current: PairedEngine) async throws -> ContactBlock.Outcome {
+        try await request.run(operation, current: {
+            self.engine === current && token == request.id && foreground && !Task.isCancelled
+        }, read: {
+            try await refresh(current)
+        }, perform: {
+            let lane = operation == .block ? local : outbox
+            let code = try await lane.run { try current.perform(["op": operation.rawValue]) }
+            guard code == 0 else { throw PairedFailure.uncertain }
+        })
+    }
+
     func cancellation(_ choice: InvitationCancellation.Choice) -> InvitationCancellation? {
         guard stage == .ready, !busy, currentIdentity != nil, engine != nil else { return nil }
         let request = InvitationCancellation(id: token, choice: choice)
@@ -438,7 +526,7 @@ final class PairedConversation: NSObject, ObservableObject {
                 busy = false
                 if foreground {
                     if waitingForTor { subscribeToTor() }
-                    if snapshot?.phase != .invalidated { startWorkers(engine) }
+                    if snapshot?.phase.runsWorkers != false { startWorkers(engine) }
                 }
             }
         }
@@ -504,7 +592,7 @@ final class PairedConversation: NSObject, ObservableObject {
             engine = opened
             if opened.existing { try await refresh(opened) }
             guard engine === opened, foreground else { return }
-            if snapshot?.revocationPending == false {
+            if snapshot?.phase == .invalidated, snapshot?.revocationPending == false {
                 // DEL was acknowledged before a lock or termination. Finish
                 // the interrupted local rotation without sending another DEL.
                 _ = try await releaseInvitation(opened, localOnly: false)
@@ -523,7 +611,7 @@ final class PairedConversation: NSObject, ObservableObject {
             }
             stage = .ready
             if waitingForTor { subscribeToTor() }
-            if snapshot?.phase != .invalidated { startWorkers(opened) }
+            if snapshot?.phase.runsWorkers != false { startWorkers(opened) }
         } catch {
             if token == generation { fail(.unavailable) }
         }
@@ -549,7 +637,9 @@ final class PairedConversation: NSObject, ObservableObject {
         EmbeddedTor.shared.subscribe(subscriptionID) { [weak self, weak engine] route in
             guard let self = self, let engine = engine, self.engine === engine else { return }
             self.connected = engine.route(self.foreground ? route : nil)
-            if self.connected { self.requestFlush = true }
+            if self.connected && self.snapshot?.phase == .blocked {
+                self.resumeBlockedQueueIfReady()
+            } else if self.connected { self.requestFlush = true }
         }
     }
 
@@ -668,19 +758,28 @@ final class PairedConversation: NSObject, ObservableObject {
         let photo = snapshot?.photo
         let result = try await local.run { try engine.snapshot(reusing: photo) }
         guard self.engine === engine, foreground, reading == sequence else { return nil }
-        if result.phase == .active, readMarker == nil, let identity = currentIdentity {
+        if result.phase.hasHistory, readMarker == nil, let identity = currentIdentity {
             let marker = await ConversationReadMarker.load(identity)
             guard self.engine === engine, foreground, reading == sequence else { return nil }
             readMarker = marker
         }
-        if let previous = snapshot, result.phase == .active {
+        if result.phase == .blocked, snapshot?.phase != .blocked {
+            draftTask?.cancel()
+            draftTask = nil
+            edit = nil
+            input = ConversationInput()
+            context = ConversationContext()
+            bookmark = ConversationBookmark()
+            requestFlush = false
+            profileNeedsSync = false
+        } else if let previous = snapshot, result.phase.hasHistory {
             bookmark.reconcile(from: previous.rows, to: result.rows)
             context.reconcile(in: result.rows)
         }
         snapshot = result
         unreadCount = readMarker?.unread(in: result.rows) ?? 0
         if erasing?.completed(in: result.rows) == true { erasing = nil }
-        if result.phase == .invalidated && result.revocationPending != true {
+        if !result.phase.runsWorkers && result.revocationPending != true {
             _ = engine.route(nil)
             connected = false
             EmbeddedTor.shared.unsubscribe(subscriptionID)
@@ -721,7 +820,7 @@ final class PairedConversation: NSObject, ObservableObject {
 
     private func pump(_ current: PairedEngine, receive: Bool, failures: inout Int) async -> UInt64 {
         let idle: UInt64 = 400_000_000
-        guard foreground, connected, let phase = snapshot?.phase, phase != .invalidated else { return idle }
+        guard foreground, connected, let phase = snapshot?.phase, phase.runsWorkers else { return idle }
         if receive {
             guard phase != .consent else { return idle }
         } else {

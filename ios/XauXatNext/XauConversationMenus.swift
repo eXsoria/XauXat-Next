@@ -72,11 +72,12 @@ struct XauConversationDetails: View {
     @Environment(\.dismiss) private var dismiss
     @State private var unavailable = false
     @State private var archiveTarget: ConversationArchive.Entry?
+    @State private var confirmation: ContactBlock?
     private var palette: XauXatPalette { XauXatPalette(scheme) }
 
     var body: some View {
         Group {
-            if scene == .active, !chat.isArchived, chat.stage == .ready, let snapshot = chat.snapshot, snapshot.phase == .active {
+            if scene == .active, !chat.isArchived, chat.stage == .ready, let snapshot = chat.snapshot, snapshot.phase.hasHistory {
                 details(name: snapshot.name, image: snapshot.photo?.thumbnail)
                     .privacySensitive()
                     .xauArchiveCover(chat: chat, target: $archiveTarget)
@@ -180,7 +181,31 @@ struct XauConversationDetails: View {
         }
         Section {
             row("Denunciar contacto", "flag", destructive: true)
-            row("Bloquear contacto", "hand.raised", destructive: true)
+            if chat.snapshot?.phase == .blocked {
+                Label("Contacto bloqueado", systemImage: "hand.raised.fill")
+                    .foregroundColor(palette.muted)
+            } else {
+                Button(role: .destructive) { confirmation = chat.blockRequest } label: {
+                    Label("Bloquear contacto", systemImage: "hand.raised")
+                        .foregroundColor(palette.danger)
+                }
+                .disabled(chat.blockRequest == nil)
+                .accessibilityIdentifier("people.block")
+                .alert(item: $confirmation) { request in
+                    Alert(
+                        title: Text("Bloquear contacto?"),
+                        message: Text("Esta ligação será encerrada sem avisar o contacto. O histórico fica neste dispositivo. Um novo convite pode criar outra ligação."),
+                        primaryButton: .destructive(Text("Bloquear")) {
+                            guard scene == .active, !chat.isArchived else { return }
+                            Task { @MainActor in
+                                await chat.blockContact(request)
+                                if chat.snapshot?.phase == .blocked || chat.notice != nil { dismiss() }
+                            }
+                        },
+                        secondaryButton: .cancel(Text("Cancelar"))
+                    )
+                }
+            }
             row("Limpar conversa", "gobackward", destructive: true)
             row("Apagar contacto", "person.badge.minus", destructive: true)
         }

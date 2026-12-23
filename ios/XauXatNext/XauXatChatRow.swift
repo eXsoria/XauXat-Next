@@ -75,7 +75,7 @@ struct XauXatChatRow: View {
 
     var body: some View {
         let palette = XauXatPalette(scheme)
-        if phase == .active, snapshot.phase == .active {
+        if phase == .active, snapshot.phase.hasHistory {
             HStack(spacing: 14) {
                 XauXatAvatar(placement: .row, image: snapshot.photo?.thumbnail)
                 VStack(alignment: .leading, spacing: 6) {
@@ -86,7 +86,12 @@ struct XauXatChatRow: View {
                             .lineLimit(1)
                         XauContactNumber(number: localNumber)
                         Spacer(minLength: 10)
-                        if !contactStyle, let last = snapshot.rows.last, last.state != .received,
+                        if snapshot.phase == .blocked {
+                            Image(systemName: "hand.raised.fill")
+                                .font(.caption)
+                                .foregroundStyle(palette.muted)
+                                .accessibilityLabel("Contacto bloqueado")
+                        } else if !contactStyle, let last = snapshot.rows.last, last.state != .received,
                            !last.markedDeleted || last.deletePending {
                             Text(verbatim: last.status)
                                 .font(.system(size: 11))

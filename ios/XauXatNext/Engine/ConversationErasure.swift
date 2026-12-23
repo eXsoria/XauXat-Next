@@ -24,12 +24,13 @@ struct ConversationErasure {
         if message.markedDeleted { return message.acceptedOriginal || message.state == .received }
         switch message.state {
         case .received, .queued, .rejected, .accepted, .delivered, .read: return true
-        case .sending, .uncertain: return false
+        case .sending: return false
+        case .uncertain: return message.disconnected
         }
     }
 
     private static func markDeadline(_ message: Row) -> Date? {
-        guard !message.markedDeleted, message.acceptedOriginal else { return nil }
+        guard !message.disconnected, !message.markedDeleted, message.acceptedOriginal else { return nil }
         return message.editableUntil ?? message.createdAt?.addingTimeInterval(86_400)
     }
 

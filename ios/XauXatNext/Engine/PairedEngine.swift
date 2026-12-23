@@ -80,7 +80,12 @@ struct PairedAccess: Sendable {
 }
 
 struct PairedSnapshot: Sendable {
-    enum Phase: String, Decodable, Sendable { case inviting, joining, consent, active, invalidated }
+    enum Phase: String, Decodable, Sendable {
+        case inviting, joining, consent, active, invalidated, blocked
+
+        var hasHistory: Bool { self == .active || self == .blocked }
+        var runsWorkers: Bool { self != .blocked && self != .invalidated }
+    }
     let phase: Phase
     // Missing on earlier engines. Only an explicit false while joining proves
     // that the outgoing confirmation is no longer waiting for the server.
@@ -138,8 +143,9 @@ struct PairedSnapshot: Sendable {
     init(data: Data, reusing photo: ContactPhoto? = nil) throws {
         let raw = try JSONDecoder().decode(Wire.self, from: data)
         guard raw.rows.count <= 512,
-              raw.revocation_pending == nil || (raw.phase == .invalidated && raw.confirmation_pending != true),
-              raw.phase == .active || raw.rows.isEmpty,
+              raw.revocation_pending == nil || (!raw.phase.runsWorkers && raw.confirmation_pending != true),
+              raw.phase != .blocked || (raw.revocation_pending != nil && raw.confirmation_pending == false),
+              raw.phase.hasHistory || raw.rows.isEmpty,
               raw.phase == .inviting ? raw.link.hasPrefix("simplex:/invitation#") : raw.link.isEmpty else {
             throw PairedFailure.invalid
         }
@@ -147,12 +153,17 @@ struct PairedSnapshot: Sendable {
         confirmationPending = raw.confirmation_pending
         revocationPending = raw.revocation_pending
         name = raw.name
-        self.photo = raw.phase == .active ? ContactPhoto(raw.image, reusing: photo) : nil
+        self.photo = raw.phase.hasHistory ? ContactPhoto(raw.image, reusing: photo) : nil
         link = raw.link
         var earlier: [XauHistory.Message.RowID: XauHistory.Message] = [:]
         rows = try raw.rows.map { row -> XauHistory.Message in
             guard row.id.count == 16, let state = XauHistory.State(rawValue: row.state) else {
                 throw PairedFailure.invalid
+            }
+            if raw.phase == .blocked {
+                guard state != .queued, state != .sending, row.edit_pending != true,
+                      row.reaction_pending != true, row.delete_pending != true,
+                      row.can_react != true, row.editable_until == nil else { throw PairedFailure.invalid }
             }
             if row.marked_deleted == true {
                 // Discard all displayable fields even when a mixed-version
@@ -161,7 +172,8 @@ struct PairedSnapshot: Sendable {
                     id: row.id, text: XauHistory.Message.deletedPlaceholder, state: state,
                     createdAt: XauHistory.Message.creationTime(row.created_at),
                     reactions: ConversationReactions(pending: row.reaction_pending == true),
-                    markedDeleted: true, deletePending: row.delete_pending == true
+                    markedDeleted: true, deletePending: row.delete_pending == true,
+                    disconnected: raw.phase == .blocked
                 )
                 guard earlier[message.rowID] == nil,
                       message.acceptedOriginal || (state == .received && !message.deletePending) else {
@@ -177,7 +189,8 @@ struct PairedSnapshot: Sendable {
                 editableUntil: row.editable_until.map { Date(timeIntervalSince1970: TimeInterval($0)) },
                 previous: row.previous ?? [], previousTruncated: row.previous_truncated ?? false,
                 quote: row.quote.map { ConversationQuote($0, earlier: earlier) },
-                createdAt: XauHistory.Message.creationTime(row.created_at)
+                createdAt: XauHistory.Message.creationTime(row.created_at),
+                disconnected: raw.phase == .blocked
             )
             if (state == .received || message.acceptedOriginal), !XauHistory.Message.protectedContent(row.text) {
                 message.reactions = ConversationReactions(

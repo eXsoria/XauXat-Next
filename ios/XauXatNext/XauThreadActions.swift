@@ -253,7 +253,7 @@ private struct XauThreadMore: View {
     @State private var archiveTarget: ConversationArchive.Entry?
 
     var body: some View {
-        if scene == .active, !chat.isArchived, chat.stage == .ready, let snapshot = chat.snapshot, snapshot.phase == .active {
+        if scene == .active, !chat.isArchived, chat.stage == .ready, let snapshot = chat.snapshot, snapshot.phase.hasHistory {
             menu(snapshot.name, image: snapshot.photo?.thumbnail)
                 .xauArchiveCover(chat: chat, target: $archiveTarget)
         } else {

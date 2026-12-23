@@ -38,7 +38,7 @@ struct XauMessageInfo: View {
 
     private var message: XauHistory.Message? {
         guard scene == .active, chat.subscriptionID == selection.conversation,
-              chat.stage == .ready, let snapshot = chat.snapshot, snapshot.phase == .active else { return nil }
+              chat.stage == .ready, let snapshot = chat.snapshot, snapshot.phase.hasHistory else { return nil }
         return snapshot.rows.first { $0.rowID == selection.row }
     }
 

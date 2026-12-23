@@ -287,6 +287,8 @@ struct XauNewChat: View {
             }
         case .active:
             Text("Contacto adicionado.")
+        case .blocked:
+            Text("Contacto bloqueado")
         }
         if thread.awaitingPeer && chat.connected {
             XauXatPrimaryButton(label: "Voltar a ligar", enabled: available && !chat.invitationCheck.inProgress) {
