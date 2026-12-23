@@ -335,8 +335,15 @@ class Broker(socketserver.BaseRequestHandler):
             if mailbox is None:
                 assert inner.body.startswith(b"SKEY ")
                 result = b"ERR AUTH"
+            elif inner.body.startswith(b"SKEY ") and self.server.defer_claim:
+                self.server.defer_claim = False
+                result = b"ERR INTERNAL"
             else:
                 result = mailbox.submit(inner, binding)
+            if inner.body.startswith(b"SKEY ") and self.server.lose_claim:
+                assert result == b"OK"
+                self.server.lose_claim = False
+                return
             if inner.body.startswith(b"SEND ") and self.server.drop_pres:
                 self.server.drop_pres = False
                 return
@@ -364,6 +371,8 @@ class Network(socketserver.ThreadingTCPServer):
         self.renewing = None
         self.delayed_sub = None
         self.claim_barrier = None
+        self.defer_claim = False
+        self.lose_claim = False
         self.errors = queue.Queue()
         self.acked = queue.Queue()
         self.drop_ack = False
@@ -468,8 +477,63 @@ def exercise_race(a, b, network, *, accept):
     assert network.deletions == (2 if accept else 4)
 
 
-def cancel_during_poll(a, _b, network):
+def exercise_claim_recovery(a, b, network):
+    from invitation_race import check_denial, discard, reopen
+
     a.call("invite")
+    link = a.call("snapshot")["link"]
+    b.call("join", link=link, name="B", sharing="private")
+    waiting = b.call("snapshot")
+    mailbox = next(iter(network.storage[0].queues.values()))
+    network.reject = 3
+    b.call("flush", expect=-10)
+    assert reopen(b) == waiting and mailbox.sender is None
+    network.defer_claim = True
+    b.call("flush", expect=-10)
+    assert reopen(b) == waiting and mailbox.sender is None
+    network.lose_claim = True
+    b.call("flush", expect=-8)
+    assert reopen(b) == waiting
+    installed = mailbox.sender
+    assert installed is not None and not mailbox.pending
+    b.call("flush", expect=1)
+    assert mailbox.sender == installed and len(mailbox.pending) == 1
+    assert reopen(b)["confirmation_pending"] is False
+    a.receive()
+    request = a.call("snapshot")
+    assert request["phase"] == "consent" and request["name"] == "B"
+    discard(b)
+    # A refused *reply* SKEY must not silently cancel the owner's consent.
+    a.call("confirm", name="A", expect=-10)
+    assert reopen(a) == request
+    discard(a)
+
+    # A failed local write cannot claim a terminal state. The original
+    # pending claim remains recoverable with the same key on next open.
+    root = pathlib.Path(a.args[0].decode()).parent
+    stale = Device(a.dll, network, root / "stale", True)
+    try:
+        stale.call("join", link=link, name="D", sharing="private")
+        pending = root / "stale" / "pending"
+        pending.mkdir()
+        try:
+            stale.call("flush", expect=-5)
+        finally:
+            pending.rmdir()
+        assert reopen(stale)["confirmation_pending"] is True
+        terminate_during_poll(stale, network, "flush", -10)
+        check_denial(stale)
+        before = len(network.attempts)
+        stale.call("flush", expect=0)
+        assert len(network.attempts) == before
+        discard(stale)
+    finally:
+        stale.close()
+    assert not any(op.queues for op in network.storage)
+    print("OK unresolved claim retry after restart, same sender, refused reply and failed cancellation write")
+
+
+def terminate_during_poll(a, network, operation, expected):
     started, release = network.delayed_sub = (threading.Event(), threading.Event())
     with concurrent.futures.ThreadPoolExecutor(1) as pool:
         # A concurrent snapshot must not share the poll's output buffer.
@@ -477,7 +541,7 @@ def cancel_during_poll(a, _b, network):
         call = pool.submit(a.dll.xau_v3_call, a.handle, request, len(request), None, 0)
         try:
             assert started.wait(8)
-            a.call("cancel", expect=0)
+            a.call(operation, expect=expected)
             assert a.call("snapshot")["revocation_pending"] is True
         finally:
             release.set()
@@ -485,6 +549,11 @@ def cancel_during_poll(a, _b, network):
     a.call("poll", expect=-10)
     a.call("poll", expect=-10)
     assert a.call("snapshot")["phase"] == "invalidated"
+
+
+def cancel_during_poll(a, _b, network):
+    a.call("invite")
+    terminate_during_poll(a, network, "cancel", 0)
     print("OK delayed subscription discarded after cancellation")
 
 
@@ -753,6 +822,7 @@ def main():
         run_scenario(dll, functools.partial(cancel_profile_join, sharing=sharing))
     for accept in (True, False):
         run_scenario(dll, functools.partial(exercise_race, accept=accept))
+    run_scenario(dll, exercise_claim_recovery)
 
 
 def run_scenario(dll, scenario):

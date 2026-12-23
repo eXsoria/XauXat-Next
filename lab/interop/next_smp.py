@@ -190,7 +190,12 @@ def cancel_invitation(root, dll, owner_route, reader_route):
         # confirm the request against the already deleted destination.
         reader.call("join", link=link, name="B")
         reader.call("flush", expect=-10)
-        assert reader.call("snapshot")["phase"] != "active"
+        reader.close()
+        reader.open()
+        denied = reader.call("snapshot")
+        assert denied["phase"] == "invalidated" and denied["revocation_pending"] is True
+        assert denied["confirmation_pending"] is False
+        reader.call("flush", expect=0)
         reader.call("cancel", expect=0)
         reader.call("revoke", expect=0)
         assert reader.call("snapshot")["revocation_pending"] is False

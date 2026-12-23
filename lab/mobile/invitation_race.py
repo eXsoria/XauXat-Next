@@ -9,6 +9,15 @@ def reopen(device):
     return device.call("snapshot")
 
 
+def check_denial(device):
+    refused = reopen(device)
+    assert refused["phase"] == "invalidated" and refused["revocation_pending"] is True
+    assert refused["confirmation_pending"] is False
+    assert not (refused["rows"] or refused["name"] or refused["image"] or refused["link"])
+    device.call("flush", expect=0)
+    device.call("poll", expect=-10)
+
+
 def discard(device):
     # Cancelling offline must be effective before deleting our own queue.
     assert device.dll.xau_v3_route(device.handle, 0, 0) == 0
@@ -50,9 +59,7 @@ def compete(owner, first, second, late, receive, photo, *, accept):
     assert accepted["phase"] == "joining" and accepted["confirmation_pending"] is False
     assert not (accepted["rows"] or accepted["name"] or accepted["image"])
     winner.close()
-    rejected = reopen(other)
-    assert rejected["phase"] != "active"
-    assert not (rejected["rows"] or rejected["name"] or rejected["image"])
+    check_denial(other)
     discard(other)
 
     owner.open()
@@ -78,7 +85,7 @@ def compete(owner, first, second, late, receive, photo, *, accept):
     # sender access, even if a different device saved it before the race.
     late.call("join", link=link, name="D")
     late.call("flush", expect=-10)
-    assert reopen(late)["phase"] != "active"
+    check_denial(late)
     discard(late)
     winner.open()
     if not accept:

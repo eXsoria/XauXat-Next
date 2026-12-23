@@ -24,6 +24,8 @@ O [ensaio de convite único](invitation_race.py) usa quatro instalações descar
 
 Num segundo percurso o autor recusa o pedido sem rede e apaga a sua fila após reabrir. A recusa é silenciosa. O leitor que conseguiu reservar o convite ainda vê o pedido enviado até o cancelar. O ensaio verifica a remoção independente das quatro filas e a ausência de contactos ativos. Estes dois percursos também correm no [ensaio com servidores oficiais](../interop/README.md#next-com-dois-servidores-smp-oficiais).
 
+O caso `exercise_claim_recovery` cobre recusa no intermediário, falha temporária no destino e perda da resposta a uma reserva já aceite. Após reiniciar, o motor tem de recuperar a mesma chave de remetente e entregar uma única confirmação. O ensaio cancela o pedido do leitor e verifica que uma recusa ao responder mantém o pedido no dispositivo do autor. Depois testa uma leitura tardia com falha de escrita local e uma subscrição pendente. Só a gravação da recusa definitiva impede novas tentativas de envio após reabrir.
+
 Uma subscrição em curso recebe a resposta inicial `SOK` só depois do cancelamento. O teste exige recusa nessa operação e nas duas leituras seguintes, sem revogar a rota Tor para mascarar uma eventual reutilização do socket.
 
 Quem leu o convite cancela o pedido com uma fotografia JPEG sintética e, noutro ensaio, com um perfil privado. O teste reabre a sessão antes e depois de remover a fila de resposta, confirma a transição de `revocation_pending` e verifica que o convite do outro participante continua disponível.
