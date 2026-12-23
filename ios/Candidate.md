@@ -12,7 +12,9 @@ bash ios/prepare-prototype.sh --confirm-reviewed "${SHA:?}" "${BUILD:?}" "$out" 
 open "$out/XauXatNext.xcarchive"
 ```
 
-O script obtém a lista pública de referência, confere os respetivos resumos, verifica as fontes públicas da build e prepara o arquivo. Não contacta os operadores nem envia o arquivo à Apple. Os dois JSON gerados ficam na cópia de trabalho, mesmo que a assinatura falhe. Não a reutilizar para outra build. Seguir o [ensaio autorizado](Paired.md#ensaio-autorizado) antes de distribuir. O workflow do GitHub testa o empacotamento com operadores sintéticos num arquivo descartável sem assinatura.
+O script obtém as duas listas públicas de referência, confere os respetivos resumos, verifica as fontes públicas da build e prepara o arquivo com onze servidores SMP e seis XFTP. A ordem SMP é a da beta. Se faltar uma lista, o processo para antes de preparar o acesso. A alteração dos destinos pede nova aceitação na app.
+
+O script não contacta os operadores nem envia o arquivo à Apple. Os dois JSON gerados ficam na cópia de trabalho, mesmo que a assinatura falhe. Não a reutilizar para outra build. Seguir o [ensaio autorizado](Paired.md#ensaio-autorizado) antes de distribuir. O workflow do GitHub testa o empacotamento com operadores sintéticos num arquivo descartável sem assinatura.
 
 ## Se os recursos já estiverem preparados
 

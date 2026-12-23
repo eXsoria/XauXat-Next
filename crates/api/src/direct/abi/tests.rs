@@ -101,6 +101,24 @@ fn owner_binding_is_local_strict_and_specific_to_the_active_account() {
 }
 
 #[test]
+fn direct_registry_opens_more_than_eight_distinct_folders() {
+    // Leave room for other fixtures using the same process-wide registry.
+    let config = config();
+    let folders: Vec<_> = (0..9).map(|_| Folder::new()).collect();
+    let mut handles = Vec::new();
+    for (i, folder) in folders.iter().enumerate() {
+        let id = (i + 1) as u8;
+        let handle = folder.open_as(id, [id; 48], &config);
+        assert!(handle > 0);
+        handles.push(handle);
+    }
+    assert_eq!(folders[8].open_as(9, [9; 48], &config), FULL);
+    for handle in handles {
+        assert_eq!(xau_v3_close(handle), 0);
+    }
+}
+
+#[test]
 fn explicit_directory_tor_revocation_and_closed_handles() {
     let f = Folder::new();
     for invalid in [
@@ -503,8 +521,7 @@ fn reopen_paired_abi_and_enqueue_offline_without_touching_local_history() {
     assert_eq!(call(h, read, &mut []), CLOSED);
 }
 
-// Multiple two-client fixtures can exhaust the process-wide eight-handle
-// registry on parallel test hosts. Keep the production capacity unchanged.
+// Bound concurrent fixtures sharing the process-wide registry.
 fn pair() -> (std::sync::MutexGuard<'static, ()>, Folder, Folder, i64, i64) {
     static PAIRS: Mutex<()> = Mutex::new(());
     let handles = PAIRS.lock().unwrap();

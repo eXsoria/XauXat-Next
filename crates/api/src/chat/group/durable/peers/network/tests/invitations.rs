@@ -5,6 +5,8 @@ use super::*;
 use admission::{IncomingInvitation, Ticket};
 use serde_json::{Value, json};
 mod direct;
+mod management;
+mod reinvite;
 
 const NAME: &str = "Sala 🦊";
 fn sender() -> Scope {

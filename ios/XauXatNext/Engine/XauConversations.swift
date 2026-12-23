@@ -2,10 +2,26 @@ import Combine
 import Foundation
 import UIKit
 
-// The Rust ABI admits eight live clients, one per folder. Discover only this
-// profile's known accounts. Missing slots stay dormant until "+"/QR is tapped.
+// One Rust client per direct history. A free position has no Swift session,
+// identity, receiver or Tor subscription until "+" or QR is tapped.
 enum XauContactSlots {
-    static let count = 8
+    static let count = 64
+
+    // Probe only this profile's existing addresses, including holes left
+    // by older releases. A failed read requires recovery, never reuse.
+    static func positions(profile: UUID) async -> [Int] {
+        var stored: [Int] = []
+        for position in 0..<count {
+            if Task.isCancelled { return [] }
+            let address = slot(profile: profile, position: position)
+            if (try? await address.needsPairedRestore()) != false { stored.append(position) }
+        }
+        return stored
+    }
+
+    static func nextPosition(occupied: Set<Int>, archived: Set<Int>) -> Int? {
+        (0..<count).first { !occupied.contains($0 + 1) && !archived.contains($0 + 1) }
+    }
 
     // A Next invitation is always a full link. Compare its queue as well
     // as the link, so the HTTPS spelling and query order do not matter.
@@ -53,6 +69,8 @@ final class XauConversations: ObservableObject {
     var sessions: [PairedConversation] { members.filter { !$0.isArchived } }
     @Published private(set) var restoring = true
     private var activeProfile: UUID?
+    private weak var source: XauProfile?
+    private var discovered = false
     private var epoch = UUID()
     private var observations = Set<AnyCancellable>()
 
@@ -82,6 +100,8 @@ final class XauConversations: ObservableObject {
         }
         members = []
         activeProfile = nil
+        source = nil
+        discovered = false
         restoring = true
     }
 
@@ -101,24 +121,14 @@ final class XauConversations: ObservableObject {
 
     func activate(_ profile: XauProfile) async {
         guard ready(profile), let id = profile.slotID else { return }
-        if activeProfile != id {
+        if activeProfile != id || source !== profile {
             lock()
             activeProfile = id
+            source = profile
             groups.$rooms.map { $0.reduce(0) { $0 + $1.unread } }.removeDuplicates().dropFirst()
                 .sink { [weak self] _ in self?.objectWillChange.send() }
                 .store(in: &observations)
-            members = (0..<XauContactSlots.count).map { index in
-                let session = PairedConversation(access: access)
-                session.bind(to: id, position: index, source: profile)
-                profile.$publication.removeDuplicates { $0?.revision == $1?.revision }
-                    .dropFirst().sink { [weak session] publication in
-                        session?.profileChanged(publication)
-                    }.store(in: &observations)
-                observe(session)
-                return session
-            }
-            // The first value is delivered synchronously, before any
-            // snapshot or unread marker can be restored.
+            // Each later session reads the latest archive before restoring.
             profile.$archive.sink { [weak self, weak profile] value in
                 guard let self, self.activeProfile == id, profile?.slotID == id else { return }
                 self.members.forEach { $0.applyArchive(value) }
@@ -128,13 +138,20 @@ final class XauConversations: ObservableObject {
         let current = UUID()
         epoch = current
         restoring = true
+        if !discovered {
+            let positions = await XauContactSlots.positions(profile: id)
+            guard current == epoch, ready(profile), profile.slotID == id else { return }
+            members = positions.map { session(at: $0, owner: id, profile: profile, unused: false) }
+            discovered = true
+        }
         // Serial opening avoids simultaneous large history buffers at unlock.
-        for (position, session) in members.enumerated() {
+        for session in members {
             guard current == epoch, ready(profile) else { return }
+            if session.unused { continue }
             if session.stage == .permission {
-                // Without operator access this checks only the local slot
-                // index. An occupied but unopened slot remains unresolved.
-                await session.restore(required: position == 0)
+                // Recheck the index. A gap must not create a new identity
+                // during restoration, even if it is the first position.
+                await session.restore(required: false)
             } else if access != nil, session.stage == .locked {
                 await session.reopen()
             }
@@ -170,15 +187,36 @@ final class XauConversations: ObservableObject {
     // Only an empty, opened slot or one known to be unused can be reserved.
     // Failures and missing histories must remain visible for explicit recovery.
     func available() -> PairedConversation? {
-        guard !restoring else { return nil }
-        return sessions.first { $0.stage == .ready && $0.snapshot == nil && !$0.busy }
-            ?? sessions.first { $0.stage == .permission }
+        guard !restoring, discovered, let id = activeProfile, let source,
+              source.slotID == id, ready(source) else { return nil }
+        if let opened = sessions.first(where: { $0.stage == .ready && $0.snapshot == nil && !$0.busy }) {
+            return opened
+        }
+        let occupied = Set(members.filter { !$0.unused }.map(\.localNumber))
+        let archived = Set(source.archive.entries.map(\.number))
+        guard let position = XauContactSlots.nextPosition(occupied: occupied, archived: archived) else { return nil }
+        if let empty = members.first(where: { $0.localNumber == position + 1 }) { return empty }
+        let new = session(at: position, owner: id, profile: source, unused: true)
+        members.insert(new, at: members.firstIndex { $0.localNumber > new.localNumber } ?? members.count)
+        return new
     }
 
     func prepare(_ session: PairedConversation, profile: XauProfile) async {
-        guard ready(profile), profile.slotID == activeProfile, access != nil,
+        guard ready(profile), profile === source, profile.slotID == activeProfile, access != nil,
               sessions.contains(where: { $0 === session }), session.stage == .permission else { return }
         await session.restore(required: true)
+    }
+
+    private func session(at position: Int, owner: UUID, profile: XauProfile, unused: Bool) -> PairedConversation {
+        let session = PairedConversation(access: access)
+        session.bind(to: owner, position: position, source: profile, unused: unused)
+        session.applyArchive(profile.archive)
+        profile.$publication.removeDuplicates { $0?.revision == $1?.revision }
+            .dropFirst().sink { [weak session] publication in
+                session?.profileChanged(publication)
+            }.store(in: &observations)
+        observe(session)
+        return session
     }
 
     private func observe(_ session: PairedConversation) {

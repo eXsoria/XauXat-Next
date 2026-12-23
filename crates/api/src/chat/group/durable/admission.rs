@@ -102,13 +102,18 @@ impl State {
         {
             return Err(Error::Unsupported.into());
         }
+        // The reservation records the previous guests plus the new one.
+        // Swap in the owner when reporting size before admission. Keeping
+        // this frozen also makes a retry after a restart byte-identical.
+        // XGR8's first reservation did not yet record the guest list.
+        let size = self.introductions.guests.len().max(1);
         let event = json!({
             "v":"1-8","event":"x.grp.inv",
             "msgId":encode_id(binding.message).map_err(Error::from)?,
             "params":{"groupInvitation":{
                 "fromMember":{"memberId":encoded(host)?,"memberRole":wire::role_name(host_role)?},
                 "invitedMember":{"memberId":encoded(guest)?,"memberRole":wire::role_name(role)?},
-                "connRequest":link.as_str(),"groupProfile":profile,"groupSize":group.members().len()-1
+                "connRequest":link.as_str(),"groupProfile":profile,"groupSize":size
             }}
         });
         let bytes = Zeroizing::new(serde_json::to_vec(&event).map_err(|_| Failure::Invalid)?);

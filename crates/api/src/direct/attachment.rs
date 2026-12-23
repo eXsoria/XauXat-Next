@@ -68,6 +68,8 @@ pub(super) struct Attach {
     allow_save: Option<bool>,
     #[serde(default, deserialize_with = "read_transfer")]
     transfer: Option<String>,
+    #[serde(default, deserialize_with = "super::abi::read_reply")]
+    reply: Option<crate::chat::QuotedText>,
 }
 
 impl Drop for Attach {
@@ -80,7 +82,7 @@ impl Drop for Attach {
 }
 
 impl Attach {
-    fn prepare(self) -> Result<(Offer, Secret)> {
+    fn prepare(mut self) -> Result<(Offer, Secret, Option<crate::chat::QuotedText>)> {
         if self.data.len() > ENCODED_LIMIT
             || self.name.len() > 255
             || self.caption.len() > crate::chat::MAX_BODY
@@ -102,7 +104,11 @@ impl Attach {
             return Err(INVALID);
         }
         if let Some(mode) = self.mode {
-            return self.prepare_once(mode, bytes);
+            if self.reply.is_some() {
+                return Err(INVALID);
+            }
+            let (offer, bytes) = self.prepare_once(mode, bytes)?;
+            return Ok((offer, bytes, None));
         }
         if self.allow_save.is_some() {
             return Err(INVALID);
@@ -124,7 +130,7 @@ impl Attach {
             _ => return Err(INVALID),
         }
         .map_err(|_| INVALID)?;
-        Ok((offer, bytes))
+        Ok((offer, bytes, self.reply.take()))
     }
 }
 
@@ -141,22 +147,23 @@ impl Client {
         net: &mut impl Transfer,
         job: &Progress,
     ) -> Result<()> {
-        let (offer, bytes) = request.prepare()?;
-        self.upload_prepared(offer, bytes, net, job)
+        let (offer, bytes, reply) = request.prepare()?;
+        self.upload_prepared(offer, bytes, reply, net, job)
     }
 
     #[cfg(test)]
     pub(super) fn upload_bad_header(&self, request: Attach, net: &mut impl Transfer) -> Result<()> {
         // Simulate a remote peer with a valid XFTP envelope around invalid media.
-        let (offer, mut bytes) = request.prepare()?;
+        let (offer, mut bytes, reply) = request.prepare()?;
         bytes[4..8].fill(0);
-        self.upload_prepared(offer, bytes, net, &Progress::default())
+        self.upload_prepared(offer, bytes, reply, net, &Progress::default())
     }
 
     fn upload_prepared(
         &self,
         offer: Offer,
         bytes: Secret,
+        reply: Option<crate::chat::QuotedText>,
         net: &mut impl Transfer,
         job: &Progress,
     ) -> Result<()> {
@@ -164,7 +171,7 @@ impl Client {
         let op = self.xftp.choose()?;
         // Serialize against disconnect/revoke, not against incoming chat.
         let _send = job.send_lock(&self.send)?;
-        self.db(|t| t.check_upload().map_err(store))?;
+        self.db(|t| t.check_upload(&offer, reply.as_ref()).map_err(store))?;
         let encrypted = Encrypted::seal(&offer.name, &bytes).map_err(|_| INVALID)?;
         job.start(encrypted.chunks().len())?;
         let mut reserved = Vec::new();
@@ -202,9 +209,13 @@ impl Client {
             };
             self.db(|t| {
                 job.commit()?;
-                t.enqueue_attachment(&offer, &description, &self.xftp.known(), |key| {
-                    self.save_file(true, offer.id, key, &bytes)
-                })
+                t.enqueue_file_reply(
+                    &offer,
+                    reply.as_ref(),
+                    &description,
+                    &self.xftp.known(),
+                    |key| self.save_file(true, offer.id, key, &bytes),
+                )
                 .map(|_| ())
                 .map_err(store)
             })

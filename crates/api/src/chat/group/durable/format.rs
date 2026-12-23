@@ -299,7 +299,8 @@ impl State {
         let routed = self.peers.links.values().any(|link| link.route.is_some());
         let profiled = !self.session.profiles.is_empty();
         let introducing = self.has_introductions();
-        let mesh = introducing && self.introductions.participants(group) > 3;
+        // The format version includes historical members, even after departure.
+        let mesh = introducing && group.members().len() + self.introductions.remaining() > 3;
         let local = mesh || self.share_owner_name || self.read_through > 0;
         if local && self.publication.is_none() {
             return Err(Failure::Invalid);
@@ -605,7 +606,7 @@ impl State {
             state.introductions = data.introductions(roster, mesh)?;
         }
         if state.has_introductions() != introducing
-            || mesh != (introducing && state.introductions.participants(roster) > 3)
+            || mesh != (introducing && roster.members().len() + state.introductions.remaining() > 3)
         {
             return Err(Failure::Invalid);
         }
@@ -639,9 +640,17 @@ impl State {
             .values()
             .any(|m| m.status == Status::Invited)
             && !(introducing
-                && (3..=MAX_MESH_MEMBERS).contains(&roster.members().len())
-                && state.introductions.guests.len() + 1 == roster.members().len()
-                && state.peers.links.len() == state.introductions.guests.len()
+                && roster.members().len() >= 3
+                && (2..=MAX_MESH_MEMBERS).contains(&roster.participant_count())
+                && state
+                    .introductions
+                    .guests
+                    .iter()
+                    .filter(|(id, _)| outbox::current(roster, *id))
+                    .count()
+                    + 2
+                    == roster.participant_count()
+                && state.peers.active_count() + 1 == roster.participant_count()
                 && matches!(state.introductions.plan, introductions::Plan::Idle)
                 && state.introductions.guests.last().is_some_and(|(peer, _)| {
                     state.peers.links.contains_key(peer) && roster.pending_invitation(*peer)

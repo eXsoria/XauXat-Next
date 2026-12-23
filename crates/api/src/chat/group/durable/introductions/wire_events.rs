@@ -156,7 +156,7 @@ impl State {
         let packet = wire::envelope(&json)?;
         // A poll started before the user confirmed departure cannot
         // admit a new peer into the already sealed recipient set.
-        if self.departing().is_some()
+        if self.outbox.sealed()
             && matches!(
                 packet.event.as_str(),
                 "x.grp.mem.new" | "x.grp.mem.intro" | "x.grp.mem.inv" | "x.grp.mem.fwd"
@@ -167,7 +167,8 @@ impl State {
         // A mobile invitation can only open a bounded ordinary mesh. Do
         // not let an extra announcement silently add an unreachable peer.
         if packet.event == "x.grp.mem.new"
-            && self.introductions.participants(&self.session.roster) >= MAX_MESH_MEMBERS
+            && self.session.roster.participant_count() + self.introductions.remaining()
+                >= MAX_MESH_MEMBERS
         {
             return Ok(true);
         }
@@ -194,7 +195,7 @@ impl State {
         let local = roster.local_id();
         match packet.event.as_str() {
             "x.grp.mem.intro"
-                if self.is_host(sender) && roster.members().len() < MAX_MESH_MEMBERS =>
+                if self.is_host(sender) && roster.participant_count() < MAX_MESH_MEMBERS =>
             {
                 let Plan::Connecting { remaining, work } = &mut self.introductions.plan else {
                     return Ok(true);

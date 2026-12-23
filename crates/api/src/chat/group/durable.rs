@@ -5,6 +5,7 @@ mod changes;
 mod departure;
 mod format;
 mod introductions;
+mod management;
 mod outbox;
 #[cfg(feature = "direct")]
 mod overview;
@@ -25,6 +26,8 @@ use changes::{Record, Request};
 pub(crate) use departure::Departure;
 #[cfg(feature = "direct")]
 pub(crate) use departure::DepartureSelection;
+#[cfg(feature = "direct")]
+pub(crate) use management::{MemberAction, MemberSelection};
 use outbox::Outbox;
 use outbox::publication::Publication;
 pub use outbox::publication::{MemberProfileUpdate, Submitted};
@@ -423,22 +426,9 @@ impl Thread {
     /// stays effective until role_staged commits the new one.
     pub fn set_role(&mut self, id: MemberId, role: Role) -> Result<Secret> {
         self.write(|s, _| {
-            if s.pending_role.is_some() || s.departing().is_some() {
-                return Err(Failure::Busy);
-            }
-            let previous = s
-                .session
-                .roster
-                .check_local_role(id, role)
-                .map_err(Error::Denied)?;
-            let bytes = wire::role_change(id, role)?;
-            s.outbox.check_role_capacity(&s.session.roster, &bytes)?;
-            s.pending_role = Some(PendingRole {
-                body: bytes.clone(),
-                target: id,
-                assigned: role,
-                previous,
-            });
+            let pending = s.plan_role(id, role)?;
+            let bytes = pending.body.clone();
+            s.pending_role = Some(pending);
             Ok(bytes)
         })
     }
@@ -471,13 +461,7 @@ impl Thread {
                 .take()
                 .filter(|p| p.body.as_slice() == original && p.current(&s.session.roster))
                 .ok_or(Failure::Stale)?;
-            s.session.local_change(Change::SetRole {
-                id: pending.target,
-                role: pending.assigned,
-            })?;
-            s.outbox.reconcile(&s.session.roster, Some(pending.target));
-            s.outbox.stage_role(&s.session.roster, pending)?;
-            Ok(())
+            s.apply_role(pending)
         })
     }
 

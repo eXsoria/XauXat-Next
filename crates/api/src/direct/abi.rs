@@ -2,6 +2,8 @@ use super::*;
 use std::{collections::BTreeMap, panic::catch_unwind};
 static CLIENTS: Mutex<BTreeMap<i64, Arc<Client>>> = Mutex::new(BTreeMap::new());
 static NEXT: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(1 << 48);
+const MAX_DIRECT: usize = 64;
+const MAX_CATALOGUES: usize = 8;
 
 fn guard(f: impl FnOnce() -> Result<i64> + std::panic::UnwindSafe) -> i64 {
     catch_unwind(f).unwrap_or(Err(REOPEN)).unwrap_or_else(|e| e)
@@ -78,11 +80,16 @@ pub unsafe extern "C" fn xau_v3_new(
             return Err(FULL);
         }
         // A group catalogue never consumes a direct conversation slot.
+        let limit = if candidate.group_root {
+            MAX_CATALOGUES
+        } else {
+            MAX_DIRECT
+        };
         if map
             .values()
             .filter(|c| c.group_root == candidate.group_root)
             .count()
-            >= 8
+            >= limit
         {
             return Err(FULL);
         }
@@ -185,6 +192,27 @@ struct Reply {
     direction: Direction,
     expected: String,
     text: String,
+}
+
+pub(super) fn read_reply<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<Option<crate::chat::QuotedText>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Selection {
+        id: String,
+        direction: Direction,
+        expected: String,
+    }
+
+    // An explicit null or malformed selection never becomes a plain file.
+    let target = Selection::deserialize(d)?;
+    let id = target_id(target.id).map_err(|_| serde::de::Error::custom("invalid reply"))?;
+    Ok(Some(crate::chat::QuotedText::plain(
+        id,
+        matches!(target.direction, Direction::Sent),
+        target.expected,
+    )))
 }
 
 #[derive(Deserialize)]

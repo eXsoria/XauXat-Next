@@ -12,9 +12,10 @@ struct GroupCommand: Encodable, Sendable {
     var through: String?
     var action: String?
     var expected: String?
+    var member: String?
 
     private enum CodingKeys: String, CodingKey {
-        case op, id, name, contact, role, token, text, through, action, expected
+        case op, id, name, contact, role, token, text, through, action, expected, member
         case ownerName = "owner_name"
     }
 
@@ -82,6 +83,22 @@ enum GroupResponse {
         let phase: String
         let isMe: Bool
         let isCreator: Bool
+        let assignableRoles: [String]?
+        let canRemove: Bool?
+        let actionToken: String?
+        let removing: Bool?
+
+        private var manageable: Bool {
+            !isMe && !isCreator && phase == "connected" && removing != true &&
+            !id.isEmpty && actionToken?.isEmpty == false
+        }
+
+        var choices: [InviteRole] {
+            guard manageable, let assignableRoles else { return [] }
+            return InviteRole.allCases.filter { $0.rawValue != role && assignableRoles.contains($0.rawValue) }
+        }
+
+        var removable: Bool { manageable && canRemove == true }
         var displayName: String {
             if isMe { return name.map { "\($0) (tu)" } ?? "Tu" }
             return name ?? (phase == "offering" ? "Convidado" : "Membro")
@@ -90,6 +107,7 @@ enum GroupResponse {
             InviteRole(rawValue: role)?.title ?? (role == "author" ? "Autor" : "Membro")
         }
         var status: String? {
+            if removing == true { return "A remover…" }
             switch phase {
             case "offering": return "Convite enviado"
             case "joining", "confirming", "announced": return "A estabelecer ligação…"
@@ -99,6 +117,51 @@ enum GroupResponse {
             case "left": return "Saiu do grupo"
             case "removed": return "Removido do grupo"
             default: return nil
+            }
+        }
+    }
+
+    /// Keep the exact member, account and roster revision that the person saw.
+    /// In particular a member who rejoins has a new per-group identifier.
+    struct MemberChange: Equatable, Identifiable, Sendable {
+        enum Action: Equatable, Sendable {
+            case role(InviteRole)
+            case remove
+        }
+        let id = UUID()
+        let account: UUID
+        let room: String
+        let session: UUID
+        let member: Member
+        let action: Action
+        let token: String
+
+        init?(account: UUID, room: String, session: UUID, member: Member, action: Action) {
+            guard let token = member.actionToken, !token.isEmpty else { return nil }
+            switch action {
+            case .role(let role): guard member.choices.contains(role) else { return nil }
+            case .remove: guard member.removable else { return nil }
+            }
+            self.account = account
+            self.room = room
+            self.session = session
+            self.member = member
+            self.action = action
+            self.token = token
+        }
+
+        func matches(account: UUID?, room: String?, session: UUID, members: [Member]) -> Bool {
+            self.account == account && self.room == room && self.session == session &&
+            members.first(where: { $0.id == member.id }) == member
+        }
+
+        var command: GroupCommand {
+            switch action {
+            case .role(let role):
+                return GroupCommand(op: "group_set_role", id: room, role: role.rawValue,
+                                    expected: token, member: member.id)
+            case .remove:
+                return GroupCommand(op: "group_remove", id: room, expected: token, member: member.id)
             }
         }
     }

@@ -54,6 +54,7 @@ pub(crate) struct DepartureSelection {
 }
 
 impl State {
+    #[cfg(feature = "direct")]
     pub(super) fn departing(&self) -> Option<Departure> {
         match self.outbox.0.last()?.kind {
             Kind::Departure(action) => Some(action),
@@ -72,7 +73,7 @@ impl State {
         // Never overtake an outstanding delivery or silently abandon a
         // guest who is still being admitted to this membership.
         if self.publication.is_none()
-            || group.members().len() > MAX_MESH_MEMBERS
+            || group.participant_count() > MAX_MESH_MEMBERS
             || self.pending_role.is_some()
             || self.outbox.0.iter().any(|e| !e.body.is_empty())
             || matches!(
@@ -121,18 +122,21 @@ impl State {
     pub(super) fn finish_departure(&mut self) -> Result<()> {
         let group = &mut self.session.roster;
         if let Some(event) = self.outbox.0.last()
-            && let Kind::Departure(action) = event.kind
+            && event.kind.final_control()
             && event.body.is_empty()
         {
-            if action.allowed(group) {
+            if event.kind.valid_grant(group) {
                 if event.peers.iter().any(|(id, slot)| {
                     outbox::current(group, *id) && !matches!(slot, Slot::Accepted(_))
                 }) {
                     return Err(Failure::Invalid);
                 }
-                group
-                    .apply(Source::Local, action.change())
-                    .map_err(Error::Denied)?;
+                let change = match event.kind {
+                    Kind::Departure(action) => action.change(),
+                    Kind::Removal(target) => Change::Remove(target),
+                    _ => return Err(Failure::Invalid),
+                };
+                group.apply(Source::Local, change).map_err(Error::Denied)?;
             }
             self.outbox.0.pop();
         }
@@ -178,22 +182,20 @@ impl Thread {
     }
 }
 
-pub(super) fn validate_event(
-    group: &Group,
-    event: &Event,
-    action: Departure,
-    prior: &[Event],
-) -> Result<()> {
+pub(super) fn validate_event(group: &Group, event: &Event, prior: &[Event]) -> Result<()> {
     let packet = wire::envelope(&event.body).map_err(|_| Failure::Invalid)?;
-    if !action.allowed(group)
-        || group.members().len() > MAX_MESH_MEMBERS
+    let matches_command = match (event.kind, wire::change(&packet)) {
+        (Kind::Departure(action), Ok((Change::Leave | Change::Delete, false))) => {
+            packet.event == action.wire()
+        }
+        (Kind::Removal(target), Ok((Change::Remove(id), false))) => id == target,
+        _ => false,
+    };
+    if !event.kind.valid_grant(group)
+        || group.participant_count() > MAX_MESH_MEMBERS
         || prior.iter().any(|e| !e.body.is_empty())
         || packet.id.as_deref().and_then(|v| decode_id(v).ok()) != Some(event.id)
-        || packet.event != action.wire()
-        || !matches!(
-            wire::change(&packet),
-            Ok((Change::Leave | Change::Delete, false))
-        )
+        || !matches_command
         || group.members().keys().any(|id| {
             outbox::current(group, *id)
                 && !matches!(

@@ -246,19 +246,36 @@ pub(crate) struct Transfer {
     last: u16,
 }
 
+pub(crate) struct ReceivedQuote {
+    pub target: super::QuotedText,
+    pub clean: Zeroizing<Vec<u8>>,
+}
+
 impl Transfer {
     pub(crate) fn open(body: &[u8]) -> Result<Self> {
-        let transfer = Self::restore(body)?;
-        if transfer.offer.unsupported() {
+        let (transfer, quote) = Self::open_message(body)?;
+        if quote.is_some() {
             return Err(Error::Unsupported);
         }
         Ok(transfer)
     }
 
+    pub(crate) fn open_message(body: &[u8]) -> Result<(Self, Option<ReceivedQuote>)> {
+        let (offer, first, quote) = wire::open(body, false)?;
+        if offer.unsupported() {
+            return Err(Error::Unsupported);
+        }
+        Ok((Self::initial(offer, first)?, quote))
+    }
+
     // A previous checkpoint may already contain an opaque protected file.
     // Keep the conversation readable without exposing that file.
     pub(crate) fn restore(body: &[u8]) -> Result<Self> {
-        let (offer, first) = wire::open(body)?;
+        let (offer, first, _) = wire::open(body, true)?;
+        Self::initial(offer, first)
+    }
+
+    fn initial(offer: Offer, first: wire::Part) -> Result<Self> {
         if first.number != 0 {
             return Err(Error::OutOfOrder);
         }

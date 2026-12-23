@@ -409,15 +409,15 @@ fn reply_content(raw: &RawValue) -> Result<QuotedText, TextError> {
     }
     let quote: Quote = object(raw.get().as_bytes())?;
     let reference: Ref = object(quote.reference.get().as_bytes())?;
-    let content: Content = object(quote.content.get().as_bytes())?;
+    let content: reply::QuotedContent = object(quote.content.get().as_bytes())?;
     let id = decode_id(&reference.id)?;
-    if reference.at.is_empty() || content.kind != "text" {
+    if reference.at.is_empty() {
         return Err(TextError::Unsupported);
     }
     Ok(QuotedText {
         id,
         outgoing: !reference.sent,
-        text: content.text,
+        content,
     })
 }
 

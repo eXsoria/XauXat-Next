@@ -205,12 +205,12 @@ impl Group {
     /// Adding a guest must not reserve an already known identity or
     /// activate an outstanding invitation. Each admission is independent.
     pub fn invite_next(&mut self, peer: MemberId, role: Role) -> Result<(), Denied> {
-        if self.members.len() >= MAX_MESH_MEMBERS {
+        if self.members.len() >= MAX_MEMBERS || self.participant_count() >= MAX_MESH_MEMBERS {
             return Err(Denied::Full);
         }
         if self.members.len() < 2
             || self.members.iter().any(|(id, m)| {
-                m.status != Status::Connected
+                !matches!(m.status, Status::Connected | Status::Left | Status::Removed)
                     || (*id != self.local && m.invited_by != Some(self.local))
             })
         {
@@ -255,16 +255,15 @@ impl Group {
     }
 
     pub fn pending_invitation(&self, peer: MemberId) -> bool {
-        if self.deleted
-            || !(2..=MAX_MESH_MEMBERS).contains(&self.members.len())
-            || peer == self.local
-        {
+        if self.deleted || peer == self.local {
             return false;
         }
         let (Some(me), Some(other)) = (self.member(self.local), self.member(peer)) else {
             return false;
         };
-        if other.status != Status::Invited {
+        if other.status != Status::Invited
+            || !(2..=MAX_MESH_MEMBERS).contains(&self.participant_count())
+        {
             return false;
         }
         match me.status {
@@ -303,6 +302,15 @@ impl Group {
 
     pub fn members(&self) -> &BTreeMap<MemberId, Member> {
         &self.members
+    }
+
+    /// Include reserved and announced slots. Previous memberships remain
+    /// in the roster to attribute history and prevent identity reuse.
+    pub fn participant_count(&self) -> usize {
+        self.members
+            .values()
+            .filter(|m| !matches!(m.status, Status::Left | Status::Removed))
+            .count()
     }
 
     /// Only for an authenticated checkpoint. Every member, even one who
@@ -515,6 +523,20 @@ impl Group {
         self.check_role(self.author(Source::Local)?, id, role)
     }
 
+    pub fn check_local_removal(&self, id: MemberId) -> Result<(), Denied> {
+        self.check_removal(self.author(Source::Local)?, id)
+    }
+
+    fn check_removal(&self, author: MemberId, id: MemberId) -> Result<(), Denied> {
+        if id == author {
+            return Err(Denied::WrongAuthor);
+        }
+        Self::require(
+            self.current(author)?.role,
+            Role::Admin.max(self.current(id)?.role),
+        )
+    }
+
     fn check_role(&self, author: MemberId, id: MemberId, role: Role) -> Result<Role, Denied> {
         if id == author {
             return Err(Denied::WrongAuthor);
@@ -574,10 +596,7 @@ impl Group {
                 self.members.get_mut(&id).ok_or(Denied::Inactive)?.role = role;
             }
             Change::Remove(id) => {
-                if id == author {
-                    return Err(Denied::WrongAuthor);
-                }
-                Self::require(actor, Role::Admin.max(self.current(id)?.role))?;
+                self.check_removal(author, id)?;
                 self.members.get_mut(&id).ok_or(Denied::Inactive)?.status = Status::Removed;
             }
             Change::Leave => {

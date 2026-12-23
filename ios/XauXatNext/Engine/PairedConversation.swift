@@ -212,11 +212,14 @@ final class PairedConversation: NSObject, ObservableObject {
     private var profileNeedsSync = true
     private var verifiedEmptySlot = false
 
-    func bind(to id: UUID, position: Int, source: XauProfile? = nil) {
+    var unused: Bool { stage == .permission && verifiedEmptySlot }
+
+    func bind(to id: UUID, position: Int, source: XauProfile? = nil, unused: Bool = false) {
         precondition(slot == nil)
         account = id
         profileSource = source
         localNumber = position + 1
+        verifiedEmptySlot = unused
         slot = XauContactSlots.slot(profile: id, position: position)
     }
 
@@ -282,7 +285,7 @@ final class PairedConversation: NSObject, ObservableObject {
         verifiedEmptySlot = false
         if !required || access == nil {
             do {
-                let occupied = try await slot.hasStoredIdentity()
+                let occupied = try await slot.needsPairedRestore()
                 guard current == token, foreground, !Task.isCancelled, stage == .permission else { return }
                 verifiedEmptySlot = !occupied
                 guard occupied else { return }
@@ -1379,8 +1382,11 @@ final class PairedConversation: NSObject, ObservableObject {
         _ = try await slot.abandonInvitation(identity)
         guard engine === current, foreground else { return false }
         lock()
-        await open()
-        return stage == .ready
+        // The freshly rotated address has no contact yet. Only a later
+        // explicit request to add a contact opens its engine and Tor route.
+        verifiedEmptySlot = true
+        stage = .permission
+        return true
     }
 
     private func open(replacing previous: DirectIdentity? = nil) async {

@@ -13,7 +13,10 @@ def rehearse(root, revision):
     version, build = prep.release_settings(root, None)
     with tempfile.TemporaryDirectory() as work:
         operators = Path(work) / "fixture.json"
-        operators.write_text(json.dumps(dict(enabled=True, routers=[entry(1), entry(2)])))
+        operators.write_text(json.dumps(dict(
+            enabled=True, routers=[entry(1), entry(2)],
+            xftp=[dict(entry(3), host="file.invalid", port=443)]
+        )))
         files = prep.resources(root, operators, revision, version, build)
     prep.require(prep.checkout(root, revision) == tree)
     prep.install(root / prep.APP, files)

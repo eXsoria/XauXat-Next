@@ -58,23 +58,36 @@ fn member_phase(view: &Overview, id: MemberId, status: Status) -> &'static str {
     }
 }
 
-pub(super) fn members(view: &Overview, id: &str) -> Value {
-    Value::Array(
-        view.roster
-            .members()
-            .iter()
-            .map(|(who, member)| {
-                json!({
-                    "id":STANDARD.encode(member_key(id,*who)),
-                    "name":view.profiles.member(*who).map(|p|p.display_name()),
-                    "role":role_name(member.role).unwrap_or("unknown"),
-                    "phase":member_phase(view,*who,member.status),
-                    "is_me":*who==view.roster.local_id(),
-                    "is_creator":member.invited_by.is_none()
-                })
-            })
-            .collect(),
-    )
+pub(super) fn members(view: &Overview, id: &str, tokens: &mut GroupTokens) -> Result<Value> {
+    let mut before = std::mem::take(&mut tokens.members);
+    let mut rows = Vec::new();
+    for (&who, member) in view.roster.members() {
+        let key = member_key(id, who);
+        let mut token = before.remove(&key);
+        let choice = durable::MemberSelection::for_member(view, who);
+        let roles = choice
+            .into_iter()
+            .flat_map(|selection| selection.roles(&view.roster))
+            .filter_map(|role| role_name(role).ok())
+            .collect::<Vec<_>>();
+        let confirmation = Confirmation::publish(&mut token, choice)?;
+        if let Some(slot) = token {
+            tokens.members.insert(key, slot);
+        }
+        rows.push(json!({
+            "id":STANDARD.encode(key),
+            "name":view.profiles.member(who).map(|p|p.display_name()),
+            "role":role_name(member.role).unwrap_or("unknown"),
+            "phase":member_phase(view,who,member.status),
+            "is_me":who == view.roster.local_id(),
+            "is_creator":member.invited_by.is_none(),
+            "assignable_roles":roles,
+            "can_remove":choice.is_some(),
+            "removing":view.removing == Some(who),
+            "action_token":confirmation
+        }));
+    }
+    Ok(Value::Array(rows))
 }
 
 pub(super) fn summary(view: &Overview, id: &str) -> Result<Value> {
@@ -115,7 +128,7 @@ pub(super) fn summary(view: &Overview, id: &str) -> Result<Value> {
     let last = view.last.as_ref();
     Ok(json!({
         "id":id, "name":name, "role":role_name(role).unwrap_or("unknown"), "phase":connection,
-        "member_count":roster.members().values().filter(|m| !matches!(m.status,Status::Left | Status::Removed)).count(),
+        "member_count":roster.participant_count(),
         "pending_count":pending,
         "can_post":view.can_post, "can_invite":view.can_invite,
         "cleanup_pending":view.links.values().any(|v| *v == MemberPhase::Closed),

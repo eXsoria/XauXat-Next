@@ -62,6 +62,17 @@ class Preparation(unittest.TestCase):
         prep.prepare(self.root, self.external, self.commit)
         self.assertEqual(initial, (self.ops.read_bytes(), self.access.read_bytes()))
 
+    def test_file_operators_reach_the_app_in_the_reviewed_order(self):
+        server = dict(entry(3), host="files.invalid", port=443)
+        config = dict(self.config, xftp=[server, dict(entry(4), host="more.invalid", port=443)])
+        for invalid in (dict(server, unreviewed=True), dict(server, onion=entry(1)["onion"])):
+            self.external.write_bytes(prep.encode(dict(self.config, xftp=[invalid])))
+            self.refused()
+        self.http.assert_not_called()
+        self.external.write_bytes(prep.encode(config))
+        prep.prepare(self.root, self.external, self.commit)
+        self.assertEqual(self.ops.read_bytes(), self.external.read_bytes())
+
     def refused(self, commit=None, operators=None):
         with self.assertRaises(SystemExit):
             prep.prepare(self.root, operators or self.external, commit or self.commit)
