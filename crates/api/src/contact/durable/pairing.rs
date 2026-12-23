@@ -322,6 +322,7 @@ impl Thread {
             live.reactions.disconnect();
             s.stage = Stage::Blocked(Box::new(StateData {
                 peer: live.peer.profile,
+                call: None,
                 retention: live.retention,
                 preferences: Default::default(),
                 pending: vec![],
@@ -485,6 +486,7 @@ impl Thread {
 fn active(peer: super::Contact) -> Stage {
     Stage::Active(Box::new(StateData {
         peer,
+        call: None,
         retention: Default::default(),
         preferences: Default::default(),
         pending: vec![],
@@ -989,6 +991,7 @@ impl Stored {
                 let (peer, _) = read_profile(&mut d, 0, name)?;
                 Stage::Blocked(Box::new(StateData {
                     peer,
+                    call: None,
                     retention,
                     preferences: Default::default(),
                     sent: vec![],

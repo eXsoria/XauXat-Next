@@ -287,7 +287,9 @@ mod mobile {
     }
 
     impl Thread {
-        pub(crate) fn contact_preferences(&mut self) -> Result<(TimedPreference, Value)> {
+        pub(crate) fn contact_preferences(
+            &mut self,
+        ) -> Result<(TimedPreference, Value, Option<Value>)> {
             self.transaction(false, |s, _| {
                 let editable = s.can_share_preferences();
                 let state = s.active()?;
@@ -318,6 +320,7 @@ mod mobile {
                             "for_user":timed, "for_contact":timed
                         }
                     }),
+                    state.call_summary(),
                 ))
             })
         }
