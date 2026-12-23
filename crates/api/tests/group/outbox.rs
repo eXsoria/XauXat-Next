@@ -1,7 +1,7 @@
 //! Only the handoff is simulated. The events, recipient queues, policy,
 //! history and encrypted file replacements are the production ones.
 use super::*;
-use durable::{Delivery, Dispatch};
+use durable::{Delivery, Dispatch, HandoffResult};
 use xauxat_api::delivery::MessageId;
 
 #[path = "outgoing_changes.rs"]
@@ -21,6 +21,129 @@ fn status(group: &mut Thread, id: MessageId, to: u8) -> Delivery {
         .find(|(peer, _)| *peer == member(to))
         .unwrap()
         .1
+}
+
+#[test]
+fn suspended_attempt_can_finish_after_restart_without_access_to_the_body() {
+    use HandoffResult::{Accepted, DefinitelyNotSent};
+    for result in [Accepted, DefinitelyNotSent] {
+        let dir = Directory::new();
+        let mut group = dir.member();
+        let first = group.enqueue_at("primeira", 1).unwrap();
+        let sent = next(&mut group, 1);
+        group.accepted(&sent).unwrap();
+        let second = group.enqueue_at("segunda", 2).unwrap();
+        let failed = next(&mut group, 1);
+        group.definitely_not_sent(&failed).unwrap();
+        let stale = failed.attempt_id();
+        let token = next(&mut group, 1).attempt_id();
+        group
+            .receive_authenticated(peer(1), &restricted(), &[])
+            .unwrap();
+        let deletion = group
+            .delete_for_everyone_at(member(2), first, "primeira", 3)
+            .unwrap()
+            .unwrap();
+        drop((sent, failed, group));
+
+        let mut group = dir.open(2);
+        assert!(matches!(
+            group.next_for(member(1)),
+            Err(Failure::Event(Error::Denied(_)))
+        ));
+        for (to, id, key) in [(1, second, stale), (3, second, token), (1, first, token)] {
+            assert_eq!(
+                group.resolve_handoff(member(to), id, key, result),
+                Err(Failure::Stale)
+            );
+        }
+        assert_eq!(status(&mut group, second, 1), Delivery::InFlight);
+        assert_eq!(status(&mut group, deletion, 1), Delivery::Queued);
+        group
+            .resolve_handoff(member(1), second, token, result)
+            .unwrap();
+        drop(group);
+        let mut group = dir.open(2);
+        let expected = if result == Accepted {
+            Delivery::Accepted
+        } else {
+            Delivery::Queued
+        };
+        assert_eq!(status(&mut group, second, 1), expected);
+        let removing = next(&mut group, 1);
+        assert!(removing.id() == deletion);
+        group.accepted(&removing).unwrap();
+        if result == DefinitelyNotSent {
+            assert!(matches!(
+                group.next_for(member(1)),
+                Err(Failure::Event(Error::Denied(_)))
+            ));
+        }
+    }
+}
+
+#[test]
+fn cancelling_an_old_grant_never_cancels_its_replacement_or_rolls_back_a_committed_role() {
+    let dir = Directory::new();
+    let mut group = dir.owner();
+    let first = group.set_role(member(2), Role::Moderator).unwrap();
+    group.cancel_role(&first).unwrap();
+    let replacement = group.set_role(member(2), Role::Moderator).unwrap();
+    assert_eq!(group.cancel_role(&first), Err(Failure::Stale));
+    group.role_staged(&replacement).unwrap();
+    assert_eq!(group.cancel_role(&replacement), Err(Failure::Stale));
+    assert_eq!(
+        group.roster().unwrap().member(member(2)).unwrap().role,
+        Role::Moderator
+    );
+}
+
+#[test]
+fn exhausted_slots_cannot_trap_an_uncommitted_role_even_after_restart() {
+    let dir = Directory::new();
+    let mut roster = Group::create(member(1), Rules::default());
+    for i in 1..4096_u32 {
+        let id = if i == 1 {
+            member(2)
+        } else {
+            let mut raw = [0; 12];
+            raw[..4].copy_from_slice(&i.to_be_bytes());
+            member_id(&URL_SAFE.encode(STANDARD.encode(raw))).unwrap()
+        };
+        roster
+            .apply(
+                Source::Local,
+                Change::Announce {
+                    id,
+                    role: Role::Member,
+                },
+            )
+            .unwrap();
+    }
+    let mut group = dir.create(roster);
+    let intent = group.set_role(member(2), Role::Moderator).unwrap();
+    for i in 1..=4 {
+        let id = group.enqueue_at("cancelada", i).unwrap();
+        group.delete_local(member(1), id, "cancelada").unwrap();
+    }
+    assert_eq!(group.role_staged(&intent), Err(Failure::Full));
+    drop(group);
+    let mut group = dir.open(1);
+    assert_eq!(group.cancel_role(b"other"), Err(Failure::Stale));
+    assert_eq!(group.pending_role().unwrap().unwrap(), intent);
+    group.cancel_role(&intent).unwrap();
+    drop(group);
+    let mut group = dir.open(1);
+    assert!(matches!(
+        group.set_role(member(2), Role::Moderator),
+        Err(Failure::Full)
+    ));
+    assert!(group.pending_role().unwrap().is_none());
+    assert_eq!(group.role_staged(&intent), Err(Failure::Stale));
+    assert_eq!(
+        group.roster().unwrap().member(member(2)).unwrap().role,
+        Role::Member
+    );
 }
 
 #[test]

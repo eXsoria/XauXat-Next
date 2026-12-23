@@ -23,6 +23,14 @@ pub enum Delivery {
     Uncertain,
 }
 
+/// Authenticated result for this exact transport attempt. A timeout is
+/// neither result and must leave the handoff in flight.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum HandoffResult {
+    Accepted,
+    DefinitelyNotSent,
+}
+
 pub(super) enum Slot {
     Queued,
     InFlight(Token),
@@ -71,6 +79,13 @@ impl Dispatch {
 
     pub fn id(&self) -> MessageId {
         self.id
+    }
+
+    /// Keep this identifier with the group, recipient and event in the
+    /// transport's protected journal before attempting to send. Never put
+    /// it on the wire or infer it from the most recent attempt.
+    pub fn attempt_id(&self) -> [u8; 16] {
+        self.token
     }
 
     /// Plaintext inner event. Never send these bytes to a relay. The
@@ -162,6 +177,18 @@ fn audience(group: &Group) -> BTreeMap<MemberId, Slot> {
 }
 
 impl Outbox {
+    pub(super) fn check_role_capacity(&self, group: &Group, body: &[u8]) -> Result<()> {
+        let slots = group
+            .members()
+            .keys()
+            .filter(|to| current(group, **to))
+            .count();
+        if slots == 0 {
+            return Err(Failure::NoRecipients);
+        }
+        self.projected_size(1, slots, body.len()).map(|_| ())
+    }
+
     fn append(
         &mut self,
         peers: BTreeMap<MemberId, Slot>,
@@ -297,20 +324,27 @@ impl Outbox {
         denied.map_or(Ok(Update::Unchanged(None)), Err)
     }
 
-    fn finish(&mut self, attempt: &Dispatch, accepted: bool) -> Result<()> {
+    fn finish(
+        &mut self,
+        to: MemberId,
+        id: MessageId,
+        token: Token,
+        result: HandoffResult,
+    ) -> Result<()> {
+        let accepted = result == HandoffResult::Accepted;
         let entry = self
             .0
             .iter_mut()
-            .find(|e| e.id == attempt.id)
+            .find(|e| e.id == id)
             .ok_or(Failure::Stale)?;
-        let slot = entry.peers.get_mut(&attempt.to).ok_or(Failure::Stale)?;
+        let slot = entry.peers.get_mut(&to).ok_or(Failure::Stale)?;
         match slot {
-            Slot::Accepted(token) if accepted && *token == attempt.token => return Ok(()),
-            Slot::InFlight(token) if *token == attempt.token && entry.body == attempt.body => {}
+            Slot::Accepted(saved) if accepted && *saved == token => return Ok(()),
+            Slot::InFlight(saved) if *saved == token => {}
             _ => return Err(Failure::Stale),
         }
         *slot = if accepted {
-            Slot::Accepted(attempt.token)
+            Slot::Accepted(token)
         } else {
             Slot::Queued
         };
@@ -362,21 +396,41 @@ impl Thread {
         })
     }
 
+    /// Recover after a restart without reading or resending a suspended
+    /// post. Use only a verified transport result correlated with the
+    /// previously journaled attempt for this group, peer and event.
+    pub fn resolve_handoff(
+        &mut self,
+        to: MemberId,
+        id: MessageId,
+        attempt_id: [u8; 16],
+        result: HandoffResult,
+    ) -> Result<()> {
+        self.write(|s, _| {
+            s.peers.unbound(to)?;
+            s.outbox.finish(to, id, attempt_id, result)
+        })
+    }
+
     /// Call only after authenticating the transport response for this
     /// attempt. This does not imply a recipient-side delivery or read.
     pub fn accepted(&mut self, attempt: &Dispatch) -> Result<()> {
-        self.write(|s, _| {
-            s.peers.unbound(attempt.to)?;
-            s.outbox.finish(attempt, true)
-        })
+        self.resolve_handoff(
+            attempt.to,
+            attempt.id,
+            attempt.token,
+            HandoffResult::Accepted,
+        )
     }
 
     /// Only for a known failed handoff. Timeouts keep the existing attempt
     /// in flight. Its identity survives a restart and late confirmations.
     pub fn definitely_not_sent(&mut self, attempt: &Dispatch) -> Result<()> {
-        self.write(|s, _| {
-            s.peers.unbound(attempt.to)?;
-            s.outbox.finish(attempt, false)
-        })
+        self.resolve_handoff(
+            attempt.to,
+            attempt.id,
+            attempt.token,
+            HandoffResult::DefinitelyNotSent,
+        )
     }
 }
