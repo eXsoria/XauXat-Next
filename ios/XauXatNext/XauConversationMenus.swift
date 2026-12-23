@@ -159,6 +159,7 @@ struct XauConversationDetails: View {
                     guard live?.phase == .active else { unavailable = true; return }
                     startCall()
                 }
+                .disabled(live?.inviteAccess.canCall != true)
                 quickAction(LocalizedStringKey(chat.mute.title), icon: chat.mute.icon + ".fill",
                             action: chat.toggleMute)
                     .disabled(chat.changingMute)
@@ -187,6 +188,10 @@ struct XauConversationDetails: View {
             }
             .padding(.bottom, 2)
             XauContactNumber(number: chat.localNumber)
+            if let access = live?.inviteAccess, access != .both {
+                Text(verbatim: access.label).font(.footnote).foregroundStyle(palette.muted)
+                    .accessibilityIdentifier("people.inviteAccess")
+            }
             if let current = live { XauProfileText(details: current.details) }
             if live?.profilePrivate == true, let identity = chat.incognito {
                 Label("Incógnito · \(identity.name)", systemImage: "theatermasks")

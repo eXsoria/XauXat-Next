@@ -100,7 +100,7 @@ final class XauConversations: ObservableObject {
         if let own = groups.address.status?.link, XauContactSlots.owns(link, pending: [own]) { return true }
         return XauContactSlots.owns(link, pending: sessions.compactMap {
             guard let item = $0.snapshot, item.phase == .inviting else { return nil }
-            return item.protectedLink ?? item.link
+            return item.protectedLink ?? item.signedLink ?? item.link
         })
     }
 

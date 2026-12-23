@@ -124,6 +124,9 @@ struct XauNewChat: View {
                                 let pairing = chat.pairingProfile(named: name)
                                 XauContactNumber(number: chat.localNumber)
                                 Text(candidate.isAddress ? "Pedir ligação" : "Adicionar contacto").font(.title2.bold())
+                                if candidate.access != .both {
+                                    Text(verbatim: candidate.access.label).font(.headline)
+                                }
                                 if candidate.isAddress {
                                     Text("Este é um endereço de contacto. A pessoa recebe o teu pedido e decide se quer aceitar.")
                                         .multilineTextAlignment(.center).foregroundStyle(palette.muted)
@@ -152,7 +155,7 @@ struct XauNewChat: View {
                                         }
                                         chat.name = name
                                         chat.invitation = candidate.link
-                                        await chat.join(approved: pairing, expiresAt: candidate.expiresAt)
+                                        await chat.join(approved: pairing, expiresAt: candidate.expiresAt, permissions: candidate.access)
                                     }
                                 }
                                 .accessibilityIdentifier("contact.confirm")
@@ -299,12 +302,12 @@ struct XauNewChat: View {
             } else {
                 ScrollView {
                     contactPrivacy.padding(.horizontal, 22)
-                    XauInviteOptions(available: available) { expiresAt, draft in
+                    XauInviteOptions(available: available) { expiresAt, draft, permissions in
                         Task { @MainActor in
                             guard scene == .active, section == .create, available, chat.snapshot == nil else { return }
                             if let draft, draft.owner != profile.slotID { return }
                             creatingCode = draft.map { (session: chat.bookmark, draft: $0) }
-                            await chat.invite(expiresAt: expiresAt, requiringCode: draft != nil)
+                            await chat.invite(expiresAt: expiresAt, requiringCode: draft != nil, permissions: permissions)
                             if chat.snapshot?.protectedLink == nil { creatingCode = nil }
                         }
                     }
@@ -326,9 +329,12 @@ struct XauNewChat: View {
 
     @ViewBuilder private func pending(_ thread: PairedSnapshot) -> some View {
         if let end = thread.inviteExpiresAt { expiryLabel(end) }
+        if thread.inviteAccess != .both && thread.phase != .invalidated {
+            Text(verbatim: thread.inviteAccess.label).font(.headline)
+        }
         switch thread.phase {
         case .inviting:
-            if thread.protectedLink != nil {
+            if thread.protectedLink != nil || thread.signedLink != nil {
                 if scene == .active, !chat.busy, let request = chat.outboundInvitation(),
                    request.owner == profile.slotID {
                     let code = creatingCode?.session === chat.bookmark && creatingCode?.draft.owner == request.owner
@@ -488,7 +494,7 @@ struct XauNewChat: View {
             return invitation
         }
         catch XauLegacyInvite.Failure.expired { issue = "O convite expirou." }
-        catch XauLegacyInvite.Failure.unsupported { issue = "Pede um convite privado de utilização única sem restrições de contacto." }
+        catch XauLegacyInvite.Failure.unsupported { issue = "Pede um convite privado de utilização única." }
         catch { issue = "Este código QR não é um convite válido." }
         return nil
     }

@@ -100,6 +100,10 @@ struct XauXatConversationView: View {
                             }
                     } else if snapshot.phase == .blocked {
                         blockedFooter(pending: snapshot.revocationPending == true)
+                    } else if !snapshot.inviteAccess.canMessage {
+                        Label("Este convite só permite chamadas de áudio.", systemImage: "phone.fill")
+                            .font(.footnote).foregroundStyle(.secondary).padding()
+                            .accessibilityIdentifier("invite.callsOnly")
                     } else {
                         if fileSheet == nil { XauTransferStatus(transfers: chat.transfers) }
                         if let writing = chat.liveWriting, writing.route == route,
@@ -319,7 +323,8 @@ struct XauXatConversationView: View {
     private func startCall() {
         dismissKeyboard()
         details = false
-        guard presented, live?.phase == .active, live?.confirmationPending == false, !chat.isConversationLocked,
+        guard presented, live?.phase == .active, live?.inviteAccess.canCall == true,
+              live?.confirmationPending == false, !chat.isConversationLocked,
               chat.liveWriting == nil, !attaching else {
             callWarning = true
             return
@@ -330,6 +335,7 @@ struct XauXatConversationView: View {
     private var options: some View {
         HStack {
             Button(action: startCall) { Image(systemName: "phone") }
+                .disabled(live?.inviteAccess.canCall != true)
                 .accessibilityLabel("Chamada de áudio")
                 .accessibilityIdentifier("call.start")
             Menu {
