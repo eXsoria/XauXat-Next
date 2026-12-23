@@ -100,18 +100,21 @@ struct XauContactRoute: View {
     }
 
     @ViewBuilder private func switchControls(_ info: ContactRoute) -> some View {
-        let action: ContactRoute.Action = info.switchState == .idle ? .start : .abort
+        let action: ContactRoute.Action = info.switchState != .idle ? .abort : info.offerRecovery ? .recover : .start
         if changing {
-            HStack { ProgressView(); Text("A atualizar o endereço…") }
+            HStack { ProgressView(); Text("A atualizar a ligação…") }
         } else {
             if let status = info.status { Text(verbatim: status).foregroundColor(.secondary) }
-            if action == .start || info.canAbort {
+            if info.recoveryState == .newInvitation && info.switchState == .idle {
+                XauReinviteContact(previous: chat, bookmark: bookmark)
+            } else if action != .abort && info.recoveryState != .retrying || info.canAbort {
                 Button { approval = Approval(route: info, action: action) } label: {
-                    Label(action.title, systemImage: action == .start ? "arrow.triangle.2.circlepath" : "xmark.circle")
-                        .foregroundColor(action == .start ? palette.ink : palette.danger)
+                    Label(action.title, systemImage: action == .abort ? "xmark.circle" : "arrow.triangle.2.circlepath")
+                        .foregroundColor(action == .abort ? palette.danger : palette.ink)
                 }
-                .disabled(chat.busy || (action == .start && (!info.canSwitch || !chat.connected)))
-                .accessibilityIdentifier(action == .start ? "people.switch" : "people.switch.abort")
+                .disabled(chat.busy || (action != .abort && !chat.connected) || (action == .start && !info.canSwitch))
+                .accessibilityIdentifier(action == .recover ? "people.recover" :
+                    action == .start ? "people.switch" : "people.switch.abort")
                 .confirmationDialog(approval?.action.title ?? "Endereço de receção", isPresented: Binding(
                     get: { approval != nil }, set: { if !$0 { approval = nil } }
                 ), titleVisibility: .visible, presenting: approval) { choice in
@@ -129,13 +132,13 @@ struct XauContactRoute: View {
         Task { @MainActor in
             defer { changing = false; reload += 1 }
             do {
-                try await chat.changeAddress(choice.action, approved: choice.route, in: bookmark)
+                try await chat.updateConnection(choice.action, approved: choice.route, in: bookmark)
             } catch {
                 guard chat.verificationView(in: bookmark) != nil else { return }
                 switch error as? PairedFailure {
-                case .network, .blocked: issue = "Verifica a ligação ao Tor e o estado do endereço antes de repetir."
-                case .refused, .invalid: issue = "A ligação mudou. Confirma o estado atual do endereço."
-                default: issue = "Não foi possível confirmar a operação. Consulta o estado do endereço."
+                case .network, .blocked: issue = "Verifica a ligação ao Tor antes de repetir."
+                case .refused, .invalid: issue = "A ligação mudou. Confirma o estado atual."
+                default: issue = "Não foi possível confirmar a operação. Consulta o estado da ligação."
                 }
             }
         }
@@ -151,9 +154,51 @@ struct XauContactRoute: View {
             loading = false
             if !changing, approval == nil {
                 route = value
-                guard let value, request.connected, value.switchState != .idle || value.sending.count > 1 else { return }
+                guard let value, request.connected, value.needsRefresh else { return }
             }
             do { try await Task.sleep(nanoseconds: 3_000_000_000) } catch { return }
         } while !Task.isCancelled && request == refresh && chat.verificationView(in: bookmark) != nil
+    }
+}
+
+@MainActor
+private struct XauReinviteContact: View {
+    @ObservedObject var previous: PairedConversation
+    let bookmark: ConversationBookmark
+    @EnvironmentObject private var directory: XauConversations
+    @EnvironmentObject private var profile: XauProfile
+    @Environment(\.scenePhase) private var scene
+    @State private var destination: Destination?
+    @State private var full = false
+
+    private struct Destination: Identifiable {
+        let id = UUID()
+        let owner: UUID
+        let chat: PairedConversation
+    }
+
+    var body: some View {
+        Button {
+            guard scene == .active, !directory.restoring, let owner = profile.slotID,
+                  previous.verificationView(in: bookmark) != nil else { return }
+            guard let next = directory.available(), next !== previous else { full = true; return }
+            destination = Destination(owner: owner, chat: next)
+        } label: { Label("Criar novo convite", systemImage: "qrcode") }
+        .disabled(previous.busy || directory.restoring)
+        .accessibilityIdentifier("people.reinvite")
+        .sheet(item: $destination) { target in
+            if let name = profile.name, target.owner == profile.slotID, previous.verificationView(in: bookmark) != nil {
+                XauNewChat(name: name, chat: target.chat, directory: directory, scan: false, creating: true) {
+                    destination = nil
+                }
+                .task(id: scene) {
+                    guard scene == .active, profile.slotID == target.owner else { return }
+                    await directory.prepare(target.chat, profile: profile)
+                }
+            }
+        }
+        .alert("Limite de conversas", isPresented: $full) {
+            Button("OK", role: .cancel) {}
+        } message: { Text("Cancela um convite pendente para libertar espaço.") }
     }
 }
