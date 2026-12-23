@@ -1,4 +1,4 @@
-"""Two ABI v3 clients, in-memory SMP operators and loopback SOCKS/TLS only.
+"""ABI v3 clients, in-memory SMP operators and loopback SOCKS/TLS only.
 
 Run with a --features direct shared library. See DIRECT-LAB.md.
 This is a synthetic interoperability fixture, not a production server.
@@ -7,6 +7,7 @@ import argparse
 import base64
 import collections
 import concurrent.futures
+from contextlib import ExitStack
 import ctypes
 import datetime
 import functools
@@ -190,6 +191,7 @@ class Mailbox:
         self.tx = secrets.token_bytes(24)
         self.ids = b"IDS " + short(self.rx) + short(self.tx) + short(spki(secret)) + b"1M000"
         self.sender = None
+        self.claim = threading.Lock()
         self.pending = collections.deque()
         self.ready = threading.Event()
 
@@ -197,9 +199,15 @@ class Mailbox:
         assert req.entity == self.tx
         if req.body.startswith(b"SKEY "):
             key, rest = split(req.body[5:])
-            assert not rest and self.sender is None
-            self.sender = serialization.load_der_public_key(key)
-            req.verify(self.sender, binding)
+            assert not rest
+            sender = serialization.load_der_public_key(key)
+            req.verify(sender, binding)
+            with self.claim:
+                # Identical keys may retry a lost SKEY result, different
+                # readers may never replace the first authenticated sender.
+                if self.sender is not None and self.sender != sender:
+                    return b"ERR AUTH"
+                self.sender = sender
         else:
             assert req.body.startswith((b"SEND T ", b"SEND F "))
             req.verify(self.sender, binding)
@@ -209,6 +217,7 @@ class Mailbox:
             wrapped = self.wrap.encrypt(pad(payload, 16066), msg_id).ciphertext
             self.pending.append((msg_id, b"MSG " + short(msg_id) + wrapped))
             self.ready.set()
+        return b"OK"
 
 
 class Broker(socketserver.BaseRequestHandler):
@@ -323,8 +332,23 @@ class Broker(socketserver.BaseRequestHandler):
             nonce[1] ^= 23
             inner = Request(box.decrypt(data, bytes(nonce)))
             assert inner.corr == fwd.corr
-            mailbox = destination.queues[inner.entity]
-            mailbox.submit(inner, binding)
+            barrier = self.server.claim_barrier
+            if barrier is not None and inner.body.startswith(b"SKEY "):
+                barrier.wait()
+                self.server.claim_barrier = None
+            mailbox = destination.queues.get(inner.entity)
+            if mailbox is None:
+                assert inner.body.startswith(b"SKEY ")
+                result = b"ERR AUTH"
+            elif inner.body.startswith(b"SKEY ") and self.server.defer_claim:
+                self.server.defer_claim = False
+                result = b"ERR INTERNAL"
+            else:
+                result = mailbox.submit(inner, binding)
+            if inner.body.startswith(b"SKEY ") and self.server.lose_claim:
+                assert result == b"OK"
+                self.server.lose_claim = False
+                return
             if inner.body.startswith(b"SEND ") and self.server.delayed_send is not None:
                 started, release = self.server.delayed_send
                 self.server.delayed_send = None
@@ -334,10 +358,10 @@ class Broker(socketserver.BaseRequestHandler):
                 self.server.drop_pres = False
                 return
             nonce = secrets.token_bytes(24)
-            clear = reply(inner.corr, mailbox.tx, b"OK", 16226)
+            clear = reply(inner.corr, inner.entity, result, 16226)
             pres = b"PRES 1" + nonce + box.encrypt(clear, nonce).ciphertext
             ch.send(fwd.corr, binding, pres)
-            if inner.body.startswith(b"SEND "):
+            if result != b"OK" or inner.body.startswith(b"SEND "):
                 return
 
 
@@ -358,6 +382,9 @@ class Network(socketserver.ThreadingTCPServer):
         self.delayed_sub = None
         self.delayed_send = None
         self.delayed_delete = None
+        self.claim_barrier = None
+        self.defer_claim = False
+        self.lose_claim = False
         self.errors = queue.Queue()
         self.acked = queue.Queue()
         self.drop_ack = False
@@ -387,13 +414,16 @@ def load(path):
 
 
 class Device:
-    def __init__(self, dll, network, folder, reverse):
+    def __init__(self, dll, network, folder, reverse, *, owner=None):
         self.dll, self.network = dll, network
         folder.mkdir()
         entries = [op.entry() for op in network.operators.values()]
         if reverse:
             entries[:2] = entries[:2][::-1]
-        config = json.dumps({"enabled": True, "routers": entries})
+        directory = {"enabled": True, "routers": entries}
+        if owner is not None:
+            directory["local_owner"] = base64.b64encode(owner).decode()
+        config = json.dumps(directory)
         self.args = (str(folder).encode(), secrets.token_bytes(32), secrets.token_bytes(48), config.encode())
         self.buffer = ctypes.create_string_buffer(8 * 1024 * 1024)
         self.handle = None
@@ -414,6 +444,9 @@ class Device:
         request = json.dumps({"op": op, **options}).encode()
         code = self.dll.xau_v3_call(self.handle, request, len(request), self.buffer, len(self.buffer))
         self.network.check()
+        if isinstance(expect, tuple):
+            assert code in expect, (op, code)
+            return code
         if expect is not None:
             assert code == expect, (op, code)
             return
@@ -433,8 +466,89 @@ class Device:
         return [(r["text"], r["state"]) for r in self.call("snapshot")["rows"]]
 
 
-def cancel_during_poll(a, _b, network):
+def invitation_race(a, b, root, receive, *, accept):
+    from invitation_race import compete
+
+    with ExitStack() as stack:
+        others = []
+        for folder in ("competitor", "late"):
+            device = Device(a.dll, b.network, root / folder, True)
+            stack.callback(device.close)
+            others.append(device)
+        compete(a, b, *others, receive, profile_picture, accept=accept)
+
+
+def exercise_race(a, b, network, *, accept):
+    def receive(device, predicate):
+        device.receive()
+        assert predicate(device.call("snapshot"))
+
+    # Hold both SKEY operations at the destination before releasing either.
+    network.claim_barrier = threading.Barrier(2, timeout=10)
+    invitation_race(a, b, pathlib.Path(a.args[0].decode()).parent, receive, accept=accept)
+    assert network.claim_barrier is None
+    expected_queues = 1 if accept else 0
+    assert [len(op.queues) for op in network.storage] == [expected_queues * 2] * 2
+    assert network.deletions == (2 if accept else 4)
+
+
+def exercise_claim_recovery(a, b, network):
+    from invitation_race import check_denial, discard, reopen
+
     a.call("invite")
+    link = a.call("snapshot")["link"]
+    b.call("join", link=link, name="B", sharing="private")
+    waiting = b.call("snapshot")
+    mailbox = next(iter(network.storage[0].queues.values()))
+    network.reject = 3
+    b.call("flush", expect=-10)
+    assert reopen(b) == waiting and mailbox.sender is None
+    network.defer_claim = True
+    b.call("flush", expect=-10)
+    assert reopen(b) == waiting and mailbox.sender is None
+    network.lose_claim = True
+    b.call("flush", expect=-8)
+    assert reopen(b) == waiting
+    installed = mailbox.sender
+    assert installed is not None and not mailbox.pending
+    b.call("flush", expect=1)
+    assert mailbox.sender == installed and len(mailbox.pending) == 1
+    assert reopen(b)["confirmation_pending"] is False
+    a.receive()
+    request = a.call("snapshot")
+    assert request["phase"] == "consent" and request["name"] == "B"
+    discard(b)
+    # A refused *reply* SKEY must not silently cancel the owner's consent.
+    a.call("confirm", name="A", expect=-10)
+    assert reopen(a) == request
+    discard(a)
+
+    # A failed local write cannot claim a terminal state. The original
+    # pending claim remains recoverable with the same key on next open.
+    root = pathlib.Path(a.args[0].decode()).parent
+    stale = Device(a.dll, network, root / "stale", True)
+    try:
+        stale.call("join", link=link, name="D", sharing="private")
+        pending = root / "stale" / "pending"
+        pending.mkdir()
+        try:
+            stale.call("flush", expect=-5)
+        finally:
+            pending.rmdir()
+        assert reopen(stale)["confirmation_pending"] is True
+        terminate_during_poll(stale, network, "flush", -10)
+        check_denial(stale)
+        before = len(network.attempts)
+        stale.call("flush", expect=0)
+        assert len(network.attempts) == before
+        discard(stale)
+    finally:
+        stale.close()
+    assert not any(op.queues for op in network.storage)
+    print("OK unresolved claim retry after restart, same sender, refused reply and failed cancellation write")
+
+
+def terminate_during_poll(a, network, operation, expected):
     started, release = network.delayed_sub = (threading.Event(), threading.Event())
     with concurrent.futures.ThreadPoolExecutor(1) as pool:
         # A concurrent snapshot must not share the poll's output buffer.
@@ -442,7 +556,7 @@ def cancel_during_poll(a, _b, network):
         call = pool.submit(a.dll.xau_v3_call, a.handle, request, len(request), None, 0)
         try:
             assert started.wait(8)
-            a.call("cancel", expect=0)
+            a.call(operation, expect=expected)
             assert a.call("snapshot")["revocation_pending"] is True
         finally:
             release.set()
@@ -450,6 +564,11 @@ def cancel_during_poll(a, _b, network):
     a.call("poll", expect=-10)
     a.call("poll", expect=-10)
     assert a.call("snapshot")["phase"] == "invalidated"
+
+
+def cancel_during_poll(a, _b, network):
+    a.call("invite")
+    terminate_during_poll(a, network, "cancel", 0)
     print("OK delayed subscription discarded after cancellation")
 
 
@@ -966,6 +1085,82 @@ def exercise_local_alias(a, b, network):
     a.call("local_alias", expected="", alias=alias, expect=-1)
     assert not network.deletions
     print("OK local alias offline, no publication, peer profile update, block and contact removal")
+
+
+def exercise_forward(a, b, network):
+    # a and c are separate contacts of the same account. Each has its own
+    # storage scope, session, profile of the remote contact and SMP queues.
+    pair_for_removal(a, b)
+    with ExitStack() as stack:
+        root = pathlib.Path(a.args[0].decode()).parent
+        c = Device(a.dll, network, root / "c", False, owner=bytes([1]) * 16)
+        stack.callback(c.close)
+        d = Device(a.dll, network, root / "d", True, owner=bytes([3]) * 16)
+        stack.callback(d.close)
+        pair_for_removal(c, d)
+        a.call("local_alias", expected="", alias="só no primeiro contacto")
+        quote, text = "referência do primeiro contacto", "  texto escolhido 👋"
+        a.call("enqueue", text=quote)
+        a.call("flush", expect=1)
+        b.receive()
+        b.call("flush", expect=1)
+        a.receive()
+        b.call("reply", id=b.call("snapshot")["rows"][0]["id"],
+               direction="received", expected=quote, text=text)
+        b.call("flush", expect=1)
+        a.receive()
+        a.call("flush", expect=1)
+        b.receive()
+        selected = a.call("snapshot")["rows"][1]
+        assert selected["quote"]["version"] == 0
+        request = dict(source=str(a.handle), id=selected["id"], direction="received", expected=text)
+        d.call("forward", **request, expect=-10)
+        c.call("forward", **request, text="alterada", expect=-1)
+        c.call("forward", **(request | {"expected": text.strip()}), expect=-1)
+        assert not c.rows() and not d.rows()
+        assert c.dll.xau_v3_route(c.handle, 0, 0) == 0
+        before = list(network.attempts)
+        pending = root / "c" / "pending"
+        pending.mkdir()
+        try:
+            c.call("forward", **request, expect=-5)
+        finally:
+            pending.rmdir()
+        assert not c.rows()
+        c.call("forward", **request, expect=0)
+        assert before == network.attempts
+        copied = c.call("snapshot")["rows"][0]
+        assert copied["forwarded"] and copied["id"] != selected["id"]
+        a.call("erase", id=selected["id"], direction="received", expected=text)
+        c.call("forward", **request, expect=-1)
+        a.close()
+        c.call("forward", **request, expect=-2)
+        c.close()
+        c.open()
+        # A lost destination confirmation forces a retransmission of the
+        # same sealed agent packet after restart. Only one row may survive.
+        network.drop_pres = True
+        c.call("flush", expect=-8)
+        c.close()
+        c.open()
+        c.call("flush", expect=1)
+        first = d.receive()
+        assert d.receive() != first
+        d.call("flush", expect=1)
+        d.call("flush", expect=0)
+        c.receive()
+        assert c.rows() == [(text, 6)] and d.rows() == [(text, 0)]
+        for device in (c, d):
+            view = device.call("snapshot")
+            row = view["rows"][0]
+            assert row["forwarded"] and row["id"] == copied["id"]
+            assert row["quote"] is None and row["editable_until"] is None
+            assert row["previous"] == [] and "local_alias" not in view
+            assert quote not in str(view) and selected["id"] not in str(view)
+        c.call("edit", id=copied["id"], expected=text, text="outra", expect=-1)
+        c.call("flush", expect=0)
+        assert not any(q.pending for op in network.storage for q in op.queues.values())
+        print("OK same-owner forward across two contacts, offline retry, one receipt and no source metadata")
 
 
 def exercise_delete_contact(a, b, network):
@@ -1506,16 +1701,20 @@ def main():
         run_scenario(dll, scenario)
     for sharing in ("standard", "private"):
         run_scenario(dll, functools.partial(cancel_profile_join, sharing=sharing))
+    for accept in (True, False):
+        run_scenario(dll, functools.partial(exercise_race, accept=accept))
+    run_scenario(dll, exercise_claim_recovery)
+    run_scenario(dll, exercise_forward, owners=(bytes([1]) * 16, bytes([2]) * 16))
 
 
-def run_scenario(dll, scenario):
+def run_scenario(dll, scenario, *, owners=(None, None)):
     with tempfile.TemporaryDirectory() as root, Network() as network:
         thread = threading.Thread(target=network.serve_forever)
         thread.start()
         devices = []
         try:
             for i in range(2):
-                devices.append(Device(dll, network, pathlib.Path(root) / str(i), i))
+                devices.append(Device(dll, network, pathlib.Path(root) / str(i), i, owner=owners[i]))
             scenario(*devices, network)
         finally:
             for device in devices:

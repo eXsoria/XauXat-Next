@@ -53,6 +53,37 @@ fn two_offline_histories_exchange_synthetic_bodies_and_do_not_resend_on_restart(
 const SAMPLE: &str = r#"{"v":"1-19","event":"x.msg.new","msgId":"QUFFQ0F3UUZCZ2NJQ1FvTA==","params":{"content":{"type":"text","text":"Ol\u00e1, \ud83c\uddf5\ud83c\uddf9!"}}}"#;
 
 #[test]
+fn forward_is_a_boolean_on_new_messages_and_never_includes_source_metadata() {
+    let decode = |flag: &str| {
+        let body = SAMPLE.replace(r#""content":"#, &format!(r#""forward":{flag},"content":"#));
+        DirectText::decode_authenticated(body.as_bytes())
+    };
+    let forwarded = decode("true").unwrap();
+    assert!(forwarded.forwarded());
+    let wire: serde_json::Value = serde_json::from_slice(&forwarded.encode().unwrap()).unwrap();
+    assert_eq!(
+        wire["params"],
+        serde_json::json!({"content":{"type":"text","text":"Olá, 🇵🇹!"}, "forward":true})
+    );
+    let plain = decode("false").unwrap();
+    assert!(!plain.forwarded());
+    let wire: serde_json::Value = serde_json::from_slice(&plain.encode().unwrap()).unwrap();
+    assert!(wire["params"].get("forward").is_none());
+    for bad in [
+        "null",
+        "1",
+        r#""true""#,
+        "[]",
+        "{}",
+        r#"true,"forward":false"#,
+        r#"true,"from":"peer""#,
+        r#"true,"quote":{}"#,
+    ] {
+        assert!(decode(bad).is_err());
+    }
+}
+
+#[test]
 fn accepts_reference_single_text_without_claiming_batch_support() {
     let body = SAMPLE.replace("1-19", "9-22");
     let decoded = DirectText::decode_authenticated(body.as_bytes()).unwrap();

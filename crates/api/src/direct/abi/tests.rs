@@ -6,6 +6,7 @@ mod alias;
 mod delete_chat;
 mod delete_contact;
 mod groups;
+mod verification;
 struct Folder(PathBuf);
 impl Folder {
     fn new() -> Self {
@@ -157,6 +158,16 @@ fn declining_a_request_survives_late_confirmation_and_lost_storage() {
     let (_, _, join) = crate::contact::Joining::start(&link, &queue(6), "Ana", &known).unwrap();
     t.receive_confirmation(&join, &known, b"after").unwrap();
     assert!(matches!(t.phase(), Ok(Phase::Consent { .. })));
+    drop(t);
+    assert_eq!(
+        call(h, json!({"op":"security_code"}), &mut [0; 128]),
+        INVALID
+    );
+    assert_eq!(
+        call(h, json!({"op":"verify","code":"123"}), &mut []),
+        INVALID
+    );
+    let mut t = Thread::reopen(&f.0, c.scope(), c.cipher()).unwrap();
     let saved = b"synthetic-pending-delete";
     assert_eq!(t.cancel_invitation(b""), Err(Failure::Stale));
     t.cancel_invitation(saved).unwrap();

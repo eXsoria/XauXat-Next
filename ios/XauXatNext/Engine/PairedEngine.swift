@@ -46,7 +46,10 @@ struct PairedAccess: Sendable {
 
     init?(config: Data, policy: Data, version: String, build: String) {
         let decoder = JSONDecoder()
-        guard !version.isEmpty, !build.isEmpty, config.count <= 65_536, policy.count <= 4096,
+        // Reserve space for the runtime fields inside the 64 KiB ABI limit.
+        guard !version.isEmpty, !build.isEmpty, config.count <= 65_536 - 64, policy.count <= 4096,
+              let fields = try? JSONSerialization.jsonObject(with: config) as? [String: Any],
+              fields["local_owner"] == nil, fields["group_root"] == nil,
               let access = try? decoder.decode(Access.self, from: policy),
               access.version == version, access.build == build,
               access.terms == "https://simplex.chat/privacy/", let terms = URL(string: access.terms),
@@ -77,6 +80,21 @@ struct PairedAccess: Sendable {
         self.operatorName = [Self.simplexPreset, "dfa43d9f8819d15d14bba8d1dc1210fa8eb272349ac1cb9b2ec8a9e1ec0a5e8b"].contains(digest) ? "SimpleX Chat Ltd" : nil
         self.destinations = parsed.routers.map { "\($0.onion):\($0.port)" }
     }
+
+    /// Only the unlocked local profile can bind multiple contact slots.
+    /// Keep the exact bundle bytes for preset recognition, consent and audit.
+    func sessionConfig(owner: UUID) throws -> Data {
+        let id = withUnsafeBytes(of: owner.uuid) { Data($0) }
+        guard id.contains(where: { $0 != 0 }),
+              let start = config.firstIndex(where: { ![9, 10, 13, 32].contains($0) }),
+              config[start] == 0x7b else { throw PairedFailure.invalid }
+        // Insert into the already validated UTF-8 object. No round trip that
+        // could alter operator strings or collapse duplicate router fields.
+        var result = Data("{\"local_owner\":\"\(id.base64EncodedString())\",".utf8)
+        result.append(contentsOf: config[config.index(after: start)...])
+        guard result.count <= 65_536 else { throw PairedFailure.invalid }
+        return result
+    }
 }
 
 struct PairedSnapshot: Sendable {
@@ -95,6 +113,9 @@ struct PairedSnapshot: Sendable {
     let revocationPending: Bool?
     let name: String
     let localAlias: String?
+    let profilePrivate: Bool
+    let nameConfirmationRequired: Bool
+    private(set) var verified: Bool
     let photo: ContactPhoto?
     let link: String
     private(set) var rows: [XauHistory.Message]
@@ -117,6 +138,7 @@ struct PairedSnapshot: Sendable {
         var result = self
         result.rows = []
         result.nameChanges = []
+        result.verified = false
         result.clearToken = nil
         result.deleteToken = nil
         result.contactToken = nil
@@ -130,6 +152,14 @@ struct PairedSnapshot: Sendable {
 
     var acceptsFlush: Bool {
         phase == .active || (phase == .joining && confirmationPending != false)
+    }
+
+    var acceptsAccountProfile: Bool {
+        !profilePrivate && !contactDeleted && (phase == .active || phase == .joining)
+    }
+
+    var readyForProfileUpdate: Bool {
+        acceptsAccountProfile && phase == .active && confirmationPending == false
     }
 
     var joiningTitle: String {
@@ -168,6 +198,9 @@ struct PairedSnapshot: Sendable {
         let timed_messages: ConversationTimed.Policy?
         let name: String
         let local_alias: String?
+        let profile_private: Bool?
+        let name_confirmation_required: Bool?
+        let verified: Bool?
         let name_changes: [ContactNameChange.Wire]?
         let image: ContactPhoto.Field?
         let link: String
@@ -185,6 +218,12 @@ struct PairedSnapshot: Sendable {
         }
         chatDeleted = raw.chat_deleted == true
         contactDeleted = raw.contact_deleted == true
+        profilePrivate = raw.profile_private == true
+        nameConfirmationRequired = raw.name_confirmation_required == true
+        guard !profilePrivate || raw.phase == .joining || raw.phase == .active,
+              !nameConfirmationRequired || (raw.phase == .active && !profilePrivate) else {
+            throw PairedFailure.invalid
+        }
         nameChanges = try ContactNameChange.decode(raw.name_changes, current: raw.name,
                                                    phase: raw.phase, rows: raw.rows.count)
         // A rename can be the entire clearable history. It cannot restore
@@ -218,6 +257,8 @@ struct PairedSnapshot: Sendable {
         revocationPending = raw.revocation_pending
         name = raw.name
         localAlias = try ContactAlias.decode(raw.local_alias, phase: raw.phase)
+        guard raw.verified == nil || raw.phase == .active else { throw PairedFailure.invalid }
+        verified = raw.verified == true
         self.photo = raw.phase.hasHistory ? ContactPhoto(raw.image, reusing: photo) : nil
         link = raw.link
         var earlier: [XauHistory.Message.RowID: XauHistory.Message] = [:]
@@ -352,11 +393,15 @@ struct PairedLane: Sendable {
 /// Every operation owns distinct input and output buffers.
 final class PairedEngine: Sendable {
     let existing: Bool
+    let identity: DirectIdentity
     private let handle: Int64
     private let scope: HistoryScope
     private let directory: URL
 
-    init(identity: DirectIdentity, access: PairedAccess) throws {
+    init(identity: DirectIdentity, owner: UUID, access: PairedAccess) throws {
+        var config = try access.sessionConfig(owner: owner)
+        defer { config.resetBytes(in: 0..<config.count) }
+        self.identity = identity
         let scope = HistoryScope(environment: identity.environment, profile: identity.profile,
                                  conversation: identity.conversation, paired: true)
         let current = try scope.directory().appendingPathComponent("current")
@@ -370,10 +415,12 @@ final class PairedEngine: Sendable {
         defer { key.resetBytes(in: 0..<key.count) }
         let directory = try scope.prepareDirectory(creating: !exists)
         let path = Array(directory.path.utf8)
-        let config = Array(access.config)
         let token = key.withUnsafeBytes { (bytes: UnsafeRawBufferPointer) in
-            xau_v3_new(path, path.count, bytes.bindMemory(to: UInt8.self).baseAddress, bytes.count,
-                       scope.bytes, scope.bytes.count, config, config.count)
+            config.withUnsafeBytes { (settings: UnsafeRawBufferPointer) in
+                xau_v3_new(path, path.count, bytes.bindMemory(to: UInt8.self).baseAddress, bytes.count,
+                           scope.bytes, scope.bytes.count, settings.bindMemory(to: UInt8.self).baseAddress,
+                           settings.count)
+            }
         }
         guard token > 0 else { throw PairedFailure(token) }
         self.handle = token
@@ -438,6 +485,13 @@ final class PairedEngine: Sendable {
         let size = try call(ConversationReveal.request(id), output: &bytes)
         guard let value = ConversationReveal.decode(bytes, size: size) else { throw PairedFailure.refused }
         return value
+    }
+
+    func verificationCode() throws -> ContactVerification {
+        var buffer = Data(count: ContactVerification.capacity)
+        defer { buffer.resetBytes(in: 0..<buffer.count) }
+        let size = try call(["op": "security_code"], output: &buffer)
+        return try ContactVerification(buffer: buffer, size: size)
     }
 
     func openTimed(_ id: XauHistory.Message.RowID, timer: ConversationTimed,

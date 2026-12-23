@@ -1,5 +1,21 @@
 # XauXat 2.0 para duas pessoas
 
+## Conta das sessões
+
+Cada conversa continua a ter os seus próprios identificadores, diretório e chave. Ao abrir uma sessão direta, o iOS acrescenta os 16 bytes do UUID da conta local desbloqueada à configuração em memória. Este campo permite ao motor comparar a conta de duas sessões abertas sem associar as conversas na rede. A lista de operadores da build conserva os bytes usados para o consentimento. O ficheiro de distribuição não pode definir a conta nem o tipo de sessão e reserva 64 bytes para os campos locais dentro do limite da ABI.
+
+Os testes de configuração em Swift e Python rejeitam campos reservados, incluindo valores nulos. O teste da ponte com o motor real tenta reabrir a mesma pasta com o mesmo titular e com um titular diferente, ainda sem autorizar uma rota de rede.
+
+## Comparar o código de segurança
+
+Abrir uma conversa ativa, tocar no nome e em **Verificar código de segurança**. O código decimal e o QR são lidos localmente. Comparar os números em pessoa ou por outro canal de confiança antes de escolher **Marcar como verificado**. Em alternativa, tocar em **Ler código** e usar a câmara, uma imagem selecionada ou o texto que o outro dispositivo partilhou. Um QR de convite nunca serve para verificar uma ligação. A verificação só altera a marca neste dispositivo.
+
+Após reiniciar, confirmar o escudo na ficha do contacto. **Ver código de segurança → Limpar verificação** remove a marca. A lista protegida e o histórico não recebem o código. A comparação termina ao trancar a conversa ou ao sair da sessão. As duas partes podem confirmar independentemente e sem rede. Bloquear ou apagar o contacto remove a marca.
+
+Os testes `ContactVerificationTests` e `QRPhotoSelectionTests` cobrem a apresentação por grupos, formatos inválidos, a separação de convites e códigos, a leitura de imagem e o estado protegido. Num iPhone, verificar ainda a leitura do QR de outro aparelho, a partilha pelo painel do sistema e a saída durante a câmara.
+
+## Conversas e convites
+
 O percurso **Conversas → Nova conversa** depende da ABI v3 do motor Rust e do gestor Tor embebido. Usa uma pasta própria em `Application Support/XauPaired`, uma identidade aleatória e um serviço Keychain separados da demonstração e do histórico local. O nome visível vem do contacto e não prova a sua identidade. Usar apenas texto de ensaio. Há até oito conversas ou convites em simultâneo por perfil. É o limite atual da ABI v3. Cada conversa tem pasta, chave e sessão próprias. Todas partilham a ligação Tor, sem partilhar o conteúdo nem os recibos.
 
 ## Antes de ligar
@@ -169,6 +185,33 @@ Para validar com perfis de ensaio na 0.0.1 (370) e na 2.0, seguir estes passos.
 
 Os [testes do histórico misto](HistoryTests/ContactNameChangeTests.swift) cobrem a ordem, a paginação, a pesquisa, a leitura, a proteção, os nomes Unicode e a limpeza. O [teste de apresentação](HistoryTests/ContactNameChangeViewTests.swift) cobre nomes compridos em ecrãs compactos e tamanhos de texto de acessibilidade.
 
+## Editar e publicar o nome da conta
+
+Em **Definições**, abrir o perfil e escrever o nome no primeiro campo. **Repor** recupera o nome e a fotografia guardados. **Guardar** mostra o nome a publicar e a escolha de fotografia. Confirmar com **Guardar e avisar contactos**. Ao fechar uma edição é possível guardar, descartar ou continuar a editar. Os nomes locais definidos nas fichas dos contactos mantêm-se só neste dispositivo.
+
+Como na 0.0.1 (370), o campo retira os espaços das extremidades. Os nomes novos seguem `valid_direct_update`. Aceitam até 50 valores escalares Unicode ou 128 bytes em UTF-8. O limite absoluto é de 200 bytes. Os caracteres de controlo, os separadores de linha e parágrafo e as marcas de direção excluídas pelo motor impedem a gravação. Se um nome antigo tiver uma dessas marcas, a app mostra um aviso e pede a correção antes de alterar a fotografia ou adicionar um contacto. Só o pedido de correção usa os bytes exatos do nome antigo em `expected`.
+
+A confirmação fica associada ao perfil desbloqueado, à versão editada e ao conjunto de identidades diretas já apresentadas. Mudar de conta, trancar ou substituir um contacto invalida a confirmação aberta. Enquanto alguma conversa estiver a abrir, indisponível ou por recuperar, a app adia a gravação e preserva as decisões anteriores. Volta a verificar o conjunto ao confirmar. As ligações incógnitas, os pedidos ainda por aceitar, os contactos bloqueados e os contactos apagados ficam excluídos. O arquivo, o PIN da conversa e apagar apenas a conversa preservam a ligação normal ao contacto. A edição não abre o histórico.
+
+A primeira edição confirmada substitui o antigo ficheiro de fotografia por um registo cifrado da decisão, da imagem e dos destinos pendentes. A gravação é atómica e antecede qualquer envio. Perfis antigos continuam a abrir com o nome inicial protegido pelo PIN e com a imagem anterior, se existir. Uma falha ao abrir o ficheiro permite recuperar a conta com o nome inicial, suspende os envios da app e exige uma escolha explícita para substituir ou remover a imagem. As versões anteriores que só sabem ler o JPEG não interpretam o novo formato.
+
+O [contrato de publicação](../crates/api/DIRECT.md) distingue a confirmação inicial de um nome antigo da mudança efetiva. Uma ligação antiga com `name_confirmation_required` não inicia envios ao desbloquear. Depois de o titular guardar uma fotografia, a app confirma primeiro o nome da ligação antiga sem imagem e volta a ler o estado. Se nome e fotografia mudarem em conjunto, o contacto pode receber primeiro a alteração da fotografia com o nome anterior. Se o nome antigo precisar de correção, o motor exige primeiro o novo nome com a fotografia já partilhada. Se faltar a imagem exigida, a app pede revisão em Definições e conserva a pendência.
+
+A fila de saída termina os envios anteriores e aguarda a confirmação da ligação. Uma interrupção entre a aceitação pelo motor e a gravação local pode deixar duas versões possíveis do nome. Depois de desbloquear, a app verifica qual foi confirmada, sem criar um segundo anúncio. Uma nova gravação substitui as decisões locais por enviar. Os pacotes já entregues ao motor seguem a ordem da fila. Cada confirmação só se aplica às identidades autorizadas no momento da gravação.
+
+Se o ficheiro ficar ilegível, o nome inicial da conta pode diferir do último nome partilhado. Ao confirmar uma substituição ou remoção, cada ligação já inicializada verifica localmente o nome escolhido antes de alterar a fotografia. Se a verificação falhar, o editor pede o **Nome anteriormente partilhado**. O titular pode confirmá-lo para as ligações pendentes. Uma resposta errada mantém a alteração suspensa. A app não mostra os nomes dos contactos nesta recuperação nem usa uma alcunha para adivinhar o nome anterior. As ligações antigas sem nome registado continuam a exigir a confirmação do nome visível e nova leitura do estado.
+
+Para validar P01 com contas de ensaio nas duas versões, seguir estes passos.
+
+1. Abrir um perfil da 373 com fotografia. Confirmar que o nome se mantém e que reabrir sem editar não gera qualquer atualização. Editar o nome, tocar em **Repor**, fechar e confirmar que nada mudou no outro dispositivo.
+2. Alterar apenas o nome. Confirmar o novo nome no diálogo de saída, trancar, voltar a abrir com o PIN e verificar o nome na ficha do outro dispositivo. A fotografia deve manter-se e a alcunha local continuar a ter prioridade na lista.
+3. Alterar nome e fotografia sem rede. Guardar uma segunda edição antes da ligação. Reabrir e confirmar o último nome e a última imagem. Repetir com remoção e com um contacto ainda em fase de confirmação.
+4. Verificar que uma identidade incógnita não recebe o nome ou a imagem. Bloquear ou apagar um contacto durante uma pendência. Uma ligação nova que reutilize a mesma posição não deve herdar a edição antiga.
+5. Deixar uma edição por enviar e simular uma ligação indisponível. Tentar guardar outra edição antes e depois de abrir o diálogo de confirmação. A gravação deve aguardar a recuperação da ligação. Ao reabrir, a edição mais recente deve usar o nome que o contacto ainda conhece.
+6. Nos testes de recuperação, usar um perfil de ensaio criado como «Ana» que tenha partilhado «Eva» e uma fotografia. Após uma falha de leitura, confirmar «Eva» e remover a imagem. Repetir com outro nome novo. Verificar que um nome anterior errado não remove a fotografia e que indicar «Eva» permite concluir a operação.
+
+Os [testes da decisão e da fila](HistoryTests/ProfileDeliveryTests.swift) cobrem validação, destinos, consentimento e interrupções. Os [testes da edição](HistoryTests/ProfileEditingTests.swift) e do [armazenamento de fotografia](HistoryTests/ProfilePhotoTests.swift) cobrem o ecrã, o PIN, o ficheiro cifrado, a atualização do formato anterior e a retoma.
+
 ## Fotografia do contacto
 
 ### Publicar a fotografia do perfil
@@ -179,7 +222,7 @@ O perfil local mantém a fotografia fora do item de Keychain, num ficheiro com p
 
 Antes de adicionar ou aceitar um contacto, o aviso descreve os campos da apresentação que vai ser enviada. Só inclui a fotografia se a conta e a identidade corresponderem e a imagem estiver disponível. Se o perfil mudar entre a apresentação do aviso e o envio, a aplicação exige uma nova escolha.
 
-O pedido e a confirmação incluem a imagem no perfil cifrado. O QR permanece inalterado. Uma conversa ativa compara a fotografia com a última alteração guardada para esse contacto ao reabrir e depois de Guardar. O motor persiste um evento de perfil na mesma transação que o pacote pendente. Um reinício recupera o mesmo envio e a tarefa de rede segue o percurso habitual por Tor. Guardar indica sucesso local. A receção pode demorar se a app estiver bloqueada ou sem ligação.
+O pedido e a confirmação incluem a imagem no perfil cifrado. O QR permanece inalterado. Uma conversa ativa retoma apenas as edições confirmadas para essa ligação. O motor persiste um evento de perfil na mesma transação que o pacote pendente. Um reinício recupera o mesmo envio e a tarefa de rede segue o percurso habitual por Tor. Guardar indica sucesso local. A receção pode demorar se a app estiver bloqueada ou sem ligação.
 
 Para validar P01 com dois dispositivos, escolher apenas imagens de teste. Experimentar convites nos dois sentidos com a 0.0.1, substituir a fotografia sem enviar texto, bloquear antes da entrega e reabrir. Verificar a alteração no outro dispositivo, repetir com remoção e confirmar que cancelar o recorte ou repor o rascunho conserva a imagem anterior. Os [testes do perfil](HistoryTests/ProfilePhotoTests.swift) cobrem o formato, o ficheiro, o isolamento e a remoção. A autorização da câmara e a proteção de dados em aparelho físico exigem validação própria.
 

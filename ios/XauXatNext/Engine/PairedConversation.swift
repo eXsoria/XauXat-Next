@@ -22,7 +22,19 @@ struct InvitationCheck {
 
 @MainActor
 final class PairedConversation: NSObject, ObservableObject {
-    enum Stage: Equatable { case permission, opening, ready, locked, uncertain, unavailable, missing }
+    enum Stage: Equatable {
+        case permission, opening, ready, locked, uncertain, unavailable, missing
+
+        func profileDestination(verifiedEmpty: Bool, identity: DirectIdentity?, accepts: Bool) -> ProfileDestination {
+            switch self {
+            case .permission: return verifiedEmpty ? .excluded : .unresolved
+            case .ready:
+                guard let identity else { return .unresolved }
+                return accepts ? .contact(identity) : .excluded
+            case .locked, .opening, .unavailable, .uncertain, .missing: return .unresolved
+            }
+        }
+    }
 
     @Published private(set) var stage: Stage = .permission
     @Published private(set) var snapshot: PairedSnapshot?
@@ -155,6 +167,7 @@ final class PairedConversation: NSObject, ObservableObject {
     private weak var profileSource: XauProfile?
     private var account: UUID?
     private var profileNeedsSync = true
+    private var verifiedEmptySlot = false
 
     func bind(to id: UUID, position: Int, source: XauProfile? = nil) {
         precondition(slot == nil)
@@ -164,11 +177,39 @@ final class PairedConversation: NSObject, ObservableObject {
         slot = XauContactSlots.slot(profile: id, position: position)
     }
 
-    func profileChanged() {
-        guard snapshot?.phase != .blocked else { return }
+    func profileChanged(_ publication: ProfilePublication?) {
+        guard let publication, publication.account == account else { return }
+        // A visible invitation also needs a fresh photo/name disclosure,
+        // even though it cannot receive a queued profile update yet.
         objectWillChange.send()
+        guard let currentIdentity,
+              publication.destinations.contains(currentIdentity), let snapshot else { return }
+        guard snapshot.acceptsAccountProfile else {
+            retireProfileUpdate(publication)
+            return
+        }
         profileNeedsSync = true
         requestFlush = true
+    }
+
+    private func retireProfileUpdate(_ publication: ProfilePublication) {
+        guard let source = profileSource, let currentIdentity, publication.account == account,
+              publication.destinations.contains(currentIdentity), let revision = publication.revision else { return }
+        Task { [weak source] in await source?.discardProfile([currentIdentity], revision: revision) }
+    }
+
+    func profileRecipient(of profile: XauProfile) -> DirectIdentity? {
+        guard case .contact(let identity) = profileDestination(of: profile) else { return nil }
+        return identity
+    }
+
+    func profileDestination(of profile: XauProfile) -> ProfileDestination {
+        guard foreground, let account, account == profile.slotID, profileSource === profile else {
+            return .unresolved
+        }
+        let bound = currentIdentity == engine?.identity ? currentIdentity : nil
+        return stage.profileDestination(verifiedEmpty: verifiedEmptySlot, identity: bound,
+                                        accepts: snapshot?.acceptsAccountProfile == true)
     }
 
     func pairingProfile(named name: String) -> [String: String] {
@@ -176,23 +217,28 @@ final class PairedConversation: NSObject, ObservableObject {
     }
 
     func restore(required: Bool) async {
-        guard stage == .permission, access != nil, let slot, foreground else { return }
+        guard stage == .permission, let slot, foreground else { return }
         let current = token
-        if !required {
+        verifiedEmptySlot = false
+        if !required || access == nil {
             do {
-                guard try await slot.hasStoredIdentity() else { return }
+                let occupied = try await slot.hasStoredIdentity()
+                guard current == token, foreground, !Task.isCancelled, stage == .permission else { return }
+                verifiedEmptySlot = !occupied
+                guard occupied else { return }
             } catch {
                 if token == current { fail(.unavailable) }
                 return
             }
         }
-        guard current == token, foreground, !Task.isCancelled, stage == .permission else { return }
+        guard access != nil, current == token, foreground, !Task.isCancelled, stage == .permission else { return }
         ageConfirmed = true
         await agree()
     }
 
     private var currentIdentity: DirectIdentity?
     private var aliasPermit: ContactAlias.Permit?
+    private var verificationPermit: ContactAlias.Permit?
     private var archive = ConversationArchive()
 
     var isArchived: Bool {
@@ -206,7 +252,10 @@ final class PairedConversation: NSObject, ObservableObject {
 
     func applyArchive(_ value: ConversationArchive) {
         guard archive != value else { return }
-        if value.hides(number: localNumber, identity: currentIdentity) { aliasPermit?.revoke() }
+        if value.hides(number: localNumber, identity: currentIdentity) {
+            aliasPermit?.revoke()
+            verificationPermit?.revoke()
+        }
         objectWillChange.send()
         archive = value
         if isArchived { cancelTimedReads() }
@@ -294,6 +343,7 @@ final class PairedConversation: NSObject, ObservableObject {
     func closeMessages(for route: UUID) {
         cancelTimedReads(for: route)
         guard protection.route == route else { return }
+        verificationPermit?.revoke()
         if busy && input.saving {
             // Hide this route immediately. The in-flight enqueue must still
             // be able to persist a definitive refusal in the same session.
@@ -482,6 +532,75 @@ final class PairedConversation: NSObject, ObservableObject {
         }
         guard self.engine === engine, messages(in: change.bookmark) != nil else { return .closed }
         return outcome
+    }
+
+    func verificationView(in session: ConversationBookmark) -> PairedSnapshot? {
+        guard let scope = lockScope, scope.owner == profileSource?.slotID, account == scope.owner,
+              !isArchived, let view = messages(in: session), view.phase == .active else { return nil }
+        return view
+    }
+
+    func readVerification(in session: ConversationBookmark) async throws -> ContactVerification {
+        guard !Task.isCancelled, let engine, verificationView(in: session) != nil else {
+            throw ContactVerification.Issue.closed
+        }
+        let value = try await local.run { try engine.verificationCode() }
+        guard !Task.isCancelled, self.engine === engine, verificationView(in: session) != nil else {
+            throw ContactVerification.Issue.closed
+        }
+        return value
+    }
+
+    func updateVerification(_ code: ContactVerification, action: ContactVerification.Action,
+                            in session: ConversationBookmark) async throws {
+        guard !Task.isCancelled, let engine else { throw ContactVerification.Issue.closed }
+        let command = try code.request(action, snapshot: verificationView(in: session))
+        guard !busy, erasing == nil, !input.saving, messageEdit?.saving != true else {
+            throw ContactVerification.Issue.unavailable
+        }
+        let permit = ContactAlias.Permit()
+        verificationPermit = permit
+        busy = true
+        defer {
+            if self.engine === engine, verificationPermit === permit {
+                verificationPermit = nil
+                busy = false
+            }
+        }
+        do {
+            try await withTaskCancellationHandler(operation: {
+                try await local.run {
+                    try permit.check()
+                    guard try engine.perform(command) == 0 else { throw PairedFailure.uncertain }
+                }
+            }, onCancel: { permit.revoke() })
+        } catch is CancellationError {
+            throw ContactVerification.Issue.closed
+        } catch {
+            guard self.engine === engine else { throw ContactVerification.Issue.closed }
+            switch error as? PairedFailure {
+            case .refused: throw ContactVerification.Issue.mismatch
+            case .invalid, .full, .unavailable: throw ContactVerification.Issue.unavailable
+            default:
+                fail(.uncertain)
+                throw ContactVerification.Issue.closed
+            }
+        }
+        // Never set the badge speculatively, including if the sheet closes
+        // after committing but before we can read the new checkpoint.
+        guard self.engine === engine, foreground else { throw ContactVerification.Issue.closed }
+        do {
+            try await ContactVerification.afterCommit(action, reload: {
+                try await self.refresh(engine)
+            }, current: {
+                self.engine === engine ? self.verificationView(in: session) : nil
+            })
+        } catch let issue as ContactVerification.Issue {
+            throw issue
+        } catch {
+            if self.engine === engine { fail(.uncertain) }
+            throw ContactVerification.Issue.closed
+        }
     }
 
     func clearRequest(in session: ConversationBookmark,
@@ -711,12 +830,7 @@ final class PairedConversation: NSObject, ObservableObject {
     }
 
     nonisolated static func validName(_ value: String) -> Bool {
-        // 0.0.1 counts Unicode scalars, not grapheme clusters. Retain names
-        // accepted by earlier Next builds under the old byte limit as well.
-        !value.isEmpty && value.utf8.count <= 200 &&
-        (value.utf8.count <= 128 || value.unicodeScalars.count <= 50) &&
-        value == value.trimmingCharacters(in: .whitespacesAndNewlines) &&
-        value.rangeOfCharacter(from: .controlCharacters) == nil
+        ProfileName.valid(value)
     }
 
     private func stopWorkers() {
@@ -741,9 +855,12 @@ final class PairedConversation: NSObject, ObservableObject {
         token = UUID()
         aliasPermit?.revoke()
         aliasPermit = nil
+        verificationPermit?.revoke()
+        verificationPermit = nil
         stopWorkers()
         attemptedRevocation = false
         profileNeedsSync = true
+        verifiedEmptySlot = false
         if let engine = engine {
             engine.close()
             self.engine = nil
@@ -1047,7 +1164,7 @@ final class PairedConversation: NSObject, ObservableObject {
             let missing = try await slot.missingDirectory(for: identity)
             guard token == generation, foreground else { return }
             guard !missing else { stage = .missing; return }
-            let opened = try await local.run { try PairedEngine(identity: identity, access: access) }
+            let opened = try await local.run { try PairedEngine(identity: identity, owner: account, access: access) }
             guard token == generation, foreground else { opened.close(); return }
             engine = opened
             if opened.existing { try await refresh(opened) }
@@ -1123,7 +1240,7 @@ final class PairedConversation: NSObject, ObservableObject {
             return
         }
         var command = pairingProfile(named: name)
-        guard approved == command || (approved == nil && command["image"] == nil) else { return }
+        guard ProfilePublication.authorized(command, approved: approved) else { return }
         command["op"] = "join"
         command["link"] = link
         await mutate(command)
@@ -1132,7 +1249,7 @@ final class PairedConversation: NSObject, ObservableObject {
     func confirm(approved: [String: String]? = nil) async {
         guard snapshot?.phase == .consent, connected, validName else { return }
         var command = pairingProfile(named: name)
-        guard approved == command || (approved == nil && command["image"] == nil) else { return }
+        guard ProfilePublication.authorized(command, approved: approved) else { return }
         command["op"] = "confirm"
         await mutate(command)
     }
@@ -1282,6 +1399,9 @@ final class PairedConversation: NSObject, ObservableObject {
         let justDeleted = result.contactDeleted && snapshot?.contactDeleted != true
         snapshot = protection.receive(result)
         scheduleExpiry(result.nextExpiry, on: engine)
+        if !result.acceptsAccountProfile, let publication = profileSource?.publication {
+            retireProfileUpdate(publication)
+        }
         if justDeleted {
             try await finishLocalDeletion(engine)
             guard self.engine === engine, foreground, reading == sequence else { return nil }
@@ -1371,13 +1491,31 @@ final class PairedConversation: NSObject, ObservableObject {
             guard !Task.isCancelled, engine === current, foreground else { return idle }
             // Drain the committed outbox first. Never overtake a pending
             // confirmation or let a full control queue prevent text retries.
-            if !receive, code == 0, profileNeedsSync, snapshot?.phase == .active,
-               snapshot?.confirmationPending == false, let account,
-               let profile = profileSource?.publication, let command = profile.command(for: account) {
-                _ = try await outbox.run { try current.perform(command) }
-                guard !Task.isCancelled, engine === current, foreground else { return idle }
-                profileNeedsSync = profileSource?.publication != profile
+            if !receive, code == 0, profileNeedsSync, busy {
                 requestFlush = true
+                return idle
+            }
+            if !receive, code == 0, profileNeedsSync,
+               let snapshot, snapshot.readyForProfileUpdate, let account,
+               let source = profileSource, profileRecipient(of: source) == current.identity,
+               let publication = source.publication, let revision = publication.revision,
+               publication.destinations.contains(current.identity) {
+                let result = try await source.deliverProfile(to: current, owner: account, revision: revision,
+                                                             legacy: snapshot.nameConfirmationRequired)
+                guard !Task.isCancelled, engine === current, foreground,
+                      profileRecipient(of: source) == current.identity else { return idle }
+                requestFlush = true
+                if source.publication?.revision != revision { return idle }
+                if result == .retry { return 2_000_000_000 }
+                if result == .refresh || (snapshot.nameConfirmationRequired && result != .attention) {
+                    try await refresh(current)
+                    guard !Task.isCancelled, engine === current, foreground,
+                          source.publication?.revision == revision else { return idle }
+                    // Legacy photo reconciliation may only proceed after
+                    // the engine confirms a name is now recorded.
+                    if result == .refresh && self.snapshot?.nameConfirmationRequired == true { return idle }
+                }
+                profileNeedsSync = result == .more || result == .refresh
             }
             if receive { receivingIssue = false } else { sendingIssue = false }
             failures = 0

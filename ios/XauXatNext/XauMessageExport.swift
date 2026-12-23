@@ -81,7 +81,7 @@ final class MessageShare: Identifiable {
     }
 }
 
-private struct MessageShareSheet: UIViewControllerRepresentable {
+struct MessageShareSheet: UIViewControllerRepresentable {
     let request: MessageShare
     func makeUIViewController(context: Context) -> UIActivityViewController { request.controller() }
     func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}

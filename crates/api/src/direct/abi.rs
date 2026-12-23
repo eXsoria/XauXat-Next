@@ -143,6 +143,19 @@ struct HistoryRequest {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct Verification {
+    code: String,
+}
+
+impl Drop for Verification {
+    fn drop(&mut self) {
+        use zeroize::Zeroize;
+        self.code.zeroize();
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct AliasRequest {
     expected: String,
     alias: String,
@@ -169,6 +182,52 @@ struct Reply {
     direction: Direction,
     expected: String,
     text: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Forward {
+    source: String,
+    id: String,
+    direction: Direction,
+    expected: String,
+}
+
+impl Forward {
+    fn enqueue(self, handle: i64, destination: &Client) -> Result<()> {
+        let id = target_id(self.id)?;
+        let outgoing = matches!(self.direction, Direction::Sent);
+        let source = self.source.parse::<i64>().map_err(|_| INVALID)?;
+        if source <= 0 || self.source != source.to_string() {
+            return Err(INVALID);
+        }
+        if source == handle {
+            return destination.db(|dest| {
+                dest.forward(None, id, outgoing, &self.expected)
+                    .map(|_| ())
+                    .map_err(store)
+            });
+        }
+        let origin = client(source)?;
+        if !origin.same_owner(destination) {
+            return Err(REJECTED);
+        }
+        // Never hold the registry mutex over disk access. Always take
+        // both client locks and both file writers in ascending handle order,
+        // including a simultaneous forward in the opposite direction.
+        let enqueue = |from: &mut Thread, dest: &mut Thread| {
+            origin.live()?;
+            destination.live()?;
+            dest.forward(Some(from), id, outgoing, &self.expected)
+                .map(|_| ())
+                .map_err(store)
+        };
+        if source < handle {
+            origin.db(|from| destination.db(|dest| enqueue(from, dest)))
+        } else {
+            destination.db(|dest| origin.db(|from| enqueue(from, dest)))
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -237,6 +296,10 @@ enum Operation {
     #[serde(rename = "group_decline")]
     GroupDecline(GroupDecline),
     Invite,
+    #[serde(rename = "security_code")]
+    SecurityCode(LocalQueue),
+    Verify(Verification),
+    Unverify(Verification),
     Cancel(LocalQueue),
     Block(LocalQueue),
     Revoke(LocalQueue),
@@ -264,6 +327,7 @@ enum Operation {
     #[serde(rename = "open_timed")]
     OpenTimed(OpenTimed),
     Reply(Reply),
+    Forward(Forward),
     Edit(Edit),
     Erase {
         id: String,
@@ -330,6 +394,12 @@ pub unsafe extern "C" fn xau_v3_call(
             Operation::GroupInvitations(_) => return view(c.group_invitations()?),
             Operation::GroupDecline(request) => c.decline_group(&request.token)?,
             Operation::Invite => c.create(None)?,
+            Operation::Verify(request) => {
+                c.db(|t| t.set_verified(&request.code, true).map_err(store))?
+            }
+            Operation::Unverify(request) => {
+                c.db(|t| t.set_verified(&request.code, false).map_err(store))?
+            }
             Operation::Join { link, profile } => {
                 c.create(Some((&link, &profile.name, profile.photo()?)))?
             }
@@ -383,6 +453,7 @@ pub unsafe extern "C" fn xau_v3_call(
                         .map_err(store)
                 })?;
             }
+            Operation::Forward(request) => request.enqueue(handle, &c)?,
             Operation::Cancel(_) => c.disconnect(Disconnect::CancelInvitation)?,
             Operation::Block(_) => c.disconnect(Disconnect::BlockContact)?,
             Operation::Revoke(_) => c.revoke()?,
@@ -432,6 +503,7 @@ pub unsafe extern "C" fn xau_v3_call(
             }
             read @ (Operation::Snapshot
             | Operation::SnapshotSized
+            | Operation::SecurityCode(_)
             | Operation::Reveal { .. }
             | Operation::OpenTimed(_)) => {
                 let sized = matches!(read, Operation::SnapshotSized);
@@ -459,6 +531,9 @@ pub unsafe extern "C" fn xau_v3_call(
                         })
                         .map_err(store)
                     })?
+                } else if matches!(read, Operation::SecurityCode(_)) {
+                    let code = c.db(|t| t.security_code().map_err(store))?;
+                    Zeroizing::new(code.as_bytes().to_vec())
                 } else if let Operation::Reveal { id, direction } = read {
                     let id = target_id(id)?;
                     let outgoing = matches!(direction, Direction::Sent);

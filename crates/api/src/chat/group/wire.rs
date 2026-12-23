@@ -283,9 +283,10 @@ pub(super) fn text(env: &Packet, json: &[u8]) -> Result<super::TextEvent, Error>
     use super::super::{EditParams, Envelope, Params, TextEvent};
     match env.event.as_str() {
         "x.msg.new" => {
-            // Until group expiry is supported, never reinterpret a timed
-            // direct-style payload as a permanent group post.
-            if read::<Params<Box<RawValue>>>(&env.params)?.ttl.is_some() {
+            // Until groups support expiry and forward markers, do not
+            // reinterpret either payload as an ordinary editable post.
+            let params = read::<Params<Box<RawValue>>>(&env.params)?;
+            if params.ttl.is_some() || params.forward {
                 return Err(Error::Unsupported);
             }
             Ok(TextEvent::from_json(json)?)
