@@ -30,7 +30,7 @@
   {
     "id": "NEXT-01",
     "clients": [
-      "next",
+      "next-49513e0",
       "simplex-cli-7.1.10"
     ],
     "expect": [
@@ -38,7 +38,10 @@
       "B→A texto",
       "fila offline sem duplicação"
     ],
-    "status": "pending"
+    "status": "verified",
+    "relay": "smp-server-7.1.0",
+    "transport": "isolated-loopback",
+    "evidence": "https://github.com/eXsoria/XauXat-Next/actions/runs/51251731801"
   },
   {
     "id": "NEXT-02",
@@ -52,6 +55,56 @@
       "ficheiro recuperado após retoma"
     ],
     "status": "pending"
+  },
+  {
+    "id": "NEXT-03",
+    "clients": [
+      "next-49513e0",
+      "simplex-cli-7.0.2"
+    ],
+    "expect": [
+      "A→B texto",
+      "B→A texto",
+      "fila offline sem duplicação"
+    ],
+    "status": "verified",
+    "relay": "smp-server-7.1.0",
+    "transport": "isolated-loopback",
+    "evidence": "https://github.com/eXsoria/XauXat-Next/actions/runs/51251731801"
+  },
+  {
+    "id": "NEXT-04",
+    "clients": [
+      "next-49513e0",
+      "xauxat-cli-370"
+    ],
+    "expect": [
+      "A→B texto",
+      "B→A texto",
+      "fila offline sem duplicação"
+    ],
+    "status": "verified",
+    "relay": "smp-server-7.1.0",
+    "transport": "isolated-loopback",
+    "evidence": "https://github.com/eXsoria/XauXat-Next/actions/runs/51251725089"
+  },
+  {
+    "id": "UPGRADE-01",
+    "clients": [
+      "next-8c7b6db",
+      "simplex-cli-7.0.2",
+      "next-49513e0"
+    ],
+    "expect": [
+      "A→B texto na 373",
+      "B→A texto na 373",
+      "fila offline sem duplicação na 373",
+      "histórico preservado e perfil atualizado na nova revisão"
+    ],
+    "status": "verified",
+    "relay": "smp-server-7.1.0",
+    "transport": "isolated-loopback",
+    "evidence": "https://github.com/eXsoria/XauXat-Next/actions/runs/51251731801"
   },
   {
     "id": "MIX-01",
