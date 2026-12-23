@@ -115,6 +115,7 @@ final class XauSharedVaults: ObservableObject {
     func close(_ gate: XauVaultGate? = nil) {
         gate?.scope.view.revoke()
         if let gate, selected !== gate { return }
+        if let selected { groups?.files.cancel(.vault(selected.room)) }
         selected?.scope.view.revoke()
         selected = nil
         ready = false
@@ -187,6 +188,63 @@ final class XauSharedVaults: ObservableObject {
         try await write(command, scope: gate.scope, gate: gate) {
             self.room(gate.room)?.writable == true && profile.name.flatMap(GroupResponse.cleanName) == name
         }
+    }
+
+    private func acceptsFiles(_ gate: XauVaultGate) -> Bool {
+        selected === gate && gate.granted && gate.current(gate.request) && ready && !failed
+    }
+
+    func source(_ row: GroupResponse.Row, gate: XauVaultGate) -> SharedVault.FileSource? {
+        guard acceptsFiles(gate), !busy else { return nil }
+        let target = SharedVault.FileSource(account: gate.scope.owner, room: gate.room, session: gate.id, row: row)
+        return fileRow(target, gate: gate) == nil ? nil : target
+    }
+
+    func fileRow(_ target: SharedVault.FileSource, gate: XauVaultGate) -> GroupResponse.Row? {
+        guard acceptsFiles(gate) else { return nil }
+        return target.resolve(account: gate.scope.owner, room: gate.room, session: gate.id, rows: rows)
+    }
+
+    func openFile(_ target: SharedVault.FileSource, gate: XauVaultGate) async throws -> Data {
+        guard !busy, let groups, fileRow(target, gate: gate) != nil else { throw PairedFailure.closed }
+        let version = revision, scope = gate.scope
+        busy = true
+        defer { if version == revision { busy = false } }
+        guard let engine = try await groups.sharedVaultEngine(owner: scope.owner, create: false),
+              let current = fileRow(target, gate: gate) else { throw PairedFailure.closed }
+        let data = try await groups.files.receive(current, in: .vault(gate.room), engine: engine) {
+            try scope.check()
+        }
+        try scope.check()
+        guard groups.ownsVaultEngine(engine), fileRow(target, gate: gate) != nil else {
+            throw PairedFailure.closed
+        }
+        return data
+    }
+
+    func sendFile(_ file: XauPickedAttachment, caption: String, gate: XauVaultGate,
+                  profile: XauProfile) async throws {
+        let scope = gate.scope
+        guard !busy, acceptsFiles(gate), let groups, groups.filesEnabled,
+              room(gate.room)?.writable == true, profile.slotID == scope.owner,
+              let name = profile.name.flatMap(GroupResponse.cleanName) else { throw PairedFailure.closed }
+        guard file.single == nil, !file.allowSave, caption.isEmpty || SharedVault.valid(caption)
+        else { throw PairedFailure.invalid }
+        let version = revision
+        busy = true
+        defer { if version == revision { busy = false } }
+        guard let engine = try await groups.sharedVaultEngine(owner: scope.owner, create: false),
+              acceptsFiles(gate), profile.name.flatMap(GroupResponse.cleanName) == name,
+              room(gate.room)?.writable == true else { throw PairedFailure.closed }
+        guard groups.connected else { throw PairedFailure.network }
+        try scope.check()
+        try await groups.files.send(file, caption: caption, to: .vault(gate.room), as: name, engine: engine) {
+            try scope.check()
+        }
+        // A committed attachment must not be sent twice after a lost refresh.
+        guard groups.ownsVaultEngine(engine) else { return }
+        groups.vaultsChanged(engine, flush: gate.room)
+        try? await reload(engine)
     }
 
     func markVisible(_ row: String, gate: XauVaultGate) async {
