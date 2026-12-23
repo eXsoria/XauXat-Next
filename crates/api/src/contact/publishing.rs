@@ -70,6 +70,12 @@ impl<'a> SharedPhoto<'a> {
     }
 
     pub(super) fn body(self, name: &str, update: bool) -> Result<Vec<u8>> {
+        // A legacy pairing name can be valid as the previous identity
+        // even when a direct recipient would discard an update using it.
+        // Reject that packet before advancing either publication digest.
+        if update && !chat::profile::valid_direct_update(name) {
+            return Err(Error::Invalid);
+        }
         // The build 370 direct default authorises per-message timers.
         // Advertise the same support for aliases and later full updates.
         let mut profile = json!({"displayName": checked_name(name)?, "fullName": "",

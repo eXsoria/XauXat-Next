@@ -12,6 +12,19 @@ fn consume(db: &mut Thread, peer: &mut Contact, expected: &str, photo: Option<&s
 }
 
 #[test]
+fn legacy_names_still_pair_but_cannot_be_serialized_in_a_profile_update() {
+    let image = avatar(30);
+    for symbol in ['\u{061c}', '\u{200e}', '\u{200f}', '\u{2028}', '\u{2029}'] {
+        let name = format!("A{symbol}na");
+        for photo in [SharedPhoto::default(), SharedPhoto::jpeg(&image).unwrap()] {
+            assert!(photo.body(&name, false).is_ok());
+            assert_eq!(photo.body(&name, true), Err(contact::Error::Invalid));
+            assert!(photo.body("Ana", true).is_ok());
+        }
+    }
+}
+
+#[test]
 fn publish_name_is_atomic_and_retries_reuse_the_original_frame() {
     let folder = Folder::new();
     let (mut db, mut peer) = pair(&folder, None);
@@ -144,6 +157,8 @@ fn publish_name_tag_is_optional_and_forbidden_on_private_or_terminal_sessions() 
     }
     for stage in *b"RZ" {
         let invalid = [b"XDP1\0\0\0\0\0".as_slice(), &tag, &[stage]].concat();
+        assert!(matches!(Stored::read(&invalid), Err(Failure::Invalid)));
+        let invalid = [b"XDP1\0\0\0\0\0U0".as_slice(), &[stage]].concat();
         assert!(matches!(Stored::read(&invalid), Err(Failure::Invalid)));
     }
 }
