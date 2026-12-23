@@ -31,7 +31,14 @@ pub(crate) fn invitation_expired(expires_at: Option<u64>) -> bool {
     expires_at.is_some_and(|end| super::changes::now() >= end)
 }
 
-type PairingSnapshot = (Phase, bool, Option<ContactPhoto>, bool, Option<u64>);
+type PairingSnapshot = (
+    Phase,
+    bool,
+    Option<ContactPhoto>,
+    bool,
+    Option<u64>,
+    crate::chat::ContactDetails,
+);
 
 pub struct JoinRequest<'a> {
     pub link: &'a str,
@@ -235,6 +242,7 @@ impl Thread {
         self.transaction(false, |s, _| {
             // Read-only stages are disposable. Move the public fields out.
             let mut image = None;
+            let mut details = crate::chat::ContactDetails::default();
             let pending = s.confirmation.is_some()
                 || matches!(&s.stage,Stage::Request(r) if r.pending.is_some());
             let phase = match std::mem::replace(&mut s.stage, Stage::Invalidated) {
@@ -243,6 +251,7 @@ impl Thread {
                 Stage::Request(_) => Phase::Request,
                 Stage::Consent(p, approved) => {
                     image = p.profile.image;
+                    details = p.profile.details;
                     Phase::Consent {
                         name: p.profile.name,
                         target: p.queue,
@@ -251,12 +260,14 @@ impl Thread {
                 }
                 Stage::Active(p) => {
                     image = p.peer.profile.image;
+                    details = p.peer.profile.details;
                     Phase::Active {
                         name: p.peer.profile.name,
                     }
                 }
                 Stage::Blocked(p) => {
                     image = p.peer.image;
+                    details = p.peer.details;
                     Phase::Blocked {
                         name: p.peer.name,
                         pending: !s.credentials.is_empty(),
@@ -274,6 +285,7 @@ impl Thread {
                 image,
                 s.publication == Publication::Private,
                 s.expires_at,
+                details,
             ))
         })
     }
@@ -600,6 +612,11 @@ pub(super) fn put_profile(
         FeatureAllowed::Yes => (),
     }
     super::preferences::save_features(profile.features, out);
+    if !profile.details.is_empty() {
+        out.extend(b"J3");
+        put(out, profile.details.bio.as_bytes())?;
+        put(out, profile.details.description.as_bytes())?;
+    }
     let image = profile.image.as_ref();
     if image.is_none() && events.is_empty() {
         return Ok(());
@@ -626,6 +643,7 @@ pub(super) fn read_profile(
     let mut profile = PeerProfile {
         name,
         image: None,
+        details: Default::default(),
         reactions: FeatureAllowed::Yes,
         features: Default::default(),
         timed: TimedPreference::Unknown,
@@ -647,6 +665,15 @@ pub(super) fn read_profile(
         profile.reactions = FeatureAllowed::Always;
     }
     profile.features = super::preferences::read_features(input)?;
+    if let Some(after) = input.strip_prefix(b"J3") {
+        use crate::chat::profile::details::{MAX_BIO, MAX_DESCRIPTION};
+        *input = after;
+        profile.details.bio = string(input, MAX_BIO)?;
+        profile.details.description = string(input, MAX_DESCRIPTION)?;
+        if profile.details.is_empty() || !profile.details.valid() {
+            return Err(Failure::Invalid);
+        }
+    }
     if input.is_empty() {
         return Ok((profile, vec![]));
     }
