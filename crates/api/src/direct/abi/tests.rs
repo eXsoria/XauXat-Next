@@ -169,13 +169,37 @@ fn reopen_paired_abi_and_enqueue_offline_without_touching_local_history() {
     let mut short = [42; 2];
     assert_eq!(call(h, json!({"op":"snapshot"}), &mut short), INVALID);
     assert_eq!(short, [42; 2]);
+    let read = json!({"op":"snapshot_sized"});
+    let size = call(h, read.clone(), &mut short);
+    assert!(size > 2);
+    assert_eq!(short, [42; 2]);
+    assert_eq!(call(h, read.clone(), &mut []), size);
+    let mut buffer = vec![42; size as usize + 1];
+    assert_eq!(call(h, read.clone(), &mut buffer[..size as usize]), size);
+    assert_eq!(buffer.pop(), Some(42));
     let v = snapshot(h);
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&buffer).unwrap(),
+        v
+    );
     assert_eq!(v["phase"], "active");
     assert_eq!(v["confirmation_pending"], true);
     assert_eq!(v["name"], "Ana");
     assert_eq!(v["rows"][0]["text"], "Olá");
     assert_eq!(v["rows"][0]["state"], 1);
+    // A concurrent receive or local enqueue can make the original hint stale.
+    // The second call must not leak a prefix or truncate the new message.
+    assert_eq!(call(h, json!({"op":"enqueue","text":"🌿"}), &mut []), 0);
+    let before = buffer.clone();
+    let grown = call(h, read.clone(), &mut buffer);
+    assert!(grown > size);
+    assert_eq!(buffer, before);
+    buffer.resize(grown as usize, 0);
+    assert_eq!(call(h, read.clone(), &mut buffer), grown);
+    let current: serde_json::Value = serde_json::from_slice(&buffer).unwrap();
+    assert_eq!(current["rows"][1]["text"], "🌿");
     assert_eq!(xau_v3_close(h), 0);
+    assert_eq!(call(h, read, &mut []), CLOSED);
 }
 
 #[test]

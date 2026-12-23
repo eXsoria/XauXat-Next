@@ -139,6 +139,8 @@ enum Operation {
         text: String,
     },
     Snapshot,
+    #[serde(rename = "snapshot_sized")]
+    SnapshotSized,
     Flush,
     Poll,
 }
@@ -186,8 +188,14 @@ pub unsafe extern "C" fn xau_v3_call(
                         .map_err(store)
                 })?;
             }
-            Operation::Snapshot => {
+            Operation::Snapshot | Operation::SnapshotSized => {
                 let bytes = Zeroizing::new(c.snapshot()?);
+                // A short buffer receives only a size hint. Do not retain
+                // plaintext between calls or copy part of an obsolete view.
+                if matches!(op, Operation::SnapshotSized) && capacity < bytes.len() {
+                    c.live()?;
+                    return Ok(bytes.len() as i64);
+                }
                 if output.is_null()
                     || capacity < bytes.len()
                     || output.addr().checked_add(bytes.len()).is_none()
