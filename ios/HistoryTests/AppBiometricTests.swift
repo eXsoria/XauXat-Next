@@ -105,6 +105,57 @@ final class AppBiometricTests: XCTestCase {
     }
 
     @MainActor
+    func testDuressConsentAndPromotionInDisposableTestKeychainOnly() async throws {
+        let primary = await profile()
+        let owner = try XCTUnwrap(primary.slotID)
+        let alternate = String(Int.random(in: 900_000...929_999))
+        let code = String(Int.random(in: 930_000...959_999))
+        let wrong = String(Int.random(in: 960_000...999_999))
+        let grant = try await primary.beginPINChange(pin, owner: owner)
+        let created = await primary.createAlternate(name: "Outro", pin: alternate, grant: grant)
+        XCTAssertNil(created)
+        let refused = await primary.setDuress(owner: owner, primary: pin, alternate: alternate,
+                                              code: code, confirmation: code, acknowledged: false)
+        XCTAssertNotNil(refused)
+        XCTAssertFalse(primary.duressEnabled)
+        let configured = await primary.setDuress(owner: owner, primary: pin, alternate: alternate,
+                                                 code: code, confirmation: code, acknowledged: true)
+        XCTAssertNil(configured)
+        XCTAssertTrue(primary.duressEnabled)
+        do {
+            try await primary.verifyDeletionPIN(code, owner: owner)
+            XCTFail("The duress credential was accepted in a settings challenge")
+        } catch { XCTAssertEqual(primary.slotID, owner) }
+        try await primary.verifyDeletionPIN(pin, owner: owner)
+        primary.lock()
+        let other = await profile()
+        await other.submit(displayName: "", pin: alternate, access: nil, agreed: true)
+        let kept = try XCTUnwrap(other.slotID)
+        let vault = UUID(), salt = Data(repeating: 5, count: 16)
+        let oldAuthority = try await other.vaultAuthority(alternate, owner: kept, vault: vault)
+        let oldKey = try oldAuthority.wrappingKey(owner: kept, vault: vault, salt: salt, separate: nil)
+        other.lock()
+        let locked = await profile()
+        await locked.submit(displayName: "", pin: wrong, access: nil, agreed: true)
+        XCTAssertNil(locked.slotID)
+        XCTAssertEqual(locked.pinStatus, .retry(2))
+        await locked.submit(displayName: "", pin: code, access: nil, agreed: true)
+        XCTAssertEqual(locked.slotID, kept)
+        XCTAssertFalse(locked.isAlternate)
+        XCTAssertFalse(locked.duressEnabled)
+        let promoted = try await locked.vaultAuthority(code, owner: kept, vault: vault)
+        XCTAssertEqual(try promoted.wrappingKey(owner: kept, vault: vault, salt: salt, separate: nil), oldKey)
+        locked.lock()
+        let fresh = await profile()
+        await fresh.submit(displayName: "", pin: pin, access: nil, agreed: true)
+        XCTAssertNil(fresh.slotID)
+        await fresh.submit(displayName: "", pin: alternate, access: nil, agreed: true)
+        XCTAssertTrue(fresh.isAlternate)
+        XCTAssertNotEqual(fresh.slotID, kept)
+        XCTAssertNotEqual(fresh.slotID, owner)
+    }
+
+    @MainActor
     func testAlternatePINOpensOnlyItsOwnProfileAndVaultAfterRelaunch() async throws {
         let primary = await profile()
         let owner = try XCTUnwrap(primary.slotID)

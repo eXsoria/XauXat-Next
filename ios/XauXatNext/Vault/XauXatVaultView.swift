@@ -3,7 +3,7 @@
 import SwiftUI
 
 struct VaultRequest: Identifiable {
-    enum Action { case open, edit, changePIN, clear }
+    enum Action: Equatable { case open, edit, protection(PersonalVault.LockChange), clear }
     let id = UUID()
     let scope: PersonalVault.Scope
     let previous: [PersonalVault.Header]
@@ -147,7 +147,7 @@ struct XauXatVaultView: View {
                     Label("Editar cofre", systemImage: "pencil")
                 }
                 if header?.method == .separate {
-                    Button { start(header, .changePIN) } label: {
+                    Button { start(header, .protection(.renewPIN)) } label: {
                         Label("Alterar PIN do cofre", systemImage: "key")
                     }
                 }

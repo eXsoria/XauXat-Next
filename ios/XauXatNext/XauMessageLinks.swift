@@ -19,6 +19,7 @@ struct XauMessageLinks: View {
     @Environment(\.openURL) private var browser
     @Environment(\.scenePhase) private var scene
     @State private var choice: URL?
+    @State private var preview: XauWebPreview.Target?
     @State private var failed = false
     @State private var reveal = MessageFormatting.Reveal()
 
@@ -106,11 +107,19 @@ struct XauMessageLinks: View {
                     }
                     return .handled
                 })
-                .alert("Abrir ligação fora do XauXat?", isPresented: Binding(
+                .alert("Ligação externa", isPresented: Binding(
                     get: { choice != nil }, set: { if !$0 { choice = nil } }
                 ), presenting: choice) { url in
                     Button("Cancelar", role: .cancel) {}
-                    Button("Abrir") {
+                    if #available(iOS 17.0, *), let target = XauWebPreview.Target.candidate(in: text),
+                       target.url == url {
+                        Button("Pré-visualizar pelo Tor") {
+                            guard scene == .active, allowsLinks, XauWebPreview.Target.candidate(in: text) == target
+                            else { return }
+                            preview = target
+                        }
+                    }
+                    Button("Abrir no navegador") {
                         guard scene == .active, allowsLinks, content.actions.values.contains(where: {
                             if case .destination(.web(let value)) = $0 { return value == url }
                             return false
@@ -119,7 +128,13 @@ struct XauMessageLinks: View {
                         browser(url) { opened in if !opened { failed = true } }
                     }
                 } message: { url in
-                    Text(verbatim: "\(url.absoluteString)\n\nEsta ligação não usa o Tor do XauXat. O site pode ver o teu endereço IP.")
+                    Text(verbatim: "\(url.absoluteString)\n\nAo abrir no navegador, sais do Tor do XauXat. O site pode ver o teu endereço IP.")
+                }
+                .sheet(item: $preview) { target in
+                    if #available(iOS 17.0, *), scene == .active, allowsLinks,
+                       XauWebPreview.Target.candidate(in: text) == target {
+                        XauWebPreviewSheet(target: target)
+                    }
                 }
                 .alert("Não foi possível abrir a ligação.", isPresented: $failed) {
                     Button("OK", role: .cancel) {}
@@ -130,5 +145,5 @@ struct XauMessageLinks: View {
         }
     }
 
-    private func reset() { choice = nil; reveal = MessageFormatting.Reveal() }
+    private func reset() { choice = nil; preview = nil; reveal = MessageFormatting.Reveal() }
 }

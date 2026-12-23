@@ -173,7 +173,7 @@ final class XauVoiceCapture: ObservableObject {
             if send { requestSend() }
             return
         }
-        guard draft.effect.pitch != nil else {
+        guard draft.effect.requiresRendering else {
             problem = "O efeito pedido está indisponível. A gravação original foi mantida."
             return
         }

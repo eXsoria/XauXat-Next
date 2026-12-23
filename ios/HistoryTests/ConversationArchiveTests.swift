@@ -27,6 +27,20 @@ final class ConversationArchiveTests: XCTestCase {
         XCTAssertEqual(copy.changing(entry, archived: false), ConversationArchive())
     }
 
+    func testBatchArchiveValidatesTheWholeSetBeforeChangingVisibility() throws {
+        let other = DirectIdentity(environment: identity.environment, profile: identity.profile, conversation: UUID())
+        let first = ConversationArchive.Entry(number: 1, identity: identity)
+        let second = ConversationArchive.Entry(number: 2, identity: other)
+        let empty = ConversationArchive()
+        XCTAssertNil(empty.archiving([]))
+        XCTAssertNil(empty.archiving([first, .init(number: 1, identity: other)]))
+        XCTAssertNil(empty.archiving([first, .init(number: 2, identity: identity)]))
+        let batch = try XCTUnwrap(empty.archiving([first, second]))
+        XCTAssertEqual(batch.entries, [first, second])
+        XCTAssertNil(batch.archiving([first]))
+        XCTAssertTrue(empty.entries.isEmpty)
+    }
+
     #if DEBUG
     // Test accounts use a dedicated random identifier, never the default profile.
     private func clean(_ id: UUID) {

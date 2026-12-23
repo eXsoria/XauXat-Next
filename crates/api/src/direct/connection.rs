@@ -31,7 +31,9 @@ impl Client {
                 "confirmation_pending": pending, "tor_ready": ready, "subscribed": subscribed,
                 "receiving":[public_server(receive)], "sending":[public_server(send)],
             });
-            self.describe_change(&credentials, tokens, &mut view, ready && pq && !pending)?;
+            let available = ready && pq && !pending;
+            self.describe_change(&credentials, tokens, &mut view, available)?;
+            self.describe_recovery(&credentials, tokens, &mut view, available)?;
             serde_json::to_vec(&view)
                 .map(Zeroizing::new)
                 .map_err(|_| INVALID)
