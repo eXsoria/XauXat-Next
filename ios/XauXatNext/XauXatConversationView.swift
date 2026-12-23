@@ -126,10 +126,10 @@ struct XauXatConversationView: View {
                     }
                     .accessibilityIdentifier("message.erase.local")
                     if snapshot.phase == .active, request.selection.canMarkForEveryone() {
-                        Button("Marcar como eliminada para todos", role: .destructive) {
+                        Button(request.fullDelete ? "Eliminar para todos" : "Marcar como eliminada para todos", role: .destructive) {
                             Task { @MainActor in
                                 guard presented, live != nil else { return }
-                                await chat.retract(request.selection, in: request.bookmark)
+                                await chat.retract(request.selection, fullDelete: request.fullDelete, in: request.bookmark)
                             }
                         }
                         .accessibilityIdentifier("message.erase.mark")
@@ -196,6 +196,7 @@ struct XauXatConversationView: View {
     private struct PendingErasure {
         let selection: ConversationErasure
         let bookmark: ConversationBookmark
+        let fullDelete: Bool
     }
 
     private var deleting: Binding<Bool> {
@@ -406,7 +407,8 @@ struct XauXatConversationView: View {
                   messageInfo == nil, !unavailable, sharing == nil, deletion == nil,
                   let rows = live?.rows, selection.command(in: rows) != nil else { return }
             dismissKeyboard()
-            deletion = PendingErasure(selection: selection, bookmark: bookmark)
+            deletion = PendingErasure(selection: selection, bookmark: bookmark,
+                                      fullDelete: live?.preferences?.fullDelete?.forUser == true)
         }
         func react(_ change: ConversationReactions.Change) {
             Task { @MainActor in
@@ -566,11 +568,13 @@ struct XauXatConversationView: View {
                                        protectText: { showCodeText(in: bookmark) },
                                        expressions: chat.expressions(for: route), transfers: chat.transfers,
                                        sendExpression: upload,
-                                       covering: { attaching = $0 }, pickAttachment: pick, sendVoice: upload,
+                                       covering: { attaching = $0 }, pickAttachment: pick,
+                                       sendVoice: live?.preferences?.voice?.forUser == false ? nil : upload,
                                        protectVoice: { clip in
                                            guard presented, live?.phase == .active, chat.bookmark === bookmark, chat.canAttach,
                                                  fileSheet == nil, !details, !searching, chat.replySession == nil,
-                                                 clip.kind == "voice", clip.single == nil else { return false }
+                                                 clip.kind == "voice", clip.single == nil,
+                                                 live?.preferences?.voice?.forUser != false else { return false }
                                            dismissKeyboard()
                                            fileSheet = XauAttachmentSelection(route: route, bookmark: bookmark,
                                                                               action: .send(clip), requiresCode: true)
