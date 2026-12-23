@@ -159,6 +159,12 @@ struct XauConversationDetails: View {
             }
             .padding(.bottom, 2)
             XauContactNumber(number: chat.localNumber)
+            if live?.profilePrivate == true, let identity = chat.incognito {
+                Label("Incógnito · \(identity.name)", systemImage: "theatermasks")
+                    .font(.footnote)
+                    .foregroundStyle(palette.muted)
+                    .privacySensitive()
+            }
         }
         .frame(maxWidth: .infinity)
     }

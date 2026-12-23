@@ -1,5 +1,11 @@
 # XauXat 2.0 para duas pessoas
 
+## Incógnito
+
+Na leitura de um convite ou antes de confirmar um contacto, ativar **Incógnito** e conferir o nome aleatório. **Gerar outro nome** substitui a proposta. A escolha também está disponível ao criar e mostrar o QR. Fechar a folha e reabrir a aplicação antes da aceitação conserva a escolha para esta conversa. A opção pertence ao convite e não altera as outras conversas.
+
+Com o perfil privado, a outra pessoa recebe o pseudónimo sem fotografia. As alterações posteriores do perfil da conta ficam excluídas dessa conversa. O motor conserva a política privada depois da ligação. O iOS guarda o pseudónimo no porta-chaves deste dispositivo e mostra-o na ficha do contacto. Cancelar o convite ou apagar o contacto retira essa escolha. Bloquear a conta limpa a cópia em memória.
+
 ## Conversas de grupo
 
 Em **Grupos**, tocar em **+**, escrever o nome, criar e escolher um contacto. Também se pode abrir **Nova conversa → Criar grupo**. Se a lista de contactos estiver vazia, é possível concluir e adicionar um membro mais tarde. A lista só mostra conversas diretas ativas da conta em uso, fora do arquivo, sem bloqueio e com perfil identificado.
