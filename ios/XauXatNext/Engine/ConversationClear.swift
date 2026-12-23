@@ -48,8 +48,9 @@ struct ConversationClear: Identifiable {
         return ["op": purpose.rawValue, "expected": expected]
     }
 
-    fileprivate func allowedInList(contacts: Bool) -> Bool {
+    fileprivate func allowedInList(contacts: Bool, clearing: Bool) -> Bool {
         guard protection == nil, route == nil else { return false }
+        if clearing { return purpose == .history && (!contacts || phase == .active) }
         if contacts { return phase == .active && purpose == .contact }
         return phase == .blocked ? purpose == .contact : purpose == .chat
     }
@@ -64,21 +65,25 @@ struct ConversationDeletion: Identifiable {
     let id = UUID()
     let owner: UUID
     let contacts: Bool
+    let clearing: Bool
     private let targets: [(UUID, ConversationClear)]
     var count: Int { targets.count }
+    var ids: Set<UUID> { Set(targets.map { $0.0 }) }
 
-    init?(contacts: Bool, selected: [(UUID, ConversationClear?)]) {
+    init?(contacts: Bool, clearing: Bool = false, selected: [(UUID, ConversationClear?)]) {
         guard let owner = selected.first?.1?.scope.owner else { return nil }
         var ids = Set<UUID>()
         var accounts = Set<String>()
         var verified: [(UUID, ConversationClear)] = []
         for (id, request) in selected {
-            guard let request, request.scope.owner == owner, request.allowedInList(contacts: contacts),
+            guard let request, request.scope.owner == owner,
+                  request.allowedInList(contacts: contacts, clearing: clearing),
                   ids.insert(id).inserted, accounts.insert(request.scope.account).inserted else { return nil }
             verified.append((id, request))
         }
         self.owner = owner
         self.contacts = contacts
+        self.clearing = clearing
         targets = verified
     }
 
@@ -87,6 +92,7 @@ struct ConversationDeletion: Identifiable {
     @MainActor
     func run(current: (UUID) -> ConversationClear?,
              verify: () async throws -> Void,
+             completed: (UUID) -> Void = { _ in },
              apply: (UUID, ConversationClear) async -> String?) async throws -> String? {
         func valid() -> Bool {
             !Task.isCancelled && targets.allSatisfy { $0.1.command(matching: current($0.0)) != nil }
@@ -102,9 +108,10 @@ struct ConversationDeletion: Identifiable {
                 return stopped(Self.changed)
             }
             if let error = await apply(target.0, target.1) { return stopped(error) }
+            completed(target.0)
         }
         return nil
     }
 
-    static let changed = "A seleção mudou. Verifica os itens antes de voltar a apagar."
+    static let changed = "A seleção mudou. Verifica os itens antes de continuar."
 }

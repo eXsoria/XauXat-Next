@@ -61,6 +61,11 @@ impl<'a> Response<'a> {
         self.correlation
     }
 
+    #[cfg(feature = "smp-tls")]
+    pub(crate) fn subscription_denied(&self, request: &Request) -> bool {
+        self.auth_denied && matches!(request.kind, Kind::Subscribe) && self.matches(request)
+    }
+
     /// Match only pending requests. Retire a matched request exactly once.
     pub fn matches(&self, request: &Request) -> bool {
         Arc::ptr_eq(&self.session, &request.session)

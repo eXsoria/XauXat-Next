@@ -24,20 +24,14 @@ impl Link {
         let bad = Failure::RejectedPacket;
         match &mut self.stage {
             Stage::Offering { .. } => {
-                let Some((params, ciphertext)) = bytes
-                    .strip_prefix(self.wire.join())
-                    .and_then(|b| b.split_at_checked(2343))
-                else {
-                    return Err(bad);
-                };
+                let packet = bytes.strip_prefix(self.wire.join()).ok_or(bad)?;
                 let Stage::Offering {
                     secret, response, ..
                 } = std::mem::replace(&mut self.stage, Stage::Rejected)
                 else {
                     return Err(Failure::Invalid);
                 };
-                let (mut session, plain) = Offer::accept(&mut Some(*secret), params, ciphertext)
-                    .map_err(|_| Failure::RejectedPacket)?;
+                let (mut session, plain) = secret.accept(packet)?;
                 let plain = Zeroizing::new(plain);
                 let Ok((target, info)) = contact::read_duplex_info(&plain, known) else {
                     return Ok(PacketResult::Rejected);
@@ -57,7 +51,7 @@ impl Link {
                         .map_err(|_| Failure::RejectedPacket)?,
                 );
                 self.stage = Stage::Active {
-                    session: Box::new(session),
+                    session,
                     sent: contact::first(&reply).map_err(|_| Failure::Invalid)?,
                     received: contact::first(&plain).map_err(|_| Failure::Invalid)?,
                     blocked: false,
@@ -127,7 +121,8 @@ impl Link {
                 match kind {
                     b'M' if self.route.is_some()
                         && s.publication.is_some()
-                        && s.introduction(peer, self, body, known)? =>
+                        && (s.classic_introductions(peer, self, body, known)?
+                            || s.introduction(peer, self, body, known)?) =>
                     {
                         Ok(PacketResult::Control)
                     }
@@ -174,7 +169,15 @@ impl State {
         known: &[KnownRouter<'_>],
         broker_ms: u64,
     ) -> Result<Update<PacketResult>> {
-        if !matches!(bytes.len(), PACKET_BYTES | JOIN_BYTES | CONFIRM_BYTES) {
+        if !matches!(
+            (self.peers.classic(), bytes.len()),
+            (_, PACKET_BYTES)
+                | (
+                    true,
+                    classic_group::JOIN_BYTES | classic_group::CONFIRM_BYTES
+                )
+                | (false, JOIN_BYTES | CONFIRM_BYTES)
+        ) {
             return Err(Failure::RejectedPacket);
         }
         // A subscription can have begun before expiry. Decide under the

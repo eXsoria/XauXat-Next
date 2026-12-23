@@ -50,7 +50,8 @@ fn connection_info_identifies_only_approved_servers_and_separates_local_status()
     let expected = json!({
         "agent_version":8,"pq_enabled":true,"verified":false,"confirmation_pending":false,
         "tor_ready":false, "subscribed":false, "receiving":[queue(7).router.onion],
-        "sending":[q.router.onion], "switch_state":"idle","can_switch":false,"can_abort":false
+        "sending":[q.router.onion], "switch_state":"idle","can_switch":false,"can_abort":false,
+        "recovery_state":"ok","can_recover":false
     });
     assert!(info(h) == expected);
     assert_eq!(

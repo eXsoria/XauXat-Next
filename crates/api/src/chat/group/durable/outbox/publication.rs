@@ -234,6 +234,14 @@ impl State {
         choice: Option<MemberProfileUpdate<'_>>,
         reply: Option<replies::Draft<'_>>,
     ) -> Result<Submitted> {
+        if self.peers.classic()
+            && (reply.is_some()
+                || message.forwarded()
+                || replies::protected(message.text())
+                || choice.as_ref().is_some_and(|p| p.image_data_url.is_some()))
+        {
+            return Err(Failure::Stale);
+        }
         let mut post = self.session.prepare_post(message)?;
         let text = message.text();
         let (author, id) = post.item.key();

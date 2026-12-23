@@ -100,6 +100,114 @@ fn deliver(from: i64, to: i64, replacement: Option<&Recipient>) {
 }
 
 #[test]
+fn retry_existing_contact_requires_consent_and_the_missing_authenticated_prefix() {
+    use xauxat_transport::driver::Failure as Transport;
+    let (_handles, a, _b, h, k) = pair();
+    let ca = fresh(1, 10);
+    let cb = fresh(1, 20);
+    let r = queue(4).router;
+    let sa = Sender::new(&ca.invitation(&r.onion, r.port).unwrap()).unwrap();
+    let sb = Sender::new(&cb.invitation(&r.onion, r.port).unwrap()).unwrap();
+    install(h, ca, &sa, Sender::restore(&sb.export().unwrap()).unwrap());
+    install(k, cb, &sb, sa);
+    let code = read_code(k);
+    assert_eq!(call(h, json!({"op":"verify","code":code}), &mut []), 0);
+    let retry = |h, token: &str| {
+        call(
+            h,
+            json!({"op":"recover_connection","expected":token}),
+            &mut [],
+        )
+    };
+    let request = |h| info(h)["recovery_token"].as_str().unwrap().to_string();
+    client(h)
+        .unwrap()
+        .observe_subscription(Some(&Transport::Ended), false)
+        .unwrap();
+    assert_eq!(info(h)["recovery_state"], "interrupted");
+    assert_eq!(info(h)["can_recover"], false);
+    assert_eq!(xau_v3_route(h, 1, 9050), 0);
+    let first = request(h);
+    assert!(retry(k, &first) < 0);
+    assert_eq!(retry(h, &first), 0);
+    assert!(retry(h, &first) < 0);
+    assert_eq!(info(h)["recovery_state"], "retrying");
+    client(h)
+        .unwrap()
+        .observe_subscription(None, false)
+        .unwrap();
+    assert_eq!(info(h)["recovery_state"], "ok");
+
+    let send = |text| {
+        assert_eq!(call(k, json!({"op":"enqueue","text":text}), &mut []), 0);
+        client(k)
+            .unwrap()
+            .db(|t| t.next_packet().map_err(store))
+            .unwrap()
+            .unwrap()
+    };
+    let earlier = send("primeiro");
+    client(k)
+        .unwrap()
+        .db(|t| t.accepted(&earlier).map_err(store))
+        .unwrap();
+    let later = send("segundo");
+    let inbox = credentials(h).inbox().unwrap();
+    let incoming = |h, body: &[u8]| {
+        let c = client(h).unwrap();
+        c.db(|t| c.receive_agent(t, &inbox, body, 1))
+    };
+    assert_eq!(incoming(h, &later), Err(REJECTED));
+    assert_eq!(info(h)["can_switch"], false);
+    let stale = request(h);
+    assert_eq!(xau_v3_close(h), 0);
+    let h = a.open(1, &config());
+    assert_eq!(xau_v3_route(h, 1, 9050), 0);
+    assert!(retry(h, &stale) < 0);
+    assert_eq!(retry(h, &request(h)), 0);
+    client(h)
+        .unwrap()
+        .observe_subscription(None, false)
+        .unwrap();
+    assert_eq!(info(h)["recovery_state"], "retrying");
+    assert_eq!(incoming(h, &later), Err(REJECTED));
+    assert_eq!(info(h)["recovery_state"], "new_invitation");
+    assert_eq!(info(h)["can_recover"], false);
+    assert!(snapshot(h)["rows"] == json!([]));
+    // Nothing was skipped. An authentic delayed prefix can still arrive.
+    assert_eq!(incoming(h, &earlier), Ok(false));
+    assert_eq!(info(h)["recovery_state"], "ok");
+    assert!(
+        client(k)
+            .unwrap()
+            .db(|t| t.next_packet().map_err(store))
+            .unwrap()
+            .unwrap()
+            == later
+    );
+    deliver(k, h, None);
+    assert!(info(h)["verified"] == true && read_code(h) == code);
+    assert_eq!(snapshot(h)["rows"].as_array().unwrap().len(), 2);
+    let refused = |auth| {
+        client(h)
+            .unwrap()
+            .observe_subscription(Some(&Transport::Rejected), auth)
+            .unwrap()
+    };
+    refused(true);
+    refused(true);
+    assert_eq!(retry(h, &request(h)), 0);
+    refused(false);
+    assert_eq!(info(h)["recovery_state"], "interrupted");
+    assert_eq!(retry(h, &request(h)), 0);
+    refused(true);
+    assert_eq!(info(h)["recovery_state"], "new_invitation");
+    for handle in [h, k] {
+        assert_eq!(xau_v3_close(handle), 0);
+    }
+}
+
+#[test]
 fn switch_contact_queues_recovers_cancels_and_preserves_delivery() {
     let (_handles, a, b, h, k) = pair();
     let ca = fresh(1, 10);

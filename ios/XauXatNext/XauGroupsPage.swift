@@ -144,7 +144,7 @@ struct XauGroupsPage: View {
                 Text("Este convite ainda não é compatível com esta versão.")
             } else if let name = item.profileName {
                 if item.offer.classic == true {
-                    Text("Este grupo usa a cifragem clássica da versão 0.0.1, sem proteção pós-quântica. A conversa privada mantém a sua proteção. Os membros de «\(item.offer.name ?? "este grupo")» vão ver o teu nome «\(name)». \(item.offer.role == "observer" ? "Só podes ler mensagens." : "Podes trocar mensagens de texto.")\(item.validity)")
+                    Text("Este grupo usa a cifragem clássica da versão 0.0.1, sem proteção pós-quântica. A conversa privada mantém a sua proteção. Os membros de «\(item.offer.name ?? "este grupo")» vão ver o teu nome «\(name)». \(item.offer.role == "observer" ? "Podes ler as mensagens e abrir ficheiros recebidos." : "Podes trocar mensagens de texto e abrir ficheiros recebidos.")\(item.validity)")
                 } else if item.offer.role == "observer" {
                     Text("Vais entrar em \(item.offer.name ?? "este grupo") como observador. Podes ler as mensagens. Os membros vão ver o teu nome «\(name)».\(item.validity)")
                 } else {

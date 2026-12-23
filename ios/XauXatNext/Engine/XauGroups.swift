@@ -748,13 +748,14 @@ final class XauGroups: ObservableObject {
 
     func acceptsFiles(_ route: GroupPrivacy.Route, session: UUID) -> Bool {
         foreground && !failed && filesEnabled && selectionTicket == session && selected == route.room &&
-        authorized(route) && room(route.room)?.textOnly == false && room(route.room)?.phase.canReadFiles == true
+        authorized(route) && room(route.room)?.phase.canReadFiles == true
     }
 
     func upload(_ file: XauPickedAttachment, caption: String, to route: GroupPrivacy.Route,
                 session: UUID, profile: XauProfile) async throws {
         guard !busy, profile.slotID == route.owner, let name = profile.name, let engine = catalogue,
-              acceptsFiles(route, session: session), room(route.room)?.writable == true else {
+              acceptsFiles(route, session: session), room(route.room)?.textOnly == false,
+              room(route.room)?.writable == true else {
             throw PairedFailure.closed
         }
         guard connected else { throw PairedFailure.network }

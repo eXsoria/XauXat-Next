@@ -16,6 +16,12 @@ Para consultar o arquivo, tocar no botão de arquivo ao lado da pesquisa de grup
 
 O Keychain local conserva o índice do arquivo por perfil, com identificadores derivados da conta e do grupo. Os trincos individuais e o PIN do arquivo têm âmbitos separados. Esta proteção é local à interface. As mensagens continuam na base de dados cifrada do motor. Evitar instalar versões anteriores que desconheçam o arquivo ou os trincos de grupo.
 
+## Seleção em Conversas e Contactos
+
+Em **Selecionar mais**, o menu **Mais ações** permite arquivar o conjunto ou limpar os históricos. O arquivo fica guardado numa só atualização do perfil. Limpar mantém os contactos e as conversas. O caixote do lixo mantém o efeito da 370. Em Conversas apaga as conversas mantendo os contactos ativos e remove os bloqueados. Em Contactos remove silenciosamente os contactos. Cada confirmação pede o PIN da aplicação.
+
+O lote só inclui os itens visíveis e destrancados da lista atual. Uma alteração da seleção durante o PIN invalida a autorização. Uma falha durante a limpeza ou eliminação interrompe o lote e indica quantas operações terminaram. Os sucessos saem da seleção. Para continuar, rever os itens que restam e voltar a confirmar. Os testes sintéticos em [ConversationArchiveTests](HistoryTests/ConversationArchiveTests.swift) e [ConversationClearTests](HistoryTests/ConversationClearTests.swift) cobrem colisões no arquivo, autorizações e repetição parcial.
+
 ## Persistência e alcance das conversas diretas
 
 O perfil cifrado no Keychain contém uma lista opcional com a posição local e o identificador do âmbito de histórico de cada conversa. O âmbito deriva do ambiente, do perfil e da conversa. Uma posição ainda sem identidade fica reservada durante o restauro. Um perfil antigo começa com a lista vazia. Uma lista inválida impede a abertura do perfil. Nunca substituir um perfil ilegível por um novo.
