@@ -37,6 +37,9 @@ impl Client {
             data.changes.receiving = Receiving::Retiring(old);
             return data.change(None).map(Some);
         }
+        // A valid in-order agent message (not just SUB or a duplicate)
+        // proves continuity. Commit it together with clearing the warning.
+        let recovered = !std::mem::take(&mut data.changes.recovery).healthy();
         let reply = match change {
             Some(Change::Add {
                 queue,
@@ -98,6 +101,9 @@ impl Client {
                 // ownership of the replacement or consume its sequence.
                 return Err(REJECTED);
             }
+            None if command.is_none() => {
+                return recovered.then(|| data.change(None)).transpose();
+            }
             None | Some(Change::Test(_)) => return Ok(None),
         };
         data.change(reply).map(Some)
@@ -111,14 +117,24 @@ impl Client {
         time: u64,
     ) -> Result<bool> {
         let mut switched = false;
-        t.receive_transport(packet, time, Some(&self.known()), |saved, command| {
-            let update = self
-                .apply_control(queue, saved, command)
-                .map_err(|_| Failure::Rejected)?;
-            switched = update.is_some() && command.is_some_and(|c| c.starts_with(b"T"));
-            Ok(update)
-        })
-        .map_err(store)?;
+        let mut interrupted = false;
+        let result = t.receive_transport(
+            packet,
+            time,
+            Some(&self.known()),
+            Some(&mut interrupted),
+            |saved, command| {
+                let update = self
+                    .apply_control(queue, saved, command)
+                    .map_err(|_| Failure::Rejected)?;
+                switched = update.is_some() && command.is_some_and(|c| c.starts_with(b"T"));
+                Ok(update)
+            },
+        );
+        if result == Err(Failure::Rejected) && (interrupted || packet.get(2) == Some(&b'R')) {
+            self.session_error(t, queue, packet, interrupted)?;
+        }
+        result.map_err(store)?;
         self.cache_dirty.store(true, Ordering::Release);
         Ok(switched)
     }

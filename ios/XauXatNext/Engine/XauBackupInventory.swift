@@ -72,6 +72,12 @@ struct XauBackupInventory {
         }
     }
 
+    static func retiredVaults(_ owner: UUID) throws -> Set<String> {
+        var index = Self([owner])
+        if let record = try Keys.read(.vault, owner.uuidString) { try index.register(record) }
+        return index.vaults
+    }
+
     static func capture(owners: [UUID], paired: Bool, profile: Data, disk: XauBackupDisk) throws -> Package {
         var scope = Self(owners)
         var credentials = [Package.Credential]()

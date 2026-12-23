@@ -12,9 +12,42 @@ struct ProfileAccounts: Codable, Equatable, Sendable {
     // on this installation, but its PIN can only reopen the saved handoff.
     var transfer: XauBackupReceipt?
     var paired: Bool { alternate != nil }
+    // No PIN or primary unlock key is held by the emergency credential.
+    // The setup and recovery states are mutually exclusive.
+    struct Duress: Codable, Equatable, Sendable {
+        let salt: Data
+        let sealed: Data
+    }
+
+    struct Retirement: Codable, Equatable, Sendable {
+        let owners: [UUID]
+        let preserved: [UUID]
+        let replacement: UUID
+
+        var valid: Bool {
+            let all = owners + preserved + [replacement]
+            return !owners.isEmpty && !preserved.isEmpty && Set(all).count == all.count
+        }
+    }
+
+    var duress: Duress?
+    var retirement: Retirement?
+
+    func emergencyCredential(for target: Scope?, explicitUnlock: Bool, matched: Bool) -> Duress? {
+        guard target == nil, explicitUnlock, !matched, valid else { return nil }
+        return duress
+    }
 
     var valid: Bool {
         guard primary.lock.valid, transfer.map({ $0.digest.count == 32 && !paused }) ?? true else { return false }
+        if duress != nil || retirement != nil {
+            guard paired, !paused, transfer == nil, (duress != nil) != (retirement != nil),
+                  retirement?.valid != false else { return false }
+            if let duress {
+                guard duress.salt.count == 16, duress.sealed.count > 28, duress.salt != primary.lock.salt,
+                      duress.salt != alternate?.lock.salt else { return false }
+            }
+        }
         guard let alternate else { return !paused }
         return alternate.lock.valid && primary.lock.salt != alternate.lock.salt
             && primary.lock.biometric == nil && alternate.lock.biometric == nil
@@ -31,8 +64,15 @@ struct ProfileAccounts: Codable, Equatable, Sendable {
         let alternate: ProfilePINStorage?
     }
 
+    private struct Guarded: Codable {
+        let primary: ProfilePINStorage
+        let alternate: ProfilePINStorage
+        let duress: Duress?
+        let retirement: Retirement?
+    }
+
     private enum CodingKeys: String, CodingKey, CaseIterable {
-        case transferredV6, pausedProfilesV4, profilesV3, identitiesV5, profileV2, salt, sealed
+        case guardedV7, transferredV6, pausedProfilesV4, profilesV3, identitiesV5, profileV2, salt, sealed
     }
 
     init(primary: ProfilePINStorage, alternate: ProfilePINStorage? = nil) {
@@ -43,7 +83,17 @@ struct ProfileAccounts: Codable, Equatable, Sendable {
     init(from decoder: Decoder) throws {
         let fields = try decoder.container(keyedBy: CodingKeys.self)
         paused = fields.contains(.pausedProfilesV4)
-        if fields.contains(.transferredV6) {
+        if fields.contains(.guardedV7) {
+            let stored = try fields.decode(Guarded.self, forKey: .guardedV7)
+            guard fields.allKeys.count == 1, stored.duress != nil || stored.retirement != nil else {
+                throw DecodingError.dataCorruptedError(forKey: .guardedV7, in: fields,
+                                                       debugDescription: "Invalid guarded state")
+            }
+            primary = stored.primary
+            alternate = stored.alternate
+            duress = stored.duress
+            retirement = stored.retirement
+        } else if fields.contains(.transferredV6) {
             guard fields.allKeys.count == 1 else {
                 throw DecodingError.dataCorruptedError(forKey: .transferredV6, in: fields,
                                                        debugDescription: "Ambiguous transfer state")
@@ -76,7 +126,11 @@ struct ProfileAccounts: Codable, Equatable, Sendable {
             throw EncodingError.invalidValue("profile", .init(codingPath: encoder.codingPath,
                                                          debugDescription: "Invalid account state"))
         }
-        if let transfer {
+        if let alternate, duress != nil || retirement != nil {
+            var fields = encoder.container(keyedBy: CodingKeys.self)
+            try fields.encode(Guarded(primary: primary, alternate: alternate, duress: duress,
+                                      retirement: retirement), forKey: .guardedV7)
+        } else if let transfer {
             var fields = encoder.container(keyedBy: CodingKeys.self)
             try fields.encode(Transferred(receipt: transfer, primary: primary, alternate: alternate),
                               forKey: .transferredV6)

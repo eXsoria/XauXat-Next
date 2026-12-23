@@ -5,7 +5,7 @@ import Foundation
 
 enum XauVoiceRenderer {
     static func render(_ original: Data, effect: XauVoiceEffect) throws -> Data {
-        guard let pitch = effect.pitch, !original.isEmpty,
+        guard effect.requiresRendering, !original.isEmpty,
               original.count <= XauPickedAttachment.maxBytes else { throw PairedFailure.invalid }
         try Task.checkCancellation()
         let input = try XauVoiceFiles.location()
@@ -22,7 +22,7 @@ enum XauVoiceRenderer {
             throw PairedFailure.invalid
         }
         // Close the AAC writer before validating the container, including on iOS 15.
-        try encode(source, pitch: pitch, to: output)
+        try encode(source, effect: effect, to: output)
         try Task.checkCancellation()
         let seconds = Double(source.length) / format.sampleRate
         let actual = try AVAudioPlayer(contentsOf: output).duration
@@ -31,11 +31,18 @@ enum XauVoiceRenderer {
         return try Data(contentsOf: output)
     }
 
-    private static func encode(_ source: AVAudioFile, pitch: Float, to url: URL) throws {
+    private static func encode(_ source: AVAudioFile, effect: XauVoiceEffect, to url: URL) throws {
         let format = source.processingFormat
         let writer = try AVAudioFile(forWriting: url, settings: XauVoiceFiles.settings,
                                      commonFormat: format.commonFormat, interleaved: format.isInterleaved)
         try XauVoiceFiles.protect(url)
+        defer { if #available(iOS 18, *) { writer.close() } }
+        let ambience = effect.ambience
+        if effect.usesModel {
+            try XauVoiceStealth.render(source, into: writer, ambience: ambience)
+            return
+        }
+        guard let pitch = effect.pitch else { throw PairedFailure.invalid }
         let engine = AVAudioEngine()
         let player = AVAudioPlayerNode()
         let filter = AVAudioUnitTimePitch()
@@ -54,9 +61,9 @@ enum XauVoiceRenderer {
         defer {
             player.stop()
             engine.stop()
-            if #available(iOS 18, *) { writer.close() }
         }
         var stalled = 0
+        var background = XauVoiceAmbience.Mixer()
         while engine.manualRenderingSampleTime < source.length {
             try Task.checkCancellation()
             let before = engine.manualRenderingSampleTime
@@ -68,6 +75,8 @@ enum XauVoiceRenderer {
                 for n in 0..<Int(buffer.frameLength) {
                     samples[n] = XauVoiceEffect.limit(samples[n])
                 }
+                background.mix(UnsafeMutableBufferPointer(start: samples, count: Int(buffer.frameLength)),
+                               ambience: ambience, framesRemaining: source.length - before)
                 try writer.write(from: buffer)
                 stalled = 0
             case .insufficientDataFromInputNode, .cannotDoInCurrentContext:
