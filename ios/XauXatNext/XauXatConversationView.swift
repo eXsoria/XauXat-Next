@@ -76,7 +76,7 @@ struct XauXatConversationView: View {
                 .background(ConversationWallpaper(scheme: scheme))
                 .privacySensitive()
                 .toolbar {
-                    ToolbarItem(placement: .principal) { title(snapshot.name) }
+                    ToolbarItem(placement: .principal) { title(snapshot.name, image: snapshot.photo?.thumbnail) }
                     ToolbarItem(placement: .navigationBarTrailing) { options }
                 }
                 .sheet(isPresented: $details) {
@@ -112,13 +112,13 @@ struct XauXatConversationView: View {
         .onChange(of: ObjectIdentifier(chat)) { _ in clearPresentation() }
     }
 
-    private func title(_ name: String) -> some View {
+    private func title(_ name: String, image: CGImage?) -> some View {
         Button {
             dismissKeyboard()
             details = true
         } label: {
             HStack(spacing: 8) {
-                XauXatAvatar(size: 32)
+                XauXatAvatar(placement: .title, image: image)
                 XauContactNumber(number: chat.localNumber)
                 VStack(alignment: .leading, spacing: 0) {
                     Text(verbatim: name).font(.headline)

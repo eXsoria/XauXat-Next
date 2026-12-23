@@ -60,7 +60,7 @@ struct XauConversationDetails: View {
     var body: some View {
         Group {
             if scene == .active, chat.stage == .ready, let snapshot = chat.snapshot, snapshot.phase == .active {
-                details(name: snapshot.name)
+                details(name: snapshot.name, image: snapshot.photo?.thumbnail)
                     .privacySensitive()
                     .xauUnavailable($unavailable)
             } else {
@@ -69,9 +69,9 @@ struct XauConversationDetails: View {
         }
     }
 
-    private func details(name: String) -> some View {
+    private func details(name: String, image: CGImage?) -> some View {
         XauXatSettingsList {
-            header(name)
+            header(name, image: image)
                 .listRowBackground(Color.clear)
                 .listRowSeparator(.hidden)
             HStack(spacing: 8) {
@@ -91,9 +91,9 @@ struct XauConversationDetails: View {
         .accessibilityIdentifier("people.info")
     }
 
-    private func header(_ name: String) -> some View {
+    private func header(_ name: String, image: CGImage?) -> some View {
         VStack(spacing: 8) {
-            XauXatAvatar(size: 192).padding(.vertical, 12)
+            XauXatAvatar(placement: .details, image: image).padding(.vertical, 12)
             Text(verbatim: name)
                 .font(.largeTitle).multilineTextAlignment(.center).lineLimit(2)
                 .padding(.bottom, 2)
