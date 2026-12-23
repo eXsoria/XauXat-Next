@@ -50,13 +50,12 @@ struct XauMultipleAttachments: View {
                         }
                     }
                     XauSendingFilePreview(file: current.file).id(current.id)
-                    TextField("Adicionar legenda", text: Binding(
+                    caption(Binding(
                         get: { queue.pending.first(where: { $0.id == current.id })?.caption ?? "" },
                         set: { queue.setCaption($0, for: current.id) }
-                    ), axis: .vertical)
+                    ))
                     .id("caption-\(current.id)")
                     .textFieldStyle(.roundedBorder)
-                    .lineLimit(1...4)
                     .disabled(queue.phase != .editing)
                     .accessibilityIdentifier("attachment.caption")
                 }
@@ -67,6 +66,15 @@ struct XauMultipleAttachments: View {
             controls.padding(.horizontal, 22).padding(.vertical, 12).background(.regularMaterial)
         }
         .onDisappear { task?.cancel() }
+    }
+
+    @ViewBuilder
+    private func caption(_ text: Binding<String>) -> some View {
+        if #available(iOS 16, *) {
+            TextField("Adicionar legenda", text: text, axis: .vertical).lineLimit(1...4)
+        } else {
+            TextField("Adicionar legenda", text: text)
+        }
     }
 
     private func strip(_ current: XauAttachmentQueue.Item) -> some View {
