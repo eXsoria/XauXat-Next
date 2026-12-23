@@ -20,6 +20,18 @@ Durante o mesmo arranque do iPhone conta o [intervalo monotónico da plataforma]
 
 Os [testes da política](HistoryTests/ProfilePINTests.swift) usam instantes sintéticos e perfis sem dados reais. Os [testes do arquivo](HistoryTests/ConversationArchiveTests.swift) verificam as tentativas e a preservação de permissões e conversas com contas isoladas do Keychain. O teste de interface verifica a mensagem após um erro, a tentativa seguinte com sucesso e o novo arranque. Em iPhone de ensaio falta confirmar a contagem com o ecrã desligado, mudança da hora civil, reinício do aparelho e regresso à app.
 
+## Perfil de disfarce
+
+Na conta principal, em Definições → Privacidade e segurança → Bloqueio da aplicação, escolher o modo PIN e depois **Configurar PIN de disfarce**. A versão de ensaio inclui esta opção do Plus. Confirmar o PIN da aplicação, escolher o nome do novo perfil e confirmar um novo PIN de seis dígitos. Trancar a app e usar o código pretendido no ecrã de entrada habitual.
+
+O perfil novo começa vazio. Tem a sua própria autorização de acesso aos operadores, identidade, fotografia, contactos, grupos, cofres e arquivo. Só o perfil aberto recebe as permissões de leitura e escrita da sessão. O PIN do outro perfil não autoriza operações sobre este. A biometria fica indisponível com os dois perfis configurados.
+
+A app guarda os dois registos cifrados separadamente, com sais diferentes, numa única atualização do Porta‑chaves. A criação do perfil de disfarce ativa o formato V3. As versões anteriores não conseguem abrir este registo. Sem perfil alternativo, o formato V1 ou V2 mantém-se. Cada entrada pelo ecrã inicial reserva tentativas nos perfis candidatos. Uma autenticação bem-sucedida só repõe as tentativas do perfil aberto. O prazo de espera mais longo aplica-se ao ecrã inicial.
+
+As notificações do iOS e o destino de partilha das outras aplicações continuam associados exclusivamente ao perfil principal. Um aviso genérico do sistema pode chegar enquanto o outro perfil estiver aberto. As preferências de aspeto e reprodução do dispositivo continuam comuns. A presença de dois perfis é detetável no formato de armazenamento. Esta etapa inclui criação e acesso. A gestão do PIN da aplicação pertence ao perfil principal. A alteração e a remoção do perfil de disfarce e as ações de coação ficam fora desta etapa.
+
+Os [testes do registo](HistoryTests/ProfileAccountsTests.swift) usam perfis sintéticos para testar a compatibilidade, o prazo de espera e a separação de tentativas. O cenário `testAlternatePINOpensOnlyItsOwnProfileAndVaultAfterRelaunch` dos [testes de iOS](HistoryTests/AppBiometricTests.swift) exercita o Porta‑chaves de ensaio, a troca do PIN principal, a recusa da biometria, os cofres e a reabertura do arquivo em cada ambiente. Não usa contas de produção.
+
 ## Alterar PIN
 
 Em Definições → Privacidade e segurança → Bloqueio da aplicação → Alterar PIN, introduzir o PIN atual e confirmar o novo código de seis dígitos. O pedido do PIN atual usa o contador da aplicação. Quando a biometria está ativa, confirmar também com Face ID ou Touch ID. Se o conjunto biométrico já não estiver disponível, é possível regressar ao modo PIN com o código atual.
