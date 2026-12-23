@@ -118,8 +118,8 @@ impl StateData {
             .map_err(|_| Failure::Invalid)?;
         put_ref(&mut out, self.peer.sent);
         put_ref(&mut out, self.peer.received);
-        out.extend((self.peer.name.len() as u16).to_be_bytes());
-        out.extend(self.peer.name.as_bytes());
+        out.extend((self.peer.profile.name.len() as u16).to_be_bytes());
+        out.extend(self.peer.profile.name.as_bytes());
         out.extend((self.sent.len() as u16).to_be_bytes());
         for (id, r) in &self.sent {
             out.extend(id.0);
@@ -140,6 +140,7 @@ impl StateData {
             }
             out.extend(&p.bytes)
         }
+        pairing::put_image(&mut out, self.peer.profile.image.as_deref())?;
         Ok(out)
     }
     fn read(bytes: &[u8]) -> Result<Self> {
@@ -152,20 +153,13 @@ impl StateData {
             )
         };
         let session = Session::restore(&mut d).map_err(|_| Failure::Invalid)?;
-        let sent = reference(&mut d)?;
+        let sent_reference = reference(&mut d)?;
         let received = reference(&mut d)?;
         let len = count(&mut d, 128)?;
         let name = std::str::from_utf8(d.split_off(..len).ok_or(Failure::Invalid)?)
             .map_err(|_| Failure::Invalid)?
             .to_string();
         checked_name(&name).map_err(|_| Failure::Invalid)?;
-        let peer = Contact {
-            wire,
-            session,
-            sent,
-            received,
-            name,
-        };
         let mut sent = vec![];
         for _ in 0..count(&mut d, delivery::LIMIT)? {
             sent.push((MessageId(take(&mut d)?), reference(&mut d)?))
@@ -184,11 +178,18 @@ impl StateData {
             let bytes = d.split_off(..SIZE).ok_or(Failure::Invalid)?.to_vec();
             pending.push(Packet { id, bytes })
         }
+        let image = pairing::read_image(&mut d)?;
         if !d.is_empty() {
             return Err(Failure::Invalid);
         }
         Ok(Self {
-            peer,
+            peer: Contact {
+                wire,
+                session,
+                sent: sent_reference,
+                received,
+                profile: chat::profile::PeerProfile { name, image },
+            },
             sent,
             seen,
             pending,
@@ -458,6 +459,15 @@ impl Thread {
                             .0;
                         l.receipt(id, Receipt::Delivered)?;
                         s.pending.retain(|p| p.id != Some(id));
+                    }
+                }
+                agent::Content::Profile { event, image } => {
+                    // A retry in another envelope must not restore an old
+                    // photo. A full profile without an image removes it.
+                    let id = marker(b"x.info/v1/", event, "");
+                    if !s.seen.contains(&id) && !l.incoming()?.contains(&event) {
+                        s.peer.profile.image = image;
+                        s.seen.push(id);
                     }
                 }
                 agent::Content::Control => {}

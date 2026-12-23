@@ -8,6 +8,7 @@ use base64::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
+pub(crate) mod profile;
 
 /// Conservative limit for one uncompressed body, including JSON escaping.
 pub const MAX_BODY: usize = 13_380;
@@ -196,9 +197,16 @@ fn validate(text: &str) -> Result<(), TextError> {
     Ok(())
 }
 
-// These authenticated controls advance the agent chain, without a text
-// delivery receipt, contact matching, remote profile mutation or new row.
-pub(crate) fn is_control(bytes: &[u8]) -> bool {
+pub(crate) enum Control {
+    Other,
+    Profile {
+        event: MessageId,
+        image: Option<String>,
+    },
+}
+
+// Controls advance the agent chain without a delivery receipt or text row.
+pub(crate) fn control(bytes: &[u8]) -> Option<Control> {
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
     struct Probe {
@@ -225,22 +233,14 @@ pub(crate) fn is_control(bytes: &[u8]) -> bool {
     struct Info {
         profile: Box<RawValue>,
     }
-    #[derive(Deserialize)]
-    struct Profile {
-        #[serde(rename = "displayName")]
-        name: String,
-    }
     if bytes.len() > crate::compressed::MAX_MESSAGE {
-        return false;
+        return None;
     }
-    let Ok(env) = object::<Envelope<Box<RawValue>>>(bytes) else {
-        return false;
-    };
-    if decode_id(&env.id).is_err() || version(env.v.as_deref().unwrap_or("1")).is_err() {
-        return false;
-    }
+    let env = object::<Envelope<Box<RawValue>>>(bytes).ok()?;
+    let event = decode_id(&env.id).ok()?;
+    version(env.v.as_deref().unwrap_or("1")).ok()?;
     let params = env.params.get().as_bytes();
-    match env.event.as_str() {
+    let valid = match env.event.as_str() {
         "x.info.probe" => object::<Probe>(params).is_ok_and(|p| {
             URL_SAFE
                 .decode(p.probe)
@@ -251,12 +251,19 @@ pub(crate) fn is_control(bytes: &[u8]) -> bool {
                 && object::<Emoji>(r.reaction.get().as_bytes())
                     .is_ok_and(|e| e.kind == "emoji" && !e.emoji.is_empty() && e.emoji.len() <= 64)
         }),
-        "x.info" => object::<Info>(params).is_ok_and(|i| {
-            object::<Profile>(i.profile.get().as_bytes())
-                .is_ok_and(|p| !p.name.trim().is_empty() && p.name.len() <= 128)
-        }),
+        "x.info" => {
+            let info = object::<Info>(params).ok()?;
+            let p = profile::PeerProfile::read(&info.profile).ok()?;
+            return (!p.name.trim().is_empty() && p.name.len() <= 128).then_some(
+                Control::Profile {
+                    event,
+                    image: p.image,
+                },
+            );
+        }
         _ => false,
-    }
+    };
+    valid.then_some(Control::Other)
 }
 
 // A text reply can contain a peer-provided copy of an earlier message.

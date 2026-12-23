@@ -148,10 +148,11 @@ fn authenticated_controls_do_not_become_messages_or_receipts() {
         ("x.info", profile),
         ("x.info.probe", probe),
     ] {
-        assert!(matches!(
-            decode(event, params).unwrap().content,
-            Content::Control
-        ));
+        let content = decode(event, params).unwrap().content;
+        match event {
+            "x.info" => assert!(matches!(content, Content::Profile { image: None, .. })),
+            _ => assert!(matches!(content, Content::Control)),
+        }
         assert!(decode(event, "{}").is_err());
     }
     assert!(decode("x.info.probe", r#"{"probe":"AA=="}"#).is_err());

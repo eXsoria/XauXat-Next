@@ -5,6 +5,7 @@ use super::{
     put_ref, reference, take,
 };
 use crate::{
+    chat::profile::{MAX_IMAGE, PeerProfile, valid_image},
     contact::{Accepted, Invite, Joining, KnownRouter, Queue, Router, check_shape, checked_name},
     private_session::Offer,
 };
@@ -87,25 +88,33 @@ impl Thread {
     }
 
     pub fn phase(&mut self) -> Result<Phase> {
-        self.phase_and_confirmation_pending()
-            .map(|(phase, _)| phase)
+        self.snapshot_state().map(|(phase, ..)| phase)
     }
 
-    /// Read both fields from one checkpoint without exporting the envelope.
-    pub(crate) fn phase_and_confirmation_pending(&mut self) -> Result<(Phase, bool)> {
+    /// Read the phase, pending flag and optional image from one checkpoint.
+    pub(crate) fn snapshot_state(&mut self) -> Result<(Phase, bool, Option<String>)> {
         self.transaction(false, |s, _| {
             // Read-only stages are disposable. Move the public fields out.
+            let mut image = None;
             let phase = match std::mem::replace(&mut s.stage, Stage::Invalidated) {
                 Stage::Inviting(_, link) => Phase::Inviting { link },
                 Stage::Joining(_, target) => Phase::Joining { target },
-                Stage::Consent(p) => Phase::Consent {
-                    name: p.name,
-                    target: p.queue,
-                },
-                Stage::Active(p) => Phase::Active { name: p.peer.name },
+                Stage::Consent(p) => {
+                    image = p.profile.image;
+                    Phase::Consent {
+                        name: p.profile.name,
+                        target: p.queue,
+                    }
+                }
+                Stage::Active(p) => {
+                    image = p.peer.profile.image;
+                    Phase::Active {
+                        name: p.peer.profile.name,
+                    }
+                }
                 Stage::Invalidated => Phase::Invalidated,
             };
-            Ok((phase, s.confirmation.is_some()))
+            Ok((phase, s.confirmation.is_some(), image))
         })
     }
 
@@ -216,6 +225,31 @@ fn string(input: &mut &[u8], limit: usize) -> Result<String> {
         .map_err(|_| Failure::Invalid)?
         .to_owned())
 }
+// Optional, versioned tail inside the encrypted consent or active stage.
+// Checkpoints through build 373 end immediately before this field.
+pub(super) fn put_image(out: &mut Vec<u8>, image: Option<&str>) -> Result<()> {
+    if let Some(s) = image {
+        if s.len() > MAX_IMAGE {
+            return Err(Failure::Invalid);
+        }
+        out.extend(b"I1");
+        put(out, s.as_bytes())?;
+    }
+    Ok(())
+}
+pub(super) fn read_image(input: &mut &[u8]) -> Result<Option<String>> {
+    if input.is_empty() {
+        return Ok(None);
+    }
+    if take::<2>(input)? != *b"I1" {
+        return Err(Failure::Invalid);
+    }
+    let s = string(input, MAX_IMAGE)?;
+    if !valid_image(&s) {
+        return Err(Failure::Invalid);
+    }
+    Ok(Some(s))
+}
 fn write_queue(out: &mut Vec<u8>, q: &Queue) -> Result<()> {
     put(out, q.router.onion.as_bytes())?;
     out.extend(q.router.port.to_be_bytes());
@@ -305,7 +339,8 @@ impl Stored {
                     .map_err(|_| Failure::Invalid)?;
                 put_ref(&mut out, accepted.received);
                 write_queue(&mut out, &accepted.queue)?;
-                put(&mut out, accepted.name.as_bytes())?;
+                put(&mut out, accepted.profile.name.as_bytes())?;
+                put_image(&mut out, accepted.profile.image.as_deref())?;
             }
             Stage::Active(_) => {
                 out.push(b'A');
@@ -318,7 +353,7 @@ impl Stored {
 
     pub(super) fn read(bytes: &[u8]) -> Result<Self> {
         // Standalone established contacts from the initial prototype.
-        if bytes.starts_with(super::MAGIC) {
+        if bytes.starts_with(super::MAGIC) || bytes.starts_with(super::LEGACY) {
             return Ok(Self {
                 stage: Stage::Active(Box::new(StateData::read(bytes)?)),
                 credentials: Zeroizing::default(),
@@ -369,11 +404,12 @@ impl Stored {
                 let queue = read_queue(&mut d)?;
                 let name = string(&mut d, 128)?;
                 checked_name(&name).map_err(|_| Failure::Invalid)?;
+                let image = read_image(&mut d)?;
                 Stage::Consent(Box::new(Accepted {
                     session: Some(session),
                     received,
                     queue,
-                    name,
+                    profile: PeerProfile { name, image },
                 }))
             }
             [b'A']
