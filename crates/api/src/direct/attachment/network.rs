@@ -70,6 +70,7 @@ impl Operators {
 }
 
 pub(in crate::direct) trait Transfer {
+    fn begin_document(&mut self) {}
     fn reserve(&mut self, op: &Operator, spec: Spec) -> Result<Reservation>;
     fn put(&mut self, r: &Router, slot: &Reservation, data: &[u8]) -> Result<()>;
     fn delete(&mut self, r: &Router, key: &Credential<Sender>) -> Result<()>;
@@ -77,21 +78,23 @@ pub(in crate::direct) trait Transfer {
     fn ack(&mut self, r: &Router, key: &Credential<Recipient>) -> Result<()>;
 }
 
-pub(super) struct ViaTor<'a> {
+pub(in crate::direct) struct ViaTor<'a> {
     owner: &'a Client,
     job: &'a Progress,
     current: Option<([u8; 32], xftp::Client)>,
     started: Instant,
+    document: bool,
     cleanup: Option<(Instant, xftp::Cancellation)>,
 }
 
 impl<'a> ViaTor<'a> {
-    pub(super) fn new(owner: &'a Client, job: &'a Progress) -> Self {
+    pub(in crate::direct) fn new(owner: &'a Client, job: &'a Progress) -> Self {
         Self {
             owner,
             job,
             current: None,
             started: Instant::now(),
+            document: false,
             cleanup: None,
         }
     }
@@ -102,7 +105,7 @@ impl<'a> ViaTor<'a> {
         request: impl FnOnce(&mut xftp::Client) -> std::result::Result<T, xftp::Error>,
     ) -> Result<T> {
         self.owner.live()?;
-        if self.started.elapsed() > Duration::from_secs(180) {
+        if self.started.elapsed() > Duration::from_secs(if self.document { 1800 } else { 180 }) {
             return Err(NETWORK);
         }
         // A cancelled transfer may still try FDEL for known reservations.
@@ -116,7 +119,10 @@ impl<'a> ViaTor<'a> {
             )
         } else {
             self.job.check()?;
-            (Duration::from_secs(90), &self.job.stop)
+            (
+                Duration::from_secs(if self.document { 240 } else { 90 }),
+                &self.job.stop,
+            )
         };
         let pin = router.fingerprint;
         let mut connection = match self.current.take() {
@@ -144,6 +150,10 @@ fn status(error: xftp::Error) -> i64 {
 }
 
 impl Transfer for ViaTor<'_> {
+    fn begin_document(&mut self) {
+        self.document = true;
+        self.started = Instant::now();
+    }
     fn reserve(&mut self, op: &Operator, spec: Spec) -> Result<Reservation> {
         self.perform(&op.r, |c| c.reserve(spec, op.auth()))
     }
