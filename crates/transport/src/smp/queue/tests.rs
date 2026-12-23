@@ -1,6 +1,7 @@
 use super::*;
 use crate::smp::{INNER, padded, put_short, relay::Relay};
 use openssl::sign::Verifier;
+mod addresses;
 mod notifications;
 
 // Synthetic, already authenticated SMP sessions. No network, secrets or

@@ -15,6 +15,14 @@ Para este destino, `Outbox::request_contact` segue o formato de [sendInvitation 
 
 O teste local `contact_request_is_one_unsigned_send_inside_the_authenticated_proxy` verifica o destino, o corpo recebido por uma fila sintética, o formato de autorização e a resposta protegida. A prova não utiliza endereços de pessoas nem de serviços reais.
 
+## Receção de pedidos num endereço pessoal longo
+
+`Worker::create_contact_queue` pede `QRContact Nothing` e exige `IDS` no mesmo modo, de acordo com o [protocolo SMP](https://github.com/simplex-chat/simplexmq/blob/efaad8e73436d60f5052f07dda6b71151ad5039b/src/Simplex/Messaging/Protocol.hs). A credencial do endereço tem formato local distinto da credencial de uma conversa e deve ser persistida antes de se mostrar o link.
+
+`Worker::subscribe_contact` reutiliza o canal Tor e a validação de metadados do broker. Processa a chave efémera de cada remetente separadamente. Um envelope público inválido é descartado depois de validar a entrega do broker. Para um pedido de agente v7 ou v8, só envia ACK quando o motor confirma que guardou o pedido, reconheceu uma repetição ou decidiu recusá-lo. Perante falha de armazenamento ou de autenticação do broker descarta a sessão e deixa a entrega por confirmar.
+
+A prova local `address_inbox_accepts_two_independent_senders_and_never_promotes_a_peer` cobre a criação, a reabertura e dois remetentes separados por um pacote inválido. Confirma também a ausência de ACK quando o motor não consegue guardar o pedido.
+
 ## Consulta de endereço curto
 
 Para a variante pessoal `/a#`, `Outbox::lookup_contact` envia `LGET` ao destino aprovado pelo mesmo proxy. A consulta inclui apenas o identificador do link. A chave do fragmento e o perfil local ficam no cliente. Depois da resposta correlacionada `LNK`, o motor valida os dois blocos, as assinaturas da chave raiz, a ligação ao fragmento, o operador e o identificador da fila. Só aceita uma fila pessoal direta sem delegações, relays ou dados de grupo. A consulta de um contacto não reserva a fila nem usa a credencial `LKEY` dos convites de utilização única.
