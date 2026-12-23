@@ -120,6 +120,8 @@ Em 23 de dezembro de 2026, [XauTimedOptions](XauXatNext/XauTimedOptions.swift), 
 
 O modo de escrita em direto adapta em 23 de dezembro de 2026 o aviso, o intervalo de três segundos e a atualização por palavras de [ComposeView e SendMessageView da 0.0.1](https://github.com/eXsoria/XauXat/tree/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/apps/ios/Shared/Views/Chat/ComposeMessage). Direitos dos autores do XauXat e do SimpleX Chat, [AGPLv3](LICENSE.reference). No Next a retoma é explícita e preserva o rascunho comum da conversa.
 
+O registo do esquema de convites e a abertura após desbloqueio de 23 de dezembro de 2026 seguem [SimpleXApp.swift da 0.0.1](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/apps/ios/Shared/SimpleXApp.swift) e a configuração iOS dessa versão. Direitos dos autores do XauXat e do SimpleX Chat, [AGPLv3](LICENSE.reference). O Next não escreve o endereço recebido no registo do sistema.
+
 ## Outras revisões da interface
 
 O [trabalho de integração ecf631b](https://github.com/eXsoria/XauXat-Next/tree/ecf631b33a845dc096e02b3702c7c918b10a4ea4/ios) inclui outras adaptações de 21 de dezembro de 2026. Confirmar quais entram na revisão de cada build.
