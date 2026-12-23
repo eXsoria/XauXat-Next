@@ -36,8 +36,8 @@ struct XauRoomFileSheet<Store: ObservableObject>: View {
                 if available {
                     switch selection.action {
                     case let .send(files):
-                        XauAttachmentBatch(recipient: recipient, files: files, task: $task, transfers: transfers,
-                                           supportsSingle: false, current: current, upload: upload)
+                        XauAttachmentBatchView(recipient: recipient, files: files, task: $task, transfers: transfers,
+                                           direct: false, current: current, upload: upload)
                     case let .open(row):
                         if let file = row.file, file.available {
                             XauReceivedFile(file: file, transfers: transfers) {

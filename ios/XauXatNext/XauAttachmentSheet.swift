@@ -70,7 +70,12 @@ struct XauAttachmentSheet: View {
                             if let single = file.single, !id.outgoing, !file.cancelled {
                                 XauSinglePreview(chat: chat, route: selection.route, bookmark: selection.bookmark,
                                                  row: id, mode: single, file: file)
-                            } else if file.available {
+                            } else if file.largeDocument, file.available, live.phase == .active {
+                                XauReceivedDocument(file: file, transfers: chat.transfers) { saving in
+                                    try await chat.readDocument(id, for: selection.route, in: selection.bookmark,
+                                                                saving: saving)
+                                }.id(id)
+                            } else if file.available, !file.largeDocument {
                                 XauReceivedFile(file: file, transfers: chat.transfers) {
                                     try await chat.readFile(id, for: selection.route, in: selection.bookmark)
                                 }
@@ -143,7 +148,11 @@ struct XauAttachmentSheet: View {
                         Label("Proteger com código", systemImage: "lock.fill")
                     }
                     .accessibilityIdentifier("attachment.protected")
-                    .disabled(loading)
+                    .disabled(loading || file.largeDocument != nil)
+                    if file.largeDocument != nil {
+                        Text("A proteção com código está disponível em documentos até 8 MB.")
+                            .font(.footnote).foregroundStyle(.secondary)
+                    }
                 }
                 if file.kind == "image" && selection.reply == nil {
                     if usesCode {
@@ -232,7 +241,7 @@ struct XauSendingFilePreview: View {
             Image(systemName: "doc.fill").font(.system(size: 60)).foregroundStyle(.secondary)
             Text(verbatim: file.name).lineLimit(3).truncationMode(.middle)
         }
-        Text(verbatim: xauFileSize(UInt64(file.data.count))).foregroundStyle(.secondary)
+        Text(verbatim: xauFileSize(UInt64(file.byteCount))).foregroundStyle(.secondary)
     }
 }
 

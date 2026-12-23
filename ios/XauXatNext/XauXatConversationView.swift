@@ -726,6 +726,7 @@ struct XauXatConversationView: View {
                                        expressions: chat.expressions(for: route), transfers: chat.transfers,
                                        sendExpression: upload,
                                        allowSounds: live?.preferences?.voice?.forUser != false,
+                                       allowLargeDocuments: true,
                                        covering: { attaching = $0 }, pickAttachment: pick,
                                        sendVoice: live?.preferences?.voice?.forUser == false ? nil : upload,
                                        protectVoice: { clip in

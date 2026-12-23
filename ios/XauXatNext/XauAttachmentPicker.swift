@@ -15,6 +15,7 @@ struct XauAttachmentPicker: View {
 
     let source: Source
     private let multiple: Bool
+    private let largeDocuments: Bool
     private let finish: ([XauPickedAttachment]) -> Void
 
     init(source: Source, finish: @escaping (XauPickedAttachment?) -> Void) {
@@ -23,9 +24,11 @@ struct XauAttachmentPicker: View {
         }
     }
 
-    init(source: Source, multiple: Bool, finish: @escaping ([XauPickedAttachment]) -> Void) {
+    init(source: Source, multiple: Bool, largeDocuments: Bool = false,
+         finish: @escaping ([XauPickedAttachment]) -> Void) {
         self.source = source
         self.multiple = multiple
+        self.largeDocuments = largeDocuments
         self.finish = finish
     }
 
@@ -167,11 +170,16 @@ struct XauAttachmentPicker: View {
         case .document(let url):
             let reader = NSFileCoordinator(filePresenter: nil)
             coordinator = reader
+            let preparation = Progress(totalUnitCount: 1)
+            progress = preparation
+            let allowLarge = largeDocuments
             DispatchQueue.global(qos: .userInitiated).async {
-                let result = XauPickedAttachment.read(url, coordinator: reader)
+                let result = XauPickedAttachment.read(url, coordinator: reader, largeDocuments: allowLarge,
+                                                      progress: preparation)
                 DispatchQueue.main.async {
                     guard !finished else { return }
                     coordinator = nil
+                    progress = nil
                     switch result {
                     case .success(let file): append(file)
                     case .failure(let issue): reject(issue.message)
@@ -192,7 +200,9 @@ struct XauAttachmentPicker: View {
     private func append(_ item: XauPickedAttachment) {
         guard !finished, scene == .active else { complete([]); return }
         guard batch?.append(item) == true else {
-            reject("Escolhe anexos com um total de até 24 MB.")
+            reject(largeDocuments && source == .document
+                   ? "Escolhe até 64 MB em documentos, dos quais até 24 MB em ficheiros de 8 MB ou menos."
+                   : "Escolhe anexos com um total de até 24 MB.")
             return
         }
         if let result = batch?.result { complete(result) }

@@ -28,6 +28,7 @@ struct XauXatNextApp: App {
                 invitations.receive(url.absoluteString, owner: profile.slotID)
             }
             .onAppear {
+                DispatchQueue.global(qos: .utility).async { XauDocumentExport.cleanPreviousSession() }
                 notifications.coordinator = directory.notifications
                 XauXatPlusEntitlements.shared.start()
             }
