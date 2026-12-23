@@ -91,7 +91,8 @@ impl State {
     pub(super) fn validate_batch(&self, batch: &Batch) -> Result<()> {
         let roster = &self.session.roster;
         admission::valid_deadline(batch.expires_at)?;
-        if !self.owner()
+        if self.peers.classic()
+            || !self.owner()
             || matches!(batch.role, Role::Author | Role::Unknown)
             || Group::check_inviter(Role::Owner, batch.role, roster.rules()).is_err()
             || batch.id == [0; 16]
@@ -138,6 +139,13 @@ impl State {
         grant: Grant,
     ) -> Result<Option<u64>> {
         admission::valid_deadline(grant.expires_at)?;
+        if self.peers.classic()
+            && (grant.batch.is_some()
+                || grant.expires_at.is_some()
+                || !matches!(role, Role::Member | Role::Observer))
+        {
+            return Err(Failure::Stale);
+        }
         if admission::expired(grant.expires_at) {
             return Err(Failure::Stale);
         }

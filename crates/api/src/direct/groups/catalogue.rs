@@ -297,8 +297,16 @@ impl<'a> Catalogue<'a> {
             .ok_or(ABSENT)
     }
 
-    pub fn create(&mut self, id: Id, name: &str, owner_name: Option<&str>) -> Result<()> {
+    pub fn create(
+        &mut self,
+        id: Id,
+        name: &str,
+        owner_name: Option<&str>,
+        classic: bool,
+    ) -> Result<()> {
+        use crate::chat::group::durable::admission::Creation;
         if id == self.root.scope().conversation
+            || classic && (self.vault || owner_name.is_none() || self.root.local_owner.is_none())
             || !Group::valid_owned_name(name)
             || owner_name.is_some_and(|s| !Group::valid_owned_name(s))
         {
@@ -322,7 +330,13 @@ impl<'a> Catalogue<'a> {
             name,
             MemberId(e.local),
             owner_name,
-            self.vault,
+            if self.vault {
+                Creation::Vault
+            } else if classic {
+                Creation::Classic
+            } else {
+                Creation::Ordinary
+            },
         )
         .map_err(failure)?;
         self.commit()

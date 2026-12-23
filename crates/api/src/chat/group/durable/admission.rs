@@ -18,6 +18,15 @@ use serde_json::json;
 use std::path::Path;
 use xauxat_domain::group::Rules;
 
+/// Fixed at creation time. No existing membership can change profile.
+pub(crate) enum Creation {
+    Ordinary,
+    #[cfg(feature = "direct")]
+    Classic,
+    #[cfg(feature = "direct")]
+    Vault,
+}
+
 pub(super) const PENDING: &[u8] = b"XGI1";
 pub(super) const DECLINED: &[u8] = b"XGD1";
 
@@ -157,7 +166,15 @@ impl Thread {
         name: &str,
     ) -> Result<(Self, MemberId)> {
         let local = MemberId(fresh_id().map_err(Error::from)?.0);
-        let thread = Self::create_reserved_group(path, scope, cipher, name, local, None, false)?;
+        let thread = Self::create_reserved_group(
+            path,
+            scope,
+            cipher,
+            name,
+            local,
+            None,
+            Creation::Ordinary,
+        )?;
         Ok((thread, local))
     }
 
@@ -170,8 +187,17 @@ impl Thread {
         name: &str,
         local: MemberId,
         owner_name: Option<&str>,
-        shared_vault: bool,
+        mode: Creation,
     ) -> Result<Self> {
+        let (shared_vault, classic) = match mode {
+            Creation::Ordinary => (false, false),
+            #[cfg(feature = "direct")]
+            Creation::Vault => (true, false),
+            #[cfg(feature = "direct")]
+            Creation::Classic if owner_name.is_some() => (false, true),
+            #[cfg(feature = "direct")]
+            Creation::Classic => return Err(Failure::Invalid),
+        };
         if !Self::valid_owned_name(name) || owner_name.is_some_and(|s| !Self::valid_owned_name(s)) {
             return Err(Failure::Invalid);
         }
@@ -184,6 +210,7 @@ impl Thread {
         );
         let raw = Zeroizing::new(group_profile(name, shared_vault).to_string());
         let mut state = State::new(roster);
+        state.peers.classic = classic;
         state.publication = Some(Publication::default());
         state.session.profiles =
             Profiles::enrollment(&state.session.roster, Some(raw.as_bytes()), [])?;
@@ -268,7 +295,7 @@ impl Thread {
                 message: fresh_id().map_err(Error::from)?,
                 expires_at,
             };
-            s.offer_member(guest, queue, known, None, Some(binding))?;
+            s.offer_approved(guest, queue, known, None, Some(binding), s.peers.classic())?;
             s.direct_invitation(direct)
         })
     }

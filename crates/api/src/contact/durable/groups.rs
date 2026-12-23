@@ -106,11 +106,9 @@ impl StateData {
         let Ok(d) = admission::describe(scope, &body, known) else {
             return Ok(());
         };
-        // The 370 group transport is offered by the authenticated v7
-        // contact, never by altering a Next v8 invitation.
-        if d.classic && self.peer.wire != crate::contact::Wire::V7 {
-            return Ok(());
-        }
+        // The authenticated direct contact (v7 or v8) only delivers this
+        // offer. Its own profile never changes. A separate classic group
+        // requires a matching, explicit approval before provisioning.
         let queue = d.ticket.parts().0;
         if let Some(id) = d.message
             && (self.groups.claimed(id)
