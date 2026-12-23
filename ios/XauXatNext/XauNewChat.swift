@@ -133,8 +133,7 @@ struct XauNewChat: View {
                                 }
                                 contactPrivacy
                                 if chat.incognito == nil {
-                                    Text(verbatim: ProfilePublication.disclosure(for: pairing, accepting: false))
-                                        .privacySensitive()
+                                    XauProfileSharing(approved: pairing, accepting: false)
                                 }
                                 XauXatPrimaryButton(label: candidate.isAddress ? "Enviar pedido de ligação" : "Adicionar contacto",
                                                     enabled: available && ProfileName.valid(name)) {
@@ -353,10 +352,10 @@ struct XauNewChat: View {
             } else {
                 let pairing = chat.pairingProfile(named: name)
                 Text(verbatim: thread.name).font(.title2.bold())
+                XauProfileText(details: thread.details)
                 contactPrivacy
                 if chat.incognito == nil {
-                    Text(verbatim: ProfilePublication.disclosure(for: pairing, accepting: true))
-                        .privacySensitive()
+                    XauProfileSharing(approved: pairing, accepting: true)
                 }
                 XauXatPrimaryButton(label: "Aceitar contacto", enabled: available && ProfileName.valid(name)) {
                     Task {
@@ -415,6 +414,7 @@ struct XauNewChat: View {
         return VStack(spacing: 18) {
             XauXatAvatar(placement: .details, image: reply.photo?.thumbnail)
             Text(verbatim: reply.name).font(.title2.bold())
+            XauProfileText(details: reply.details)
             Text(reply.profilePrivate
                  ? "Esta pessoa aceitou o teu pedido. A ligação vai usar o perfil privado que enviaste."
                  : "Esta pessoa aceitou o teu pedido. Confirma para iniciar a conversa com o perfil que enviaste.")

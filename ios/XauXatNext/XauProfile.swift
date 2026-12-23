@@ -321,12 +321,14 @@ final class XauProfile: ObservableObject {
     }
 
     func prepareProfile(name updated: String, photo: ProfilePhoto?, recipients: Set<DirectIdentity>?,
-                        removeUnreadable: Bool = false, previousSharedName: String? = nil) -> ProfileEdit? {
+                        removeUnreadable: Bool = false, previousSharedName: String? = nil,
+                        details: ProfileDetails? = nil) -> ProfileEdit? {
         guard !busy, let name, let slotID, let recipients, photoFile?.account == slotID else { return nil }
         let edit = ProfileEdit(session: generation, account: slotID, previousName: name, current: publication,
                                name: updated, photo: photo, recipients: recipients, removeUnreadable: removeUnreadable,
                                confirmPhotoAgain: profileNeedsAttention && publication != nil,
-                               previousSharedName: previousSharedName)
+                               previousSharedName: previousSharedName,
+                               details: details ?? publication?.details ?? ProfileDetails())
         return edit.valid ? edit : nil
     }
 

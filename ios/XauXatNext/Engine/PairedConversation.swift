@@ -2096,6 +2096,7 @@ final class PairedConversation: NSObject, ObservableObject {
         guard session === bookmark, owner == account, profileSource?.slotID == owner, connected, !busy,
               let current = snapshot, current.phase == .consent, current.contactRequest,
               reply.phase == .consent, reply.contactRequest, reply.profilePrivate == current.profilePrivate,
+              reply.details == current.details,
               reply.name.utf8.elementsEqual(current.name.utf8) else { return }
         // The engine reuses the originally approved identity, including
         // incognito. Neither the latest profile nor its image may replace it.

@@ -69,6 +69,9 @@ struct ProfileEdit: Identifiable, Sendable {
     let removeUnreadable: Bool
     let confirmPhotoAgain: Bool
     var previousSharedName: String?
+    var details = ProfileDetails()
+
+    var changedDetails: Bool { details != (current?.details ?? ProfileDetails()) }
 
     var changedPhoto: Bool {
         confirmPhotoAgain || ProfilePublication.canSave(photo, current: current, removeUnreadable: removeUnreadable)
@@ -76,14 +79,15 @@ struct ProfileEdit: Identifiable, Sendable {
 
     var valid: Bool {
         guard ProfileName.valid(name), ProfileName.valid(previousName, legacy: true),
-              recipients.count <= ProfileDelivery.limit else { return false }
+              recipients.count <= ProfileDelivery.limit, details == details.trimmed,
+              details.fits(image: photo?.dataURL) else { return false }
         let needsPrevious = current?.awaitingPreviousName.isDisjoint(with: recipients) == false
         if needsPrevious {
             guard let previousSharedName, ProfileName.valid(previousSharedName) else { return false }
         } else if previousSharedName != nil { return false }
         if let current {
             return current.account == account && ProfileName.same(current.name, previousName) &&
-                !removeUnreadable && (needsPrevious || changedPhoto || !ProfileName.same(previousName, name))
+                !removeUnreadable && (needsPrevious || changedPhoto || changedDetails || !ProfileName.same(previousName, name))
         }
         // A missing file result is not consent to remove the image.
         return !confirmPhotoAgain && ProfilePublication.canSave(photo, current: nil, removeUnreadable: removeUnreadable)
@@ -100,12 +104,13 @@ struct ProfileEdit: Identifiable, Sendable {
         guard let current, let publication else { return current == nil && publication == nil }
         return current.account == publication.account && current.revision == publication.revision &&
             current.awaitingPreviousName == publication.awaitingPreviousName &&
+            current.details == publication.details &&
             ProfileName.same(current.name, publication.name) && current.photo == publication.photo
     }
 
     var disclosure: String {
         guard !recipients.isEmpty else {
-            return "O nome «\(name)» e a escolha de fotografia ficam guardados neste dispositivo para os próximos contactos."
+            return "O perfil de «\(name)», incluindo a fotografia e os textos escolhidos, fica guardado neste dispositivo para os próximos contactos."
         }
         let sharingPhoto = changedPhoto || previousSharedName != nil
         let picture = photo == nil
@@ -114,10 +119,14 @@ struct ProfileEdit: Identifiable, Sendable {
         let comparison = previousSharedName.map {
             " O nome anterior «\($0)» será verificado neste dispositivo apenas para as ligações pendentes."
         } ?? ""
-        let sequence = sharingPhoto && (!ProfileName.same(previousName, name) || previousSharedName != nil)
-            ? " O contacto pode receber primeiro a alteração da fotografia com o nome anterior."
+        let sequence = (sharingPhoto || changedDetails) && (!ProfileName.same(previousName, name) || previousSharedName != nil)
+            ? " O contacto pode receber primeiro o perfil com o nome anterior."
             : ""
-        return "O nome «\(name)» será partilhado com os teus contactos diretos.\(comparison) \(picture)\(sequence) As ligações incógnitas ficam excluídas."
+        var text = details.isEmpty ? "" : " Vais partilhar \(details.sharedFields)."
+        if details.bio.isEmpty && current?.details.bio.isEmpty == false { text += " A bio será removida." }
+        if details.description.isEmpty && current?.details.description.isEmpty == false { text += " A descrição será removida." }
+        if current == nil { text += " Os textos anteriores indisponíveis serão substituídos." }
+        return "O nome «\(name)» será partilhado com os teus contactos diretos.\(comparison) \(picture)\(text)\(sequence) As ligações incógnitas ficam excluídas."
     }
 }
 
@@ -142,6 +151,7 @@ struct ProfileDelivery: Codable, Sendable {
         // Only correcting an invalid legacy name can require renaming before
         // replacing its photo. Preserve the exact old JPEG until that step.
         var previousImage: String?
+        var previousDetails: ProfileDetails?
         // A crash between an engine commit and our checkpoint can leave
         // either this name or "expected" current on this one connection.
         var attempting: String?
@@ -154,7 +164,9 @@ struct ProfileDelivery: Codable, Sendable {
     let account: UUID
     let name: String
     let image: String?
+    private let details: ProfileDetails?
     private var pending: [Recipient]
+    var includesDetails: Bool { details != nil || pending.contains { $0.previousDetails != nil } }
     var destinations: Set<DirectIdentity> { Set(pending.map(\.identity)) }
 
     mutating func discard(_ retired: Set<DirectIdentity>) {
@@ -168,11 +180,15 @@ struct ProfileDelivery: Codable, Sendable {
         account = edit.account
         name = edit.name
         image = edit.photo?.dataURL
+        details = edit.details.isEmpty ? nil : edit.details
         pending = edit.recipients.map { identity in
             let prior = old?.pending.first { $0.identity == identity }
             let expected = prior?.expected ?? edit.previousName
-            let changePhoto = edit.changedPhoto || prior?.photoPending == true
+            // The profile command replaces all three fields together. The
+            // old photoPending key remains readable across upgrades.
+            let changePhoto = edit.changedPhoto || edit.changedDetails || prior?.photoPending == true
             let previous = prior?.photoPending == true ? prior?.previousImage : edit.current?.photo?.dataURL
+            let priorDetails = prior?.photoPending == true ? prior?.previousDetails : edit.current?.details
             let recovery: Recovery?
             if prior?.recovery == .required, let supplied = edit.previousSharedName {
                 recovery = .check(supplied)
@@ -181,6 +197,7 @@ struct ProfileDelivery: Codable, Sendable {
             } else { recovery = prior?.recovery }
             return Recipient(identity: identity, expected: expected, photoPending: changePhoto,
                              previousImage: changePhoto && !ProfileName.valid(expected) ? previous : nil,
+                             previousDetails: changePhoto && !ProfileName.valid(expected) ? priorDetails : nil,
                              attempting: prior?.attempting, recovery: recovery)
         }
     }
@@ -189,6 +206,9 @@ struct ProfileDelivery: Codable, Sendable {
         var awaiting = Set<DirectIdentity>()
         for item in pending {
             if item.recovery != nil && !item.photoPending { throw PairedFailure.invalid }
+            if let old = item.previousDetails {
+                guard item.photoPending, old.fits(image: item.previousImage) else { throw PairedFailure.invalid }
+            }
             if case let .check(proposed) = item.recovery, !ProfileName.valid(proposed) { throw PairedFailure.invalid }
             if item.recovery == .required { awaiting.insert(item.identity) }
         }
@@ -200,9 +220,13 @@ struct ProfileDelivery: Codable, Sendable {
                   (recipient.previousImage.map { ProfilePhoto(dataURL: $0) != nil } ?? true)
               }) else { throw PairedFailure.invalid }
         let photo = image.flatMap(ProfilePhoto.init(dataURL:))
-        guard image == nil || photo != nil else { throw PairedFailure.invalid }
+        let text = details ?? ProfileDetails()
+        guard image == nil || photo != nil, text == text.trimmed, text.fits(image: image) else {
+            throw PairedFailure.invalid
+        }
         return ProfilePublication(account: account, name: name, photo: photo,
-                                  revision: revision, destinations: destinations, awaitingPreviousName: awaiting)
+                                  revision: revision, destinations: destinations, awaitingPreviousName: awaiting,
+                                  details: text)
     }
 
     /// Run at most one local ABI mutation between outbox drains. The caller
@@ -228,6 +252,7 @@ struct ProfileDelivery: Codable, Sendable {
             item.expected = candidate
             item.attempting = nil
             item.previousImage = nil
+            item.previousDetails = nil
             item.recovery = .verified
             pending[index] = item
             try checkpoint(self)
@@ -240,6 +265,7 @@ struct ProfileDelivery: Codable, Sendable {
                     try perform(["op": "publish_name", "expected": attempted, "name": attempted])
                     item.expected = attempted
                     item.previousImage = nil
+                    item.previousDetails = nil
                 } catch PairedFailure.invalid {
                     // This attempt did not commit. The previous name still applies.
                 }
@@ -252,6 +278,7 @@ struct ProfileDelivery: Codable, Sendable {
             }
             var command = ["op": "profile", "name": item.expected]
             command["image"] = image
+            details?.add(to: &command)
             do {
                 try perform(command)
             } catch PairedFailure.invalid where item.recovery == nil {
@@ -266,11 +293,13 @@ struct ProfileDelivery: Codable, Sendable {
         } else if !ProfileName.same(item.expected, name) {
             var command = ["op": "publish_name", "expected": item.expected, "name": name]
             command["image"] = item.photoPending ? item.previousImage : image
+            (item.photoPending ? item.previousDetails : details)?.add(to: &command)
             pending[index].attempting = name
             try checkpoint(self)
             try perform(command)
             item.expected = name
             item.previousImage = nil
+            item.previousDetails = nil
         }
         let complete = !item.photoPending && ProfileName.same(item.expected, name)
         if complete { pending.remove(at: index) }

@@ -3,6 +3,7 @@
 // Created by Evgeny Poberezkin on 31/01/2022. Copyright © 2022 SimpleX Chat. All rights reserved.
 // 2026-12-23 · Edição e confirmação do nome e da fotografia, como na 370.
 import SwiftUI
+import UIKit
 
 @MainActor
 struct XauSettingsProfile: View {
@@ -11,9 +12,10 @@ struct XauSettingsProfile: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var scheme
     @Environment(\.scenePhase) private var scene
-    @State private var unavailable = false
     @State private var draft: ProfilePhoto?
     @State private var draftName: String
+    @State private var draftDetails: ProfileDetails
+    @State private var resizeFailed = false
     @State private var previousDraft = ""
     @FocusState private var naming: Bool
     private struct Confirmation {
@@ -25,16 +27,19 @@ struct XauSettingsProfile: View {
     private var palette: XauXatPalette { XauXatPalette(scheme) }
     private var previous: String { account.name ?? "" }
     private var name: String { ProfileName.editing(draftName) }
+    private var details: ProfileDetails { draftDetails.trimmed }
     private var changedName: Bool { !ProfileName.same(name, ProfileName.singleLine(previous)) }
     private var previousSharedName: String? {
         account.needsPreviousName ? ProfileName.editing(previousDraft) : nil
     }
     private var changed: Bool {
-        changedName || ProfilePublication.canSave(draft, current: account.publication) ||
+        changedName || details != (account.publication?.details ?? ProfileDetails()) ||
+            ProfilePublication.canSave(draft, current: account.publication) ||
             (account.needsPreviousName && !previousDraft.isEmpty)
     }
     private var invalid: Bool {
-        invalidName || previousSharedName.map { !ProfileName.valid($0) } == true
+        invalidName || previousSharedName.map { !ProfileName.valid($0) } == true ||
+            !details.fits(image: draft?.dataURL)
     }
     private var invalidName: Bool { !ProfileName.valid(name) || (!ProfileName.valid(previous) && !changedName) }
     private var canSave: Bool {
@@ -48,6 +53,7 @@ struct XauSettingsProfile: View {
         self.directory = directory
         _draft = State(initialValue: account.publication?.photo)
         _draftName = State(initialValue: ProfileName.singleLine(account.name ?? name))
+        _draftDetails = State(initialValue: account.publication?.details ?? ProfileDetails())
     }
 
     var body: some View {
@@ -57,8 +63,12 @@ struct XauSettingsProfile: View {
                     XauAvatarPicker(photo: $draft)
                         .padding(.top, 18)
                         .padding(.bottom, 34)
+                    if let image = draft, details.validBio, details.validDescription,
+                       !details.fits(image: image.dataURL) {
+                        photoBudget(image)
+                    }
                     if account.publication == nil && draft == nil {
-                        Text("Não foi possível abrir a última versão do perfil. Confirma o nome e substitui ou remove a fotografia para voltar a partilhar.")
+                        Text("Não foi possível abrir a última versão do perfil. Revê o nome e os textos e substitui ou remove a fotografia antes de voltares a partilhar.")
                             .font(.footnote).foregroundStyle(palette.danger)
                         Button("Remover fotografia", role: .destructive) { confirm(removeUnreadable: true) }
                             .padding(.vertical, 12)
@@ -76,7 +86,7 @@ struct XauSettingsProfile: View {
                             .padding(.bottom, 8)
                     }
                     if account.profileNeedsAttention {
-                        Text("Alguns contactos têm uma versão diferente do perfil. Confirma o nome e a fotografia antes de voltares a guardar.")
+                        Text("Alguns contactos têm uma versão diferente do perfil. Revê os dados antes de voltares a guardar.")
                             .font(.footnote).foregroundStyle(palette.danger)
                             .padding(.bottom, 8)
                     }
@@ -87,9 +97,7 @@ struct XauSettingsProfile: View {
                             recoveryField
                         }
                         divider
-                        field(Text("Bio").foregroundColor(palette.muted))
-                        divider
-                        field(Text("Adicionar descrição").foregroundColor(palette.ink), arrow: true)
+                        XauProfileTextFields(details: $draftDetails, palette: palette)
                     }
                     Text("O perfil fica guardado neste dispositivo. Os contactos diretos recebem as alterações quando houver ligação. Os contactos incógnitos mantêm o perfil privado.")
                         .font(.caption2)
@@ -130,14 +138,16 @@ struct XauSettingsProfile: View {
             titleVisibility: .visible, presenting: confirmation
         ) { choice in
             if let edit = choice.edit {
-                Button("Guardar e avisar contactos") { save(edit, close: choice.closing) }
+                Button(edit.recipients.isEmpty ? "Guardar" : "Guardar e avisar contactos") {
+                    save(edit, close: choice.closing)
+                }
             }
             if choice.closing {
                 Button("Descartar alterações", role: .destructive) { dismiss() }
             }
             Button("Cancelar", role: .cancel) {}
         } message: { choice in
-            Text(verbatim: choice.edit?.disclosure ?? "Confirma o nome e a fotografia antes de guardares.")
+            Text(verbatim: choice.edit?.disclosure ?? "Revê o nome, a fotografia e os textos antes de guardares.")
         }
         .alert("Não foi possível guardar o perfil. Confirma as alterações e tenta novamente.", isPresented: $saveFailed) {
             Button("OK", role: .cancel) {}
@@ -151,16 +161,19 @@ struct XauSettingsProfile: View {
             confirmation = nil
             draft = nil
             draftName = ""
+            draftDetails = ProfileDetails()
             previousDraft = ""
             dismiss()
         }
         .overlay { if scene != .active { palette.background.ignoresSafeArea() } }
-        .xauUnavailable($unavailable)
+        .privacySensitive()
     }
 
     private func reset() {
         draft = account.publication?.photo
         draftName = ProfileName.singleLine(previous)
+        draftDetails = account.publication?.details ?? ProfileDetails()
+        resizeFailed = false
         previousDraft = ""
         naming = false
     }
@@ -170,7 +183,7 @@ struct XauSettingsProfile: View {
         naming = false
         let edit = invalid ? nil : account.prepareProfile(name: name, photo: draft,
             recipients: directory.profileRecipients(for: account), removeUnreadable: removeUnreadable,
-            previousSharedName: previousSharedName)
+            previousSharedName: previousSharedName, details: details)
         if edit != nil || close { confirmation = Confirmation(edit: edit, closing: close) }
         else { saveFailed = true }
     }
@@ -178,7 +191,7 @@ struct XauSettingsProfile: View {
     private func save(_ edit: ProfileEdit, close: Bool) {
         Task {
             guard scene == .active, account.slotID == edit.account,
-                  ProfileName.same(name, edit.name), draft == edit.photo,
+                  ProfileName.same(name, edit.name), draft == edit.photo, details == edit.details,
                   ProfileName.same(previousSharedName ?? "", edit.previousSharedName ?? "") else { return }
             let recipients = directory.profileRecipients(for: account)
             if await account.saveProfile(edit, recipients: recipients) {
@@ -192,7 +205,7 @@ struct XauSettingsProfile: View {
 
     private var recoveryField: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text("Para concluir a alteração da fotografia, indica o nome que partilhavas com os contactos pendentes. A verificação é feita neste dispositivo.")
+            Text("Para concluir a alteração do perfil, indica o nome que partilhavas com os contactos pendentes. A verificação é feita neste dispositivo.")
                 .font(.footnote).foregroundStyle(palette.muted)
             TextField("Nome anteriormente partilhado", text: $previousDraft)
                 .disableAutocorrection(true)
@@ -225,21 +238,22 @@ struct XauSettingsProfile: View {
 
     private var divider: some View { XauXatSettingsDivider().padding(.horizontal, 16) }
 
-    private func field(_ text: Text, arrow: Bool = false) -> some View {
-        Button { unavailable = true } label: {
-            HStack {
-                text
-                Spacer()
-                if arrow {
-                    Image(systemName: "chevron.right").font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(palette.muted.opacity(0.45))
-                }
+    private func photoBudget(_ image: ProfilePhoto) -> some View {
+        VStack(spacing: 8) {
+            Text(resizeFailed
+                 ? "Escolhe outra fotografia ou reduz o texto do perfil."
+                 : "A fotografia e o texto ultrapassam o limite do convite. Podes reduzir a imagem e revê-la antes de guardar.")
+                .font(.footnote).foregroundStyle(palette.muted)
+            Button("Ajustar fotografia") {
+                guard scene == .active, !account.busy, draft == image else { return }
+                if let smaller = ProfilePhoto.encode(UIImage(cgImage: image.thumbnail), budget: details.imageLimit) {
+                    draft = smaller
+                    resizeFailed = false
+                } else { resizeFailed = true }
             }
-            .font(.system(size: 14))
-            .frame(minHeight: 59)
-            .padding(.horizontal, 16)
-            .contentShape(Rectangle())
+            .frame(minHeight: 44)
+            .accessibilityIdentifier("account.fitPhoto")
         }
-        .buttonStyle(.plain)
+        .padding(.bottom, 12)
     }
 }
