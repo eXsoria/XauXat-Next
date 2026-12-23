@@ -709,6 +709,11 @@ private struct XauGroupConversation: View {
         guard profile.slotID == route.owner, groups.authorized(route) else { return nil }
         return groups.room(id)
     }
+    private var inheritedStyle: ConversationTheme.Style {
+        guard scene == .active, session != nil, room != nil, groups.owner == route.owner, groups.selected == id,
+              let theme = profile.theme(for: route.owner) else { return .init() }
+        return theme.style(dark: scheme == .dark)
+    }
     private var canRetry: Bool { groups.pendingInvite(in: id) != nil }
     private var readTarget: GroupResponse.ReadTarget? {
         guard scene == .active, confirmation == nil, !showingInfo, !inviting, !unavailable, !covered,
@@ -785,7 +790,8 @@ private struct XauGroupConversation: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(ConversationWallpaper(scheme: scheme))
+        .background(XauChatWallpaper(scheme: scheme, style: inheritedStyle).ignoresSafeArea())
+        .environment(\.xauChatStyle, inheritedStyle.bubbleColors)
         .navigationBarHidden(false)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -1112,9 +1118,17 @@ private struct XauGroupConversation: View {
         }
     }
 
+    private func stickerAccess(_ item: XauRoomFileSelection) -> XauStickerAccess? {
+        guard case let .open(row) = item.action, row.file?.sticker(caption: row.text) == true,
+              let scope = profile.expressions, scope.owner == item.owner else { return nil }
+        return XauStickerAccess(scope: scope) {
+            scene == .active && fileSheet?.id == item.id && accepts(item) && profile.expressions === scope
+        }
+    }
+
     private func filePresentation(_ item: XauRoomFileSelection) -> some View {
         XauRoomFileSheet(store: groups, selection: item, recipient: room?.title ?? "Grupo",
-                         transfers: groups.files.transfers, current: {
+                         transfers: groups.files.transfers, sticker: stickerAccess(item), current: {
             fileSheet?.id == item.id && accepts(item)
         }, upload: { file, caption in
             guard fileSheet?.id == item.id, accepts(item) else { throw PairedFailure.closed }
@@ -1173,7 +1187,9 @@ private struct XauGroupConversation: View {
     }
 
     private func groupMessage(_ row: GroupResponse.Row, reader: ScrollViewProxy) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
+        let sticker = groups.filesEnabled && room?.phase.canReadFiles == true && row.quote == nil &&
+            row.forwarded != true && row.file?.inlineSticker(caption: row.text) == true
+        return VStack(alignment: .leading, spacing: 4) {
             if row.forwarded == true, row.normalText != nil {
                 Label("Reencaminhada", systemImage: "arrowshape.turn.up.forward")
                     .font(.caption.italic()).foregroundColor(.secondary)
@@ -1181,6 +1197,7 @@ private struct XauGroupConversation: View {
             if !row.outgoing {
                 Text(verbatim: row.name ?? "Membro").font(.subheadline.weight(.semibold))
                     .foregroundStyle(XauXatPalette(scheme).selectedTab).lineLimit(1)
+                    .modifier(XauStickerLabel(active: sticker))
             }
             if let quote = row.quote, row.normalText != nil {
                 quotePreview(quote, for: row, reader: reader)
@@ -1207,8 +1224,9 @@ private struct XauGroupConversation: View {
                 if let date = row.date { Text(date, style: .time) }
                 if let status = row.status { Text(verbatim: status) }
             }.font(.caption2).foregroundStyle(.secondary)
+                .modifier(XauStickerLabel(active: sticker))
         }
-        .modifier(ChatBubbleFace(outgoing: row.outgoing))
+        .modifier(XauBubbleFrame(outgoing: row.outgoing, sticker: sticker))
         .contextMenu {
             if let session, let account = profile.slotID, !groups.busy, !submitting {
                 let target = Target(account: account, room: id, session: session, row: row)

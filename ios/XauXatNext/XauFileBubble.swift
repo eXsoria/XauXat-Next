@@ -2,6 +2,12 @@ import SwiftUI
 import ImageIO
 import UniformTypeIdentifiers
 
+extension ConversationAttachment {
+    func inlineSticker(caption: String) -> Bool {
+        sticker(caption: caption) && Self.previewBytes(preview)?.isEmpty == false
+    }
+}
+
 func xauFileSize(_ size: UInt64) -> String {
     ByteCountFormatter.string(fromByteCount: Int64(clamping: size), countStyle: .file)
 }
@@ -57,10 +63,11 @@ struct XauAttachmentImage: View {
 struct XauFileBubble: View {
     let file: ConversationAttachment
     let id: XauHistory.Message.RowID
+    let caption: String
     @Environment(\.messageActions) private var actions
 
     var body: some View {
-        XauFileButton(file: file, outgoing: id.outgoing, canOpen: canOpen) { actions?.openAttachment?(id) }
+        XauFileButton(file: file, caption: caption, outgoing: id.outgoing, canOpen: canOpen) { actions?.openAttachment?(id) }
             .disabled(actions?.openAttachment == nil)
     }
 
@@ -77,7 +84,7 @@ struct XauRoomFileBubble: View {
 
     var body: some View {
         if enabled, let file = row.file {
-            XauFileButton(file: file, outgoing: row.outgoing, canOpen: file.available, open: open)
+            XauFileButton(file: file, caption: row.text, outgoing: row.outgoing, canOpen: file.available, open: open)
             if !row.text.isEmpty, row.text != file.name { XauMessageLinks(text: row.text, allowsLinks: false) }
         } else {
             Label("Anexo indisponível", systemImage: "doc").foregroundStyle(.secondary)
@@ -87,6 +94,7 @@ struct XauRoomFileBubble: View {
 
 private struct XauFileButton: View {
     let file: ConversationAttachment
+    let caption: String
     let outgoing: Bool
     let canOpen: Bool
     let open: () -> Void
@@ -121,6 +129,23 @@ private struct XauFileButton: View {
     }
 
     var body: some View {
+        if file.sticker(caption: caption), let data = ConversationAttachment.previewBytes(file.preview), !data.isEmpty {
+            Button(action: open) {
+                XauAttachmentImage(data: data, pixels: 360)
+                    .frame(maxWidth: 180, maxHeight: 180)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(!canOpen)
+            .accessibilityLabel("Autocolante")
+            .accessibilityHint("Abrir autocolante")
+            .accessibilityIdentifier("message.sticker")
+        } else {
+            ordinary
+        }
+    }
+
+    private var ordinary: some View {
         Button(action: open) {
             VStack(alignment: .leading, spacing: 6) {
                 if (file.kind == "image" || file.kind == "video"), !file.cancelled, !file.restricted,

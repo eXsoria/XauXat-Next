@@ -18,6 +18,8 @@ pub(crate) struct Overview {
     pub departing: Option<Departure>,
     pub removing: Option<MemberId>,
     pub unread_count: usize,
+    pub support_enabled: bool,
+    pub support_unread: usize,
     pub last: Option<Preview>,
 }
 
@@ -63,6 +65,8 @@ impl Thread {
                 .collect();
             Ok(Overview {
                 classic: s.peers.classic(),
+                support_enabled: s.support_enabled(),
+                support_unread: s.support_unread(),
                 last,
                 unread_count,
                 links,

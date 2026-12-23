@@ -30,6 +30,7 @@ struct XauBackupPackage: Codable, Equatable, Sendable {
         case paired = "XauPaired"
         case vault = "XauPersonalVaults"
         case photo = "XauProfilePhotos"
+        case theme = "XauProfileThemes"
         case expressions = "XauExpressions"
     }
 

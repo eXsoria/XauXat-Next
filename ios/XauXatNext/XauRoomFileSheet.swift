@@ -21,6 +21,7 @@ struct XauRoomFileSheet<Store: ObservableObject>: View {
     let selection: XauRoomFileSelection
     let recipient: String
     let transfers: XauFileTransfers
+    var sticker: XauStickerAccess? = nil
     let current: () -> Bool
     let upload: (XauPickedAttachment, String) async throws -> Void
     let download: (GroupResponse.Row) async throws -> Data
@@ -40,7 +41,7 @@ struct XauRoomFileSheet<Store: ObservableObject>: View {
                                            direct: false, current: current, upload: upload)
                     case let .open(row):
                         if let file = row.file, file.available {
-                            XauReceivedFile(file: file, transfers: transfers) {
+                            XauReceivedFile(file: file, transfers: transfers, sticker: sticker) {
                                 guard available else { throw PairedFailure.closed }
                                 let data = try await download(row)
                                 guard available else { throw PairedFailure.closed }

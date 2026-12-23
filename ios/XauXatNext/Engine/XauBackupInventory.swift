@@ -121,6 +121,7 @@ struct XauBackupInventory {
             }
         }
         try disk.capture(.photo, names: scope.owners)
+        try disk.capture(.theme, names: scope.owners)
         try disk.capture(.expressions, names: scope.owners)
         try disk.capture(.vault, names: scope.vaults)
         try disk.capture(.paired, names: scope.histories)
@@ -160,8 +161,11 @@ struct XauBackupInventory {
             let path = item.path.components(separatedBy: "/")
             let name = path[0]
             switch item.area {
-            case .photo:
+            case .photo, .theme:
                 guard path.count == 1, scope.owners.contains(name) else { throw XauBackupIssue.invalid }
+                if item.area == .theme, !(28...ConversationTheme.recordLimit + 28).contains(item.data.count) {
+                    throw XauBackupIssue.invalid
+                }
             case .expressions:
                 guard path.count == 2, scope.owners.contains(name), path[1].hasSuffix(".sealed"),
                       path[1] == "pack.sealed" || UUID(uuidString: String(path[1].dropLast(7))) != nil

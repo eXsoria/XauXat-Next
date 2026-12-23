@@ -1,4 +1,5 @@
 use super::*;
+mod document;
 use crate::chat::call::{Ice, Session as RtcSession, Signal};
 use std::{collections::BTreeMap, panic::catch_unwind};
 static CLIENTS: Mutex<BTreeMap<i64, Arc<Client>>> = Mutex::new(BTreeMap::new());

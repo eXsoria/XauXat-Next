@@ -77,6 +77,8 @@ pub enum Received {
     Repeated,
     /// Committed only to the moderator inbox. Never a visible group post.
     Report,
+    /// An isolated member conversation, independent of the public history.
+    Support,
     Post {
         item: Item,
         text: String,

@@ -202,7 +202,8 @@ extension XauBackupDisk {
     }
 
     func retirePersonalFiles(owner: UUID, vaults: Set<String>) throws {
-        for folder in [Package.Area.photo.rawValue, Package.Area.expressions.rawValue, "XauNextShareKeys-v1"] {
+        for folder in [Package.Area.photo.rawValue, Package.Area.theme.rawValue,
+                       Package.Area.expressions.rawValue, "XauNextShareKeys-v1"] {
             let parent = root.appendingPathComponent(folder, isDirectory: true)
             guard try directory(parent, create: false) else { continue }
             try retire(parent.appendingPathComponent(owner.uuidString),

@@ -58,6 +58,10 @@ impl Outbox {
                     out.push(15);
                     out.extend(author.0);
                 }
+                Kind::Support(scope) => {
+                    out.push(16);
+                    out.extend(scope.0);
+                }
                 Kind::Reaction(position) => {
                     out.push(13);
                     put_count(out, position, 2 * delivery::LIMIT)?;
@@ -164,6 +168,7 @@ impl Reader<'_> {
                 4 if publishing => Kind::Profile(MessageId(self.take()?)),
                 14 if publishing => Kind::FilePart(MessageId(self.take()?)),
                 15 if publishing => Kind::Report(MemberId(self.take()?)),
+                16 if publishing => Kind::Support(MemberId(self.take()?)),
                 2 => Kind::Edit(MessageId(self.take()?)),
                 3 => Kind::Delete(MessageId(self.take()?)),
                 1 => {
@@ -377,6 +382,7 @@ fn check_posts(events: &[Event], rows: &[Record], actor: MemberId) -> Result<()>
             }
             Kind::Role { .. }
             | Kind::Report(_)
+            | Kind::Support(_)
             | Kind::Reaction(_)
             | Kind::Policy
             | Kind::Profile(_)
