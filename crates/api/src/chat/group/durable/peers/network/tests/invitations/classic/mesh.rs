@@ -2,6 +2,7 @@
 //! relays only member announcements and personal group invitations.
 use super::*;
 mod history;
+mod pending;
 
 struct Host {
     owner: MemberId,
