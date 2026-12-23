@@ -53,6 +53,19 @@ final class ConversationTimedTests: XCTestCase {
         }
     }
 
+    func testUnreadOpeningStartsAtTheEarliestUnopenedTimedOrOrdinaryRow() throws {
+        let pending = try XCTUnwrap(snapshot([row()]).rows.first)
+        let opened = try XCTUnwrap(snapshot([row(deadline: 1_800_000_030)]).rows.first)
+        let other = XauHistory.Message(id: Data(repeating: 3, count: 16), text: "outra", state: .received)
+        let tail = XauHistory.Message(id: Data(repeating: 4, count: 16), text: "última", state: .received)
+        let bookmark = ConversationBookmark()
+        XCTAssertEqual(bookmark.opening(in: [other, pending, tail], unread: 2), 1)
+        XCTAssertEqual(bookmark.opening(in: [other, pending, tail], unread: 3), 0)
+        XCTAssertEqual(bookmark.opening(in: [other, pending, tail], unread: 1), 1)
+        XCTAssertEqual(bookmark.opening(in: [other, opened, tail], unread: 1), 2)
+        XCTAssertNil(bookmark.opening(in: [other, opened, tail], unread: 0))
+    }
+
     func testMetadataScopesByDirectionAndPreservesBlockedDeadlines() throws {
         let values = [row(deadline: 1_800_000_030, sent: true), row(deadline: 1_800_000_020)]
         for blocked in [true, false] {
@@ -165,6 +178,14 @@ final class ConversationTimedTests: XCTestCase {
         }
         XCTAssertEqual(TimedUnit.components(0).unit, .minute)
         XCTAssertEqual(TimedUnit.components(0).count, 5)
+        XCTAssertEqual(TimedUnit.components(Int.max).count, 5)
+        XCTAssertEqual(TimedUnit.components(121).count, 121)
+        XCTAssertEqual(TimedUnit.second.choices(suggestion: 121), Array(1...121))
+        XCTAssertEqual(TimedUnit.minute.choices(suggestion: 121), Array(1...120))
+        XCTAssertEqual(TimedUnit.second.choices(suggestion: Int(Int32.max)).last, Int(Int32.max))
+        XCTAssertEqual(TimedUnit.duration(121), "121 segundos")
+        XCTAssertEqual(TimedUnit.duration(60), "1 minuto")
+        XCTAssertEqual(TimedUnit.duration(300, compact: true), "5min")
         XCTAssertEqual(TimedUnit.components(2_592_000).unit, .month)
     }
 }

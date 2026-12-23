@@ -187,10 +187,45 @@ enum TimedUnit: Int, CaseIterable {
     }
 
     static func components(_ seconds: Int) -> (unit: TimedUnit, count: Int) {
-        for unit in allCases.reversed() where seconds.isMultiple(of: unit.rawValue) {
-            let value = seconds / unit.rawValue
-            if (1...unit.maximum).contains(value) { return (unit, value) }
+        // The peer can suggest exact values outside the normal wheels
+        // (e.g. 121 seconds). Never silently round them to another TTL.
+        guard ConversationTimed.valid(seconds) else { return (.minute, 5) }
+        let unit = allCases.reversed().first { seconds.isMultiple(of: $0.rawValue) } ?? .second
+        return (unit, seconds / unit.rawValue)
+    }
+
+    func choices(suggestion: Int) -> [Int] {
+        let selected = Self.components(suggestion)
+        var choices = Array(1...maximum)
+        if self == selected.unit, selected.count > maximum { choices.append(selected.count) }
+        return choices
+    }
+
+    func label(_ count: Int) -> String {
+        switch self {
+        case .second: return count == 1 ? "segundo" : "segundos"
+        case .minute: return count == 1 ? "minuto" : "minutos"
+        case .hour: return count == 1 ? "hora" : "horas"
+        case .day: return count == 1 ? "dia" : "dias"
+        case .week: return count == 1 ? "semana" : "semanas"
+        case .month: return count == 1 ? "mês" : "meses"
         }
-        return (.minute, 5)
+    }
+
+    private var abbreviation: String {
+        switch self {
+        case .second: return "s"
+        case .minute: return "min"
+        case .hour: return "h"
+        case .day: return "d"
+        case .week: return "sem"
+        case .month: return "mês"
+        }
+    }
+
+    static func duration(_ seconds: Int, compact: Bool = false) -> String {
+        let (unit, count) = components(seconds)
+        if compact && unit != .month { return String(count) + unit.abbreviation }
+        return "\(count) \(unit.label(count))"
     }
 }

@@ -395,6 +395,8 @@ final class PairedConversation: NSObject, ObservableObject {
         canEraseMessage && snapshot?.phase == .active
     }
 
+    var canReadTimed: Bool { erasing == nil }
+
     var canSendTimed: Bool {
         messageEdit == nil && replySession == nil && canSend &&
         content?.timedMessages?.enabled == true && !XauHistory.Message.protectedContent(input.text)
