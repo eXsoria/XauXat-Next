@@ -251,6 +251,10 @@ struct Subscription {
     cached: Option<Inbox>,
 }
 
+enum Disconnect {
+    CancelInvitation,
+    BlockContact,
+}
 struct Client {
     folder: PathBuf,
     key: Zeroizing<[u8; 32]>,
@@ -447,7 +451,7 @@ impl Client {
         let _send = self.send.lock().map_err(|_| REOPEN)?;
         let stage = self.db(|t| {
             let phase = t.phase().map_err(store)?;
-            if matches!(phase, Phase::Cancelled { .. }) {
+            if matches!(phase, Phase::Cancelled { .. } | Phase::Blocked { .. }) {
                 return if confirm.is_none() {
                     Ok(None)
                 } else {
@@ -525,15 +529,23 @@ impl Client {
             }
         })
     }
-    fn cancel(&self) -> Result<()> {
+    fn disconnect(&self, action: Disconnect) -> Result<()> {
         // Never race a pending confirm, SKEY or SEND. The receiver uses
         // the same db lock when it commits a late confirmation.
         let _send = self.send.lock().map_err(|_| REOPEN)?;
         self.db(|t| {
-            match t.phase().map_err(store)? {
-                Phase::Active { .. } => return Err(REJECTED),
-                Phase::Cancelled { .. } => return Ok(()),
-                _ => {}
+            match (&action, t.phase().map_err(store)?) {
+                (Disconnect::BlockContact, Phase::Blocked { .. })
+                | (Disconnect::CancelInvitation, Phase::Cancelled { .. }) => return Ok(()),
+                (Disconnect::BlockContact, Phase::Active { .. })
+                | (
+                    Disconnect::CancelInvitation,
+                    Phase::Inviting { .. }
+                    | Phase::Joining { .. }
+                    | Phase::Consent { .. }
+                    | Phase::Invalidated,
+                ) => {}
+                _ => return Err(REJECTED),
             }
             let creds = Credentials::load(t)?;
             let deletion = Recipient::restore(&creds.recipient)
@@ -543,7 +555,11 @@ impl Client {
                 return Err(INVALID);
             }
             let saved = deletion.export().map_err(|_| INVALID)?;
-            t.cancel_invitation(&saved).map_err(store)?;
+            match action {
+                Disconnect::CancelInvitation => t.cancel_invitation(&saved),
+                Disconnect::BlockContact => t.block_contact(&saved),
+            }
+            .map_err(store)?;
             // A poll may be waiting on SUB. Only lock the cache, never
             // wait for network I/O while committing the cancellation.
             let mut slot = self.inbox.lock().map_err(|_| REOPEN)?;
@@ -556,8 +572,10 @@ impl Client {
     fn revoke(&self) -> Result<()> {
         let _send = self.send.lock().map_err(|_| REOPEN)?;
         let token = self.db(|t| match t.phase().map_err(store)? {
-            Phase::Cancelled { pending: true } => t.credentials().map(Some).map_err(store),
-            Phase::Cancelled { pending: false } => Ok(None),
+            Phase::Cancelled { pending: true } | Phase::Blocked { pending: true, .. } => {
+                t.credentials().map(Some).map_err(store)
+            }
+            Phase::Cancelled { pending: false } | Phase::Blocked { pending: false, .. } => Ok(None),
             _ => Err(REJECTED),
         })?;
         let Some(token) = token else { return Ok(()) };
@@ -584,7 +602,10 @@ impl Client {
             i
         } else {
             let data = self.db(|t| {
-                if matches!(t.phase().map_err(store)?, Phase::Cancelled { .. }) {
+                if matches!(
+                    t.phase().map_err(store)?,
+                    Phase::Cancelled { .. } | Phase::Blocked { .. }
+                ) {
                     return Err(REJECTED);
                 }
                 Credentials::load(t)
@@ -638,11 +659,12 @@ impl Client {
         self.db(|t| {
             let (phase, confirmation_pending, image) = t.snapshot_state().map_err(store)?;
             let revocation_pending = match &phase {
-                Phase::Cancelled { pending } => Some(*pending),
+                Phase::Cancelled { pending } | Phase::Blocked { pending, .. } => Some(*pending),
                 _ => None,
             };
             let (phase, name, link) = match phase {
                 Phase::Active { name } => ("active", name, String::new()),
+                Phase::Blocked { name, .. } => ("blocked", name, String::new()),
                 Phase::Inviting { link } => ("inviting", String::new(), link),
                 Phase::Joining { .. } => ("joining", String::new(), String::new()),
                 Phase::Consent { name, .. } => ("consent", name, String::new()),
@@ -651,7 +673,7 @@ impl Client {
                 }
             };
             let mut rows = vec![];
-            if phase == "active" {
+            if matches!(phase, "active" | "blocked") {
                 for r in t.history().map_err(store)? {
                     let state = match r.state {
                         None => 0,

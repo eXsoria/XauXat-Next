@@ -405,6 +405,27 @@ impl<C: Checkpoint> Ledger<C> {
         outgoing: bool,
         expected: &str,
     ) -> Result<(), Error> {
+        self.erase_body(id, outgoing, expected, false)
+    }
+
+    /// Only for a permanently disconnected contact whose session and
+    /// retry packets have already been discarded. An uncertain attempt
+    /// cannot settle now. Keep its number and outcome, drop only the text.
+    pub fn erase_sent_after_disconnect(
+        &mut self,
+        id: MessageId,
+        expected: &str,
+    ) -> Result<(), Error> {
+        self.erase_body(id, true, expected, true)
+    }
+
+    fn erase_body(
+        &mut self,
+        id: MessageId,
+        outgoing: bool,
+        expected: &str,
+        disconnected: bool,
+    ) -> Result<(), Error> {
         self.update(|s| {
             let mut unsent = None;
             let slot = if outgoing {
@@ -416,6 +437,7 @@ impl<C: Checkpoint> Ledger<C> {
                 let entry = &s.outgoing[i];
                 match entry.state {
                     State::Queued if entry.number == 0 => unsent = Some(i),
+                    State::Sending | State::Uncertain | State::Queued if disconnected => {}
                     State::Accepted | State::Delivered | State::Read | State::Rejected => {}
                     _ => return Err(Error::InvalidTransition),
                 }

@@ -115,10 +115,10 @@ enum ReactionAction {
     Remove,
 }
 
-// Queue identity comes only from the encrypted invitation for this handle.
+// Queue identity comes only from the encrypted record for this handle.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct LocalInvitation {}
+struct LocalQueue {}
 
 #[derive(Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
@@ -152,8 +152,9 @@ impl Profile {
 #[serde(tag = "op", rename_all = "lowercase")]
 enum Operation {
     Invite,
-    Cancel(LocalInvitation),
-    Revoke(LocalInvitation),
+    Cancel(LocalQueue),
+    Block(LocalQueue),
+    Revoke(LocalQueue),
     Join {
         link: String,
         #[serde(flatten)]
@@ -253,7 +254,8 @@ pub unsafe extern "C" fn xau_v3_call(
                         .map_err(store)
                 })?;
             }
-            Operation::Cancel(_) => c.cancel()?,
+            Operation::Cancel(_) => c.disconnect(Disconnect::CancelInvitation)?,
+            Operation::Block(_) => c.disconnect(Disconnect::BlockContact)?,
             Operation::Revoke(_) => c.revoke()?,
             Operation::React {
                 id,
