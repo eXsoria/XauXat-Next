@@ -412,6 +412,7 @@ private struct XauGroupConversation: View {
     @Environment(\.scenePhase) private var scene
     @State private var draft = ""
     @State private var replying: Target?
+    @State private var interruptedReply = false
     @State private var editing: Target?
     @State private var replacement = ""
     @State private var deleting: Target?
@@ -442,7 +443,7 @@ private struct XauGroupConversation: View {
         return .init(account: owner, room: id, session: session, through: visibleID)
     }
     private var canSend: Bool {
-        guard scene == .active, room?.writable == true, groups.selected == id,
+        guard scene == .active, !interruptedReply, room?.writable == true, groups.selected == id,
               groups.owner == profile.slotID, !submitting, !groups.busy else { return false }
         if let editing { return current(editing)?.editable == true && editing.canReplace(with: replacement) }
         if let replying, current(replying)?.replyable != true { return false }
@@ -450,6 +451,7 @@ private struct XauGroupConversation: View {
     }
 
     private var replyContext: String? {
+        if interruptedReply { return "Resposta interrompida. Escolhe outra vez a mensagem ou cancela a resposta." }
         guard let replying else { return nil }
         guard let row = current(replying), row.replyable, let text = row.normalText else {
             return "Mensagem indisponível. Cancela a resposta ou escolhe outra mensagem."
@@ -505,7 +507,7 @@ private struct XauGroupConversation: View {
                                                 },
                                                 unavailable: { unavailable = true },
                                                 original: editing?.row.normalText, cancelEdit: cancelEdit,
-                                                reply: replyContext, cancelReply: { replying = nil },
+                                                reply: replyContext, cancelReply: cancelReply,
                                                 covering: { covered = $0 })
                             .disabled((editing != nil || replying != nil) && submitting)
                             .background(.regularMaterial)
@@ -569,8 +571,8 @@ private struct XauGroupConversation: View {
             }
         }
         .onChange(of: scene) { if $0 != .active { confirmation = nil; clearActions() } }
-        .onChange(of: profile.slotID) { _ in clearActions(); draft = "" }
-        .onChange(of: groups.owner) { _ in clearActions(); draft = "" }
+        .onChange(of: profile.slotID) { _ in clearActions(); cancelReply(); draft = "" }
+        .onChange(of: groups.owner) { _ in clearActions(); cancelReply(); draft = "" }
         .sheet(isPresented: $showingInfo) {
             NavigationView {
                 XauGroupInformation(id: id, groups: groups, directory: directory, profile: profile) {
@@ -749,7 +751,7 @@ private struct XauGroupConversation: View {
                 let target = Target(account: account, room: id, session: session, row: row)
                 if current(target) != nil {
                     XauGroupMessageMenu(row: row, revealed: revealing?.id == row.id,
-                                        canEdit: editing == nil && replying == nil && room?.writable == true,
+                                        canEdit: editing == nil && replying == nil && !interruptedReply && room?.writable == true,
                                         canReply: replyAction(row) != nil,
                                         mayModerate: room?.mayModerateMessages == true) { action in
                         perform(action, on: target)
@@ -769,10 +771,11 @@ private struct XauGroupConversation: View {
         case .unavailable: unavailable = true
         case .reply:
             guard editing == nil, room?.writable == true, row.replyable else { return }
+            interruptedReply = false
             replying = target
             composing = true
         case .edit:
-            guard editing == nil, replying == nil, room?.writable == true, row.editable else { return }
+            guard editing == nil, replying == nil, !interruptedReply, room?.writable == true, row.editable else { return }
             replacement = row.text
             editing = target
             composing = true
@@ -822,11 +825,12 @@ private struct XauGroupConversation: View {
 
     private func hide() { revealedText = nil; revealing = nil }
     private func cancelEdit() { editing = nil; replacement = "" }
+    private func cancelReply() { replying = nil; interruptedReply = false }
     private func cancelShare() { sharing?.cancel(); sharing = nil }
     private func clearActions() {
         cancelShare()
         cancelEdit()
-        replying = nil
+        if replying != nil { interruptedReply = true; replying = nil }
         hide()
         deleting = nil
         moderating = nil
@@ -868,7 +872,7 @@ private struct XauGroupConversation: View {
                 try await groups.post(value, to: id, profile: profile, replyingTo: target)
                 guard owner == profile.slotID, ticket == session else { return }
                 if draft.utf8.elementsEqual(value.utf8) { draft = "" }
-                if target == replying { replying = nil }
+                if target == replying || (target != nil && interruptedReply && draft.isEmpty) { cancelReply() }
             } catch {
                 if owner == profile.slotID, ticket == session { issue = groupFailure(error) }
             }
