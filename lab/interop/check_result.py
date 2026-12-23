@@ -25,6 +25,11 @@ PENDING = {
 # Keep the allowed conclusions independent of the catalogue. A green run
 # does not validate skipped jobs, other clients, or newly added expectations.
 PROOFS = {
+    "XX-02": (51364720971, "397a9bcd893d361b0018ff55e80869af42a2459f",
+              ["simplex-cli-7.0.2", "xauxat-cli-370"],
+              ["A→B texto", "B→A texto", "recibos e retoma sem duplicação após reiniciar ambos",
+               "grupo com dois membros, restrição de escrita e reposição"],
+              {"restart": 158693823465, "group-roles": 158693823465}),
     "REF-01": (50842897720, REFERENCE, ["simplex-cli-7.0.2", "simplex-cli-7.1.10"],
                ["A→B directRcv", "B→A directRcv"], {"direct": 156919465682}),
     "NEXT-01": (51251731801, MIXED, ["next-49513e0", "simplex-cli-7.1.10"], TEXT, {
@@ -84,6 +89,7 @@ def verify(cases, records):
         require(result["failure"] == "none" and result["ab"] == result["ba"] == "received")
         require(("offline" in result) == (key != "REF-01"))
         require(("upgrade" in result) == (key == "UPGRADE-01"))
+        require(("group" in result) == (key == "XX-02"))
 
 
 def check_jobs(fetch):
@@ -96,11 +102,12 @@ def check_jobs(fetch):
         for scenario, ident in jobs.items():
             if key == "REF-01":
                 name = "referencia"
-            elif key == "NEXT-04":
+            elif key in ("NEXT-04", "XX-02"):
                 name = "original-370"
             else:
                 version = versions[1].removeprefix("simplex-cli-")
                 name = f"mixed-invitation ({version}, {scenario})"
+            require(ident in runs[run])
             job = runs[run][ident]
             require(job["head_sha"] == commit and job["name"] == name)
             require(job["run_id"] == run and job["conclusion"] == "success")
