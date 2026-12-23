@@ -5,6 +5,7 @@ use super::*;
 
 const DELETE_WINDOW_MS: u64 = 78 * 60 * 60 * 1000;
 type Key = (MemberId, MessageId);
+type HistoryPage = (Vec<Row>, Option<[u8; 32]>);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Deletion {
@@ -85,6 +86,22 @@ impl Record {
 
     pub fn has_body(&self) -> bool {
         matches!(self.deletion, None | Some(Deletion::Marked { .. }))
+    }
+
+    fn remove_content(&mut self, mode: Deletion) {
+        if !matches!(mode, Deletion::Marked { .. }) {
+            if let Some(local) = &mut self.local {
+                local.current = Zeroizing::new(String::new());
+            }
+            self.previous.clear();
+            self.truncated = false;
+            self.last_edit_ms = None;
+        }
+        self.deletion = Some(mode);
+        self.quote = None;
+        self.audience = None;
+        self.forwarded = false;
+        self.file = None;
     }
 
     pub fn version_bytes(&self) -> usize {
@@ -360,27 +377,13 @@ impl State {
             return Ok(Effect::Ignored);
         }
         let key = row.key();
-        let erase = !matches!(mode, Deletion::Marked { .. });
-        if let Some(local) = &mut row.local {
+        if row.local.is_some() {
             self.outbox.cancel_text(row.id);
-            if erase {
-                local.current = Zeroizing::new(String::new());
-            }
+        } else if row.has_body() && !matches!(mode, Deletion::Marked { .. }) {
+            let expected = Zeroizing::new(body(ledger, key)?.to_owned());
+            ledger.erase_text(row_key(row.author, row.id), false, &expected)?;
         }
-        if erase {
-            if row.local.is_none() && row.has_body() {
-                let expected = Zeroizing::new(body(ledger, key)?.to_owned());
-                ledger.erase_text(row_key(row.author, row.id), false, &expected)?;
-            }
-            row.previous.clear();
-            row.truncated = false;
-            row.last_edit_ms = None;
-        }
-        row.deletion = Some(mode);
-        row.quote = None;
-        row.audience = None;
-        row.forwarded = false;
-        row.file = None;
+        row.remove_content(mode);
         self.forget_reactions(index);
         self.forget_quotes(index);
         self.cancel_reports_for(index);
@@ -393,7 +396,16 @@ impl State {
 impl Thread {
     /// Marked items expose only their deletion state in normal history.
     pub fn history(&mut self) -> Result<Vec<Row>> {
+        self.history_page(false).map(|page| page.0)
+    }
+
+    pub(crate) fn history_page(&mut self, review: bool) -> Result<HistoryPage> {
         self.read(|s, ledger| {
+            let selection = if review {
+                s.history_selection(ledger)?
+            } else {
+                None
+            };
             let mut rows = vec![];
             let mut bodies = ledger.history()?;
             let mut replies = replies::Index::new(&s.session.roster);
@@ -421,7 +433,35 @@ impl Thread {
                 row.can_forward = !classic && forwards.allowed(&row);
                 rows.push(row);
             }
-            Ok(rows)
+            Ok((rows, selection))
+        })
+    }
+
+    /// One local replacement. Keep member sessions, replay keys, support
+    /// messages and immutable positions for reports and delayed packets.
+    #[cfg(feature = "direct")]
+    pub(crate) fn clear_history(&mut self, expected: [u8; 32]) -> Result<()> {
+        self.write(|s, ledger| {
+            if s.history_selection(ledger)? != Some(expected) {
+                return Err(Failure::Stale);
+            }
+            ledger.clear_history(delivery::ClearHistory::Live {
+                archived_incoming: false,
+                archived_outgoing: false,
+            })?;
+            let rows = &mut s.rows;
+            s.deferred.retain(|a| {
+                a.action != Action::Edit || !rows.iter().any(|r| a.target() == Some(r.key()))
+            });
+            s.reactions.rows.clear();
+            s.outbox
+                .0
+                .retain(|e| !matches!(e.kind, outbox::Kind::Reaction(_)));
+            s.read_through = rows.len();
+            for row in rows {
+                row.remove_content(Deletion::Erased);
+            }
+            Ok(())
         })
     }
 

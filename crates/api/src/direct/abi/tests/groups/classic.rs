@@ -148,6 +148,12 @@ fn explicit_classic_owner_invites_by_named_contact_without_converting_the_direct
     deliver(k, h);
     assert_eq!(snapshot(h)["rows"][0]["text"], "privado");
     assert_eq!(status(ga)["rows"].as_array().unwrap().len(), 2);
+    let clear = json!({"op":"group_clear_history","id":room,"expected":status(ga)["clear_token"]});
+    assert_eq!(action(ga, clear), 0);
+    let empty = status(ga);
+    assert_eq!(empty["rows"], json!([]));
+    assert!(empty["classic"] == true && empty["can_post"] == true);
+    assert_eq!(snapshot(h)["rows"][0]["text"], "privado");
     for slot in [ga, gb, h, k] {
         assert_eq!(xau_v3_close(slot), 0);
     }

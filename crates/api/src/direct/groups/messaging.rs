@@ -74,7 +74,11 @@ pub(super) fn snapshot(group: &mut Group, id: &str, tokens: &mut GroupTokens) ->
     let may_delete = view.roster.check_delete(local, local).is_ok() && view.departing.is_none();
     let deliveries = group.post_deliveries().map_err(failure)?;
     let mut rows = Vec::new();
-    for row in group.history().map_err(failure)? {
+    let (history, selection) = group.history_page(true).map_err(failure)?;
+    if let Some(token) = Confirmation::publish(&mut tokens.clear, selection)? {
+        value["clear_token"] = json!(token);
+    }
+    for row in history {
         let outgoing = local == row.author;
         let state = if outgoing {
             deliveries.get(&row.id.0).map(status)
