@@ -28,7 +28,7 @@ const ROUTER: usize = 16048 + 16 + 2;
 type Key = PKey<Private>;
 type Secret = Zeroizing<[u8; 32]>;
 
-pub(super) fn random() -> Result<Correlation> {
+pub(crate) fn random() -> Result<Correlation> {
     let mut bytes = [0; 24];
     rand_bytes(&mut bytes).map_err(|_| Error::Authentication)?;
     Ok(bytes)

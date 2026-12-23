@@ -11,6 +11,7 @@ struct PairedAccess: Sendable {
     let config: Data
     let operatorName: String?
     let destinations: [String]
+    let messagingServerCount: Int
     let fileTransfersEnabled: Bool
     let notifications: XauPushConfiguration?
 
@@ -91,6 +92,7 @@ struct PairedAccess: Sendable {
         let digest = SHA256.hash(data: config).map { String(format: "%02x", $0) }.joined()
         self.operatorName = Self.simplexPresets.contains(digest) ? "SimpleX Chat Ltd" : nil
         self.destinations = destinations.map { "\($0.onion):\($0.port)" }
+        self.messagingServerCount = parsed.routers.count
         self.fileTransfersEnabled = !files.isEmpty
         self.notifications = config.count <= 65_536 - 256 ? notifications : nil
     }
@@ -601,6 +603,12 @@ final class PairedEngine: Sendable {
         let result = try invoke(operation, output: &bytes)
         try contact?.protectCurrent()
         return result
+    }
+
+    func checkMessagingServer() throws {
+        var empty = Data(count: 1)
+        guard try invoke(["op": "smp_check"], output: &empty, memoryOnly: true) == 0
+        else { throw PairedFailure.network }
     }
 
     func perform(_ request: [String: String]) throws -> Int64 {

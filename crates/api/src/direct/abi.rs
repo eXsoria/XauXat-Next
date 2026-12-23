@@ -417,6 +417,8 @@ impl Profile {
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "lowercase")]
 enum Operation {
+    #[serde(rename = "smp_check")]
+    CheckSmp(LocalQueue),
     #[serde(rename = "group_invitations")]
     GroupInvitations(LocalQueue),
     #[serde(rename = "group_decline")]
@@ -562,7 +564,7 @@ pub unsafe extern "C" fn xau_v3_call(
         if c.group_root
             && !matches!(
                 tag.op,
-                "transfer_begin" | "transfer_progress" | "transfer_cancel"
+                "transfer_begin" | "transfer_progress" | "transfer_cancel" | "smp_check"
             )
         {
             if matches!(
@@ -828,6 +830,11 @@ pub unsafe extern "C" fn xau_v3_call(
                 c.live()?;
                 unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), output, bytes.len()) };
                 return Ok(bytes.len() as i64);
+            }
+            Operation::CheckSmp(_) => {
+                let router = &c.ops.first().ok_or(OFFLINE)?.r;
+                c.worker().check_smp(router).map_err(network)?;
+                c.live()?;
             }
             Operation::Flush => return c.transmit(None),
             Operation::Poll => c.poll()?,
