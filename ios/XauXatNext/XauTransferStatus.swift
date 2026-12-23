@@ -4,6 +4,7 @@ import SwiftUI
 struct XauTransferStatus: View {
     @ObservedObject var transfers: XauFileTransfers
     var pending: LocalizedStringKey?
+    var showsCancel = true
 
     var body: some View {
         if let attempt = transfers.progress {
@@ -15,7 +16,7 @@ struct XauTransferStatus: View {
                     Text(verbatim: label(attempt))
                         .font(.subheadline)
                     Spacer()
-                    if attempt.canCancel {
+                    if showsCancel && attempt.canCancel {
                         Button("Cancelar", role: .destructive) { transfers.cancel(attempt.id) }
                             .font(.subheadline.weight(.medium))
                             .accessibilityIdentifier("attachment.cancelTransfer")

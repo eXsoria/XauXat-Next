@@ -456,11 +456,14 @@ struct XauXatConversationView: View {
             guard chat.canAttach else { throw PairedFailure.full }
             try await chat.upload(file, caption: "", for: route, in: bookmark, replyingTo: reply)
         } : nil
-        let pick: ((XauPickedAttachment) -> Void)? = chat.canAttach ? { file in
+        let pick: (([XauPickedAttachment]) -> Void)? = chat.canAttach ? { files in
             guard presented, live?.phase == .active, chat.bookmark === bookmark, chat.canAttach,
-                  fileSheet == nil, !details, !searching, chat.replySession == reply else { return }
+                  fileSheet == nil, !details, !searching, chat.replySession == reply,
+                  reply == nil || files.count == 1, let first = files.first,
+                  XauAttachmentBatch.accepts(files) else { return }
             dismissKeyboard()
-            fileSheet = XauAttachmentSelection(route: route, bookmark: bookmark, action: .send(file), reply: reply)
+            let action: XauAttachmentSelection.Action = files.count == 1 ? .send(first) : .batch(files)
+            fileSheet = XauAttachmentSelection(route: route, bookmark: bookmark, action: action, reply: reply)
         } : nil
         let draft = Binding<String>(get: {
             guard live != nil, chat.messageEdit?.session == session else { return "" }
