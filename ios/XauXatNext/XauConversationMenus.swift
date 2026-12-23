@@ -238,7 +238,8 @@ struct XauConversationDetails: View {
             .disabled(alias.saving || chat.busy)
             .accessibilityIdentifier("people.preferences")
             row("Enviar confirmações", "checkmark.message")
-            row("Tema da conversa", "photo")
+            XauConversationThemeButton(chat: chat, bookmark: bookmark) { aliasFocused = false }
+                .disabled(alias.saving)
         }
         Section {
             Button { lockRequest = chat.lockRequest() } label: {
