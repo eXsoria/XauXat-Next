@@ -18,6 +18,19 @@ const TAG: &[u8] = b"XF1";
 pub(super) const MAX_BYTES: usize = 4 * 1024 * 1024;
 const MAX_FRAMES: usize = 1026; // initial, up to 1024 parts and cancellation
 const FILE_LIMIT: u64 = 8 * 1024 * 1024;
+const DOCUMENT_LIMIT: u64 = 64 * 1024 * 1024;
+#[cfg(feature = "direct")]
+const _: () = assert!(DOCUMENT_LIMIT == xauxat_transport::xftp::file::stream::LIMIT as u64);
+
+fn supported_size(offer: &Offer) -> bool {
+    offer.size <= FILE_LIMIT
+        || (offer.size <= DOCUMENT_LIMIT
+            && offer.kind() == "file"
+            && !offer.unsupported()
+            && offer.single().is_none()
+            && offer.code_lock().is_none()
+            && !super::replies::protected(&offer.caption))
+}
 
 #[derive(serde::Serialize)]
 pub struct Attachment {
@@ -229,7 +242,7 @@ impl Table {
             let body = frame(&mut d, crate::compressed::MAX_MESSAGE)?;
             let transfer = Transfer::restore(&body).map_err(|_| Failure::Invalid)?;
             let id = transfer.offer().id;
-            if n == 0 || transfer.offer().size > FILE_LIMIT || *key == [0; 32] {
+            if n == 0 || !supported_size(transfer.offer()) || *key == [0; 32] {
                 return Err(Failure::Invalid);
             }
             let mut entry = Entry {
@@ -261,6 +274,9 @@ impl Table {
 
 impl StateData {
     fn can_upload(&self, offer: &Offer) -> Result<()> {
+        if !supported_size(offer) {
+            return Err(Failure::Full);
+        }
         if offer.kind() == "voice"
             && !self
                 .peer
@@ -322,7 +338,7 @@ impl StateData {
         };
         let offer = transfer.offer();
         let id = offer.id;
-        if offer.size > FILE_LIMIT
+        if !supported_size(offer)
             || self.cleared.received(id)
             || self.groups.claimed(id)
             || self.seen.contains(&unsupported_duration(id))
@@ -379,7 +395,7 @@ impl Thread {
         directory: &[KnownRouter<'_>],
         cache: impl FnOnce(&[u8; 32]) -> Result<()>,
     ) -> Result<MessageId> {
-        self.enqueue_file_reply(offer, None, description, directory, cache)
+        self.enqueue_file_reply(offer, None, description, directory, None, cache)
     }
 
     pub(crate) fn enqueue_file_reply(
@@ -388,9 +404,10 @@ impl Thread {
         reply: Option<&QuotedText>,
         description: &Description,
         directory: &[KnownRouter<'_>],
+        staged: Option<Zeroizing<[u8; 32]>>,
         cache: impl FnOnce(&[u8; 32]) -> Result<()>,
     ) -> Result<MessageId> {
-        if offer.size > FILE_LIMIT {
+        if !supported_size(offer) || (offer.size > FILE_LIMIT) != staged.is_some() {
             return Err(Failure::Full);
         }
         let initial = offer.invitation().map_err(|_| Failure::Invalid)?;
@@ -399,6 +416,12 @@ impl Thread {
             .map_err(|_| Failure::Invalid)?;
         let transfer = Transfer::open(initial.plaintext()).map_err(|_| Failure::Invalid)?;
         let mut entry = Entry::new(transfer, Zeroizing::new(initial.plaintext().to_vec()))?;
+        if let Some(key) = staged {
+            if *key == [0; 32] {
+                return Err(Failure::Invalid);
+            }
+            entry.key = key;
+        }
         for p in parts {
             entry.append(Zeroizing::new(p.plaintext().to_vec()))?;
         }
@@ -521,6 +544,33 @@ impl Thread {
                 return Err(Failure::Full);
             }
             Ok(())
+        })
+    }
+
+    // Streaming is only available to large ordinary documents belonging
+    // to the active chat. Recheck the same key before publishing a cache
+    // and after the platform has finished writing its private temporary file.
+    pub(crate) fn document(&mut self, sent: bool, id: MessageId) -> Result<LocalFile> {
+        self.transaction(false, |stored, _| {
+            if stored.confirmation.is_some() {
+                return Err(Failure::Rejected);
+            }
+            let active = stored.active()?;
+            if active.cleared.chat_deleted
+                || active.marked(sent, id)
+                || !active
+                    .attachments
+                    .quotable(sent, id)
+                    .is_some_and(|o| o.size > FILE_LIMIT && supported_size(o))
+            {
+                return Err(Failure::Rejected);
+            }
+            active
+                .attachments
+                .live
+                .get(&(sent, id.0))
+                .map(Entry::file)
+                .ok_or(Failure::Stale)
         })
     }
 

@@ -37,7 +37,7 @@ fn batch(elements: &[Vec<u8>]) -> Vec<u8> {
 #[test]
 fn classic_group_370_history_keeps_author_and_order_across_restart() {
     let dir = Folder::new();
-    let (mut owner, mut group, ticket) = Host::join(&dir, 20, 2, "Bia");
+    let (mut owner, mut group, ticket) = Peer::join(&dir, 20, 2, "Bia");
     let from = STANDARD.encode([17; 12]);
     let alice = MemberId(from.as_bytes().try_into().unwrap());
     let mut announced = info(17, "Alice");
@@ -48,7 +48,7 @@ fn classic_group_370_history_keeps_author_and_order_across_restart() {
         json!({"memberInfo":announced}),
     );
     assert!(group.needs_queue().unwrap());
-    let host = owner.owner;
+    let host = owner.id;
     let original = relayed(from.as_bytes(), &text(51, "da Alice"));
     let old = relayed(&[8; 12], &text(51, "do anfitrião"));
     let mut broken = batch(&[original.clone(), old.clone()]);

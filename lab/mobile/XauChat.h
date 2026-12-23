@@ -65,6 +65,14 @@ int64_t xau_v3_close(int64_t handle);
 int64_t xau_v3_call(int64_t handle, const uint8_t *input, size_t input_len,
                     uint8_t *output, size_t capacity);
 
+/* Large private documents only. The callback runs synchronously. Read into
+ * bytes for attach_document or write from bytes for document. Return the
+ * byte count, zero at EOF or -1 on failure. Never retain pointers or reenter
+ * the engine. Discard the private temporary output unless the result is 0. */
+typedef int64_t (*xau_document_io)(void *context, uint8_t *bytes, size_t count);
+int64_t xau_v3_document(int64_t handle, const uint8_t *input, size_t input_len,
+                        void *context, xau_document_io io);
+
 #ifdef __cplusplus
 }
 #endif
