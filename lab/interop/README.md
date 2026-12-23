@@ -22,6 +22,18 @@ Após reabrir cada perfil, o transporte envia `DEL` ao respetivo servidor atrav�
 
 A dependência de desenvolvimento ativa `onion-lab` nos ensaios. A compilação normal da app com `direct` mantém o tratamento genérico das recusas. O verificador não guarda nem apresenta o texto enviado pelo servidor.
 
+### Primeiro convite por uma conversa direta
+
+Depois das provas anteriores, o [lançador](next_onion.py) usa os mesmos dois contactos que se emparelharam pela ABI e já trocaram duas mensagens diretas e os respetivos recibos. Os dois clientes fecham os ficheiros antes de cada passo do [exemplo Rust](../../crates/api/examples/group_onion/paired.rs). Uma entrada anónima transmite apenas a fase, a chave efémera e o âmbito local de cada perfil de teste. Os caminhos são fixos dentro do diretório temporário. Os pacotes, o convite e a lista de membros nunca passam por essa entrada.
+
+1. `reserved` exige a criação de um grupo com o proprietário como único membro e uma fila SMP nova. O primeiro convite fica no contacto direto. Reabrir ambos os ficheiros e verificar o mesmo evento e pacote em espera.
+2. Enviar pela ABI, impedindo a gravação local do OK através de uma pasta temporária no caminho de escrita. Com o remetente desligado, exigir que o destinatário já consiga receber o convite e enviar o recibo. Voltar a abrir o remetente e repetir o envio antes de consultar esse recibo. Enviar depois uma terceira mensagem direta. A receção tem de avançar para o texto e emitir exatamente mais um recibo.
+3. `delivered` exige o recibo da referência do convite, um único pedido por decidir, o grupo ainda sem adesão ativa e nenhum ficheiro de grupo no destinatário. Conferir os nomes e as três mensagens diretas. A identidade do proprietário no segundo cliente vem do evento autenticado.
+4. `approved` exige consentimento explícito, reabertura e uma segunda fila SMP nova. Reabrir com a referência guardada, ainda sem poder publicar. `admitted` exige a troca de `x.grp.acpt` e `x.ok` pelo Tor, a confirmação das duas identidades e os papéis de proprietário e membro. Nenhum membro é adicionado pelo cenário de teste.
+5. `messaged` exige a publicação de um perfil próprio do grupo, um texto em cada direção e a reabertura dos dois clientes. Verificar os autores, os identificadores, os instantes do broker nas mensagens recebidas, a aceitação SMP dos envios e as filas vazias. O histórico do grupo contém dois textos e o direto conserva apenas os três anteriores. O recibo de entrega verificado no passo 3 é o da conversa direta.
+
+A execução exige os marcadores pela ordem prevista e rejeita saídas adicionais. Os [testes do lançador](test_next_onion.py) simulam o controlo das etapas sem iniciar a rede. Só o trabalho Linux do workflow exercita os servidores e clientes Tor em loopback.
+
 ### Execução
 
 Para repetir no Ubuntu 24.04 com as dependências do workflow, executar na raiz do repositório, como utilizador comum com acesso a `sudo`.
@@ -32,7 +44,7 @@ cargo +1.100.1 build --locked --offline -p xauxat-api --features direct --lib --
 bash lab/interop/next_smp.sh target/debug/libxauxat_api.so --onion target/debug/examples/group_onion
 ```
 
-O argumento final é opcional. Se for omitido, o comando executa apenas as provas diretas, incluindo o cancelamento de convites. A execução de grupos recebe uma lista sintética de membros já admitidos e passa os convites opacos entre perfis em memória. A negociação entre 370 e Next, o transporte dos próprios convites e das decisões de remoção e a app iOS ficam fora deste ensaio. A saída encerra os processos e remove o diretório efémero. Nenhum operador público participa.
+O argumento final é opcional. Se for omitido, o comando executa apenas as provas diretas, incluindo o cancelamento de convites. Com o exemplo, as provas de três clientes e de remoção mantêm as listas iniciais e as ofertas em memória. A prova de dois contactos transporta o convite pela conversa direta. Ficam fora deste ensaio as adesões entre 370 e Next, o transporte das decisões de remoção e a app iOS. A saída encerra os processos e remove o diretório efémero. Nenhum operador público participa.
 
 ## Clientes 7.0.2 e 7.1.10 com Next e retoma offline
 

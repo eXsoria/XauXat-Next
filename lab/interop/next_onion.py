@@ -199,6 +199,10 @@ def exercise_group(root, executable):
     )
     run = subprocess.run([executable], cwd=root, stdin=subprocess.DEVNULL,
                          stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=330)
+    check_markers(run, steps)
+
+
+def check_markers(run, steps):
     lines = run.stdout.splitlines()
     for i, (marker, description) in enumerate(steps):
         if lines[i:i + 1] != [marker]:
@@ -207,6 +211,99 @@ def exercise_group(root, executable):
         print("OK group", description)
     if run.returncode or len(lines) != len(steps):
         raise RuntimeError
+
+
+SENTINEL = "Depois do convite"
+
+
+def paired_step(root, executable, devices, phase, steps):
+    # Only the two disposable profiles created by this run. No CLI inputs,
+    # credentials in arguments, environment variables or temporary key files.
+    require_isolated()
+    if len(devices) != 2 or phase not in (b"I", b"J"):
+        raise RuntimeError
+    inputs = []
+    for i, device in enumerate(devices):
+        path, key, scope, _ = device.args
+        if (device.handle is not None or path != str(root / f"device{i}").encode()
+                or len(key) != 32 or len(scope) != 48):
+            raise RuntimeError
+        inputs.extend((key, scope))
+    run = subprocess.run([executable], cwd=root, input=phase + b"".join(inputs),
+                         stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=170)
+    check_markers(run, steps)
+
+
+def paired_exchange(root, a, b):
+    # The invitation was already sealed and both senders secured in the
+    # preceding exchange. Fail the local publication after the destination
+    # OK. Require B to receive the invitation before allowing A's retry.
+    require_isolated()
+    a.open()
+    blocked = root / "device0" / "pending"
+    blocked.mkdir()
+    try:
+        a.call("flush", expect=-5)
+    finally:
+        blocked.rmdir()
+        a.close()
+    b.open()
+    for _ in range(6):
+        b.call("poll")
+        if b.call("flush") == 1:
+            break
+    else:
+        raise RuntimeError
+    assert b.call("flush") == 0
+    b.close()
+    print("OK group direct receipt sent before retry")
+
+    # A has not polled its receipt. A second flush must resend the same
+    # queued frame. The next text forces the receiver past that duplicate.
+    a.open()
+    assert a.call("flush") == 1
+    assert a.call("flush") == 0
+    a.call("enqueue", text=SENTINEL)
+    assert a.call("flush") == 1
+    a.close()
+    b.open()
+    for _ in range(8):
+        b.call("poll")
+        rows = b.rows()
+        if len(rows) == 3 and rows[-1] == (SENTINEL, 0):
+            break
+    else:
+        raise RuntimeError
+    b.close()
+    b.open()
+    # Exactly one further receipt, for the later text only.
+    assert b.call("flush") == 1
+    assert b.call("flush") == 0
+    b.close()
+    a.open()
+    for _ in range(8):
+        a.call("poll")
+        rows = a.rows()
+        if len(rows) == 3 and rows[-1] == (SENTINEL, 6):
+            break
+    else:
+        raise RuntimeError
+    assert a.call("flush") == 0
+    a.close()
+    print("OK group direct retry followed by one acknowledged text")
+
+
+def exercise_paired(root, executable, devices):
+    paired_step(root, executable, devices, b"I", (
+        (b"reserved", "invitation recovered on the original direct outbox"),
+    ))
+    paired_exchange(root, *devices)
+    paired_step(root, executable, devices, b"J", (
+        (b"delivered", "one invitation and its exact direct receipt before consent"),
+        (b"approved", "explicit approval and hybrid request recovered after restart"),
+        (b"admitted", "two verified members and roles without a seeded roster"),
+        (b"messaged", "profile, authors, two texts, queue acceptances and separate histories"),
+    ))
 
 
 def wait_for_bootstrap(nodes, participants, deadline):
@@ -319,6 +416,7 @@ def network(root, library, run_reference, *, group, relay_count):
                 device.close()
             assert [c.server_address for c in clients] == [("127.0.0.1", p) for p in (19052, 19053, 19054)]
             exercise_group(root, group)
+            exercise_paired(root, group, devices)
         for node in nodes:
             node.check()
         print("OK isolated Next / Tor / SMP exchange")
