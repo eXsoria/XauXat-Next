@@ -12,6 +12,7 @@ struct XauXatConversationView: View {
     @FocusState private var finding: Bool
     @State private var searching = false
     @State private var details = false
+    @State private var messageInfo: MessageSelection?
     @State private var unavailable = false
     @State private var presented = false
     @State private var query = ""
@@ -29,7 +30,7 @@ struct XauXatConversationView: View {
     }
 
     private var reading: Bool {
-        presented && !searching && !details && !unavailable && live != nil
+        presented && !searching && !details && messageInfo == nil && !unavailable && live != nil
     }
 
     var body: some View {
@@ -50,27 +51,11 @@ struct XauXatConversationView: View {
                         }
                         .font(.footnote).padding(10).background(.regularMaterial)
                     }
-                    // Keep the original ScrollView alive underneath search so
-                    // iOS preserves even an offset inside a long message. Never
-                    // cache a snapshot or a message ID outside the live branch.
-                    ZStack {
-                        ConversationTimeline(rows: snapshot.rows, query: "", composing: composing,
-                                             covered: !query.isEmpty, dismissKeyboard: dismissKeyboard,
-                                             tail: reading ? chat.unreadTail : nil, unavailable: notImplemented)
-                            .onPreferenceChange(VisibleReadTail.self) { tail in
-                                guard reading, let tail else { return }
-                                chat.markVisible(tail)
-                            }
-                            .opacity(query.isEmpty ? 1 : 0)
-                            .allowsHitTesting(query.isEmpty)
-                            .accessibilityHidden(!query.isEmpty)
-                        if !query.isEmpty {
-                            ConversationTimeline(rows: snapshot.rows, query: query, composing: composing,
-                                                 covered: false, dismissKeyboard: dismissKeyboard,
-                                                 unavailable: notImplemented)
-                        }
-                    }
-                    .id(ObjectIdentifier(chat))
+                    ConversationHistory(chat: chat, bookmark: chat.bookmark, rows: snapshot.rows, query: query,
+                                        composing: composing, reading: reading, dismissKeyboard: dismissKeyboard,
+                                        closeSearch: clearSearch, unavailable: notImplemented)
+                        .id(ObjectIdentifier(chat.bookmark))
+                        .environment(\.messageActions, messageActions(for: chat.bookmark))
                     composer
                 }
                 .background(ConversationWallpaper(scheme: scheme))
@@ -81,6 +66,9 @@ struct XauXatConversationView: View {
                 }
                 .sheet(isPresented: $details) {
                     XauConversationDetails(chat: chat, search: startSearch)
+                }
+                .sheet(item: $messageInfo) { selection in
+                    XauMessageInfo(chat: chat, selection: selection)
                 }
                 .xauUnavailable($unavailable)
             } else {
@@ -185,6 +173,7 @@ struct XauXatConversationView: View {
 
     private func clearPresentation() {
         details = false
+        messageInfo = nil
         unavailable = false
         clearSearch()
     }
@@ -220,19 +209,76 @@ struct XauXatConversationView: View {
         .background(.regularMaterial)
     }
 
-    private var composer: some View {
-        let draft = Binding<String>(get: { chat.draft }, set: { value in
-            guard live != nil else { return }
-            chat.draft = value
-        })
-        return XauConversationComposer(draft: draft, focus: $composing, canSend: chat.canSend,
-                                       submit: submit, unavailable: notImplemented)
+    private func messageActions(for bookmark: ConversationBookmark) -> MessageActionSet {
+        let canSelect = chat.canSelectMessage
+        func react(_ change: ConversationReactions.Change) {
+            Task { @MainActor in
+                guard presented, live != nil, !details, messageInfo == nil, !unavailable else { return }
+                await chat.react(change, in: bookmark)
+            }
+        }
+        return MessageActionSet(
+            reply: canSelect ? replyTo : nil,
+            edit: canSelect ? editMessage : nil, information: showInformation,
+            react: canSelect ? react : nil,
+            reactionContact: {
+                XauReactionContact(chat: chat, bookmark: bookmark) {
+                    guard presented, live != nil, chat.bookmark === bookmark, messageInfo == nil else { return }
+                    dismissKeyboard()
+                    details = true
+                }
+            }
+        )
     }
 
-    private func submit() {
-        guard live != nil, chat.canSend else { return }
+    private func replyTo(_ id: XauHistory.Message.RowID) {
+        guard presented, live != nil, chat.beginReply(id) else { return }
         if searching { clearSearch() }
-        chat.enqueue()
+        composing = true
+    }
+
+    private func editMessage(_ id: XauHistory.Message.RowID) {
+        guard presented, live != nil, chat.beginEditing(id) else { return }
+        if searching { clearSearch() }
+        composing = true
+    }
+
+    private func showInformation(_ id: XauHistory.Message.RowID) {
+        guard presented, live?.rows.contains(where: { $0.rowID == id }) == true else { return }
+        dismissKeyboard()
+        messageInfo = MessageSelection(conversation: chat.subscriptionID, row: id)
+    }
+
+    private var composer: some View {
+        let session = chat.messageEdit?.session
+        let reply = chat.replySession
+        let draft = Binding<String>(get: {
+            guard live != nil, chat.messageEdit?.session == session else { return "" }
+            return chat.messageEdit?.text ?? chat.draft
+        }, set: { value in
+            // Delayed input from a dismissed editor must never become a new message.
+            guard live != nil, chat.messageEdit?.session == session else { return }
+            if let session { chat.updateEdit(value, session: session) }
+            else { chat.draft = value }
+        })
+        return XauConversationComposer(draft: draft, focus: $composing, canSend: chat.canSend,
+                                       submit: { submit(session: session, reply: reply) }, unavailable: notImplemented,
+                                       original: chat.messageEdit?.original,
+                                       cancelEdit: { if let session { chat.cancelEdit(session: session) } },
+                                       reply: chat.replyPreview,
+                                       cancelReply: { if let reply { chat.cancelReply(session: reply) } })
+            // Replace the editor as well as its binding. Undo and marked
+            // text must not cross from an edit to the restored draft.
+            .id(session)
+            .disabled(chat.messageEdit?.saving == true || chat.savingReply)
+    }
+
+    private func submit(session: UUID?, reply: UUID?) {
+        guard live != nil, chat.messageEdit?.session == session,
+              chat.replySession == reply, chat.canSend else { return }
+        if searching { clearSearch() }
+        if let session { chat.saveEdit(session: session) }
+        else { chat.enqueue(reply: reply) }
     }
 }
 
@@ -243,6 +289,59 @@ private struct VisibleReadTail: PreferenceKey {
     }
 }
 
+private struct ConversationHistory: View {
+    @ObservedObject var chat: PairedConversation
+    let bookmark: ConversationBookmark
+    let rows: [XauHistory.Message]
+    let query: String
+    let composing: Bool
+    let reading: Bool
+    let dismissKeyboard: () -> Void
+    let closeSearch: () -> Void
+    let unavailable: () -> Void
+    @State private var navigation = UUID()
+
+    var body: some View {
+        // Cancelling search keeps the original scroll view, including the
+        // offset inside a long bubble. Only an explicit result tap reopens it.
+        ZStack {
+            ConversationTimeline(rows: rows, query: "", composing: composing,
+                                 covered: !query.isEmpty, dismissKeyboard: dismissKeyboard,
+                                 tail: reading ? chat.unreadTail : nil, bookmark: bookmark,
+                                 unread: chat.unreadCount, openQuote: openQuote, unavailable: unavailable)
+                .id(navigation)
+                .onPreferenceChange(VisibleReadTail.self) { tail in
+                    guard reading, let tail else { return }
+                    chat.markVisible(tail)
+                }
+                .opacity(query.isEmpty ? 1 : 0)
+                .allowsHitTesting(query.isEmpty)
+                .accessibilityHidden(!query.isEmpty)
+            if !query.isEmpty {
+                ConversationTimeline(rows: rows, query: query, composing: composing,
+                                     covered: false, dismissKeyboard: dismissKeyboard,
+                                     openResult: openResult, openQuote: openQuote, unavailable: unavailable)
+            }
+        }
+    }
+
+    private func openResult(_ id: XauHistory.Message.RowID) {
+        guard chat.bookmark === bookmark, chat.stage == .ready,
+              let snapshot = chat.snapshot, snapshot.phase == .active,
+              bookmark.openResult(id, in: snapshot.rows, query: query) else { return }
+        navigation = UUID()
+        closeSearch()
+    }
+
+    private func openQuote(_ source: XauHistory.Message.RowID, _ target: XauHistory.Message.RowID) {
+        guard chat.bookmark === bookmark, chat.stage == .ready,
+              let snapshot = chat.snapshot, snapshot.phase == .active,
+              bookmark.openQuote(from: source, target: target, in: snapshot.rows) else { return }
+        navigation = UUID()
+        closeSearch()
+    }
+}
+
 private struct ConversationTimeline: View {
     let tail: ConversationReadMarker.Tail?
     let matches: [XauHistory.Message]
@@ -250,23 +349,37 @@ private struct ConversationTimeline: View {
     let composing: Bool
     let covered: Bool
     let dismissKeyboard: () -> Void
+    let bookmark: ConversationBookmark?
+    let unread: Int
+    let openResult: ((XauHistory.Message.RowID) -> Void)?
+    let openQuote: (XauHistory.Message.RowID, XauHistory.Message.RowID) -> Void
     let unavailable: () -> Void
     @Namespace private var viewport
     @State private var window: ConversationWindow
+    @State private var opening: XauHistory.Message.RowID?
     @State private var restoreTop: XauHistory.Message.RowID?
 
     init(rows: [XauHistory.Message], query: String, composing: Bool, covered: Bool,
          dismissKeyboard: @escaping () -> Void, tail: ConversationReadMarker.Tail? = nil,
+         bookmark: ConversationBookmark? = nil, unread: Int = 0,
+         openResult: ((XauHistory.Message.RowID) -> Void)? = nil,
+         openQuote: @escaping (XauHistory.Message.RowID, XauHistory.Message.RowID) -> Void,
          unavailable: @escaping () -> Void) {
         self.tail = tail
-        let matches = ConversationWindow.matches(rows, query: query, text: \.text)
+        let matches = ConversationWindow.matches(rows, query: query)
         self.matches = matches
         self.query = query
         self.composing = composing
         self.covered = covered
         self.dismissKeyboard = dismissKeyboard
+        self.bookmark = bookmark
+        self.unread = unread
+        self.openResult = openResult
+        self.openQuote = openQuote
         self.unavailable = unavailable
-        _window = State(initialValue: ConversationWindow(count: matches.count))
+        let index = bookmark?.opening(in: matches, unread: unread)
+        _opening = State(initialValue: index.map { matches[$0].rowID })
+        _window = State(initialValue: ConversationWindow(count: matches.count, openingAt: index))
     }
 
     var body: some View {
@@ -290,15 +403,16 @@ private struct ConversationTimeline: View {
                                 .background(.thinMaterial, in: Capsule())
                         }
                         ForEach(visible, id: \.rowID) { message in
-                            bubble(message)
+                            row(message, height: area.size.height)
                         }
                         // Use the laid-out end of the last row, not the
                         // auto-scroll flag or the search result list.
                         Color.clear.frame(height: 1).id("end")
                             .background(GeometryReader { marker in
                                 let end = marker.frame(in: .named(viewport)).maxY
-                                Color.clear.preference(key: VisibleReadTail.self,
-                                                       value: tail?.visible(end: end, height: area.size.height))
+                                Color.clear
+                                    .preference(key: VisibleReadTail.self, value: tail?.visible(end: end, height: area.size.height))
+                                    .preference(key: Position.self, value: ConversationViewport(end: end, height: area.size.height))
                             })
                     }
                     .padding(.horizontal, 16)
@@ -306,14 +420,20 @@ private struct ConversationTimeline: View {
                     .frame(maxWidth: .infinity, minHeight: area.size.height, alignment: .bottom)
                     .contentShape(Rectangle())
                     .onTapGesture(perform: dismissKeyboard)
-                    .background(GeometryReader { content in
-                        let end = content.frame(in: .named(viewport)).maxY
-                        Color.clear.preference(key: AtEnd.self, value: end <= area.size.height + 16)
-                    })
                 }
                 .coordinateSpace(name: viewport)
-                .onPreferenceChange(AtEnd.self) { atEnd in window.setAtEnd(atEnd, covered: covered) }
-                .onAppear { reader.scrollTo("end", anchor: .bottom) }
+                .onPreferenceChange(Position.self) { position in
+                    window.setAtEnd(position.atEnd, covered: covered)
+                    bookmark?.record(position.first, atEnd: position.atEnd, covered: covered)
+                }
+                .onAppear {
+                    if let opening, matches.contains(where: { $0.rowID == opening }) {
+                        reader.scrollTo(opening, anchor: .top)
+                        self.opening = nil
+                    } else if window.followsTail(covered: covered) {
+                        reader.scrollTo("end", anchor: .bottom)
+                    }
+                }
                 .onChange(of: covered) { hidden in
                     if window.followsTail(covered: hidden) { reader.scrollTo("end", anchor: .bottom) }
                 }
@@ -333,6 +453,9 @@ private struct ConversationTimeline: View {
                 .onChange(of: matches.last?.rowID) { _ in
                     if window.followsTail(covered: covered) { reader.scrollTo("end", anchor: .bottom) }
                 }
+                .onChange(of: matches.last?.reactions) { _ in
+                    if window.followsTail(covered: covered) { reader.scrollTo("end", anchor: .bottom) }
+                }
                 .onChange(of: area.size.height) { _ in
                     if composing && window.followsTail(covered: covered) { reader.scrollTo("end", anchor: .bottom) }
                 }
@@ -345,8 +468,18 @@ private struct ConversationTimeline: View {
                         } label: {
                             Image(systemName: "arrow.down")
                                 .frame(width: 44, height: 44).background(.regularMaterial, in: Circle())
+                                .overlay(alignment: .topTrailing) {
+                                    if unread > 0 {
+                                        Text(verbatim: String(unread))
+                                            .font(.caption2.weight(.semibold))
+                                            .foregroundColor(.white)
+                                            .padding(.horizontal, 5).frame(minWidth: 18, minHeight: 18)
+                                            .background(Color.accentColor, in: Capsule())
+                                    }
+                                }
                         }
                         .accessibilityLabel("Ir para a última mensagem")
+                        .accessibilityValue(unread > 0 ? "\(unread) por ler" : "")
                         .accessibilityIdentifier("message.latest")
                         .padding(12)
                     }
@@ -355,20 +488,66 @@ private struct ConversationTimeline: View {
         }
     }
 
-    private struct AtEnd: PreferenceKey {
-        static let defaultValue = true
-        static func reduce(value: inout Bool, nextValue: () -> Bool) { value = nextValue() }
+    private struct Position: PreferenceKey {
+        static let defaultValue = ConversationViewport()
+        static func reduce(value: inout ConversationViewport, nextValue: () -> ConversationViewport) {
+            value.combine(nextValue())
+        }
+    }
+
+    @ViewBuilder private func row(_ message: XauHistory.Message, height: CGFloat) -> some View {
+        if openResult != nil {
+            bubble(message)
+        } else {
+            bubble(message)
+                .background(GeometryReader { proxy in
+                    let frame = proxy.frame(in: .named(viewport))
+                    Color.clear.preference(key: Position.self, value: ConversationViewport(
+                        row: message.rowID, minY: frame.minY, maxY: frame.maxY, height: height))
+                })
+        }
     }
 
     private func bubble(_ message: XauHistory.Message) -> some View {
-        VStack(alignment: .trailing, spacing: 3) {
-            Text(verbatim: message.text).fixedSize(horizontal: false, vertical: true)
-            if message.state != .received {
-                Text(verbatim: message.status).font(.caption2).foregroundColor(.secondary)
+        let id = message.rowID
+        return VStack(alignment: .leading, spacing: 5) {
+            if let quote = message.quote {
+                XauQuotedText(quote: quote, open: { openQuote(id, $0) })
+            }
+            if let openResult {
+                messageText(message)
+                    .contentShape(Rectangle())
+                    .onTapGesture { openResult(id) }
+                    .accessibilityAddTraits(.isButton)
+                    .accessibilityHint("Abrir mensagem na conversa")
+                    .accessibilityAction { openResult(id) }
+            } else {
+                messageText(message)
             }
         }
-        .modifier(ChatBubbleStyle(outgoing: message.state != .received, unavailable: unavailable))
-        .accessibilityIdentifier("message.bubble")
+        .modifier(ChatBubbleStyle(outgoing: id.outgoing, unavailable: unavailable, rowID: id,
+                                  editable: message.canEdit(), replyable: message.canReply,
+                                  selection: ConversationReactions.Selection(message)))
+    }
+
+    private func messageText(_ message: XauHistory.Message) -> some View {
+        VStack(alignment: .trailing, spacing: 3) {
+            Text(verbatim: message.displayText).fixedSize(horizontal: false, vertical: true)
+            if message.edited || message.createdAt != nil || message.state != .received {
+                HStack(spacing: 4) {
+                    if message.edited {
+                        Image(systemName: "pencil").accessibilityLabel("Editada")
+                    }
+                    if let created = message.createdAt {
+                        Text(created, style: .time).monospacedDigit()
+                    }
+                    if message.state != .received {
+                        Text(verbatim: message.status)
+                    }
+                }
+                .font(.caption2).foregroundColor(.secondary)
+            }
+        }
     }
 }
 
@@ -403,27 +582,59 @@ struct ConversationWallpaper: View {
 
 struct ChatBubbleStyle: ViewModifier {
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.messageActions) private var actions
     let outgoing: Bool
     let unavailable: () -> Void
+    var rowID: XauHistory.Message.RowID?
+    var editable = false
+    var replyable = false
+    var selection: ConversationReactions.Selection?
+
+    private var replyAction: (() -> Void)? {
+        guard replyable, let rowID, let reply = actions?.reply else { return nil }
+        return { reply(rowID) }
+    }
+
+    private var editAction: (() -> Void)? {
+        guard editable, let rowID, let edit = actions?.edit else { return nil }
+        return { edit(rowID) }
+    }
+
+    private var information: () -> Void {
+        guard let rowID, let actions else { return unavailable }
+        return { actions.information(rowID) }
+    }
 
     func body(content: Content) -> some View {
         let fill = bubbleColor(outgoing: outgoing)
-        return content
-            .foregroundColor(XauXatPalette(scheme).ink)
-            .padding(.horizontal, 12)
-            .padding(.vertical, 7)
-            .background(fill, in: RoundedRectangle(cornerRadius: 15, style: .continuous))
-            .background(alignment: outgoing ? .bottomTrailing : .bottomLeading) {
-                BubbleTip()
-                    .fill(fill)
-                    .frame(width: 16, height: 13)
-                    .scaleEffect(x: outgoing ? 1 : -1, y: 1)
-                    .offset(x: outgoing ? 5 : -5)
+        return VStack(alignment: outgoing ? .trailing : .leading, spacing: 0) {
+            content
+                .foregroundColor(XauXatPalette(scheme).ink)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 7)
+                .background(fill, in: RoundedRectangle(cornerRadius: 15, style: .continuous))
+                .background(alignment: outgoing ? .bottomTrailing : .bottomLeading) {
+                    BubbleTip()
+                        .fill(fill)
+                        .frame(width: 16, height: 13)
+                        .scaleEffect(x: outgoing ? 1 : -1, y: 1)
+                        .offset(x: outgoing ? 5 : -5)
+                }
+                .contextMenu {
+                    XauMessageActions(outgoing: outgoing, unavailable: unavailable, reply: replyAction,
+                                      edit: editAction, information: information,
+                                      selection: selection, react: actions?.react)
+                }
+                .accessibilityElement(children: .combine)
+                .accessibilityIdentifier("message.bubble")
+            if let selection, !selection.reactions.entries.isEmpty || selection.reactions.pending {
+                XauReactionStrip(selection: selection)
+                    .padding(.bottom, 4)
             }
-            .contextMenu { XauMessageActions(outgoing: outgoing, unavailable: unavailable) }
-            .padding(outgoing ? .leading : .trailing, 46)
-            .frame(maxWidth: .infinity, alignment: outgoing ? .trailing : .leading)
-            .accessibilityElement(children: .combine)
+        }
+        .modifier(XauReplyGesture(outgoing: outgoing, reply: replyAction))
+        .padding(outgoing ? .leading : .trailing, 46)
+        .frame(maxWidth: .infinity, alignment: outgoing ? .trailing : .leading)
     }
 
     private func bubbleColor(outgoing: Bool) -> Color {

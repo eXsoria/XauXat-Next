@@ -94,7 +94,8 @@ struct XauXatChatRow: View {
                         }
                     }
                     HStack(spacing: 7) {
-                        Text(verbatim: contactStyle ? "Sem biografia" : snapshot.rows.last?.text ?? "Ainda sem mensagens")
+                        Text(verbatim: contactStyle ? "Sem biografia" :
+                            snapshot.rows.last?.displayText ?? "Ainda sem mensagens")
                             .font(.system(size: 13.5))
                             .foregroundStyle(palette.muted)
                             .lineLimit(1)

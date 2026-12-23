@@ -14,7 +14,7 @@ protocol DirectHistory: AnyObject {
 extension XauHistory: DirectHistory {}
 
 extension XauHistory.Message {
-    struct RowID: Hashable {
+    struct RowID: Hashable, Sendable {
         let outgoing: Bool
         let bytes: Data
     }
@@ -22,6 +22,7 @@ extension XauHistory.Message {
     var rowID: RowID { RowID(outgoing: state != .received, bytes: id) }
 
     var status: String {
+        if editPending { return "A enviar edição…" }
         switch state {
         case .received: return "Recebida"
         case .queued: return "Pendente no iPhone"

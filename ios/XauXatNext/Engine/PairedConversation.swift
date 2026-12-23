@@ -27,6 +27,7 @@ final class PairedConversation: NSObject, ObservableObject {
     @Published private(set) var stage: Stage = .permission
     @Published private(set) var snapshot: PairedSnapshot?
     @Published private(set) var unreadCount = 0
+    private(set) var bookmark = ConversationBookmark()
     private var readMarker: ConversationReadMarker?
 
     var unreadTail: ConversationReadMarker.Tail? {
@@ -47,6 +48,17 @@ final class PairedConversation: NSObject, ObservableObject {
     @Published private(set) var invitationCheck = InvitationCheck()
     @Published private(set) var notice: String?
     @Published private var input = ConversationInput()
+    @Published private var context = ConversationContext()
+    private(set) var messageEdit: ConversationEdit? {
+        get { context.edit }
+        set { context.edit = newValue }
+    }
+    var replySession: UUID? { context.reply?.session }
+    var savingReply: Bool { context.reply != nil && input.saving }
+    var replyPreview: String? {
+        guard let reply = context.reply, let snapshot else { return nil }
+        return reply.valid(in: snapshot.rows) ? reply.expected : "A mensagem mudou. Escolhe novamente."
+    }
     private var draftStore: ConversationDraft?
     private var draftTask: Task<Void, Never>?
     private var edit: UUID?
@@ -55,7 +67,8 @@ final class PairedConversation: NSObject, ObservableObject {
     var draft: String {
         get { input.text }
         set {
-            guard stage == .permission || (stage == .ready && snapshot?.phase == .active) else { return }
+            guard messageEdit == nil, !savingReply,
+                  stage == .permission || (stage == .ready && snapshot?.phase == .active) else { return }
             input.text = newValue
             scheduleDraftSave()
         }
@@ -177,7 +190,65 @@ final class PairedConversation: NSObject, ObservableObject {
     }
 
     var canSend: Bool {
-        stage == .ready && snapshot?.phase == .active && !busy && input.canSubmit
+        guard stage == .ready, let snapshot, snapshot.phase == .active, !busy else { return false }
+        if let messageEdit { return messageEdit.canSubmit }
+        return input.canSubmit && (context.reply?.valid(in: snapshot.rows) ?? true)
+    }
+
+    var canSelectMessage: Bool {
+        stage == .ready && snapshot?.phase == .active && !busy && !input.saving &&
+        !hasRejectedDraft && messageEdit == nil
+    }
+
+    func beginReply(_ id: XauHistory.Message.RowID) -> Bool {
+        guard foreground, canSelectMessage, let snapshot,
+              let row = snapshot.rows.first(where: { $0.rowID == id }) else { return false }
+        return context.select(row)
+    }
+
+    func react(_ change: ConversationReactions.Change, in session: ConversationBookmark) async {
+        guard session === bookmark, foreground, canSelectMessage, let snapshot,
+              let command = change.command(in: snapshot.rows) else { return }
+        await mutate(command)
+    }
+
+    func cancelReply(session: UUID) {
+        guard !input.saving else { return }
+        context.cancel(session)
+    }
+
+    func beginEditing(_ id: XauHistory.Message.RowID) -> Bool {
+        guard id.outgoing, foreground, canSelectMessage, let snapshot,
+              let row = snapshot.rows.first(where: { $0.rowID == id }),
+              let editing = ConversationEdit(row) else { return false }
+        messageEdit = editing
+        return true
+    }
+
+    func updateEdit(_ text: String, session: UUID) {
+        guard foreground, stage == .ready, messageEdit?.session == session,
+              messageEdit?.saving == false else { return }
+        messageEdit?.text = text
+    }
+
+    func cancelEdit(session: UUID) {
+        guard messageEdit?.session == session, messageEdit?.saving == false else { return }
+        messageEdit = nil
+    }
+
+    func saveEdit(session: UUID) {
+        guard foreground, canSend, let snapshot, messageEdit?.session == session else { return }
+        guard let command = messageEdit?.submit(in: snapshot.rows) else {
+            notice = "Verifica o tamanho da mensagem e se ainda pode ser editada."
+            return
+        }
+        let generation = token
+        Task { @MainActor in
+            guard token == generation, messageEdit?.session == session else { return }
+            let saved = await mutate(command)
+            guard token == generation, messageEdit?.session == session else { return }
+            if saved { messageEdit = nil } else { messageEdit?.failed() }
+        }
     }
 
     var validName: Bool {
@@ -210,10 +281,12 @@ final class PairedConversation: NSObject, ObservableObject {
         busy = false
         sendingIssue = false
         receivingIssue = false
+        context = ConversationContext()
         if input.cancelUndispatched() || edit != nil { _ = checkpoint(input) }
         edit = nil
         draftStore = nil
         snapshot = nil
+        bookmark = ConversationBookmark()
         readMarker = nil
         unreadCount = 0
         input = ConversationInput()
@@ -363,8 +436,8 @@ final class PairedConversation: NSObject, ObservableObject {
         await mutate(command)
     }
 
-    func enqueue() {
-        guard canSend, foreground else { return }
+    func enqueue(reply session: UUID? = nil) {
+        guard messageEdit == nil, replySession == session, canSend, foreground else { return }
         guard input.submit() != nil else {
             notice = "Verifica o tamanho da mensagem."
             return
@@ -372,15 +445,20 @@ final class PairedConversation: NSObject, ObservableObject {
         let generation = token
         Task { @MainActor in
             guard token == generation, let submitted = input.takeSubmission() else { return }
+            guard let command = context.command(text: submitted, session: session, rows: snapshot?.rows ?? []) else {
+                input.complete(rejecting: submitted)
+                return
+            }
             // Before Rust can accept this text, durably replace its draft
             // with anything typed since submit(), even if byte-identical.
             guard checkpoint(input) else {
                 input.complete(rejecting: submitted)
                 return
             }
-            let saved = await mutate(["op": "enqueue", "text": submitted])
+            let saved = await mutate(command)
             // A lock or uncertain write rotates the token and clears all text.
             guard token == generation else { return }
+            if saved, let session { context.cancel(session) }
             input.complete(rejecting: saved ? nil : submitted)
             if !saved { _ = checkpoint(input) }
         }
@@ -392,7 +470,7 @@ final class PairedConversation: NSObject, ObservableObject {
         busy = true
         defer { if self.engine === engine { busy = false } }
         notice = nil
-        let lane = command["op"] == "enqueue" ? local : outbox
+        let lane = ["enqueue", "edit", "reply", "react"].contains(command["op"] ?? "") ? local : outbox
         do {
             _ = try await lane.run { try engine.perform(command) }
             guard self.engine === engine, foreground else { return true }
@@ -408,14 +486,24 @@ final class PairedConversation: NSObject, ObservableObject {
             guard self.engine === engine else { return false }
             switch error as? PairedFailure {
             case .invalid:
-                notice = command["op"] == "enqueue" ? "Verifica o tamanho da mensagem." :
-                    "Confirma o nome e o convite."
+                switch command["op"] {
+                case "edit": notice = "Verifica o tamanho da mensagem e se ainda pode ser editada."
+                case "reply": notice = "Verifica o tamanho da resposta e se a citação ainda está disponível."
+                case "react": notice = "Já não é possível reagir a esta mensagem."
+                case "enqueue": notice = "Verifica o tamanho da mensagem."
+                default: notice = "Confirma o nome e o convite."
+                }
             case .full:
                 notice = "A fila está cheia. Tenta novamente mais tarde."
             case .network, .blocked:
                 fail(.uncertain)
             case .refused:
-                notice = "O pedido foi recusado. Confirma o convite e o operador."
+                switch command["op"] {
+                case "edit": notice = "Não foi possível guardar a edição."
+                case "reply": notice = "Não foi possível guardar a resposta."
+                case "react": notice = "Não foi possível guardar a reação."
+                default: notice = "O pedido foi recusado. Confirma o convite e o operador."
+                }
             default:
                 fail(.uncertain)
             }
