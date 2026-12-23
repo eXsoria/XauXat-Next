@@ -2,6 +2,12 @@ import Foundation
 
 enum XauBackupIssue: Error {
     case invalid, tooLarge, incomplete, space, unavailable, occupied, unsupported, interrupted
+    case protected, pause, services
+}
+
+struct XauBackupReceipt: Codable, Equatable, Sendable {
+    let id: UUID
+    let digest: Data
 }
 
 /// All selectors, account data, keys and file contents live inside the
@@ -73,6 +79,8 @@ struct XauBackupPackage: Codable, Equatable, Sendable {
         var count = profile.count
         var keys = Set<String>()
         var paths = Set<String>()
+        var paired = Set<String>()
+        var committed = Set<String>()
         for credential in credentials {
             guard !credential.account.isEmpty, credential.account.utf8.count <= 128,
                   credential.account.utf8.allSatisfy({ Self.ascii($0) || [43, 45, 46, 47, 61].contains($0) }),
@@ -82,7 +90,13 @@ struct XauBackupPackage: Codable, Equatable, Sendable {
                 guard credential.data.count == 32, credential.marker == Data([0]) || credential.marker == Data([1]) else {
                     throw XauBackupIssue.incomplete
                 }
-            } else if credential.marker != nil { throw XauBackupIssue.invalid }
+                paired.insert(credential.account)
+                if credential.marker == Data([1]) { committed.insert(credential.account) }
+            } else if let marker = credential.marker {
+                guard [.lock, .attempts].contains(credential.service), marker.count == 32 else {
+                    throw XauBackupIssue.invalid
+                }
+            }
             guard credential.data.count <= Self.maxBytes - count else { throw XauBackupIssue.tooLarge }
             count += credential.data.count
         }
@@ -93,13 +107,16 @@ struct XauBackupPackage: Codable, Equatable, Sendable {
             }
             guard file.data.count <= Self.maxBytes - count else { throw XauBackupIssue.tooLarge }
             count += file.data.count
-        }
-        // A ready history credential and its durable journal are inseparable.
-        for credential in credentials where credential.service == .paired && credential.marker == Data([1]) {
-            guard paths.contains("\(Area.paired.rawValue)/\(credential.account.lowercased())/current") else {
-                throw XauBackupIssue.incomplete
+            if file.area == .paired {
+                let path = file.path.split(separator: "/")
+                guard path.count >= 2, paired.contains(String(path[0])) else { throw XauBackupIssue.incomplete }
+                if path.count == 2, path[1] == "current" { committed.remove(String(path[0])) }
             }
         }
+        // A committed direct history or catalogue needs its own exact root
+        // journal. A nested group/current cannot satisfy this invariant.
+        // Marker zero also covers a crash just before finishCreation().
+        guard committed.isEmpty else { throw XauBackupIssue.incomplete }
     }
 
     func encoded() throws -> Data {

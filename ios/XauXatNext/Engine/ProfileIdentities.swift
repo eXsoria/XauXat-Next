@@ -61,6 +61,16 @@ struct ProfileIdentities: Codable, Sendable {
     }
 
     var ids: [UUID] { visible.map(\.id) }
+    var hasProtected: Bool { !locked.isEmpty }
+
+    mutating func makePortable() throws {
+        guard !hasProtected else { throw XauBackupIssue.protected }
+        visible = try visible.map { entry in
+            var user = entry.user
+            try user.prepareTransfer()
+            return RotatedProfile(user: user, dataKey: entry.dataKey, dataSalt: entry.dataSalt)
+        }
+    }
     var valid: Bool {
         let all = ids + locked.map(\.id)
         return ids.contains(selected) && Set(all).count == all.count

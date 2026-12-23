@@ -19,6 +19,9 @@ final class XauProfile: ObservableObject {
     @Published private(set) var alternatePaused = false
     @Published private(set) var alternateStatus: PINStatus = .ready
     @Published private(set) var identityCount = 0
+    @Published private(set) var savedTransfer: XauBackupReceipt?
+    @Published private(set) var transferring = false
+    @Published private(set) var transferPending = false
     var isProtectedIdentity: Bool { settingsSession?.grant != nil }
     var identityGeneration: UUID { generation }
     var allowsExternalInbox: Bool { settingsSession?.scope == .primary && !isProtectedIdentity }
@@ -88,6 +91,7 @@ final class XauProfile: ObservableObject {
         pending = nil
         settingsSession = nil
         hasAlternate = false
+        savedTransfer = nil
         identityCount = 0
         alternatePaused = false
         alternateStatus = .ready
@@ -114,6 +118,7 @@ final class XauProfile: ObservableObject {
                 biometricID = state.biometricID
                 stage = .unlock
             } else {
+                transferPending = try await store.transferPending()
                 stage = .create
             }
         } catch { stage = .unavailable }
@@ -171,6 +176,7 @@ final class XauProfile: ObservableObject {
     private func authenticate(displayName: String, pin: String, access: PairedAccess?, agreed: Bool,
                               using biometric: UUID?, notifications: XauPushMode = .off) async {
         guard !busy else { return }
+        savedTransfer = nil
         busy = true
         defer { finishRequest() }
         let current = generation
@@ -179,7 +185,7 @@ final class XauProfile: ObservableObject {
             let session: Session
             switch stage {
             case .create:
-                guard PairedConversation.validName(displayName), access == nil || agreed else { return }
+                guard !transferPending, PairedConversation.validName(displayName), access == nil || agreed else { return }
                 let intent = notifications == .off ? nil : access?.pushIntent(notifications)
                 session = try await store.create(name: displayName, pin: pin, approval: requested, notifications: intent)
             case .unlock:
@@ -204,6 +210,12 @@ final class XauProfile: ObservableObject {
                 return
             }
             pinStatus = .ready
+            if let receipt = session.transferred {
+                savedTransfer = receipt
+                biometricID = nil
+                stage = .unlock
+                return
+            }
             biometricID = session.biometric?.id
             if let requested, session.user.approval != requested {
                 pending = session
@@ -583,6 +595,191 @@ extension XauProfile {
     }
 }
 
+extension XauProfile {
+    func transferCode() async throws -> UUID {
+        guard stage == .create, !busy, foreground() else { throw XauBackupIssue.unavailable }
+        let current = generation
+        let code = try await store.transferCode()
+        guard current == generation, stage == .create, foreground(), !Task.isCancelled else {
+            throw CancellationError()
+        }
+        return code
+    }
+
+    func transfer(owner: UUID, pin: String, code: UUID, directory: XauConversations) async throws {
+        guard allowsExternalInbox, foreground(), slotID == owner, !busy,
+              !alternatePaused, let session = settingsSession else { throw XauBackupIssue.unavailable }
+        let current = generation
+        let verified: Session
+        do { verified = try await authenticateOwner(pin, owner: owner) }
+        catch ConversationLock.Issue.denied(let status) { throw XauTransferDenial(status: status) }
+        guard current == generation, owner == slotID, foreground(), !busy, !Task.isCancelled else {
+            throw CancellationError()
+        }
+        busy = true
+        transferring = true
+        defer { busy = false; transferring = false }
+        directory.lock()
+        profilePermit.revoke()
+        profilePermit = ProfilePermit()
+        credentialPermit.revoke()
+        credentialPermit = ProfilePermit()
+        do {
+            let receipt = try await store.export(verified, code: code, permit: credentialPermit)
+            // After the Keychain commit, backgrounding can only hide this
+            // screen. The next PIN unlock will recover the same receipt.
+            guard current == generation else { return }
+            lock(automatic: false)
+            biometricID = nil
+            if foreground() { savedTransfer = receipt }
+        } catch {
+            if current == generation, slotID == owner {
+                expressions = XauExpressionScope(owner: owner, key: session.key,
+                                                salt: session.salt, permit: profilePermit)
+                transferring = false
+                if foreground() {
+                    Task { @MainActor in await directory.activate(self) }
+                } else { lock(automatic: false) }
+            }
+            throw error
+        }
+    }
+
+    func restoreTransfer(from url: URL?, pin: String) async throws {
+        guard stage == .create, !busy, foreground(), !Task.isCancelled else { throw XauBackupIssue.unavailable }
+        busy = true
+        defer { busy = false }
+        do {
+            try await store.restore(from: url, pin: pin, permit: credentialPermit)
+            lock(automatic: false)
+            transferPending = false
+            biometricID = nil
+            pinStatus = .ready
+            stage = .unlock
+        } catch {
+            do { transferPending = try await store.transferPending() }
+            catch { stage = .unavailable }
+            throw error
+        }
+    }
+}
+
+private extension ProfileStore {
+    typealias TransferKeys = XauBackupKeychain
+
+    func transferPending() throws -> Bool {
+        guard account == "primary" else { return false }
+        return try TransferKeys.receiver()?.receipt != nil
+    }
+
+    func transferCode() throws -> UUID {
+        guard account == "primary", try accounts() == nil else { throw XauBackupIssue.occupied }
+        return try TransferKeys.enroll()
+    }
+
+    func export(_ verified: Session, code: UUID, permit: ProfilePermit) throws -> XauBackupReceipt {
+        try permit.check()
+        guard account == "primary", verified.scope == .primary, verified.grant == nil,
+              var original = try accounts(), original.transfer == nil else { throw XauBackupIssue.unavailable }
+        guard !original.paused else { throw XauBackupIssue.pause }
+        var copy = try latest(verified)
+        try copy.user.prepareTransfer()
+        try copy.identities?.makePortable()
+        copy.biometric = nil
+        let ids = copy.identities?.ids ?? [copy.user.slotID]
+        let portable = ProfileAccounts(primary: try record(copy))
+        let disk = try XauBackupDisk()
+        defer { withExtendedLifetime(disk) {} }
+        let package = try XauBackupInventory.capture(owners: ids, paired: original.paired,
+                                                    profile: JSONEncoder().encode(portable), disk: disk)
+        try permit.check()
+        let data = try XauBackupSeal.seal(package, code: code)
+        try disk.space(data.count)
+        guard try XauBackupSeal.open(data, code: code) == package else { throw XauBackupIssue.incomplete }
+        try permit.check()
+        try Task.checkCancellation()
+        let receipt = try disk.stage(data, id: package.id)
+        guard try accounts() == original else { throw XauBackupIssue.interrupted }
+        try permit.check()
+        try Task.checkCancellation()
+        original.transfer = receipt
+        try saveAccounts(original)
+        return receipt
+    }
+
+    private func verify(_ profile: ProfileAccounts, owners: [UUID], pin: String,
+                        receiver: TransferKeys.Receiver) throws {
+        guard !profile.paired, profile.transfer == nil, !profile.paused, profile.primary.lock.biometric == nil,
+              profile.primary.lock.attempts == 0 else { throw XauBackupIssue.invalid }
+        var throttle = receiver.throttle ?? ProfilePINRecord(salt: profile.primary.lock.salt, sealed: Data())
+        guard throttle.valid else { throw XauBackupIssue.unavailable }
+        let status = throttle.status(at: .now)
+        let pending = throttle.reserve(at: .now)
+        var reserved = receiver
+        reserved.throttle = throttle
+        try TransferKeys.replace(receiver, with: reserved)
+        guard let pending else { throw XauTransferDenial(status: status) }
+        let key = try Self.derive(pin, salt: profile.primary.lock.salt)
+        let session: Session
+        do { session = try open(profile.primary, key: key, scope: .primary, paired: false, denied: pending) }
+        catch ProfileIssue.denied(let failure) { throw XauTransferDenial(status: failure) }
+        var success = reserved
+        success.throttle = nil
+        try TransferKeys.replace(reserved, with: success)
+        let profiles = session.identities?.visible ?? [session.entry]
+        guard session.identities?.hasProtected != true, owners == profiles.map(\.id),
+              profiles.allSatisfy({ $0.valid && $0.user.approval == nil &&
+                  $0.user.sharing == nil && $0.user.notifications == nil }) else { throw XauBackupIssue.invalid }
+    }
+
+    func restore(from file: URL?, pin: String, permit: ProfilePermit) throws {
+        guard account == "primary", try accounts() == nil, var target = try TransferKeys.receiver() else {
+            throw XauBackupIssue.occupied
+        }
+        try permit.check()
+        let disk = try XauBackupDisk()
+        let resume = target.receipt != nil
+        let data: Data
+        if let receipt = target.receipt {
+            data = try disk.read(disk.archive(receipt))
+        } else {
+            guard let file else { throw XauBackupIssue.incomplete }
+            data = try disk.pick(file)
+        }
+        let package = try XauBackupSeal.open(data, code: target.code)
+        guard !resume || target.receipt?.id == package.id else { throw XauBackupIssue.interrupted }
+        let profile = try JSONDecoder().decode(ProfileAccounts.self, from: package.profile)
+        try permit.check()
+        try verify(profile, owners: package.owners, pin: pin, receiver: target)
+        target.throttle = nil
+        try XauBackupInventory.validate(package)
+        if !resume {
+            for service in XauBackupPackage.Service.allCases {
+                guard try TransferKeys.metadata(service).isEmpty else { throw XauBackupIssue.occupied }
+            }
+        }
+        let missing = try disk.restore(package.files, resume: resume, write: false, permit: permit)
+        try TransferKeys.restore(package.credentials, resume: resume, write: false, permit: permit)
+        try disk.space(missing + (resume ? 0 : data.count))
+        if !resume {
+            var inProgress = target
+            inProgress.receipt = try disk.stage(data, id: package.id)
+            try permit.check()
+            try Task.checkCancellation()
+            try TransferKeys.replace(target, with: inProgress)
+            target = inProgress
+        }
+        try disk.restore(package.files, resume: resume, write: true, permit: permit)
+        try TransferKeys.restore(package.credentials, resume: resume, write: true, permit: permit)
+        guard try accounts() == nil, try TransferKeys.receiver() == target else { throw XauBackupIssue.interrupted }
+        try permit.check()
+        try Task.checkCancellation()
+        // SecItemAdd is the publication point. Never replace a live account.
+        try saveAccounts(profile, create: true)
+        TransferKeys.retireCode()
+    }
+}
+
 struct Approval: Codable, Equatable, Sendable {
     let version: String
     let build: String
@@ -620,6 +817,13 @@ struct UserProfile: Codable, Sendable {
     var archive: ConversationArchive?
     var notifications: XauPushIntent?
     var sharing: Bool?
+
+    mutating func prepareTransfer() throws {
+        guard sharing != true, (notifications?.mode ?? .off) == .off else { throw XauBackupIssue.services }
+        approval = nil
+        notifications = nil
+        sharing = nil
+    }
 }
 
 private struct Session: Sendable {
@@ -638,6 +842,7 @@ private struct Session: Sendable {
     var scope: ProfileAccounts.Scope = .primary
     var paired = false
     var paused = false
+    var transferred: XauBackupReceipt?
     var identities: ProfileIdentities?
     var grant: ProfileIdentities.Grant?
     var entry: RotatedProfile {
@@ -724,7 +929,7 @@ private actor ProfileStore {
         var stored = original
         let (status, delay) = stored.status(at: .now, for: scope)
         if stored != original { try saveAccounts(stored) }
-        return (status, delay, stored.primary.lock.biometric?.id)
+        return (status, delay, stored.transfer == nil ? stored.primary.lock.biometric?.id : nil)
     }
 
     private func save(_ record: Record, for scope: ProfileAccounts.Scope) throws {
@@ -830,6 +1035,7 @@ private actor ProfileStore {
     }
 
     func create(name: String, pin: String, approval: Approval?, notifications: XauPushIntent?) throws -> Session {
+        guard try !transferPending() else { throw XauBackupIssue.interrupted }
         var bytes = [UInt8](repeating: 0, count: 16)
         guard SecRandomCopyBytes(kSecRandomDefault, 16, &bytes) == errSecSuccess else { throw ProfileIssue.storage }
         let salt = Data(bytes)
@@ -893,15 +1099,19 @@ private actor ProfileStore {
                 match = session
             } catch ProfileIssue.denied { continue }
         }
-        guard let match else { throw ProfileIssue.denied(failure) }
+        guard var match else { throw ProfileIssue.denied(failure) }
         guard try accounts() == stored else { throw ProfileIssue.storage }
         previous.succeeded(match.scope)
         try saveAccounts(previous)
+        if match.scope == .primary, let receipt = stored.transfer {
+            guard target == nil else { throw ProfileIssue.storage }
+            match.transferred = receipt
+        }
         return match
     }
 
     func biometricUnlock(_ id: UUID, using prompt: any AppBiometricRequest) throws -> Session {
-        guard let current = try accounts(), !current.paired else { throw AppBiometricError.unavailable }
+        guard let current = try accounts(), !current.paired, current.transfer == nil else { throw AppBiometricError.unavailable }
         let stored = current.primary
         guard stored.lock.biometricAvailable,
               let binding = stored.lock.biometric, binding.id == id else { throw AppBiometricError.unavailable }
@@ -1043,6 +1253,7 @@ private actor ProfileStore {
     // clear a failure recorded after this authentication.
     private func latest(_ authenticated: Session, managing: Bool = false) throws -> Session {
         guard let all = try accounts(), let current = all.record(for: authenticated.scope),
+              authenticated.scope != .primary || all.transfer == nil,
               managing || authenticated.scope != .alternate || !all.paused,
               current.lock.salt == authenticated.login.salt,
               current.lock.attempts == 0 else {
