@@ -291,18 +291,8 @@ struct XauConversationDetails: View {
     }
 
     @ViewBuilder private var controls: some View {
-        // The current snapshot exposes no negotiated mode or queue addresses.
-        // Keep the labels without inferring route details from Tor's status.
-        Section {
-            row("Cifragem ponta a ponta", "lock.shield")
-        }
-        Section {
-            row("Alterar endereço de receção", "arrow.triangle.2.circlepath")
-            row("Receção via", "arrow.down.circle")
-            row("Envio via", "arrow.up.circle")
-        } header: {
-            Text("Servidores")
-        }
+        XauContactRoute(chat: chat, bookmark: bookmark) { unavailable = true }
+            .id(ObjectIdentifier(bookmark))
         Section {
             Button(role: .destructive) { showingReport = true } label: {
                 Label("Denunciar contacto", systemImage: "flag").foregroundColor(palette.danger)
@@ -346,12 +336,6 @@ struct XauConversationDetails: View {
         }
     }
 
-    private func row(_ title: LocalizedStringKey, _ symbol: String, destructive: Bool = false) -> some View {
-        Button(role: destructive ? .destructive : nil) { unavailable = true } label: {
-            Label(title, systemImage: symbol)
-                .foregroundColor(destructive ? palette.danger : palette.ink)
-        }
-    }
 }
 
 // XauXat 370 ChatInfoView.sendReceiptsOption. See ios/NOTICE.md.

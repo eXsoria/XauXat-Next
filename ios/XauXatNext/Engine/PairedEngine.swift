@@ -686,6 +686,14 @@ final class PairedEngine: Sendable {
         return result
     }
 
+    func connectionInfo() throws -> ContactRoute {
+        var buffer = Data(count: 2048)
+        defer { buffer.resetBytes(in: 0..<buffer.count) }
+        let length = try invoke(["op": "connection_info"], output: &buffer, memoryOnly: true)
+        guard length > 0, length <= Int64(buffer.count) else { throw PairedFailure.invalid }
+        return try ContactRoute.read(buffer.prefix(Int(length)))
+    }
+
     func checkMessagingServer() throws {
         var empty = Data(count: 1)
         guard try invoke(["op": "smp_check"], output: &empty, memoryOnly: true) == 0
