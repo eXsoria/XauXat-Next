@@ -112,6 +112,9 @@ pub(super) enum Kind {
     Policy,
     /// Stable local row offset. The wire uses the original author and post id.
     Reaction(usize),
+    /// The author of the reported post. Recipients are a strict subset
+    /// of the group and may lose permission while this packet is queued.
+    Report(MemberId),
     /// Ordered, one-recipient admission or introduction event.
     Introduction(Option<MemberId>),
     Departure(Departure),
@@ -136,6 +139,9 @@ impl Kind {
     }
 
     pub(super) fn valid_grant(&self, group: &Group) -> bool {
+        if let Self::Report(author) = self {
+            return reports::authorized(group, *author);
+        }
         if matches!(self, Self::Reaction(_)) {
             return group.can_react(Source::Local);
         }
@@ -186,7 +192,14 @@ impl Kind {
                 .is_some_and(|actor| actor.role >= previous)
     }
 
-    fn authorize(&self, group: &Group) -> Result<()> {
+    pub(super) fn permits(&self, group: &Group, to: MemberId) -> bool {
+        !matches!(self, Self::Report(_)) || reports::moderator(group, to)
+    }
+
+    fn authorize(&self, group: &Group, to: MemberId) -> Result<()> {
+        if !self.permits(group, to) {
+            return Err(Failure::Stale);
+        }
         match self {
             Self::Post { .. } | Self::Edit(_) | Self::Profile(_) | Self::FilePart(_) => {
                 group.post(Source::Local).map_err(Error::Denied)?;
@@ -197,6 +210,7 @@ impl Kind {
                     .map_err(Error::Denied)?;
             }
             Self::Policy
+            | Self::Report(_)
             | Self::Reaction(_)
             | Self::Role { .. }
             | Self::Introduction(_)
@@ -208,6 +222,7 @@ impl Kind {
                 return Err(Failure::Stale);
             }
             Self::Policy
+            | Self::Report(_)
             | Self::Reaction(_)
             | Self::Role { .. }
             | Self::Introduction(_)
@@ -339,7 +354,7 @@ impl Outbox {
             let superseded = matches!(event.kind, Kind::Role {target,..} | Kind::Introduction(Some(target)) if changed == Some(target));
             let stale = superseded || !event.kind.valid_grant(group);
             for (to, slot) in &mut event.peers {
-                if stale || !current(group, *to) {
+                if stale || !current(group, *to) || !event.kind.permits(group, *to) {
                     slot.cancel();
                 }
             }
@@ -395,7 +410,7 @@ impl Outbox {
         // handoff, even if its authorization is temporarily suspended.
         for (index, event) in self.0.iter().enumerate() {
             if let Some(Slot::InFlight(_)) = event.peers.get(&to) {
-                event.kind.authorize(group)?;
+                event.kind.authorize(group, to)?;
                 return Ok(Some(index));
             }
         }
@@ -406,7 +421,7 @@ impl Outbox {
             };
             // A suspended post cannot block an independently permitted
             // deletion. Posts and edits share the same authorization.
-            if let Err(error) = event.kind.authorize(group) {
+            if let Err(error) = event.kind.authorize(group, to) {
                 denied.get_or_insert(error);
                 continue;
             }
@@ -517,7 +532,7 @@ impl Thread {
             let mut deliveries = BTreeMap::new();
             for event in &s.outbox.0 {
                 let post = match event.kind {
-                    Kind::Post { .. } => event.id,
+                    Kind::Post { .. } | Kind::Report(_) => event.id,
                     Kind::FilePart(post) => post,
                     _ => continue,
                 };

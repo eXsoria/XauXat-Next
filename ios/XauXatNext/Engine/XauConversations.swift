@@ -94,7 +94,8 @@ final class XauConversations: ObservableObject {
     }
 
     func owns(_ link: String) -> Bool {
-        XauContactSlots.owns(link, pending: sessions.compactMap {
+        if let own = groups.address.status?.link, XauContactSlots.owns(link, pending: [own]) { return true }
+        return XauContactSlots.owns(link, pending: sessions.compactMap {
             guard let item = $0.snapshot, item.phase == .inviting else { return nil }
             return item.link
         })

@@ -1,5 +1,6 @@
 //! Decode each nested object by name
 //! (serde also accepts positional arrays for structs unless checked first).
+pub(super) mod report;
 pub(super) mod vault;
 use super::{
     Change, Error, Input, MemberId, Permissions, Role, Rules, member_id, profiles::Comparison,
@@ -75,6 +76,8 @@ pub(super) fn role_change(id: MemberId, role: Role) -> Result<Zeroizing<Vec<u8>>
 struct Preferences {
     members_can_send: Option<bool>,
     reactions: Option<Box<RawValue>>,
+    reports: Option<Box<RawValue>>,
+    support: Option<Box<RawValue>>,
     direct_messages: Option<Box<RawValue>>,
     full_delete: Option<Box<RawValue>>,
     shared_vault: Option<bool>,
@@ -103,20 +106,23 @@ fn feature(raw: Option<&RawValue>, default: Role) -> Result<Option<Role>, Error>
 }
 
 fn permissions(raw: &RawValue) -> Result<Permissions, Error> {
+    fn enabled(raw: Option<&RawValue>) -> Result<bool, Error> {
+        let Some(raw) = raw else { return Ok(true) };
+        match read::<Feature>(raw)?.enable.as_str() {
+            "on" => Ok(true),
+            "off" => Ok(false),
+            _ => Err(Error::Invalid),
+        }
+    }
     let p: Preferences = read(raw)?;
     if p.shared_vault == Some(true) {
         return Err(Error::Unsupported);
     }
     Ok(Permissions {
         members_can_send: p.members_can_send.unwrap_or(true),
-        reactions: match p.reactions.as_deref() {
-            None => true,
-            Some(raw) => match read::<Feature>(raw)?.enable.as_str() {
-                "on" => true,
-                "off" => false,
-                _ => return Err(Error::Invalid),
-            },
-        },
+        reactions: enabled(p.reactions.as_deref())?,
+        reports: enabled(p.reports.as_deref())?,
+        support: enabled(p.support.as_deref())?,
         direct_messages: feature(p.direct_messages.as_deref(), Role::Author)?,
         full_delete: feature(p.full_delete.as_deref(), Role::Observer)?,
     })
@@ -314,8 +320,8 @@ pub(super) struct Quotation {
 
 // Keep the direct parser strict. In ordinary groups the reply identifies
 // the original member as well as that member's shared message identifier.
-fn quoted_post(env: &Packet) -> Result<(super::TextEvent, Option<Quotation>), Error> {
-    use crate::chat::{Content, DirectText, ReplyParams, TextEvent, decode_id};
+fn quotation(raw: &RawValue) -> Result<Quotation, Error> {
+    use crate::chat::{Content, decode_id};
     use sha2::{Digest, Sha256};
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields, rename_all = "camelCase")]
@@ -331,16 +337,10 @@ fn quoted_post(env: &Packet) -> Result<(super::TextEvent, Option<Quotation>), Er
         sent_at: String,
         sent: bool,
     }
-    // ReplyParams denies unknown fields, including direct-only live mode.
-    let params: ReplyParams = read(&env.params)?;
-    if params.ttl.is_some() || params.forward {
-        return Err(Error::Unsupported);
-    }
-    let content: Content = read(&params.content)?;
-    let quote: Quote = read(&params.quote)?;
+    let quote: Quote = read(raw)?;
     let reference: Reference = read(&quote.msg_ref)?;
     let copy: Content = read(&quote.content)?;
-    if content.kind != "text" || copy.kind != "text" || reference.sent_at.is_empty() {
+    if copy.kind != "text" || reference.sent_at.is_empty() {
         return Err(Error::Unsupported);
     }
     // A reference without the two IDs can never establish a local link.
@@ -350,16 +350,28 @@ fn quoted_post(env: &Packet) -> Result<(super::TextEvent, Option<Quotation>), Er
         .map(member_id)
         .transpose()?
         .zip(reference.msg_id.as_deref().map(decode_id).transpose()?);
+    Ok(Quotation {
+        target,
+        sent: reference.sent,
+        digest: Sha256::digest(copy.text.as_bytes()).into(),
+    })
+}
+
+fn quoted_post(env: &Packet) -> Result<(super::TextEvent, Option<Quotation>), Error> {
+    use crate::chat::{Content, DirectText, ReplyParams, TextEvent, decode_id};
+    // ReplyParams denies unknown fields, including direct-only live mode.
+    let params: ReplyParams = read(&env.params)?;
+    if params.ttl.is_some() || params.forward {
+        return Err(Error::Unsupported);
+    }
+    let content: Content = read(&params.content)?;
+    if content.kind != "text" {
+        return Err(Error::Unsupported);
+    }
+    let quote = quotation(&params.quote)?;
     let id = decode_id(env.id.as_deref().ok_or(Error::Invalid)?)?;
     let text = DirectText::restore(id, &content.text)?;
-    Ok((
-        TextEvent::New(text),
-        Some(Quotation {
-            target,
-            sent: reference.sent,
-            digest: Sha256::digest(copy.text.as_bytes()).into(),
-        }),
-    ))
+    Ok((TextEvent::New(text), Some(quote)))
 }
 
 /// The 370 writer omits asGroup for normal posts and may explicitly set

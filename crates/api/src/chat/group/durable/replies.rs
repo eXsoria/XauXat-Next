@@ -22,7 +22,7 @@ pub(super) enum Link {
     Bound { position: usize, digest: [u8; 32] },
 }
 
-fn stamp(text: &str) -> [u8; 32] {
+pub(super) fn stamp(text: &str) -> [u8; 32] {
     Sha256::digest(text.as_bytes()).into()
 }
 
@@ -41,14 +41,14 @@ pub(super) fn audience(group: &Group) -> [u8; 32] {
 }
 
 impl Record {
-    fn original_time(&self) -> Option<u64> {
+    pub(super) fn original_time(&self) -> Option<u64> {
         self.local
             .as_ref()
             .map(|local| local.created_ms)
             .or(self.broker_ms)
     }
 
-    fn quotable(&self, group: &Group, current: [u8; 32], text: &str) -> bool {
+    pub(super) fn quotable(&self, group: &Group, current: [u8; 32], text: &str) -> bool {
         // Older checkpoints have no participant stamp. Only a group
         // that has never had a third member has an unambiguous pair.
         !group.rules().shared_vault
@@ -136,7 +136,7 @@ pub(super) struct Draft<'a> {
 }
 
 impl Draft<'_> {
-    pub(super) fn encode(&self, id: MessageId, text: &str) -> Result<Secret> {
+    pub(super) fn quote(&self) -> Result<serde_json::Value> {
         let quoted = QuotedText::plain(self.target, self.sent, self.text.to_owned());
         let mut quote = quoted.wire(self.at / 1000).map_err(Error::from)?;
         // Direct chat timestamps have second precision. Group rows retain
@@ -151,6 +151,11 @@ impl Draft<'_> {
         }
         let member = encode_id(MessageId(self.author.0)).map_err(Error::from)?;
         quote["msgRef"]["memberId"] = member.into();
+        Ok(quote)
+    }
+
+    pub(super) fn encode(&self, id: MessageId, text: &str) -> Result<Secret> {
+        let quote = self.quote()?;
         let event = serde_json::json!({
             "v":"1", "msgId":encode_id(id).map_err(Error::from)?, "event":"x.msg.new",
             "params":{"content":{"type":"text","text":text},"quote":quote}
@@ -161,6 +166,19 @@ impl Draft<'_> {
         }
         Ok(bytes)
     }
+}
+
+#[cfg(feature = "direct")]
+pub(super) fn received_reference(row: &Record, text: &str) -> Result<serde_json::Value> {
+    Draft {
+        link: Link::Unavailable,
+        author: row.author,
+        target: row.id,
+        sent: false,
+        at: row.original_time().ok_or(Failure::Stale)?,
+        text,
+    }
+    .quote()
 }
 
 #[cfg(feature = "direct")]

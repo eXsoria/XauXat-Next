@@ -6,6 +6,7 @@ mod mesh;
 mod outgoing;
 mod publication;
 mod reaction_store;
+mod report_store;
 mod sessions;
 use super::*;
 use crate::chat::encode_id;
@@ -104,9 +105,9 @@ impl<'a> Reader<'a> {
         }
         let deleted = self.flag()?;
         // Old snapshots only used bit 0. Absence of the opt-out means
-        // reactions are enabled, as in the 370 default group profile.
+        // reactions, reports and support use the 370 default of enabled.
         let flags = self.byte()?;
-        if flags > 3 || (legacy && flags > 1) {
+        if flags > 15 || (legacy && flags > 1) {
             return Err(Failure::Invalid);
         }
         let direct_messages = match self.byte()? {
@@ -128,6 +129,8 @@ impl<'a> Reader<'a> {
             permissions: Permissions {
                 members_can_send: flags & 1 != 0,
                 reactions: flags & 2 == 0,
+                reports: flags & 4 == 0,
+                support: flags & 8 == 0,
                 direct_messages,
                 full_delete,
             },
@@ -416,7 +419,9 @@ impl State {
         out.push(u8::from(group.deleted()));
         out.push(
             u8::from(rules.permissions.members_can_send)
-                | (u8::from(!rules.permissions.reactions) << 1),
+                | (u8::from(!rules.permissions.reactions) << 1)
+                | (u8::from(!rules.permissions.reports) << 2)
+                | (u8::from(!rules.permissions.support) << 3),
         );
         out.push(
             rules
@@ -508,6 +513,7 @@ impl State {
             out.extend(b"IP1");
             out.extend(peer.0);
         }
+        self.put_reports(&mut out)?;
         self.reactions.put(&mut out)?;
         Ok(out)
     }
@@ -783,6 +789,7 @@ impl State {
             }
             state.publishing_invite = Some(peer);
         }
+        state.reports = data.reports(&state, &mut used)?;
         state.reactions = data.reactions(&state)?;
         // A legacy or ordinary journal must not become a vault through a
         // type bit alone. Bind the independent roster to the signed-off
@@ -797,6 +804,7 @@ impl State {
                     .is_err()
                 || state.pending_role.is_some()
                 || !state.deferred.is_empty()
+                || !state.reports.is_empty()
                 || !state.reactions.rows.is_empty()
                 || !state.reactions.early.is_empty()
                 || state.rows.iter().any(|row| {
