@@ -328,6 +328,7 @@ private struct XauThreadList: View {
             }
             if !item.phase.hasHistory { return page == .chats && query.isEmpty }
             if item.phase == .blocked && page != .chats { return false }
+            if page == .chats && !item.listedInChats(locked: chat.isConversationLocked) { return false }
             return query.isEmpty || item.name.localizedCaseInsensitiveContains(query)
         }
         guard page == .contacts else { return matches }

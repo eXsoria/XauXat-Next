@@ -1,6 +1,62 @@
 // Confirmation and owner PIN follow XauXatHomeView in 0.0.1 (370).
 import SwiftUI
 
+/// A swipe collapses immediately. Keep its confirmation on the stable
+/// parent row so a later sheet cannot select a different history.
+struct DeleteChatPrompt: Identifiable {
+    let id = UUID()
+    let request: ConversationClear?
+    let explanation: String
+
+    @MainActor
+    init(_ chat: PairedConversation) {
+        request = chat.clearRequest(in: chat.bookmark, purpose: .chat)
+        if chat.isConversationLocked {
+            explanation = "Destranca a conversa antes de a apagar."
+        } else if chat.snapshot?.phase == .blocked {
+            explanation = "not implemented"
+        } else {
+            explanation = "Não é possível apagar a conversa enquanto houver alterações por confirmar."
+        }
+    }
+}
+
+struct DeleteChatCover: ViewModifier {
+    @ObservedObject var chat: PairedConversation
+    @Binding var prompt: DeleteChatPrompt?
+    @Environment(\.scenePhase) private var scene
+    @State private var challenge: ConversationClear?
+
+    func body(content: Content) -> some View {
+        content
+            .alert(item: $prompt) { item in
+                guard let request = item.request else {
+                    return Alert(title: Text("Apagar conversa"), message: Text(verbatim: item.explanation),
+                                 dismissButton: .default(Text("OK")))
+                }
+                return Alert(
+                    title: Text("Apagar conversa?"),
+                    message: Text("A conversa e as mensagens por enviar serão apagadas apenas neste dispositivo. O contacto continuará em Contactos. Esta ação é irreversível."),
+                    primaryButton: .destructive(Text("Apagar conversa")) {
+                        if scene == .active { challenge = request }
+                    },
+                    secondaryButton: .cancel(Text("Cancelar"))
+                )
+            }
+            .sheet(item: $challenge) { request in
+                XauClearConversation(chat: chat, request: request)
+            }
+            .onChange(of: scene) { if $0 != .active { cancel() } }
+            .onChange(of: chat.stage) { if $0 != .ready { cancel() } }
+            .onChange(of: ObjectIdentifier(chat.bookmark)) { _ in cancel() }
+    }
+
+    private func cancel() {
+        prompt = nil
+        challenge = nil
+    }
+}
+
 struct ClearConversationButton<Label: View>: View {
     @ObservedObject var chat: PairedConversation
     let bookmark: ConversationBookmark
