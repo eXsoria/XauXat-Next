@@ -35,6 +35,24 @@ final class ContactPhotoTests: XCTestCase {
     }
 
     @MainActor
+    func testPrivateAddressReplyShowsItsPhotoAndKeepsTheOriginalChoice() throws {
+        var wire: [String: Any] = [
+            "phase": "consent", "name": "Pessoa", "image": try fixture(.red),
+            "contact_request": true, "profile_private": true, "confirmation_pending": false,
+            "link": "", "rows": []
+        ]
+        let reply = try PairedSnapshot(data: JSONSerialization.data(withJSONObject: wire))
+        XCTAssertTrue(reply.contactRequest && reply.profilePrivate)
+        XCTAssertFalse(reply.acceptsAccountProfile)
+        XCTAssertNotNil(reply.photo?.thumbnail)
+        wire["phase"] = "active"
+        XCTAssertThrowsError(try PairedSnapshot(data: JSONSerialization.data(withJSONObject: wire)))
+        wire["phase"] = "consent"
+        wire["contact_request"] = nil
+        XCTAssertThrowsError(try PairedSnapshot(data: JSONSerialization.data(withJSONObject: wire)))
+    }
+
+    @MainActor
     func testReadsBothLegacyFormatsOnlyForActiveContacts() throws {
         for type in ["png", "jpg", "jpeg"] {
             let value = try fixture(.red, type: type)

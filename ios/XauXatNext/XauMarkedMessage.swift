@@ -31,7 +31,7 @@ struct XauMarkedMessage: View {
             .font(.caption)
             .foregroundColor(.secondary)
             if enabled, let text = exposure.text {
-                Text(verbatim: text).fixedSize(horizontal: false, vertical: true)
+                XauMessageLinks(text: text, allowsLinks: false).fixedSize(horizontal: false, vertical: true)
             }
         }
         .textSelection(.disabled)

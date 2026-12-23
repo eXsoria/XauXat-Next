@@ -32,6 +32,8 @@ O pedido `ntf_notice` recebe os textos `nonce` e `message` de `notificationData`
 | --- | --- | --- |
 | invite | expires_at opcional | Cria a fila local e persiste o convite |
 | join | link, name e os campos opcionais image, sharing e expires_at | Cria a fila de resposta, guarda o remetente e a primeira confirmação |
+| request_contact | link, name e os campos opcionais image, sharing e expires_at | Prepara o pedido para um endereço pessoal autorizado e guarda o convite privado de retorno |
+| confirm_contact | | Após aceitar a resposta ao pedido, protege a fila privada de resposta e prepara a confirmação com o perfil já escolhido |
 | confirm | name, image e sharing opcionais | Só após aceitação explícita, protege a fila de resposta e prepara a segunda confirmação |
 | profile | name e image opcional | Guarda uma alteração de fotografia local para envio por flush. Omitir image para remover a fotografia |
 | local_alias | expected e alias | Compara o nome local anterior e grava o novo sem rede. A string vazia remove o nome local |
@@ -179,6 +181,23 @@ O indicador opcional `snapshot.profile_private` só aparece com valor `true` em 
 6. Zero indica que o motor terminou a operação local. Chamar `flush` até devolver zero. Um pedido idêntico já registado não acrescenta um segundo pacote. Em -1 verificar nome anterior, fotografia, sessão e consentimento. Em -3 escoar a fila antes de retomar. Em -5 manter a alteração autorizada pendente. Em -6 fechar e reabrir, reler a sessão e reconciliar apenas a última decisão válida. Não executar `publish_name` a cada arranque sem uma edição confirmada pendente.
 
 Uma atualização efetiva com U+061C, U+200E, U+200F, U+2028 ou U+2029 no nome devolve -1 sem alterar a fila ou os resumos. Uma ligação antiga com esse nome continua a abrir e a reconciliação sem alterações mantém-se silenciosa. Neste caso, antes de alterar a fotografia, pedir autorização para corrigir o nome. Enviar `publish_name` com o nome anterior exato em `expected`, um nome válido em `name` e a fotografia já partilhada em `image`, caso exista. Escoar o envio e só depois chamar `profile` com o novo nome e a alteração de fotografia autorizada.
+
+### Pedir ligação a um endereço pessoal
+
+O convite privado de retorno usa a versão do agente negociada para o endereço. O motor conserva essa versão em todas as respostas e mensagens, incluindo após reinício. A [implementação de referência da 370](https://github.com/simplex-chat/simplexmq/blob/efaad8e73436d60f5052f07dda6b71151ad5039b/src/Simplex/Messaging/Agent/Protocol.hs#L322-L329) anuncia a versão 7. Uma resposta de outra versão é recusada.
+
+1. Distinguir o endereço reutilizável `simplex:/contact#/?…` ou `https://simplex.chat/contact#/?…` do convite de utilização única. Antes do pedido, mostrar o perfil que vai ser partilhado e pedir autorização. As regras de `name`, `image`, `sharing` e `expires_at` são as de `join`. O contacto em modo incógnito usa `sharing="private"` e o nome escolhido sem fotografia. A leitura do QR ou de um link nunca autoriza o pedido por si só.
+2. Executar `request_contact` numa conversa nova com a rota Tor disponível. A operação valida a [fila pública](../transport/RELAY.md#pedidos-para-um-endereço-pessoal), cria uma fila privada de resposta e guarda o pedido no registo cifrado. O estado é `joining` com `contact_request=true` e `confirmation_pending=true`. Usar `flush` para enviar. A captura não contém o endereço, o convite de retorno, o nome local ou a foto escolhida.
+3. Retomar com `snapshot`, `flush` e `poll`. Repetir apenas o envio pendente da mesma conversa. Um envio aceite desativa o prazo local de envio e descarta os dados da fila pública. A resposta válida do contacto tem o mesmo efeito mesmo se faltar o OK da fila pública. O nome e a fotografia recebidos ficam disponíveis em `consent` com `contact_request=true`. Nas duas fases, `profile_private=true` identifica a escolha de incógnito.
+4. Mostrar a resposta e pedir nova confirmação. Depois de confirmar, enviar apenas `{"op":"confirm_contact"}`. O motor exige a fase correspondente e usa a cópia do perfil aprovada para o pedido. Os comandos `confirm` e `confirm_contact` não são intercambiáveis. Escoar a confirmação privada com `flush` e seguir o fluxo de uma conversa ativa. Em qualquer fase pendente pode usar-se `cancel` e depois `revoke`. O cancelamento retira o acesso à fila de retorno, sem recuperar um perfil já enviado ao contacto.
+
+A compatibilidade segue [x.contact na 370](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/src/Simplex/Chat/Library/Commands.hs#L3902-L3917) e [AgentInvitation](https://github.com/simplex-chat/simplexmq/blob/efaad8e73436d60f5052f07dda6b71151ad5039b/src/Simplex/Messaging/Agent/Protocol.hs#L841-L875). O primeiro pedido contém o perfil autorizado e um identificador aleatório próprio da tentativa de ligação, conservado nas retransmissões. O endereço é pessoal, sem mensagem de apresentação, dados de grupo ou canal. A capacidade de alojar um endereço próprio fica fora deste percurso.
+
+### Endereços pessoais curtos
+
+Usar a mesma operação `request_contact` para a variante `/a#` pessoal após confirmar o perfil. O fragmento contém 43 caracteres base64url canónicos sem preenchimento. O motor aceita HTTPS com um operador aprovado ou `simplex:/a#` com os nomes em `h`. Os parâmetros opcionais do fragmento são `h`, `p` e `c` para nomes, porta e impressão digital. Têm de corresponder ao mesmo operador da configuração local. O URL é um identificador interno. A app não deve abrir um navegador nem fazer pedidos HTTP.
+
+A [consulta LGET](../transport/RELAY.md#consulta-de-endereço-curto) usa apenas o percurso Tor e proxy autenticado. O motor verifica se os dados assinados representam um contacto pessoal. Reserva até 65 536 bytes para a [descompressão dos metadados da 370](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/src/Simplex/Chat/Library/Internal.hs#L1579-L1598). Rejeita grupos, canais, negócios e metadados insuficientes antes de criar a fila local. Ignora a prévia e qualquer mensagem de boas-vindas. O nome e a foto para a confirmação vêm da resposta na fila privada. O registo cifrado conserva apenas o endereço pessoal longo resolvido até à entrega do pedido.
 
 ### Confirmações e entrega
 

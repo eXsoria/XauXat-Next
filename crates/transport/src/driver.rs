@@ -1,5 +1,6 @@
 //! Blocking SMP worker API. An external lifecycle owner revokes the Tor
 //! gate without acquiring a worker lock. No public socket or plain SEND.
+pub use crate::smp::queue::link::ResolvedContact;
 pub use crate::smp::relay::provider::SenderClaim;
 use crate::{
     Dial, TorGate,
@@ -323,6 +324,20 @@ pub struct Outbox {
     route: Route,
 }
 impl Outbox {
+    /// Fetch signed public data without reserving the queue or sharing
+    /// a profile. No alternative route to the destination is available.
+    pub fn lookup_contact(
+        mut self,
+        link: &xauxat_domain::invitation::ShortContact,
+        host: &str,
+    ) -> Result<ResolvedContact> {
+        let mut c = self.connection.take().ok_or(Failure::Disconnected)?;
+        let lookup = smp::queue::link::Lookup::new(link, host)?;
+        let transfer = self.route.lookup(c.session(), &lookup)?;
+        let bytes = exchange(&mut c, transfer.request())?;
+        Ok(transfer.finish_lookup(c.session(), &one(&c, &bytes)?, lookup)?)
+    }
+
     /// LKEY is a stateful sender claim. Never retry under a different sender key.
     /// Consume the route so no queued send can precede local persistence.
     pub fn claim_link(
@@ -370,6 +385,15 @@ impl Outbox {
     pub fn confirmation(&mut self, sender: &Sender, agent: &[u8]) -> Result<()> {
         let envelope = sender.seal_confirmation(agent)?;
         self.transmit(|route, s| route.send(s, sender, &envelope, true))
+    }
+    /// One public contact request via this authenticated destination's
+    /// proxy. Public addresses do not permit SKEY.
+    pub fn request_contact(
+        &mut self,
+        target: &xauxat_domain::invitation::ContactAddress,
+        agent: &[u8],
+    ) -> Result<()> {
+        self.transmit(|route, s| route.contact(s, target, agent))
     }
     /// Success means destination acceptance, not delivery to the peer.
     pub fn message(&mut self, sender: &Sender, agent: &[u8], notify: bool) -> Result<()> {

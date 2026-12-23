@@ -200,6 +200,58 @@ fn verify_sender<'a>(batch: &'a [u8], auth: &[u8], queue: &[u8]) -> &'a [u8] {
 }
 
 #[test]
+fn contact_request_is_one_unsigned_send_inside_the_authenticated_proxy() {
+    use xauxat_domain::invitation::{KnownRouter, parse_contact};
+    let s = session();
+    let (route, _, server) = connect(&s, Case::Good).unwrap();
+    let actor = PKey::generate_x25519().unwrap();
+    let address = "b".repeat(56) + ".onion";
+    let pin = route.0.fingerprint;
+    let known = &[KnownRouter {
+        host: "lab.invalid",
+        onion: &address,
+        port: 5223,
+        fingerprint: pin,
+    }];
+    let encode = |v: &[u8]| {
+        openssl::base64::encode_block(v)
+            .replace('+', "-")
+            .replace('/', "_")
+            .replace('=', "")
+    };
+    let link = format!(
+        "simplex:/contact#/?v=7-8&smp=smp://{}@{}/{}%23/?v=4%26dh={}%26q=c",
+        encode(&pin),
+        address,
+        encode(&QUEUE),
+        encode(&public(&actor).unwrap())
+    );
+    assert!(parse_contact(&link, &[]).is_err());
+    assert!(parse_contact(&link.replace("q=c", "q=m"), known).is_err());
+    assert!(parse_contact(&(link.clone() + "&data=group"), known).is_err());
+    let target = parse_contact(&link, known).unwrap();
+    assert!(Sender::new(target.queue()).is_err());
+    let agent = b"\x00\x08I\x00\x02xy{}";
+    let op = route.contact(&s, &target, agent).unwrap();
+    let (bytes, batch, _) = forward(&server, &op, b"OK");
+    let mut payload = &batch[3..];
+    assert!(short(&mut payload).unwrap().is_empty());
+    assert_eq!(short(&mut payload).unwrap(), op.request().correlation);
+    assert_eq!(short(&mut payload).unwrap(), QUEUE);
+    let mut body = payload.strip_prefix(b"SEND T \x00\x041").unwrap();
+    let key = dh(&actor, &short(&mut body).unwrap().try_into().unwrap()).unwrap();
+    let (nonce, encrypted) = body.split_at(24);
+    let plain = crate::block_cipher::smp_box(&key)
+        .decrypt(Nonce::from_slice(nonce), encrypted)
+        .unwrap();
+    assert_eq!(
+        unpad(&plain, 15904).unwrap().strip_prefix(b"_"),
+        Some(agent.as_slice())
+    );
+    op.finish(&s, &s.responses(&bytes).unwrap()[0]).unwrap();
+}
+
+#[test]
 fn signed_destination_then_one_fresh_exchange_per_skey_and_send() {
     let s = session();
     let (route, sender, server) = connect(&s, Case::Good).unwrap();
@@ -338,6 +390,106 @@ fn signed_link_data(
             .unwrap(),
     );
     out
+}
+
+#[test]
+fn personal_lget_checks_the_public_queue_and_both_signatures() {
+    use crate::smp::queue::link::Lookup;
+    use xauxat_domain::invitation::{KnownRouter, parse_short_contact};
+    let s = session();
+    let (route, _, server) = connect(&s, Case::Good).unwrap();
+    let root = PKey::generate_ed25519().unwrap();
+    let onion = "b".repeat(56) + ".onion";
+    let pin = route.0.fingerprint;
+    let known = &[KnownRouter {
+        host: "alias.test",
+        onion: &onion,
+        port: 5223,
+        fingerprint: pin,
+    }];
+    let mut fixed = b"\x00\x02\x00\x07".to_vec();
+    put_short(&mut fixed, &public(&root).unwrap()).unwrap();
+    fixed.extend(b"C\x00\x02\x00\x07\x01\x00\x01\x00\x04\x02");
+    put_short(&mut fixed, b"alias.test").unwrap();
+    put_short(&mut fixed, onion.as_bytes()).unwrap();
+    fixed.push(0);
+    put_short(&mut fixed, &pin).unwrap();
+    put_short(&mut fixed, &QUEUE).unwrap();
+    put_short(
+        &mut fixed,
+        &public(&PKey::generate_x25519().unwrap()).unwrap(),
+    )
+    .unwrap();
+    fixed.push(b'0');
+    let entity =
+        openssl::hash::hash(MessageDigest::sha256(), &root.raw_public_key().unwrap()).unwrap();
+    put_short(&mut fixed, &entity).unwrap();
+    let fragment = openssl::hash::hash(MessageDigest::sha3_256(), &fixed).unwrap();
+    let encode = |v: &[u8]| {
+        openssl::base64::encode_block(v)
+            .replace('+', "-")
+            .replace('/', "_")
+            .replace('=', "")
+    };
+    let address = format!("https://alias.test/a#{}", encode(&fragment));
+    let link = parse_short_contact(&address, known).unwrap();
+    let other = format!(
+        "simplex:/a#{}?h=alias.test%2C{}&c={}",
+        encode(&fragment),
+        onion,
+        encode(&pin)
+    );
+    assert_eq!(
+        parse_short_contact(&other, known).unwrap().link_key,
+        link.link_key
+    );
+    assert!(parse_short_contact(&address.replace("alias.test", "unlisted.test"), known).is_err());
+    assert!(parse_short_contact(&(address.clone() + "?h=other.test"), known).is_err());
+    assert!(parse_short_contact(&address.replace("/a#", "/g#"), known).is_err());
+    let mut material = [0; 56];
+    hkdf::Hkdf::<sha2::Sha512>::new(None, &fragment)
+        .expand(b"SimpleXContactLink", &mut material)
+        .unwrap();
+    let key = material[24..].try_into().unwrap();
+    let user = b"C\x00\x02\x00\x07T\x00\x00\x02{}";
+    let response = |user_key, user: &[u8], sender: &[u8]| {
+        let mut reply = b"LNK ".to_vec();
+        put_short(&mut reply, sender).unwrap();
+        for bytes in [
+            signed_link_data(&root, &fixed, &key, 4, 2008),
+            signed_link_data(user_key, user, &key, 5, 13784),
+        ] {
+            reply.extend((bytes.len() as u16).to_be_bytes());
+            reply.extend(bytes);
+        }
+        let lookup = Lookup::new(&link, "alias.test").unwrap();
+        let op = route.lookup(&s, &lookup).unwrap();
+        let (bytes, batch, _) = forward(&server, &op, &reply);
+        let mut payload = &batch[3..];
+        assert!(short(&mut payload).unwrap().is_empty());
+        assert_eq!(short(&mut payload).unwrap(), op.request().correlation);
+        assert_eq!(short(&mut payload).unwrap(), &material[..24]);
+        assert_eq!(payload, b"LGET");
+        op.finish_lookup(&s, &s.responses(&bytes).unwrap()[0], lookup)
+    };
+    let other = PKey::generate_ed25519().unwrap();
+    assert_eq!(
+        response(&other, user, &QUEUE).err(),
+        Some(Error::Authentication)
+    );
+    assert_eq!(
+        response(&root, user, &[1; 24]).err(),
+        Some(Error::BindingMismatch)
+    );
+    assert_eq!(
+        response(&root, b"C\x00\x02\x00\x07F\x00\x00\x02{}", &QUEUE).err(),
+        Some(Error::Unsupported)
+    );
+    let result = response(&root, user, &QUEUE).unwrap();
+    assert_eq!(result.agent_version, 7);
+    assert_eq!(result.queue.sender_id, QUEUE);
+    assert!(!result.queue.sender_can_secure);
+    assert_eq!(&*result.user_data, b"{}");
 }
 
 #[test]

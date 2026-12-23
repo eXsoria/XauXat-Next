@@ -505,6 +505,16 @@ enum Operation {
         #[serde(flatten)]
         profile: Profile,
     },
+    #[serde(rename = "request_contact")]
+    RequestContact {
+        link: String,
+        #[serde(default, deserialize_with = "deadline")]
+        expires_at: Option<u64>,
+        #[serde(flatten)]
+        profile: Profile,
+    },
+    #[serde(rename = "confirm_contact")]
+    ConfirmContact(LocalQueue),
     Confirm(Profile),
     Profile(Profile),
     #[serde(rename = "publish_name")]
@@ -663,7 +673,7 @@ pub unsafe extern "C" fn xau_v3_call(
             Operation::GroupDecline(request) => c.decline_group(&request.token, false)?,
             Operation::VaultInvitations(_) => return view(c.group_invitations(true)?),
             Operation::VaultDecline(request) => c.decline_group(&request.token, true)?,
-            Operation::Invite(request) => c.create(None, request.expires_at)?,
+            Operation::Invite(request) => c.create(Creation::Invite, request.expires_at)?,
             Operation::Verify(request) => {
                 c.db(|t| t.set_verified(&request.code, true).map_err(store))?
             }
@@ -674,9 +684,21 @@ pub unsafe extern "C" fn xau_v3_call(
                 link,
                 profile,
                 expires_at,
-            } => c.create(Some((&link, &profile.name, profile.photo()?)), expires_at)?,
+            } => c.create(
+                Creation::Join(&link, &profile.name, profile.photo()?),
+                expires_at,
+            )?,
+            Operation::RequestContact {
+                link,
+                profile,
+                expires_at,
+            } => c.create(
+                Creation::Contact(&link, &profile.name, profile.photo()?),
+                expires_at,
+            )?,
+            Operation::ConfirmContact(_) => return c.transmit(Some(Approval::Contact)),
             Operation::Confirm(profile) => {
-                return c.transmit(Some((&profile.name, profile.photo()?)));
+                return c.transmit(Some(Approval::Profile(&profile.name, profile.photo()?)));
             }
             Operation::Profile(profile) => {
                 let photo = profile.photo()?;

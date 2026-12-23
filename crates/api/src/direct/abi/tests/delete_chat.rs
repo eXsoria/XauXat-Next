@@ -57,9 +57,22 @@ fn deleting_an_empty_chat_requires_its_own_handle_and_purpose() {
     assert!(removed.get("clear_token").is_none());
     assert_eq!(xau_v3_close(h), 0);
     let h = a.open(1, &config());
-    let contact = snapshot(h)["contact_token"].clone();
+    let reopened = snapshot(h);
+    let contact = reopened["contact_token"].clone();
     assert!(contact.is_string() && contact != removed["contact_token"]);
     removed["contact_token"] = contact;
+    // Both authorisations belong to an open handle, not to the stored chat.
+    let retention = reopened["local_retention"]["expected"].clone();
+    assert!(retention.is_string() && retention != removed["local_retention"]["expected"]);
+    assert_eq!(
+        call(
+            h,
+            json!({"op":"local_retention","choice":"900","expected":removed["local_retention"]["expected"]}),
+            &mut []
+        ),
+        INVALID
+    );
+    removed["local_retention"]["expected"] = retention;
     assert_eq!(snapshot(h), removed);
     fs::create_dir(a.0.join("pending")).unwrap();
     let failed = call(h, json!({"op":"enqueue","text":"falhou"}), &mut []);
