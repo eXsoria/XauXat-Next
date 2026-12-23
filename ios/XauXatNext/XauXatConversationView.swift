@@ -75,7 +75,7 @@ struct XauXatConversationView: View {
                 .background(ConversationWallpaper(scheme: scheme))
                 .privacySensitive()
                 .toolbar {
-                    ToolbarItem(placement: .principal) { title(snapshot.name, image: snapshot.photo?.thumbnail) }
+                    ToolbarItem(placement: .principal) { title(snapshot.contactName, image: snapshot.photo?.thumbnail) }
                     ToolbarItem(placement: .navigationBarTrailing) { options }
                 }
                 .sheet(isPresented: $details) {

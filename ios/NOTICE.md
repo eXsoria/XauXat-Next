@@ -36,6 +36,8 @@ A [demonstração de mensagens](Messages.md) usa as [vistas de conversa](https:/
 - NewChatView e ChatItemInfoView (spaced4ndy). Copyright © 2023 SimpleX Chat. All rights reserved.
 - ChatItemForwardingView (spaced4ndy). Copyright © 2024 SimpleX Chat. All rights reserved.
 
+Em 23 de dezembro de 2026, o nome local na [ficha do contacto](XauXatNext/XauConversationMenus.swift) e a [escolha do nome visível](XauXatNext/Engine/ContactAlias.swift) passaram a seguir [ChatInfoView](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/apps/ios/Shared/Views/Chat/ChatInfoView.swift#L482-L539) e [ChatTypes](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/apps/ios/SimpleXChat/ChatTypes.swift#L347) da 0.0.1 (370). Evgeny Poberezkin, copyright © 2022 SimpleX Chat. All rights reserved. A pesquisa segue [Conversas](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/apps/ios/Shared/Views/XauXatHomeView.swift#L1000-L1008) e [Contactos](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/apps/ios/Shared/Views/XauXatHomeView.swift#L1691-L1700) do XauXat. Mantêm-se a [AGPLv3 de origem](LICENSE.reference) e os direitos dos autores e tradutores do [catálogo português](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/apps/ios/pt.lproj/Localizable.strings). A validação, a autorização por sessão e o armazenamento local usam SwiftUI, Foundation e o motor próprio do Next.
+
 ## Ecrãs da aplicação iOS
 
 As adaptações de 22 de dezembro de 2026 usam a mesma referência 141caa446 e os textos portugueses da build 368. Os ficheiros em Fixtures são auxiliares de teste e ficam fora da aplicação.

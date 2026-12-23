@@ -73,7 +73,7 @@ struct XauReactionContact: View {
         if scene == .active, let snapshot = chat.messages(in: bookmark) {
             Button(action: open) {
                 Label {
-                    Text(verbatim: snapshot.name)
+                    Text(verbatim: snapshot.contactName)
                 } icon: {
                     XauXatAvatar(placement: .title, image: snapshot.photo?.thumbnail)
                 }

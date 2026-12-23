@@ -175,7 +175,7 @@ struct XauArchivePage: View {
                             HStack(spacing: 13) {
                                 XauXatAvatar(placement: .more, image: contact?.photo?.thumbnail)
                                 if let contact {
-                                    Text(verbatim: contact.name)
+                                    Text(verbatim: contact.contactName)
                                         .font(.system(size: 14, weight: .bold)).lineLimit(1)
                                 } else {
                                     Text("Conversa indisponível").font(.system(size: 14))

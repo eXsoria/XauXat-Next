@@ -381,11 +381,11 @@ private struct XauThreadList: View {
             if !item.phase.hasHistory { return page == .chats && query.isEmpty }
             if item.phase == .blocked && page != .chats { return false }
             if page == .chats && !item.listedInChats(locked: chat.isConversationLocked) { return false }
-            return query.isEmpty || item.name.localizedCaseInsensitiveContains(query)
+            return item.matchesContactName(query, contacts: page == .contacts)
         }
         guard page == .contacts else { return matches }
         return matches.sorted {
-            ($0.snapshot?.name ?? "").localizedStandardCompare($1.snapshot?.name ?? "") == .orderedAscending
+            ($0.snapshot?.contactName ?? "").localizedStandardCompare($1.snapshot?.contactName ?? "") == .orderedAscending
         }
     }
 
