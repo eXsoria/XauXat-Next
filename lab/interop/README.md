@@ -55,6 +55,12 @@ O ensaio [REF-01](https://github.com/eXsoria/XauXat-Next/actions/runs/5084289772
 
 O primeiro binário representa a versão do SimpleX que serviu de base ao fork. A prova REF-01 não inclui XauXat, Next, extensões exclusivas ou a rota Tor.
 
+## Grupo entre clientes de referência
+
+O job `reference-group` cria dois perfis novos num espaço de rede isolado e usa as mesmas versões fixas da prova REF-01. Executar `bash lab/interop/run.sh --group` no ambiente Linux do workflow. A CLI 7.1.10 cria o grupo e convida a 7.0.2 como membro. Ambas têm de receber texto no grupo. Após passar a observador, o segundo cliente tem de receber a recusa específica de escrita e continuar a receber texto. A promoção a membro tem de repor o envio. No fim, conferir em ambos os históricos uma única cópia de cada mensagem permitida e a ausência da mensagem recusada.
+
+Esta execução independente fornece uma referência para [#20](https://github.com/eXsoria/XauXat-Next/issues/20). Não envolve o Next nem a 0.0.1. O cenário MIX-01 com três clientes permanece pendente.
+
 ## Provas de conversa direta
 
 O [catálogo](cases.json) associa cada resultado ao cliente, ao transporte e às expectativas dessa execução. O [registo misto](mixed-results.json) fixa as revisões e os jobs públicos. A [revisão do Next ensaiada](https://github.com/eXsoria/XauXat-Next/commit/49513e0851b5f4089d5e8119b3af5e5a58dac2eb) é anterior à interface de edição de texto e à publicação da fotografia própria.

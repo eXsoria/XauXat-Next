@@ -1,5 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
+case "$#:${1:-}" in
+  0:) entry=reference.py ;;
+  1:--group) entry=reference_group.py ;;
+  *) exit 2 ;;
+esac
 cd "$(dirname "$0")"
 tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
@@ -13,5 +18,5 @@ fetch new simplex-chat 7.1.10 simplex-chat-ubuntu-24_04-x86_64 bbfb8b691ecc2ccbe
 fetch relay simplexmq 7.1.0 smp-server-ubuntu-24_04-x86-64 a121a139e7a5b36c9132e9b74fa0730eb23b1661e811066db5a26cd7e6e3063b
 sudo unshare --net -- bash -ec '
   ip link set lo up
-  exec setpriv --reuid "$1" --regid "$2" --clear-groups --no-new-privs env -i PATH=/usr/bin:/bin LANG=C.UTF-8 HOME="$3" /usr/bin/python3 reference.py "$3"
-' run "$(id -u)" "$(id -g)" "$tmp"
+  exec setpriv --reuid "$1" --regid "$2" --clear-groups --no-new-privs env -i PATH=/usr/bin:/bin LANG=C.UTF-8 HOME="$3" /usr/bin/python3 -B "$4" "$3"
+' run "$(id -u)" "$(id -g)" "$tmp" "$entry"
