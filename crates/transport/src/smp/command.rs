@@ -24,6 +24,8 @@ pub enum Command<'a> {
         password: Option<&'a [u8]>,
     },
     Subscribe,
+    /// KEY from a queue owner after an authenticated agent QKEY.
+    RecipientKey(&'a PublicKeyDer),
     /// Dedicated notifier credentials, independent of the receiving key.
     NotificationKey {
         notifier_auth: &'a PublicKeyDer,
@@ -61,6 +63,7 @@ pub(super) enum Kind {
     New,
     NewContact,
     Subscribe,
+    RecipientKey,
     NotificationKey,
     DeleteNotifier,
     Delete,
@@ -124,6 +127,11 @@ impl Session {
             Command::Subscribe => {
                 signed.extend(b"SUB");
                 Kind::Subscribe
+            }
+            Command::RecipientKey(key) => {
+                signed.extend(b"KEY ");
+                put_short(&mut signed, key)?;
+                Kind::RecipientKey
             }
             Command::NotificationKey {
                 notifier_auth,
