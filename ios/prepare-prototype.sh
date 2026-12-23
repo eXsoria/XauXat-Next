@@ -25,7 +25,7 @@ out="$parent/$leaf"
 cd "$(dirname "$0")/.."
 root=$(pwd -P)
 XAUXAT_NTF_SERVER="$push_server" XAUXAT_PUSH_ENVIRONMENT="$push_environment" XAUXAT_SHARE_APP_GROUP="$share_group" XAUXAT_NSE_ID="$service_id" \
-    python3 -B ci/prepare_ios_push.py --check
+    APP_ID="$APP_ID" SHARE_ID="$SHARE_ID" python3 -B ci/prepare_ios_push.py --check
 if [[ "$out" == "$root"/* || "$(git rev-parse HEAD)" != "$2" ]]; then
     echo "Check the output directory and revision" >&2
     exit 1

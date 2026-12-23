@@ -86,12 +86,15 @@ def verify(bundle, expected, signed, env):
         require(rights.get(GROUP_RIGHT, []) == groups)
 
 
+def check_service_id(service_id, app_id, share_id):
+    require(app_id and share_id and service_id.startswith(app_id + ".") and service_id != share_id)
+
+
 def build_service(directory, command, service_id, env):
     # Build just the extension target, with no app group or push environment.
     # The app archive embeds its signed product before the app is signed.
     settings = dict(arg.split("=", 1) for arg in command if "=" in arg)
-    require(service_id.startswith(settings.get("XAU_APP_ID", "") + "."))
-    require(service_id != settings.get("XAU_SHARE_ID"))
+    check_service_id(service_id, settings.get("XAU_APP_ID"), settings.get("XAU_SHARE_ID"))
     team = settings.get("DEVELOPMENT_TEAM", "")
     build = settings.get("CURRENT_PROJECT_VERSION", "")
     require(re.fullmatch(r"[A-Z0-9]{10}", team) and re.fullmatch(r"[1-9][0-9]{0,3}", build))
@@ -175,6 +178,8 @@ if __name__ == "__main__":
     try:
         if sys.argv[1:] == ["--check"]:
             configuration(os.environ)
+            if os.environ.get(SERVICE_ID):
+                check_service_id(os.environ[SERVICE_ID], os.environ.get("APP_ID"), os.environ.get("SHARE_ID"))
         else:
             archive(Path(sys.argv[1]), sys.argv[2:], os.environ)
     except (OSError, ValueError, TypeError, IndexError, AttributeError,

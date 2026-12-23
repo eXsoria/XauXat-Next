@@ -164,6 +164,8 @@ class PushPackaging(unittest.TestCase):
             path = Path(output)
             for other in ("unrelated.app.notifications", "test.app.share"):
                 with self.assertRaises(ValueError):
+                    push.check_service_id(other, "test.app", "test.app.share")
+                with self.assertRaises(ValueError):
                     push.build_service(path, flags, other, {})
 
             def build(args, *, check, env):
