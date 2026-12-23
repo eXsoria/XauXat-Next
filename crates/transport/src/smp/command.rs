@@ -17,6 +17,15 @@ pub enum Command<'a> {
         recipient_dh: &'a PublicKeyDer,
         password: Option<&'a [u8]>,
     },
+    /// One-time messaging queue with the two encrypted SMP link blocks.
+    NewInvitation {
+        recipient_auth: &'a PublicKeyDer,
+        recipient_dh: &'a PublicKeyDer,
+        password: Option<&'a [u8]>,
+        sender: &'a [u8; 24],
+        fixed: &'a [u8; 2048],
+        user: &'a [u8; 13824],
+    },
     /// Reusable contact queue. No SKEY, short link or notifier.
     NewContact {
         recipient_auth: &'a PublicKeyDer,
@@ -61,6 +70,7 @@ pub struct Request {
 pub(super) enum Kind {
     Ping,
     New,
+    NewInvitation,
     NewContact,
     Subscribe,
     RecipientKey,
@@ -84,7 +94,10 @@ impl Session {
     ) -> Result<Request> {
         if matches!(
             command,
-            Command::New { .. } | Command::NewContact { .. } | Command::Ping
+            Command::New { .. }
+                | Command::NewContact { .. }
+                | Command::NewInvitation { .. }
+                | Command::Ping
         ) {
             if !queue.is_empty() {
                 return Err(Error::InvalidCommand);
@@ -107,6 +120,12 @@ impl Session {
                 recipient_dh,
                 password,
             }
+            | Command::NewInvitation {
+                recipient_auth,
+                recipient_dh,
+                password,
+                ..
+            }
             | Command::NewContact {
                 recipient_auth,
                 recipient_dh,
@@ -119,6 +138,21 @@ impl Session {
                 if matches!(command, Command::NewContact { .. }) {
                     signed.extend(b"S1C00");
                     Kind::NewContact
+                } else if let Command::NewInvitation {
+                    sender,
+                    fixed,
+                    user,
+                    ..
+                } = command
+                {
+                    signed.extend(b"S1M1");
+                    put_short(&mut signed, sender)?;
+                    for block in [fixed.as_slice(), user.as_slice()] {
+                        signed.extend((block.len() as u16).to_be_bytes());
+                        signed.extend(block);
+                    }
+                    signed.push(b'0');
+                    Kind::NewInvitation
                 } else {
                     signed.extend(b"S1M00");
                     Kind::New

@@ -95,6 +95,22 @@ impl Worker {
         Ok(creation.accept(c.session(), &one(&c, &bytes)?)?)
     }
 
+    /// One NEW with the public v8 invitation sealed for LKEY. Persist both
+    /// results before displaying a link. Do not retry an uncertain NEW.
+    pub fn create_short_invitation(
+        &self,
+        router: &Router,
+        password: Option<&[u8]>,
+        x448_spki: &[[u8; 68]; 2],
+        kem_key: &[u8; 1158],
+    ) -> Result<(Recipient, xauxat_domain::invitation::Short)> {
+        let mut c = self.dial(router)?;
+        let creation =
+            smp::queue::link::Issue::new(c.session(), router, password, x448_spki, kem_key)?;
+        let bytes = exchange(&mut c, creation.request())?;
+        Ok(creation.accept(c.session(), &one(&c, &bytes)?)?)
+    }
+
     /// One NEW for a reusable address, separate from the reply queues.
     pub fn create_contact_queue(
         &self,
