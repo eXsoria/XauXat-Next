@@ -416,7 +416,12 @@ Não guardar os ponteiros nem chamar o motor a partir de `io`.
    ficheiro escolhido para `bytes` e devolver zero ao atingir o fim. Uma
    alteração no tamanho impede o envio. Depois do retorno 0 da função,
    executar `flush` e atualizar a conversa. Se o estado de gravação for
-   incerto, reabrir sem repetir o envio.
+   incerto, reabrir sem repetir o envio. Na transferência ativa, o motor
+   permite até duas novas tentativas por documento para erros de rede ao
+   reservar ou carregar blocos. Reutiliza o bloco cifrado corrente com nova
+   reserva no mesmo operador. Uma reserva substituída fica fora da descrição
+   e o motor tenta removê-la pelo Tor no fim da operação. Cancelar ou fechar
+   a app exige voltar a confirmar o envio, com nova transferência.
 3. Na abertura, usar `{"op":"document","id":"ID","direction":"received","transfer":"UUID"}`
    ou `sent` para a cópia enviada. Escrever os bytes num ficheiro temporário
    privado, protegido e excluído das cópias de segurança. Apresentá-lo
