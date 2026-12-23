@@ -1137,8 +1137,15 @@ final class PairedConversation: NSObject, ObservableObject {
         guard action == .abort || connected else { throw PairedFailure.network }
         // The engine compares and consumes the selection of the queue that
         // was displayed. Never fetch a fresh authorization on the user's behalf.
-        try await applyPreference(approved.command(action), on: engine, publish: true,
-                                  lane: action == .start ? outbox : local)
+        // Recovery must run between polls. The engine refuses concurrent
+        // replacement of a receiver that is committing an incoming packet.
+        let lane: PairedLane
+        switch action {
+        case .start: lane = outbox
+        case .abort: lane = local
+        case .recover: lane = inbox
+        }
+        try await applyPreference(approved.command(action), on: engine, publish: true, lane: lane)
         if action == .recover, self.engine === engine, verificationView(in: session) != nil {
             // Ask the normal receiver for one immediate iteration. A second
             // concurrent poll could compete with a message already in flight.
