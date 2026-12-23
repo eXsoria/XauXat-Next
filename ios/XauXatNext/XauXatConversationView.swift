@@ -6,15 +6,19 @@ import SwiftUI
 
 struct XauXatConversationView: View {
     @ObservedObject var chat: PairedConversation
+    @EnvironmentObject private var directory: XauConversations
     @Environment(\.colorScheme) private var scheme
     @Environment(\.scenePhase) private var scene
     @Environment(\.dismiss) private var dismiss
     @State private var route = UUID()
+    @StateObject private var appearance = XauChatAppearance()
     @State private var alias = ContactAlias.Editor()
     @FocusState private var composing: Bool
     @FocusState private var finding: Bool
     @State private var searching = false
     @State private var details = false
+    @State private var showingRetention = false
+    @State private var callWarning = false
     @State private var messageInfo: MessageSelection?
     @State private var forwarding: ForwardSelection?
     @State private var sharing: MessageShare?
@@ -43,7 +47,8 @@ struct XauXatConversationView: View {
     }
 
     private var reading: Bool {
-        presented && !searching && !details && messageInfo == nil && forwarding == nil && sharing == nil &&
+        presented && !searching && !details && !showingRetention && directory.calls.current == nil &&
+        messageInfo == nil && forwarding == nil && sharing == nil &&
         deletion == nil && !unavailable && !attaching && fileSheet == nil && codeText == nil &&
         timedPrompt == nil && customTime == nil && live != nil
     }
@@ -54,6 +59,7 @@ struct XauXatConversationView: View {
         // to each conditional branch, which would revoke the fresh grant.
         ZStack {
             if let snapshot = live {
+                let style = appearance.current(chat, in: chat.bookmark)?.style(dark: scheme == .dark) ?? .init()
                 VStack(spacing: 0) {
                     if searching { searchBar }
                     aliasWarning
@@ -92,7 +98,12 @@ struct XauXatConversationView: View {
                         }
                     }
                 }
-                .background(ConversationWallpaper(scheme: scheme))
+                .background(XauChatWallpaper(scheme: scheme, style: style).ignoresSafeArea())
+                .environment(\.xauChatStyle, style.bubbleColors)
+                .task(id: ObjectIdentifier(chat.bookmark)) { [bookmark = chat.bookmark] in
+                    await appearance.read(chat, in: bookmark)
+                }
+                .onDisappear { appearance.clear() }
                 .privacySensitive()
                 .toolbar {
                     ToolbarItem(placement: .principal) { title(snapshot.contactName, image: snapshot.photo?.thumbnail) }
@@ -100,7 +111,19 @@ struct XauXatConversationView: View {
                 }
                 .sheet(isPresented: $details, onDismiss: closeDetails) {
                     XauConversationDetails(chat: chat, bookmark: chat.bookmark, search: startSearch,
-                                           alias: $alias, saveAlias: saveAlias)
+                                           startCall: startCall, alias: $alias, saveAlias: saveAlias)
+                        .environmentObject(appearance)
+                }
+                .sheet(isPresented: $showingRetention) {
+                    if let current = live?.localRetention {
+                        XauContactRetention(chat: chat, bookmark: chat.bookmark, original: current)
+                            .id(ObjectIdentifier(chat.bookmark))
+                    }
+                }
+                .alert("Chamada indisponível", isPresented: $callWarning) {
+                    Button("OK", role: .cancel) {}
+                } message: {
+                    Text("Usa uma conversa ativa, sem bloqueio, e conclui a operação em curso antes de ligar.")
                 }
                 .sheet(item: $messageInfo) { selection in
                     XauMessageInfo(chat: chat, selection: selection)
@@ -267,14 +290,28 @@ struct XauXatConversationView: View {
         .privacySensitive()
     }
 
+    private func startCall() {
+        dismissKeyboard()
+        details = false
+        guard presented, live?.phase == .active, live?.confirmationPending == false, !chat.isConversationLocked,
+              chat.liveWriting == nil, !attaching else {
+            callWarning = true
+            return
+        }
+        directory.calls.outgoing(chat, bookmark: chat.bookmark)
+    }
+
     private var options: some View {
         HStack {
-            Button(action: notImplemented) { Image(systemName: "phone") }
+            Button(action: startCall) { Image(systemName: "phone") }
                 .accessibilityLabel("Chamada de áudio")
                 .accessibilityIdentifier("call.start")
             Menu {
                 Button(action: startSearch) { Label("Pesquisar", systemImage: "magnifyingglass") }
-                Button(action: notImplemented) { Label("Apagar automaticamente", systemImage: "clock.arrow.circlepath") }
+                Button { showingRetention = true } label: {
+                    Label("Apagar automaticamente", systemImage: "clock.arrow.circlepath")
+                }
+                .disabled(live?.localRetention == nil || live?.chatDeleted != false || !chat.canEraseMessage)
                 Button(action: chat.toggleMute) { Label(chat.mute.title, systemImage: chat.mute.icon) }
                     .disabled(chat.changingMute)
                     .accessibilityIdentifier("message.mute")
@@ -322,6 +359,8 @@ struct XauXatConversationView: View {
         chat.pauseLive(for: route)
         clearTimedPresentation()
         details = false
+        showingRetention = false
+        callWarning = false
         alias = ContactAlias.Editor()
         messageInfo = nil
         forwarding = nil
@@ -1040,11 +1079,16 @@ struct ChatBubbleStyle: ViewModifier {
 /// attaching a contextual preview of its contents.
 struct ChatBubbleFace: ViewModifier {
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.xauChatStyle) private var style
     let outgoing: Bool
 
     func body(content: Content) -> some View {
+        let custom = style.bubble(outgoing)
+        let ink = custom.map { $0.needsLightInk ? ColorScheme.dark : .light } ?? scheme
+        let fill = (custom ?? ConversationTheme.Style.bubble(dark: scheme == .dark, outgoing: outgoing)).color
         content
-            .foregroundColor(XauXatPalette(scheme).ink)
+            .environment(\.colorScheme, ink)
+            .foregroundColor(XauXatPalette(ink).ink)
             .padding(.horizontal, 12)
             .padding(.vertical, 7)
             .background(fill, in: RoundedRectangle(cornerRadius: 15, style: .continuous))
@@ -1055,14 +1099,5 @@ struct ChatBubbleFace: ViewModifier {
                     .scaleEffect(x: outgoing ? 1 : -1, y: 1)
                     .offset(x: outgoing ? 5 : -5)
             }
-    }
-
-    private var fill: Color {
-        switch (scheme == .dark, outgoing) {
-        case (true, true): return Color(red: 48 / 255, green: 41 / 255, blue: 33 / 255)
-        case (true, false): return Color(red: 38 / 255, green: 38 / 255, blue: 39 / 255)
-        case (false, true): return Color(red: 241 / 255, green: 233 / 255, blue: 218 / 255)
-        case (false, false): return Color(red: 245 / 255, green: 245 / 255, blue: 246 / 255)
-        }
     }
 }

@@ -91,6 +91,11 @@ private struct XauXatHomeView: View {
             invitations.receiveFromChat(raw, owner: owner)
         }
         .modifier(XauReceiveShares(shares: directory.shares, directory: directory))
+        .accessibilityHidden(directory.calls.current != nil)
+        .allowsHitTesting(directory.calls.current == nil)
+        .overlay {
+            XauCallOverlay(calls: directory.calls)
+        }
         .tint(palette.ink)
         .sheet(isPresented: $addingGroup) {
             NavigationView {

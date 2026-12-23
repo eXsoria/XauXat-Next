@@ -163,6 +163,7 @@ struct PairedSnapshot: Sendable {
     private(set) var preferences: ContactPreferences?
     private(set) var localRetention: ContactRetention?
     private(set) var call: CallSignal?
+    private(set) var deliveryReceipts: ContactReceipts?
 
     func listedInChats(locked: Bool) -> Bool {
         // A locked contact is absent from Contacts. Keep its only unlock
@@ -178,6 +179,7 @@ struct PairedSnapshot: Sendable {
         result.preferences = nil
         result.localRetention = nil
         result.call = nil
+        result.deliveryReceipts = nil
         result.clearToken = nil
         result.deleteToken = nil
         result.contactToken = nil
@@ -245,6 +247,7 @@ struct PairedSnapshot: Sendable {
         let preferences: ContactPreferences?
         let local_retention: ContactRetention?
         let call: CallSignal?
+        let delivery_receipts: ContactReceipts?
         let name: String
         let local_alias: String?
         let profile_private: Bool?
@@ -305,6 +308,7 @@ struct PairedSnapshot: Sendable {
         preferences = raw.phase == .active ? raw.preferences : nil
         localRetention = raw.phase.hasHistory ? raw.local_retention : nil
         call = raw.phase == .active ? raw.call : nil
+        deliveryReceipts = raw.phase == .active ? raw.delivery_receipts : nil
         confirmationPending = raw.confirmation_pending
         revocationPending = raw.revocation_pending
         inviteExpired = raw.invite_expired == true

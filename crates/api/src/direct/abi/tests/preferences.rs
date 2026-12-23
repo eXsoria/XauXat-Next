@@ -27,6 +27,86 @@ fn transfer(h: i64, k: i64) {
 }
 
 #[test]
+fn delivery_receipts_are_local_persistent_and_only_apply_to_new_messages() {
+    let (_handles, _a, b, h, k) = pair();
+    let edit = |k, expected: &str, choice: &str| {
+        action(
+            k,
+            json!({"op":"delivery_receipts","expected":expected,"choice":choice}),
+        )
+    };
+    let send = |h, k, text: &str| {
+        assert_eq!(action(h, json!({"op":"enqueue","text":text})), 0);
+        transfer(h, k);
+    };
+    let default = json!({"choice":"default","enabled":true});
+    assert_eq!(snapshot(k)["delivery_receipts"], default);
+    assert_eq!(edit(k, "default", "sometimes"), INVALID);
+    assert_eq!(edit(k, "yes", "no"), INVALID);
+    assert_eq!(
+        action(
+            k,
+            json!({"op":"delivery_receipts","expected":"default","choice":"no","name":"ignore"})
+        ),
+        INVALID
+    );
+    send(h, k, "before");
+    let receipt = next(k).unwrap();
+    assert_eq!(edit(k, "default", "no"), 0);
+    // Already sealed agent controls stay on their original sequence.
+    assert_eq!(next(k).unwrap(), receipt);
+    transfer(k, h);
+    assert_eq!(snapshot(h)["rows"][0]["state"], 6);
+    assert!(next(k).is_none());
+    assert_eq!(xau_v3_close(k), 0);
+    let k = b.open(2, &config());
+    assert_eq!(
+        snapshot(k)["delivery_receipts"],
+        json!({"choice":"no","enabled":false})
+    );
+    assert_eq!(snapshot(h)["delivery_receipts"], default);
+    assert_eq!(action(h, json!({"op":"enqueue","text":"private"})), 0);
+    let original = next(h).unwrap();
+    transfer(h, k);
+    assert_eq!(snapshot(k)["rows"][1]["text"], "private");
+    assert_eq!(snapshot(h)["rows"][1]["state"], 5);
+    assert_eq!(action(h, json!({"op":"call_invite"})), 0);
+    transfer(h, k);
+    assert_eq!(snapshot(k)["call"]["phase"], "incoming");
+    assert!(next(k).is_none());
+    assert_eq!(
+        action(h, json!({"op":"call_end","id":snapshot(h)["call"]["id"]})),
+        0
+    );
+    transfer(h, k);
+    send(k, h, "opposite");
+    transfer(h, k);
+    assert_eq!(snapshot(k)["rows"][2]["state"], 6);
+    assert_eq!(edit(k, "no", "yes"), 0);
+    assert_eq!(
+        snapshot(k)["delivery_receipts"],
+        json!({"choice":"yes","enabled":true})
+    );
+    assert!(
+        !client(k)
+            .unwrap()
+            .db(|t| t.receive(&original).map_err(store))
+            .unwrap()
+    );
+    assert!(next(k).is_none());
+    send(h, k, "after");
+    transfer(k, h);
+    let rows = &snapshot(h)["rows"];
+    assert_eq!(rows[1]["state"], 5);
+    assert_eq!(rows[3]["state"], 6);
+    assert_eq!(edit(k, "yes", "default"), 0);
+    assert_eq!(snapshot(k)["delivery_receipts"], default);
+    assert!(next(k).is_none());
+    assert_eq!(xau_v3_close(h), 0);
+    assert_eq!(xau_v3_close(k), 0);
+}
+
+#[test]
 fn feature_overrides_block_voice_and_require_an_exact_full_delete_confirmation() {
     let (_handles, a, b, h, k) = pair();
     assert_eq!(xau_v3_close(h), 0);

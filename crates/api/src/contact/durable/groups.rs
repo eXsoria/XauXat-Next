@@ -130,18 +130,10 @@ impl StateData {
                 .filter(|r| r.waiting.is_some())
                 .count()
                 >= journal::ACTIVE
-            || self.pending.len() >= MAX_PENDING
         {
             return Err(Failure::Full);
         }
-        let bytes = self
-            .peer
-            .receipt(reference)
-            .map_err(|_| Failure::Rejected)?;
-        self.pending.push(Packet {
-            kind: Pending::Control,
-            bytes,
-        });
+        self.delivery_receipt(None, reference)?;
         self.groups.received.push(Inbox {
             queue,
             event: d.message,
