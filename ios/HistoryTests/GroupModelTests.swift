@@ -3,6 +3,36 @@ import XCTest
 @testable import XauXatNext
 
 final class GroupModelTests: XCTestCase {
+    func testForwardsBindTheSourceWithoutCarryingItsAuthorOrQuote() throws {
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        let raw = """
+        {"id":"R","author":"A","name":"Ana","text":"Olá","outgoing":true,"edited":false,
+         "deleted":false,"can_forward":true,"can_edit":true,"forwarded":true,
+         "quote":{"row":"other","text":"anterior"}}
+        """
+        func read(_ value: String) throws -> GroupResponse.Row {
+            try decoder.decode(GroupResponse.Row.self, from: Data(value.utf8))
+        }
+        func wire(_ request: GroupCommand) throws -> [String: String]? {
+            try JSONSerialization.jsonObject(with: JSONEncoder().encode(request)) as? [String: String]
+        }
+        let row = try read(raw)
+        let selection = GroupResponse.MessageTarget(account: UUID(), room: "G", session: UUID(), row: row)
+        XCTAssertFalse(row.editable)
+        XCTAssertEqual(try wire(selection.forward(live: row)), [
+            "op":"group_forward_to_contact", "id":"G", "row":"R", "expected":"Olá"
+        ])
+        XCTAssertEqual(try wire(selection.forward(live: row, toGroup: "H", as: "Bea")), [
+            "op":"group_forward", "source_group":"G", "id":"H", "name":"Bea", "row":"R", "expected":"Olá"
+        ])
+        let modified = try read(raw.replacingOccurrences(of: "Olá", with: "Ola\u{301}"))
+        XCTAssertThrowsError(try selection.forward(live: modified))
+        let restricted = try read(raw.replacingOccurrences(of: "can_forward", with: "other"))
+        XCTAssertThrowsError(try selection.forward(live: restricted))
+        XCTAssertNil(selection.current(account: selection.account, room: "G", session: UUID(), rows: [row]))
+    }
+
     func testReactionsUseGroupTotalsAndRefuseStaleActions() throws {
         let decoder = JSONDecoder()
         decoder.keyDecodingStrategy = .convertFromSnakeCase
