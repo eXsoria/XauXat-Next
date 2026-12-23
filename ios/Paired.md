@@ -61,6 +61,26 @@ Manter premida uma mensagem de texto e escolher um emoji. O menu omite as reaç�
 
 Para validar P04 e P05 (#19), repetir nos dois sentidos com a 0.0.1. Experimentar um coração partilhado, chegar ao limite e retirar um emoji. Sem rede, confirmar que **A enviar reação…** impede outro toque na mesma mensagem. Trancar e reabrir, voltar a ligar e verificar uma única alteração, com o rascunho intacto. Os [testes de reações](HistoryTests/ConversationReactionTests.swift) cobrem permissões, direção, limites, duplicados e comandos atrasados.
 
+## Copiar e partilhar texto individual
+
+Premir uma mensagem e escolher **Partilhar** ou **Copiar**. Em **Informação**, premir uma versão concreta ou uma citação verificada para usar apenas esse texto. A aplicação exclui citações indisponíveis e conteúdos protegidos por código. Não junta nomes, datas, ficheiros, reações ou outras versões à seleção.
+
+**Copiar** segue a regra dos convites. A cópia fica na área de transferência local do iPhone durante cinco minutos, com [Handoff desativado para este item](https://developer.apple.com/documentation/uikit/uipasteboard/optionskey/localonly). Bloquear a aplicação não apaga uma cópia já pedida.
+
+**Partilhar** abre a folha do sistema com [um fornecedor de texto UTF-8](https://developer.apple.com/documentation/uikit/uiactivityitemsconfiguration/init(itemproviders:)). O fornecedor volta a verificar a sessão, a direção e a versão quando o iOS pede os bytes. Cancelar, bloquear ou mudar de sessão invalida pedidos pendentes. Um destino que já recebeu o texto passa a controlar a sua própria cópia. A opção de cópia geral do sistema fica excluída para manter a política de cópia local.
+
+Para validar P04 e P05 (#18 e #19), usar apenas dados de teste. Copiar uma mensagem recebida e outra enviada, incluindo emoji, espaços, uma edição e uma citação. Conferir os bytes de cada seleção e a expiração. Abrir **Partilhar**, cancelar e repetir com a mensagem alterada ou a aplicação trancada antes da leitura. Confirmar que não aparecem opções de exportação em conteúdo protegido. Os testes de [seleção](HistoryTests/ConversationExportTests.swift) e [partilha](HistoryTests/MessageShareTests.swift) abrangem estas verificações sem escrever na área de transferência do aparelho nem enviar texto a terceiros. Confirmar a apresentação e a expiração em iPhone.
+
+## Eliminar uma mensagem neste iPhone
+
+Manter a mensagem premida, escolher **Apagar** e confirmar **Eliminar para mim**. A ação local funciona sem rede e só atua na conversa e na versão escolhidas. Quando a mensagem ainda está na fila e o envio não começou, a eliminação impede o envio. Se já chegou à outra pessoa, esta mantém a sua cópia. A opção local fica indisponível durante um envio por confirmar, uma edição pendente ou uma reação pendente.
+
+O Next envia ao motor o comando local `erase` com o identificador, a direção e o texto exato verificado no momento da confirmação. O menu guarda apenas o identificador, a direção, o prazo e um resumo do texto. Ao apagar a última mensagem recebida que ficou marcada como lida, a app aguarda que o Keychain guarde também o identificador da recebida anterior, quando existe. Se esta gravação falhar, a mensagem é mantida. Após a gravação, a app verifica de novo a sessão e a versão da mensagem antes de concluir a eliminação.
+
+Para validar P04 e P05 (#19), testar a eliminação durante uma pesquisa e com uma resposta em preparação. Verificar que o texto do rascunho continua disponível, a citação desaparece do editor e uma resposta existente apresenta **Mensagem indisponível**. Confirmar que as mensagens por ler continuam certas após trancar e reabrir. Repetir com uma mensagem local por enviar, outra já recebida pela outra pessoa e uma mensagem alterada enquanto o diálogo está aberto. A operação não remove cópias já partilhadas fora da app.
+
+A marcação para todos, disponível na referência em mensagens enviadas elegíveis, mantém a indicação de função por implementar. A seleção de várias mensagens é tratada separadamente. Os testes [ConversationErasureTests](HistoryTests/ConversationErasureTests.swift) e [ConversationReadMarkerTests](HistoryTests/ConversationReadMarkerTests.swift) cobrem o modelo e a reabertura. A interação com o diálogo e o transporte entre aparelhos requerem validação própria.
+
 ## Vários contactos
 
 1. Com uma conversa ativa, ler um segundo convite privado. Verificar os dois contactos em Conversas e Contactos. A pesquisa por nome deve abrir a conversa escolhida.

@@ -7,6 +7,7 @@ struct MessageActionSet {
     let edit: ((RowID) -> Void)?
     let information: (RowID) -> Void
     let react: ((ConversationReactions.Change) -> Void)?
+    let erase: ((ConversationErasure) -> Void)?
     let reactionContact: () -> XauReactionContact
 }
 
@@ -30,6 +31,7 @@ struct MessageSelection: Identifiable {
 struct XauMessageInfo: View {
     @ObservedObject var chat: PairedConversation
     let selection: MessageSelection
+    @State private var sharing: MessageShare?
     @Environment(\.scenePhase) private var scene
     @Environment(\.dismiss) private var dismiss
 
@@ -56,14 +58,17 @@ struct XauMessageInfo: View {
                             }
                         }
                         if let quote = row.quote {
+                            let export = ConversationExport(row, part: .quote)
                             Section("Mensagem citada") {
                                 XauQuotedText(quote: quote)
+                                    .contextMenu { XauExportActions(selection: export) }
                             }
                         }
                         Section("Histórico") {
-                            version(row.displayText, label: "Atual")
+                            version(row.displayText, label: "Atual", export: ConversationExport(row))
                             ForEach(row.previous.indices.reversed(), id: \.self) { index in
-                                version(row.displayText(forVersionAt: index), label: "Versão anterior")
+                                version(row.displayText(forVersionAt: index), label: "Versão anterior",
+                                        export: ConversationExport(row, part: .previous(index)))
                             }
                             if row.edited && row.previous.isEmpty {
                                 Text("As versões anteriores não estão disponíveis.")
@@ -89,13 +94,15 @@ struct XauMessageInfo: View {
             }
         }
         .navigationViewStyle(.stack)
+        .modifier(MessageExportHost(chat: chat, sharing: $sharing, enabled: message != nil))
     }
 
-    private func version(_ text: String, label: String) -> some View {
+    private func version(_ text: String, label: String, export: ConversationExport?) -> some View {
         VStack(alignment: .leading, spacing: 5) {
             Text(verbatim: label).font(.caption).foregroundColor(.secondary)
             Text(verbatim: text).fixedSize(horizontal: false, vertical: true)
         }
         .padding(.vertical, 4)
+        .contextMenu { XauExportActions(selection: export) }
     }
 }

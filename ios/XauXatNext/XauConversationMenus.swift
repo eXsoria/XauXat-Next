@@ -8,9 +8,11 @@ struct XauMessageActions: View {
     let reply: (() -> Void)?
     let edit: (() -> Void)?
     let information: () -> Void
+    let export: ConversationExport?
 
     let selection: ConversationReactions.Selection?
     let react: ((ConversationReactions.Change) -> Void)?
+    let erase: (() -> Void)?
 
     var body: some View {
         if let selection, let react, !selection.available.isEmpty {
@@ -22,15 +24,16 @@ struct XauMessageActions: View {
             Button(action: reply) { Label("Responder", systemImage: "arrowshape.turn.up.left") }
                 .accessibilityIdentifier("message.reply")
         }
-        Button(action: unavailable) { Label("Partilhar", systemImage: "square.and.arrow.up") }
-        Button(action: unavailable) { Label("Copiar", systemImage: "doc.on.doc") }
+        XauExportActions(selection: export)
         if outgoing, let edit {
             Button(action: edit) { Label("Editar", systemImage: "square.and.pencil") }
                 .accessibilityIdentifier("message.edit")
         }
         Button(action: unavailable) { Label("Reencaminhar", systemImage: "arrowshape.turn.up.forward") }
         Button(action: information) { Label("Informação", systemImage: "info.circle") }
-        Button(role: .destructive, action: unavailable) { Label("Apagar", systemImage: "trash") }
+        Button(role: .destructive) { erase?() } label: { Label("Apagar", systemImage: "trash") }
+            .disabled(erase == nil)
+            .accessibilityIdentifier("message.erase")
         if !outgoing {
             Button(action: unavailable) { Label("Denunciar", systemImage: "flag") }
         }
