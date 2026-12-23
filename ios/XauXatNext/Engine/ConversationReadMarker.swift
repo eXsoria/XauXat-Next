@@ -45,7 +45,7 @@ struct ConversationReadMarker: Sendable {
         guard !target.outgoing, let index = rows.lastIndex(where: {
             $0.state == .received && ($0.id == through || $0.id == predecessor)
         }), rows[index].rowID == target,
-              let earlier = rows[..<index].last(where: { $0.state == .received }) else { return nil }
+              let earlier = rows[..<index].last(where: { $0.state == .received && $0.timed == nil }) else { return nil }
         var proposed = self
         proposed.through = target.bytes
         proposed.predecessor = earlier.id
@@ -58,8 +58,10 @@ struct ConversationReadMarker: Sendable {
     }
 
     func unread(in rows: [XauHistory.Message]) -> Int {
-        var count = 0
-        for row in rows.reversed() where row.state == .received {
+        // A disappearing row cannot be the durable boundary for ordinary
+        // messages. Its own first visible read is tracked by the engine.
+        var count = rows.filter { $0.unopenedTimer }.count
+        for row in rows.reversed() where row.state == .received && row.timed == nil {
             if row.id == through || row.id == predecessor { break }
             count += 1
         }
@@ -67,7 +69,7 @@ struct ConversationReadMarker: Sendable {
     }
 
     func tail(in rows: [XauHistory.Message]) -> Tail? {
-        guard let last = rows.last(where: { $0.state == .received }),
+        guard let last = rows.last(where: { $0.state == .received && $0.timed == nil }),
               last.id != through, last.id != predecessor else { return nil }
         return Tail(session: session, incoming: last.id)
     }
