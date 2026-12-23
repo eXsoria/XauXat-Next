@@ -6,7 +6,8 @@ mod tests;
 use super::{Forward, PADDED, ProxyRequest, Relay, SEALED, Sealed};
 use crate::{
     smp::{
-        Correlation, Error, PublicKeyDer, Request, Response, Result, RouterIdentity, Session,
+        Correlation, Error, Event, PublicKeyDer, Request, Response, Result, RouterIdentity,
+        Session,
         queue::{Envelope, Sender, dh, public, random},
     },
     tls::{pinned, signed_key},
@@ -25,6 +26,15 @@ use zeroize::Zeroizing;
 pub struct Pending(ProxyRequest);
 pub struct Route(Relay);
 pub struct Transfer(Forward<ReplyKey>);
+
+/// Only a matched, authenticated destination reply to SKEY can deny a
+/// claim. The relay cannot terminate an invitation by reporting an error.
+#[derive(Debug, Eq, PartialEq)]
+#[must_use]
+pub enum SenderClaim {
+    Secured,
+    Denied,
+}
 struct ReplyKey {
     secret: Zeroizing<[u8; 32]>,
     request_nonce: Correlation,
@@ -81,6 +91,20 @@ impl Route {
     }
 }
 impl Transfer {
+    pub(crate) fn finish_claim(
+        self,
+        session: &Session,
+        response: &Response<'_>,
+    ) -> Result<SenderClaim> {
+        self.0
+            .authenticated_reply(session, response, open, |reply| match reply.event() {
+                Event::Ok => Ok(SenderClaim::Secured),
+                Event::Rejected if reply.auth_denied => Ok(SenderClaim::Denied),
+                Event::Rejected => Err(Error::DestinationRejected),
+                _ => Err(Error::InvalidBlock),
+            })
+    }
+
     pub(crate) fn finish_link(
         self,
         session: &Session,

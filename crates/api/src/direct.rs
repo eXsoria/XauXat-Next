@@ -23,7 +23,7 @@ use std::{
 use xauxat_domain::invitation::{self, Invitation};
 use xauxat_transport::{
     Path, TorGate,
-    driver::{Inbox, Worker},
+    driver::{Inbox, SenderClaim, Worker},
     smp::queue::{Body, Deletion, Recipient, Sender},
 };
 use zeroize::Zeroizing;
@@ -491,7 +491,14 @@ impl Client {
             .relay_candidates(relays, &op.r)
             .map_err(network)?;
         if !dest.secured {
-            route.secure(&dest.keys).map_err(network)?;
+            if route.claim_sender(&dest.keys).map_err(network)? == SenderClaim::Denied {
+                // Only the reader with an unsent first confirmation can
+                // lose this invitation. Protect an already accepted peer.
+                if let Some((request, true)) = packet.as_ref() {
+                    self.cancel_locked(Some(request))?;
+                }
+                return Err(REJECTED);
+            }
             dest.secured = true;
             self.db(|t| {
                 let mut latest = Credentials::load(t)?;
@@ -529,8 +536,21 @@ impl Client {
         // Never race a pending confirm, SKEY or SEND. The receiver uses
         // the same db lock when it commits a late confirmation.
         let _send = self.send.lock().map_err(|_| REOPEN)?;
+        self.cancel_locked(None)
+    }
+
+    // Called with the send lock held. Re-read the phase and the pending
+    // request under the same lock as the receiver before discarding either.
+    fn cancel_locked(&self, refused: Option<&[u8]>) -> Result<()> {
         self.db(|t| {
-            match t.phase().map_err(store)? {
+            let phase = t.phase().map_err(store)?;
+            if let Some(packet) = refused
+                && (!matches!(phase, Phase::Joining { .. })
+                    || t.pending_confirmation().map_err(store)?.as_deref() != Some(packet))
+            {
+                return Err(REJECTED);
+            }
+            match phase {
                 Phase::Active { .. } => return Err(REJECTED),
                 Phase::Cancelled { .. } => return Ok(()),
                 _ => {}
@@ -543,13 +563,16 @@ impl Client {
                 return Err(INVALID);
             }
             let saved = deletion.export().map_err(|_| INVALID)?;
-            t.cancel_invitation(&saved).map_err(store)?;
             // A poll may be waiting on SUB. Only lock the cache, never
             // wait for network I/O while committing the cancellation.
             let mut slot = self.inbox.lock().map_err(|_| REOPEN)?;
-            slot.cancelled = true;
-            slot.cached = None;
-            Ok(())
+            self.live()?;
+            let result = t.cancel_invitation(&saved);
+            if matches!(result, Ok(()) | Err(Failure::Indeterminate)) {
+                slot.cancelled = true;
+                slot.cached = None;
+            }
+            result.map_err(store)
         })
     }
 

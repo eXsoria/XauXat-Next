@@ -1,4 +1,4 @@
-"""Two Next profiles against two official SMP servers in a loopback-only namespace."""
+"""Next profiles against two official SMP servers in a loopback-only namespace."""
 import base64
 from contextlib import ExitStack
 import hashlib
@@ -190,7 +190,12 @@ def cancel_invitation(root, dll, owner_route, reader_route):
         # confirm the request against the already deleted destination.
         reader.call("join", link=link, name="B")
         reader.call("flush", expect=-10)
-        assert reader.call("snapshot")["phase"] != "active"
+        reader.close()
+        reader.open()
+        denied = reader.call("snapshot")
+        assert denied["phase"] == "invalidated" and denied["revocation_pending"] is True
+        assert denied["confirmation_pending"] is False
+        reader.call("flush", expect=0)
         reader.call("cancel", expect=0)
         reader.call("revoke", expect=0)
         assert reader.call("snapshot")["revocation_pending"] is False
@@ -267,7 +272,7 @@ def main(root, library):
     if not __debug__ or os.getuid() == 0 or {n for _, n in socket.if_nameindex()} != {"lo"}:
         raise RuntimeError
     sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "mobile"))
-    from test_direct import Device, load
+    from test_direct import Device, invitation_race, load
 
     with ExitStack() as stack:
         # The proxy on each real SMP server can reach only the opposite server.
@@ -288,6 +293,15 @@ def main(root, library):
             a.close()
             b.close()
             cancel_invitation(root, dll, client, client)
+            for accept in (True, False):
+                folder = root / ("accept" if accept else "refuse")
+                folder.mkdir()
+                with ExitStack() as race:
+                    owner = Device(dll, client, folder / "owner", False)
+                    race.callback(owner.close)
+                    first = Device(dll, client, folder / "first", True)
+                    race.callback(first.close)
+                    invitation_race(owner, first, folder, receive, accept=accept)
             same_directory(stack, root, dll, client)
             for listener in [client, *forward]:
                 listener.check()

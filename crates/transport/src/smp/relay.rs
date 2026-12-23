@@ -240,6 +240,19 @@ impl<T> Forward<T> {
         open: impl FnOnce(T, &Correlation, &[u8]) -> Option<Vec<u8>>,
         read: impl FnOnce(&Event<'_>) -> Result<R>,
     ) -> Result<R> {
+        self.authenticated_reply(session, response, open, |reply| match reply.event() {
+            Event::Rejected => Err(Error::DestinationRejected),
+            event => read(event),
+        })
+    }
+
+    fn authenticated_reply<R>(
+        self,
+        session: &Session,
+        response: &Response<'_>,
+        open: impl FnOnce(T, &Correlation, &[u8]) -> Option<Vec<u8>>,
+        read: impl FnOnce(&Response<'_>) -> Result<R>,
+    ) -> Result<R> {
         if !Arc::ptr_eq(&self.request.session, &session.id) || !response.matches(&self.request) {
             return Err(Error::BindingMismatch);
         }
@@ -254,9 +267,6 @@ impl<T> Forward<T> {
         if reply.correlation() != Some(&self.request.correlation) || reply.queue() != self.queue {
             return Err(Error::BindingMismatch);
         }
-        match reply.event() {
-            Event::Rejected => Err(Error::DestinationRejected),
-            event => read(event),
-        }
+        read(reply)
     }
 }
