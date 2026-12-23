@@ -340,13 +340,23 @@ final class XauGroups: ObservableObject {
         let lane = outgoing
         senders[id] = Task { [weak self] in
             var delay: UInt64 = 1
+            var refreshNeeded = false
             while let self, !Task.isCancelled, self.catalogue === engine, self.requested.remove(id) != nil {
                 do {
+                    if refreshNeeded {
+                        // The last flush may have already finished cleanup.
+                        // Retry its failed catalogue read before asking for more.
+                        try await self.update(engine)
+                        refreshNeeded = false
+                        guard !Task.isCancelled, self.catalogue === engine else { return }
+                    }
                     let sent = try await lane.run { try engine.groupWrite(GroupCommand(op: "group_flush", id: id)) }
                     guard !Task.isCancelled, self.catalogue === engine else { return }
                     if sent == 1 {
                         self.requested.insert(id)
+                        refreshNeeded = true
                         try await self.update(engine)
+                        refreshNeeded = false
                     }
                     delay = 1
                 } catch {
