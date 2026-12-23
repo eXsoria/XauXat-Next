@@ -1084,6 +1084,20 @@ final class PairedConversation: NSObject, ObservableObject {
         guard !Task.isCancelled, canSelectMessage, let engine, let current = preferenceProfile(in: session),
               ProfilePublication.authorized(current, approved: approved) else { throw PairedFailure.closed }
         let request = try edit.command(current: verificationView(in: session)?.preferences, profile: current)
+        try await applyPreference(request, on: engine, publish: true)
+    }
+
+    func saveRetention(_ choice: ContactRetention.Choice, approved: ContactRetention,
+                       in session: ConversationBookmark) async throws {
+        guard !Task.isCancelled, canEraseMessage, !isArchived, let engine,
+              let scope = lockScope, scope.owner == profileSource?.slotID, account == scope.owner,
+              let view = messages(in: session), !view.chatDeleted, !view.contactDeleted
+        else { throw PairedFailure.closed }
+        let request = try approved.command(choice, current: view.localRetention)
+        try await applyPreference(request, on: engine, publish: false)
+    }
+
+    private func applyPreference(_ request: [String: String], on engine: PairedEngine, publish: Bool) async throws {
         let permit = ProfilePermit()
         preferencesPermit = permit
         busy = true
@@ -1102,7 +1116,7 @@ final class PairedConversation: NSObject, ObservableObject {
             throw error
         }
         guard self.engine === engine, foreground else { return }
-        requestFlush = true
+        if publish { requestFlush = true }
         do { try await refresh(engine) }
         catch { if self.engine === engine { fail(.uncertain) } }
     }

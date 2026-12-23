@@ -85,6 +85,7 @@ struct XauConversationDetails: View {
     @FocusState private var aliasFocused: Bool
     @State private var showingCode = false
     @State private var showingPreferences = false
+    @State private var showingRetention = false
     private var palette: XauXatPalette { XauXatPalette(scheme) }
 
     private var live: PairedSnapshot? {
@@ -106,6 +107,12 @@ struct XauConversationDetails: View {
                     .sheet(isPresented: $showingPreferences) {
                         if let current = chat.verificationView(in: bookmark)?.preferences {
                             XauContactPreferences(chat: chat, bookmark: bookmark, original: current)
+                                .id(ObjectIdentifier(bookmark))
+                        }
+                    }
+                    .sheet(isPresented: $showingRetention) {
+                        if let current = live?.localRetention {
+                            XauContactRetention(chat: chat, bookmark: bookmark, original: current)
                                 .id(ObjectIdentifier(bookmark))
                         }
                     }
@@ -253,7 +260,17 @@ struct XauConversationDetails: View {
             Text("Encontras as conversas arquivadas em Privacidade e segurança → Conversas arquivadas.")
         }
         Section {
-            row("Apagar automaticamente", "timer")
+            Button { showingRetention = true } label: {
+                HStack {
+                    Label("Apagar automaticamente", systemImage: "timer")
+                        .foregroundColor(palette.ink)
+                    Spacer()
+                    Text(verbatim: live?.localRetention?.choice.title ?? "—")
+                        .foregroundColor(.secondary)
+                }
+            }
+            .accessibilityIdentifier("people.retention")
+            .disabled(live?.localRetention == nil || live?.chatDeleted != false || !chat.canEraseMessage)
         } footer: {
             Text("Apagar mensagens da conversa deste dispositivo.")
         }
