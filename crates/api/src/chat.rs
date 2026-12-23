@@ -177,7 +177,17 @@ fn decode_id(id: &str) -> Result<MessageId, TextError> {
     Ok(MessageId(local))
 }
 
-fn encode_id(id: MessageId) -> Result<String, TextError> {
+pub(crate) fn fresh_id() -> Result<MessageId, TextError> {
+    let mut random = [0; 12];
+    getrandom::fill(&mut random).map_err(|_| TextError::RandomUnavailable)?;
+    let mut local = [0; 16];
+    STANDARD
+        .encode_slice(random, &mut local)
+        .map_err(|_| TextError::Invalid)?;
+    Ok(MessageId(local))
+}
+
+pub(crate) fn encode_id(id: MessageId) -> Result<String, TextError> {
     let bytes = if id.0.starts_with(&SHORT) {
         &id.0[4..]
     } else {
@@ -309,13 +319,7 @@ impl DirectText {
     /// Generate a fresh ID from the OS. Never call this for a retry.
     pub fn compose(text: &str) -> Result<Self, TextError> {
         validate(text)?;
-        let mut random = [0; 12];
-        getrandom::fill(&mut random).map_err(|_| TextError::RandomUnavailable)?;
-        let mut local = [0; 16];
-        STANDARD
-            .encode_slice(random, &mut local)
-            .map_err(|_| TextError::Invalid)?;
-        Self::restore(MessageId(local), text)
+        Self::restore(fresh_id()?, text)
     }
 
     /// Reconstruct the same uncompressed chat body from a committed outgoing row.

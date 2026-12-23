@@ -25,6 +25,8 @@ Usar `contact::durable::Thread` para persistir o convite, a sessão e até 2048 
 
 O estado terminal de cancelamento substitui o estado de emparelhamento na gravação autenticada. Até à confirmação da remoção conserva apenas a identificação do operador, o identificador do destinatário e a chave de assinatura necessária ao comando SMP `DEL`. Não conserva chaves de leitura, o pedido ou os dados do perfil. O cliente só descarta o material de remoção depois de receber um `OK` com a correlação e a fila esperadas. Uma falha ao gravar exige consultar de novo o estado persistido. O cancelamento não elimina a fila criada pela outra pessoa.
 
+Quando a pessoa que leu o convite cancela o pedido, a mesma transação apaga a indicação de perfil privado ou o resumo da fotografia partilhada. Ao reabrir, a remoção da fila de resposta pode continuar pendente sem voltar a publicar o perfil. O ensaio `cancel_profile_join` em [test_direct.py](../../lab/mobile/test_direct.py) cobre os dois perfis e verifica que a fila da pessoa que criou o convite permanece intacta.
+
 ## Retoma após o emparelhamento
 
 `contact::durable::Thread` guarda uma conversa estabelecida numa pasta exclusiva com uma chave própria do Keychain. O estado da sessão, as referências, o histórico, os identificadores de pacotes processados e os envelopes cifrados pendentes são autenticados e publicados na mesma substituição atómica. O limite do ficheiro reserva 180 000 bytes para os metadados e até oito pacotes pendentes. Se a fila de recibos encher, escoar a saída antes de retomar a receção.
@@ -45,7 +47,9 @@ O teste `long_edits_still_allow_a_following_message_after_restart` reproduz 73 e
 
 ## Fotografia recebida · P01 e P04
 
-O motor lê a fotografia da apresentação inicial nos dois sentidos e de cada novo perfil completo `x.info` autenticado, incluindo a forma comprimida. A falta de imagem, um valor nulo ou um formato inválido mostram o avatar padrão. O nome inicial mantém-se. Uma atualização de perfil avança a sequência sem criar linhas de conversa nem recibos de texto. O cliente continua a enviar apenas o seu nome.
+O motor lê a fotografia da apresentação inicial nos dois sentidos e de cada novo perfil completo `x.info` autenticado, incluindo a forma comprimida. A falta de imagem, um valor nulo ou um formato inválido mostram o avatar padrão. O nome inicial mantém-se. Uma atualização de perfil avança a sequência sem criar linhas de conversa nem recibos de texto.
+
+O nome e a fotografia local seguem dentro das confirmações cifradas e das atualizações de perfil, nunca no convite partilhado. O marcador opcional `U1` antes da fase guarda o resumo da última fotografia publicada ou enfileirada. `U0` impede enviar atualizações do perfil principal a uma identidade privada. A remoção num perfil normal omite ambos os marcadores. As conversas sem estes campos continuam a abrir. A build 374 não lê conversas com os novos marcadores. Não tentar reverter o motor reutilizando históricos mais recentes.
 
 Os ficheiros da 373 abrem sem conversão. Essa versão descartava a foto, pelo que uma conversa existente precisa de receber um novo perfil do contacto para a mostrar. A imagem binária e os identificadores de eventos de perfil ficam no sufixo opcional `P1` da mesma gravação cifrada. Depois de gravar o sufixo, a 373 já não consegue abrir esse ficheiro, mesmo após a remoção da foto. Manter a versão atualizada e nunca substituir os dados por uma cópia anterior.
 

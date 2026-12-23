@@ -4,6 +4,8 @@ O código do XauXat Next está sob a [GNU Affero General Public License, versão
 
 ## Interface e extensão de partilha
 
+Em 23 de dezembro de 2026, [XauXatAvatarEditor.swift](XauXatNext/XauXatAvatarEditor.swift) e [XauAvatarPicker.swift](XauXatNext/XauAvatarPicker.swift) adaptam o [editor do XauXat 0.0.1, build 370](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/apps/ios/Shared/Views/Helpers/XauXatAvatarEditor.swift) e os controlos de [UserProfile.swift](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/apps/ios/Shared/Views/UserSettings/UserProfile.swift) à fotografia do perfil desbloqueado. Direitos dos autores do XauXat e do SimpleX Chat, [AGPLv3](LICENSE.reference). Aviso de UserProfile.swift «Created by Evgeny Poberezkin on 31/01/2022. Copyright © 2022 SimpleX Chat. All rights reserved.» O seletor usa SwiftUI, UIKit, PhotosUI, AVFoundation, ImageIO e UniformTypeIdentifiers do iOS. O recorte recebe uma imagem já orientada e limitada, com textos em português, sem importar o motor de origem.
+
 A referência de 21 de dezembro de 2026 é a [build 368 do XauXat](https://github.com/eXsoria/XauXat/tree/141caa446145ad76b45135fc78409b5c1901362a/apps/ios), comparada com a [base SimpleX Chat](https://github.com/simplex-chat/simplex-chat/tree/4df04bdb3ff94059734ad2da7d2766de6dba2cc7/apps/ios). As adaptações dessa data separam a interface do modelo e dos serviços do cliente de origem. Os caminhos na primeira coluna são relativos a [XauXatNext](XauXatNext/), exceto a extensão de partilha.
 
 | Componente | Origem na build 368 e alteração |

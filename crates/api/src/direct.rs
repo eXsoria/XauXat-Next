@@ -2,7 +2,7 @@
 //! operator directory, protected folder, Keychain material and Tor callback.
 use crate::{
     contact::{
-        KnownRouter, Router,
+        KnownRouter, Router, SharedPhoto,
         durable::{Failure, JoinRequest, Phase, Thread},
     },
     delivery::{State, files::Scope},
@@ -360,7 +360,7 @@ impl Client {
         link.link_key.zeroize();
         result
     }
-    fn create(&self, join: Option<(&str, &str)>) -> Result<()> {
+    fn create(&self, join: Option<(&str, &str, SharedPhoto<'_>)>) -> Result<()> {
         let _send = self.send.lock().map_err(|_| REOPEN)?;
         self.live()?;
         if self
@@ -373,7 +373,7 @@ impl Client {
         }
         let known = self.known();
         let mut resolved = None;
-        let sender = if let Some((link, name)) = join {
+        let sender = if let Some((link, name, _)) = join {
             crate::contact::checked_name(name).map_err(|_| INVALID)?;
             let (f, claimed) = match invitation::parse(link, &known).map_err(|_| INVALID)? {
                 Invitation::Full(f) => (f, None),
@@ -423,8 +423,8 @@ impl Client {
         .encode()?;
         let _lock = self.io.lock().map_err(|_| REOPEN)?;
         self.live()?;
-        if let Some((link, name)) = join {
-            Thread::join(
+        if let Some((link, name, photo)) = join {
+            Thread::join_with_photo(
                 &self.folder,
                 self.scope(),
                 self.cipher(),
@@ -435,6 +435,7 @@ impl Client {
                     known: &known,
                 },
                 &cred,
+                photo,
             )
         } else {
             Thread::invite(&self.folder, self.scope(), self.cipher(), &q, &known, &cred)
@@ -442,7 +443,7 @@ impl Client {
         .map_err(store)?;
         Ok(())
     }
-    fn transmit(&self, confirm: Option<&str>) -> Result<i64> {
+    fn transmit(&self, confirm: Option<(&str, SharedPhoto<'_>)>) -> Result<i64> {
         let _send = self.send.lock().map_err(|_| REOPEN)?;
         let stage = self.db(|t| {
             let phase = t.phase().map_err(store)?;
@@ -454,7 +455,7 @@ impl Client {
                 };
             }
             let mut cred = Credentials::load(t)?;
-            if let Some(name) = confirm {
+            if let Some((name, _)) = confirm {
                 crate::contact::checked_name(name).map_err(|_| INVALID)?;
                 let Phase::Consent { target, .. } = phase else {
                     return Err(REJECTED);
@@ -498,10 +499,10 @@ impl Client {
                 t.set_credentials(&latest.encode()?).map_err(store)
             })?;
         }
-        if let Some(name) = confirm {
+        if let Some((name, photo)) = confirm {
             self.db(|t| {
                 let creds = t.credentials().map_err(store)?;
-                t.confirm(name, &creds).map_err(store)
+                t.confirm_with_photo(name, &creds, photo).map_err(store)
             })?;
             return Ok(0);
         }
