@@ -2,6 +2,7 @@ use super::*;
 use crate::contact::Queue;
 use serde_json::json;
 use std::fs;
+mod alias;
 mod delete_chat;
 mod delete_contact;
 struct Folder(PathBuf);

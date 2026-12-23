@@ -126,6 +126,13 @@ struct HistoryRequest {
     expected: String,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AliasRequest {
+    expected: String,
+    alias: String,
+}
+
 // Keep disappearing messages a distinct operation, including on earlier
 // engines. Never accept a duration as an ignored field on a normal send.
 #[derive(Deserialize)]
@@ -215,6 +222,8 @@ enum Operation {
     },
     Confirm(Profile),
     Profile(Profile),
+    #[serde(rename = "local_alias")]
+    LocalAlias(AliasRequest),
     Enqueue(Enqueue),
     Timed(Timed),
     #[serde(rename = "open_timed")]
@@ -284,6 +293,10 @@ pub unsafe extern "C" fn xau_v3_call(
                         .map_err(store)
                 })?;
             }
+            Operation::LocalAlias(request) => c.db(|t| {
+                t.set_local_alias(&request.expected, &request.alias)
+                    .map_err(store)
+            })?,
             Operation::Enqueue(Enqueue { text }) => {
                 c.db(|t| t.enqueue(&text).map(|_| ()).map_err(store))?
             }

@@ -741,6 +741,43 @@ def removed(device, pending):
     device.call("enqueue", text="não enviar", expect=-1)
 
 
+def exercise_local_alias(a, b, network):
+    pair_for_removal(a, b)
+    peer = b.call("snapshot")
+    alias = "nome só neste dispositivo 🦊"
+    assert a.dll.xau_v3_route(a.handle, 0, 0) == 0
+    a.call("local_alias", expected="", alias="  " + alias + " ", expect=0)
+    a.close()
+    a.open()
+    state = a.call("snapshot")
+    assert state["local_alias"] == alias and state["name"] == "Bruno"
+    a.call("local_alias", expected="", alias="versão antiga", expect=-1)
+    assert a.call("flush") == 0 and b.call("snapshot") == peer
+    b.call("profile", name="Bruno", image=profile_picture(white=True))
+    assert b.call("flush") == 1
+    a.receive()
+    state = a.call("snapshot")
+    assert state["local_alias"] == alias and state["image"] == profile_picture(white=True)
+    a.call("enqueue", text="mensagem normal")
+    assert a.call("flush") == 1
+    b.receive()
+    assert b.rows() == [("mensagem normal", 0)]
+    assert b.call("snapshot")["name"] == "Ana" and "local_alias" not in b.call("snapshot")
+    a.call("block", expect=0)
+    a.close()
+    a.open()
+    assert a.call("snapshot")["local_alias"] == alias
+    a.call("local_alias", expected=alias, alias="outra", expect=0)
+    assert a.call("snapshot")["local_alias"] == "outra"
+    a.call("delete_contact", expected=a.call("snapshot")["contact_token"], expect=0)
+    a.close()
+    a.open()
+    removed(a, True)
+    a.call("local_alias", expected="", alias=alias, expect=-1)
+    assert not network.deletions
+    print("OK local alias offline, no publication, peer profile update, block and contact removal")
+
+
 def exercise_delete_contact(a, b, network):
     pair_for_removal(a, b)
     before = [set(op.queues) for op in network.storage]
@@ -1165,7 +1202,7 @@ def main():
             dll = load(args.library)
     else:
         dll = load(args.library)
-    for scenario in (exercise, exercise_unicode_profiles, exercise_clear, exercise_delete_chat, exercise_delete_contact,
+    for scenario in (exercise, exercise_unicode_profiles, exercise_local_alias, exercise_clear, exercise_delete_chat, exercise_delete_contact,
                      exercise_contact_races, exercise_cancellation, cancel_during_poll):
         run_scenario(dll, scenario)
     for sharing in ("standard", "private"):

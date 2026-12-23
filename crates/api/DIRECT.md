@@ -15,6 +15,7 @@ A opção Cargo `direct` liga a ABI v3 ao ficheiro de conversa, às filas SMP v4
 | join | link, name, image e sharing opcionais | Cria a fila de resposta, guarda o remetente e a primeira confirmação |
 | confirm | name, image e sharing opcionais | Só após aceitação explícita, protege a fila de resposta e prepara a segunda confirmação |
 | profile | name e image opcional | Guarda uma alteração de fotografia local para envio por flush. Omitir image para remover a fotografia |
+| local_alias | expected e alias | Compara o nome local anterior e grava o novo sem rede. A string vazia remove o nome local |
 | cancel | | Invalida o convite ou pedido pendente no dispositivo, mesmo sem rede |
 | block | | Bloqueia a ligação local e preserva o histórico |
 | revoke | | Tenta remover do servidor a fila local de um convite cancelado ou contacto bloqueado ou apagado |
@@ -76,6 +77,14 @@ Segue a ação de bloqueio da ficha do contacto no [XauXat 370](https://github.c
 O sucesso local grava a fase `blocked`, o nome, a imagem, o histórico e a credencial de remoção da fila de receção. O novo estado deixa de conter a sessão de transporte, os pacotes pendentes, a publicação do perfil e as credenciais de envio. Permite consultar, revelar texto marcado e apagar localmente. Os envios em fila passam a não enviados na vista, as tentativas sem confirmação continuam de resultado incerto. Um envio já em curso pode ter chegado ao contacto. A operação não envia uma notificação de bloqueio.
 
 Ler `revocation_pending` após uma falha ou reinício. Com o valor verdadeiro, usar `revoke` pela rota Tor antes de assinalar a remoção remota como confirmada. Um erro de rede deixa a ligação bloqueada neste aparelho. A remoção no servidor pode ficar sem confirmação se a resposta se perder. As versões anteriores que não reconhecem esta fase devem preservar o ficheiro e recusar a abertura.
+
+## Nome local do contacto
+
+Em `active` e `blocked`, o campo opcional `local_alias` é o nome atribuído apenas neste dispositivo. Se faltar, usar `""` como valor de `expected`. Comparar pelo UTF-8 exato. Em caso de mudança concorrente, atualizar a vista e deixar o utilizador decidir se ainda quer editar. O campo `name` continua a representar o nome do perfil do par. A ficha pode assim mostrar os dois em separado.
+
+O nome local aceita até 1024 bytes UTF-8 após retirar espaços Unicode das extremidades. São recusados caracteres de controlo, os separadores U+2028 e U+2029 e os controlos de escrita bidirecional U+061C, U+200E, U+200F, U+202A a U+202E e U+2066 a U+2069. Um nome só com espaços equivale a remover o nome local.
+
+O prefixo opcional `L1` fica dentro do registo cifrado do contacto, separado das publicações de perfil. Não há pacote a enviar, pedido de sincronização ou alteração da fotografia. Limpar ou apagar a conversa e bloquear o contacto preservam o nome local. Apagar o contacto retira-o também do estado terminal.
 
 ## Limpar a conversa
 
