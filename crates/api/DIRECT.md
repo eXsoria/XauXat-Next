@@ -13,8 +13,8 @@ A opção Cargo `direct` liga a ABI v3 ao ficheiro de conversa, às filas SMP v4
 
 | Operação | Outros campos | Resultado |
 | --- | --- | --- |
-| invite | | Cria a fila local e persiste o convite |
-| join | link, name, image e sharing opcionais | Cria a fila de resposta, guarda o remetente e a primeira confirmação |
+| invite | expires_at opcional | Cria a fila local e persiste o convite |
+| join | link, name e os campos opcionais image, sharing e expires_at | Cria a fila de resposta, guarda o remetente e a primeira confirmação |
 | confirm | name, image e sharing opcionais | Só após aceitação explícita, protege a fila de resposta e prepara a segunda confirmação |
 | profile | name e image opcional | Guarda uma alteração de fotografia local para envio por flush. Omitir image para remover a fotografia |
 | local_alias | expected e alias | Compara o nome local anterior e grava o novo sem rede. A string vazia remove o nome local |
@@ -80,6 +80,12 @@ Uma atualização efetiva com U+061C, U+200E, U+200F, U+2028 ou U+2029 no nome d
 ### Confirmações e entrega
 
 O campo booleano `confirmation_pending` indica se ainda existe uma confirmação local por enviar ou repetir. Em `joining`, passa a falso quando o servidor de destino aceita o envio. A aceitação da outra pessoa só é conhecida quando chega a resposta e a fase muda para `active`. Do lado de quem criou o convite, a fase já pode ser `active` enquanto a resposta ainda aguarda envio. Estes estados sobrevivem à reabertura. Nunca repetir `join` para recuperar uma ligação pendente.
+
+Em `invite` e `join`, o campo opcional `"expires_at":"1893456000"` contém segundos inteiros desde a época Unix em texto decimal. Omitir o campo mantém o comportamento dos convites anteriores. Um valor malformado devolve -1. Um prazo já vencido devolve -10 antes da criação da fila. A política usa o relógio do dispositivo e fica no registo cifrado local. O motor mantém o link SimpleX intacto. Ao ler um QR com prazo, a app fornece esse prazo também em `join`.
+
+O `snapshot` inclui `"invite_expires_at":1893456000` como **número** enquanto o prazo se aplica. Na origem abrange `inviting` e `consent` até à aceitação explícita. Em `joining` termina com a confirmação do primeiro envio pelo servidor ou com a resposta válida do contacto. Um envio iniciado a tempo pode receber confirmação depois do prazo. Cada nova tentativa volta a verificar o limite. Um envio sem confirmação permanece pendente.
+
+Ao atingir o prazo ou reabrir, atualizar o `snapshot`. Durante um envio em curso, repetir após -3. Depois de expirar, a leitura ou a tentativa de envio cancela o pedido, remove a ligação local e deixa `phase=invalidated`, `invite_expired=true` e `revocation_pending=true`. Retomar a operação `revoke` via Tor para eliminar a fila local conforme no cancelamento manual. Só a expiração automática conserva o indicador `invite_expired`, mesmo após limpeza e reabertura.
 
 Após substituir uma rota Tor, o primeiro `poll` descarta a subscrição revogada e volta a subscrever a mesma fila, mesmo quando a porta SOCKS se mantém. Uma operação que estava em curso durante a revogação ainda pode devolver um erro de rede.
 

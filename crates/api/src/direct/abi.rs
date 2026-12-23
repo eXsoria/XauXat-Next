@@ -247,6 +247,27 @@ struct Timed {
     ttl: String,
 }
 
+// Omission is the only way to request an invitation without a deadline.
+fn deadline<'de, D: serde::Deserializer<'de>>(
+    input: D,
+) -> std::result::Result<Option<u64>, D::Error> {
+    let value = String::deserialize(input)?;
+    let valid = !value.starts_with('0') && value.bytes().all(|b| b.is_ascii_digit());
+    value
+        .parse::<u64>()
+        .ok()
+        .filter(|v| valid && *v <= i64::MAX as u64)
+        .map(Some)
+        .ok_or_else(|| serde::de::Error::custom("invalid invitation deadline"))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Invite {
+    #[serde(default, deserialize_with = "deadline")]
+    expires_at: Option<u64>,
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ReadTarget {
@@ -314,7 +335,7 @@ enum Operation {
     GroupInvitations(LocalQueue),
     #[serde(rename = "group_decline")]
     GroupDecline(GroupDecline),
-    Invite,
+    Invite(Invite),
     #[serde(rename = "security_code")]
     SecurityCode(LocalQueue),
     Verify(Verification),
@@ -332,6 +353,8 @@ enum Operation {
     ForgetContact(LocalQueue),
     Join {
         link: String,
+        #[serde(default, deserialize_with = "deadline")]
+        expires_at: Option<u64>,
         #[serde(flatten)]
         profile: Profile,
     },
@@ -434,16 +457,18 @@ pub unsafe extern "C" fn xau_v3_call(
         match op {
             Operation::GroupInvitations(_) => return view(c.group_invitations()?),
             Operation::GroupDecline(request) => c.decline_group(&request.token)?,
-            Operation::Invite => c.create(None)?,
+            Operation::Invite(request) => c.create(None, request.expires_at)?,
             Operation::Verify(request) => {
                 c.db(|t| t.set_verified(&request.code, true).map_err(store))?
             }
             Operation::Unverify(request) => {
                 c.db(|t| t.set_verified(&request.code, false).map_err(store))?
             }
-            Operation::Join { link, profile } => {
-                c.create(Some((&link, &profile.name, profile.photo()?)))?
-            }
+            Operation::Join {
+                link,
+                profile,
+                expires_at,
+            } => c.create(Some((&link, &profile.name, profile.photo()?)), expires_at)?,
             Operation::Confirm(profile) => {
                 return c.transmit(Some((&profile.name, profile.photo()?)));
             }
