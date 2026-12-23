@@ -1,6 +1,7 @@
 //! Decode each nested object by name
 //! (serde also accepts positional arrays for structs unless checked first).
 pub(super) mod report;
+pub(super) mod support;
 pub(super) mod vault;
 use super::{
     Change, Error, Input, MemberId, Permissions, Role, Rules, member_id, profiles::Comparison,

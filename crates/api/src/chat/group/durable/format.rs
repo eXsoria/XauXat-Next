@@ -8,6 +8,7 @@ mod publication;
 mod reaction_store;
 mod report_store;
 mod sessions;
+mod support_store;
 use super::*;
 use crate::chat::encode_id;
 use std::collections::BTreeMap;
@@ -516,6 +517,7 @@ impl State {
             out.extend(peer.0);
         }
         self.put_reports(&mut out)?;
+        self.put_support(&mut out)?;
         self.reactions.put(&mut out)?;
         Ok(out)
     }
@@ -806,6 +808,7 @@ impl State {
             state.publishing_invite = Some(peer);
         }
         state.reports = data.reports(&state, &mut used)?;
+        state.support = data.support(&state, &mut used)?;
         state.reactions = data.reactions(&state)?;
         // A legacy or ordinary journal must not become a vault through a
         // type bit alone. Bind the independent roster to the signed-off
@@ -821,6 +824,7 @@ impl State {
                 || state.pending_role.is_some()
                 || !state.deferred.is_empty()
                 || !state.reports.is_empty()
+                || !state.support.is_empty()
                 || !state.reactions.rows.is_empty()
                 || !state.reactions.early.is_empty()
                 || state.rows.iter().any(|row| {

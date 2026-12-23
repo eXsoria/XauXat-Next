@@ -1,14 +1,14 @@
 //! A dedicated classic membership over two unmodified hybrid v8 contacts.
 use super::*;
 
-fn read(h: i64, data: Value) -> Value {
+pub(super) fn read(h: i64, data: Value) -> Value {
     let mut buffer = vec![0; 16384];
     let n = call(h, data, &mut buffer);
     assert!(n > 0);
     serde_json::from_slice(&buffer[..n as usize]).unwrap()
 }
 
-fn relay(from: i64, source: [u8; 16], to: i64, destination: [u8; 16], seed: u8) {
+pub(super) fn relay(from: i64, source: [u8; 16], to: i64, destination: [u8; 16], seed: u8) {
     client(from)
         .unwrap()
         .with_group(source, false, |sender| {

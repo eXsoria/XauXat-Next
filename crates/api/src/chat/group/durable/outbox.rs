@@ -115,6 +115,8 @@ pub(super) enum Kind {
     /// The author of the reported post. Recipients are a strict subset
     /// of the group and may lose permission while this packet is queued.
     Report(MemberId),
+    /// Member support uses a fixed audience distinct from ordinary posts.
+    Support(MemberId),
     /// Ordered, one-recipient admission or introduction event.
     Introduction(Option<MemberId>),
     Departure(Departure),
@@ -139,6 +141,9 @@ impl Kind {
     }
 
     pub(super) fn valid_grant(&self, group: &Group) -> bool {
+        if let Self::Support(scope) = self {
+            return support::authorized(group, *scope, group.local_id());
+        }
         if let Self::Report(author) = self {
             return reports::authorized(group, *author);
         }
@@ -193,7 +198,11 @@ impl Kind {
     }
 
     pub(super) fn permits(&self, group: &Group, to: MemberId) -> bool {
-        !matches!(self, Self::Report(_)) || reports::moderator(group, to)
+        match self {
+            Self::Support(scope) => support::authorized(group, *scope, to),
+            Self::Report(_) => reports::moderator(group, to),
+            _ => true,
+        }
     }
 
     fn authorize(&self, group: &Group, to: MemberId) -> Result<()> {
@@ -211,6 +220,7 @@ impl Kind {
             }
             Self::Policy
             | Self::Report(_)
+            | Self::Support(_)
             | Self::Reaction(_)
             | Self::Role { .. }
             | Self::Introduction(_)
@@ -223,6 +233,7 @@ impl Kind {
             }
             Self::Policy
             | Self::Report(_)
+            | Self::Support(_)
             | Self::Reaction(_)
             | Self::Role { .. }
             | Self::Introduction(_)
@@ -532,7 +543,7 @@ impl Thread {
             let mut deliveries = BTreeMap::new();
             for event in &s.outbox.0 {
                 let post = match event.kind {
-                    Kind::Post { .. } | Kind::Report(_) => event.id,
+                    Kind::Post { .. } | Kind::Report(_) | Kind::Support(_) => event.id,
                     Kind::FilePart(post) => post,
                     _ => continue,
                 };
