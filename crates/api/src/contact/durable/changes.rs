@@ -186,7 +186,7 @@ impl Changes {
     }
 }
 
-impl StateData {
+impl<P: super::HistoryPeer> StateData<P> {
     pub(super) fn edit_pending(&self, id: MessageId) -> bool {
         self.pending.iter().any(|p| p.kind == Pending::Edit(id))
     }
@@ -214,7 +214,7 @@ impl StateData {
             edited: !previous.is_empty() || previous_truncated,
             previous_truncated,
             edit_pending: outgoing && self.edit_pending(m.id),
-            editable_until: if outgoing {
+            editable_until: if outgoing && P::ACTIVE {
                 self.changes.deadline(m.id)
             } else {
                 None

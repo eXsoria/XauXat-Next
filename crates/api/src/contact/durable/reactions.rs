@@ -51,6 +51,12 @@ pub(super) struct Reactions {
 }
 
 impl Reactions {
+    #[cfg(feature = "direct")]
+    pub(super) fn disconnect(&mut self) {
+        self.early.clear();
+        self.recent.clear();
+    }
+
     pub(super) fn erase(&mut self, outgoing: bool, id: MessageId) {
         self.rows.remove(&(outgoing, id.0));
         if !outgoing {
@@ -208,7 +214,7 @@ pub(super) fn disable_ambiguous(rows: &mut [Row], ledger: &Ledger<Scratch>) -> R
     Ok(())
 }
 
-impl StateData {
+impl<P: super::HistoryPeer> StateData<P> {
     pub(super) fn reaction_pending(&self, outgoing: bool, id: MessageId) -> bool {
         self.pending
             .iter()
@@ -216,7 +222,8 @@ impl StateData {
     }
 
     pub(super) fn allows_reaction(&self, id: MessageId, state: Option<State>, text: &str) -> bool {
-        self.peer.profile.allow_reactions
+        P::ACTIVE
+            && self.peer.profile().allow_reactions
             && matches!(
                 state,
                 None | Some(State::Accepted | State::Delivered | State::Read)
@@ -225,7 +232,9 @@ impl StateData {
             && !(state.is_some() && self.edit_pending(id))
             && !self.reaction_pending(state.is_some(), id)
     }
+}
 
+impl StateData {
     pub(super) fn received_reaction(
         &mut self,
         ledger: &Ledger<Scratch>,
