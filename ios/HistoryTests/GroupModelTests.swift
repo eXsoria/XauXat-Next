@@ -3,6 +3,38 @@ import XCTest
 @testable import XauXatNext
 
 final class GroupModelTests: XCTestCase {
+    func testReplyUsesConfirmedSourceAndHidesUnavailableQuotes() throws {
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        let first = """
+        {"id":"R","author":"A","name":"Ana","text":"Olá","outgoing":false,
+         "edited":false,"deleted":false,"can_reply":true}
+        """
+        let second = """
+        {"id":"S","author":"B","text":"Viva","outgoing":true,"edited":false,"deleted":false,
+         "quote":{"row":"R","text":"Olá","name":"Ignored"}}
+        """
+        func row(_ value: String) throws -> GroupResponse.Row {
+            try decoder.decode(GroupResponse.Row.self, from: Data(value.utf8))
+        }
+        let source = try row(first), reply = try row(second)
+        let selection = GroupResponse.MessageTarget(account: UUID(), room: "G", session: UUID(), row: source)
+        let command = try selection.reply("Viva", as: "B", live: source)
+        let json = try JSONSerialization.jsonObject(with: JSONEncoder().encode(command)) as? [String: String]
+        XCTAssertEqual(json, ["op":"group_post", "id":"G", "row":"R", "text":"Viva", "expected":"Olá", "name":"B"])
+        let revoked = try row(first.replacingOccurrences(of: "true", with: "false"))
+        let changed = try row(first.replacingOccurrences(of: "Olá", with: "Ola\u{0301}"))
+        XCTAssertThrowsError(try selection.reply("Viva", as: "B", live: revoked))
+        XCTAssertThrowsError(try selection.reply("Viva", as: "B", live: changed))
+        let quote = try XCTUnwrap(reply.quote)
+        XCTAssertEqual(quote.preview(in: [source, reply], for: reply)?.author, "Ana")
+        XCTAssertNil(quote.preview(in: [reply], for: reply))
+        let hidden = try row(first.replacingOccurrences(of: "\"deleted\":false", with: "\"marked\":true,\"deleted\":true"))
+        XCTAssertNil(quote.preview(in: [hidden, reply], for: reply))
+        XCTAssertFalse(hidden.replyable)
+        XCTAssertNil(GroupResponse.Quote(row: nil, text: nil).preview(in: [source, reply], for: reply))
+    }
+
     func testModerationRequiresAnotherAuthorAndLivePermissionWithoutAnEditDeadline() throws {
         let decoder = JSONDecoder()
         decoder.keyDecodingStrategy = .convertFromSnakeCase

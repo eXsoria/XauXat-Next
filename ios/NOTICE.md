@@ -79,6 +79,8 @@ Em 23 de dezembro de 2026, o [campo de nome](XauXatNext/XauProfileNameField.swif
 
 Em 23 de dezembro de 2026, a [comparação do código de segurança](XauXatNext/XauVerifyCode.swift) e a respetiva entrada na ficha do contacto passaram a seguir [VerifyCodeView](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/apps/ios/Shared/Views/Chat/VerifyCodeView.swift) e [ChatInfoView](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/apps/ios/Shared/Views/Chat/ChatInfoView.swift#L555-L588) da 0.0.1 (370). Evgeny, copyright © 2022 SimpleX Chat. All rights reserved. Mantém-se a [AGPLv3 de origem](LICENSE.reference). O Next usa o leitor nativo de QR, a autorização local da conversa e a sua própria interface com o motor.
 
+Em 23 de dezembro de 2026 a resposta a mensagens de grupo passou a reutilizar o gesto e a prévia das conversas diretas, adaptados de [ChatView da 0.0.1](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/apps/ios/Shared/Views/Chat/ChatView.swift) e FramedItemView. Direitos dos autores do XauXat e do SimpleX Chat, [AGPLv3](LICENSE.reference). O nome e o salto para a mensagem citada dependem do histórico local do grupo.
+
 ## Ecrãs da aplicação iOS
 
 As adaptações de 22 de dezembro de 2026 usam a mesma referência 141caa446 e os textos portugueses da build 368. Os ficheiros em Fixtures são auxiliares de teste e ficam fora da aplicação.
