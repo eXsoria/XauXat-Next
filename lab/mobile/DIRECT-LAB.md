@@ -20,6 +20,10 @@ Em macOS usar a extensão `.dylib`. Em Windows com PowerShell usar `.venv-direct
 
 ## Cobertura e limites
 
+O ensaio `exercise_delete_contact` entrega uma mensagem durante a confirmação e exige uma nova seleção. Simula uma resposta de envio perdida, coloca texto e uma alteração de perfil em espera e desliga a rota. Apagar o contacto preserva a cópia do outro aparelho, descarta os envios locais e conserva o necessário para revogar apenas a fila de receção do próprio utilizador. A resposta relativa à fila errada é recusada. O outro aparelho bloqueia a ligação, apaga o contacto e, depois de uma recusa do servidor, desiste explicitamente da revogação. O teste verifica a persistência da marca terminal e a ausência de novos pedidos, apesar de a fila continuar no servidor simulado.
+
+O ensaio `exercise_contact_races` atrasa as respostas de envio, subscrição e remoção. Confirma que a conclusão do envio invalida a seleção anterior e que uma subscrição tardia não reativa o contacto. Uma desistência concorrente não substitui uma remoção entretanto confirmada. O caso de um contacto bloqueado com fila já removida não emite um segundo pedido.
+
 Uma subscrição em curso recebe a resposta inicial `SOK` só depois do cancelamento. O teste exige recusa nessa operação e nas duas leituras seguintes, sem revogar a rota Tor para mascarar uma eventual reutilização do socket.
 
 Quem leu o convite cancela o pedido com uma fotografia JPEG sintética e, noutro ensaio, com um perfil privado. O teste reabre a sessão antes e depois de remover a fila de resposta, confirma a transição de `revocation_pending` e verifica que o convite do outro participante continua disponível.

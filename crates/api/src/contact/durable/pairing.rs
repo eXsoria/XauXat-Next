@@ -29,13 +29,28 @@ pub struct JoinRequest<'a> {
 }
 /// Local UI state. Never log an invitation, name or address.
 pub enum Phase {
-    Inviting { link: String },
-    Joining { target: Queue },
-    Consent { name: String, target: Queue },
-    Active { name: String },
-    Blocked { name: String, pending: bool },
+    Inviting {
+        link: String,
+    },
+    Joining {
+        target: Queue,
+    },
+    Consent {
+        name: String,
+        target: Queue,
+    },
+    Active {
+        name: String,
+    },
+    Blocked {
+        name: String,
+        pending: bool,
+    },
     Invalidated,
-    Cancelled { pending: bool },
+    Cancelled {
+        pending: bool,
+        contact_deleted: bool,
+    },
 }
 
 enum Stage {
@@ -45,7 +60,7 @@ enum Stage {
     Active(Box<StateData>),
     Blocked(Box<StateData<PeerProfile>>),
     Invalidated,
-    Cancelled,
+    Cancelled { contact_deleted: bool },
 }
 pub(super) struct Stored {
     stage: Stage,
@@ -153,8 +168,9 @@ impl Thread {
                     }
                 }
                 Stage::Invalidated => Phase::Invalidated,
-                Stage::Cancelled => Phase::Cancelled {
+                Stage::Cancelled { contact_deleted } => Phase::Cancelled {
                     pending: !s.credentials.is_empty(),
+                    contact_deleted,
                 },
             };
             Ok((phase, s.confirmation.is_some(), image))
@@ -167,7 +183,7 @@ impl Thread {
     /// Persist sender material before SKEY. Never replace keys on a timeout.
     pub fn set_credentials(&mut self, credentials: &[u8]) -> Result<()> {
         self.transaction(true, |s, _| {
-            if matches!(s.stage, Stage::Cancelled | Stage::Blocked(_)) {
+            if matches!(s.stage, Stage::Cancelled { .. } | Stage::Blocked(_)) {
                 return Err(Failure::Stale);
             }
             s.credentials = secret(credentials)?;
@@ -184,18 +200,13 @@ impl Thread {
             if deletion.is_empty()
                 || matches!(
                     s.stage,
-                    Stage::Active(_) | Stage::Blocked(_) | Stage::Cancelled
+                    Stage::Active(_) | Stage::Blocked(_) | Stage::Cancelled { .. }
                 )
             {
                 return Err(Failure::Stale);
             }
-            s.stage = Stage::Cancelled;
-            // A joining profile (including its private-mode marker) belongs
-            // only to the discarded session. DEL never needs that state.
-            s.publication = Publication::NoPhoto;
             s.credentials = secret(deletion)?;
-            s.received = None;
-            s.confirmation = None;
+            s.cancel(false);
             Ok(())
         })
     }
@@ -242,12 +253,31 @@ impl Thread {
         })
     }
 
+    /// Only after explicit, informed consent to abandon remote removal.
+    /// Do not apply to a cancelled invitation or to a blocked contact.
+    #[cfg(feature = "direct")]
+    pub(crate) fn forget_contact(&mut self) -> Result<()> {
+        self.transaction(true, |s, _| {
+            if !matches!(
+                s.stage,
+                Stage::Cancelled {
+                    contact_deleted: true
+                }
+            ) || s.credentials.is_empty()
+            {
+                return Err(Failure::Rejected);
+            }
+            s.credentials = Zeroizing::default();
+            Ok(())
+        })
+    }
+
     /// Only after a matching OK for the exact saved DEL credential.
     #[cfg(feature = "direct")]
     pub(crate) fn finish_revocation(&mut self, deletion: &[u8]) -> Result<()> {
         self.transaction(true, |s, _| {
             if deletion.is_empty()
-                || !matches!(s.stage, Stage::Cancelled | Stage::Blocked(_))
+                || !matches!(s.stage, Stage::Cancelled { .. } | Stage::Blocked(_))
                 || s.credentials.as_slice() != deletion
             {
                 return Err(Failure::Stale);
@@ -462,6 +492,31 @@ fn read_queue(input: &mut &[u8]) -> Result<Queue> {
 }
 
 impl Stored {
+    #[cfg(feature = "direct")]
+    fn cancel(&mut self, contact_deleted: bool) {
+        // A terminal record carries only the operation kind and possibly
+        // our recipient DEL credential. In particular no profile survives.
+        self.stage = Stage::Cancelled { contact_deleted };
+        self.publication = Publication::NoPhoto;
+        self.received = None;
+        self.confirmation = None;
+    }
+
+    #[cfg(feature = "direct")]
+    pub(super) fn delete_contact(&mut self, deletion: Option<&[u8]>) -> Result<()> {
+        match (&self.stage, deletion) {
+            (Stage::Active(_), Some(bytes)) if !bytes.is_empty() => {
+                self.credentials = secret(bytes)?;
+            }
+            // An empty credential here means DEL was already acknowledged.
+            // Never replace a blocked contact's stored recipient identity.
+            (Stage::Blocked(_), None) => {}
+            _ => return Err(Failure::Stale),
+        }
+        self.cancel(true);
+        Ok(())
+    }
+
     pub(super) fn local(&mut self) -> Result<&mut dyn LocalHistory> {
         match &mut self.stage {
             Stage::Active(s) => Ok(s.as_mut()),
@@ -571,7 +626,9 @@ impl Stored {
                 put_profile(&mut out, &p.peer, &[])?;
             }
             Stage::Invalidated => out.push(b'X'),
-            Stage::Cancelled => out.push(b'Z'),
+            Stage::Cancelled { contact_deleted } => {
+                out.push(if *contact_deleted { b'R' } else { b'Z' })
+            }
         }
         Ok(out)
     }
@@ -681,7 +738,9 @@ impl Stored {
                 }))
             }
             [b'X'] if packet.is_empty() && received.is_some() => Stage::Invalidated,
-            [b'Z'] if packet.is_empty() && received.is_none() => Stage::Cancelled,
+            [tag @ (b'Z' | b'R')] if packet.is_empty() && received.is_none() => Stage::Cancelled {
+                contact_deleted: tag == b'R',
+            },
             _ => return Err(Failure::Invalid),
         };
         if !d.is_empty()

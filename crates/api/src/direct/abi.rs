@@ -165,6 +165,10 @@ enum Operation {
     ClearHistory(HistoryRequest),
     #[serde(rename = "delete_chat")]
     DeleteChat(HistoryRequest),
+    #[serde(rename = "delete_contact")]
+    DeleteContact(HistoryRequest),
+    #[serde(rename = "forget_contact")]
+    ForgetContact(LocalQueue),
     Join {
         link: String,
         #[serde(flatten)]
@@ -265,12 +269,16 @@ pub unsafe extern "C" fn xau_v3_call(
             Operation::Cancel(_) => c.disconnect(Disconnect::CancelInvitation)?,
             Operation::Block(_) => c.disconnect(Disconnect::BlockContact)?,
             Operation::Revoke(_) => c.revoke()?,
+            Operation::ForgetContact(_) => c.forget_contact()?,
             Operation::ClearHistory(request) => {
                 c.change_history(HistoryAction::Clear, &request.expected)?
             }
             Operation::DeleteChat(request) => {
                 c.change_history(HistoryAction::Delete, &request.expected)?
             }
+            Operation::DeleteContact(request) => c.disconnect(Disconnect::DeleteContact(
+                confirmation_token(&request.expected)?,
+            ))?,
             Operation::React {
                 id,
                 direction,
