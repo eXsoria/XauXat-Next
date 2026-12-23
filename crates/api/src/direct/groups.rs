@@ -2,6 +2,7 @@
 //! belong to an independent account catalogue. Only preview and refusal
 //! operate directly on an authenticated named contact.
 mod catalogue;
+mod info;
 mod messaging;
 pub(super) use messaging::Inboxes;
 
@@ -54,7 +55,11 @@ enum Request {
     #[serde(rename = "group_list")]
     List {},
     #[serde(rename = "group_create")]
-    Create { id: String, name: String },
+    Create {
+        id: String,
+        name: String,
+        owner_name: Option<String>,
+    },
     #[serde(rename = "group_invite")]
     Invite {
         id: String,
@@ -69,6 +74,8 @@ enum Request {
     },
     #[serde(rename = "group_snapshot")]
     Snapshot { id: String },
+    #[serde(rename = "group_mark_read")]
+    MarkRead { id: String, through: String },
     #[serde(rename = "group_post")]
     Post {
         id: String,
@@ -211,7 +218,9 @@ impl Client {
                 let mut groups = Vec::new();
                 for e in index.entries() {
                     let id = STANDARD.encode(e.id);
-                    let row = e.open(self).and_then(|mut t| summary(&mut t, &id));
+                    let row = e
+                        .open(self)
+                        .and_then(|mut t| info::summary(&t.overview().map_err(failure)?, &id));
                     groups.push(row.unwrap_or_else(|_| {
                         json!({
                             "id":id,"phase":"unavailable","can_post":false,"can_invite":false
@@ -220,7 +229,11 @@ impl Client {
                 }
                 return Ok((0, Some(encode(json!({"groups":groups}))?)));
             }
-            Request::Create { id, name } => index.create(identifier(&id)?, &name)?,
+            Request::Create {
+                id,
+                name,
+                owner_name,
+            } => index.create(identifier(&id)?, &name, owner_name.as_deref())?,
             Request::Invite {
                 id,
                 contact,
@@ -245,6 +258,10 @@ impl Client {
             Request::Snapshot { id } => {
                 let mut thread = index.get(identifier(&id)?)?.open(self)?;
                 return Ok((0, Some(messaging::snapshot(&mut thread, &id)?)));
+            }
+            Request::MarkRead { id, through } => {
+                let mut thread = index.get(identifier(&id)?)?.open(self)?;
+                info::mark_read(&mut thread, &id, &through)?;
             }
             Request::Post {
                 id,
@@ -345,34 +362,4 @@ impl Client {
         })?;
         index.commit()
     }
-}
-
-fn summary(group: &mut Group, id: &str) -> Result<Value> {
-    let roster = group.roster().map_err(failure)?;
-    let local = roster.local_id();
-    let role = roster.member(local).ok_or(STORAGE)?.role;
-    let profiles = group.profiles().map_err(failure)?;
-    let name = profiles.group().ok_or(STORAGE)?.display_name();
-    let links = group.managed_peers().map_err(failure)?;
-    let phase = match links
-        .iter()
-        .map(|(_, phase)| *phase)
-        .find(|p| *p == MemberPhase::Connected)
-        .or_else(|| links.first().map(|p| p.1))
-    {
-        None if roster.members().len() == 1 => "ready",
-        Some(MemberPhase::Offering) => "offering",
-        Some(MemberPhase::Joining) => "joining",
-        Some(MemberPhase::Confirming) => "confirming",
-        Some(MemberPhase::Connected) => "connected",
-        Some(MemberPhase::Rejected) => "rejected",
-        Some(MemberPhase::RequiresRecovery) => "recovery",
-        Some(MemberPhase::Closed) | None => "closed",
-    };
-    Ok(json!({
-        "id":id, "name":name, "role":role_name(role).unwrap_or("unknown"), "phase":phase,
-        "member_count":roster.members().len(),
-        "can_post":group.can_publish().map_err(failure)?,
-        "can_invite":group.can_add(None).map_err(failure)?
-    }))
 }

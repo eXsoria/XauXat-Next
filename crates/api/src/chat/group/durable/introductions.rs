@@ -39,7 +39,7 @@ fn identifier(id: MemberId) -> Result<String> {
 }
 
 impl State {
-    fn can_add(&self, contact: Option<[u8; 16]>) -> bool {
+    pub(super) fn can_add(&self, contact: Option<[u8; 16]>) -> bool {
         let roster = &self.session.roster;
         let local = roster.local_id();
         if self.publication.is_none()
@@ -126,21 +126,23 @@ impl State {
         }))
     }
 
-    pub(super) fn share_join_name(&mut self, host: MemberId) -> Result<()> {
+    pub(super) fn share_join_name(&mut self, peer: MemberId) -> Result<()> {
         let me = self.session.roster.local_id();
-        if self
-            .session
-            .roster
-            .member(me)
-            .is_some_and(|m| m.invited_by == Some(host))
+        // The creator explicitly opted in at creation. Do not infer this
+        // from a profile previously selected for a post or a direct chat.
+        let group = &self.session.roster;
+        let joining = group.member(me).is_some_and(|m| m.invited_by == Some(peer));
+        let hosting =
+            self.share_owner_name && group.member(peer).is_some_and(|m| m.invited_by == Some(me));
+        if (joining || hosting)
             && self
                 .publication
                 .as_ref()
-                .is_some_and(|p| p.0.contains_key(&host))
+                .is_some_and(|p| p.0.contains_key(&peer))
             && let Some(profile) = self.session.profiles.member(me)
         {
             let params = json!({"profile":{"displayName":profile.display_name(),"fullName":""}});
-            self.announce(host, None, "x.info", params)?;
+            self.announce(peer, None, "x.info", params)?;
         }
         Ok(())
     }
@@ -237,6 +239,32 @@ impl State {
             && roster.member(roster.local_id()).and_then(|m| m.invited_by) == Some(id)
             && roster.member(id).is_some_and(|m| m.role >= Role::Admin)
     }
+
+    #[cfg(feature = "direct")]
+    pub(super) fn can_publish(&self) -> bool {
+        let group = &self.session.roster;
+        // Never compose a message for a partial audience. A pending
+        // direct invitation is not a member until its own confirmation.
+        let mut active = false;
+        for id in group
+            .members()
+            .keys()
+            .filter(|id| outbox::current(group, **id))
+        {
+            if !self
+                .peers
+                .links
+                .get(id)
+                .is_some_and(|l| l.route.is_some() && l.phase() == MemberPhase::Connected)
+            {
+                return false;
+            }
+            active = true;
+        }
+        active
+            && !matches!(self.introductions.plan, Plan::Waiting)
+            && group.post(Source::Local).is_ok()
+    }
 }
 
 #[cfg(feature = "direct")]
@@ -246,30 +274,7 @@ impl Thread {
     }
 
     pub(crate) fn can_publish(&mut self) -> Result<bool> {
-        self.read(|s, _| {
-            let group = &s.session.roster;
-            // Do not compose a message for a partial audience. A pending
-            // direct invitation is not a member until its own confirmation.
-            let mut active = false;
-            for id in group
-                .members()
-                .keys()
-                .filter(|id| outbox::current(group, **id))
-            {
-                if !s
-                    .peers
-                    .links
-                    .get(id)
-                    .is_some_and(|l| l.route.is_some() && l.phase() == MemberPhase::Connected)
-                {
-                    return Ok(false);
-                }
-                active = true;
-            }
-            Ok(active
-                && !matches!(s.introductions.plan, Plan::Waiting)
-                && group.post(Source::Local).is_ok())
-        })
+        self.read(|s, _| Ok(s.can_publish()))
     }
 
     pub(crate) fn needs_queue(&mut self) -> Result<bool> {

@@ -133,6 +133,7 @@ fn catalogue_authenticates_the_account_and_never_replaces_missing_groups() {
     for cmd in [
         json!({"op":"group_create","name":"A","id":"../x"}),
         json!({"op":"group_create","id":id(9),"name":" "}),
+        json!({"op":"group_create","id":id(9),"name":"A","owner_name":" "}),
         json!({"op":"group_create","id":id(9),"name":"A","queue":"x"}),
         json!({"op":"group_list","scope":"x"}),
         json!({"op":"snapshot"}),
@@ -148,7 +149,9 @@ fn catalogue_authenticates_the_account_and_never_replaces_missing_groups() {
     assert_eq!(
         first,
         json!([{"id":id(9),"name":"Encontro privado","role":"owner",
-        "member_count":1,"phase":"ready","can_post":false,"can_invite":true}])
+        "member_count":1,"phase":"ready","can_post":false,"can_invite":true,
+        "pending_count":0,"unread_count":0,"last_ms":null,
+        "last_text":null,"last_outgoing":null,"last_name":null}])
     );
     assert_eq!(action(h, invite(h, 9)), REJECTED);
     for (command, error) in [

@@ -58,9 +58,11 @@ fn status(delivery: &Delivery) -> &'static str {
 }
 
 pub(super) fn snapshot(group: &mut Group, id: &str) -> Result<Secret> {
-    let mut value = summary(group, id)?;
-    let profiles = group.profiles().map_err(failure)?;
-    let local = group.roster().map_err(failure)?.local_id();
+    let view = group.overview().map_err(failure)?;
+    let mut value = info::summary(&view, id)?;
+    value["members"] = info::members(&view, id);
+    let profiles = &view.profiles;
+    let local = view.roster.local_id();
     let deliveries = group.post_deliveries().map_err(failure)?;
     let mut rows = Vec::new();
     for row in group.history().map_err(failure)? {
@@ -70,16 +72,8 @@ pub(super) fn snapshot(group: &mut Group, id: &str) -> Result<Secret> {
         } else {
             None
         };
-        let member = Sha256::new()
-            .chain_update(b"group/mobile/member/v1/")
-            .chain_update(id.as_bytes())
-            .chain_update(row.author.0)
-            .finalize();
-        let key = Sha256::new()
-            .chain_update(b"group/mobile/row/v1/")
-            .chain_update(member)
-            .chain_update(row.id.0)
-            .finalize();
+        let member = info::member_key(id, row.author);
+        let key = info::row_key(member, row.id.0);
         rows.push(json!({
             "id":STANDARD.encode(key), "author":STANDARD.encode(member),
             "outgoing":outgoing, "name":profiles.member(row.author).map(|p| p.display_name()),

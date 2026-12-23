@@ -5,6 +5,8 @@ mod changes;
 mod format;
 mod introductions;
 mod outbox;
+#[cfg(feature = "direct")]
+mod overview;
 mod peers;
 mod storage;
 
@@ -23,6 +25,8 @@ use outbox::Outbox;
 use outbox::publication::Publication;
 pub use outbox::publication::{MemberProfileUpdate, Submitted};
 pub use outbox::{Delivery, Dispatch, HandoffResult};
+#[cfg(feature = "direct")]
+pub(crate) use overview::Overview;
 use peers::Peers;
 #[cfg(feature = "direct")]
 pub use peers::network;
@@ -43,7 +47,7 @@ const CORE_BYTES: usize =
     8 * 1024 * 1024 + VERSION_BYTES + 64 * 1024 + peers::MAX_RECORDS * peers::CLOSED_BYTES;
 // Space for every roster name, a bounded member image pool and one group
 // image. The extra byte records the routing mode in profiled files.
-pub(crate) const STATE_BYTES: usize = CORE_BYTES + 1 + format::PROFILE_BYTES;
+pub(crate) const STATE_BYTES: usize = CORE_BYTES + 1 + format::PROFILE_BYTES + format::LOCAL_BYTES;
 const MAX_ACTIONS: usize = 8;
 type Secret = Zeroizing<Vec<u8>>;
 
@@ -235,6 +239,10 @@ struct State {
     outbox: Outbox,
     publication: Option<Publication>,
     introductions: introductions::Introductions,
+    // A group-local cursor into append-only records, including tombstones.
+    // Reading does not broadcast a receipt or touch another membership.
+    read_through: usize,
+    share_owner_name: bool,
     peers: Peers,
     terminal: BTreeSet<[u8; 32]>,
     deferred: Vec<Deferred>,
@@ -249,6 +257,8 @@ impl State {
             outbox: Outbox::default(),
             publication: None,
             introductions: introductions::Introductions::default(),
+            read_through: 0,
+            share_owner_name: false,
             peers: Peers::default(),
             terminal: BTreeSet::new(),
             deferred: Vec::new(),

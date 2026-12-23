@@ -139,7 +139,7 @@ impl Thread {
         name: &str,
     ) -> Result<(Self, MemberId)> {
         let local = MemberId(fresh_id().map_err(Error::from)?.0);
-        let thread = Self::create_reserved_group(path, scope, cipher, name, local)?;
+        let thread = Self::create_reserved_group(path, scope, cipher, name, local, None)?;
         Ok((thread, local))
     }
 
@@ -151,13 +151,23 @@ impl Thread {
         cipher: HistoryCipher,
         name: &str,
         local: MemberId,
+        owner_name: Option<&str>,
     ) -> Result<Self> {
-        if !Self::valid_owned_name(name) {
+        if !Self::valid_owned_name(name) || owner_name.is_some_and(|s| !Self::valid_owned_name(s)) {
             return Err(Failure::Invalid);
         }
         let roster = Group::create(local, Rules::default());
         let raw = Zeroizing::new(group_profile(name).to_string());
-        Self::create_for_profile_updates(path, scope, cipher, roster, Some(raw.as_bytes()), [])
+        let mut state = State::new(roster);
+        state.publication = Some(Publication::default());
+        state.session.profiles =
+            Profiles::enrollment(&state.session.roster, Some(raw.as_bytes()), [])?;
+        if let Some(name) = owner_name {
+            let profile = Profile::checked(name.to_owned(), String::new(), None, false)?;
+            state.session.profiles.replace(local, Some(profile));
+            state.share_owner_name = true;
+        }
+        Self::commit_enrollment(path, scope, cipher, state)
     }
 
     fn check_contact(&self, direct: &Scope) -> Result<()> {

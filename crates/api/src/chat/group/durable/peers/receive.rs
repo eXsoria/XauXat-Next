@@ -121,6 +121,7 @@ impl Link {
                     // even if its own destination OK was lost.
                     self.pending = None;
                     s.session.connected_peer(peer)?;
+                    s.share_join_name(peer)?;
                 }
                 *received = reference;
                 match kind {

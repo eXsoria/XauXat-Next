@@ -19,6 +19,8 @@ const ROUTED: &[u8] = b"XGR6";
 const PROFILED: &[u8] = b"XGR7";
 const PUBLISHING: &[u8] = b"XGR8";
 const INTRODUCING: &[u8] = b"XGR9";
+const LOCAL: &[u8] = b"XGRA";
+pub(super) const LOCAL_BYTES: usize = 4;
 pub(super) const PROFILE_BYTES: usize = directory::LIMIT + publication::LIMIT + 1;
 const NO_DIRECT: u8 = 255;
 const ROLE_BYTES: usize = 512;
@@ -296,10 +298,25 @@ impl State {
         let routed = self.peers.links.values().any(|link| link.route.is_some());
         let profiled = !self.session.profiles.is_empty();
         let introducing = self.has_introductions();
+        let local = self.share_owner_name || self.read_through > 0;
+        if local && self.publication.is_none() {
+            return Err(Failure::Invalid);
+        }
         if self.publication.is_some() {
-            out.extend(if introducing { INTRODUCING } else { PUBLISHING });
+            out.extend(if local {
+                LOCAL
+            } else if introducing {
+                INTRODUCING
+            } else {
+                PUBLISHING
+            });
             out.push(u8::from(routed));
             out.push(u8::from(profiled));
+            if local {
+                out.push(u8::from(introducing));
+                out.push(u8::from(self.share_owner_name));
+                put_count(&mut out, self.read_through, self.rows.len())?;
+            }
         } else if profiled {
             out.extend(PROFILED);
             out.push(u8::from(routed));
@@ -376,7 +393,9 @@ impl State {
         if introducing {
             self.introductions.put(&mut out)?;
         }
-        let flags = if self.publication.is_some() {
+        let flags = if local {
+            2 + LOCAL_BYTES
+        } else if self.publication.is_some() {
             2
         } else {
             usize::from(profiled)
@@ -397,10 +416,12 @@ impl State {
         if bytes.len() > STATE_BYTES - 4 {
             return Err(Failure::Invalid);
         }
-        let introducing = bytes.starts_with(INTRODUCING);
-        let publishing = introducing || bytes.starts_with(PUBLISHING);
+        let has_local = bytes.starts_with(LOCAL);
+        let publishing =
+            has_local || bytes.starts_with(INTRODUCING) || bytes.starts_with(PUBLISHING);
         let (legacy, mut data) = if let Some(d) = bytes
             .strip_prefix(PUBLISHING)
+            .or_else(|| bytes.strip_prefix(LOCAL))
             .or_else(|| bytes.strip_prefix(INTRODUCING))
             .or_else(|| bytes.strip_prefix(PROFILED))
         {
@@ -429,7 +450,14 @@ impl State {
         } else {
             bytes.starts_with(PROFILED)
         };
+        let (introducing, share_owner_name, read_through) = if has_local {
+            (data.flag()?, data.flag()?, data.count(2 * delivery::LIMIT)?)
+        } else {
+            (bytes.starts_with(INTRODUCING), false, 0)
+        };
         let mut state = State::new(data.roster(local, legacy)?);
+        state.share_owner_name = share_owner_name;
+        state.read_through = read_through;
         let roster = &state.session.roster;
         for _ in 0..data.count(MAX_SEEN)? {
             let author = MemberId(data.take()?);
@@ -464,6 +492,9 @@ impl State {
         let mut local_count = 0;
         let mut local_bytes = 0;
         let count = data.count(2 * delivery::LIMIT)?;
+        if read_through > count {
+            return Err(Failure::Invalid);
+        }
         for _ in 0..count {
             let author = MemberId(data.take()?);
             let id = MessageId(data.take()?);
@@ -570,7 +601,13 @@ impl State {
         if state.has_introductions() != introducing {
             return Err(Failure::Invalid);
         }
-        let flags = if publishing { 2 } else { usize::from(profiled) };
+        let flags = if has_local {
+            2 + LOCAL_BYTES
+        } else if publishing {
+            2
+        } else {
+            usize::from(profiled)
+        };
         if bytes.len() - data.0.len() + 4 > CORE_BYTES + flags {
             return Err(Failure::Invalid);
         }
@@ -579,6 +616,12 @@ impl State {
         }
         if profiled {
             state.session.profiles = data.profiles(roster)?;
+        }
+        if share_owner_name
+            && (state.session.profiles.member(local).is_none()
+                || roster.member(local).is_none_or(|m| m.invited_by.is_some()))
+        {
+            return Err(Failure::Invalid);
         }
         if let Some(publication) = &state.publication {
             publication.check(&state)?;

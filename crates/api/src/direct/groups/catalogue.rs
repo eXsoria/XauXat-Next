@@ -283,8 +283,11 @@ impl<'a> Catalogue<'a> {
             .ok_or(ABSENT)
     }
 
-    pub fn create(&mut self, id: Id, name: &str) -> Result<()> {
-        if id == self.root.scope().conversation || !Group::valid_owned_name(name) {
+    pub fn create(&mut self, id: Id, name: &str, owner_name: Option<&str>) -> Result<()> {
+        if id == self.root.scope().conversation
+            || !Group::valid_owned_name(name)
+            || owner_name.is_some_and(|s| !Group::valid_owned_name(s))
+        {
             return Err(INVALID);
         }
         let e = Entry {
@@ -303,6 +306,7 @@ impl<'a> Catalogue<'a> {
             self.root.cipher(),
             name,
             MemberId(e.local),
+            owner_name,
         )
         .map_err(failure)?;
         self.commit()
