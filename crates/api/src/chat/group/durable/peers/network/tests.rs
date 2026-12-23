@@ -155,6 +155,116 @@ impl Drop for Folder {
 }
 
 #[test]
+fn unicode_group_profile_commits_before_the_next_authenticated_text_even_after_restart() {
+    let (own, left) = (Folder::new(), Folder::new());
+    let mut owner = own.create(HOST);
+    let mut member = left.create(LOCAL);
+    let offer = owner.offer_member(LOCAL, local(1), &known(), None).unwrap();
+    member
+        .join_member(HOST, &offer, local(12), &known(), None)
+        .unwrap();
+    let join = transfer(&mut member, HOST);
+    ok(&mut member, &join);
+    let receiver = bound(12, 80);
+    deliver(&mut owner, LOCAL, &bound(1, 40), &join, 42).unwrap();
+    let confirm = transfer(&mut owner, LOCAL);
+    ok(&mut owner, &confirm);
+    deliver(&mut member, HOST, &receiver, &confirm, 43).unwrap();
+
+    // Consecutive 370 events on the same sending chain. A refusal to
+    // consume just one would also prevent the remaining frames opening.
+    let display = "界".repeat(45);
+    let full = "🦊".repeat(300);
+    let packets = owner
+        .read(|mut s, _| {
+            let link = s.peers.links.get_mut(&LOCAL).unwrap();
+            let Stage::Active { session, sent, .. } = &mut link.stage else {
+                panic!()
+            };
+            let mut next = |event: &str, params: serde_json::Value| {
+                let id = crate::chat::encode_id(crate::chat::fresh_id().unwrap()).unwrap();
+                let body = serde_json::json!({"v":"1-19","event":event,"msgId":id,"params":params})
+                    .to_string();
+                let frame = agent::message(Some(*sent), body.as_bytes()).unwrap();
+                *sent = frame.reference;
+                let mut bytes = link.wire.message().to_vec();
+                bytes.extend(session.seal(Frame::Message, &frame.plaintext).unwrap());
+                bytes
+            };
+            Ok([
+                next(
+                    "x.grp.info",
+                    serde_json::json!({"groupProfile":{"displayName":display,"fullName":""}}),
+                ),
+                next(
+                    "x.msg.new",
+                    serde_json::json!({"content":{"type":"text","text":"primeira"}}),
+                ),
+                next(
+                    "x.info",
+                    serde_json::json!({"profile":{"displayName":"🦊".repeat(50),"fullName":full}}),
+                ),
+                next(
+                    "x.info",
+                    serde_json::json!({"profile":{"displayName":"🦊".repeat(51),"fullName":""}}),
+                ),
+                next(
+                    "x.msg.new",
+                    serde_json::json!({"content":{"type":"text","text":"segunda"}}),
+                ),
+            ])
+        })
+        .unwrap();
+    let apply = |member: &mut Thread, n: usize| {
+        member.write(|s, ledger| {
+            s.deliver(
+                ledger,
+                HOST,
+                &receiver,
+                BrokerDelivery {
+                    id: [n as u8; 24],
+                    seconds: 44 + n as i64,
+                    notify: false,
+                    body: QueueBody::Message(packets[n].clone()),
+                },
+                &known(),
+            )
+        })
+    };
+    assert!(matches!(
+        apply(&mut member, 0),
+        Ok(BrokerResult::Packet(PacketResult::Event(
+            Committed::Accepted(Received::Change(Change::Profile(_)))
+        )))
+    ));
+    drop(member);
+    let mut member = left.open(LOCAL);
+    assert_eq!(
+        member.profiles().unwrap().group().unwrap().display_name(),
+        display
+    );
+    assert!(matches!(
+        apply(&mut member, 0),
+        Ok(BrokerResult::Packet(PacketResult::Repeated))
+    ));
+    apply(&mut member, 1).unwrap();
+    apply(&mut member, 2).unwrap();
+    assert_eq!(
+        member.profiles().unwrap().member(HOST).unwrap().full_name(),
+        full
+    );
+    apply(&mut member, 3).unwrap();
+    drop(member);
+    let mut member = left.open(LOCAL);
+    assert!(member.profiles().unwrap().member(HOST).is_none());
+    apply(&mut member, 4).unwrap();
+    let rows = member.history().unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].text, "primeira");
+    assert_eq!(rows[1].text, "segunda");
+}
+
+#[test]
 fn verified_member_introduction_and_profile_update_share_the_packet_transaction() {
     let dir = Folder::new();
     let mut roster =

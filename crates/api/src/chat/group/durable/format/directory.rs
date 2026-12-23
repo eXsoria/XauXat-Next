@@ -2,11 +2,18 @@
 //! roster. Neither a profile nor an image can allocate a new member.
 use super::*;
 use crate::chat::{ContactPhoto, profile::MAX_BYTES};
-use profiles::{Comparison, DISPLAY_BYTES, FULL_BYTES, MEMBER_IMAGES};
+use profiles::{Comparison, DISPLAY_BYTES, FULL_BYTES, MEMBER_FULL_BYTES, MEMBER_IMAGES};
 
-const ENTRY: usize = 16 + 2 + DISPLAY_BYTES + 2 + FULL_BYTES + 1 + 2;
-pub(super) const LIMIT: usize =
-    1 + 1 + 64 + 2 + (MAX_MEMBERS + 1) * ENTRY + MAX_BYTES + MEMBER_IMAGES;
+const ENTRY: usize = 16 + 2 + DISPLAY_BYTES + 2 + 1 + 2;
+pub(super) const LIMIT: usize = 1
+    + 1
+    + 64
+    + 2
+    + (MAX_MEMBERS + 1) * ENTRY
+    + FULL_BYTES
+    + MEMBER_FULL_BYTES
+    + MAX_BYTES
+    + MEMBER_IMAGES;
 
 fn put_bytes(out: &mut Secret, bytes: &[u8], max: usize) -> Result<()> {
     put_count(out, bytes.len(), max)?;
@@ -103,6 +110,7 @@ impl Reader<'_> {
             }
         }
         let mut bytes = 0;
+        let mut full_bytes = 0;
         for _ in 0..self.count(roster.members().len())? {
             let id = MemberId(self.take()?);
             if roster.member(id).is_none() {
@@ -110,7 +118,11 @@ impl Reader<'_> {
             }
             let profile = self.profile()?;
             bytes += profile.image_bytes();
-            if bytes > MEMBER_IMAGES || profiles.members.insert(id, profile).is_some() {
+            full_bytes += profile.full_name().len();
+            if bytes > MEMBER_IMAGES
+                || full_bytes > MEMBER_FULL_BYTES
+                || profiles.members.insert(id, profile).is_some()
+            {
                 return Err(Failure::Invalid);
             }
         }

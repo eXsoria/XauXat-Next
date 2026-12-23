@@ -111,7 +111,8 @@ fn permissions(raw: &RawValue) -> Result<Permissions, Error> {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Profile {
-    display_name: String,
+    #[serde(rename = "displayName")]
+    _display_name: String,
     #[serde(rename = "fullName")]
     _full_name: String,
     public_group: Option<Box<RawValue>>,
@@ -125,11 +126,10 @@ struct Admission {
     invite_role: Option<String>,
 }
 
-pub(super) fn group_profile(raw: &RawValue) -> Result<(Rules, super::Profile, Comparison), Error> {
+pub(super) fn group_profile(
+    raw: &RawValue,
+) -> Result<(Rules, Option<super::Profile>, Comparison), Error> {
     let p: Profile = read(raw)?;
-    if p.display_name.trim().is_empty() {
-        return Err(Error::Invalid);
-    }
     if p.public_group.is_some() {
         return Err(Error::Unsupported);
     }

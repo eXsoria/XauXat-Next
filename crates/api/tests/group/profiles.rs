@@ -305,10 +305,8 @@ fn malformed_names_or_sources_cannot_claim_a_profile_and_bad_images_are_optional
             "x.info",
             json!({"memberId":encoded(2),"profile":person("Perfil falso")}),
         ),
-        info(23, person("  ")),
-        info(23, person("Nome\u{202e}")),
-        info(23, person(&"n".repeat(129))),
-        info(23, json!({"displayName":"Nome","fullName":"n".repeat(513)})),
+        info(23, json!({"displayName":2})),
+        info(23, json!({"displayName":"Nome","fullName":[]})),
     ] {
         assert!(thread.receive_authenticated(peer(3), &forged, &[]).is_err());
     }
@@ -349,6 +347,63 @@ fn malformed_names_or_sources_cannot_claim_a_profile_and_bad_images_are_optional
 }
 
 #[test]
+fn display_projection_never_confuses_unusable_strings_with_a_forged_author() {
+    let dir = Directory::new();
+    let mut group = dir.member();
+    let display = "🦊".repeat(50);
+    let full = "界".repeat(1024);
+    let profile = info(21, json!({"displayName":display, "fullName":full}));
+    group.receive_authenticated(peer(3), &profile, &[]).unwrap();
+    drop(group);
+    let mut group = dir.open(2);
+    let profiles = group.profiles().unwrap();
+    let saved = profiles.member(member(3)).unwrap();
+    assert_eq!(saved.display_name(), display);
+    assert_eq!(saved.full_name(), full);
+    let unsafe_full = info(22, json!({"displayName":"Nome", "fullName":"\u{202e}"}));
+    group
+        .receive_authenticated(peer(3), &unsafe_full, &[])
+        .unwrap();
+    let profiles = group.profiles().unwrap();
+    assert_eq!(profiles.member(member(3)).unwrap().full_name(), "");
+    for (n, name) in [
+        (23, "  ".to_owned()),
+        (24, "Nome\u{202e}".to_owned()),
+        (25, "🦊".repeat(51)),
+    ] {
+        let body = info(n, person(&name));
+        assert!(matches!(group.receive_authenticated(peer(3), &body, &[]),
+            Ok(Committed::Accepted(Received::MemberProfile(id))) if id == member(3)));
+        assert!(group.profiles().unwrap().member(member(3)).is_none());
+        assert!(matches!(
+            group.receive_authenticated(peer(3), &body, &[]),
+            Ok(Committed::Accepted(Received::Repeated))
+        ));
+    }
+    // Dropping display metadata must not grant an administrator or member
+    // the owner's right to change policy. A real owner's rules still apply.
+    let hidden = group_info(
+        26,
+        &json!({"displayName":"\u{202e}","fullName":"",
+        "groupPreferences":{"membersCanSend":false}}),
+    );
+    assert!(matches!(
+        group.receive_authenticated(peer(3), &hidden, &[]),
+        Ok(Committed::Refused(_))
+    ));
+    assert!(group.roster().unwrap().rules().permissions.members_can_send);
+    group.receive_authenticated(peer(1), &hidden, &[]).unwrap();
+    drop(group);
+    let mut group = dir.open(2);
+    assert!(!group.roster().unwrap().rules().permissions.members_can_send);
+    assert!(group.profiles().unwrap().group().is_none());
+    group
+        .receive_authenticated(peer(1), &post(27, "seguinte"), &[])
+        .unwrap();
+    assert_eq!(group.history().unwrap()[0].text, "seguinte");
+}
+
+#[test]
 fn admission_rejects_unknown_or_repeated_members_and_divergent_group_policy() {
     let dir = Directory::new();
     let raw = person("Nome").to_string();
@@ -358,12 +413,63 @@ fn admission_rejects_unknown_or_repeated_members_and_divergent_group_policy() {
     let profile = raw.as_bytes();
     assert!(create(None, vec![(member(3), profile)]).is_err());
     assert!(create(None, vec![(member(1), profile); 2]).is_err());
+    let hidden = person("🦊".repeat(51).as_str()).to_string();
+    assert!(
+        create(
+            None,
+            vec![(member(1), hidden.as_bytes()), (member(1), profile)]
+        )
+        .is_err()
+    );
     let wrong =
         json!({"displayName":"Sala","fullName":"","groupPreferences":{"membersCanSend":false}})
             .to_string();
     assert!(create(Some(wrong.as_bytes()), vec![]).is_err());
     assert!(!dir.0.join("current").exists());
     assert!(create(Some(profile), vec![(member(1), profile)]).is_ok());
+}
+
+#[test]
+fn full_name_storage_is_shared_but_never_crowds_out_display_names_or_text() {
+    let mut roster = Group::create(member(1), Rules::default());
+    for n in 2..=141 {
+        roster
+            .apply(
+                Source::Local,
+                Change::Announce {
+                    id: member(n),
+                    role: Role::Member,
+                },
+            )
+            .unwrap();
+        roster.connected_peer(member(n)).unwrap();
+    }
+    let dir = Directory::new();
+    let raw = json!({"displayName":"Nome", "fullName":"x".repeat(15_000)}).to_string();
+    let group = Thread::create_with_profiles(
+        &dir.0,
+        scope(),
+        cipher(),
+        roster,
+        Some(raw.as_bytes()),
+        (1..=141).map(|n| (member(n), raw.as_bytes())),
+    )
+    .unwrap();
+    drop(group);
+    let mut group = dir.open(1);
+    let profiles = group.profiles().unwrap();
+    assert_eq!(profiles.group().unwrap().full_name().len(), 15_000);
+    assert_eq!(
+        profiles.member(member(139)).unwrap().full_name().len(),
+        15_000
+    );
+    let last = profiles.member(member(141)).unwrap();
+    assert_eq!(last.display_name(), "Nome");
+    assert_eq!(last.full_name(), "");
+    group
+        .receive_authenticated(peer(141), &post(42, "texto"), &[])
+        .unwrap();
+    assert_eq!(group.history().unwrap()[0].text, "texto");
 }
 
 #[test]

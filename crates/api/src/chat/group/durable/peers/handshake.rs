@@ -41,7 +41,9 @@ fn info(mode: Mode, answer: bool, id: MemberId, profile: Option<&str>) -> Result
         }
         (Mode::Invite, true, None) => json!({"v":"1-8","event":"x.ok","params":{}}),
         (Mode::Introduction, _, Some(name)) => {
-            let name = contact::checked_name(name).map_err(|_| Failure::Invalid)?;
+            if !profiles::display_name_valid(name) {
+                return Err(Failure::Invalid);
+            }
             json!({"v":"1-8","event":"x.grp.mem.info","params":{"memberId":id,"profile":{"displayName":name,"fullName":""}}})
         }
         _ => return Err(Failure::Invalid),
@@ -95,9 +97,7 @@ pub(super) fn verify(
         (Mode::Introduction, _, "x.grp.mem.info") => {
             let value: MemberInfo = object(params).map_err(bad)?;
             if member_id(&value.member_id) == Ok(peer) {
-                return Profile::read(&value.profile)
-                    .map(Some)
-                    .map_err(|_| Failure::RejectedPacket);
+                return Profile::read(&value.profile).map_err(|_| Failure::RejectedPacket);
             }
             false
         }

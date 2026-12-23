@@ -124,9 +124,9 @@ enum Input {
     Text(TextEvent),
     Delete(MessageId, Option<MemberId>),
     PrivateInvitation(Box<Invitation>),
-    MemberProfile(Profile),
-    Announcement(MemberId, Role, Profile),
-    GroupProfile(Rules, Profile, profiles::Comparison),
+    MemberProfile(Option<Profile>),
+    Announcement(MemberId, Role, Option<Profile>),
+    GroupProfile(Rules, Option<Profile>, profiles::Comparison),
     Preferences(Permissions, [u8; 32]),
     Change(Change, bool),
 }
@@ -331,8 +331,8 @@ impl Session {
                 };
                 self.roster.apply(source, change)?;
                 if matches!(change, Change::Profile(_)) {
-                    self.profiles.group = Some(profile);
-                    self.profiles.comparison = Some(comparison);
+                    self.profiles.comparison = profile.as_ref().map(|_| comparison);
+                    self.profiles.group = profile;
                 }
                 Received::Change(change)
             }

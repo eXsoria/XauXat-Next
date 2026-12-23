@@ -6,12 +6,24 @@ use crate::chat::{ContactPhoto, object, profile::PeerProfile};
 use serde::Deserialize;
 use serde_json::{Value, value::RawValue};
 use sha2::{Digest, Sha256};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use zeroize::Zeroizing;
 
-pub(super) const DISPLAY_BYTES: usize = 128;
-pub(super) const FULL_BYTES: usize = 512;
+// 370 mkValidName allows 50 Unicode scalar values, up to 4 UTF-8 bytes
+// each. The full name is bounded only by the encoded profile envelope.
+pub(super) const DISPLAY_BYTES: usize = 50 * 4;
+pub(super) const FULL_BYTES: usize = crate::compressed::MAX_MESSAGE;
+pub(super) const MEMBER_FULL_BYTES: usize = xauxat_domain::group::MAX_MEMBERS * 512;
 pub(super) const MEMBER_IMAGES: usize = 1024 * 1024;
+
+fn unsafe_text(s: &str) -> bool {
+    s.chars()
+        .any(|c| c.is_control() || matches!(c, '\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}'))
+}
+
+pub(super) fn display_name_valid(s: &str) -> bool {
+    !s.is_empty() && s.trim() == s && s.len() <= DISPLAY_BYTES && !unsafe_text(s)
+}
 
 /// A display projection, never an identity credential. Keep the existing
 /// platform checks on frame count and dimensions when displaying the photo.
@@ -49,12 +61,9 @@ impl Profile {
     ) -> Result<Self, Error> {
         let display = Zeroizing::new(display);
         let full = Zeroizing::new(full);
-        if crate::contact::checked_name(&display).is_err()
-            || display.len() > DISPLAY_BYTES
+        if !display_name_valid(&display)
             || full.len() > FULL_BYTES
-            || full.chars().any(|c| {
-                c.is_control() || matches!(c, '\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}')
-            })
+            || unsafe_text(&full)
             || (omitted && image.is_some())
         {
             return Err(Error::Invalid);
@@ -67,16 +76,24 @@ impl Profile {
         })
     }
 
-    pub(super) fn read(raw: &RawValue) -> Result<Self, Error> {
+    /// Validate the shape first. An undisplayable string does not turn a
+    /// verified member announcement or a new group policy into a lost frame.
+    pub(super) fn read(raw: &RawValue) -> Result<Option<Self>, Error> {
         #[derive(Deserialize)]
         #[serde(rename_all = "camelCase")]
         struct Name {
             #[serde(default)]
             full_name: String,
         }
-        let name: Name = object(raw.get().as_bytes())?;
+        let mut name: Name = object(raw.get().as_bytes())?;
         let p = PeerProfile::read(raw)?;
-        Self::checked(p.name, name.full_name, p.image, false)
+        if !display_name_valid(&p.name) {
+            return Ok(None);
+        }
+        if unsafe_text(&name.full_name) || name.full_name.len() > FULL_BYTES {
+            name.full_name = String::new();
+        }
+        Self::checked(p.name, name.full_name, p.image, false).map(Some)
     }
 
     pub(super) fn image_bytes(&self) -> usize {
@@ -145,10 +162,19 @@ impl Profiles {
         self.group.is_none() && self.members.is_empty()
     }
 
-    pub(super) fn replace(&mut self, id: MemberId, mut profile: Profile) {
+    pub(super) fn replace(&mut self, id: MemberId, profile: Option<Profile>) {
         // Never evict another member or block a valid profile event on a
         // full image cache. A removal also frees the old image immediately.
         self.members.remove(&id);
+        let Some(mut profile) = profile else {
+            return;
+        };
+        if !profile.full.is_empty()
+            && self.members.values().map(|p| p.full.len()).sum::<usize>() + profile.full.len()
+                > MEMBER_FULL_BYTES
+        {
+            profile.full = Zeroizing::new(String::new());
+        }
         if profile.image.is_some()
             && self
                 .members
@@ -166,9 +192,7 @@ impl Profiles {
 
     pub(super) fn introduce(&mut self, id: MemberId, profile: Option<Profile>) {
         // The confirmation is not an x.info update. It can only fill a gap.
-        if let Some(profile) = profile
-            && !self.members.contains_key(&id)
-        {
+        if !self.members.contains_key(&id) {
             self.replace(id, profile);
         }
     }
@@ -190,11 +214,12 @@ impl Profiles {
             if rules != roster.rules() {
                 return Err(Error::Invalid);
             }
-            result.group = Some(profile);
-            result.comparison = Some(comparison);
+            result.comparison = profile.as_ref().map(|_| comparison);
+            result.group = profile;
         }
+        let mut seen = BTreeSet::new();
         for (id, bytes) in members {
-            if roster.member(id).is_none() || result.members.contains_key(&id) {
+            if roster.member(id).is_none() || !seen.insert(id) {
                 return Err(Error::Invalid);
             }
             result.replace(id, Profile::read(bounded(bytes)?.as_ref())?);
