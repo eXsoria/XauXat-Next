@@ -4,8 +4,48 @@ import UIKit
 import UserNotifications
 
 @MainActor
-final class XauNotificationDelegate: NSObject, UIApplicationDelegate {
-    weak var coordinator: XauNotifications?
+final class XauNotificationDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDelegate {
+    private var early = XauPushInbox()
+    weak var coordinator: XauNotifications? {
+        didSet {
+            guard let coordinator else { return }
+            for envelope in early.envelopes { coordinator.receive(.notice(envelope)) }
+            early = XauPushInbox()
+        }
+    }
+
+    func application(_ application: UIApplication,
+                     didFinishLaunchingWithOptions options: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
+        UNUserNotificationCenter.current().delegate = self
+        if let payload = options?[.remoteNotification] as? [AnyHashable: Any],
+           let event = XauPushEvent(payload) { receive(event) }
+        return true
+    }
+
+    private func receive(_ event: XauPushEvent) {
+        if let coordinator { coordinator.receive(event) }
+        else if case let .notice(envelope) = event { early.append(envelope) }
+    }
+
+    nonisolated private func receiveRemote(_ notification: UNNotification) {
+        guard notification.request.trigger is UNPushNotificationTrigger,
+              let event = XauPushEvent(notification.request.content.userInfo) else { return }
+        Task { @MainActor [weak self] in self?.receive(event) }
+    }
+
+    nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification,
+                                            withCompletionHandler completion: @escaping (UNNotificationPresentationOptions) -> Void) {
+        receiveRemote(notification)
+        completion([])
+    }
+
+    nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
+                                            withCompletionHandler completion: @escaping () -> Void) {
+        if response.actionIdentifier == UNNotificationDefaultActionIdentifier {
+            receiveRemote(response.notification)
+        }
+        completion()
+    }
 
     func application(_ application: UIApplication, didRegisterForRemoteNotificationsWithDeviceToken token: Data) {
         coordinator?.registered(token)
@@ -17,9 +57,8 @@ final class XauNotificationDelegate: NSObject, UIApplicationDelegate {
 
     func application(_ application: UIApplication, didReceiveRemoteNotification userInfo: [AnyHashable: Any],
                      fetchCompletionHandler completion: @escaping (UIBackgroundFetchResult) -> Void) {
-        if let challenge = XauPushChallenge(userInfo) { coordinator?.verify(challenge) }
-        // A verification is a control message. A locked profile must never
-        // be opened by a silent push or report a successful background fetch.
+        if let event = XauPushEvent(userInfo) { receive(event) }
+        // A wake-up is not evidence that a message was retrieved.
         completion(.noData)
     }
 }
@@ -50,6 +89,8 @@ final class XauNotifications: ObservableObject {
     private var contactPermit = ProfilePermit()
     private var receivedChanges = false
     private var synchronized: [DirectIdentity: Bool] = [:]
+    private var inbox = XauPushInbox()
+    private var delivery: Task<Void, Never>?
 
     private var unlocked: Bool {
         guard let owner, owner == profile?.slotID, owner == directory?.groups.owner,
@@ -106,12 +147,17 @@ final class XauNotifications: ObservableObject {
     }
 
     private func resume() {
-        guard let intent = profile?.pushIntent else { return } // No opt-in. No system or engine registration.
+        guard let intent = profile?.pushIntent else {
+            inbox = XauPushInbox()
+            return
+        }
         guard directory?.access?.pushIntent(intent.mode) == intent else {
+            inbox = XauPushInbox()
             message = "A configuração mudou. Escolhe novamente o modo de notificações."
             return
         }
         mode = intent.mode
+        if mode != .instant { inbox = XauPushInbox() }
         schedule()
     }
 
@@ -151,7 +197,7 @@ final class XauNotifications: ObservableObject {
         message = "O iOS não conseguiu registar este dispositivo. Tenta novamente."
     }
 
-    func verify(_ value: XauPushChallenge) {
+    private func verify(_ value: XauPushChallenge) {
         guard unlocked, mode != .off, device != nil, status?.state != .active || registeredDevice == nil else { return }
         challenge = value
         schedule()
@@ -178,6 +224,7 @@ final class XauNotifications: ObservableObject {
                     try await profile.choosePush(intent, owner: owner)
                     try check(ticket)
                     mode = choice
+                    if choice != .instant { inbox = XauPushInbox() }
                     clearDevice()
                     denied = false
                     if choice == .off { UIApplication.shared.unregisterForRemoteNotifications() }
@@ -293,6 +340,8 @@ final class XauNotifications: ObservableObject {
     private func resetContacts() {
         contactPermit.revoke()
         contactPermit = ProfilePermit()
+        delivery?.cancel()
+        delivery = nil
         contacts?.cancel()
         contacts = nil
         receivedChanges = false
@@ -303,6 +352,7 @@ final class XauNotifications: ObservableObject {
     /// Successful token deletion already removes all server subscriptions.
     /// Clear the per-queue notifiers separately, without blocking the switch.
     func contactsChanged() {
+        deliver()
         guard !busy, foreground, let owner, let directory, directory.groups.connected,
               let status, status.available else { return }
         let instant: Bool
@@ -344,6 +394,70 @@ final class XauNotifications: ObservableObject {
                 }
                 if permit === contactPermit { contactIssue = failed }
             } while receivedChanges && !Task.isCancelled
+        }
+    }
+
+    func receive(_ event: XauPushEvent) {
+        switch event {
+        case .verification(let challenge):
+            verify(challenge)
+        case .notice(let encrypted):
+            // Before unlock no owner, handle or plain APNs content is kept.
+            guard !unlocked || mode == .instant else { return }
+            inbox.append(encrypted)
+            deliver()
+        case .checkMessages:
+            // This signal has no contact identity. Only accelerate the usual
+            // foreground check if the current account opted in.
+            guard canReceive, let directory, let owner else { return }
+            for chat in directory.notificationContacts(for: owner) {
+                chat.wakeInbox(for: owner, permit: contactPermit)
+            }
+        }
+    }
+
+    private var canReceive: Bool {
+        guard !busy, foreground, !denied, mode != .off, let status, status.available, status.state == .active,
+              status.mode == mode, let device, registeredDevice == device, let intent = profile?.pushIntent,
+              directory?.access?.pushIntent(mode) == intent else { return false }
+        return true
+    }
+
+    private func deliver() {
+        guard !busy, delivery == nil, !inbox.envelopes.isEmpty, canReceive, mode == .instant,
+              let owner, let directory, directory.groups.connected else { return }
+        let permit = contactPermit
+        let ticket = generation
+        delivery = Task { @MainActor in
+            defer { if permit === contactPermit { delivery = nil } }
+            guard let root = try? await directory.groups.notificationEngine(for: owner, create: false) else { return }
+            while let notice = inbox.envelopes.first {
+                guard ticket == generation, !Task.isCancelled, !busy, canReceive, mode == .instant else { return }
+                let candidates = directory.notificationContacts(for: owner).compactMap { chat -> PairedEngine? in
+                    guard let target = chat.notificationContact(for: owner), target.audible else { return nil }
+                    return target.engine
+                }
+                guard !candidates.isEmpty else { return }
+                do {
+                    let matches = try await lane.run {
+                        try permit.check()
+                        return try root.notice(notice, candidates: candidates)
+                    }
+                    try check(ticket)
+                    try permit.check()
+                    guard canReceive, mode == .instant else { return }
+                    inbox.consume(notice)
+                    if matches.isEmpty { continue }
+                    for chat in directory.notificationContacts(for: owner) {
+                        chat.wakeInbox(for: owner, permit: permit, matching: matches)
+                    }
+                } catch {
+                    guard permit === contactPermit, !Task.isCancelled,
+                          let issue = error as? PairedFailure, issue == .invalid || issue == .refused else { return }
+                    // A stale or unrelated encrypted notice cannot block later deliveries.
+                    inbox.consume(notice)
+                }
+            }
         }
     }
 }

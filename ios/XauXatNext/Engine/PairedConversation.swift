@@ -488,6 +488,7 @@ final class PairedConversation: NSObject, ObservableObject {
 
     private var inboxTask: Task<Void, Never>?
     private var inboxBackoff: Task<Void, Never>?
+    private weak var inboxRequest: ProfilePermit?
     private var outboxTask: Task<Void, Never>?
     private var requestFlush = false
     private var reading: UInt64 = 0
@@ -1082,6 +1083,7 @@ final class PairedConversation: NSObject, ObservableObject {
         inboxTask?.cancel()
         inboxBackoff?.cancel()
         inboxBackoff = nil
+        inboxRequest = nil
         invitationCheck = InvitationCheck()
         outboxTask?.cancel()
         inboxTask = nil
@@ -1481,6 +1483,15 @@ final class PairedConversation: NSObject, ObservableObject {
         inboxBackoff?.cancel()
     }
 
+    // Keep the existing receiver and Tor session. Neither a push nor a tap
+    // should open a new connection, reset a socket or overlap another poll.
+    func wakeInbox(for owner: UUID, permit: ProfilePermit, matching identities: Set<DirectIdentity>? = nil) {
+        guard connected, inboxTask != nil, let target = notificationContact(for: owner), target.audible,
+              (try? permit.check()) != nil, identities?.contains(target.engine.identity) ?? true else { return }
+        inboxRequest = permit
+        inboxBackoff?.cancel()
+    }
+
     private func subscribeToTor() {
         guard let engine else { return }
         EmbeddedTor.shared.subscribe(subscriptionID) { [weak self, weak engine] route in
@@ -1756,11 +1767,15 @@ final class PairedConversation: NSObject, ObservableObject {
             while !Task.isCancelled {
                 guard let self = self, let current = current, self.engine === current else { return }
                 let checking = self.invitationCheck.inProgress
+                self.inboxRequest = nil
                 let delay = await self.pump(current, receive: true, failures: &failures)
                 guard !Task.isCancelled, self.engine === current else { return }
                 if self.invitationCheck.inProgress,
                    !self.invitationCheck.finishPoll(startedAfterRequest: checking) { continue }
-                if failures > 0, self.snapshot?.awaitingPeer == true {
+                if let request = self.inboxRequest, (try? request.check()) != nil,
+                   let owner = self.account, self.notificationContact(for: owner)?.audible == true { continue }
+                if (failures > 0 && self.snapshot?.awaitingPeer == true) ||
+                    (delay > 50_000_000 && self.snapshot?.phase == .active) {
                     let backoff = Task<Void, Never> { try? await Task.sleep(nanoseconds: delay) }
                     self.inboxBackoff = backoff
                     await backoff.value

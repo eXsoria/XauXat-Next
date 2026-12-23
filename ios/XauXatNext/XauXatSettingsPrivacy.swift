@@ -187,6 +187,10 @@ struct XauSettingsNotifications: View {
                 if push.busy { ProgressView("A atualizar…") }
                 Text(verbatim: push.message ?? state)
                     .accessibilityIdentifier("notifications.status")
+                if push.status?.unconfirmed == true {
+                    Text("Não foi possível confirmar a remoção no servidor.")
+                        .accessibilityIdentifier("notifications.unconfirmed")
+                }
                 if push.contactIssue {
                     Text("Há conversas com a atualização das notificações pendente. Tenta novamente com o Tor ligado.")
                 }
@@ -194,7 +198,8 @@ struct XauSettingsNotifications: View {
                     Button("Abrir Definições do iOS") { UIApplication.shared.open(url) }
                         .buttonStyle(.bordered)
                 }
-                if push.available && (push.mode != .off || push.message != nil || push.contactIssue || push.status?.state == .deleting) {
+                if push.available && (push.mode != .off || push.message != nil || push.contactIssue ||
+                                      push.status?.unconfirmed == true || push.status?.state == .deleting) {
                     Button(push.mode == .off ? "Tentar novamente" : "Repetir verificação", action: push.retry)
                         .buttonStyle(.bordered).disabled(push.busy)
                         .accessibilityIdentifier("notifications.retry")
