@@ -58,6 +58,10 @@ pub(super) fn snapshot(group: &mut Group, id: &str, tokens: &mut GroupTokens) ->
     let view = group.overview().map_err(failure)?;
     let mut value = info::summary(&view, id)?;
     value["members"] = info::members(&view, id, tokens)?;
+    if !view.classic && !view.roster.rules().shared_vault {
+        value["support_enabled"] = json!(view.support_enabled);
+        value["support_unread"] = json!(view.support_unread);
+    }
     value["policy"] = info::policy(&view, tokens)?;
     value["leave_action"] = json!(view.departure.map(|s| s.action.label()));
     value["leave_token"] = json!(Confirmation::publish(

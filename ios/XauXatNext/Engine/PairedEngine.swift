@@ -755,7 +755,40 @@ final class PairedEngine: Sendable {
         return try JSONDecoder().decode(AttachmentProgress.Report.self, from: buffer.prefix(Int(n)))
     }
 
+    private struct DocumentUpload: Encodable {
+        let op = "attach_document"
+        let name: String
+        let caption: String
+        let size: Int
+        let transfer: UUID
+        let reply: [String: String]?
+    }
+
+    private func performDocument<Request: Encodable>(_ request: Request, io: XauDocumentIO) throws {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .withoutEscapingSlashes
+        var input = try encoder.encode(request)
+        defer { input.resetBytes(in: 0..<input.count) }
+        let result = withExtendedLifetime(io) {
+            input.withUnsafeBytes { (src: UnsafeRawBufferPointer) in
+                xau_v3_document(handle, src.bindMemory(to: UInt8.self).baseAddress, src.count,
+                                Unmanaged.passUnretained(io).toOpaque(), xauDocumentTransfer)
+            }
+        }
+        if result == -11 { throw CancellationError() }
+        guard result >= 0 else { throw PairedFailure(result) }
+        try protectCurrent()
+        guard result == 0, io.complete else { throw PairedFailure.uncertain }
+    }
+
     func upload(_ file: XauPickedAttachment, caption: String, transfer: UUID, reply: [String: String]?) throws {
+        if let source = file.largeDocument {
+            guard ConversationAttachment.validLargeDocument(file, caption: caption) else { throw PairedFailure.invalid }
+            let request = DocumentUpload(name: file.name, caption: caption, size: source.size,
+                                         transfer: transfer, reply: reply)
+            try source.read { try performDocument(request, io: $0) }
+            return
+        }
         var request = try ConversationAttachment.upload(file, caption: caption)
         guard reply == nil || request.mode == nil else { throw PairedFailure.invalid }
         request.transfer = transfer
@@ -802,8 +835,21 @@ final class PairedEngine: Sendable {
         return try selection.checked(bytes)
     }
 
+    func document(_ file: ConversationAttachment, id: XauHistory.Message.RowID,
+                  transfer: UUID, saving: Bool) throws -> XauDocumentExport? {
+        guard file.largeDocument, file.available, id.bytes.count == 16 else { throw PairedFailure.refused }
+        let request = ["op": "document", "direction": id.outgoing ? "sent" : "received",
+                       "id": id.bytes.base64EncodedString(), "transfer": transfer.uuidString]
+        if saving {
+            return try XauDocumentExport(file: file) { try performDocument(request, io: $0) }
+        }
+        try performDocument(request, io: XauDocumentIO(.cacheOnly, size: Int(file.size)))
+        return nil
+    }
+
     func attachment(_ file: ConversationAttachment, id: XauHistory.Message.RowID,
                     single: Bool = false, transfer: UUID? = nil) throws -> Data {
+        guard !file.largeDocument else { throw PairedFailure.refused }
         var request = try single ? file.singleRequest(id, opening: true) : file.request(for: id)
         if !single { request["transfer"] = transfer?.uuidString }
         var bytes = Data(count: Int(file.size))

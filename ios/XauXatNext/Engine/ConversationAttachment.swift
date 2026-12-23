@@ -51,8 +51,14 @@ struct ConversationAttachment: Codable, Equatable, Sendable {
         return ["xauxat-voice-once-", "xauxat-otv-ns-", "xauxat-otv-as-"].contains { lower.hasPrefix($0) }
     }
 
+    var largeDocument: Bool {
+        kind == "file" && size > UInt64(XauPickedAttachment.maxBytes) &&
+            size <= UInt64(XauPickedAttachment.maxDocumentBytes) && preview == nil && duration == nil &&
+            !restricted && allow_save == nil && prepared == nil && open_count == nil
+    }
+
     var supported: Bool {
-        guard code_lock == nil, size > 0, size <= UInt64(XauPickedAttachment.maxBytes),
+        guard code_lock == nil, size > 0, size <= UInt64(XauPickedAttachment.maxBytes) || largeDocument,
               !["", ".", ".."].contains(name.trimmingCharacters(in: .whitespacesAndNewlines)),
               name.utf8.count <= 255, !name.contains(where: { "/\\:".contains($0) }),
               name.rangeOfCharacter(from: .controlCharacters) == nil else { return false }
@@ -100,9 +106,17 @@ struct ConversationAttachment: Codable, Equatable, Sendable {
     }
 
     func request(for id: XauHistory.Message.RowID) throws -> [String: String] {
-        guard available, id.bytes.count == 16 else { throw PairedFailure.refused }
+        guard available, !largeDocument, id.bytes.count == 16 else { throw PairedFailure.refused }
         return ["op": "attachment", "direction": id.outgoing ? "sent" : "received",
                 "id": id.bytes.base64EncodedString()]
+    }
+
+    static func validLargeDocument(_ file: XauPickedAttachment, caption: String) -> Bool {
+        guard file.largeDocument != nil, file.data.isEmpty, file.single == nil, !file.allowSave,
+              validCaption(caption) else { return false }
+        let check = Self(name: file.name, kind: file.kind, size: UInt64(file.byteCount),
+                         ready: true, cancelled: false, preview: file.preview, duration: file.duration)
+        return check.largeDocument && check.available
     }
 
     struct Upload: Encodable, Sendable {
@@ -120,6 +134,9 @@ struct ConversationAttachment: Codable, Equatable, Sendable {
     }
 
     static func upload(_ file: XauPickedAttachment, caption: String) throws -> Upload {
+        guard file.largeDocument == nil, file.data.count <= XauPickedAttachment.maxBytes else {
+            throw PairedFailure.invalid
+        }
         let check = Self(name: file.name, kind: file.kind, size: UInt64(file.data.count),
                          ready: true, cancelled: false, preview: file.preview, duration: file.duration)
         guard validCaption(caption), check.supported, !check.restricted else { throw PairedFailure.invalid }
