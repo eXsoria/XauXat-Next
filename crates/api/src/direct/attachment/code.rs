@@ -31,6 +31,11 @@ struct Envelope<'a> {
 }
 
 pub(super) fn valid(data: &[u8], lock: CodeKind) -> bool {
+    // Serde also accepts positional arrays for structs. The iOS decoder
+    // requires an object, and the sealed data needs at least one body byte.
+    if data.trim_ascii_start().first() != Some(&b'{') {
+        return false;
+    }
     let Ok(header) = serde_json::from_slice::<Envelope<'_>>(data) else {
         return false;
     };
@@ -45,7 +50,25 @@ pub(super) fn valid(data: &[u8], lock: CodeKind) -> bool {
         && STANDARD
             .decode(header.sealed_payload)
             .map(Zeroizing::new)
-            .is_ok_and(|bytes| bytes.len() >= 28)
+            .is_ok_and(|bytes| bytes.len() > 28)
+}
+
+#[test]
+fn code_file_header_requires_an_object_and_nonempty_payload() {
+    use serde_json::json;
+    let salt = STANDARD.encode([1; 16]);
+    let bytes = STANDARD.encode([2; 29]);
+    let mut object = json!({
+        "version":1,"kind":"file","kdf":"pbkdf2-sha256","kdfIterations":210000,
+        "salt":salt,"sealedPayload":bytes
+    });
+    let accepted =
+        |value: &serde_json::Value| valid(&serde_json::to_vec(value).unwrap(), CodeKind::File);
+    assert!(accepted(&object));
+    object["sealedPayload"] = json!(STANDARD.encode([2; 28]));
+    assert!(!accepted(&object));
+    let array = json!([1, "file", "pbkdf2-sha256", 210000, salt, bytes, null, null]);
+    assert!(!accepted(&array));
 }
 
 impl Attach {
