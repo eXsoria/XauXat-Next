@@ -166,6 +166,15 @@ A verificação da ligação de 23 de dezembro de 2026 segue a página de [liga�
 
 O [pacote TorRuntime](Tor.md) tem [avisos próprios](XauXatNext/TorNotices.txt) para iCepa, Tor, libevent e OpenSSL. Para cada build, verificar as versões ligadas, incluir os avisos aplicáveis às dependências nativas e Rust e validar a [disponibilização das fontes](../docs/LICENCAS.md#3-fontes-públicas-por-build).
 
+### Chamadas de áudio
+
+O serviço de 23 de dezembro de 2026 adapta a negociação do [WebRTCClient da 370](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/apps/ios/Shared/Views/Call/WebRTCClient.swift), sob [AGPLv3](LICENSE.reference). Direitos dos autores do SimpleX Chat e do XauXat. O Next só admite relays TURN e áudio.
+
+O alvo da app usa os pacotes Swift da versão 370, fixados por revisão. Os avisos acompanham a aplicação.
+
+- [WebRTC M110](https://github.com/simplex-chat/WebRTC/tree/34bedc50f9c58dccf4967ea59c7e6a47d620803b), [licença do binário](XauXatNext/WebRTC-LICENSE.txt) e [licença do pacote](XauXatNext/WebRTCPackage-LICENSE.txt), BSD de três cláusulas.
+- [LZString](https://github.com/Ibrahimhass/lzstring-swift/tree/7f62f21de5b18582a950e1753b775cc614722407), [WTFPL v2](XauXatNext/LZString-LICENSE.txt). A leitura em XauCallWire limita a expansão de dados recebidos.
+
 ### Motor Rust no iPhone
 
 Antes da assinatura, [a fase de compilação](build-engine.sh) instala na raiz de `XauXatNext.app` três recursos gerados pelo [gerador de avisos](../ci/ios_notices.py).
