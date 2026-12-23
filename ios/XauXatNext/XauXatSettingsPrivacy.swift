@@ -18,9 +18,10 @@ struct XauSettingsPrivacy: View {
                                       title: "Bloqueio da aplicação", value: "PIN")
                 }
                 .accessibilityIdentifier("account.appLock")
-                Button { unavailable = true } label: {
+                NavigationLink { XauArchivePage() } label: {
                     XauXatSettingsRow(palette: palette, symbol: "archivebox", title: "Conversas arquivadas")
                 }
+                .accessibilityIdentifier("xauxat.settings.archive")
                 Button { unavailable = true } label: {
                     XauXatSettingsRow(palette: palette, symbol: "number", title: "PIN dos grupos arquivados")
                 }
