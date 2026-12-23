@@ -4,6 +4,34 @@
   classes = {};
   objectVersion = 77;
   objects = {
+    C00000000000000000000010 = {
+      isa = XCRemoteSwiftPackageReference;
+      repositoryURL = "https://github.com/simplex-chat/WebRTC.git";
+      requirement = { kind = revision; revision = 34bedc50f9c58dccf4967ea59c7e6a47d620803b; };
+    };
+    C00000000000000000000011 = {
+      isa = XCSwiftPackageProductDependency;
+      package = C00000000000000000000010;
+      productName = WebRTC;
+    };
+    C00000000000000000000012 = {
+      isa = PBXBuildFile;
+      productRef = C00000000000000000000011;
+    };
+    C00000000000000000000013 = {
+      isa = XCRemoteSwiftPackageReference;
+      repositoryURL = "https://github.com/Ibrahimhass/lzstring-swift";
+      requirement = { kind = revision; revision = 7f62f21de5b18582a950e1753b775cc614722407; };
+    };
+    C00000000000000000000014 = {
+      isa = XCSwiftPackageProductDependency;
+      package = C00000000000000000000013;
+      productName = LZString;
+    };
+    C00000000000000000000015 = {
+      isa = PBXBuildFile;
+      productRef = C00000000000000000000014;
+    };
     C00000000000000000000001 = {
       isa = XCLocalSwiftPackageReference;
       relativePath = TorRuntime;
@@ -132,7 +160,7 @@
       hasScannedForEncodings = 0;
       knownRegions = (pt, Base, en, );
       mainGroup = A00000000000000000000002;
-      packageReferences = (C00000000000000000000001, );
+      packageReferences = (C00000000000000000000001, C00000000000000000000010, C00000000000000000000013, );
       preferredProjectObjectVersion = 77;
       productRefGroup = A00000000000000000000003;
       projectDirPath = "";
@@ -170,7 +198,7 @@
       dependencies = (A00000000000000000000027, );
       fileSystemSynchronizedGroups = (A0000000000000000000000B, D00000000000000000000001, );
       name = XauXatNext;
-      packageProductDependencies = (C00000000000000000000002, );
+      packageProductDependencies = (C00000000000000000000002, C00000000000000000000011, C00000000000000000000014, );
       productName = XauXatNext;
       productReference = A0000000000000000000000C;
       productType = "com.apple.product-type.application";
@@ -208,7 +236,7 @@
     A0000000000000000000000E = {
       isa = PBXFrameworksBuildPhase;
       buildActionMask = 2147483647;
-      files = (C00000000000000000000003, );
+      files = (C00000000000000000000003, C00000000000000000000012, C00000000000000000000015, );
       runOnlyForDeploymentPostprocessing = 0;
     };
     A00000000000000000000012 = {
@@ -316,7 +344,7 @@
         ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
         INFOPLIST_KEY_CFBundleDisplayName = "XauXat Next";
         INFOPLIST_KEY_NSCameraUsageDescription = "O XauXat usa a câmara para ler códigos QR, tirar fotografias e partilhá-las nas conversas ou no perfil.";
-        INFOPLIST_KEY_NSMicrophoneUsageDescription = "O XauXat usa o microfone quando gravas uma mensagem de voz.";
+        INFOPLIST_KEY_NSMicrophoneUsageDescription = "O XauXat usa o microfone quando gravas uma mensagem de voz ou participas numa chamada.";
         INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
         INFOPLIST_KEY_UILaunchScreen_Generation = YES;
         INFOPLIST_KEY_NSFaceIDUsageDescription = "Se ativares o Face ID, podes usá-lo para desbloquear o XauXat neste iPhone.";
@@ -347,7 +375,7 @@
         ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
         INFOPLIST_KEY_CFBundleDisplayName = "XauXat Next";
         INFOPLIST_KEY_NSCameraUsageDescription = "O XauXat usa a câmara para ler códigos QR, tirar fotografias e partilhá-las nas conversas ou no perfil.";
-        INFOPLIST_KEY_NSMicrophoneUsageDescription = "O XauXat usa o microfone quando gravas uma mensagem de voz.";
+        INFOPLIST_KEY_NSMicrophoneUsageDescription = "O XauXat usa o microfone quando gravas uma mensagem de voz ou participas numa chamada.";
         INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
         INFOPLIST_KEY_UILaunchScreen_Generation = YES;
         INFOPLIST_KEY_NSFaceIDUsageDescription = "Se ativares o Face ID, podes usá-lo para desbloquear o XauXat neste iPhone.";

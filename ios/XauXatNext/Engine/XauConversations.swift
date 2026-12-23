@@ -179,7 +179,7 @@ final class XauConversations: ObservableObject {
         guard current == epoch, ready(profile) else { return }
         restoring = false
         if let access {
-            await groups.activate(id, access: access)
+            await groups.activate(id, access: access, directory: self)
         }
         guard current == epoch, ready(profile) else { return }
         notifications.activate(profile: profile, directory: self)

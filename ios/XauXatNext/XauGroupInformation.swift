@@ -45,13 +45,13 @@ struct XauGroupInformation: View {
                         }
                     }
                 }
-                if room.mayInvite || groups.pendingInvite(in: id) != nil {
+                if room.mayInvite || room.hasBatch || groups.pendingInvite(in: id) != nil {
                     Section {
                         NavigationLink {
                             XauInviteGroupMember(id: id, groups: groups, directory: directory,
                                                  profile: profile, finish: finish)
                         } label: {
-                            Label(groups.pendingInvite(in: id) != nil ? "Retomar convite" : "Adicionar membros",
+                            Label(room.hasBatch ? "Convites em espera" : groups.pendingInvite(in: id) != nil ? "Retomar convite" : "Adicionar membros",
                                   systemImage: "person.badge.plus")
                         }
                     }
