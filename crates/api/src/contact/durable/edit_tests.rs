@@ -20,7 +20,7 @@ pub(super) fn queue(n: u8) -> Queue {
     }
 }
 
-// Only the synthetic peer emits edits. Use the real session in both directions.
+// The synthetic peer can emit a chosen event id for retries and conflicts.
 pub(super) fn packet(peer: &mut Contact, event: u8, target: Option<String>, text: &str) -> Vec<u8> {
     let mut params = json!({"content":{"type":"text","text":text}});
     let kind = if let Some(id) = target {
@@ -131,6 +131,11 @@ fn edits_commit_with_session_once_and_never_rewrite_local_rows() {
     let rows = db.history().unwrap();
     assert_eq!(rows.len(), 3);
     assert!(rows[0].state.is_none() && rows[0].text == latest);
+    assert!(rows[0].edited && !rows[0].edit_pending);
+    assert_eq!(rows[0].previous, ["antes", "edição anterior"]);
+    assert!(!rows[0].previous_truncated);
+    assert_eq!(rows[0].editable_until, None);
+    assert_eq!(db.edit(rows[0].id, latest, "inválida"), Err(Failure::Stale));
     assert!(rows[1].state == Some(State::Queued) && rows[1].text == "local");
     assert!(rows[2].state.is_none() && rows[2].text == "seguinte");
     // Reusing the original ID with a different body remains a conflict,

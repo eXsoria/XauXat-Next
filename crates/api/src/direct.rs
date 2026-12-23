@@ -583,6 +583,11 @@ impl Client {
                         "state": state,
                         "id": STANDARD.encode(r.id.0),
                         "text": r.text,
+                        "edited": r.edited,
+                        "edit_pending": r.edit_pending,
+                        "previous_truncated": r.previous_truncated,
+                        "editable_until": r.editable_until,
+                        "previous": r.previous,
                     }));
                 }
             }

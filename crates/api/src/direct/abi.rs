@@ -95,9 +95,21 @@ pub extern "C" fn xau_v3_close(handle: i64) -> i64 {
 #[serde(tag = "op", rename_all = "lowercase")]
 enum Operation {
     Invite,
-    Join { link: String, name: String },
-    Confirm { name: String },
-    Enqueue { text: String },
+    Join {
+        link: String,
+        name: String,
+    },
+    Confirm {
+        name: String,
+    },
+    Enqueue {
+        text: String,
+    },
+    Edit {
+        id: String,
+        expected: String,
+        text: String,
+    },
     Snapshot,
     Flush,
     Poll,
@@ -123,6 +135,17 @@ pub unsafe extern "C" fn xau_v3_call(
             Operation::Join { link, name } => c.create(Some((&link, &name)))?,
             Operation::Confirm { name } => return c.transmit(Some(&name)),
             Operation::Enqueue { text } => c.db(|t| t.enqueue(&text).map(|_| ()).map_err(store))?,
+            Operation::Edit { id, expected, text } => {
+                let id = STANDARD
+                    .decode(id)
+                    .map_err(|_| INVALID)?
+                    .try_into()
+                    .map_err(|_| INVALID)?;
+                c.db(|t| {
+                    t.edit(crate::delivery::MessageId(id), &expected, &text)
+                        .map_err(store)
+                })?;
+            }
             Operation::Snapshot => {
                 let bytes = Zeroizing::new(c.snapshot()?);
                 if output.is_null()
