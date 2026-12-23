@@ -108,7 +108,7 @@ struct ConversationLive {
 
     // While typing, show the recipient complete words. After an unchanged
     // interval the current last word is also ready to send.
-    mutating func command(_ action: Action, rows: [Row]) throws -> [String: String]? {
+    mutating func command(_ action: Action, rows: [Row], fullDelete: Bool = false) throws -> [String: String]? {
         try permit.check()
         guard !finalising else { return nil }
         let active = rows.filter { $0.live && $0.state != .received }
@@ -120,7 +120,9 @@ struct ConversationLive {
         }
         if action == .cancel {
             guard let rowID, let expected else { return nil }
-            return ["op": "live_cancel", "id": rowID.base64EncodedString(), "expected": expected]
+            var request = ["op": "live_cancel", "id": rowID.base64EncodedString(), "expected": expected]
+            if fullDelete { request["full_delete"] = "yes" }
+            return request
         }
         guard !Row.protectedContent(text) else { throw PairedFailure.refused }
         var part = text

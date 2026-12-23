@@ -41,10 +41,14 @@ struct ContactPreferences: Decodable, Equatable, Sendable {
     let editable: Bool
     let reactions: Feature
     let timedMessages: Feature
+    let fullDelete: Feature?
+    let voice: Feature?
+    let calls: Feature?
 
     private enum CodingKeys: String, CodingKey {
-        case editable, reactions
+        case editable, reactions, voice, calls
         case timedMessages = "timed_messages"
+        case fullDelete = "full_delete"
     }
 
     struct Edit: Equatable {
@@ -53,15 +57,23 @@ struct ContactPreferences: Decodable, Equatable, Sendable {
         let original: ContactPreferences
         var reactions: Choice
         var timedMessages: Choice
+        var fullDelete: Choice
+        var voice: Choice
+        var calls: Choice
 
         init(_ value: ContactPreferences) {
             original = value
             reactions = value.reactions.choice
             timedMessages = value.timedMessages.choice
+            fullDelete = value.fullDelete?.choice ?? .unknown
+            voice = value.voice?.choice ?? .unknown
+            calls = value.calls?.choice ?? .unknown
         }
 
         var changed: Bool {
-            reactions != original.reactions.choice || timedMessages != original.timedMessages.choice
+            reactions != original.reactions.choice || timedMessages != original.timedMessages.choice ||
+            fullDelete != (original.fullDelete?.choice ?? .unknown) ||
+            voice != (original.voice?.choice ?? .unknown) || calls != (original.calls?.choice ?? .unknown)
         }
 
         func command(current: ContactPreferences?, profile: [String: String]) throws -> [String: String] {
@@ -76,6 +88,16 @@ struct ContactPreferences: Decodable, Equatable, Sendable {
                 "reactions": reactions.rawValue, "timed_messages": timedMessages.rawValue
             ]
             request["image"] = profile["image"]
+            for (key, saved, selected) in [("voice", current.voice, voice), ("calls", current.calls, calls),
+                                            ("full_delete", current.fullDelete, fullDelete)] {
+                guard let saved else {
+                    if selected != .unknown { throw PairedFailure.refused }
+                    continue
+                }
+                guard Self.asymmetric.contains(selected) else { throw PairedFailure.refused }
+                request["expected_" + key] = saved.choice.rawValue
+                request[key] = selected.rawValue
+            }
             return request
         }
     }

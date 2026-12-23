@@ -3,11 +3,13 @@ use crate::contact::Queue;
 use serde_json::json;
 use std::fs;
 mod alias;
+mod calls;
 mod delete_chat;
 mod delete_contact;
 mod files;
 mod groups;
 mod preferences;
+mod retention;
 mod verification;
 struct Folder(PathBuf);
 impl Folder {
@@ -531,10 +533,14 @@ fn pair() -> (std::sync::MutexGuard<'static, ()>, Folder, Folder, i64, i64) {
 }
 
 fn linked_slots() -> (Folder, Folder, i64, i64) {
+    linked_for_scope([7; 48])
+}
+
+fn linked_for_scope(scope: [u8; 48]) -> (Folder, Folder, i64, i64) {
     let a = Folder::new();
     let b = Folder::new();
-    let h = a.open(1, &config());
-    let k = b.open(2, &config());
+    let h = a.open_as(1, scope, &config());
+    let k = b.open_as(2, scope, &config());
     let ca = client(h).unwrap();
     let cb = client(k).unwrap();
     let known = ca.known();

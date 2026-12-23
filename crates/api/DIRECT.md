@@ -37,6 +37,12 @@ O pedido `ntf_notice` recebe os textos `nonce` e `message` de `notificationData`
 | local_alias | expected e alias | Compara o nome local anterior e grava o novo sem rede. A string vazia remove o nome local |
 | publish_name | expected, name e image opcional | Após confirmação, guarda a mudança do nome da conta preservando a fotografia já partilhada |
 | contact_preferences | nome, fotografia partilhada e escolhas conforme [preferências](#preferências-por-contacto--57) | Guarda as escolhas deste contacto e prepara a atualização do perfil se necessário |
+| call_invite | | Inicia um convite de áudio neste contacto |
+| call_offer | id, rtc_session, rtc_ice_candidates | Aceita um convite recebido após confirmação explícita |
+| call_answer | id, rtc_session, rtc_ice_candidates | Responde à oferta no aparelho de quem iniciou |
+| call_extra | id, rtc_ice_candidates | Acrescenta candidatos locais após a oferta ou resposta enviada |
+| call_state | id | Lê apenas os dados de negociação recebidos nessa chamada |
+| call_end | id | Recusa, cancela ou termina a chamada |
 | cancel | | Invalida o convite ou pedido pendente no dispositivo, mesmo sem rede |
 | block | | Bloqueia a ligação local e preserva o histórico |
 | revoke | | Tenta remover do servidor a fila local de um convite cancelado ou contacto bloqueado ou apagado |
@@ -63,6 +69,7 @@ O pedido `ntf_notice` recebe os textos `nonce` e `message` de `notificationData`
 | edit | id, expected, text | Substitui o texto enviado apenas se a versão local ainda corresponder a `expected` |
 | erase | id, direction, expected | Elimina apenas neste dispositivo a versão indicada de uma mensagem `sent` ou `received` |
 | clear_history | expected | Limpa todo o histórico local da conversa selecionada após confirmação com PIN na aplicação |
+| local_retention | expected, choice | Define o prazo local de conservação desta conversa após confirmação |
 | delete_chat | expected | Apaga o histórico e remove a conversa ativa da lista até à próxima mensagem, conservando o contacto |
 | retract | id, expected e full_delete opcional | Marca ou elimina uma mensagem própria no modo confirmado e prepara o pedido para a outra pessoa |
 | reveal | id, direction | Após uma ação explícita, lê o texto de uma linha marcada em UTF-8 no buffer de saída e devolve o número de bytes |
@@ -130,7 +137,24 @@ O exemplo assume que o perfil não tinha fotografia. Quando tiver, incluir em `i
 
 Zero confirma a gravação local. Se mudou uma autorização efetiva, a atualização completa `x.info` fica na fila na mesma transação. Chamar `flush` e atualizar a captura após guardar. Uma troca de `default` por `yes` com autorização equivalente fica registada sem notificação redundante. Em erro, voltar a ler a captura e confirmar a sessão antes de tentar outra vez. Ver [regras do motor e teste](CONTACT.md#preferências-negociadas-por-contacto).
 
-Usar `voice.for_user` para oferecer gravação e reencaminhamento de notas de voz. O motor valida a autorização antes de reservar blocos e ao guardar a mensagem. Mostrar `calls` como permissão de chamadas. O transporte de chamadas em tempo real ainda está por implementar.
+Usar `voice.for_user` para oferecer gravação e reencaminhamento de notas de voz. O motor valida a autorização antes de reservar blocos e ao guardar a mensagem. Mostrar `calls` como permissão de chamadas.
+
+### Sinalização de áudio · #35
+
+Este protótipo suporta dois Next. A referência define [os cinco eventos](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/src/Simplex/Chat/Protocol.hs#L1551-L1555) e [os campos de negociação](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/src/Simplex/Chat/Call.hs#L122-L178). O motor só aceita `media: audio` e `capabilities.encryption: false`, sem chave adicional de cifragem das tramas. Recusa ofertas ou convites com essa proteção adicional, incluindo os que a [370 iOS](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/apps/ios/Shared/Views/Call/WebRTCClient.swift) anuncia por omissão.
+
+A sinalização usa exclusivamente a fila cifrada da conversa via Tor. O motor não abre microfone, ligação WebRTC, servidor STUN ou TURN. A app deve exigir ação explícita e consentimento antes de captar áudio, validar as descrições e candidatos, exigir transporte de áudio cifrado por relay e parar se a autorização, a sessão ou a rota deixar de ser válida. Nunca apresentar nem registar em diagnóstico o conteúdo de SDP ou ICE.
+
+1. Com o contacto ativo e `preferences.calls.for_user`, enviar `{"op":"call_invite"}`. Cada alteração abaixo também devolve zero após gravação local. Seguir com `flush`, `poll` e nova captura. Apenas uma chamada por contacto. Em erro incerto reler a captura antes de qualquer repetição.
+2. Na origem aparece `snapshot.call` com `{"id":"I","outgoing":true,"phase":"inviting","expires_at":1800000000,"extras":0}`. No destinatário autorizado por `for_contact` aparece `incoming` e `outgoing: false`. Usar sempre o identificador da captura desta conta e contacto. Aqui `I` representa 16 bytes aleatórios em Base64 normal. Os prazos são segundos Unix inteiros.
+3. Após aceitar, o destinatário envia `{"op":"call_offer","id":"I","rtc_session":"S","rtc_ice_candidates":"C"}` e passa a `offered`. Na origem aparece `offer_received`. Solicitar `{"op":"call_state","id":"I"}` com 48 KiB de saída. O retorno positivo conta bytes JSON, por exemplo `{"rtc_session":"S","rtc_ice_candidates":"C","extra":[]}`. Os dois primeiros campos são nulos até chegar a descrição remota.
+4. A origem responde com `{"op":"call_answer","id":"I","rtc_session":"R","rtc_ice_candidates":"D"}`. O destinatário lê a resposta com `call_state`. A fase `answered` indica resposta sinalizada. Só o serviço WebRTC pode confirmar a ligação do áudio.
+5. Cada lado pode enviar `{"op":"call_extra","id":"I","rtc_ice_candidates":"E"}` após enviar a sua descrição. `extras` é o número de entradas remotas na lista cumulativa `extra` da chamada. Aplicar só os índices novos. Os marcadores S, C, R, D e E representam as cadeias opacas LZString `compressToBase64` do JSON compatível com a 370. Até 12 288 bytes no conjunto descrição e candidatos iniciais. Até oito conjuntos adicionais de 4096 bytes cada por lado.
+6. Usar `{"op":"call_end","id":"I"}` para recusar, cancelar ou desligar. A ausência de `snapshot.call` implica parar qualquer áudio associado ao contacto. Agendar uma nova leitura em `expires_at`. Cada etapa da negociação tem 60 segundos e o estado após resposta dura até duas horas. A receção limita o prazo pela hora SMP e pela extensão opcional `params.expiresAt` que o Next inclui para descontar tempo em fila antes do envio.
+
+Só o convite recebido por aceitar pode permanecer ao reabrir o contacto noutro handle. A primeira operação descarta negociações expiradas ou de outra sessão. O fim segue na fila depois dos pacotes já preparados, preservando a sequência da conversa. Bloquear ou apagar o contacto localmente destrói a sessão e a negociação. O outro lado pode depender do seu próprio prazo para terminar.
+
+O [cenário sintético](src/direct/abi/tests/calls.rs) `direct_audio_signals_bind_consent_order_deadlines_and_app_session` percorre as duas pontas, a recusa, expiração, reabertura, revogação de autorização e continuidade do texto. A validação de áudio, notificações com a app fechada e mudanças de rede em dois iPhones é independente.
 
 ### Publicar o nome da conta
 
@@ -288,6 +312,18 @@ Em `active` e `blocked`, o campo opcional `local_alias` é o nome atribuído ape
 O nome local aceita até 1024 bytes UTF-8 após retirar espaços Unicode das extremidades. São recusados caracteres de controlo, os separadores U+2028 e U+2029 e os controlos de escrita bidirecional U+061C, U+200E, U+200F, U+202A a U+202E e U+2066 a U+2069. Um nome só com espaços equivale a remover o nome local.
 
 O prefixo opcional `L1` fica dentro do registo cifrado do contacto, separado das publicações de perfil. Não há pacote a enviar, pedido de sincronização ou alteração da fotografia. Limpar ou apagar a conversa e bloquear o contacto preservam o nome local. Apagar o contacto retira-o também do estado terminal.
+
+## Apagar automaticamente
+
+Em `active` e `blocked`, o campo `local_retention` de `snapshot` inclui a opção atual `choice`, uma autorização descartável `expected` e a próxima remoção local prevista `next_at` em segundos Unix ou `null`. O prazo é específico desta conversa no aparelho. A escolha `default` usa a regra da conta, atualmente sem limite. A escolha `never` desativa expressamente este prazo. Os restantes valores são as cadeias `900`, `1800`, `3600`, `18000`, `86400`, `604800`, `2592000` e `31536000`, em segundos.
+
+Avisar que a mudança pode apagar imediatamente mensagens e anexos locais. Após confirmação e nova verificação do acesso ao perfil e à conversa, enviar `{"op":"local_retention","choice":"900","expected":"<expected>"}` com o valor original. Não guardar nem registar a autorização. Consultas sem mudanças mantêm o valor. Uma mensagem entretanto recebida, uma mudança do conteúdo ou uma sessão reaberta exigem nova seleção. Em resultado incerto, reabrir e reler antes de propor outra mudança.
+
+O resultado zero confirma a gravação da regra e a remoção das linhas elegíveis no mesmo registo cifrado. Voltar a ler a conversa após o pedido e ao atingir `next_at` enquanto visível. O motor também aplica o prazo ao reabrir o registo, antes de o consultar e nas escritas. O campo opcional `H2` está ausente nos registos de origem e quando se usa `default`.
+
+A idade conta desde a criação local ou a hora original de receção no servidor. Mensagens antigas sem hora conhecida conservam-se. No contacto ativo, o envio, a edição, a reação ou a transferência pendente mantêm os dados necessários até à resolução. As mensagens temporárias conservam em separado a sua própria expiração. O prazo local não inicia a leitura de uma mensagem temporária. Esta escolha não envia comandos ao par, dispensa `flush` e não altera as regras de grupos ou cofres.
+
+Uma mensagem recebida em direto ou um anexo à espera da continuação da descrição XFTP têm uma margem fixa de 15 minutos após o prazo local num contacto ativo. A conclusão ou cancelamento repõe imediatamente o prazo original. A margem termina mesmo sem a última parte, sem renovação por cada atualização. Este limite aplica-se à montagem da descrição e não depende de o utilizador descarregar o ficheiro.
 
 ## Limpar a conversa
 

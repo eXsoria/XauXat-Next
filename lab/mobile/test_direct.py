@@ -1916,7 +1916,11 @@ def exercise_three_members(a, b, network, *, add_fourth=False):
             assert me["phase"] == "local" and me["is_creator"] == (root is owner)
             for member in snapshot["members"]:
                 assert set(member) == {"id", "name", "role", "phase", "is_me", "is_creator",
-                                       "assignable_roles", "can_remove", "action_token", "removing"}
+                                       "assignable_roles", "can_remove", "action_token", "removing",
+                                       "can_revoke", "invite_expires_at"}
+                # The guest is already a member. No invitation may be
+                # revoked or reported as expiring after a cold restart.
+                assert member["can_revoke"] is False and member["invite_expires_at"] is None
                 allowed = root is owner and not member["is_me"]
                 assert member["can_remove"] == allowed and not member["removing"]
                 assert bool(member["action_token"]) == allowed

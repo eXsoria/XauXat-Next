@@ -295,11 +295,17 @@ impl Thread {
         op: impl FnOnce(&mut State, &mut Ledger<Scratch>) -> Result<Update<T>>,
     ) -> Result<T> {
         let (mut state, mut ledger, bytes) = self.load()?;
+        let group_profile = state.session.profiles.comparison;
         let outcome = match op(&mut state, &mut ledger)? {
             Update::Unchanged(value) => return Ok(value),
             Update::Commit(value) => value,
         };
         state.finish_departure()?;
+        if group_profile != state.session.profiles.comparison {
+            // A new group identity or policy needs fresh authorizations.
+            state.batch = None;
+        }
+        state.prune_batch();
         state.reactions.prune(&state.session);
         state.peers.reconcile(&state.session.roster, &state.outbox);
         if let Some(publication) = &mut state.publication {

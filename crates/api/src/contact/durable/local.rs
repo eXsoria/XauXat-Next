@@ -32,6 +32,9 @@ pub(super) trait LocalHistory {
     #[cfg(feature = "direct")]
     fn attachments_mut(&mut self) -> &mut super::attachments::Table;
     fn metadata_size(&self) -> usize;
+    fn retention(&mut self) -> &mut super::retention::Choice;
+    #[cfg(feature = "direct")]
+    fn retention_view(&self, ledger: &Ledger<Scratch>) -> Result<super::retention::View>;
     fn validate_references(&self, ledger: &Ledger<Scratch>) -> Result<()>;
     fn expire(&mut self, ledger: &mut Ledger<Scratch>, now: u64) -> Result<bool>;
     fn open_timed(
@@ -74,6 +77,13 @@ impl<P: HistoryPeer> LocalHistory for StateData<P> {
         &mut self.attachments
     }
 
+    fn retention(&mut self) -> &mut super::retention::Choice {
+        &mut self.retention
+    }
+    #[cfg(feature = "direct")]
+    fn retention_view(&self, ledger: &Ledger<Scratch>) -> Result<super::retention::View> {
+        self.build_retention(ledger)
+    }
     fn metadata_size(&self) -> usize {
         self.changes.size()
             + self.replies.size()
@@ -83,6 +93,8 @@ impl<P: HistoryPeer> LocalHistory for StateData<P> {
             + self.names.size()
             + self.groups.size()
             + self.attachments.size()
+            + usize::from(self.call.is_some()) * super::calls::MAX_BYTES
+            + self.retention.size()
             + self.preferences.size()
             + super::preferences::PEER_BYTES
                 * usize::from(
@@ -93,7 +105,9 @@ impl<P: HistoryPeer> LocalHistory for StateData<P> {
     }
 
     fn expire(&mut self, ledger: &mut Ledger<Scratch>, now: u64) -> Result<bool> {
-        self.expire_rows(ledger, self.timers.due(now))
+        let (keys, changed) = self.due_rows(ledger, now)?;
+        let expired = self.expire_rows(ledger, keys)?;
+        Ok(changed || expired)
     }
 
     fn open_timed(

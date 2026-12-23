@@ -163,7 +163,10 @@ struct ConversationTimed: Equatable, Sendable, Decodable {
 }
 
 extension PairedSnapshot {
-    var nextExpiry: Date? { rows.compactMap { $0.timed?.expiresAt }.min() }
+    var nextExpiry: Date? {
+        let shared = rows.compactMap { $0.timed?.expiresAt }.min()
+        return [shared, localRetention?.next, call?.expiresAt].compactMap { $0 }.min()
+    }
 }
 
 extension XauHistory.Message {
