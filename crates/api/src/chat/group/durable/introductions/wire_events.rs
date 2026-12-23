@@ -215,9 +215,12 @@ impl State {
                         && parse::<Forward>(&packet.params)
                             .is_ok_and(|p| ordinary_peer(&p.member_info))
                 }
-                // Only an owner handles invitations and connection
-                // notices. A classic membership cannot become that host.
-                "x.grp.mem.inv" | "x.grp.mem.con" => false,
+                // A classic host can relay only the personal queue from
+                // the invited member to an existing participant. The plan
+                // below verifies both identities and the pending target.
+                "x.grp.mem.inv" => self.share_owner_name,
+                // A notice can never authorize a connection on our behalf.
+                "x.grp.mem.con" => false,
                 _ => true,
             };
             if !valid {

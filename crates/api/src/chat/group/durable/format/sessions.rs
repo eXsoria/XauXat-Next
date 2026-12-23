@@ -260,7 +260,7 @@ impl Reader<'_> {
             && (group.rules().shared_vault
                 || group
                     .member(group.local_id())
-                    .is_none_or(|m| m.invited_by.is_none()))
+                    .is_none_or(|m| m.invited_by.is_none() && m.role != Role::Owner))
         {
             return Err(Failure::Invalid);
         }
