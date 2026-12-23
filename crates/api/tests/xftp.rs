@@ -104,10 +104,33 @@ fn photo_offer_carries_only_a_bounded_inline_preview() {
     assert!(Offer::image("x.jpg", 100, "", "https://unused.invalid/").is_err());
 }
 
+#[test]
+fn photo_preview_uses_the_build_370_attachment_limit_including_the_prefix() {
+    for (prefix, header) in [
+        ("data:image/jpg;base64,", "/9j/"),
+        ("data:image/jpeg;base64,", "/9j/"),
+        ("data:image/png;base64,", "iVBORw0KGgoQ"),
+    ] {
+        let mut msg = invite();
+        msg["params"]["content"] = json!({
+            "type":"image","text":"","image":format!("{prefix}{header}MARK")
+        });
+        let n = (14_000 - prefix.len()) / 4 * 4 - header.len();
+        let packet = compressed_run(&msg, n);
+        let incoming = Incoming::open_authenticated(scope(), &packet).unwrap();
+        assert!(incoming.offer().preview().unwrap().len() == prefix.len() + header.len() + n);
+        assert!(Incoming::open_authenticated(scope(), &compressed_run(&msg, n + 4)).is_err());
+    }
+}
+
 // A single-segment Zstd fixture with raw JSON around a run of 'Q'.
 // This exercises the 370 envelope limit independently of a compressor.
 fn compressed_part(n: usize) -> Vec<u8> {
-    let json = String::from_utf8(wire(&update(1, false, "MARK"))).unwrap();
+    compressed_run(&update(1, false, "MARK"), n)
+}
+
+fn compressed_run(value: &Value, n: usize) -> Vec<u8> {
+    let json = String::from_utf8(wire(value)).unwrap();
     let (a, b) = json.split_once("MARK").unwrap();
     let mut frame = vec![0x28, 0xb5, 0x2f, 0xfd, 0x60];
     frame.extend(((a.len() + b.len() + n - 256) as u16).to_le_bytes());

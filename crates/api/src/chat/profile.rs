@@ -63,14 +63,26 @@ pub struct ContactPhoto {
     bytes: Zeroizing<Vec<u8>>,
 }
 
+fn inline_image(s: &str, limit: usize) -> Option<(&'static Format, Zeroizing<Vec<u8>>)> {
+    if s.len() > limit {
+        return None;
+    }
+    let format = FORMATS.iter().find(|f| s.starts_with(f.prefix))?;
+    let bytes = Zeroizing::new(STANDARD.decode(s.strip_prefix(format.prefix)?).ok()?);
+    bytes
+        .starts_with(format.signature)
+        .then_some((format, bytes))
+}
+
+// Build 370 allows larger inline thumbnails for attachments than for profiles.
+pub(crate) fn valid_attachment_preview(s: &str) -> bool {
+    inline_image(s, 14_000).is_some()
+}
+
 impl ContactPhoto {
     pub(crate) fn parse(s: &str) -> Option<Self> {
-        if s.len() > MAX_IMAGE {
-            return None;
-        }
-        let format = FORMATS.iter().find(|f| s.starts_with(f.prefix))?;
-        let bytes = STANDARD.decode(s.strip_prefix(format.prefix)?).ok()?;
-        Self::from_bytes(format.tag, bytes)
+        let (format, bytes) = inline_image(s, MAX_IMAGE)?;
+        (bytes.len() <= MAX_BYTES).then_some(Self { format, bytes })
     }
 
     pub(crate) fn from_bytes(tag: u8, data: Vec<u8>) -> Option<Self> {

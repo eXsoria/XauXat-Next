@@ -92,7 +92,7 @@ impl Offer {
     fn validate(&self) -> Result<()> {
         if self
             .preview()
-            .is_some_and(|s| super::ContactPhoto::parse(s).is_none())
+            .is_some_and(|s| !super::profile::valid_attachment_preview(s))
         {
             return Err(Error::Invalid);
         }
