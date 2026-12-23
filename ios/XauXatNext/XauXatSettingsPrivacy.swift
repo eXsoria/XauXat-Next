@@ -199,7 +199,7 @@ struct XauSettingsNotifications: View {
                         .buttonStyle(.bordered)
                 }
                 if push.available && (push.mode != .off || push.message != nil || push.contactIssue ||
-                                      push.status?.unconfirmed == true || push.status?.state == .deleting) {
+                                      push.status?.state == .deleting) {
                     Button(push.mode == .off ? "Tentar novamente" : "Repetir verificação", action: push.retry)
                         .buttonStyle(.bordered).disabled(push.busy)
                         .accessibilityIdentifier("notifications.retry")
