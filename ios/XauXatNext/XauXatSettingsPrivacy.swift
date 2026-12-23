@@ -34,7 +34,7 @@ struct XauSettingsPrivacy: View {
                     }
                     .accessibilityIdentifier("account.incomingShares")
                 }
-                NavigationLink { XauSettingsIdentities(name: name, photo: photo, protectedOnly: true) } label: {
+                NavigationLink { XauSettingsIdentities(protectedOnly: true) } label: {
                     XauXatSettingsRow(palette: palette, symbol: "person.crop.circle.badge.checkmark",
                                       title: "Perfis protegidos", showSeparator: false)
                 }

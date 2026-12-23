@@ -46,6 +46,11 @@ final class XauProfile: ObservableObject {
     private var pending: Session?
     private var settingsSession: Session?
     var pushIntent: XauPushIntent? { settingsSession?.user.notifications }
+    var otherIdentitiesUsePush: Bool {
+        settingsSession?.identities?.visible.contains {
+            $0.id != slotID && ($0.user.notifications?.mode ?? .off) != .off
+        } == true
+    }
     var sharingEnabled: Bool { settingsSession?.user.sharing == true }
     private var photoFile: ProfilePhotoFile?
     private(set) var expressions: XauExpressionScope?
@@ -548,7 +553,8 @@ extension XauProfile {
             throw XauIdentityIssue.unavailable
         }
         let current = generation
-        let verified = choice.requiresPIN ? try await authenticateOwner(pin, owner: owner) : session
+        let askPIN = choice.requiresPIN || pinStatus != .ready
+        let verified = askPIN ? try await authenticateOwner(pin, owner: owner) : session
         guard current == generation, owner == slotID, foreground(), !Task.isCancelled, !busy else {
             throw CancellationError()
         }
@@ -563,11 +569,12 @@ extension XauProfile {
             lock(automatic: false)
             throw CancellationError()
         }
-        if next.user.slotID != owner || next.grant?.id != session.grant?.id {
+        let needsApproval = access.map { next.user.approval != Approval($0) } ?? false
+        if next.user.slotID != owner || next.grant?.id != session.grant?.id || needsApproval {
             disconnect()
             lock(automatic: false)
         }
-        if let access, next.user.approval != Approval(access) {
+        if needsApproval {
             pending = next
             stage = .approve
             return
@@ -1067,7 +1074,7 @@ private actor ProfileStore {
             let profile = try? file.read(name: entry.user.name)
             return XauIdentityPreview(id: id, name: profile?.name ?? entry.user.name,
                                       photo: profile?.photo, active: entry.id == session.user.slotID,
-                                      protected: password != nil)
+                                      protected: password != nil, hasPushIntent: entry.user.notifications != nil)
         }
     }
 
@@ -1158,6 +1165,11 @@ private actor ProfileStore {
         var next = try latest(session)
         guard next.scope == .primary, next.grant == nil, next.user.sharing == session.user.sharing else {
             throw ProfileIssue.storage
+        }
+        if enabled, next.identities?.visible.contains(where: {
+            $0.id != next.user.slotID && $0.user.sharing == true
+        }) == true {
+            throw XauIdentityIssue.otherShare
         }
         try permit.check()
         try Task.checkCancellation()

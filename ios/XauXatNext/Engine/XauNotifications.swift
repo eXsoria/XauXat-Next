@@ -227,7 +227,9 @@ final class XauNotifications: ObservableObject {
                     if choice != .instant { inbox = XauPushInbox() }
                     clearDevice()
                     denied = false
-                    if choice == .off { UIApplication.shared.unregisterForRemoteNotifications() }
+                    if choice == .off && !profile.otherIdentitiesUsePush {
+                        UIApplication.shared.unregisterForRemoteNotifications()
+                    }
                 }
                 repeat {
                     refresh = false

@@ -9,10 +9,11 @@ struct XauIdentityPreview: Identifiable, Sendable {
     let photo: ProfilePhoto?
     let active: Bool
     let protected: Bool
+    let hasPushIntent: Bool
 }
 
 enum XauIdentityIssue: Error {
-    case unavailable, duplicateName, password, activeServices
+    case unavailable, duplicateName, password, activeServices, otherShare
 
     var message: String {
         switch self {
@@ -21,6 +22,8 @@ enum XauIdentityIssue: Error {
         case .password: return "Nenhum perfil encontrado com esta palavra-passe."
         case .activeServices:
             return "Abre esta identidade e desliga primeiro as notificações e a partilha de outras apps."
+        case .otherShare:
+            return "Outra identidade recebe as partilhas deste dispositivo. Desativa primeiro a partilha nessa identidade."
         }
     }
 }

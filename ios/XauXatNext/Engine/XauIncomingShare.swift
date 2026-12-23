@@ -143,7 +143,7 @@ final class XauIncomingShare: ObservableObject {
                 if sheet == nil { sheet = Sheet(owner: owner) }
             } catch {
                 guard current(id) else { return }
-                note = "Não foi possível aceder às partilhas. Tenta novamente."
+                note = (error as? XauIdentityIssue)?.message ?? "Não foi possível aceder às partilhas. Tenta novamente."
             }
         }
     }

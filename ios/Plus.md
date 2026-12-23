@@ -20,7 +20,8 @@ O observador da aplicação consulta os [direitos atuais](https://developer.appl
 | Cofres pessoais | A criação de outro cofre requer Plus. Os existentes podem ser abertos e geridos. O plano Free permite adicionar texto ao principal e guardar até cinco ficheiros no conjunto dos cofres pessoais da conta. O ator de armazenamento verifica o plano e a contagem ao executar a escrita. Não elimina excedentes. |
 | Cofres partilhados | Fecha a vista, revoga a autorização local e suspende as filas desses cofres. A subscrição recuperada volta a permitir consultar a lista. A abertura exige nova autenticação. |
 | Voz | Os filtros disponíveis usam a autorização atual. As preferências guardadas permanecem no dispositivo. |
-| Grupos e identidades | A política conhece os limites de 20 e 100 lugares da 370. A reserva concorrente de lugares pelo motor, os limites de identidades e a ligação das restantes funcionalidades pagas à política continuam pendentes de validação em #63. |
+| Identidades | Criar outra identidade ou proteger uma visível exige Plus. Mudar entre as existentes, abrir uma protegida e torná-la visível continuam disponíveis. A contagem exclui as protegidas e cada ambiente mantém pelo menos uma visível. |
+| Grupos | A política conhece os limites de 20 e 100 lugares da 370. A reserva concorrente de lugares pelo motor e a ligação das restantes funcionalidades pagas à política continuam pendentes de validação em #63. |
 
 ## Verificação
 
