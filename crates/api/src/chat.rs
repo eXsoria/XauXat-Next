@@ -216,12 +216,39 @@ fn validate(text: &str) -> Result<(), TextError> {
 
 pub(crate) enum Control {
     Other,
+    Delete {
+        event: MessageId,
+        target: MessageId,
+    },
     Reaction(Reaction),
     Profile {
         event: MessageId,
         image: Option<ContactPhoto>,
         allow_reactions: bool,
     },
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct DirectDelete {
+    #[serde(rename = "msgId")]
+    target: String,
+}
+
+pub(crate) fn delete_body(target: MessageId) -> Result<Vec<u8>, TextError> {
+    let event = fresh_id()?;
+    if event == target {
+        return Err(TextError::Invalid);
+    }
+    serde_json::to_vec(&Envelope {
+        v: Some("1".to_owned()),
+        id: encode_id(event)?,
+        event: "x.msg.del".to_owned(),
+        params: DirectDelete {
+            target: encode_id(target)?,
+        },
+    })
+    .map_err(|_| TextError::Invalid)
 }
 
 // Controls advance the agent chain without a delivery receipt or text row.
@@ -253,6 +280,15 @@ pub(crate) fn control(bytes: &[u8]) -> Option<Control> {
                 .is_ok_and(|v| matches!(v.len(), 32 | 44))
         }),
         "x.msg.react" => return reaction::read(event, params),
+        "x.msg.del" => {
+            // Group moderation and history-only deletions have no meaning
+            // in a direct conversation. Never apply them as author actions.
+            let Ok(delete) = object::<DirectDelete>(params) else {
+                return Some(Control::Other);
+            };
+            let target = decode_id(&delete.target).ok()?;
+            return Some(Control::Delete { event, target });
+        }
         "x.info" => {
             let info = object::<Info>(params).ok()?;
             let p = profile::PeerProfile::read(&info.profile).ok()?;

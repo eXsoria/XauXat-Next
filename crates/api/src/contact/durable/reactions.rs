@@ -51,6 +51,13 @@ pub(super) struct Reactions {
 }
 
 impl Reactions {
+    pub(super) fn erase(&mut self, outgoing: bool, id: MessageId) {
+        self.rows.remove(&(outgoing, id.0));
+        if !outgoing {
+            self.early.remove(&id.0);
+        }
+    }
+
     pub(super) fn seen(&self, hash: &[u8; 32]) -> bool {
         self.recent.iter().any(|(packet, _)| packet == hash)
     }
@@ -187,17 +194,18 @@ impl Reactions {
 
 // Unlike quotes, x.msg.react cannot identify the original author. Preserve
 // the direction of historical reactions and refuse ambiguous new ones.
-pub(super) fn disable_ambiguous(rows: &mut [Row]) {
-    let mut ids = BTreeSet::new();
-    let mut ambiguous = BTreeSet::new();
-    for row in rows.iter() {
-        if !ids.insert(row.id.0) {
-            ambiguous.insert(row.id.0);
-        }
-    }
+pub(super) fn disable_ambiguous(rows: &mut [Row], ledger: &Ledger<Scratch>) -> Result<()> {
+    // Both authors are still possible after one of the bodies was erased.
+    let outgoing: BTreeSet<_> = ledger.outgoing()?.map(|(id, _)| id.0).collect();
+    let ambiguous: BTreeSet<_> = ledger
+        .incoming()?
+        .iter()
+        .filter_map(|id| outgoing.contains(&id.0).then_some(id.0))
+        .collect();
     for row in rows {
         row.can_react &= !ambiguous.contains(&row.id.0);
     }
+    Ok(())
 }
 
 impl StateData {
@@ -234,12 +242,20 @@ impl StateData {
         let Some(bit) = r.emoji.and_then(reaction::bit) else {
             return Ok(());
         };
+        let received = ledger.incoming()?.contains(&r.target);
+        let sent = ledger.state(r.target)?.is_some();
+        if received && sent {
+            return Ok(());
+        }
         let mut targets = ledger.history()?.filter(|row| row.id == r.target);
         let Some(row) = targets.next() else {
-            self.reactions.defer(r.target, bit, r.add);
+            if !received && !sent {
+                self.reactions.defer(r.target, bit, r.add);
+            }
             return Ok(());
         };
         if targets.next().is_none()
+            && !self.marked(row.state.is_some(), row.id)
             && !matches!(row.state, Some(State::Queued | State::Rejected))
             && !replies::protected(row.text)
         {
@@ -267,7 +283,9 @@ impl Thread {
             let mut targets = ledger.history()?.filter(|row| row.id == id);
             let row = targets.next().ok_or(Failure::Stale)?;
             if targets.next().is_some()
+                || (ledger.incoming()?.contains(&id) && ledger.state(id)?.is_some())
                 || row.state.is_some() != outgoing
+                || s.marked(outgoing, id)
                 || row.text != expected
                 || !s.allows_reaction(id, row.state, row.text)
             {

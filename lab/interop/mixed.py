@@ -316,6 +316,62 @@ async def exercise_next_quote(peer, device, target):
     print("Both reply directions linked to the exact reference item across restarts")
 
 
+async def exercise_marked(peer, device, target):
+    """The default policy keeps a visible mark. No original text in a normal Next snapshot."""
+    incoming, outgoing = "Lima-04", "Porto-10 corrigida 📝"
+    before = device.call("snapshot")["rows"]
+    received, = [r for r in before if r["text"] == incoming]
+    sent, = [r for r in before if r["text"] == outgoing]
+    cli = await peer.command(f"/_get chat @{target} count=40")
+    items = [row["meta"] for row in cli["chat"]["chatItems"]]
+    rcv, = [m for m in items if m["itemText"] == incoming]
+    snd, = [m for m in items if m["itemText"] == outgoing]
+    print("Requesting direct deletion from reference")
+    device.close()
+    result = await peer.command(f"/_delete item @{target} {rcv['itemId']} broadcast")
+    assert result["type"] == "chatItemsDeleted"
+    device.open()
+    for _ in range(8):
+        device.call("poll")
+        rows = device.call("snapshot")["rows"]
+        row, = [r for r in rows if r["id"] == received["id"]]
+        if row["marked_deleted"]:
+            break
+    assert row["marked_deleted"] and not row["delete_pending"]
+    assert row["text"] == "Mensagem eliminada" and not row["can_react"]
+    assert device.call("flush") == 0
+    print("Reference marked the original received text in Next")
+    device.call("retract", id=sent["id"], expected=outgoing, expect=0)
+    device.close()
+    device.open()
+    pending, = [r for r in device.call("snapshot")["rows"] if r["id"] == sent["id"]]
+    assert pending["marked_deleted"] and pending["delete_pending"]
+    assert not pending["previous"] and not pending["reactions"] and not pending["can_react"]
+    assert device.call("flush") == 1
+    for _ in range(60):
+        chat = await peer.command(f"/_get chat @{target} count=40")
+        metadata = {item["meta"]["itemId"]: item["meta"] for item in chat["chat"]["chatItems"]}
+        if all((metadata[original["itemId"]].get("itemDeleted") or {}).get("type") == "deleted"
+               for original in [rcv, snd]):
+            break
+        await asyncio.sleep(.15)
+    for original in (rcv, snd):
+        assert metadata[original["itemId"]]["itemDeleted"]["type"] == "deleted"
+    device.close()
+    device.open()
+    snapshot = device.call("snapshot")
+    assert len(snapshot["rows"]) == len(before)
+    assert all(value not in str(snapshot) for value in (incoming, outgoing, "Porto-10"))
+    assert sum(r["marked_deleted"] for r in snapshot["rows"]) == 2
+    assert not any(r["delete_pending"] for r in snapshot["rows"])
+    for prior, direction in ((received, "received"), (sent, "sent")):
+        n = device.call("reveal", direction=direction, id=prior["id"])
+        assert device.buffer[:n].decode() == prior["text"]
+        assert device.call("snapshot") == snapshot
+    assert device.call("flush") == 0
+    print("Both clients marked direct messages, retained local reveal and avoided replay")
+
+
 async def exercise_compressed_text(peer, device, target):
     """Chat v8 peers can also compress a long message after the handshake."""
     incoming = "Lima-08 " + "Olá! " * 2330 + "fim"
@@ -571,6 +627,7 @@ async def run(root, library, invitation, reference, previous):
             await exercise_outgoing_edit(a, b, target)
             await exercise_reactions(a, b, target)
             await exercise_next_quote(a, b, target)
+            await exercise_marked(a, b, target)
             if image:
                 await exercise_publication(a, b, target, bool(previous))
                 await exercise_compressed_text(a, b, target)

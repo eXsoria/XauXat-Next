@@ -175,6 +175,24 @@ enum Operation {
         expected: String,
         text: String,
     },
+    Erase {
+        id: String,
+        direction: Direction,
+        expected: String,
+    },
+    Retract {
+        id: String,
+        expected: String,
+    },
+    Reveal {
+        id: String,
+        direction: Direction,
+    },
+    #[serde(rename = "erase_marked")]
+    EraseMarked {
+        id: String,
+        direction: Direction,
+    },
     React {
         id: String,
         direction: Direction,
@@ -253,11 +271,37 @@ pub unsafe extern "C" fn xau_v3_call(
                 let id = target_id(id)?;
                 c.db(|t| t.edit(id, &expected, &text).map_err(store))?;
             }
-            Operation::Snapshot | Operation::SnapshotSized => {
-                let bytes = Zeroizing::new(c.snapshot()?);
+            Operation::Erase {
+                id,
+                direction,
+                expected,
+            } => {
+                let id = target_id(id)?;
+                let outgoing = matches!(direction, Direction::Sent);
+                c.db(|t| t.erase(id, outgoing, &expected).map_err(store))?;
+            }
+            Operation::Retract { id, expected } => {
+                let id = target_id(id)?;
+                c.db(|t| t.retract(id, &expected).map_err(store))?;
+            }
+            Operation::EraseMarked { id, direction } => {
+                let id = target_id(id)?;
+                let outgoing = matches!(direction, Direction::Sent);
+                c.db(|t| t.erase_marked(id, outgoing).map_err(store))?;
+            }
+            read @ (Operation::Snapshot | Operation::SnapshotSized | Operation::Reveal { .. }) => {
+                let sized = matches!(read, Operation::SnapshotSized);
+                let bytes = if let Operation::Reveal { id, direction } = read {
+                    let id = target_id(id)?;
+                    let outgoing = matches!(direction, Direction::Sent);
+                    let body = c.db(|t| t.reveal(id, outgoing).map_err(store))?;
+                    Zeroizing::new(body.as_bytes().to_vec())
+                } else {
+                    Zeroizing::new(c.snapshot()?)
+                };
                 // A short buffer receives only a size hint. Do not retain
                 // plaintext between calls or copy part of an obsolete view.
-                if matches!(op, Operation::SnapshotSized) && capacity < bytes.len() {
+                if sized && capacity < bytes.len() {
                     c.live()?;
                     return Ok(bytes.len() as i64);
                 }

@@ -48,6 +48,17 @@ fn write_key(out: &mut Vec<u8>, key: Key) {
 }
 
 impl References {
+    pub(super) fn erase(&mut self, outgoing: bool, id: MessageId) {
+        let key = (outgoing, id.0);
+        if !outgoing {
+            self.arrival.remove(&id.0);
+        }
+        self.links.remove(&key);
+        for target in self.links.values_mut().filter(|target| target.key == key) {
+            target.digest = None;
+        }
+    }
+
     fn link(&mut self, source: Key, quoted: &chat::QuotedText, verified: bool) {
         self.links.insert(
             source,
@@ -58,8 +69,8 @@ impl References {
         );
     }
 
-    pub(super) fn received(&mut self, text: &chat::DirectText, verified: bool) {
-        self.arrival.insert(text.id().0, changes::now());
+    pub(super) fn received(&mut self, text: &chat::DirectText, verified: bool, broker_time: u64) {
+        self.arrival.insert(text.id().0, broker_time);
         if let Some(quoted) = &text.quote {
             self.link((false, text.id().0), quoted, verified);
         }
@@ -71,6 +82,9 @@ impl References {
         }
         let mut versions = BTreeMap::new();
         for row in rows {
+            if row.marked_deleted {
+                continue;
+            }
             let source = (row.state.is_some(), row.id.0);
             if let Some(target) = self.links.get(&source) {
                 row.quote = Some(Quote {
@@ -137,18 +151,18 @@ impl References {
         }
         for _ in 0..count(input, SLOTS)? {
             let [flags] = take(input)?;
-            if flags > 2 {
+            if flags > 3 {
                 return Err(Failure::Invalid);
             }
-            let key = (flags == 1, take(input)?);
+            let key = (flags & 1 != 0, take(input)?);
             let target_key = read_key(input)?;
             let digest = take(input)?;
-            if flags == 2 && digest != [0; 32] {
+            if flags & 2 != 0 && digest != [0; 32] {
                 return Err(Failure::Invalid);
             }
             let target = Target {
                 key: target_key,
-                digest: (flags != 2).then_some(digest),
+                digest: (flags & 2 == 0).then_some(digest),
             };
             if refs.links.insert(key, target).is_some() {
                 return Err(Failure::Invalid);
@@ -199,6 +213,7 @@ impl Thread {
     ) -> Result<MessageId> {
         self.run(true, |s, l| {
             if protected(expected)
+                || s.marked(outgoing, target)
                 || (outgoing && s.edit_pending(target))
                 || !l.history()?.any(|m| {
                     m.id == target

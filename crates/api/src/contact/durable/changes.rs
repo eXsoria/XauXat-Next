@@ -48,6 +48,10 @@ impl Versions {
 pub(super) struct Changes(BTreeMap<(bool, [u8; 16]), Versions>);
 
 impl Changes {
+    pub(super) fn erase(&mut self, outgoing: bool, id: MessageId) {
+        self.0.remove(&(outgoing, id.0));
+    }
+
     pub(super) fn contains_previous(&self, quote: &chat::QuotedText) -> bool {
         self.0
             .get(&(quote.outgoing, quote.id.0))
@@ -189,12 +193,17 @@ impl StateData {
 
     pub(super) fn row(&self, m: delivery::TextMessage<'_>, markers: &HashSet<&[u8; 32]>) -> Row {
         let outgoing = m.state.is_some();
+        if markers.contains(&super::deletions::flag(outgoing, m.id)) {
+            return self.marked_row(m);
+        }
         let versions = self.changes.0.get(&(outgoing, m.id.0));
         let previous = versions.map(|v| v.previous.clone()).unwrap_or_default();
         let legacy_edit = !outgoing && versions.is_none() && markers.contains(&edited(m.id));
         let previous_truncated = legacy_edit || versions.is_some_and(|v| v.truncated);
         Row {
             id: m.id,
+            marked_deleted: false,
+            delete_pending: false,
             state: m.state,
             text: m.text.to_owned(),
             created_at: self.created_at(m.id, outgoing),
@@ -222,6 +231,7 @@ impl Thread {
         self.run(true, |s, l| {
             let deadline = s.changes.deadline(id).ok_or(Failure::Stale)?;
             if !(deadline - DAY..deadline).contains(&now())
+                || s.marked(true, id)
                 || s.edit_pending(id)
                 || s.reaction_pending(true, id)
                 || expected == text
