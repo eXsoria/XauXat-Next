@@ -605,6 +605,75 @@ def exercise_unicode_profiles(a, b, network):
     print("OK Unicode names in consent, active and blocked checkpoints, photo update and next text")
 
 
+def exercise_peer_rename(a, b, network):
+    a.call("invite")
+    b.call("join", link=a.call("snapshot")["link"], name="Bruno")
+    b.call("flush", expect=1)
+    a.receive()
+    a.call("confirm", name="Local", sharing="private")
+    a.call("flush", expect=1)
+    b.receive()
+    b.call("enqueue", text="antes")
+    b.call("flush", expect=1)
+    a.receive()
+    a.call("flush", expect=1)
+    b.receive()
+    original = a.call("snapshot")
+    assert "name_changes" not in original and original["name"] == "Bruno"
+
+    # Publishing remains opt-in for the photo. Reconciliation alone is
+    # not a new authorization to advertise this device's account name.
+    b.call("profile", name="ignored")
+    b.call("flush", expect=0)
+    first, second = profile_picture(), profile_picture(white=True)
+    updated = "新" * 45
+    b.call("profile", name=updated, image=first)
+    b.call("flush", expect=1)
+    network.drop_ack = True
+    marker = a.receive()
+    changed = a.call("snapshot")
+    assert a.receive() == marker
+    assert changed["name"] == updated and changed["image"] == first
+    assert changed["rows"] == original["rows"]
+    changes = changed["name_changes"]
+    assert len(changes) == 1 and changes == a.call("snapshot")["name_changes"]
+    event = changes[0]
+    assert len(base64.b64decode(event["id"], validate=True)) == 16
+    assert event["from_name"] == "Bruno" and event["to_name"] == updated
+    assert event["created_at"] > 0 and event["after_rows"] == 1
+    a.call("clear_history", expected=original["clear_token"], expect=-1)
+    a.call("profile", name="Local private account", image=first)
+    a.call("flush", expect=0)
+    assert b.call("snapshot")["name"] == "Local" and not b.call("snapshot")["image"]
+    b.call("profile", name=updated, image=second)
+    b.call("flush", expect=1)
+    a.receive()
+    assert a.call("snapshot")["name_changes"] == changes
+    assert a.call("snapshot")["image"] == second
+
+    b.call("enqueue", text="depois")
+    b.call("flush", expect=1)
+    a.receive()
+    a.call("flush", expect=1)
+    b.receive()
+    assert b.rows() == [("antes", 6), ("depois", 6)]
+    a.call("erase", id=original["rows"][0]["id"], direction="received", expected="antes")
+    a.close()
+    a.open()
+    assert a.call("snapshot")["name_changes"] == [{**event, "after_rows": 0}]
+    assert a.rows() == [("depois", 0)]
+    a.call("block", expect=0)
+    a.close()
+    a.open()
+    blocked = a.call("snapshot")
+    assert blocked["name"] == updated and blocked["name_changes"][0]["id"] == event["id"]
+    a.call("clear_history", expected=blocked["clear_token"])
+    cleared = a.call("snapshot")
+    assert "name_changes" not in cleared and not cleared["rows"]
+    assert cleared["name"] == updated and cleared["image"] == second
+    print("OK remote rename, replay, private profile, text delivery, erase, block and history clear")
+
+
 def exercise_clear(a, b, network):
     a.call("invite")
     b.call("join", link=a.call("snapshot")["link"], name="Bruno", image=profile_picture())
@@ -1165,7 +1234,8 @@ def main():
             dll = load(args.library)
     else:
         dll = load(args.library)
-    for scenario in (exercise, exercise_unicode_profiles, exercise_clear, exercise_delete_chat, exercise_delete_contact,
+    for scenario in (exercise, exercise_unicode_profiles, exercise_peer_rename,
+                     exercise_clear, exercise_delete_chat, exercise_delete_contact,
                      exercise_contact_races, exercise_cancellation, cancel_during_poll):
         run_scenario(dll, scenario)
     for sharing in ("standard", "private"):

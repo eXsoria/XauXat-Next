@@ -809,6 +809,7 @@ impl Client {
                 }
             };
             let mut rows = vec![];
+            let mut name_changes = vec![];
             let mut clear = None;
             let mut delete = None;
             let mut contact = None;
@@ -819,6 +820,15 @@ impl Client {
                 delete = history.delete;
                 contact = Some(history.contact);
                 chat_deleted = history.chat_deleted;
+                for event in history.name_changes {
+                    name_changes.push(serde_json::json!({
+                        "id": STANDARD.encode(event.id.0),
+                        "from_name": event.from_name,
+                        "to_name": event.to_name,
+                        "created_at": event.created_at,
+                        "after_rows": event.after_rows,
+                    }));
+                }
                 for r in history.rows {
                     let state = match r.state {
                         None => 0,
@@ -863,6 +873,9 @@ impl Client {
             });
             if let Some(pending) = revocation_pending {
                 view["revocation_pending"] = pending.into();
+            }
+            if !name_changes.is_empty() {
+                view["name_changes"] = name_changes.into();
             }
             if chat_deleted {
                 view["chat_deleted"] = true.into();

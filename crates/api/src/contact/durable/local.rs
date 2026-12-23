@@ -1,8 +1,8 @@
 //! A blocked contact keeps only the profile, ledger and local presentation
 //! data. Its type cannot sign, send, receive or recreate a live session.
 use super::{
-    Contact, Failure, Ledger, MessageId, Pending, Result, Row, Scratch, State, StateData, delivery,
-    reactions,
+    Contact, Failure, Ledger, MessageId, NameChange, Pending, Result, Row, Scratch, State,
+    StateData, delivery, reactions,
 };
 use crate::chat::profile::PeerProfile;
 use zeroize::Zeroizing;
@@ -28,6 +28,7 @@ impl HistoryPeer for PeerProfile {
 
 pub(super) trait LocalHistory {
     fn metadata_size(&self) -> usize;
+    fn name_changes(&self) -> Vec<NameChange>;
     fn rows(&self, ledger: &Ledger<Scratch>) -> Result<Vec<Row>>;
     fn can_clear(&self, ledger: &Ledger<Scratch>) -> Result<bool>;
     fn clear(&mut self, ledger: &mut Ledger<Scratch>) -> Result<()>;
@@ -52,7 +53,12 @@ impl<P: HistoryPeer> LocalHistory for StateData<P> {
             + self.replies.size()
             + self.reactions.size()
             + self.cleared.size()
+            + self.names.size()
             + 2 * usize::from(!self.peer.profile().allow_reactions)
+    }
+
+    fn name_changes(&self) -> Vec<NameChange> {
+        self.names.snapshot(&self.peer.profile().name)
     }
 
     fn rows(&self, ledger: &Ledger<Scratch>) -> Result<Vec<Row>> {
@@ -92,6 +98,7 @@ impl<P: HistoryPeer> LocalHistory for StateData<P> {
         };
         ledger.clear_history(policy)?;
         self.changes = Default::default();
+        self.names = Default::default();
         self.replies = Default::default();
         self.reactions.clear_history();
         Ok(())
@@ -119,6 +126,7 @@ impl<P: HistoryPeer> LocalHistory for StateData<P> {
         {
             return Err(Failure::Stale);
         }
+        self.names.before_erasing(ledger, &[(outgoing, id)])?;
         let hidden;
         let expected = match expected {
             Some(text) => text,

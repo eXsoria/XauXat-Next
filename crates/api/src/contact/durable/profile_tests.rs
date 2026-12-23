@@ -11,6 +11,8 @@ use serde_json::json;
 use std::{fs, path::PathBuf};
 use xauxat_domain::invitation::{self, Invitation};
 
+mod renames;
+
 // A synthetic, single-pixel image.
 pub(super) const PNG: &str = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQYV2NgYPj/HwADAgH/ybKt7gAAAABJRU5ErkJggg==";
 
@@ -318,7 +320,12 @@ fn legacy_unicode_confirmation_and_updates_allow_the_next_text_after_reopen() {
     drop(db);
     let mut db = folder.reopen();
     assert!(matches!(db.snapshot_state(),
-        Ok((Phase::Active { name: initial }, false, None)) if initial == name));
+        Ok((Phase::Active { name: current }, false, None)) if current == "林".repeat(45)));
+    let changes = db.history_snapshot().unwrap().name_changes;
+    assert_eq!(changes.len(), 2);
+    assert_eq!(changes[0].from_name, name);
+    assert_eq!(changes[0].to_name, "Outro");
+    assert_eq!(changes[1].to_name, "林".repeat(45));
     assert!(db.next_packet().unwrap().is_none());
     assert!(db.receive(&packet(&mut peer, 5, None, "depois")).unwrap());
     let receipt = db.next_packet().unwrap().unwrap();
@@ -354,9 +361,9 @@ fn opt_out_survives_consent_activation_and_reopen_alongside_photo() {
         Err(Failure::Stale)
     );
 }
-fn photo_of(db: &mut Thread) -> Option<String> {
+fn photo_of(db: &mut Thread, expected: &str) -> Option<String> {
     let (phase, _, image) = db.snapshot_state().unwrap();
-    assert!(matches!(phase, Phase::Active { name } if name=="Ana"));
+    assert!(matches!(phase, Phase::Active { name } if name == expected));
     image.map(|p| p.data_url())
 }
 
@@ -551,8 +558,9 @@ fn publication_rollback_replay_restart_and_removal_do_not_affect_text() {
         agent::Content::Profile {
             image: Some(got),
             event,
+            name,
             allow_reactions: true,
-        } if got.data_url() == image => event,
+        } if got.data_url() == image && name == "Bia" => event,
         _ => panic!(),
     };
     drop(t);
@@ -561,7 +569,7 @@ fn publication_rollback_replay_restart_and_removal_do_not_affect_text() {
     let remove = t.next_packet().unwrap().unwrap();
     t.accepted(&remove).unwrap();
     assert!(matches!(peer.receive(&remove).unwrap().content,
-        agent::Content::Profile { image: None, event: next, allow_reactions: true } if next != event));
+        agent::Content::Profile { image: None, event: next, name, allow_reactions: true } if next != event && name == "Bia"));
     assert!(t.history().unwrap().is_empty());
     t.enqueue("Depois").unwrap();
     let packet = t.next_packet().unwrap().unwrap();
@@ -592,7 +600,7 @@ fn legacy_reply_with_empty_service_reaches_consent_and_preserves_photo_and_text(
         assert!(db.receive(&packet(&mut peer, 1, None, "Olá")).unwrap());
         drop(db);
         let mut db = folder.reopen();
-        assert_eq!(photo_of(&mut db).as_deref(), Some(PNG));
+        assert_eq!(photo_of(&mut db, "Ana").as_deref(), Some(PNG));
         assert_eq!(db.history().unwrap()[0].text, "Olá");
     }
 }
@@ -637,7 +645,8 @@ fn photo_refresh_is_atomic_private_and_replay_safe() {
     fs::create_dir(folder.0.join("pending")).unwrap();
     assert!(db.receive(&first).is_err());
     fs::remove_dir(folder.0.join("pending")).unwrap();
-    assert!(photo_of(&mut db).is_none());
+    assert!(photo_of(&mut db, "Ana").is_none());
+    assert!(db.history_snapshot().unwrap().name_changes.is_empty());
     assert!(db.receive(&first).unwrap());
     drop(db);
     let bytes = fs::read(folder.0.join("current")).unwrap();
@@ -645,18 +654,19 @@ fn photo_refresh_is_atomic_private_and_replay_safe() {
         assert!(!bytes.windows(data.len()).any(|x| x == data));
     }
     let mut db = folder.reopen();
-    assert_eq!(photo_of(&mut db).as_deref(), Some(PNG));
+    assert_eq!(photo_of(&mut db, "Outro").as_deref(), Some(PNG));
     assert!(db.receive(&update(&mut peer, 3, None)).unwrap());
     drop(db);
     let mut db = folder.reopen();
     assert!(!db.receive(&first).unwrap());
     assert!(db.receive(&update(&mut peer, 2, Some(PNG))).unwrap());
-    assert!(photo_of(&mut db).is_none());
+    assert!(photo_of(&mut db, "Outro").is_none());
     db.receive(&update(&mut peer, 4, Some(PNG))).unwrap();
-    assert_eq!(photo_of(&mut db).as_deref(), Some(PNG));
+    assert_eq!(photo_of(&mut db, "Outro").as_deref(), Some(PNG));
     db.receive(&update(&mut peer, 5, Some("file:///private")))
         .unwrap();
-    assert!(photo_of(&mut db).is_none());
+    assert!(photo_of(&mut db, "Outro").is_none());
+    assert_eq!(db.history_snapshot().unwrap().name_changes.len(), 1);
     assert!(db.next_packet().unwrap().is_none());
     db.receive(&packet(&mut peer, 6, None, "depois")).unwrap();
     let rows = db.history().unwrap();
@@ -716,7 +726,7 @@ fn history_past_the_old_table_and_replay_limits_restarts_and_keeps_receipts() {
     assert!(!db.receive(&first).unwrap());
     assert!(!db.receive(&next).unwrap());
     assert!(db.next_packet().unwrap().is_none());
-    assert_eq!(photo_of(&mut db).as_deref(), Some(PNG));
+    assert_eq!(photo_of(&mut db, "Ana").as_deref(), Some(PNG));
     let rows = db.history().unwrap();
     assert_eq!(rows.len(), 514);
     assert_eq!(rows[0].text, "primeira");
@@ -796,6 +806,6 @@ fn preserve_the_373_ledger_budget_and_all_packet_slots() {
     db.receive(&packet(&mut peer, 8, None, "fim")).unwrap();
     drop(db);
     let mut db = folder.reopen();
-    assert_eq!(photo_of(&mut db).as_deref(), Some(PNG));
+    assert_eq!(photo_of(&mut db, "Outro").as_deref(), Some(PNG));
     assert_eq!(db.history().unwrap()[0].text, "fim");
 }
