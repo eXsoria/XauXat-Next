@@ -12,6 +12,7 @@ struct PairedAccess: Sendable {
     let operatorName: String?
     let destinations: [String]
     let fileTransfersEnabled: Bool
+    let notifications: XauPushConfiguration?
 
     private static let sourcePrefix = "https://github.com/eXsoria/XauXat-Next/tree/"
     // Both reviewed SMP orders, with and without the six XFTP entries.
@@ -51,12 +52,13 @@ struct PairedAccess: Sendable {
         return Self(config: routers, policy: policy, version: version, build: build)
     }
 
-    init?(config: Data, policy: Data, version: String, build: String) {
+    init?(config: Data, policy: Data, version: String, build: String,
+          notifications: XauPushConfiguration? = .bundled) {
         let decoder = JSONDecoder()
         // Reserve space for the runtime fields inside the 64 KiB ABI limit.
         guard !version.isEmpty, !build.isEmpty, config.count <= 65_536 - 64, policy.count <= 4096,
               let fields = try? JSONSerialization.jsonObject(with: config) as? [String: Any],
-              fields["local_owner"] == nil, fields["group_root"] == nil,
+              fields["local_owner"] == nil, fields["group_root"] == nil, fields["ntf"] == nil,
               let access = try? decoder.decode(Access.self, from: policy),
               access.version == version, access.build == build,
               access.terms == "https://simplex.chat/privacy/", let terms = URL(string: access.terms),
@@ -90,6 +92,14 @@ struct PairedAccess: Sendable {
         self.operatorName = Self.simplexPresets.contains(digest) ? "SimpleX Chat Ltd" : nil
         self.destinations = destinations.map { "\($0.onion):\($0.port)" }
         self.fileTransfersEnabled = !files.isEmpty
+        self.notifications = config.count <= 65_536 - 320 ? notifications : nil
+    }
+
+    func pushIntent(_ mode: XauPushMode) -> XauPushIntent? {
+        guard let notifications else { return nil }
+        let server = notifications.server
+        let scope = "\(notifications.provider)/\(server.onion)/\(server.port)/\(server.pin)"
+        return XauPushIntent(mode: mode, scope: Data(SHA256.hash(data: Data(scope.utf8))))
     }
 
     /// Only the unlocked local profile can bind multiple contact slots.
@@ -102,7 +112,14 @@ struct PairedAccess: Sendable {
         // Insert into the already validated UTF-8 object. No round trip that
         // could alter operator strings or collapse duplicate router fields.
         var result = Data("{\"local_owner\":\"\(id.base64EncodedString())\",".utf8)
-        if groupCatalogue { result.append(contentsOf: "\"group_root\":true,".utf8) }
+        if groupCatalogue {
+            result.append(contentsOf: "\"group_root\":true,".utf8)
+            if let notifications {
+                result.append(contentsOf: "\"ntf\":".utf8)
+                result.append(try JSONEncoder().encode(notifications.server))
+                result.append(0x2c)
+            }
+        }
         result.append(contentsOf: config[config.index(after: start)...])
         guard result.count <= 65_536 else { throw PairedFailure.invalid }
         return result
@@ -523,6 +540,18 @@ final class PairedEngine: Sendable {
         }
         if request.op == "group_list" { try scope.finishCreation() }
         return value
+    }
+
+    func pushStatus() throws -> XauPushStatus {
+        var output = Data(count: 1024)
+        let size = try invoke(XauPushCommand(op: "ntf_status"), output: &output, memoryOnly: true)
+        guard size > 0, size <= Int64(output.count) else { throw PairedFailure.invalid }
+        return try JSONDecoder().decode(XauPushStatus.self, from: output.prefix(Int(size)))
+    }
+
+    func push(_ request: XauPushCommand) throws {
+        var output = Data(count: 1)
+        guard try invoke(request, output: &output) == 0 else { throw PairedFailure.uncertain }
     }
 
     @discardableResult
