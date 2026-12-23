@@ -94,6 +94,7 @@ struct PairedSnapshot: Sendable {
     // false can release a cancelled invitation without further consent.
     let revocationPending: Bool?
     let name: String
+    let localAlias: String?
     let photo: ContactPhoto?
     let link: String
     private(set) var rows: [XauHistory.Message]
@@ -163,6 +164,7 @@ struct PairedSnapshot: Sendable {
         let contact_deleted: Bool?
         let timed_messages: ConversationTimed.Policy?
         let name: String
+        let local_alias: String?
         let image: ContactPhoto.Field?
         let link: String
         let rows: [Row]
@@ -206,6 +208,7 @@ struct PairedSnapshot: Sendable {
         confirmationPending = raw.confirmation_pending
         revocationPending = raw.revocation_pending
         name = raw.name
+        localAlias = try ContactAlias.decode(raw.local_alias, phase: raw.phase)
         self.photo = raw.phase.hasHistory ? ContactPhoto(raw.image, reusing: photo) : nil
         link = raw.link
         var earlier: [XauHistory.Message.RowID: XauHistory.Message] = [:]

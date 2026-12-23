@@ -76,13 +76,22 @@ struct XauConversationDetails: View {
     @State private var confirmation: ContactBlock?
     @State private var removal: DeleteChatPrompt?
     @State private var lockRequest: ConversationLock.Request?
+    @State private var alias = ContactAlias.Editor()
+    @FocusState private var aliasFocused: Bool
     private var palette: XauXatPalette { XauXatPalette(scheme) }
+
+    private var live: PairedSnapshot? {
+        scene == .active ? chat.messages(in: bookmark) : nil
+    }
 
     var body: some View {
         Group {
-            if scene == .active, let snapshot = chat.messages(in: bookmark) {
+            if let snapshot = live {
+                // The header always identifies the peer. The local name
+                // is editable separately, just below the published name.
                 details(name: snapshot.name, image: snapshot.photo?.thumbnail)
                     .privacySensitive()
+                    .interactiveDismissDisabled(alias.saving)
                     .xauArchiveCover(chat: chat, target: $archiveTarget)
                     .xauLockCover(chat: chat, request: $lockRequest)
                     .modifier(DeleteChatCover(chat: chat, prompt: $removal))
@@ -91,11 +100,26 @@ struct XauConversationDetails: View {
                 palette.background.ignoresSafeArea()
             }
         }
+        .onChange(of: aliasFocused) { if !$0, alias.issue == nil { saveAlias() } }
+        .onChange(of: live != nil) { if !$0 { discardAlias() } }
+        .onChange(of: ObjectIdentifier(bookmark)) { _ in discardAlias() }
+        .onDisappear {
+            // Interactive dismissal can precede the focus notification.
+            if alias.issue == nil { saveAlias() }
+            discardAlias()
+        }
     }
 
     private func details(name: String, image: CGImage?) -> some View {
         XauXatSettingsList {
             header(name, image: image)
+                .contentShape(Rectangle())
+                .onTapGesture { aliasFocused = false }
+                .listRowBackground(Color.clear)
+                .listRowSeparator(.hidden)
+            XauContactAliasField(text: localName, focus: $aliasFocused, saving: alias.saving,
+                                 issue: alias.issue, submit: saveAlias, discard: discardAlias)
+                .padding(.bottom, 18)
                 .listRowBackground(Color.clear)
                 .listRowSeparator(.hidden)
             HStack(spacing: 8) {
@@ -122,12 +146,31 @@ struct XauConversationDetails: View {
                 .font(.largeTitle).multilineTextAlignment(.center).lineLimit(2)
                 .padding(.bottom, 2)
             XauContactNumber(number: chat.localNumber)
-            Button("Definir nome do contacto…") { unavailable = true }
-                .foregroundColor(palette.muted)
-                .frame(minHeight: 44)
-                .padding(.bottom, 18)
         }
         .frame(maxWidth: .infinity)
+    }
+
+    private var localName: Binding<String> {
+        Binding(get: {
+            guard let snapshot = live else { return "" }
+            return alias.text(in: snapshot, bookmark: bookmark)
+        }, set: { value in
+            guard let snapshot = live else { return }
+            alias.type(value, in: snapshot, bookmark: bookmark)
+        })
+    }
+
+    private func saveAlias() {
+        guard let snapshot = live, let change = alias.begin(in: snapshot, bookmark: bookmark) else { return }
+        Task { @MainActor in
+            let failure = await chat.setContactAlias(change)
+            alias.finish(change, failure: failure)
+        }
+    }
+
+    private func discardAlias() {
+        alias = ContactAlias.Editor()
+        aliasFocused = false
     }
 
     private func quickAction(_ label: LocalizedStringKey, icon: String, action: @escaping () -> Void) -> some View {
@@ -234,5 +277,47 @@ struct XauConversationDetails: View {
             Label(title, systemImage: symbol)
                 .foregroundColor(destructive ? palette.danger : palette.ink)
         }
+    }
+}
+
+// XauXat 370 ChatInfoView.localAliasTextEdit. See ios/NOTICE.md.
+struct XauContactAliasField: View {
+    @Binding var text: String
+    let focus: FocusState<Bool>.Binding
+    let saving: Bool
+    let issue: ContactAlias.Issue?
+    let submit: () -> Void
+    let discard: () -> Void
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        VStack(spacing: 6) {
+            TextField("Definir nome do contacto…", text: $text)
+                .autocorrectionDisabled()
+                .focused(focus)
+                .submitLabel(.done)
+                .onSubmit {
+                    submit()
+                    focus.wrappedValue = false
+                }
+                .multilineTextAlignment(.center)
+                .font(.body)
+                .foregroundColor(XauXatPalette(scheme).muted)
+                .frame(minHeight: 44)
+                .disabled(saving)
+                .accessibilityLabel("Nome local")
+                .accessibilityHint("Visível só neste dispositivo. Apaga o texto para voltar ao nome de perfil.")
+                .accessibilityIdentifier("people.alias")
+            if saving {
+                ProgressView().accessibilityLabel("A guardar o nome do contacto")
+            } else if let message = issue?.message {
+                Text(verbatim: message)
+                    .font(.footnote).foregroundColor(XauXatPalette(scheme).danger)
+                    .multilineTextAlignment(.center)
+                    .accessibilityIdentifier("people.alias.error")
+                Button("Cancelar edição", action: discard).buttonStyle(.borderless)
+            }
+        }
+        .privacySensitive()
     }
 }

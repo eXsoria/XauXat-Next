@@ -135,6 +135,24 @@ Repetir sem rede com uma mensagem enviada elegível e confirmar o estado pendent
 
 O teste de integração em lab/interop/next_smp.py verifica duas sessões simultâneas atrás do mesmo proxy SOCKS de ensaio. Fecha e reabre uma enquanto a outra recebe mensagens. Os testes de iOS verificam as oito entradas de Keychain e a separação por perfil. A validação num iPhone com mudanças físicas de rede continua necessária.
 
+## Nome local do contacto
+
+Na ficha de uma conversa direta, tocar em **Definir nome do contacto…**, por baixo do nome anunciado pelo contacto. Escrever um nome e tocar em **Concluído** ou sair do campo. Para voltar a usar o nome do perfil, apagar o texto e confirmar. O cabeçalho da ficha mantém sempre o nome do perfil recebido.
+
+Como na 0.0.1 (370), **Conversas** e **Contactos** pesquisam pelo nome apresentado. Se estiver definido um nome local, é esse o nome usado na lista, na ordenação dos contactos, no título da conversa, nas opções, na lista de reações e no arquivo autorizado. A pesquisa de mensagens e a proteção das pré-visualizações continuam independentes.
+
+A app aceita até 1 024 bytes em UTF-8 depois de retirar os espaços Unicode das extremidades. Recusa caracteres de controlo, os separadores de linha e parágrafo e os controlos de escrita bidirecional indicados no [contrato do motor](../crates/api/DIRECT.md). Um nome composto apenas por espaços remove a escolha local.
+
+A operação `local_alias` compara o nome anterior byte a byte e grava a alteração no registo cifrado do contacto. Funciona sem rede e em conversas bloqueadas. O nome não entra no perfil partilhado, nos rascunhos das mensagens nem na fila de envio. Limpar o histórico ou apagar só a conversa preserva o nome. Apagar o contacto remove-o. Uma troca de sessão, o arquivo ou a perda de acesso invalidam uma alteração ainda em fila.
+
+Para validar as issues #13 e #18, usar contactos de ensaio.
+
+1. Sem rede, dar nomes locais diferentes a dois contactos com o mesmo nome de perfil. Confirmar a pesquisa nos dois separadores, o título, a reação e a ficha. Reiniciar e confirmar os nomes.
+2. Alterar o nome ou a fotografia no outro dispositivo. Confirmar a atualização na ficha e a manutenção da escolha local. Conferir que o interlocutor não recebe a alteração local.
+3. Repetir com uma conversa trancada e uma bloqueada. Confirmar que as prévias protegidas continuam ocultas. Verificar a listagem do arquivo apenas com autorização. Testar a remoção do nome e da conversa em separado.
+
+Os [testes do nome local](HistoryTests/ContactAliasTests.swift) cobrem o contrato, a pesquisa, a validação de Unicode, alterações concorrentes e a privacidade da lista. Os [testes do campo](HistoryTests/ContactAliasFieldTests.swift) verificam a apresentação em ecrãs compactos e com texto grande.
+
 ## Fotografia do contacto
 
 ### Publicar a fotografia do perfil

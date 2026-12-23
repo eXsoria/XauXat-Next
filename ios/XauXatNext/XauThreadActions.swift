@@ -266,7 +266,7 @@ private struct XauThreadMore: View {
 
     var body: some View {
         if scene == .active, !chat.isArchived, chat.stage == .ready, let snapshot = chat.snapshot, snapshot.phase.hasHistory {
-            menu(snapshot.name, image: snapshot.photo?.thumbnail)
+            menu(snapshot.contactName, image: snapshot.photo?.thumbnail)
                 .xauArchiveCover(chat: chat, target: $archiveTarget)
                 .xauLockCover(chat: chat, request: $lockRequest)
                 .modifier(DeleteChatCover(chat: chat, prompt: $removal))
