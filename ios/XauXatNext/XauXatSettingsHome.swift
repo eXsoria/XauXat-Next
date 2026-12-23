@@ -75,8 +75,9 @@ struct XauXatSettingsHome: View {
     @ViewBuilder private var application: some View {
         XauXatSectionTitle("APLICAÇÃO", palette: palette).padding(.top, 26)
         XauXatSettingsCard(palette: palette) {
-            NavigationLink { XauSettingsIdentities(name: name, photo: account.publication?.photo) } label: {
-                XauXatSettingsRow(palette: palette, symbol: "person.2", title: "Identidades", value: "1")
+            NavigationLink { XauSettingsIdentities() } label: {
+                XauXatSettingsRow(palette: palette, symbol: "person.2", title: "Identidades",
+                                  value: plus.isAuthorized(for: .multipleIdentities) ? "\(account.identityCount)" : "Existentes")
             }
             .accessibilityIdentifier("account.identities")
             NavigationLink { XauSettingsPrivacy(name: name, photo: account.publication?.photo) } label: {

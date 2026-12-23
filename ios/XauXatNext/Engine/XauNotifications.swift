@@ -131,7 +131,7 @@ final class XauNotifications: ObservableObject {
     }
 
     func activate(profile: XauProfile, directory: XauConversations) {
-        guard !profile.isAlternate, let id = profile.slotID, let access = directory.access, access.notifications != nil,
+        guard profile.allowsExternalInbox, let id = profile.slotID, let access = directory.access, access.notifications != nil,
               directory.groups.owner == id, profile.isApproved(access) else { lock(); return }
         if owner != id || profile !== self.profile || directory !== self.directory {
             lock()
@@ -227,7 +227,9 @@ final class XauNotifications: ObservableObject {
                     if choice != .instant { inbox = XauPushInbox() }
                     clearDevice()
                     denied = false
-                    if choice == .off { UIApplication.shared.unregisterForRemoteNotifications() }
+                    if choice == .off && !profile.otherIdentitiesUsePush {
+                        UIApplication.shared.unregisterForRemoteNotifications()
+                    }
                 }
                 repeat {
                     refresh = false

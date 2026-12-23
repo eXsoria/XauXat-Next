@@ -17,11 +17,13 @@ struct XauXatNextApp: App {
                 if let name = profile.name {
                     XauXatHomeView(name: name, profile: profile, directory: directory, shares: directory.shares,
                                    invitations: $invitations, theme: $theme)
+                        .id(profile.identityGeneration)
                 } else {
                     XauXatWelcomeView(profile: profile, access: directory.access)
                 }
             }
             .preferredColorScheme(theme.scheme)
+            .onChange(of: profile.identityGeneration) { _ in invitations = InvitationInbox() }
             .onOpenURL { url in
                 invitations.receive(url.absoluteString, owner: profile.slotID)
             }
