@@ -15,11 +15,14 @@ class ProbeActivity : Activity() {
     // One executor for the process, including any activity recreations.
     private companion object {
         val worker = Executors.newSingleThreadExecutor()
+        // Main thread only. Keep an opaque token, never the stopped Activity.
+        // A new process must prove a cold start, never a successful resume.
+        var closedBy: Any? = null
     }
+    private val instance = Any()
     private val main = Handler(Looper.getMainLooper())
     private lateinit var button: Button
     private var active: Long? = null
-    private var paused = false
     private var generation = 0
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -78,7 +81,13 @@ class ProbeActivity : Activity() {
                 button.setOnClickListener(null)
                 if (run == generation) {
                     active = id
-                    report(if (paused) "resumed" else "ready")
+                    val previous = closedBy
+                    closedBy = null
+                    report(when {
+                        previous == null -> "ready"
+                        previous === instance -> "resumed"
+                        else -> "recreated"
+                    })
                 } else {
                     worker.execute { closeAndCheck(id) }
                 }
@@ -94,7 +103,7 @@ class ProbeActivity : Activity() {
             worker.execute {
                 closeAndCheck(id)
                 main.post {
-                    paused = true
+                    closedBy = instance
                     report("paused")
                 }
             }

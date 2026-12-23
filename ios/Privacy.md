@@ -4,6 +4,7 @@ O [manifesto da aplicação](XauXatNext/PrivacyInfo.xcprivacy) declara os motivo
 
 | API e motivo | Utilização local |
 | --- | --- |
+| Preferências da app · `CA92.1` | [XauXatHomeView](XauXatNext/XauXatHomeView.swift) conserva o tema visual e [XauTimedOptions](XauXatNext/XauTimedOptions.swift) conserva a última duração personalizada em segundos. Ambos usam o armazenamento local da aplicação. Esta preferência de duração não guarda texto, contacto, prazo de expiração nem identificadores de mensagens. |
 | `lstat` · `C617.1` | [DirectIdentity](XauXatNext/Engine/DirectIdentity.swift) distingue uma pasta ausente de um erro de acesso. [PairedEngine](XauXatNext/Engine/PairedEngine.swift) verifica se o ficheiro atual é regular antes de escolher entre criar e reabrir. [HistoryKeychain](XauXatNext/Engine/HistoryKeychain.swift) delimita estas operações à pasta Application Support da app. |
 | `systemUptime` e tempo desde o arranque · `35F9.1` | [TorControl](XauXatNext/Engine/TorControl.swift) limita a espera pelas respostas no canal de controlo local. [ProfilePIN](XauXatNext/Engine/ProfilePIN.swift) usa `clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW)` para contar o intervalo de bloqueio. Os valores ficam no dispositivo. |
 
@@ -11,7 +12,7 @@ A [extensão de partilha](Share/ShareViewController.swift) não consulta o conte
 
 ## Tentativas de PIN da aplicação
 
-[P09 · #27](https://github.com/eXsoria/XauXat-Next/issues/27). A aplicação e o [arquivo de conversas diretas](Archive.md) partilham as três tentativas. O terceiro erro inicia uma espera de uma hora. O PIN correto à terceira tentativa abre o perfil e repõe o contador. O bloqueio preserva os dados. A opção de eliminação automática continua indisponível.
+[P09 · #27](https://github.com/eXsoria/XauXat-Next/issues/27). A aplicação, o [arquivo de conversas diretas](Archive.md) e as [conversas trancadas](ConversationLock.md) com o PIN da aplicação partilham as três tentativas. Uma conversa com PIN próprio tem um contador independente. O terceiro erro inicia uma espera de uma hora. O PIN correto à terceira tentativa abre o perfil e repõe o contador. O bloqueio preserva os dados. A opção de eliminação automática continua indisponível.
 
 O [perfil](XauXatNext/XauProfile.swift) reserva cada tentativa no Keychain antes de verificar o PIN. Se a gravação falhar, a verificação não avança. Uma interrupção antes de confirmar o sucesso pode consumir uma tentativa. As falhas e o prazo sobrevivem à reabertura. A chave do item, o sal e o conteúdo cifrado mantêm-se. Nas instalações anteriores, a primeira consulta respeita as falhas já registadas e uma espera ainda em curso. Um período já vencido devolve as três tentativas. Atualizações de aprovação ou do arquivo voltam a ler o perfil e recusam substituir uma falha posterior.
 

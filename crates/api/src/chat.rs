@@ -1,4 +1,5 @@
-//! Direct, non-expiring SimpleX text at the chat layer.
+//! Direct SimpleX text. Only the durable contact path can preserve a
+//! timed message's deadline along with the encrypted row.
 //! The caller must authenticate the session and decrypt before decoding.
 //! Never send the JSON itself to the relay.
 use crate::delivery::{self, Attempt, Checkpoint, Ledger, MessageId, State};
@@ -13,7 +14,7 @@ pub(crate) mod profile;
 pub(crate) mod reaction;
 mod reply;
 pub mod xftp;
-pub use profile::ContactPhoto;
+pub use profile::{ContactPhoto, TimedPreference};
 pub use reaction::Reaction;
 pub(crate) use reply::{QuotedText, reply_body};
 
@@ -89,6 +90,17 @@ pub struct DirectText {
     id: MessageId,
     text: String,
     pub(crate) quote: Option<QuotedText>,
+    ttl: Option<u32>,
+}
+
+pub(crate) fn valid_ttl(seconds: u32) -> bool {
+    (1..=i32::MAX as u32).contains(&seconds)
+}
+
+// Only an absent field means ordinary text. Reject null and non-integers.
+// Classify integer durations after validating the entire chat event.
+fn wire_ttl<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<i128>, D::Error> {
+    i128::deserialize(d).map(Some)
 }
 
 #[derive(Serialize, Deserialize)]
@@ -106,6 +118,12 @@ struct Envelope<P> {
 #[serde(deny_unknown_fields)]
 struct Params<C> {
     content: C,
+    #[serde(
+        default,
+        deserialize_with = "wire_ttl",
+        skip_serializing_if = "Option::is_none"
+    )]
+    ttl: Option<i128>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -114,9 +132,16 @@ struct EditParams<C> {
     #[serde(rename = "msgId")]
     target: String,
     content: C,
+    #[serde(
+        default,
+        deserialize_with = "wire_ttl",
+        skip_serializing_if = "Option::is_none"
+    )]
+    ttl: Option<i128>,
 }
 
 pub(crate) enum TextEvent {
+    UnsupportedDuration(MessageId),
     New(DirectText),
     Edit {
         event: MessageId,
@@ -184,7 +209,17 @@ fn decode_id(id: &str) -> Result<MessageId, TextError> {
     Ok(MessageId(local))
 }
 
-fn encode_id(id: MessageId) -> Result<String, TextError> {
+pub(crate) fn fresh_id() -> Result<MessageId, TextError> {
+    let mut random = [0; 12];
+    getrandom::fill(&mut random).map_err(|_| TextError::RandomUnavailable)?;
+    let mut local = [0; 16];
+    STANDARD
+        .encode_slice(random, &mut local)
+        .map_err(|_| TextError::Invalid)?;
+    Ok(MessageId(local))
+}
+
+pub(crate) fn encode_id(id: MessageId) -> Result<String, TextError> {
     let bytes = if id.0.starts_with(&SHORT) {
         &id.0[4..]
     } else {
@@ -207,6 +242,7 @@ fn validate(text: &str) -> Result<(), TextError> {
 
 pub(crate) enum Control {
     Other,
+    GroupInvitation,
     Delete {
         event: MessageId,
         target: MessageId,
@@ -214,8 +250,10 @@ pub(crate) enum Control {
     Reaction(Reaction),
     Profile {
         event: MessageId,
+        name: String,
         image: Option<ContactPhoto>,
         allow_reactions: bool,
+        timed: TimedPreference,
     },
 }
 
@@ -242,7 +280,8 @@ pub(crate) fn delete_body(target: MessageId) -> Result<Vec<u8>, TextError> {
     .map_err(|_| TextError::Invalid)
 }
 
-// Controls advance the agent chain without a delivery receipt or text row.
+// Most controls need neither a receipt nor a text row. Group invitations
+// have their own validated receiver and delivery receipts.
 pub(crate) fn control(bytes: &[u8]) -> Option<Control> {
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
@@ -258,15 +297,32 @@ pub(crate) fn control(bytes: &[u8]) -> Option<Control> {
         return None;
     }
     let env = match object::<Envelope<Box<RawValue>>>(bytes) {
+        Ok(env) if env.event == "x.grp.inv" => return Some(Control::GroupInvitation),
         Ok(env) => env,
-        Err(_) => return reaction::extended_envelope(bytes),
+        Err(_) => {
+            // x.grp.inv can omit msgId. Recognise its tag even if the
+            // envelope cannot be read. Admission validates the entire
+            // original body before retaining it or generating a receipt.
+            #[derive(Deserialize)]
+            struct Tag {
+                event: String,
+            }
+            return match object::<Tag>(bytes).ok()?.event.as_str() {
+                "x.grp.inv" => Some(Control::GroupInvitation),
+                _ => reaction::extended_envelope(bytes),
+            };
+        }
     };
-    version(env.v.as_deref().unwrap_or("1")).ok()?;
+    if version(env.v.as_deref().unwrap_or("1")).is_err() {
+        return (env.event == "x.info").then_some(Control::Other);
+    }
     let event = match decode_id(&env.id) {
         Ok(id) => id,
         // A shared id may use a representation outside our two supported
         // formats. Consume the authenticated control without marking a row.
-        Err(_) if env.event == "x.msg.del" => return Some(Control::Other),
+        Err(_) if matches!(env.event.as_str(), "x.msg.del" | "x.info") => {
+            return Some(Control::Other);
+        }
         Err(_) => return None,
     };
     let params = env.params.get().as_bytes();
@@ -289,15 +345,24 @@ pub(crate) fn control(bytes: &[u8]) -> Option<Control> {
             return Some(Control::Delete { event, target });
         }
         "x.info" => {
-            let info = object::<Info>(params).ok()?;
-            let p = profile::PeerProfile::read(&info.profile).ok()?;
-            return (!p.name.trim().is_empty() && p.name.len() <= 128).then_some(
-                Control::Profile {
-                    event,
-                    image: p.image,
-                    allow_reactions: p.allow_reactions,
-                },
-            );
+            // Only a full profile from this direct peer is authoritative.
+            // A malformed profile or group-scoped params still consume the
+            // authenticated control, so the next valid text can arrive.
+            let Ok(p) =
+                object::<Info>(params).and_then(|info| profile::PeerProfile::read(&info.profile))
+            else {
+                return Some(Control::Other);
+            };
+            if !profile::valid_direct_update(&p.name) {
+                return Some(Control::Other);
+            }
+            return Some(Control::Profile {
+                event,
+                name: p.name,
+                image: p.image,
+                allow_reactions: p.allow_reactions,
+                timed: p.timed,
+            });
         }
         _ => false,
     };
@@ -312,8 +377,10 @@ pub(crate) fn control(bytes: &[u8]) -> Option<Control> {
 struct ReplyParams {
     content: Box<RawValue>,
     quote: Box<RawValue>,
+    #[serde(default, deserialize_with = "wire_ttl")]
+    ttl: Option<i128>,
 }
-fn reply_content(params: &[u8]) -> Result<(Box<RawValue>, QuotedText), TextError> {
+fn reply_content(raw: &RawValue) -> Result<QuotedText, TextError> {
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
     struct Quote {
@@ -330,32 +397,18 @@ fn reply_content(params: &[u8]) -> Result<(Box<RawValue>, QuotedText), TextError
         at: String,
         sent: bool,
     }
-    let reply: ReplyParams = object(params)?;
-    let quote: Quote = object(reply.quote.get().as_bytes())?;
+    let quote: Quote = object(raw.get().as_bytes())?;
     let reference: Ref = object(quote.reference.get().as_bytes())?;
     let content: Content = object(quote.content.get().as_bytes())?;
     let id = decode_id(&reference.id)?;
     if reference.at.is_empty() || content.kind != "text" {
         return Err(TextError::Unsupported);
     }
-    Ok((
-        reply.content,
-        QuotedText {
-            id,
-            outgoing: !reference.sent,
-            text: content.text,
-        },
-    ))
-}
-
-fn fresh_id() -> Result<MessageId, TextError> {
-    let mut random = [0; 12];
-    getrandom::fill(&mut random).map_err(|_| TextError::RandomUnavailable)?;
-    let mut local = [0; 16];
-    STANDARD
-        .encode_slice(random, &mut local)
-        .map_err(|_| TextError::Invalid)?;
-    Ok(MessageId(local))
+    Ok(QuotedText {
+        id,
+        outgoing: !reference.sent,
+        text: content.text,
+    })
 }
 
 impl DirectText {
@@ -365,6 +418,15 @@ impl DirectText {
         Self::restore(fresh_id()?, text)
     }
 
+    pub(crate) fn timed(text: &str, ttl: u32) -> Result<Self, TextError> {
+        if !valid_ttl(ttl) {
+            return Err(TextError::Invalid);
+        }
+        let mut msg = Self::compose(text)?;
+        msg.ttl = Some(ttl);
+        Ok(msg)
+    }
+
     /// Reconstruct the same uncompressed chat body from a committed outgoing row.
     pub fn restore(id: MessageId, text: &str) -> Result<Self, TextError> {
         validate(text)?;
@@ -372,6 +434,7 @@ impl DirectText {
             id,
             text: text.to_owned(),
             quote: None,
+            ttl: None,
         };
         message.encode()?;
         Ok(message)
@@ -383,6 +446,9 @@ impl DirectText {
     pub fn text(&self) -> &str {
         &self.text
     }
+    pub fn ttl(&self) -> Option<u32> {
+        self.ttl
+    }
 
     pub fn encode(&self) -> Result<Vec<u8>, TextError> {
         let msg = Envelope {
@@ -391,6 +457,7 @@ impl DirectText {
             id: encode_id(self.id)?,
             event: "x.msg.new".to_owned(),
             params: Params {
+                ttl: self.ttl.map(i128::from),
                 content: Content {
                     kind: "text".to_owned(),
                     text: self.text.clone(),
@@ -417,6 +484,7 @@ impl DirectText {
             event: "x.msg.update".to_owned(),
             params: EditParams {
                 target: encode_id(target)?,
+                ttl: None,
                 content: Content {
                     kind: "text".to_owned(),
                     text: event.text,
@@ -431,10 +499,21 @@ impl DirectText {
     }
 
     pub fn decode_authenticated(bytes: &[u8]) -> Result<Self, TextError> {
+        // Standalone ledgers have no read/expiry lifecycle.
+        let message = Self::decode_new(bytes)?;
+        if message.ttl.is_some() {
+            return Err(TextError::Unsupported);
+        }
+        Ok(message)
+    }
+
+    pub(crate) fn decode_new(bytes: &[u8]) -> Result<Self, TextError> {
         let json = crate::compressed::Body::Message.decode(bytes)?;
         match TextEvent::from_json(&json)? {
             TextEvent::New(message) => Ok(message),
-            TextEvent::Edit { .. } => Err(TextError::Unsupported),
+            TextEvent::Edit { .. } | TextEvent::UnsupportedDuration(_) => {
+                Err(TextError::Unsupported)
+            }
         }
     }
 }
@@ -448,12 +527,12 @@ impl TextEvent {
         version(env.v.as_deref().unwrap_or("1"))?;
         let event = decode_id(&env.id)?;
         let raw = env.params.get().as_bytes();
-        let (target, body, quote) = match env.event.as_str() {
+        let (target, body, quote, ttl) = match env.event.as_str() {
             "x.msg.new" => match object::<Params<Box<RawValue>>>(raw) {
-                Ok(p) => (None, p.content, None),
+                Ok(p) => (None, p.content, None, p.ttl),
                 Err(_) => {
-                    let (body, quote) = reply_content(raw)?;
-                    (None, body, Some(quote))
+                    let p: ReplyParams = object(raw)?;
+                    (None, p.content, Some(reply_content(&p.quote)?), p.ttl)
                 }
             },
             "x.msg.update" => {
@@ -462,7 +541,7 @@ impl TextEvent {
                 if target == event {
                     return Err(TextError::Invalid);
                 }
-                (Some(target), p.content, None)
+                (Some(target), p.content, None, p.ttl)
             }
             _ => return Err(TextError::Unsupported),
         };
@@ -471,11 +550,21 @@ impl TextEvent {
             return Err(TextError::Unsupported);
         }
         validate(&content.text)?;
+        // Build 370 can send ttl=0. Only a structurally valid new message
+        // or edit may consume a sequence number without delivering a body.
+        let ttl = match ttl {
+            None => None,
+            Some(n) => match u32::try_from(n) {
+                Ok(seconds) if valid_ttl(seconds) => Some(seconds),
+                _ => return Ok(Self::UnsupportedDuration(event)),
+            },
+        };
         Ok(match target {
             None => Self::New(DirectText {
                 id: event,
                 text: content.text,
                 quote,
+                ttl,
             }),
             Some(id) => Self::Edit {
                 event,
@@ -483,6 +572,7 @@ impl TextEvent {
                     id,
                     text: content.text,
                     quote: None,
+                    ttl,
                 },
             },
         })

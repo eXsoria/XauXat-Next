@@ -1,7 +1,18 @@
 name: Next com Tor e SMP em loopback
 on:
   pull_request:
-    paths: ['lab/interop/next_onion.py', 'lab/interop/onion_reference.py', 'lab/interop/test_onion_reference.py', 'lab/interop/next_smp.py', 'lab/interop/next_smp.sh', '.github/workflows/next-onion.yml']
+    paths:
+      - 'lab/interop/next_onion.py'
+      - 'lab/interop/test_next_onion.py'
+      - 'lab/interop/onion_reference.py'
+      - 'lab/interop/test_onion_reference.py'
+      - 'lab/interop/next_smp.py'
+      - 'lab/interop/next_smp.sh'
+      - 'crates/api/examples/group_onion/**'
+      - 'crates/api/src/chat/group/durable/peers*'
+      - 'crates/api/src/chat/group/durable/peers/**'
+      - 'crates/transport/src/driver.rs'
+      - '.github/workflows/next-onion.yml'
   workflow_dispatch:
 permissions:
   contents: read
@@ -34,7 +45,7 @@ jobs:
 
   next-onion:
     runs-on: ubuntu-24.04
-    timeout-minutes: 18
+    timeout-minutes: 24
     env:
       OPENSSL_NO_VENDOR: "1"
     steps:
@@ -46,6 +57,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends libnuma1 libssl-dev libevent-2.1-7t64 libseccomp2
           rustup toolchain install 1.100.1 --profile minimal
           cargo +1.100.1 fetch --locked
-          cargo +1.100.1 build --locked --offline -p xauxat-api --features direct
-      - name: Convite e mensagens em dois serviços onion descartáveis
-        run: bash lab/interop/next_smp.sh target/debug/libxauxat_api.so --onion
+          cargo +1.100.1 build --locked --offline -p xauxat-api --features direct --lib --example group_onion
+          python3 -B lab/interop/test_next_onion.py
+      - name: Conversa direta e grupo de três membros em dois serviços onion descartáveis
+        run: bash lab/interop/next_smp.sh target/debug/libxauxat_api.so --onion target/debug/examples/group_onion

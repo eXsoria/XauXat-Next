@@ -26,6 +26,16 @@ pub struct Sender {
     shared: Secret,
 }
 impl Sender {
+    /// Check the authenticated destination stored with these signing keys.
+    /// The caller still verifies the current operator's onion and port.
+    pub fn matches_queue(&self, queue: &Queue) -> bool {
+        queue.client_version == 4
+            && queue.sender_can_secure
+            && self.fingerprint == queue.router.fingerprint
+            && self.sender == queue.sender_id
+            && self.recipient == queue.recipient_spki
+    }
+
     pub fn new(queue: &Queue) -> Result<Self> {
         let sign = PKey::generate_ed25519().map_err(|_| Error::Authentication)?;
         Self::with_sign(queue, sign)

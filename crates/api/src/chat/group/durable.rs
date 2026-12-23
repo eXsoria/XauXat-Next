@@ -1,12 +1,15 @@
 //! Single-writer checkpoint for one verified group membership. The transport
 //! authenticates and orders every input. Only a successful receive permits ACK.
+pub mod admission;
 mod changes;
 mod format;
+mod outbox;
+mod peers;
 mod storage;
 
 use super::{
-    Change, Denied, Error, EventId, Group, MAX_SEEN, MemberId, Received, Role, Session, Source,
-    wire,
+    Change, Denied, Error, EventId, Group, MAX_SEEN, MemberId, Profile, Profiles, Received, Role,
+    Session, Source, profiles, wire,
 };
 use crate::{
     chat::{MAX_BODY, TextEvent, decode_id},
@@ -15,6 +18,14 @@ use crate::{
 };
 pub use changes::{Deletion, Effect};
 use changes::{Record, Request};
+use outbox::Outbox;
+use outbox::publication::Publication;
+pub use outbox::publication::{MemberProfileUpdate, Submitted};
+pub use outbox::{Delivery, Dispatch, HandoffResult};
+use peers::Peers;
+#[cfg(feature = "direct")]
+pub use peers::network;
+pub use peers::{LocalQueue, MemberPacket, MemberPhase, PacketResult};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 use storage::Scratch;
@@ -25,7 +36,13 @@ use zeroize::Zeroizing;
 // The roster and replay markers have independent room even at a full ledger.
 const VERSION_BYTES: usize = 256 * 1024;
 const MAX_VERSIONS: usize = 16;
-pub(crate) const STATE_BYTES: usize = 1024 * 1024 + VERSION_BYTES + 64 * 1024;
+// Separate budgets for local visible text, immutable outgoing bodies and
+// their delivery metadata. No traffic in one direction evicts the other.
+const CORE_BYTES: usize =
+    8 * 1024 * 1024 + VERSION_BYTES + 64 * 1024 + peers::MAX_RECORDS * peers::CLOSED_BYTES;
+// Space for every roster name, a bounded member image pool and one group
+// image. The extra byte records the routing mode in profiled files.
+pub(crate) const STATE_BYTES: usize = CORE_BYTES + 1 + format::PROFILE_BYTES;
 const MAX_ACTIONS: usize = 8;
 type Secret = Zeroizing<Vec<u8>>;
 
@@ -39,6 +56,16 @@ pub enum Failure {
     Full,
     Busy,
     Stale,
+    NoRecipients,
+    /// The membership was not enrolled for ordinary, named group updates.
+    ProfileDisabled,
+    /// This queue has a pending, declined or already accepted invitation.
+    InvitationRecorded,
+    InvitationDeclined,
+    RequiresSession,
+    RequiresTransport,
+    RequiresRecovery,
+    RejectedPacket,
     MissingBrokerTime,
     Event(Error),
 }
@@ -74,6 +101,8 @@ pub struct Row {
     pub id: MessageId,
     pub text: String,
     pub broker_ms: Option<u64>,
+    /// Local clock at composition. Never substitute this for broker time.
+    pub created_ms: Option<u64>,
     pub edited: bool,
     pub previous: Vec<String>,
     pub previous_truncated: bool,
@@ -116,7 +145,7 @@ impl Deferred {
             decode_id(env.id.as_deref().ok_or(Failure::Invalid)?).map_err(|_| Failure::Invalid)?;
         let (action, request) = match env.event.as_str() {
             "x.msg.update" => {
-                let Ok(TextEvent::Edit { replacement, .. }) = TextEvent::from_json(&json) else {
+                let Ok(TextEvent::Edit { replacement, .. }) = wire::text(&env, &json) else {
                     return Err(Failure::Invalid);
                 };
                 (
@@ -201,7 +230,10 @@ impl PendingRole {
 
 struct State {
     session: Session,
-    incoming: Vec<Record>,
+    rows: Vec<Record>,
+    outbox: Outbox,
+    publication: Option<Publication>,
+    peers: Peers,
     terminal: BTreeSet<[u8; 32]>,
     deferred: Vec<Deferred>,
     pending_role: Option<PendingRole>,
@@ -211,7 +243,10 @@ impl State {
     fn new(roster: Group) -> Self {
         Self {
             session: Session::new(roster),
-            incoming: Vec::new(),
+            rows: Vec::new(),
+            outbox: Outbox::default(),
+            publication: None,
+            peers: Peers::default(),
             terminal: BTreeSet::new(),
             deferred: Vec::new(),
             pending_role: None,
@@ -250,13 +285,9 @@ impl State {
                 if !ledger.receive_text(row_key(author, id), text)? {
                     return Err(Failure::Invalid);
                 }
-                self.incoming.push(Record::new(author, id, broker_ms));
+                self.rows.push(Record::new(author, id, broker_ms));
                 if self.apply_waiting(ledger, (author, id))? {
-                    if self
-                        .incoming
-                        .last()
-                        .is_some_and(|row| row.deletion.is_some())
-                    {
+                    if self.rows.last().is_some_and(|row| row.deletion.is_some()) {
                         received = Received::Hidden(item.clone());
                     } else {
                         *text = changes::body(ledger, (author, id))?.to_string();
@@ -308,18 +339,31 @@ impl State {
         }) {
             self.pending_role = None;
         }
+        let changed = match &received {
+            Received::Change(Change::SetRole { id, .. }) => Some(*id),
+            _ => None,
+        };
+        self.outbox.reconcile(&self.session.roster, changed);
         Ok(history_effect.map_or(Committed::Accepted(received), Committed::History))
     }
 }
 
 impl Thread {
+    /// One group only. Missing metadata stays absent after a legacy reopen.
+    pub fn profiles(&mut self) -> Result<Profiles> {
+        self.read(|s, _| Ok(s.session.profiles))
+    }
+
     pub fn roster(&mut self) -> Result<Group> {
         self.read(|s, _| Ok(s.session.roster))
     }
 
     /// The caller must have verified this peer's connection in this group.
     pub fn connected_peer(&mut self, peer: MemberId) -> Result<()> {
-        self.write(|s, _| Ok(s.session.connected_peer(peer)?))
+        self.write(|s, _| {
+            s.peers.unbound(peer)?;
+            Ok(s.session.connected_peer(peer)?)
+        })
     }
 
     /// The body and original sender must both have been authenticated by the
@@ -331,7 +375,10 @@ impl Thread {
         bytes: &[u8],
         directory: &[KnownRouter<'_>],
     ) -> Result<Committed> {
-        self.write(|s, ledger| s.receive(ledger, source, bytes, directory, None))
+        self.write(|s, ledger| {
+            s.peers.check_route(source)?;
+            s.receive(ledger, source, bytes, directory, None)
+        })
     }
 
     /// Use the original verified broker timestamp in milliseconds since Unix
@@ -343,7 +390,10 @@ impl Thread {
         directory: &[KnownRouter<'_>],
         broker_ms: u64,
     ) -> Result<Committed> {
-        self.write(|s, ledger| s.receive(ledger, source, bytes, directory, Some(broker_ms)))
+        self.write(|s, ledger| {
+            s.peers.check_route(source)?;
+            s.receive(ledger, source, bytes, directory, Some(broker_ms))
+        })
     }
 
     /// Persist one intent and its original inner event. The previous role
@@ -359,6 +409,7 @@ impl Thread {
                 .check_local_role(id, role)
                 .map_err(Error::Denied)?;
             let bytes = wire::role_change(id, role)?;
+            s.outbox.check_role_capacity(&s.session.roster, &bytes)?;
             s.pending_role = Some(PendingRole {
                 body: bytes.clone(),
                 target: id,
@@ -375,21 +426,34 @@ impl Thread {
         self.read(|s, _| Ok(s.pending_role.map(|p| p.body)))
     }
 
-    /// Only after every required queue has durably staged this exact body.
-    /// Recheck authority before committing the role and clearing the intent
-    /// in one replacement. No queue may publish an unstaged grant.
+    /// Release only the uncommitted intent. In particular, membership or
+    /// queue growth after set_role can leave too little room to stage it.
+    /// Never change a committed grant or cancel a replacement intent.
+    pub fn cancel_role(&mut self, original: &[u8]) -> Result<()> {
+        self.write(|s, _| {
+            if !matches!(&s.pending_role, Some(p) if p.body.as_slice() == original) {
+                return Err(Failure::Stale);
+            }
+            s.pending_role = None;
+            Ok(())
+        })
+    }
+
+    /// Recheck authority and stage the same event for all current recipients
+    /// in the replacement that commits the grant. Only next_for may dispatch.
     pub fn role_staged(&mut self, original: &[u8]) -> Result<()> {
         self.write(|s, _| {
             let pending = s
                 .pending_role
-                .as_ref()
+                .take()
                 .filter(|p| p.body.as_slice() == original && p.current(&s.session.roster))
                 .ok_or(Failure::Stale)?;
             s.session.local_change(Change::SetRole {
                 id: pending.target,
                 role: pending.assigned,
             })?;
-            s.pending_role = None;
+            s.outbox.reconcile(&s.session.roster, Some(pending.target));
+            s.outbox.stage_role(&s.session.roster, pending)?;
             Ok(())
         })
     }

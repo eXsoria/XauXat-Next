@@ -39,8 +39,47 @@ private struct ComposerSample: View {
     }
 }
 
+private struct TimedBubbleSample: View {
+    let row: XauHistory.Message
+    let timer: ConversationTimed
+    @Namespace private var viewport
+
+    var body: some View {
+        XauTimedMessage(row: row, timer: timer, viewport: viewport, height: 640)
+            .padding(.horizontal, 16)
+            .coordinateSpace(name: viewport)
+    }
+}
+
 final class ConversationComposerTests: XCTestCase {
     private let paragraphs = String(repeating: "Olá 👋\nLinha seguinte\n\n", count: 15)
+
+    @MainActor
+    func testTimedBubbleAndDurationPickerFitACompactConversation() async throws {
+        if #available(iOS 16, *) {
+            let size = CGSize(width: 320, height: 640)
+            let timer = try JSONDecoder().decode(ConversationTimed.self, from: Data(
+                #"{"ttl":121,"expires_at":1800000030}"#.utf8))
+            for category in [ContentSizeCategory.large, .accessibilityLarge] {
+                for state in [XauHistory.State.received, .delivered] {
+                    let row = XauHistory.Message(id: Data(repeating: 3, count: 16),
+                                                 text: ConversationTimed.placeholder, state: state,
+                                                 createdAt: Date(timeIntervalSince1970: 1_800_000_000), timed: timer)
+                    let sample = TimedBubbleSample(row: row, timer: timer)
+                        .environment(\.sizeCategory, category)
+                    let fit = UIHostingController(rootView: sample).sizeThatFits(in: size)
+                    XCTAssertGreaterThan(fit.height, 40)
+                    XCTAssertLessThanOrEqual(fit.height, size.height + 1)
+                    XCTAssertLessThanOrEqual(fit.width, size.width + 1)
+                }
+                let picker = XauTimedPicker(seconds: 121, enabled: true) { _ in XCTFail("Unexpected send") }
+                    .environment(\.sizeCategory, category)
+                let fit = UIHostingController(rootView: picker).sizeThatFits(in: size)
+                XCTAssertGreaterThan(fit.height, 40)
+                XCTAssertLessThanOrEqual(fit.width, size.width + 1)
+            }
+        }
+    }
 
     @MainActor
     func testSixReactionsAndPendingStatusFitCompactBubbles() async {

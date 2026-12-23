@@ -9,6 +9,10 @@ use zeroize::Zeroizing;
 const SEND_WINDOW: u64 = 24 * 3600;
 const RECEIVE_WINDOW: u64 = 78 * 3600;
 
+pub(super) fn delete_event(id: MessageId) -> [u8; 32] {
+    marker(b"x.msg.del/v1/", id, "")
+}
+
 pub(super) fn flag(outgoing: bool, id: MessageId) -> [u8; 32] {
     marker(
         if outgoing {
@@ -25,7 +29,7 @@ fn within(start: u64, end: u64, limit: u64) -> bool {
     start != 0 && end.checked_sub(start).is_some_and(|age| age < limit)
 }
 
-impl StateData {
+impl<P: super::HistoryPeer> StateData<P> {
     pub(super) fn marked(&self, outgoing: bool, id: MessageId) -> bool {
         self.seen.contains(&flag(outgoing, id))
     }
@@ -34,17 +38,27 @@ impl StateData {
         self.pending.iter().any(|p| p.kind == Pending::Delete(id))
     }
 
-    pub(super) fn marked_row(&self, m: delivery::TextMessage<'_>) -> Row {
+    pub(super) fn redacted_row(
+        &self,
+        m: delivery::TextMessage<'_>,
+        timed: Option<super::Timed>,
+    ) -> Row {
         let outgoing = m.state.is_some();
         Row {
             id: m.id,
             state: m.state,
-            marked_deleted: true,
+            marked_deleted: timed.is_none(),
             delete_pending: outgoing && self.delete_pending(m.id),
             // Never provide the old body, quote or edit history in the
             // ordinary snapshot, even to a caller unaware of marked items.
-            text: "Mensagem eliminada".to_owned(),
+            text: if timed.is_some() {
+                super::timed::PREVIEW
+            } else {
+                "Mensagem eliminada"
+            }
+            .to_owned(),
             created_at: self.created_at(m.id, outgoing),
+            timed,
             quote: None,
             reactions: vec![],
             can_react: false,
@@ -72,7 +86,9 @@ impl StateData {
             .map(|row| Zeroizing::new(row.text.to_owned()))
             .ok_or(Failure::Stale)
     }
+}
 
+impl StateData {
     pub(super) fn received_delete(
         &mut self,
         ledger: &Ledger<Scratch>,
@@ -80,14 +96,15 @@ impl StateData {
         target: MessageId,
         broker_time: u64,
     ) -> Result<()> {
-        let key = marker(b"x.msg.del/v1/", event, "");
-        if self.seen.contains(&key) {
+        let key = delete_event(event);
+        if self.groups.claimed(event) || self.seen.contains(&key) {
             return Ok(());
         }
         // Consume an unknown, expired or wrong-author request exactly
         // once. It must not be re-applied when the target appears later.
         self.seen.push(key);
         if event != target
+            && !self.cleared.received(event)
             && !ledger.incoming()?.contains(&event)
             && !self.marked(false, target)
             && self
@@ -109,6 +126,7 @@ impl Thread {
     pub fn retract(&mut self, id: MessageId, expected: &str) -> Result<()> {
         self.run(true, |s, ledger| {
             if s.marked(true, id)
+                || s.timers.get(true, id).is_some()
                 || s.edit_pending(id)
                 || s.reaction_pending(true, id)
                 || !s
@@ -143,8 +161,8 @@ impl Thread {
     /// Use only after the user deliberately opens a marked item. This
     /// reads the current text once and does not change the stored mark.
     pub fn reveal(&mut self, id: MessageId, outgoing: bool) -> Result<Zeroizing<String>> {
-        self.run(false, |s, ledger| {
-            let text = s.marked_body(ledger, outgoing, id)?;
+        self.transaction(false, |s, ledger| {
+            let text = s.local()?.body(ledger, outgoing, id)?;
             if replies::protected(&text) {
                 return Err(Failure::Rejected);
             }

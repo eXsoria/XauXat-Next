@@ -16,3 +16,4 @@ xauxat-domain.workspace = true
 
 [features]
 smp-tls = ["dep:openssl", "zeroize/alloc"]
+onion-lab = []

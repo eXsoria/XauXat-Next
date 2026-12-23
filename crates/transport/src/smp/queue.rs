@@ -167,6 +167,56 @@ pub enum Update {
     StorageFailed,
 }
 
+/// Minimal material for a deferred DEL. No invitation key, shared
+/// transport secret, peer address or message data is retained here.
+pub struct Deletion {
+    fingerprint: [u8; 32],
+    recipient: [u8; 24],
+    sign: Key,
+}
+
+impl Deletion {
+    pub fn fingerprint(&self) -> [u8; 32] {
+        self.fingerprint
+    }
+
+    /// Sensitive local bytes. Only pass to authenticated, encrypted storage.
+    pub fn export(&self) -> Result<Zeroizing<Vec<u8>>> {
+        let mut out = Zeroizing::new(Vec::with_capacity(92));
+        out.extend(b"XQD1");
+        out.extend(self.fingerprint);
+        out.extend(self.recipient);
+        out.extend_from_slice(&private_bytes(&self.sign)?);
+        Ok(out)
+    }
+
+    pub fn restore(mut input: &[u8]) -> Result<Self> {
+        if take(&mut input, 4)? != b"XQD1" {
+            return Err(Error::Unsupported);
+        }
+        let fingerprint = take(&mut input, 32)?.try_into().unwrap();
+        let recipient = take(&mut input, 24)?.try_into().unwrap();
+        let sign = private(&mut input, Id::ED25519)?;
+        if !input.is_empty() {
+            return Err(Error::InvalidBlock);
+        }
+        Ok(Self {
+            fingerprint,
+            recipient,
+            sign,
+        })
+    }
+
+    pub fn request(self, session: &Session) -> Result<Request> {
+        if self.fingerprint != session.fingerprint {
+            return Err(Error::BindingMismatch);
+        }
+        session.request(random()?, &self.recipient, Command::Delete, |bytes| {
+            authorize(&self.sign, bytes)
+        })
+    }
+}
+
 pub struct Recipient {
     fingerprint: [u8; 32],
     recipient: [u8; 24],
@@ -182,6 +232,20 @@ pub struct Recipient {
     deferred: Option<(MessageId, Box<[u8]>)>,
 }
 impl Recipient {
+    /// Validate a local credential against its stored queue even after
+    /// the first confirmation. No new invitation or peer key is exposed.
+    pub fn matches_queue(&self, queue: &Queue) -> bool {
+        queue.client_version == 4
+            && queue.sender_can_secure
+            && self.fingerprint == queue.router.fingerprint
+            && self.sender == queue.sender_id
+            && public(&self.invitation).is_ok_and(|key| key == queue.recipient_spki)
+    }
+
+    pub fn peer_bound(&self) -> bool {
+        self.peer.is_some()
+    }
+
     /// Supply the onion endpoint from the trusted operator table.
     pub fn invitation(&self, onion: &str, port: u16) -> Result<Queue> {
         if !crate::socks::onion_shape(onion) || port == 0 || self.peer.is_some() {
@@ -251,6 +315,19 @@ impl Recipient {
             active: None,
             pending: None,
             deferred: None,
+        })
+    }
+
+    /// A DEL is sent on a dedicated connection using the stored recipient
+    /// credential. It cannot replace a live subscription or pending ACK.
+    pub fn into_deletion(self) -> Result<Deletion> {
+        if self.active.is_some() || self.pending.is_some() || self.deferred.is_some() {
+            return Err(Error::BindingMismatch);
+        }
+        Ok(Deletion {
+            fingerprint: self.fingerprint,
+            recipient: self.recipient,
+            sign: self.sign,
         })
     }
 

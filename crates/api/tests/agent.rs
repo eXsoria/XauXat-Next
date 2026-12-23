@@ -115,6 +115,11 @@ fn ordinary_direct_edit_is_not_new_text_and_rejects_ambiguous_fields() {
     };
     assert!(event != replacement.id());
     assert_eq!(replacement.text(), "Olá");
+    let timed = update.replace(r#""content":"#, r#""ttl":42,"content":"#);
+    let Content::Edit { replacement, .. } = decode(&timed).unwrap().content else {
+        panic!()
+    };
+    assert_eq!(replacement.ttl(), Some(42));
     for invalid in [
         update.replace("AAECAwQFBgcICQoL", "bad"),
         update.replace("AAECAwQFBgcICQoL", "QUFFQ0F3UUZCZ2NJQ1FvTA=="),
@@ -122,7 +127,10 @@ fn ordinary_direct_edit_is_not_new_text_and_rejects_ambiguous_fields() {
         update.replace("Olá", "  "),
         update.replace(r#""type":"text""#, r#""type":"image""#),
         update.replace(r#""content":"#, r#""msgId":"AAECAwQFBgcICQoL","content":"#),
-        update.replace(r#""content":"#, r#""ttl":42,"content":"#),
+        update.replace(r#""content":"#, r#""ttl":0,"content":"#),
+        update.replace(r#""content":"#, r#""ttl":42,"ttl":42,"content":"#),
+        update.replace(r#""content":"#, r#""ttl":null,"content":"#),
+        update.replace(r#""content":"#, r#""ttl":2147483648,"content":"#),
         update.replace(r#""content":"#, r#""live":true,"content":"#),
         update.replace(r#""content":"#, r#""asGroup":true,"content":"#),
         update.replace(r#"{"type":"text","text":"Olá"}"#, r#"["text","Olá"]"#),
@@ -150,13 +158,23 @@ fn authenticated_controls_do_not_become_messages_or_receipts() {
     ] {
         let content = decode(event, params).unwrap().content;
         match event {
-            "x.info" => assert!(matches!(content, Content::Profile { image: None, .. })),
+            "x.info" => assert!(matches!(content,
+                Content::Profile { name, image: None, .. } if name == "Porto")),
             "x.msg.react" => {
                 assert!(matches!(content, Content::Reaction(r) if r.add && r.emoji == Some("👍")))
             }
             _ => assert!(matches!(content, Content::Control)),
         }
-        assert!(decode(event, "{}").is_err());
+        if event == "x.info" {
+            // A malformed profile update consumes its authenticated place
+            // in the chain, with no identity change or receipt.
+            assert!(matches!(
+                decode(event, "{}").unwrap().content,
+                Content::Control
+            ));
+        } else {
+            assert!(decode(event, "{}").is_err());
+        }
     }
     assert!(decode("x.info.probe", r#"{"probe":"AA=="}"#).is_err());
     assert!(decode("x.msg.react", profile).is_err());

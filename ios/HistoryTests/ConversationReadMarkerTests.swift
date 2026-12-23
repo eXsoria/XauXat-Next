@@ -9,6 +9,27 @@ final class ConversationReadMarkerTests: XCTestCase {
         XauHistory.Message(id: Data(repeating: number, count: 16), text: "Olá", state: state)
     }
 
+    func testContactRetirementIsSerializedAfterPendingMarksAndScopedToOneAccount() async throws {
+        let next = DirectIdentity(environment: identity.environment, profile: identity.profile, conversation: UUID())
+        var first = await ConversationReadMarker.load(identity)
+        var second = await ConversationReadMarker.load(next)
+        defer {
+            SecItemDelete(first.query as CFDictionary)
+            SecItemDelete(second.query as CFDictionary)
+        }
+        let rows = [row(3)]
+        let tail = try XCTUnwrap(first.tail(in: rows))
+        let other = try XCTUnwrap(second.tail(in: rows))
+        XCTAssertTrue(first.mark(tail, in: rows))
+        XCTAssertTrue(second.mark(other, in: rows))
+        try await ConversationReadMarker.discardForDeletedContact(identity)
+        try await ConversationReadMarker.discardForDeletedContact(identity)
+        let removed = await ConversationReadMarker.load(identity)
+        let retained = await ConversationReadMarker.load(next)
+        XCTAssertEqual(removed.unread(in: rows), 1)
+        XCTAssertEqual(retained.unread(in: rows), 0)
+    }
+
     func testCountsOnlyIncomingAndPersistsAcrossImmediateReopen() async throws {
         var marker = await ConversationReadMarker.load(identity)
         defer { SecItemDelete(marker.query as CFDictionary) }
@@ -32,6 +53,25 @@ final class ConversationReadMarkerTests: XCTestCase {
         let restored = await ConversationReadMarker.load(identity)
         XCTAssertEqual(restored.unread(in: second), 0)
         XCTAssertEqual(restored.unread(in: [row(6), row(7)]), 2)
+    }
+
+    func testReadingOrdinaryRowsNeverOpensATimerOrAnchorsTheMarkerToIt() async throws {
+        var marker = await ConversationReadMarker.load(identity)
+        defer { SecItemDelete(marker.query as CFDictionary) }
+        var timed = row(2)
+        timed.timed = try JSONDecoder().decode(ConversationTimed.self, from: Data(
+            #"{"ttl":30,"expires_at":null}"#.utf8))
+        let rows = [row(1), timed, row(3)]
+        XCTAssertEqual(marker.unread(in: rows), 3)
+        XCTAssertNil(marker.tail(in: [timed]))
+        XCTAssertTrue(marker.mark(try XCTUnwrap(marker.tail(in: rows)), in: rows))
+        let reopened = await ConversationReadMarker.load(identity)
+        XCTAssertEqual(reopened.unread(in: rows), 1)
+        XCTAssertNil(reopened.tail(in: rows))
+        timed.timed = try JSONDecoder().decode(ConversationTimed.self, from: Data(
+            #"{"ttl":30,"expires_at":1800000030}"#.utf8))
+        XCTAssertEqual(reopened.unread(in: [row(1), timed, row(3)]), 0)
+        XCTAssertEqual(reopened.unread(in: [row(1), row(3)]), 0)
     }
 
     func testNeverConsumeUnseenRowsOrReuseAnOldSession() async throws {
