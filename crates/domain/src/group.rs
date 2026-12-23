@@ -1,7 +1,10 @@
 //! Authorization in an ordinary peer-to-peer group. A connection identifies
 //! one member of this group. Never look up an author by display name or by
 //! an ID from another group, and never trust a role carried by a message.
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+
+/// Includes former members. An identifier is never reused in a group.
+pub const MAX_MEMBERS: usize = 4096;
 
 /// Opaque to the UI. The session layer supplies authenticated member IDs.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -175,6 +178,57 @@ impl Group {
         self.members.get(&id).copied()
     }
 
+    pub fn local_id(&self) -> MemberId {
+        self.local
+    }
+
+    pub fn deleted(&self) -> bool {
+        self.deleted
+    }
+
+    pub fn members(&self) -> &BTreeMap<MemberId, Member> {
+        &self.members
+    }
+
+    /// Only for an authenticated checkpoint. Every member, even one who
+    /// left, has a path to the original host. Never infer old invitations
+    /// from current roles, which may have changed since admission.
+    pub fn restore(
+        local: MemberId,
+        members: BTreeMap<MemberId, Member>,
+        rules: Rules,
+        deleted: bool,
+    ) -> Option<Self> {
+        let me = members.get(&local)?;
+        let host = me.invited_by.unwrap_or(local);
+        let root = members.get(&host)?;
+        if members.len() > MAX_MEMBERS
+            || me.status == Status::Announced
+            || root.status == Status::Announced
+            || root.invited_by.is_some()
+        {
+            return None;
+        }
+        let mut rooted = BTreeSet::from([host]);
+        for &id in members.keys() {
+            let mut path = BTreeSet::new();
+            let mut next = id;
+            while !rooted.contains(&next) {
+                if !path.insert(next) {
+                    return None;
+                }
+                next = members.get(&next)?.invited_by?;
+            }
+            rooted.extend(path);
+        }
+        Some(Self {
+            local,
+            members,
+            rules,
+            deleted,
+        })
+    }
+
     fn current(&self, id: MemberId) -> Result<Member, Denied> {
         self.member(id)
             .filter(|m| matches!(m.status, Status::Announced | Status::Connected))
@@ -316,7 +370,7 @@ impl Group {
                 if self.members.contains_key(&id) {
                     return Err(Denied::AlreadyKnown);
                 }
-                if self.members.len() >= 4096 {
+                if self.members.len() >= MAX_MEMBERS {
                     return Err(Denied::Full);
                 }
                 self.members.insert(
