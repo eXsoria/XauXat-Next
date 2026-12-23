@@ -184,3 +184,50 @@ final class XauBackupDisk {
         return missing
     }
 }
+
+extension XauBackupDisk {
+    func retireHistory(_ history: HistoryScope) throws {
+        let parent = root.appendingPathComponent(Package.Area.paired.rawValue, isDirectory: true)
+        guard history.paired, try directory(parent, create: false) else { return }
+        try retire(parent.appendingPathComponent(history.account, isDirectory: true), depth: 2)
+    }
+
+    func retirePersonalFiles(owner: UUID, vaults: Set<String>) throws {
+        for folder in [Package.Area.photo.rawValue, Package.Area.expressions.rawValue, "XauNextShareKeys-v1"] {
+            let parent = root.appendingPathComponent(folder, isDirectory: true)
+            guard try directory(parent, create: false) else { continue }
+            try retire(parent.appendingPathComponent(owner.uuidString),
+                       depth: folder == Package.Area.expressions.rawValue ? 1 : 0)
+        }
+        let folder = root.appendingPathComponent(Package.Area.vault.rawValue, isDirectory: true)
+        guard !vaults.isEmpty, try directory(folder, create: false) else { return }
+        for name in try manager.contentsOfDirectory(atPath: folder.path) {
+            let parts = name.components(separatedBy: ".")
+            guard vaults.contains(parts[0]), parts.count == 1 ||
+                (parts.count == 2 && UUID(uuidString: parts[1]) != nil) else { continue }
+            try retire(folder.appendingPathComponent(name), depth: 0)
+        }
+    }
+
+    /// The named root is derived from a retired UUID or history key scope.
+    /// Reject links and special files. Never recursively remove a container.
+    private func retire(_ path: URL, depth: Int) throws {
+        guard let info = try attributes(path) else { return }
+        if info.st_mode & mode_t(S_IFMT) == mode_t(S_IFREG) {
+            guard Darwin.unlink(path.path) == 0 || errno == ENOENT else { throw XauBackupIssue.unavailable }
+            return
+        }
+        guard depth > 0 else { throw XauBackupIssue.unavailable }
+        let children = try manager.contentsOfDirectory(atPath: path.path)
+        if children.contains("writer.lock") {
+            let file = path.appendingPathComponent("writer.lock")
+            let fd = Darwin.open(file.path, O_RDONLY | O_SHLOCK | O_NOFOLLOW | O_NONBLOCK)
+            guard fd >= 0 else { throw XauBackupIssue.interrupted }
+            locks.append(FileHandle(fileDescriptor: fd, closeOnDealloc: true))
+        }
+        for name in children {
+            try retire(path.appendingPathComponent(name), depth: depth - 1)
+        }
+        guard Darwin.rmdir(path.path) == 0 || errno == ENOENT else { throw XauBackupIssue.unavailable }
+    }
+}
