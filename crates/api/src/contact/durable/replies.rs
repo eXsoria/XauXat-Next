@@ -94,15 +94,17 @@ impl References {
         }
     }
 
-    pub(super) fn received_attachment(&mut self, id: MessageId, broker_time: u64) {
+    pub(super) fn received_attachment(&mut self, id: MessageId, broker_time: u64, forwarded: bool) {
         self.arrival.insert(id.0, broker_time);
+        if forwarded {
+            self.forwarded.insert((false, id.0));
+        }
     }
 
     pub(super) fn forwarded(&self, outgoing: bool, id: MessageId) -> bool {
         self.forwarded.contains(&(outgoing, id.0))
     }
 
-    #[cfg(any(feature = "direct", test))]
     pub(super) fn sent_forward(&mut self, id: MessageId) {
         self.forwarded.insert((true, id.0));
     }
@@ -319,7 +321,7 @@ impl StateData {
         self.selected_row(ledger, target, outgoing, expected)
     }
 
-    fn selected_row<'a>(
+    pub(super) fn selected_row<'a>(
         &self,
         ledger: &'a super::Ledger<super::Scratch>,
         target: MessageId,
