@@ -4,15 +4,15 @@ use super::*;
 mod history;
 mod pending;
 
-struct Host {
-    owner: MemberId,
-    seed: u8,
-    session: classic_group::Member,
-    sent: Reference,
-    received: Reference,
+pub(super) struct Peer {
+    pub(super) id: MemberId,
+    pub(super) seed: u8,
+    pub(super) session: classic_group::Member,
+    pub(super) sent: Reference,
+    pub(super) received: Reference,
 }
 
-impl Host {
+impl Peer {
     fn join(dir: &Folder, seed: u8, size: u32, name: &str) -> (Self, Thread, Ticket) {
         let contacts = Folder::new();
         let host = classic_group::Offer::new().unwrap();
@@ -52,7 +52,7 @@ impl Host {
         let mut confirm = b"\0\x07C0".to_vec();
         confirm.extend(session.seal(Frame::Confirmation, answer).unwrap());
         let mut host = Self {
-            owner,
+            id: owner,
             seed: seed + 1,
             session,
             sent: contact::first(answer).unwrap(),
@@ -65,6 +65,10 @@ impl Host {
     }
 
     fn deliver(&self, group: &mut Thread, body: QueueBody) {
+        Self::receive_on(group, self.id, self.seed, body);
+    }
+
+    pub(super) fn receive_on(group: &mut Thread, id: MemberId, seed: u8, body: QueueBody) {
         let delivery = BrokerDelivery {
             id: [11; 24],
             seconds: 48,
@@ -72,19 +76,11 @@ impl Host {
             body,
         };
         group
-            .write(|s, ledger| {
-                s.deliver(
-                    ledger,
-                    self.owner,
-                    &bound(self.seed, self.seed + 40),
-                    delivery,
-                    &known(),
-                )
-            })
+            .write(|s, ledger| s.deliver(ledger, id, &bound(seed, seed + 40), delivery, &known()))
             .unwrap();
     }
 
-    fn event(&mut self, group: &mut Thread, tag: &str, params: Value) {
+    pub(super) fn event(&mut self, group: &mut Thread, tag: &str, params: Value) {
         let id = URL_SAFE.encode([self.sent.sequence() as u8; 12]);
         let body = json!({"v":"1-19","event":tag,"msgId":id,"params":params}).to_string();
         self.push(group, body.as_bytes());
@@ -98,8 +94,8 @@ impl Host {
         self.deliver(group, QueueBody::Message(bytes));
     }
 
-    fn next(&mut self, group: &mut Thread, tag: &str) -> Value {
-        let tx = transfer(group, self.owner);
+    pub(super) fn next(&mut self, group: &mut Thread, tag: &str) -> Value {
+        let tx = transfer(group, self.id);
         let plain = self
             .session
             .open(
@@ -125,8 +121,8 @@ fn info(seed: u8, name: &str) -> Value {
 #[test]
 fn classic_group_370_joins_introduced_peers_without_private_contacts() {
     let (left, right) = (Folder::new(), Folder::new());
-    let (mut owner_a, mut a, key_a) = Host::join(&left, 10, 1, "Alice");
-    let (mut owner_b, mut b, key_b) = Host::join(&right, 20, 2, "Bia");
+    let (mut owner_a, mut a, key_a) = Peer::join(&left, 10, 1, "Alice");
+    let (mut owner_b, mut b, key_b) = Peer::join(&right, 20, 2, "Bia");
     let alice = key_a.local_id();
     let bia = key_b.local_id();
     assert!(a.can_publish().unwrap() && !b.can_publish().unwrap());
@@ -175,7 +171,7 @@ fn classic_group_370_joins_introduced_peers_without_private_contacts() {
     a.provision(local(31), &known()).unwrap();
     let join = transfer(&mut a, bia);
     ok(&mut a, &join);
-    assert!(deliver(&mut b, owner_b.owner, &bound(21, 61), &join, 49).is_err());
+    assert!(deliver(&mut b, owner_b.id, &bound(21, 61), &join, 49).is_err());
     deliver(&mut b, alice, &bound(32, 72), &join, 49).unwrap();
     drop(b);
     let mut b = reopen(&right, key_b).unwrap();
@@ -203,7 +199,7 @@ fn classic_group_370_joins_introduced_peers_without_private_contacts() {
     ok(&mut a, &tx);
     // A real group post delivered to the wrong member queue cannot
     // change the host's session or attribute the message to the host.
-    assert!(deliver(&mut b, owner_b.owner, &bound(21, 61), &tx, 51).is_err());
+    assert!(deliver(&mut b, owner_b.id, &bound(21, 61), &tx, 51).is_err());
     deliver(&mut b, alice, &bound(32, 72), &tx, 51).unwrap();
     assert_eq!(
         owner_a.next(&mut a, "x.msg.new")["content"]["text"],
@@ -230,7 +226,7 @@ fn classic_group_370_joins_introduced_peers_without_private_contacts() {
     // The following member receives both introductions in a single
     // authenticated batch, in a different order than queue provisioning.
     let third = Folder::new();
-    let (mut owner_c, mut c, key_c) = Host::join(&third, 35, 3, "Cris");
+    let (mut owner_c, mut c, key_c) = Peer::join(&third, 35, 3, "Cris");
     let cris = key_c.local_id();
     let mut a = reopen(&left, key_a).unwrap();
     let mut b = reopen(&right, key_b).unwrap();

@@ -15,8 +15,8 @@ fn post(id: u8, text: &str) -> Value {
 #[test]
 fn classic_group_370_pending_posts_keep_peer_and_apply_in_order() {
     let dir = Folder::new();
-    let (mut owner, mut group, ticket) = Host::join(&dir, 20, 1, "Bia");
-    let host = owner.owner;
+    let (mut owner, mut group, ticket) = Peer::join(&dir, 20, 1, "Bia");
+    let host = owner.id;
     let first = post(71, "inicial");
     let nested = json!([first, [post(72, "não aplicar")]]).to_string();
     assert!(

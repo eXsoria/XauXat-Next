@@ -1124,18 +1124,6 @@ private struct ConversationTimeline: View {
     }
 }
 
-private struct BubbleTip: Shape {
-    func path(in rect: CGRect) -> Path {
-        var path = Path()
-        path.move(to: .zero)
-        path.addLine(to: CGPoint(x: rect.midX + 2, y: 0))
-        path.addQuadCurve(to: CGPoint(x: rect.maxX, y: rect.maxY),
-                          control: CGPoint(x: rect.midX + 2, y: rect.maxY - 2))
-        path.addQuadCurve(to: .zero, control: CGPoint(x: 0, y: rect.maxY))
-        return path
-    }
-}
-
 struct ConversationWallpaper: View {
     let scheme: ColorScheme
 
@@ -1243,6 +1231,8 @@ struct ChatBubbleStyle: ViewModifier {
 struct ChatBubbleFace: ViewModifier {
     @Environment(\.colorScheme) private var scheme
     @Environment(\.xauChatStyle) private var style
+    @AppStorage(XauChatShape.roundnessKey) private var roundness = XauChatShape.defaultRoundness
+    @AppStorage(XauChatShape.tailKey) private var tail = true
     let outgoing: Bool
 
     func body(content: Content) -> some View {
@@ -1254,13 +1244,6 @@ struct ChatBubbleFace: ViewModifier {
             .foregroundColor(XauXatPalette(ink).ink)
             .padding(.horizontal, 12)
             .padding(.vertical, 7)
-            .background(fill, in: RoundedRectangle(cornerRadius: 15, style: .continuous))
-            .background(alignment: outgoing ? .bottomTrailing : .bottomLeading) {
-                BubbleTip()
-                    .fill(fill)
-                    .frame(width: 16, height: 13)
-                    .scaleEffect(x: outgoing ? 1 : -1, y: 1)
-                    .offset(x: outgoing ? 5 : -5)
-            }
+            .background(fill, in: XauChatBubbleShape(outgoing: outgoing, roundness: roundness, tail: tail))
     }
 }
