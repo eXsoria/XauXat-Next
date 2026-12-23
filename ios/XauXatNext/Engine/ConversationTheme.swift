@@ -34,6 +34,9 @@ struct ConversationTheme: Equatable, Codable, Sendable {
         var tint = 0
         var sent: RGB?
         var received: RGB?
+        // A contact can deliberately choose the built-in artwork even when
+        // a photograph is selected for all other chats. Absent in older files.
+        var explicitArtwork: Bool?
 
         static func bubble(dark: Bool, outgoing: Bool) -> RGB {
             switch (dark, outgoing) {
@@ -75,6 +78,13 @@ struct ConversationTheme: Equatable, Codable, Sendable {
     }
 
     func style(dark isDark: Bool) -> Style { isDark ? dark : light }
+
+    // Choose a whole mode, never copy a profile photograph into a direct
+    // history file. Resetting that mode returns it to live inheritance.
+    func style(dark isDark: Bool, inheriting profile: Self?) -> Style {
+        let own = style(dark: isDark)
+        return own == Style() ? profile?.style(dark: isDark) ?? own : own
+    }
 
     func encoded() throws -> Data {
         guard light.valid, dark.valid else { throw Failure.invalid }

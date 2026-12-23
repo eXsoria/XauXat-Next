@@ -202,6 +202,7 @@ private extension XauXatThemeMode {
 
 @MainActor
 struct XauXatAppearanceView: View {
+    @EnvironmentObject private var profile: XauProfile
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.scenePhase) private var scene
     @Binding var selection: XauXatThemeMode
@@ -228,6 +229,8 @@ struct XauXatAppearanceView: View {
             XauXatSettingsFooter {
                 Text("O XauXat mantém a mesma paleta discreta e de baixo contraste nos modos claro e escuro.")
             }
+            XauProfileThemeButton(profile: profile)
+                .id(profile.identityGeneration)
             XauXatSectionTitle("ÍCONE DA APLICAÇÃO", palette: palette).padding(.top, 34)
             HStack(spacing: 8) {
                 ForEach(XauXatThemeMode.allCases) { mode in
