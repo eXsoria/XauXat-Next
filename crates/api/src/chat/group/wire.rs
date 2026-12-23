@@ -292,20 +292,81 @@ pub(super) fn change(env: &Packet) -> Result<(Change, bool), Error> {
     Ok((change, false))
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct Quotation {
+    pub target: Option<(MemberId, MessageId)>,
+    pub sent: bool,
+    pub digest: [u8; 32],
+}
+
+// Keep the direct parser strict. In ordinary groups the reply identifies
+// the original member as well as that member's shared message identifier.
+fn quoted_post(env: &Packet) -> Result<(super::TextEvent, Option<Quotation>), Error> {
+    use crate::chat::{Content, DirectText, ReplyParams, TextEvent, decode_id};
+    use sha2::{Digest, Sha256};
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields, rename_all = "camelCase")]
+    struct Quote {
+        msg_ref: Box<RawValue>,
+        content: Box<RawValue>,
+    }
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields, rename_all = "camelCase")]
+    struct Reference {
+        msg_id: Option<String>,
+        member_id: Option<String>,
+        sent_at: String,
+        sent: bool,
+    }
+    let params: ReplyParams = read(&env.params)?;
+    if params.ttl.is_some() || params.forward {
+        return Err(Error::Unsupported);
+    }
+    let content: Content = read(&params.content)?;
+    let quote: Quote = read(&params.quote)?;
+    let reference: Reference = read(&quote.msg_ref)?;
+    let copy: Content = read(&quote.content)?;
+    if content.kind != "text" || copy.kind != "text" || reference.sent_at.is_empty() {
+        return Err(Error::Unsupported);
+    }
+    // A reference without the two IDs can never establish a local link.
+    let target = reference
+        .member_id
+        .as_deref()
+        .map(member_id)
+        .transpose()?
+        .zip(reference.msg_id.as_deref().map(decode_id).transpose()?);
+    let id = decode_id(env.id.as_deref().ok_or(Error::Invalid)?)?;
+    let text = DirectText::restore(id, &content.text)?;
+    Ok((
+        TextEvent::New(text),
+        Some(Quotation {
+            target,
+            sent: reference.sent,
+            digest: Sha256::digest(copy.text.as_bytes()).into(),
+        }),
+    ))
+}
+
 /// The 370 writer omits asGroup for normal posts and may explicitly set
 /// it to false in edits. Keep the direct parser strict and preserve the
 /// raw content object so duplicate or positional fields still fail.
-pub(super) fn text(env: &Packet, json: &[u8]) -> Result<super::TextEvent, Error> {
+pub(super) fn text(
+    env: &Packet,
+    json: &[u8],
+) -> Result<(super::TextEvent, Option<Quotation>), Error> {
     use super::super::{EditParams, Envelope, Params, TextEvent};
     match env.event.as_str() {
         "x.msg.new" => {
             // Until groups support expiry and forward markers, do not
             // reinterpret either payload as an ordinary editable post.
-            let params = read::<Params<Box<RawValue>>>(&env.params)?;
+            let Ok(params) = read::<Params<Box<RawValue>>>(&env.params) else {
+                return quoted_post(env);
+            };
             if params.ttl.is_some() || params.forward {
                 return Err(Error::Unsupported);
             }
-            Ok(TextEvent::from_json(json)?)
+            Ok((TextEvent::from_json(json)?, None))
         }
         "x.msg.update" => {
             #[derive(Deserialize)]
@@ -331,7 +392,7 @@ pub(super) fn text(env: &Packet, json: &[u8]) -> Result<super::TextEvent, Error>
                 },
             };
             let bytes = Zeroizing::new(serde_json::to_vec(&plain).map_err(|_| Error::Invalid)?);
-            Ok(TextEvent::from_json(&bytes)?)
+            Ok((TextEvent::from_json(&bytes)?, None))
         }
         _ => Err(Error::Unsupported),
     }

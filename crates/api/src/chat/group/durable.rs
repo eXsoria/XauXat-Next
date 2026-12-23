@@ -11,6 +11,7 @@ mod outbox;
 mod overview;
 mod peers;
 mod policy;
+mod replies;
 mod storage;
 
 use super::{
@@ -43,6 +44,7 @@ pub use peers::network;
 pub use peers::{LocalQueue, MemberPacket, MemberPhase, PacketResult};
 #[cfg(feature = "direct")]
 pub(crate) use policy::{PolicySelection, PolicyUpdate};
+pub use replies::Quote;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 use storage::Scratch;
@@ -58,8 +60,11 @@ const VERSION_BYTES: usize = 256 * 1024;
 const MAX_VERSIONS: usize = 16;
 // Separate budgets for local visible text, immutable outgoing bodies and
 // their delivery metadata. No traffic in one direction evicts the other.
-const CORE_BYTES: usize =
-    8 * 1024 * 1024 + VERSION_BYTES + 64 * 1024 + peers::MAX_RECORDS * peers::CLOSED_BYTES;
+const CORE_BYTES: usize = 8 * 1024 * 1024
+    + VERSION_BYTES
+    + 64 * 1024
+    + peers::MAX_RECORDS * peers::CLOSED_BYTES
+    + 2 * delivery::LIMIT * replies::EXTRA;
 // Space for every roster name, a bounded member image pool and one group
 // image. The extra byte records the routing mode in profiled files.
 pub(crate) const STATE_BYTES: usize = CORE_BYTES + 1 + format::PROFILE_BYTES + format::LOCAL_BYTES;
@@ -127,6 +132,8 @@ pub struct Row {
     pub previous: Vec<String>,
     pub previous_truncated: bool,
     pub deletion: Option<Deletion>,
+    pub quote: Option<Quote>,
+    pub can_reply: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -165,7 +172,8 @@ impl Deferred {
             decode_id(env.id.as_deref().ok_or(Failure::Invalid)?).map_err(|_| Failure::Invalid)?;
         let (action, request) = match env.event.as_str() {
             "x.msg.update" => {
-                let Ok(TextEvent::Edit { replacement, .. }) = wire::text(&env, &json) else {
+                let Ok((TextEvent::Edit { replacement, .. }, None)) = wire::text(&env, &json)
+                else {
                     return Err(Failure::Invalid);
                 };
                 (
@@ -293,7 +301,8 @@ impl State {
             return Err(Failure::Invalid);
         }
         let count = self.session.seen.len();
-        let mut received = match self.session.receive_authenticated(source, bytes, directory) {
+        let (mut received, quote) = match self.session.receive_with_quote(source, bytes, directory)
+        {
             Ok(event) => event,
             Err(Error::Denied(reason)) if self.session.seen.len() > count => {
                 self.discard_unreachable();
@@ -313,7 +322,12 @@ impl State {
                 if !ledger.receive_text(row_key(author, id), text)? {
                     return Err(Failure::Invalid);
                 }
-                self.rows.push(Record::new(author, id, broker_ms));
+                let mut row = Record::new(author, id, broker_ms);
+                row.audience = Some(replies::audience(&self.session.roster));
+                row.quote = quote
+                    .map(|q| self.received_quote(ledger, author, q))
+                    .transpose()?;
+                self.rows.push(row);
                 if self.apply_waiting(ledger, (author, id))? {
                     if self.rows.last().is_some_and(|row| row.deletion.is_some()) {
                         received = Received::Hidden(item.clone());
