@@ -10,7 +10,8 @@ push_server=${XAUXAT_NTF_SERVER:-}
 push_environment=${XAUXAT_PUSH_ENVIRONMENT:-}
 share_group=${XAUXAT_SHARE_APP_GROUP:-}
 service_id=${XAUXAT_NSE_ID:-}
-unset XAUXAT_NTF_SERVER XAUXAT_PUSH_ENVIRONMENT XAUXAT_SHARE_APP_GROUP XAUXAT_NSE_ID
+call_relays_file=${XAUXAT_CALL_RELAYS_FILE:-}
+unset XAUXAT_NTF_SERVER XAUXAT_PUSH_ENVIRONMENT XAUXAT_SHARE_APP_GROUP XAUXAT_NSE_ID XAUXAT_CALL_RELAYS_FILE
 flags=(CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO)
 if [[ $# == 6 ]]; then
     id='^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$'
@@ -57,11 +58,11 @@ if [[ $# == 6 ]]; then
     done
 fi
 XAUXAT_NTF_SERVER="$push_server" XAUXAT_PUSH_ENVIRONMENT="$push_environment" XAUXAT_SHARE_APP_GROUP="$share_group" XAUXAT_NSE_ID="$service_id" \
-    python3 -B ../ci/prepare_ios_push.py "$archive" \
+    XAUXAT_CALL_RELAYS_FILE="$call_relays_file" python3 -B ../ci/prepare_ios_push.py "$archive" \
     xcodebuild -project XauXatNext.xcodeproj -scheme XauXatNext -configuration Release \
     -destination 'generic/platform=iOS' -derivedDataPath "$out/DerivedData" \
     -archivePath "$archive" "${flags[@]}" archive
-unset push_server push_environment share_group service_id
+unset push_server push_environment share_group service_id call_relays_file
 app="$archive/Products/Applications/XauXatNext.app"
 share="$app/PlugIns/Share.appex"
 for item in "$app" "$share"; do

@@ -316,6 +316,7 @@ final class PairedConversation: NSObject, ObservableObject {
     private var aliasPermit: ContactAlias.Permit?
     private var verificationPermit: ContactAlias.Permit?
     private var preferencesPermit: ProfilePermit?
+    private var callWrites: [UUID: ProfilePermit] = [:]
     private var forwardPermit: ForwardPermit?
     private var sharePermit: ProfilePermit?
     private var codeWrite: (route: UUID, permit: ProfilePermit)?
@@ -336,6 +337,7 @@ final class PairedConversation: NSObject, ObservableObject {
             aliasPermit?.revoke()
             verificationPermit?.revoke()
             preferencesPermit?.revoke()
+            revokeCallWrites()
             forwardPermit?.revoke()
             sharePermit?.revoke()
             codeWrite?.permit.revoke()
@@ -385,6 +387,7 @@ final class PairedConversation: NSObject, ObservableObject {
         guard token == request.session, self.engine === engine else { throw ConversationLock.Issue.unavailable }
         switch request.action {
         case .setup:
+            revokeCallWrites()
             protection = ConversationProtection(stamp: next)
             discardProtectedContent()
             snapshot = snapshot?.withoutMessages()
@@ -1124,6 +1127,60 @@ final class PairedConversation: NSObject, ObservableObject {
         catch { if self.engine === engine { fail(.uncertain) } }
     }
 
+    private func revokeCallWrites() {
+        for permit in callWrites.values { permit.revoke() }
+        callWrites.removeAll()
+    }
+
+    func callView(for owner: UUID, in session: ConversationBookmark) -> PairedSnapshot? {
+        guard account == owner, !isArchived, !isConversationLocked, let view = verificationView(in: session),
+              !view.contactDeleted, view.confirmationPending == false else { return nil }
+        return view
+    }
+
+    func remoteCall(_ id: String, owner: UUID, in session: ConversationBookmark) async throws -> CallSignal.Remote {
+        guard let engine, !Task.isCancelled, let signal = callView(for: owner, in: session)?.call,
+              signal.id == id, signal.valid() else { throw PairedFailure.closed }
+        let remote = try await local.run { try engine.remoteCall(id) }
+        guard self.engine === engine, !Task.isCancelled, let current = callView(for: owner, in: session)?.call,
+              current.id == id, current.valid() else { throw PairedFailure.closed }
+        return remote
+    }
+
+    func signalCall(_ action: CallSignal.Action, id: String?, owner: UUID,
+                    in session: ConversationBookmark, permit: ProfilePermit) async throws {
+        guard let engine, !Task.isCancelled, let current = callView(for: owner, in: session) else {
+            throw PairedFailure.closed
+        }
+        if case .invite = action {
+            guard current.preferences?.calls?.forUser == true, connected else { throw PairedFailure.refused }
+        }
+        let request = try action.command(id: id, current: current.call)
+        let token = UUID()
+        let write = ProfilePermit()
+        callWrites[token] = write
+        defer { callWrites.removeValue(forKey: token) }
+        do {
+            try await withTaskCancellationHandler(operation: {
+                try await local.run {
+                    try engine.writeCall(request, permit: permit, operation: write)
+                }
+            }, onCancel: { write.revoke() })
+        } catch {
+            if self.engine === engine, (error as? PairedFailure) == .uncertain { fail(.uncertain) }
+            throw error
+        }
+        guard self.engine === engine, foreground else { throw PairedFailure.closed }
+        requestFlush = true
+        // A concurrent inbox read may supersede this one. The observer
+        // consumes the newest snapshot instead of resending the command.
+        do { try await refresh(engine) }
+        catch {
+            if self.engine === engine { fail(.uncertain) }
+            throw error
+        }
+    }
+
     func readVerification(in session: ConversationBookmark) async throws -> ContactVerification {
         guard !Task.isCancelled, let engine, verificationView(in: session) != nil else {
             throw ContactVerification.Issue.closed
@@ -1451,6 +1508,7 @@ final class PairedConversation: NSObject, ObservableObject {
         verificationPermit = nil
         preferencesPermit?.revoke()
         preferencesPermit = nil
+        revokeCallWrites()
         forwardPermit?.revoke()
         forwardPermit = nil
         stopWorkers()
@@ -2161,6 +2219,7 @@ final class PairedConversation: NSObject, ObservableObject {
             context.reconcile(in: result.rows)
         }
         let justDeleted = result.contactDeleted && snapshot?.contactDeleted != true
+        if snapshot?.call != nil && result.call == nil { requestFlush = true }
         snapshot = protection.receive(result)
         scheduleExpiry(result.inviteExpiresAt ?? result.nextExpiry, on: engine)
         if !result.acceptsAccountProfile, let publication = profileSource?.publication {
