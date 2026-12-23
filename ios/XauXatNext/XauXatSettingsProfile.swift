@@ -14,9 +14,10 @@ struct XauSettingsProfile: View {
     @State private var unavailable = false
     @State private var draft: ProfilePhoto?
     @State private var closePrompt = false
+    @State private var removePrompt = false
     @State private var saveFailed = false
     private var palette: XauXatPalette { XauXatPalette(scheme) }
-    private var changed: Bool { draft != account.publication?.photo }
+    private var changed: Bool { ProfilePublication.canSave(draft, current: account.publication) }
 
     init(name: String, account: XauProfile) {
         self.name = name
@@ -31,9 +32,19 @@ struct XauSettingsProfile: View {
                     XauAvatarPicker(photo: $draft)
                         .padding(.top, 18)
                         .padding(.bottom, 34)
-                    if account.publication == nil {
-                        Text("Não foi possível abrir a fotografia guardada. Podes escolher outra para a substituir.")
-                            .font(.footnote).foregroundStyle(palette.danger).padding(.bottom, 12)
+                    if account.publication == nil && draft == nil {
+                        Text("Não foi possível abrir a fotografia guardada. Podes substituí-la ou removê-la.")
+                            .font(.footnote).foregroundStyle(palette.danger)
+                        Button("Remover fotografia", role: .destructive) { removePrompt = true }
+                            .padding(.vertical, 12)
+                            .accessibilityIdentifier("account.removeUnreadablePhoto")
+                            .confirmationDialog("Remover a fotografia de perfil?", isPresented: $removePrompt,
+                                                titleVisibility: .visible) {
+                                Button("Remover", role: .destructive) { save(close: false, removeUnreadable: true) }
+                                Button("Cancelar", role: .cancel) {}
+                            } message: {
+                                Text("A fotografia será removida deste dispositivo e a alteração será enviada aos contactos com quem a partilhaste.")
+                            }
                     }
                     XauXatSettingsCard(palette: palette) {
                         field(Text(verbatim: name).foregroundColor(palette.ink))
@@ -90,12 +101,16 @@ struct XauSettingsProfile: View {
         .xauUnavailable($unavailable)
     }
 
-    private func save(close: Bool) {
-        guard scene == .active, changed, !account.busy else { return }
+    private func save(close: Bool, removeUnreadable: Bool = false) {
+        guard scene == .active, !account.busy, let id = account.slotID,
+              ProfilePublication.canSave(draft, current: account.publication, removeUnreadable: removeUnreadable)
+        else { return }
+        let selection = draft
         Task {
-            if await account.savePhoto(draft) {
+            guard scene == .active, account.slotID == id else { return }
+            if await account.savePhoto(selection, removeUnreadable: removeUnreadable) {
                 if close { dismiss() }
-            } else if account.name != nil {
+            } else if account.slotID == id {
                 saveFailed = true
             }
         }

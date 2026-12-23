@@ -69,6 +69,22 @@ struct ProfilePublication: Sendable, Equatable {
         }
         return fields
     }
+
+    static func disclosure(for fields: [String: String], accepting: Bool) -> String {
+        let name = fields["name"] ?? ""
+        let shared = fields["image"] == nil
+            ? "o teu nome, \(name)"
+            : "o teu nome, \(name), e a tua fotografia de perfil"
+        return accepting ? "Ao aceitar, partilhas \(shared)." : "O contacto vai ver \(shared)."
+    }
+
+    // Missing publication means the file did not open. A blank draft then
+    // says nothing about the previous photo. Require a separate decision
+    // and reject that decision if the user has since selected another image.
+    static func canSave(_ draft: ProfilePhoto?, current: Self?, removeUnreadable: Bool = false) -> Bool {
+        if removeUnreadable { return current == nil && draft == nil }
+        return draft != current?.photo
+    }
 }
 
 /// Keep the large image out of the Keychain profile item. The unlocked

@@ -128,11 +128,12 @@ final class PairedConversation: NSObject, ObservableObject {
     }
 
     func profileChanged() {
+        objectWillChange.send()
         profileNeedsSync = true
         requestFlush = true
     }
 
-    private var pairingProfile: [String: String] {
+    func pairingProfile(named name: String) -> [String: String] {
         ProfilePublication.pairing(name: name, account: account, profile: profileSource?.publication)
     }
 
@@ -340,22 +341,24 @@ final class PairedConversation: NSObject, ObservableObject {
         await mutate(["op": "invite"])
     }
 
-    func join() async {
+    func join(approved: [String: String]? = nil) async {
         guard snapshot == nil, connected, validName else { return }
         let link = invitation.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !link.isEmpty, link.utf8.count <= 16_384 else {
             notice = "Confirma o link de convite."
             return
         }
-        var command = pairingProfile
+        var command = pairingProfile(named: name)
+        guard approved == command || (approved == nil && command["image"] == nil) else { return }
         command["op"] = "join"
         command["link"] = link
         await mutate(command)
     }
 
-    func confirm() async {
+    func confirm(approved: [String: String]? = nil) async {
         guard snapshot?.phase == .consent, connected, validName else { return }
-        var command = pairingProfile
+        var command = pairingProfile(named: name)
+        guard approved == command || (approved == nil && command["image"] == nil) else { return }
         command["op"] = "confirm"
         await mutate(command)
     }

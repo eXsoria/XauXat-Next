@@ -79,10 +79,22 @@ final class ProfilePhotoTests: XCTestCase {
         XCTAssertThrowsError(try second.read(name: "Ana"))
         let wrong = ProfilePhotoFile(account: account, key: SymmetricKey(size: .bits256), salt: salt)
         XCTAssertThrowsError(try wrong.read(name: "Ana"))
-        try reopened.write(nil)
-        XCTAssertNil(try file.read(name: "Ana").photo)
+        // A broken profile must not broadcast an accidental removal. Only
+        // explicit confirmation may overwrite an unreadable saved photo.
         try Data(repeating: 0, count: 80).write(to: path)
         XCTAssertThrowsError(try file.read(name: "Ana"))
+        let unreadable = try? file.read(name: "Ana")
+        XCTAssertNil(unreadable)
+        XCTAssertFalse(ProfilePublication.canSave(nil, current: unreadable))
+        XCTAssertTrue(ProfilePublication.canSave(photo, current: unreadable))
+        XCTAssertFalse(ProfilePublication.canSave(photo, current: unreadable, removeUnreadable: true))
+        XCTAssertTrue(ProfilePublication.canSave(nil, current: unreadable, removeUnreadable: true))
+        try reopened.write(nil)
+        let recovered = try file.read(name: "Ana")
+        XCTAssertNil(recovered.photo)
+        XCTAssertEqual(recovered.command(for: account), ["op": "profile", "name": "Ana"])
+        XCTAssertFalse(ProfilePublication.canSave(nil, current: recovered, removeUnreadable: true))
+        XCTAssertFalse(ProfilePublication.canSave(nil, current: recovered))
     }
 
     @MainActor
@@ -92,6 +104,10 @@ final class ProfilePhotoTests: XCTestCase {
         let profile = ProfilePublication(account: id, name: "Ana", photo: photo)
         let pairing = ProfilePublication.pairing(name: "Ana", account: id, profile: profile)
         XCTAssertTrue(pairing["image"] == photo.dataURL)
+        XCTAssertEqual(ProfilePublication.disclosure(for: pairing, accepting: false),
+                       "O contacto vai ver o teu nome, Ana, e a tua fotografia de perfil.")
+        XCTAssertEqual(ProfilePublication.disclosure(for: pairing, accepting: true),
+                       "Ao aceitar, partilhas o teu nome, Ana, e a tua fotografia de perfil.")
         for fields in [
             ProfilePublication.pairing(name: "Outro", account: id, profile: profile),
             ProfilePublication.pairing(name: "Ana", account: UUID(), profile: profile),
@@ -99,10 +115,20 @@ final class ProfilePhotoTests: XCTestCase {
         ] {
             XCTAssertNil(fields["image"])
             XCTAssertEqual(fields["sharing"], "private")
+            for accepting in [true, false] {
+                let notice = ProfilePublication.disclosure(for: fields, accepting: accepting)
+                XCTAssertFalse(notice.contains("fotografia"))
+                XCTAssertTrue(notice.contains(try XCTUnwrap(fields["name"])))
+            }
         }
         XCTAssertNil(profile.command(for: UUID()))
         XCTAssertTrue(profile.command(for: id)?["image"] == photo.dataURL)
         let removed = ProfilePublication(account: id, name: "Ana", photo: nil)
         XCTAssertEqual(removed.command(for: id), ["op": "profile", "name": "Ana"])
+        let withoutImage = ProfilePublication.pairing(name: "Ana", account: id, profile: removed)
+        XCTAssertEqual(ProfilePublication.disclosure(for: withoutImage, accepting: false),
+                       "O contacto vai ver o teu nome, Ana.")
+        XCTAssertEqual(ProfilePublication.disclosure(for: withoutImage, accepting: true),
+                       "Ao aceitar, partilhas o teu nome, Ana.")
     }
 }

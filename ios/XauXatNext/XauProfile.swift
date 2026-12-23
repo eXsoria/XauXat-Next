@@ -90,8 +90,10 @@ final class XauProfile: ObservableObject {
         }
     }
 
-    func savePhoto(_ photo: ProfilePhoto?) async -> Bool {
-        guard !busy, let name, let photoFile, slotID == photoFile.account, !Task.isCancelled else { return false }
+    func savePhoto(_ photo: ProfilePhoto?, removeUnreadable: Bool = false) async -> Bool {
+        guard !busy, let name, let photoFile, slotID == photoFile.account, !Task.isCancelled,
+              ProfilePublication.canSave(photo, current: publication, removeUnreadable: removeUnreadable)
+        else { return false }
         busy = true
         defer { busy = false }
         let current = generation
