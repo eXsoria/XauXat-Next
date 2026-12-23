@@ -59,6 +59,7 @@ pub enum Content {
         event: MessageId,
         image: Option<crate::chat::ContactPhoto>,
         allow_reactions: bool,
+        timed: crate::chat::TimedPreference,
     },
     Text(DirectText),
     Edit {
@@ -232,10 +233,12 @@ pub fn decode_authenticated(bytes: &[u8], last: Option<Reference>) -> Result<Inc
                     event,
                     image,
                     allow_reactions,
+                    timed,
                 }) => Content::Profile {
                     event,
                     image,
                     allow_reactions,
+                    timed,
                 },
                 None => match TextEvent::from_json(&json).map_err(Error::InvalidText)? {
                     TextEvent::New(t) => Content::Text(t),

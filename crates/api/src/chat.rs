@@ -11,7 +11,7 @@ use serde_json::value::RawValue;
 pub(crate) mod profile;
 pub(crate) mod reaction;
 mod reply;
-pub use profile::ContactPhoto;
+pub use profile::{ContactPhoto, TimedPreference};
 pub use reaction::Reaction;
 pub(crate) use reply::{QuotedText, reply_body};
 
@@ -224,6 +224,7 @@ pub(crate) enum Control {
         event: MessageId,
         image: Option<ContactPhoto>,
         allow_reactions: bool,
+        timed: TimedPreference,
     },
 }
 
@@ -304,6 +305,7 @@ pub(crate) fn control(bytes: &[u8]) -> Option<Control> {
                     event,
                     image: p.image,
                     allow_reactions: p.allow_reactions,
+                    timed: p.timed,
                 },
             );
         }

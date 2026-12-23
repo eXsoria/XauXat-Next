@@ -49,7 +49,7 @@ const _: () = assert!(MAX_SEEN <= u16::MAX as usize);
 // photo. Each outgoing reference costs 56 bytes. Each received digest
 // can also require a 16-byte profile event identifier.
 const RESERVED: usize = 192 * 1024 + delivery::LIMIT * 56 + MAX_SEEN * (32 + 16);
-const ROW_METADATA: usize = changes::MAX_BYTES + replies::MAX_BYTES + reactions::MAX_BYTES + 2;
+const ROW_METADATA: usize = changes::MAX_BYTES + replies::MAX_BYTES + reactions::MAX_BYTES + 2 + 6;
 pub(crate) const CONTACT_METADATA: usize = RESERVED + ROW_METADATA;
 #[derive(Debug, PartialEq, Eq)]
 pub enum Failure {
@@ -608,12 +608,14 @@ impl Thread {
                     event,
                     image,
                     allow_reactions,
+                    timed,
                 } => {
                     // A retry in another envelope must not restore an old
                     // photo. A full profile without an image removes it.
                     if !s.profiles.contains(&event) && !l.incoming()?.contains(&event) {
                         s.peer.profile.image = image;
                         s.peer.profile.allow_reactions = allow_reactions;
+                        s.peer.profile.timed = timed;
                         s.profiles.push(event);
                     }
                 }

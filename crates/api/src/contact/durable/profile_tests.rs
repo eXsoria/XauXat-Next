@@ -312,6 +312,58 @@ fn photo_of(db: &mut Thread) -> Option<String> {
     image.map(|p| p.data_url())
 }
 
+pub(super) fn pair_with_timed(folder: &Folder, timed: serde_json::Value) -> (Thread, Contact) {
+    let photo = contact::SharedPhoto::default();
+    let mut data = contact::duplex(&queue(2), "Ana", photo).unwrap();
+    data.truncate(data.len() - photo.body("Ana", false).unwrap().len());
+    let profile = json!({"v":"1-19","event":"x.info","params":{"profile":{
+        "displayName":"Ana","image":PNG,"preferences":{
+            "reactions":{"allow":"no"}, "timedMessages":timed
+        }
+    }}});
+    pair_with_profile(folder, Some(PNG), data, profile.to_string().into_bytes())
+}
+
+pub(super) fn update_timed(peer: &mut Contact, id: u8, timed: serde_json::Value) -> Vec<u8> {
+    let body = json!({"event":"x.info","msgId":URL_SAFE.encode([id;12]),
+        "params":{"profile":{"displayName":"Ana","preferences":{"timedMessages":timed}}}});
+    seal(peer, &compressed_json(body.to_string().as_bytes()))
+}
+
+#[test]
+fn timed_preference_tracks_the_full_profile_and_ignores_replayed_events() {
+    use crate::chat::TimedPreference::{Allowed, Denied, Unknown};
+    let folder = Folder::new();
+    let (mut db, mut peer) = pair_with_timed(&folder, json!({"allow":"yes"}));
+    let check = |db: &mut Thread| db.run(false, |s, _| Ok(s.peer.profile.timed)).unwrap();
+    assert_eq!(check(&mut db), Allowed(None));
+    db.run(false, |s, _| {
+        assert!(!s.peer.profile.allow_reactions);
+        Ok(())
+    })
+    .unwrap();
+    for (id, value, expected) in [
+        (1, json!({"allow":"always","ttl":600}), Allowed(Some(600))),
+        (2, json!({"allow":"no","ttl":30}), Denied),
+        (1, json!({"allow":"always","ttl":600}), Denied),
+        (3, json!({"allow":"yes","ttl":null}), Allowed(None)),
+        (4, json!({"allow":"yes","ttl":0}), Denied),
+        (5, json!({"allow":"yes","ttl":"30"}), Denied),
+        (6, json!({"allow":"yes","ttl":2147483648u64}), Denied),
+        (7, json!({"allow":"yes","ttl":15}), Allowed(Some(15))),
+    ] {
+        db.receive(&update_timed(&mut peer, id, value)).unwrap();
+        drop(db);
+        db = folder.reopen();
+        assert_eq!(check(&mut db), expected);
+    }
+    db.receive(&update(&mut peer, 8, Some(PNG))).unwrap();
+    drop(db);
+    let mut db = folder.reopen();
+    assert_eq!(check(&mut db), Unknown);
+    assert_eq!(photo_of(&mut db).as_deref(), Some(PNG));
+}
+
 // Transport tests use marked binary payloads. iOS tests check the JPEG
 // renderer/decoder with real synthetic images.
 fn avatar(n: usize) -> String {
@@ -490,6 +542,7 @@ fn publication_rollback_replay_restart_and_removal_do_not_affect_text() {
             image: Some(got),
             event,
             allow_reactions: true,
+            ..
         } if got.data_url() == image => event,
         _ => panic!(),
     };
@@ -499,7 +552,7 @@ fn publication_rollback_replay_restart_and_removal_do_not_affect_text() {
     let remove = t.next_packet().unwrap().unwrap();
     t.accepted(&remove).unwrap();
     assert!(matches!(peer.receive(&remove).unwrap().content,
-        agent::Content::Profile { image: None, event: next, allow_reactions: true } if next != event));
+        agent::Content::Profile { image: None, event: next, allow_reactions: true, .. } if next != event));
     assert!(t.history().unwrap().is_empty());
     t.enqueue("Depois").unwrap();
     let packet = t.next_packet().unwrap().unwrap();

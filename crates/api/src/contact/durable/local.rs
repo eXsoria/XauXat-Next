@@ -50,6 +50,7 @@ impl<P: HistoryPeer> LocalHistory for StateData<P> {
             + self.replies.size()
             + self.reactions.size()
             + 2 * usize::from(!self.peer.profile().allow_reactions)
+            + 6 * usize::from(self.peer.profile().timed != crate::chat::TimedPreference::Unknown)
     }
 
     fn rows(&self, ledger: &Ledger<Scratch>) -> Result<Vec<Row>> {
