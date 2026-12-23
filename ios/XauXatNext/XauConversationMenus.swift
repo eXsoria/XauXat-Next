@@ -8,6 +8,7 @@ struct XauMessageActions: View {
     let reply: (() -> Void)?
     let edit: (() -> Void)?
     let information: () -> Void
+    let export: ConversationExport?
 
     let selection: ConversationReactions.Selection?
     let react: ((ConversationReactions.Change) -> Void)?
@@ -22,8 +23,7 @@ struct XauMessageActions: View {
             Button(action: reply) { Label("Responder", systemImage: "arrowshape.turn.up.left") }
                 .accessibilityIdentifier("message.reply")
         }
-        Button(action: unavailable) { Label("Partilhar", systemImage: "square.and.arrow.up") }
-        Button(action: unavailable) { Label("Copiar", systemImage: "doc.on.doc") }
+        XauExportActions(selection: export)
         if outgoing, let edit {
             Button(action: edit) { Label("Editar", systemImage: "square.and.pencil") }
                 .accessibilityIdentifier("message.edit")
