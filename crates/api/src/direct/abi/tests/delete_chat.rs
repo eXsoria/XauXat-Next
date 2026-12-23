@@ -48,7 +48,7 @@ fn deleting_an_empty_chat_requires_its_own_handle_and_purpose() {
     assert_eq!(delete(h, expected), INVALID);
     assert_eq!(delete(h, &current["delete_token"]), 0);
     assert_eq!(delete(h, &current["delete_token"]), INVALID);
-    let mut removed = snapshot(h);
+    let removed = snapshot(h);
     assert_eq!(removed["phase"], "active");
     assert_eq!(removed["name"], empty["name"]);
     assert_eq!(removed["chat_deleted"], true);
@@ -58,12 +58,8 @@ fn deleting_an_empty_chat_requires_its_own_handle_and_purpose() {
     assert_eq!(xau_v3_close(h), 0);
     let h = a.open(1, &config());
     let reopened = snapshot(h);
-    let contact = reopened["contact_token"].clone();
-    assert!(contact.is_string() && contact != removed["contact_token"]);
-    removed["contact_token"] = contact;
-    // Both authorisations belong to an open handle, not to the stored chat.
-    let retention = reopened["local_retention"]["expected"].clone();
-    assert!(retention.is_string() && retention != removed["local_retention"]["expected"]);
+    assert!(removed["contact_token"].is_string());
+    assert_reopened(&reopened, &removed);
     assert_eq!(
         call(
             h,
@@ -72,13 +68,12 @@ fn deleting_an_empty_chat_requires_its_own_handle_and_purpose() {
         ),
         INVALID
     );
-    removed["local_retention"]["expected"] = retention;
-    assert_eq!(snapshot(h), removed);
+    assert_eq!(snapshot(h), reopened);
     fs::create_dir(a.0.join("pending")).unwrap();
     let failed = call(h, json!({"op":"enqueue","text":"falhou"}), &mut []);
     fs::remove_dir(a.0.join("pending")).unwrap();
     assert_eq!(failed, STORAGE);
-    assert_eq!(snapshot(h), removed);
+    assert_eq!(snapshot(h), reopened);
     enqueue(h, "nova conversa");
     let visible = snapshot(h);
     assert_eq!(visible["rows"][0]["text"], "nova conversa");
