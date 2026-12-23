@@ -774,8 +774,12 @@ impl Client {
                     Ok(())
                 }
                 Body::Message(packet) => {
-                    t.receive_at(&packet, u64::try_from(msg.seconds).unwrap_or_default())
-                        .map_err(store)?;
+                    t.receive_routed(
+                        &packet,
+                        u64::try_from(msg.seconds).unwrap_or_default(),
+                        Some(&self.known()),
+                    )
+                    .map_err(store)?;
                     Ok(())
                 }
                 // This notification belongs to the broker, not the agent

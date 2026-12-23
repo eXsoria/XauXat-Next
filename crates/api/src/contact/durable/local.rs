@@ -62,6 +62,7 @@ impl<P: HistoryPeer> LocalHistory for StateData<P> {
             + self.cleared.size()
             + self.timers.size()
             + self.names.size()
+            + self.groups.size()
             + 2 * usize::from(!self.peer.profile().allow_reactions)
             + 6 * usize::from(self.peer.profile().timed != crate::chat::TimedPreference::Unknown)
     }
@@ -133,6 +134,7 @@ impl<P: HistoryPeer> LocalHistory for StateData<P> {
         self.replies = Default::default();
         self.reactions.clear_history();
         self.timers = Default::default();
+        self.groups.clear_history();
         Ok(())
     }
 

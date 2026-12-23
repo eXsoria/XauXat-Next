@@ -241,6 +241,7 @@ fn validate(text: &str) -> Result<(), TextError> {
 
 pub(crate) enum Control {
     Other,
+    GroupInvitation,
     Delete {
         event: MessageId,
         target: MessageId,
@@ -278,7 +279,8 @@ pub(crate) fn delete_body(target: MessageId) -> Result<Vec<u8>, TextError> {
     .map_err(|_| TextError::Invalid)
 }
 
-// Controls advance the agent chain without a delivery receipt or text row.
+// Most controls need neither a receipt nor a text row. Group invitations
+// have their own validated receiver and delivery receipts.
 pub(crate) fn control(bytes: &[u8]) -> Option<Control> {
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
@@ -294,10 +296,25 @@ pub(crate) fn control(bytes: &[u8]) -> Option<Control> {
         return None;
     }
     let env = match object::<Envelope<Box<RawValue>>>(bytes) {
+        Ok(env) if env.event == "x.grp.inv" => return Some(Control::GroupInvitation),
         Ok(env) => env,
-        Err(_) => return reaction::extended_envelope(bytes),
+        Err(_) => {
+            // x.grp.inv can omit msgId. Recognise its tag even if the
+            // envelope cannot be read. Admission validates the entire
+            // original body before retaining it or generating a receipt.
+            #[derive(Deserialize)]
+            struct Tag {
+                event: String,
+            }
+            return match object::<Tag>(bytes).ok()?.event.as_str() {
+                "x.grp.inv" => Some(Control::GroupInvitation),
+                _ => reaction::extended_envelope(bytes),
+            };
+        }
     };
-    version(env.v.as_deref().unwrap_or("1")).ok()?;
+    if version(env.v.as_deref().unwrap_or("1")).is_err() {
+        return (env.event == "x.info").then_some(Control::Other);
+    }
     let event = match decode_id(&env.id) {
         Ok(id) => id,
         // A shared id may use a representation outside our two supported

@@ -80,6 +80,10 @@ Executar uma tarefa de receção e outra de envio. Escoar após join, confirm, e
 
 Se houver desconexão ou recusa durante a abertura da rota, o motor pode tentar o intermediário seguinte com a credencial desse servidor. A revogação ou substituição da rota Tor cancela a seleção. A passagem a outro intermediário termina antes de SKEY e SEND. Não há repetição automática desses comandos durante a seleção.
 
+## Convites de grupo no motor Rust
+
+O cliente usa o diretório de operadores do perfil na receção de `x.grp.inv`. Um [convite de grupo](GROUPS.md#primeiro-convite-de-grupo-pela-conversa-direta) pode ter recibo na fila da conversa direta antes de haver uma decisão sobre a adesão. O estado dessa decisão permanece no ficheiro cifrado do contacto até à recusa, limpeza ou criação da sessão de grupo. A ABI móvel ainda não expõe os pedidos nem as ações de adesão. O campo `link` da captura continua reservado ao emparelhamento direto.
+
 ## Mensagem marcada
 
 As linhas com `marked_deleted` mostram «Mensagem eliminada». Não usar uma captura antiga, uma prévia de citação ou uma seleção anterior para apresentar o corpo. Após `retract` é preciso chamar `flush`. Enquanto `delete_pending` está ativo, o pedido aguarda aceitação pelo destino. A aceitação não demonstra leitura nem eliminação remota. `reveal` devolve até 16 384 bytes, sem JSON nem terminador. A vista deve descartar o resultado ao sair, trancar ou trocar de sessão.

@@ -259,6 +259,7 @@ impl Thread {
                 pending: vec![],
                 sent: vec![],
                 profiles: vec![],
+                groups: Default::default(),
                 names: live.names,
                 changes: live.changes,
                 replies: live.replies,
@@ -398,6 +399,7 @@ fn active(peer: super::Contact) -> Stage {
         sent: vec![],
         seen: vec![],
         profiles: vec![],
+        groups: Default::default(),
         names: Default::default(),
         changes: super::changes::Changes::default(),
         replies: super::replies::References::default(),
@@ -541,6 +543,12 @@ fn read_queue(input: &mut &[u8]) -> Result<Queue> {
 
 impl Stored {
     fn valid_publication(&self) -> bool {
+        if let Stage::Active(state) = &self.stage
+            && state.groups.size() > 0
+            && !self.named_for_groups()
+        {
+            return false;
+        }
         match self.stage {
             Stage::Joining(..) | Stage::Active(_) => {
                 self.publication != Publication::Private || self.published_name.is_none()
@@ -723,8 +731,12 @@ impl Stored {
     pub(super) fn read(bytes: &[u8]) -> Result<Self> {
         // Standalone established contacts from the initial prototype.
         if bytes.starts_with(super::MAGIC) || bytes.starts_with(super::LEGACY) {
+            let state = StateData::read(bytes)?;
+            if state.groups.size() > 0 {
+                return Err(Failure::Invalid);
+            }
             return Ok(Self {
-                stage: Stage::Active(Box::new(StateData::read(bytes)?)),
+                stage: Stage::Active(Box::new(state)),
                 local_alias: String::new(),
                 credentials: Zeroizing::default(),
                 received: None,
@@ -843,6 +855,7 @@ impl Stored {
                     peer,
                     sent: vec![],
                     profiles: vec![],
+                    groups: Default::default(),
                     names,
                     pending: vec![],
                     seen,

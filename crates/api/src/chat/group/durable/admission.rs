@@ -2,6 +2,7 @@
 //! active, non-incognito direct contact. The direct agent owns authorization,
 //! ordering and delivery. A group never accepts a direct event via its queues.
 mod incoming;
+pub(crate) use incoming::describe;
 pub use incoming::{IncomingInvitation, Ticket};
 
 use super::*;
