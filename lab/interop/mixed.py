@@ -57,7 +57,7 @@ async def exercise_photos(peer, device, target, original, upgrade):
         device.dll = load(upgrade)
         # Older builds did not persist creation times or earlier versions.
         # The upgrade must not manufacture a new editing window for old text.
-        before["rows"] = [dict(edited=False, edit_pending=False, editable_until=None,
+        before["rows"] = [dict(edited=False, edit_pending=False, editable_until=None, created_at=None, quote=None,
                                previous_truncated=False, previous=[], **row)
                           for row in before["rows"]]
     device.open()
@@ -192,6 +192,39 @@ async def exercise_outgoing_edit(peer, device, target):
     after = await reference_status(peer, target, edited, "directRcv", {"rcvNew", "rcvRead"})
     assert after["itemId"] == before["itemId"] and after["itemEdited"]
     print("Next edit updated the same reference item after restart")
+
+
+async def exercise_next_quote(peer, device, target):
+    """Verify both quote directions against the reference's local item IDs."""
+    for outgoing, original, reply in ((False, "Lima-04", "Porto-11"),
+                                      (True, "Porto-01", "Porto-12")):
+        rows = device.call("snapshot")["rows"]
+        row, = [r for r in rows if r["text"] == original]
+        assert bool(row["state"]) == outgoing
+        direction = "sent" if outgoing else "received"
+        assert device.call("reply", id=row["id"], direction=direction,
+                           expected=original, text=reply) == 0
+        device.close()
+        device.open()
+        quoted = device.call("snapshot")["rows"][-1]
+        assert quoted["quote"] == {"id": row["id"], "outgoing": outgoing, "version": 0}
+        assert quoted["created_at"] > 0
+        assert device.call("flush") == 1
+        await reference_status(peer, target, reply, "directRcv", {"rcvNew", "rcvRead"})
+        response = await peer.command(f"/_get chat @{target} count=40")
+        items = response["chat"]["chatItems"]
+        source, = [item for item in items if item["meta"]["itemText"] == original]
+        item, = [item for item in items if item["meta"]["itemText"] == reply]
+        quote = item["quotedItem"]
+        assert quote["itemId"] == source["meta"]["itemId"]
+        assert quote["chatDir"]["type"] == ("directRcv" if outgoing else "directSnd")
+        assert quote["content"]["text"] == original
+        for _ in range(8):
+            device.call("poll")
+            if (reply, 6) in device.rows():
+                break
+        assert device.rows().count((reply, 6)) == 1
+    print("Both reply directions linked to the exact reference item across restarts")
 
 
 async def exercise_compressed_text(peer, device, target):
@@ -433,6 +466,10 @@ async def run(root, library, invitation, reference, previous):
                     break
             assert b.rows().count(("Lima-03", 0)) == 1
             assert b.rows().count(("Lima-04", 0)) == 1
+            if not previous:
+                direct = b.call("snapshot")["rows"]
+                assert direct[2]["quote"] == {"id": direct[0]["id"], "outgoing": True, "version": 0}
+                assert direct[3]["quote"] is None
             print("Quoted reply followed by plain text OK")
             target = reply["chatItems"][0]["chatInfo"]["contact"]["contactId"]
             assert isinstance(target, int) and target > 0
@@ -441,6 +478,7 @@ async def run(root, library, invitation, reference, previous):
                 await exercise_photos(a, b, target, image, library if previous else None)
             await exercise_edit(a, b, target, reply["chatItems"][0]["chatItem"]["meta"]["itemId"])
             await exercise_outgoing_edit(a, b, target)
+            await exercise_next_quote(a, b, target)
             if image:
                 await exercise_compressed_text(a, b, target)
             for listener in [client, *forward]:
@@ -456,6 +494,6 @@ if __name__ == "__main__":
         print("Stopped", type(e).__name__, [(f.name, f.lineno) for f in traceback.extract_tb(e.__traceback__)[-5:]])
         if isinstance(e, AssertionError) and e.args and isinstance(e.args[0], tuple):
             op, code = e.args[0]
-            if op in ("invite", "join", "confirm", "flush", "poll", "snapshot", "enqueue", "edit") and type(code) is int:
+            if op in ("invite", "join", "confirm", "flush", "poll", "snapshot", "enqueue", "edit", "reply") and type(code) is int:
                 print(op, code)
         sys.exit(1)

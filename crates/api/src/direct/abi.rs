@@ -105,6 +105,12 @@ enum Operation {
     Enqueue {
         text: String,
     },
+    Reply {
+        id: String,
+        direction: String,
+        expected: String,
+        text: String,
+    },
     Edit {
         id: String,
         expected: String,
@@ -135,6 +141,28 @@ pub unsafe extern "C" fn xau_v3_call(
             Operation::Join { link, name } => c.create(Some((&link, &name)))?,
             Operation::Confirm { name } => return c.transmit(Some(&name)),
             Operation::Enqueue { text } => c.db(|t| t.enqueue(&text).map(|_| ()).map_err(store))?,
+            Operation::Reply {
+                id,
+                direction,
+                expected,
+                text,
+            } => {
+                let id = STANDARD
+                    .decode(id)
+                    .map_err(|_| INVALID)?
+                    .try_into()
+                    .map_err(|_| INVALID)?;
+                let outgoing = match direction.as_str() {
+                    "sent" => true,
+                    "received" => false,
+                    _ => return Err(INVALID),
+                };
+                c.db(|t| {
+                    t.reply(crate::delivery::MessageId(id), outgoing, &expected, &text)
+                        .map(|_| ())
+                        .map_err(store)
+                })?;
+            }
             Operation::Edit { id, expected, text } => {
                 let id = STANDARD
                     .decode(id)

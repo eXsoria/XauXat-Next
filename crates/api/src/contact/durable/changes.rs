@@ -16,7 +16,7 @@ const HEADER_BYTES: usize = 4;
 const ENTRY_BYTES: usize = 27;
 // Even if every ledger slot eventually has an edit, its metadata still fits.
 const BODY_BUDGET: usize = super::EDIT_BYTES - HEADER_BYTES - 2 * delivery::LIMIT * ENTRY_BYTES;
-fn now() -> u64 {
+pub(super) fn now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
@@ -80,12 +80,13 @@ impl Changes {
         self.0.values().map(Versions::body_bytes).sum()
     }
 
-    fn deadline(&self, id: MessageId) -> Option<u64> {
+    pub(super) fn created_at(&self, id: MessageId) -> Option<u64> {
         let created = self.0.get(&(true, id.0))?.created;
-        if created == 0 {
-            return None;
-        }
-        created.checked_add(DAY)
+        (created != 0).then_some(created)
+    }
+
+    fn deadline(&self, id: MessageId) -> Option<u64> {
+        self.created_at(id)?.checked_add(DAY)
     }
 
     // The existing history budget also covers earlier text. Never consume
@@ -174,7 +175,7 @@ impl Changes {
 }
 
 impl StateData {
-    fn edit_pending(&self, id: MessageId) -> bool {
+    pub(super) fn edit_pending(&self, id: MessageId) -> bool {
         self.pending.iter().any(|p| p.kind == Pending::Edit(id))
     }
 
@@ -188,6 +189,8 @@ impl StateData {
             id: m.id,
             state: m.state,
             text: m.text.to_owned(),
+            created_at: self.created_at(m.id, outgoing),
+            quote: None,
             edited: !previous.is_empty() || previous_truncated,
             previous_truncated,
             edit_pending: outgoing && self.edit_pending(m.id),

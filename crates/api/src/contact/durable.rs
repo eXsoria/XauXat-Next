@@ -4,6 +4,10 @@ mod changes;
 #[cfg(test)]
 mod edit_tests;
 mod pairing;
+mod replies;
+#[cfg(test)]
+mod reply_tests;
+pub use replies::Quote;
 #[cfg(test)]
 mod profile_tests;
 use super::{Contact, Reference, agent, checked_name};
@@ -30,6 +34,7 @@ const MAX_PENDING: usize = 8;
 const MAX_SEEN: usize = delivery::LIMIT * 2;
 const RESERVED: usize = 180_000;
 pub(crate) const EDIT_BYTES: usize = 256 * 1024;
+pub(crate) const CONTACT_METADATA: usize = EDIT_BYTES + replies::MAX_BYTES;
 #[derive(Debug, PartialEq, Eq)]
 pub enum Failure {
     Unavailable,
@@ -53,6 +58,8 @@ pub struct Row {
     pub id: MessageId,
     pub state: Option<State>,
     pub text: String,
+    pub created_at: Option<u64>,
+    pub quote: Option<Quote>,
     pub edited: bool,
     pub edit_pending: bool,
     pub previous_truncated: bool,
@@ -77,6 +84,7 @@ struct StateData {
     seen: Vec<[u8; 32]>,
     profiles: Vec<MessageId>,
     changes: changes::Changes,
+    replies: replies::References,
 }
 // Keep the build 371 edit markers. They are scoped to this contact
 // and stored inside the encrypted checkpoint alongside packet digests.
@@ -128,6 +136,7 @@ impl StateData {
         let mut out = Zeroizing::new(Vec::with_capacity(
             6000 + self.pending.len() * (SIZE + 17)
                 + self.changes.size()
+                + self.replies.size()
                 + self.sent.len() * 56
                 + self.seen.len() * 32
                 + self.profiles.len() * 16
@@ -178,6 +187,7 @@ impl StateData {
             out.extend(&p.bytes)
         }
         self.changes.save(&mut out)?;
+        self.replies.save(&mut out)?;
         pairing::put_profile(&mut out, self.peer.profile.image.as_ref(), &self.profiles)?;
         Ok(out)
     }
@@ -218,6 +228,7 @@ impl StateData {
             pending.push(Packet { kind, bytes })
         }
         let changes = changes::Changes::read(&mut d)?;
+        let replies = replies::References::read(&mut d)?;
         let (image, profiles) = pairing::read_profile(&mut d, seen.len())?;
         if !d.is_empty() {
             return Err(Failure::Invalid);
@@ -235,6 +246,7 @@ impl StateData {
             profiles,
             pending,
             changes,
+            replies,
         })
     }
 }
@@ -243,13 +255,15 @@ impl Stored {
     fn save_for_ledger(mut self, ledger_bytes: usize) -> Result<Secret> {
         // Keep the 373 ledger limit. The reserve fits all packet hashes
         // and profile IDs, or a full photo with up to 256 profile changes.
-        let versions = self.active().map_or(0, |s| s.changes.size());
-        if ledger_bytes > delivery::MAX_SNAPSHOT_BYTES - RESERVED || versions > EDIT_BYTES {
+        let metadata = self
+            .active()
+            .map_or(0, |s| s.changes.size() + s.replies.size());
+        if ledger_bytes > delivery::MAX_SNAPSHOT_BYTES - RESERVED || metadata > CONTACT_METADATA {
             return Err(Failure::Full);
         }
-        // Only edit history receives this extra space. The allowance for
+        // Only row metadata receives this extra space. The allowance for
         // pending packets, replay markers and the profile stays unchanged.
-        let available = delivery::MAX_SNAPSHOT_BYTES - ledger_bytes - 4 + versions;
+        let available = delivery::MAX_SNAPSHOT_BYTES - ledger_bytes - 4 + metadata;
         let mut bytes = self.save()?;
         if bytes.len() > available {
             // Only the optional image can be omitted. Never trade away an
@@ -274,7 +288,7 @@ fn context(scope: &[u8]) -> Vec<u8> {
     [b"contact/v1/".as_slice(), scope].concat()
 }
 impl Protection for Combined {
-    const MAX_CHECKPOINT: usize = delivery::files::MAX_SEALED + EDIT_BYTES;
+    const MAX_CHECKPOINT: usize = delivery::files::MAX_SEALED + CONTACT_METADATA;
 
     fn seal(
         &mut self,
@@ -329,6 +343,7 @@ impl Thread {
             seen: vec![],
             profiles: vec![],
             changes: changes::Changes::default(),
+            replies: replies::References::default(),
         };
         let saved = data.save();
         *slot = Some(data.peer);
@@ -403,7 +418,11 @@ impl Thread {
         Ok(result)
     }
     pub fn history(&mut self) -> Result<Vec<Row>> {
-        self.run(false, |s, l| Ok(l.history()?.map(|m| s.row(m)).collect()))
+        self.run(false, |s, l| {
+            let mut rows: Vec<_> = l.history()?.map(|m| s.row(m)).collect();
+            s.replies.resolve(&mut rows);
+            Ok(rows)
+        })
     }
     pub fn enqueue(&mut self, text: &str) -> Result<MessageId> {
         self.run(true, |s, l| {
@@ -435,13 +454,8 @@ impl Thread {
         let Some(id) = id else { return Ok(None) };
         self.run(true, |s, l| {
             let d = chat::prepare(l, id).map_err(|_| Failure::Invalid)?;
-            let (r, bytes) = s.peer.text(&d).map_err(|_| Failure::Rejected)?;
-            s.sent.push((id, r));
-            s.pending.push(Packet {
-                kind: Pending::Text(id),
-                bytes: bytes.clone(),
-            });
-            Ok(Some(bytes))
+            s.stage_text(id, d)?;
+            Ok(s.pending.last().map(|p| p.bytes.clone()))
         })
     }
     /// Call only after a correlated, authenticated destination OK via relay.
@@ -480,8 +494,8 @@ impl Thread {
                         if !s.seen.contains(&original(t.id(), t.text())) {
                             return Err(Failure::Rejected);
                         }
-                    } else {
-                        l.receive_text(t.id(), t.text())?;
+                    } else if l.receive_text(t.id(), t.text())? {
+                        s.replies.received(&t);
                     }
                     let bytes = s
                         .peer

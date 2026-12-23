@@ -29,9 +29,9 @@ fn update(peer: &mut Contact, id: u8, image: Option<&str>) -> Vec<u8> {
     seal(peer, &compressed_json(body.to_string().as_bytes()))
 }
 
-struct Folder(PathBuf);
+pub(super) struct Folder(PathBuf);
 impl Folder {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let p = std::env::temp_dir().join(format!("xau-avatar-{:x}", getrandom::u64().unwrap()));
         fs::create_dir(&p).unwrap();
         Self(p)
@@ -46,7 +46,7 @@ impl Folder {
     fn cipher(&self) -> HistoryCipher {
         HistoryCipher::from_key(Zeroizing::new([2; 32]))
     }
-    fn reopen(&self) -> Thread {
+    pub(super) fn reopen(&self) -> Thread {
         Thread::reopen(&self.0, self.scope(), self.cipher()).unwrap()
     }
 }
@@ -68,7 +68,7 @@ fn known(q: &contact::Queue) -> [KnownRouter<'_>; 1] {
 }
 
 // Only this synthetic peer emits an image. The app still sends just its name.
-fn pair(folder: &Folder, image: Option<&str>) -> (Thread, Contact) {
+pub(super) fn pair(folder: &Folder, image: Option<&str>) -> (Thread, Contact) {
     let mut data = contact::duplex(&queue(2), "Ana").unwrap();
     data.truncate(data.len() - contact::profile("Ana").unwrap().len());
     pair_with_reply_queue(folder, image, data)
@@ -136,7 +136,7 @@ fn long_edits_still_allow_a_following_message_after_restart() {
 #[test]
 fn extended_contact_checkpoint_does_not_increase_standalone_history_limit() {
     let folder = Folder::new();
-    let bytes = vec![0; delivery::MAX_SNAPSHOT_BYTES + EDIT_BYTES];
+    let bytes = vec![0; delivery::MAX_SNAPSHOT_BYTES + CONTACT_METADATA];
     assert!(folder.cipher().seal(b"scope", &bytes).is_err());
     let mut extended = folder.cipher().for_contact();
     let Ok(sealed) = extended.seal(b"scope", &bytes) else {
