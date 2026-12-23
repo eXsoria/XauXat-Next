@@ -55,13 +55,15 @@ struct XauConversationDetails: View {
     @Environment(\.colorScheme) private var scheme
     @Environment(\.dismiss) private var dismiss
     @State private var unavailable = false
+    @State private var archiveTarget: ConversationArchive.Entry?
     private var palette: XauXatPalette { XauXatPalette(scheme) }
 
     var body: some View {
         Group {
-            if scene == .active, chat.stage == .ready, let snapshot = chat.snapshot, snapshot.phase == .active {
+            if scene == .active, !chat.isArchived, chat.stage == .ready, let snapshot = chat.snapshot, snapshot.phase == .active {
                 details(name: snapshot.name, image: snapshot.photo?.thumbnail)
                     .privacySensitive()
+                    .xauArchiveCover(chat: chat, target: $archiveTarget)
                     .xauUnavailable($unavailable)
             } else {
                 palette.background.ignoresSafeArea()
@@ -132,7 +134,11 @@ struct XauConversationDetails: View {
             Text("As conversas trancadas ocultam as pré-visualizações das mensagens.")
         }
         Section {
-            row("Arquivar conversa", "archivebox")
+            Button { archiveTarget = chat.archiveTarget } label: {
+                Label("Arquivar conversa", systemImage: "archivebox")
+                    .foregroundColor(palette.ink)
+            }
+            .accessibilityIdentifier("people.archive")
         } footer: {
             Text("Encontras as conversas arquivadas em Privacidade e segurança → Conversas arquivadas.")
         }

@@ -14,3 +14,12 @@ precondition(slot.claim(at: now, codeAccepted: true) == .allowed(use: 1))
 precondition(slot.claim(at: now, codeAccepted: true) == .exhausted)
 slot.revoke()
 precondition(slot.claim(at: now, codeAccepted: true) == .revoked)
+
+// An existing slot must remain revocable, even before its first use.
+let unused = XauXatGroupAccessRuleEvaluator(rules: rules)
+unused.revoke()
+unused.revoke()
+precondition(unused.claim(at: now, codeAccepted: true) == .revoked)
+precondition(batch.validationError(availableCapacity: 3, at: now) == nil)
+let invalidBatch = XauXatGroupAccessRules(maxUses: 1, expiresAt: nil, requiresCode: false, individualAccessCount: 1)
+precondition(invalidBatch.validationError(availableCapacity: 3, at: now) == .invalidIndividualCount)

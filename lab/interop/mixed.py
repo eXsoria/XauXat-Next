@@ -524,7 +524,8 @@ async def run(root, library, invitation, reference, previous):
         raise RuntimeError
     reverse = invitation in ("next-invite", "next-invite-avatar", "next-explicit-avatar")
     assert reverse or invitation in ("short", "full", "short-avatar", "upgrade-avatar")
-    assert not reverse or reference == "7.1.10"
+    assert not reverse or reference in ("7.1.10", "xauxat-370")
+    assert reference != "xauxat-370" or reverse or invitation == "short-avatar"
     assert bool(previous) == (invitation == "upgrade-avatar")
     with ExitStack() as stack:
         routes = {onion(1): 15223, onion(2): 25223}

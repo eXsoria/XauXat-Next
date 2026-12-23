@@ -165,6 +165,8 @@ enum Operation {
         action: ReactionAction,
     },
     Snapshot,
+    #[serde(rename = "snapshot_sized")]
+    SnapshotSized,
     Flush,
     Poll,
 }
@@ -237,7 +239,8 @@ pub unsafe extern "C" fn xau_v3_call(
                 let outgoing = matches!(direction, Direction::Sent);
                 c.db(|t| t.erase_marked(id, outgoing).map_err(store))?;
             }
-            read @ (Operation::Snapshot | Operation::Reveal { .. }) => {
+            read @ (Operation::Snapshot | Operation::SnapshotSized | Operation::Reveal { .. }) => {
+                let sized = matches!(read, Operation::SnapshotSized);
                 let bytes = if let Operation::Reveal { id, direction } = read {
                     let id = target_id(id)?;
                     let outgoing = matches!(direction, Direction::Sent);
@@ -246,6 +249,12 @@ pub unsafe extern "C" fn xau_v3_call(
                 } else {
                     Zeroizing::new(c.snapshot()?)
                 };
+                // A short buffer receives only a size hint. Do not retain
+                // plaintext between calls or copy part of an obsolete view.
+                if sized && capacity < bytes.len() {
+                    c.live()?;
+                    return Ok(bytes.len() as i64);
+                }
                 if output.is_null()
                     || capacity < bytes.len()
                     || output.addr().checked_add(bytes.len()).is_none()
