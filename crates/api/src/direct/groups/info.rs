@@ -74,7 +74,7 @@ pub(super) fn members(view: &Overview, id: &str, tokens: &mut GroupTokens) -> Re
         if let Some(slot) = token {
             tokens.members.insert(key, slot);
         }
-        rows.push(json!({
+        let mut row = json!({
             "id":STANDARD.encode(key),
             "name":view.profiles.member(who).map(|p|p.display_name()),
             "role":role_name(member.role).unwrap_or("unknown"),
@@ -85,7 +85,13 @@ pub(super) fn members(view: &Overview, id: &str, tokens: &mut GroupTokens) -> Re
             "can_remove":choice.is_some(),
             "removing":view.removing == Some(who),
             "action_token":confirmation
-        }));
+        });
+        if !view.roster.rules().shared_vault {
+            let reservation = view.reservation.filter(|(guest, _)| *guest == who);
+            row["can_revoke"] = json!(reservation.is_some());
+            row["invite_expires_at"] = json!(reservation.and_then(|(_, end)| end));
+        }
+        rows.push(row);
     }
     Ok(Value::Array(rows))
 }
