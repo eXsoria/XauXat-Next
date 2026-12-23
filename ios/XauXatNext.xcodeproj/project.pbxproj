@@ -307,6 +307,7 @@
         SWIFT_OBJC_BRIDGING_HEADER = "$(SRCROOT)/../lab/mobile/XauChat.h";
         OTHER_LDFLAGS = ("$(inherited)", "$(DERIVED_FILE_DIR)/libxauxat_api.a", );
         GENERATE_INFOPLIST_FILE = YES;
+        INFOPLIST_FILE = "App-Info.plist";
         PRODUCT_NAME = "$(TARGET_NAME)";
         PRODUCT_BUNDLE_IDENTIFIER = pt.exsoria.xauxat.next.demo;
         CURRENT_PROJECT_VERSION = 1;
@@ -333,7 +334,8 @@
         GENERATE_INFOPLIST_FILE = YES;
         PRODUCT_NAME = "$(TARGET_NAME)";
         XAU_APP_ID = pt.exsoria.xauxat.next.demo;
-        XAU_PUSH_PLIST = "";
+        INFOPLIST_FILE = "App-Info.plist";
+        XAU_PUSH_PLIST = "App-Info.plist";
         XAU_PUSH_ENTITLEMENTS = "";
         XAU_NSE_PRODUCT = "";
         "INFOPLIST_FILE[sdk=iphoneos*]" = "$(XAU_PUSH_PLIST)";
