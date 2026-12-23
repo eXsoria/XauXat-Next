@@ -506,6 +506,8 @@ enum Operation {
     #[serde(rename = "vault_decline")]
     VaultDecline(GroupDecline),
     Invite(Invite),
+    #[serde(rename = "invite_code")]
+    InviteCode(Invite),
     #[serde(rename = "connection_info")]
     ConnectionInfo(LocalQueue),
     #[serde(rename = "recover_connection")]
@@ -720,6 +722,7 @@ pub unsafe extern "C" fn xau_v3_call(
             Operation::VaultInvitations(_) => return view(c.group_invitations(true)?),
             Operation::VaultDecline(request) => c.decline_group(&request.token, true)?,
             Operation::Invite(request) => c.create(Creation::Invite, request.expires_at)?,
+            Operation::InviteCode(request) => c.create(Creation::CodeInvite, request.expires_at)?,
             Operation::Verify(request) => {
                 c.db(|t| t.set_verified(&request.code, true).map_err(store))?
             }

@@ -18,6 +18,12 @@ pub enum Event<'a> {
         sender: &'a [u8],
         router_dh: &'a PublicKeyDer,
     },
+    InvitationCreated {
+        recipient: &'a [u8],
+        sender: &'a [u8],
+        router_dh: &'a PublicKeyDer,
+        link_id: &'a [u8; 24],
+    },
     ContactCreated {
         recipient: &'a [u8],
         sender: &'a [u8],
@@ -77,6 +83,7 @@ impl<'a> Response<'a> {
                     | (Event::ProxyKey(_), Kind::Proxy)
                     | (Event::ProxyResponse(_), Kind::Forward)
                     | (Event::Created { .. }, Kind::New)
+                    | (Event::InvitationCreated { .. }, Kind::NewInvitation)
                     | (Event::ContactCreated { .. }, Kind::NewContact)
                     | (Event::Subscribed, Kind::Subscribe)
                     | (Event::Notifier { .. }, Kind::NotificationKey)
@@ -193,9 +200,21 @@ fn event<'a>(raw: &'a [u8], queue: &[u8], correlated: bool) -> Result<Event<'a>>
             let router_dh = short(&mut ids)?
                 .try_into()
                 .map_err(|_| Error::InvalidBlock)?;
-            // No link, service or notification credentials in either mode.
+            // Only a NEW with link data may consume an IDS with a link.
             if recipient == sender {
                 return Err(Error::InvalidBlock);
+            }
+            if let Some(mut tail) = ids.strip_prefix(b"1M1") {
+                let id = short(&mut tail)?;
+                if tail != b"00" || id == recipient || id == sender {
+                    return Err(Error::InvalidBlock);
+                }
+                return Ok(Event::InvitationCreated {
+                    recipient,
+                    sender,
+                    router_dh,
+                    link_id: id.try_into().map_err(|_| Error::InvalidBlock)?,
+                });
             }
             return match ids {
                 b"1M000" => Ok(Event::Created {

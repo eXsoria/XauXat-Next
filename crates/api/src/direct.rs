@@ -56,6 +56,7 @@ type Secret = Zeroizing<Vec<u8>>;
 
 enum Creation<'a> {
     Invite,
+    CodeInvite,
     Join(&'a str, &'a str, SharedPhoto<'a>),
     Contact(&'a str, &'a str, SharedPhoto<'a>),
 }
@@ -654,7 +655,16 @@ impl Client {
             return Err(REJECTED);
         }
         let local = &self.ops[0];
-        let recipient = allocate(local)?;
+        let (recipient, code) = if matches!(creation, Creation::CodeInvite) {
+            let (offer, public) = crate::private_session::Offer::create().map_err(|_| INVALID)?;
+            let (rcv, short) = self
+                .worker()
+                .create_short_invitation(&local.r, local.auth(), &public.dh, &public.kem)
+                .map_err(network)?;
+            (rcv, Some((offer, short)))
+        } else {
+            (allocate(local)?, None)
+        };
         let q = recipient
             .invitation(&local.r.onion, local.r.port)
             .map_err(|_| INVALID)?;
@@ -699,6 +709,19 @@ impl Client {
                 self.live()?;
                 before_join()?;
                 commit(&self.folder, self.scope(), self.cipher())
+            }
+            Creation::CodeInvite => {
+                let (offer, short) = code.ok_or(INVALID)?;
+                let ready = crate::contact::Invite::for_code(offer, short, &q, &known)
+                    .map_err(|_| INVALID)?;
+                Thread::start_invitation(
+                    &self.folder,
+                    self.scope(),
+                    self.cipher(),
+                    ready,
+                    &cred,
+                    expires_at,
+                )
             }
             Creation::Invite => Thread::invite_until(
                 &self.folder,
@@ -1222,14 +1245,20 @@ impl Client {
                     rows.push(row);
                 }
             }
+            // A plain legacy client must never display a protected link as
+            // an ordinary QR. Only the local code wrapper consumes this field.
+            let protected = link.starts_with("simplex:/i#");
             let mut view = serde_json::json!({
                 "phase": phase,
                 "name": name,
                 "image": image.map(|photo| photo.data_url()),
-                "link": link,
+                "link": if protected { "" } else { link.as_str() },
                 "rows": rows,
                 "confirmation_pending": confirmation_pending,
             });
+            if protected {
+                view["protected_link"] = link.into();
+            }
             if let Some(pending) = revocation_pending {
                 view["revocation_pending"] = pending.into();
             }

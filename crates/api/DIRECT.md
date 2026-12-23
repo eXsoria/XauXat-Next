@@ -31,6 +31,7 @@ O pedido `ntf_notice` recebe os textos `nonce` e `message` de `notificationData`
 | Operação | Outros campos | Resultado |
 | --- | --- | --- |
 | invite | expires_at opcional | Cria a fila local e persiste o convite |
+| invite_code | expires_at opcional | Cria a fila com a mesma oferta híbrida num link curto de uma utilização. Durante `inviting` a captura mantém `link` vazio e devolve o material confidencial em `protected_link` apenas para a aplicação o assinar e cifrar com o código antes da partilha. Nunca o mostrar, copiar, imprimir ou publicar diretamente. Se a proteção falhar, cancelar o convite. |
 | join | link, name e os campos opcionais image, sharing e expires_at | Cria a fila de resposta, guarda o remetente e a primeira confirmação |
 | request_contact | link, name e os campos opcionais image, sharing e expires_at | Prepara o pedido para um endereço pessoal autorizado e guarda o convite privado de retorno |
 | confirm_contact | | Após aceitar a resposta ao pedido, protege a fila privada de resposta e prepara a confirmação com o perfil já escolhido |

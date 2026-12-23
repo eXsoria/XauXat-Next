@@ -252,6 +252,43 @@ pub struct Contact {
     profile: PeerProfile,
 }
 impl Invite {
+    /// Keep a full descriptor of the issuer's onion, even for a preset.
+    /// The spelling of the default port must match the signed queue.
+    #[cfg(feature = "direct")]
+    pub(crate) fn for_code(
+        secret: Offer,
+        mut link: invitation::Short,
+        q: &Queue,
+        known: &[KnownRouter<'_>],
+    ) -> Result<(Self, String)> {
+        use base64::engine::general_purpose::URL_SAFE_NO_PAD as b64;
+        use zeroize::Zeroize;
+        check(q, known)?;
+        let r = &q.router;
+        if r.fingerprint != link.router.fingerprint
+            || r.onion != link.router.onion
+            || r.port != link.router.port
+            || q.sender_id == link.link_id
+        {
+            return Err(Error::UnknownRouter);
+        }
+        let port = if r.port == 5223 {
+            String::new()
+        } else {
+            format!("&p={}", r.port)
+        };
+        let text = format!(
+            "simplex:/i#{}/{}?h={}{}&c={}",
+            b64.encode(link.link_id),
+            b64.encode(link.link_key),
+            r.onion,
+            port,
+            b64.encode(r.fingerprint),
+        );
+        link.link_key.zeroize();
+        Ok((Self(Some(secret)), text))
+    }
+
     /// Share the returned link only out of band with the intended peer.
     pub fn create(q: &Queue, known: &[KnownRouter<'_>]) -> Result<(Self, String)> {
         Self::create_wire(q, known, Wire::V8)
