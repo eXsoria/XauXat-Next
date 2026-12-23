@@ -69,6 +69,27 @@ final class ConversationLockTests: XCTestCase {
         XCTAssertTrue(state.receive(try payload(false)).rows.isEmpty)
     }
 
+    func testClosingWhileSavingKeepsRejectedTextSeparateFromTheNextDraft() throws {
+        let route = UUID()
+        let chat = try PairedSnapshot(data: JSONSerialization.data(withJSONObject: [
+            "phase": "active", "name": "Pessoa", "link": "", "rows": []
+        ] as [String: Any]))
+        var state = ConversationProtection(stamp: .init(id: UUID(), method: .appPIN))
+        state.open(route, snapshot: chat)
+        var input = ConversationInput(text: "primeira")
+        XCTAssertNotNil(input.submit())
+        let submitted = try XCTUnwrap(input.takeSubmission())
+        input.text = "seguinte"
+        state.close()
+        XCTAssertNil(state.content(chat))
+        XCTAssertFalse(state.allows(route))
+        XCTAssertFalse(input.cancelUndispatched())
+        input.complete(rejecting: submitted)
+        XCTAssertEqual(input.text, "seguinte")
+        XCTAssertEqual(input.rejected, "primeira")
+        XCTAssertFalse(input.canSubmit)
+    }
+
     func testScopeIncludesOwnerEnvironmentProfileAndConversation() {
         let owner = UUID()
         let base = Scope(owner: owner, identity: identity)

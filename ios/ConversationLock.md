@@ -17,6 +17,8 @@ O Keychain local guarda o método e, quando aplicável, um verificador do PIN pr
 
 O Face ID continua a apresentar «not implemented». A extensão de partilha de entrada, a abertura por notificações e as ligações externas diretas para o histórico ainda não estão ligadas a este fluxo. Quando existirem, devem passar pelo mesmo pedido de acesso antes de mostrar ou selecionar mensagens. A partilha de texto já entregue a outra aplicação fica fora do controlo do XauXat.
 
+Se saíres durante o envio, a conversa oculta o histórico de imediato e espera pelo resultado local antes de permitir outra abertura. Uma recusa definitiva, como a fila cheia, conserva o texto para a abertura seguinte. Se a escrita do rascunho falhar ao sair, fica uma cópia cifrada temporária apenas em memória, associada a essa conversa. Ao reabrir, a aplicação tenta gravá-la e mostra um aviso. Terminar a aplicação ou destruir a sessão antes de a cópia ser gravada pode perder a última alteração. Uma escrita de envio com resultado incerto exige reconciliar o histórico antes de repetir o envio.
+
 ## Verificação
 
 Os [testes](HistoryTests/ConversationLockTests.swift) cobrem o isolamento dos âmbitos e dos destinos, a ocultação de versões anteriores das mensagens, o cancelamento, a substituição do trinco, o arquivo independente e a persistência das tentativas. Os testes do Keychain usam contas de ensaio aleatórias.

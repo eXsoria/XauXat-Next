@@ -83,6 +83,7 @@ final class PairedConversation: NSObject, ObservableObject {
         return reply.valid(in: snapshot.rows) ? reply.expected : "A mensagem mudou. Escolhe novamente."
     }
     private var draftStore: ConversationDraft?
+    private var unsavedDraft: (scope: ConversationLock.Scope, encrypted: Data?)?
     private var draftTask: Task<Void, Never>?
     private var edit: UUID?
     private static let draftError = "Não foi possível guardar o rascunho. Tenta novamente antes de sair."
@@ -96,7 +97,7 @@ final class PairedConversation: NSObject, ObservableObject {
             scheduleDraftSave()
         }
     }
-    var hasRejectedDraft: Bool { input.rejected != nil }
+    var hasRejectedDraft: Bool { content != nil && input.rejected != nil }
 
     func resolveRejectedDraft(keep: Bool) {
         guard stage == .ready, foreground, content?.phase == .active else { return }
@@ -210,7 +211,7 @@ final class PairedConversation: NSObject, ObservableObject {
     }
 
     func lockRequest(opening route: UUID? = nil) -> ConversationLock.Request? {
-        guard let scope = lockScope, scope.owner == profileSource?.slotID, !isArchived,
+        guard let scope = lockScope, scope.owner == profileSource?.slotID, !isArchived, !input.saving,
               stage == .ready, snapshot?.phase.hasHistory == true, foreground else { return nil }
         let action: ConversationLock.Action
         if let route {
@@ -273,8 +274,8 @@ final class PairedConversation: NSObject, ObservableObject {
                 guard current(request), full.phase.hasHistory else { throw ConversationLock.Issue.unavailable }
                 guard reading == revision else { continue }
                 bookmark = ConversationBookmark()
-                input = restored ?? ConversationInput()
-                notice = restored == nil ? "Não foi possível ler o rascunho. Se escreveres, vais substituí-lo." : nil
+                if full.phase == .active { restoreDraft(restored, from: draftStore) }
+                else { input = ConversationInput(); notice = nil; unsavedDraft = nil }
                 protection.open(route, snapshot: full)
                 snapshot = full.withoutMessages()
                 unreadCount = readMarker?.unread(in: full.rows) ?? 0
@@ -288,7 +289,12 @@ final class PairedConversation: NSObject, ObservableObject {
     // another tab, sheet, shortcut or future navigation to the same contact.
     func closeMessages(for route: UUID) {
         guard protection.route == route else { return }
-        if busy || input.saving || erasing != nil {
+        if busy && input.saving {
+            // Hide this route immediately. The in-flight enqueue must still
+            // be able to persist a definitive refusal in the same session.
+            // While saving, no new route can be authorized.
+            concealDestination()
+        } else if busy || erasing != nil {
             // Reuse the normal interrupted-write recovery for an in-flight
             // operation. A new editor must not inherit its completion.
             reopenAfterProtectionChange()
@@ -297,12 +303,43 @@ final class PairedConversation: NSObject, ObservableObject {
         }
     }
 
-    private func discardProtectedContent() {
+    private func concealDestination() {
         protection.close()
         bookmark = ConversationBookmark()
         context = ConversationContext()
-        if input.cancelUndispatched() || edit != nil { _ = checkpoint(input) }
+        notice = nil
+    }
+
+    private func saveDraftOnClose() {
+        guard input.cancelUndispatched() || edit != nil else { return }
+        if !checkpoint(input), let scope = lockScope {
+            unsavedDraft = (scope, try? draftStore?.protectedCopy(input))
+        }
         edit = nil
+    }
+
+    private func restoreDraft(_ restored: ConversationInput?, from store: ConversationDraft) {
+        let fallback = unsavedDraft
+        unsavedDraft = nil
+        if let fallback, fallback.scope == lockScope {
+            if let bytes = fallback.encrypted, let draft = try? store.restoreProtectedCopy(bytes) {
+                input = draft
+                if checkpoint(input) {
+                    notice = "Recuperámos o rascunho que não foi possível guardar ao sair."
+                }
+            } else {
+                input = restored ?? ConversationInput()
+                notice = "Não foi possível recuperar a última alteração ao rascunho."
+            }
+            return
+        }
+        input = restored ?? ConversationInput()
+        notice = restored == nil ? "Não foi possível ler o rascunho. Se escreveres, vais substituí-lo." : nil
+    }
+
+    private func discardProtectedContent() {
+        concealDestination()
+        saveDraftOnClose()
         input = ConversationInput()
         notice = nil
     }
@@ -516,8 +553,7 @@ final class PairedConversation: NSObject, ObservableObject {
         sendingIssue = false
         receivingIssue = false
         context = ConversationContext()
-        if input.cancelUndispatched() || edit != nil { _ = checkpoint(input) }
-        edit = nil
+        saveDraftOnClose()
         draftStore = nil
         protection = ConversationProtection()
         lockScope = nil
@@ -721,6 +757,7 @@ final class PairedConversation: NSObject, ObservableObject {
             let stamp = try await ConversationLockStore.shared.stamp(for: scope)
             guard token == generation, foreground else { return }
             lockScope = scope
+            if unsavedDraft?.scope != scope { unsavedDraft = nil }
             protection = ConversationProtection(stamp: stamp)
             let missing = try await slot.missingDirectory(for: identity)
             guard token == generation, foreground else { return }
@@ -743,10 +780,7 @@ final class PairedConversation: NSObject, ObservableObject {
             }
             guard engine === opened, foreground else { return }
             draftStore = store
-            if restore {
-                input = restored ?? ConversationInput()
-                if restored == nil { notice = "Não foi possível ler o rascunho. Se escreveres, vais substituí-lo." }
-            }
+            if restore { restoreDraft(restored, from: store) }
             stage = .ready
             if waitingForTor { subscribeToTor() }
             if snapshot?.phase.runsWorkers != false { startWorkers(opened) }
@@ -833,6 +867,7 @@ final class PairedConversation: NSObject, ObservableObject {
             if saved, let session { context.cancel(session) }
             input.complete(rejecting: saved ? nil : submitted)
             if !saved { _ = checkpoint(input) }
+            if protection.locked && protection.route == nil { discardProtectedContent() }
         }
     }
 
@@ -902,6 +937,7 @@ final class PairedConversation: NSObject, ObservableObject {
             readMarker = marker
         }
         if result.phase == .blocked, snapshot?.phase != .blocked {
+            unsavedDraft = nil
             draftTask?.cancel()
             draftTask = nil
             edit = nil
