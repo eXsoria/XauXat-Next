@@ -1,6 +1,6 @@
-# Descrições de anexos XFTP
+# Anexos XFTP
 
-A [tarefa #22](https://github.com/eXsoria/XauXat-Next/issues/22) cobre P02 e P07. Este passo implementa o formato de um ficheiro normal numa conversa direta em `xauxat_api::chat::xftp`. A integração com a conversa, a persistência cifrada, o cliente XFTP e o iOS continuam pendentes. O módulo funciona localmente e não abre ligações.
+A [tarefa #22](https://github.com/eXsoria/XauXat-Next/issues/22) cobre P02 e P07. O módulo `xauxat_api::chat::xftp` trata localmente dos eventos de um ficheiro normal numa conversa direta. O cliente `xauxat_transport::xftp::Client` trata da transferência dos blocos cifrados. A integração com a conversa, a persistência cifrada e o iOS continuam pendentes.
 
 ## Fluxo
 
@@ -14,7 +14,15 @@ A [tarefa #22](https://github.com/eXsoria/XauXat-Next/issues/22) cobre P02 e P07
 
 O módulo `xauxat_transport::xftp` usa o protocolo [FileTransfer.Protocol da revisão de referência](https://github.com/simplex-chat/simplexmq/blob/efaad8e73436d60f5052f07dda6b71151ad5039b/src/Simplex/FileTransfer/Protocol.hs). Cada comando pertence à sessão autenticada e inclui a identificação da sessão TLS. `FNEW` cria autorizações distintas para o remetente e o destinatário de um bloco. Guardar a reserva antes de `FPUT`. Não repetir automaticamente `FNEW` se a entrega do pedido for incerta.
 
-A receção por `FGET` verifica o identificador, a autenticação de transporte e o SHA-256 do bloco cifrado. O chamador ainda tem de verificar o ficheiro completo e guardar o resultado antes de `FACK`. Só as credenciais de envio permitem preparar `FDEL`. O teste local `cargo test --frozen -p xauxat-transport --features smp-tls --lib xftp` cobre este ciclo com respostas sintéticas e verificação de assinaturas. A ligação HTTP/2 aos operadores ainda está pendente.
+A receção por `FGET` verifica o identificador, a autenticação de transporte e o SHA-256 do bloco cifrado. O chamador ainda tem de verificar o ficheiro completo e guardar o resultado antes de `FACK`. Só as credenciais de envio permitem preparar `FDEL`. O teste local `cargo test --frozen -p xauxat-transport --features smp-tls --lib xftp` cobre este ciclo com respostas sintéticas e verificação de assinaturas.
+
+## Ligação ao operador
+
+Executar `Client::connect` num worker dedicado com a política local de operadores XFTP e o mesmo `TorGate` da aplicação. O cliente rejeita destinos ausentes ou ambíguos. O adaptador HTTP/2 só recebe o socket que o SOCKS5 já ligou à onion. A revogação da rota fecha o socket ativo. Cada sessão exige TLS 1.3, a impressão digital do emissor, ALPN `xftp/1` e a [negociação nativa da referência](https://github.com/simplex-chat/simplexmq/blob/efaad8e73436d60f5052f07dda6b71151ad5039b/src/Simplex/FileTransfer/Client.hs#L136-L196), incluindo a verificação de identidade e da ligação à sessão TLS.
+
+O estabelecimento da ligação dispõe de até 30 segundos. Cada operação usa o limite definido pelo worker, até cinco minutos. Uma falha de protocolo ou de transporte fecha a sessão. O cliente não segue redirecionamentos HTTP nem repete pedidos automaticamente. A aplicação deve invalidar os clientes quando mudar de operadores.
+
+O teste `cargo test --frozen -p xauxat-transport --features smp-tls --test tls xftp` usa apenas loopback. Um servidor sintético verifica o destino SOCKS, negocia TLS e XFTP e transfere 256 KiB em ambos os sentidos sobre HTTP/2. O teste revoga a rota após a confirmação. Fica por verificar a interoperabilidade com um operador público.
 
 ## Limites e verificação
 
@@ -24,4 +32,4 @@ O limite de receção é 14 000 caracteres por parte, até 1 024 continuações 
 
 Executar `cargo test --frozen -p xauxat-api --test xftp` para repetir os casos sintéticos, incluindo a ordem das réplicas, anulação, reprodução das partes, limites, redirecionamento e mudanças de autorização. A troca efetiva entre dois clientes, a verificação de integridade dos dados, expiração, progresso e retoma do transporte aguardam as fases seguintes. Anexos de voz, fotografia, vídeo, citações, mensagens temporárias e grupos também ficam fora deste passo.
 
-Implementação Rust independente sob AGPLv3, sem novas dependências. As referências de comportamento foram o [protocolo do XauXat 370](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/src/Simplex/Chat/Protocol.hs), os [limites de receção](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/src/Simplex/Chat/Store/Files.hs#L520-L577) e o [formato da revisão SimpleXMQ fixada pela 370](https://github.com/simplex-chat/simplexmq/blob/efaad8e73436d60f5052f07dda6b71151ad5039b/src/Simplex/FileTransfer/Description.hs). Ambos os projetos de referência usam AGPLv3. O Next não incorpora código, ficheiros de teste nem bibliotecas desses motores.
+Implementação Rust independente sob AGPLv3. Os [avisos de iOS](../ios/NOTICE.md) identificam as dependências HTTP/2. As referências de comportamento foram o [protocolo do XauXat 370](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/src/Simplex/Chat/Protocol.hs), os [limites de receção](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/src/Simplex/Chat/Store/Files.hs#L520-L577) e o [formato da revisão SimpleXMQ fixada pela 370](https://github.com/simplex-chat/simplexmq/blob/efaad8e73436d60f5052f07dda6b71151ad5039b/src/Simplex/FileTransfer/Description.hs). Ambos os projetos de referência usam AGPLv3. O Next não incorpora código, ficheiros de teste nem bibliotecas desses motores.

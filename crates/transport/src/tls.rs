@@ -10,8 +10,8 @@ use openssl::{
     pkey::{Id, PKey, Public},
     sign::Verifier,
     ssl::{
-        Ssl, SslContext, SslMethod, SslOptions, SslSessionCacheMode, SslStream, SslVerifyMode,
-        SslVersion,
+        Ssl, SslContext, SslMethod, SslOptions, SslRef, SslSessionCacheMode, SslStream,
+        SslVerifyMode, SslVersion,
     },
     stack::StackRef,
     x509::{X509, X509VerifyResult, verify::X509VerifyFlags},
@@ -53,7 +53,10 @@ pub(crate) fn pinned(chain: &StackRef<X509>, pin: &[u8; 32]) -> bool {
             .is_ok_and(|hash| hash.as_ref() == pin)
 }
 
-fn context(pin: [u8; 32]) -> Result<SslContext, openssl::error::ErrorStack> {
+pub(crate) fn context(
+    pin: [u8; 32],
+    alpn: &[u8],
+) -> Result<SslContext, openssl::error::ErrorStack> {
     let mut ctx = SslContext::builder(SslMethod::tls_client())?;
     ctx.set_min_proto_version(Some(SslVersion::TLS1_3))?;
     ctx.set_max_proto_version(Some(SslVersion::TLS1_3))?;
@@ -62,7 +65,7 @@ fn context(pin: [u8; 32]) -> Result<SslContext, openssl::error::ErrorStack> {
     ctx.set_sigalgs_list("ed448:ed25519")?;
     ctx.set_session_cache_mode(SslSessionCacheMode::OFF);
     ctx.set_options(SslOptions::NO_TICKET);
-    ctx.set_alpn_protos(ALPN)?;
+    ctx.set_alpn_protos(alpn)?;
     ctx.cert_store_mut()
         .set_flags(X509VerifyFlags::CHECK_SS_SIGNATURE)?;
     // No OS trust store or DNS identity. Accept a private self-signed root
@@ -88,11 +91,14 @@ fn context(pin: [u8; 32]) -> Result<SslContext, openssl::error::ErrorStack> {
     Ok(ctx.build())
 }
 
-fn authenticated_chain(tls: &SslStream<Stream>, pin: &[u8; 32]) -> Option<Vec<Vec<u8>>> {
-    let ssl = tls.ssl();
+pub(crate) fn authenticated_chain(
+    ssl: &SslRef,
+    pin: &[u8; 32],
+    protocol: &[u8],
+) -> Option<Vec<Vec<u8>>> {
     if ssl.verify_result() != X509VerifyResult::OK
         || ssl.session_reused()
-        || ssl.selected_alpn_protocol() != Some(b"smp/1")
+        || ssl.selected_alpn_protocol() != Some(protocol)
     {
         return None;
     }
@@ -188,10 +194,10 @@ impl Tunnel {
         initialize: impl FnOnce(&[u8; 32], &[u8; 32]) -> Option<C>,
     ) -> Result<SmpConnection<C>, Error> {
         self.io.set_deadline(timeout);
-        let ctx = context(pin).map_err(|_| Error::Authentication)?;
+        let ctx = context(pin, ALPN).map_err(|_| Error::Authentication)?;
         let ssl = Ssl::new(&ctx).map_err(|_| Error::Authentication)?;
         let mut tls = ssl.connect(self.io).map_err(|_| Error::Authentication)?;
-        let chain = authenticated_chain(&tls, &pin).ok_or(Error::Authentication)?;
+        let chain = authenticated_chain(tls.ssl(), &pin, b"smp/1").ok_or(Error::Authentication)?;
         let mut binding = [0u8; 32];
         if tls.ssl().finished(&mut binding) != binding.len() {
             return Err(Error::Authentication);

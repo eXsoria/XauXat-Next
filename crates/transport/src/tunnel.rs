@@ -212,6 +212,18 @@ pub(crate) struct Stream {
 }
 
 impl Stream {
+    /// XFTP takes over an already connected SOCKS tunnel. Keep this Stream
+    /// alive as a lease so route invalidation shuts down both handles.
+    #[cfg(feature = "smp-tls")]
+    pub(crate) fn async_socket(&self) -> io::Result<tokio::net::TcpStream> {
+        self.budget()?;
+        let socket = self.socket.try_clone()?;
+        socket.set_read_timeout(None)?;
+        socket.set_write_timeout(None)?;
+        socket.set_nonblocking(true)?;
+        tokio::net::TcpStream::from_std(socket)
+    }
+
     #[cfg(feature = "smp-tls")]
     pub(crate) fn route_revoked(&self) -> bool {
         self.registry.closed()

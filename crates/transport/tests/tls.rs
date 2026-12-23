@@ -22,6 +22,8 @@ use xauxat_transport::{
     tls::{BlockCipher, Error},
 };
 const WAIT: Duration = Duration::from_secs(8);
+#[path = "tls/xftp.rs"]
+mod xftp;
 struct Refuse;
 impl BlockCipher for Refuse {
     fn seal(&mut self, _: &[u8]) -> Option<Vec<u8>> {
@@ -59,6 +61,21 @@ fn certificate(key: &PKey<Private>, issuer: Option<(&X509, &PKey<Private>)>) -> 
     x.sign(issuer.map_or(key, |(_, k)| k), MessageDigest::null())
         .unwrap();
     x.build()
+}
+
+fn signed_x25519(key: &PKey<Private>, ephemeral: &PKey<Private>) -> Vec<u8> {
+    let mut object = vec![0x30, 44];
+    object.extend(ephemeral.public_key_to_der().unwrap());
+    let mut signed = vec![0x30, 120];
+    signed.extend(&object);
+    signed.extend([0x30, 5, 6, 3, 0x2b, 0x65, 0x70, 3, 65, 0]);
+    signed.extend(
+        Signer::new_without_digest(key)
+            .unwrap()
+            .sign_oneshot_to_vec(&object)
+            .unwrap(),
+    );
+    signed
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -227,18 +244,7 @@ fn check(case: Case) {
         header.extend(binding);
         header.push(2);
         let ephemeral = PKey::generate_x25519().unwrap();
-        let spki = ephemeral.public_key_to_der().unwrap();
-        let mut object = vec![0x30, 44];
-        object.extend(&spki);
-        let mut signed = vec![0x30, 120];
-        signed.extend(&object);
-        signed.extend([0x30, 5, 6, 3, 0x2b, 0x65, 0x70, 3, 65, 0]);
-        signed.extend(
-            Signer::new_without_digest(&key)
-                .unwrap()
-                .sign_oneshot_to_vec(&object)
-                .unwrap(),
-        );
+        let mut signed = signed_x25519(&key, &ephemeral);
         if case == Case::WrongSignature {
             *signed.last_mut().unwrap() ^= 1;
         }

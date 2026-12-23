@@ -20,7 +20,10 @@ class Notices(unittest.TestCase):
                              notices.read(notices.ROOT / "LICENSE"))
             self.assertIn(b"Rust Standard Library", first["RustLibraryNotices.html"])
             text = first["RustNotices.txt"].decode()
-            self.assertEqual(text.count("https://crates.io/crates/"), 93)
+            self.assertEqual(text.count("https://crates.io/crates/"), 112)
+            self.assertIn("h2 0.4.21  |  MIT", text)
+            self.assertIn("tokio-openssl 0.6.5  |  MIT/Apache-2.0", text)
+            self.assertIn("LICENSE-THIRD-PARTY", text)
             self.assertIn("ruzstd 0.9.1  |  MIT", text)
             self.assertIn("twox-hash 2.1.5  |  MIT", text)
             for expected in ("openssl-src 400.1.0+4.1.0", "openssl/LICENSE.txt",
