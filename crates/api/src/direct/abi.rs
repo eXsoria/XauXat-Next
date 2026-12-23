@@ -61,6 +61,7 @@ pub unsafe extern "C" fn xau_v3_new(
             local_owner: directory.local_owner,
             ops: directory.ops,
             xftp: directory.xftp,
+            ntf: directory.ntf,
             transfers: Default::default(),
             cache_dirty: AtomicBool::new(true),
             gate: Default::default(),
@@ -476,19 +477,18 @@ pub unsafe extern "C" fn xau_v3_call(
         let bytes = unsafe { read(input, input_len, attachment::REQUEST_LIMIT)? };
         // Keep the smaller limit for all existing operations, including
         // the group catalogue. Inspect the tag without retaining the file.
-        if bytes.len() > 131_072 {
-            #[derive(Deserialize)]
-            struct Tag<'a> {
-                op: &'a str,
-            }
-            if c.group_root
+        #[derive(Deserialize)]
+        struct Tag<'a> {
+            op: &'a str,
+        }
+        if bytes.len() > 131_072
+            && (c.group_root
                 || serde_json::from_slice::<Tag<'_>>(bytes)
                     .map_err(|_| INVALID)?
                     .op
-                    != "attach"
-            {
-                return Err(INVALID);
-            }
+                    != "attach")
+        {
+            return Err(INVALID);
         }
         c.live()?;
         let view = |bytes: Secret| {
@@ -502,7 +502,12 @@ pub unsafe extern "C" fn xau_v3_call(
             Ok(bytes.len() as i64)
         };
         if c.group_root {
-            let (status, payload) = c.call_group(bytes)?;
+            let tag: Tag<'_> = serde_json::from_slice(bytes).map_err(|_| INVALID)?;
+            let (status, payload) = if tag.op.starts_with("ntf_") {
+                c.call_ntf(bytes)?
+            } else {
+                c.call_group(bytes)?
+            };
             return payload.map_or(Ok(status), view);
         }
         let op = serde_json::from_slice(bytes).map_err(|_| INVALID)?;

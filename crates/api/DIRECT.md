@@ -2,6 +2,18 @@
 
 A opção Cargo `direct` liga a ABI v3 ao ficheiro de conversa, às filas SMP v4 e ao transporte TLS do motor. O cabeçalho está em [XauChat.h](../../lab/mobile/XauChat.h). A integração com a plataforma é uma fronteira de confiança. Nunca fornecer um diretório de operadores recebido de um contacto.
 
+## Notificações por conta
+
+Só o catálogo de grupos inicializado com `group_root` e `local_owner` pode receber o objeto opcional `ntf` com `onion`, `pin` e `port`. A configuração não inicia o registo. O endereço tem de ser onion e a ligação exige o Tor da sessão. O [cliente NTF](../transport/NTF.md) usa a credencial do notificador para a subscrição. A credencial do destinatário fica na conversa.
+
+- `ntf_status` devolve localmente o modo, o estado, a disponibilidade e a contagem de subscrições aceites. A contagem não demonstra entrega pela Apple.
+- Depois da autorização do utilizador, `ntf_register` recebe `device` em hexadecimal minúsculo, `provider` em `development` ou `production` e `mode` em `instant` ou `periodic`. O motor conserva o par de chaves para repetir um registo interrompido. A mudança de token exige nova verificação.
+- `ntf_verify` recebe `device`, `nonce` e `verification` do desafio cifrado, autentica o conteúdo e ativa os avisos periódicos de recuperação de 20 em 20 minutos.
+- `ntf_contact` recebe o handle direto em `contact` e o booleano `enabled`. O modo instantâneo permite subscrever conversas ativas da mesma conta. Enviar falso ao silenciar, arquivar, trancar ou remover o contacto. O estado local da fila sobrevive ao reinício entre NKEY e SNEW.
+- `ntf_disable` persiste o pedido antes de remover o registo e as subscrições no serviço. Uma falha mantém a operação pendente. Depois da confirmação, passar `ntf_contact` com falso para retirar os notificadores SMP das filas disponíveis. A passagem a periódico também dispensa as subscrições de conversa.
+
+O ficheiro cifrado `notifications/current` usa o contexto da conta e um único escritor. Não incluir os comandos ou avisos em registos de diagnóstico. O teste `notification_enrollment_survives_lost_replies_and_consent_revocation` exercita perda de resposta, reabertura e revogação com um serviço local simulado.
+
 ## Ciclo de vida
 
 - Depois do consentimento, `xau_v3_new` recebe a pasta privada com proteção de ficheiros e exclusão de backups, a chave de 32 bytes, o âmbito de 48 bytes e JSON de configuração. Não cria filas nem abre sockets. Usa um handle por pasta. A chave e o âmbito devem ser exclusivos deste contacto.

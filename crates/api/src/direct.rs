@@ -33,6 +33,7 @@ use zeroize::Zeroizing;
 mod abi;
 mod attachment;
 mod groups;
+mod notifications;
 const INVALID: i64 = -1;
 const CLOSED: i64 = -2;
 const FULL: i64 = -3;
@@ -73,6 +74,8 @@ struct Directory {
     group_root: bool,
     #[serde(default)]
     xftp: Vec<attachment::FileEntry>,
+    #[serde(default)]
+    ntf: Option<notifications::Endpoint>,
     #[serde(default, deserialize_with = "read_owner")]
     local_owner: Option<[u8; 16]>,
 }
@@ -95,6 +98,7 @@ struct Configuration {
     ops: Vec<Operator>,
     group_root: bool,
     xftp: attachment::Operators,
+    ntf: Option<Router>,
     local_owner: Option<[u8; 16]>,
 }
 #[derive(Deserialize)]
@@ -148,10 +152,16 @@ fn operators(config: &[u8]) -> Result<Configuration> {
             password: e.password.map(Zeroizing::new),
         });
     }
+    let ntf = match d.ntf {
+        Some(entry) if d.group_root && d.local_owner.is_some() => Some(entry.router()?),
+        Some(_) => return Err(INVALID),
+        None => None,
+    };
     Ok(Configuration {
         ops: list,
         group_root: d.group_root,
         xftp: attachment::Operators::new(d.xftp)?,
+        ntf,
         local_owner: d.local_owner,
     })
 }
@@ -377,6 +387,7 @@ struct Client {
     local_owner: Option<[u8; 16]>,
     ops: Vec<Operator>,
     xftp: attachment::Operators,
+    ntf: Option<Router>,
     transfers: attachment::Transfers,
     gate: Arc<Mutex<TorGate>>,
     closed: AtomicBool,
@@ -1114,6 +1125,7 @@ fn legacy_short_alias_requires_the_reviewed_onion_pin_and_port() {
         local_owner: None,
         ops: operators(config.as_bytes()).unwrap().ops,
         xftp: attachment::Operators::new(vec![]).unwrap(),
+        ntf: None,
         transfers: Default::default(),
         cache_dirty: AtomicBool::new(true),
         gate: Default::default(),

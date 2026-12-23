@@ -179,7 +179,13 @@ impl Client {
         })
     }
 
-    fn contact_for_group(&self, handle: i64) -> Result<Arc<Client>> {
+    pub(super) fn authenticate_catalogue(&self) -> Result<()> {
+        let _lock = self.io.lock().map_err(|_| REOPEN)?;
+        self.live()?;
+        Catalogue::load(self, false).map(|_| ())
+    }
+
+    pub(super) fn account_contact(&self, handle: i64) -> Result<Arc<Client>> {
         let c = abi::client(handle)?;
         c.live()?;
         // Never nest two catalogues. Both handles must belong to this
@@ -271,7 +277,7 @@ impl Client {
                 contact,
                 role: value,
             } => {
-                let contact = self.contact_for_group(contact)?;
+                let contact = self.account_contact(contact)?;
                 let role = role(&value).map_err(|_| INVALID)?;
                 if role == Role::Unknown {
                     return Err(INVALID);
@@ -284,7 +290,7 @@ impl Client {
                 token,
                 name,
             } => {
-                let contact = self.contact_for_group(contact)?;
+                let contact = self.account_contact(contact)?;
                 self.group_join(&contact, &mut index, &token, name.as_deref(), queue)?;
             }
             Request::Snapshot { id } => {
