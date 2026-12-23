@@ -1,6 +1,6 @@
-//! Only the names and bounded inline image needed by the group UI.
-//! Contact links, preferences, badges, descriptions and aliases stay out
-//! of the directory. All keys are relative to one authenticated group.
+//! Names and bounded inline images for the group UI. Only the group can
+//! carry a short description and a welcome message. No member bio, aliases,
+//! contact links or raw preferences are kept in the directory.
 use super::{Error, Group, MemberId, wire};
 use crate::chat::{ContactPhoto, object, profile::PeerProfile};
 use serde::Deserialize;
@@ -12,6 +12,7 @@ use zeroize::Zeroizing;
 // 370 mkValidName allows 50 Unicode scalar values, up to 4 UTF-8 bytes
 // each. The full name is bounded only by the encoded profile envelope.
 pub(super) const DISPLAY_BYTES: usize = 50 * 4;
+pub(super) const SHORT_BYTES: usize = 160 * 4;
 pub(super) const FULL_BYTES: usize = crate::compressed::MAX_MESSAGE;
 pub(super) const MEMBER_FULL_BYTES: usize = xauxat_domain::group::MAX_MEMBERS * 512;
 pub(super) const MEMBER_IMAGES: usize = 1024 * 1024;
@@ -30,6 +31,8 @@ pub(super) fn display_name_valid(s: &str) -> bool {
 pub struct Profile {
     pub(super) display: Zeroizing<String>,
     pub(super) full: Zeroizing<String>,
+    pub(super) short: Zeroizing<String>,
+    pub(super) welcome: Zeroizing<String>,
     pub(super) image: Option<ContactPhoto>,
     pub(super) omitted: bool,
 }
@@ -41,6 +44,29 @@ impl Profile {
 
     pub fn full_name(&self) -> &str {
         &self.full
+    }
+
+    pub fn short_description(&self) -> &str {
+        &self.short
+    }
+
+    pub fn welcome(&self) -> &str {
+        &self.welcome
+    }
+
+    pub(super) fn set_group_text(&mut self, short: String, welcome: String) -> Result<(), Error> {
+        let short = Zeroizing::new(short);
+        let welcome = Zeroizing::new(welcome);
+        if short.chars().count() > 160
+            || unsafe_text(&short)
+            || welcome.len() > FULL_BYTES
+            || welcome.split(['\n', '\r', '\t']).any(unsafe_text)
+        {
+            return Err(Error::Invalid);
+        }
+        self.short = short;
+        self.welcome = welcome;
+        Ok(())
     }
 
     pub fn image(&self) -> Option<&ContactPhoto> {
@@ -71,6 +97,8 @@ impl Profile {
         Ok(Self {
             display,
             full,
+            short: Zeroizing::default(),
+            welcome: Zeroizing::default(),
             image,
             omitted,
         })

@@ -119,6 +119,8 @@ struct Profile {
     _display_name: String,
     #[serde(rename = "fullName")]
     _full_name: String,
+    short_descr: Option<String>,
+    description: Option<String>,
     public_group: Option<Box<RawValue>>,
     group_preferences: Option<Box<RawValue>>,
     member_admission: Option<Box<RawValue>>,
@@ -154,12 +156,21 @@ pub(super) fn group_profile(
         .map(role)
         .transpose()?
         .unwrap_or(Role::Admin);
+    let mut profile = super::Profile::read(raw)?;
+    if let Some(group) = &mut profile {
+        // Incoming display text must not block an authenticated policy
+        // change. The comparison below still covers any omitted fields.
+        let _ = group.set_group_text(
+            p.short_descr.unwrap_or_default(),
+            p.description.unwrap_or_default(),
+        );
+    }
     Ok((
         Rules {
             permissions,
             invite_role,
         },
-        super::Profile::read(raw)?,
+        profile,
         Comparison::new(raw)?,
     ))
 }
@@ -324,6 +335,21 @@ pub(super) fn text(env: &Packet, json: &[u8]) -> Result<super::TextEvent, Error>
         }
         _ => Err(Error::Unsupported),
     }
+}
+
+#[cfg(feature = "direct")]
+pub(super) fn moderation(author: MemberId, target: MessageId) -> Result<Zeroizing<Vec<u8>>, Error> {
+    let id = fresh_id()?;
+    if id == target {
+        return Err(Error::Invalid);
+    }
+    let event = serde_json::json!({
+        "v":"1", "event":"x.msg.del", "msgId":encode_id(id)?,
+        "params":{"memberId":encode_id(MessageId(author.0))?, "msgId":encode_id(target)?}
+    });
+    Ok(Zeroizing::new(
+        serde_json::to_vec(&event).map_err(|_| Error::Invalid)?,
+    ))
 }
 
 pub(super) fn deletion(env: &Packet) -> Result<(MessageId, Option<MemberId>), Error> {
