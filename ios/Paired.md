@@ -1,5 +1,25 @@
 # XauXat 2.0 para duas pessoas
 
+## Incógnito
+
+Na leitura de um convite ou antes de confirmar um contacto, ativar **Incógnito** e conferir o nome aleatório. **Gerar outro nome** substitui a proposta. A escolha também está disponível ao criar e mostrar o QR. Fechar a folha e reabrir a aplicação antes da aceitação conserva a escolha para esta conversa. A opção pertence ao convite e não altera as outras conversas.
+
+Com o perfil privado, a outra pessoa recebe o pseudónimo sem fotografia. As alterações posteriores do perfil da conta ficam excluídas dessa conversa. O motor conserva a política privada depois da ligação. O iOS guarda o pseudónimo no porta-chaves deste dispositivo e mostra-o na ficha do contacto. Cancelar o convite ou apagar o contacto retira essa escolha. Bloquear a conta limpa a cópia em memória.
+
+## Conversas de grupo
+
+Em **Grupos**, tocar em **+**, escrever o nome, criar e escolher um contacto. Também se pode abrir **Nova conversa → Criar grupo**. Se a lista de contactos estiver vazia, é possível concluir e adicionar um membro mais tarde. A lista só mostra conversas diretas ativas da conta em uso, fora do arquivo, sem bloqueio e com perfil identificado.
+
+No outro Next, abrir **Grupos** e tocar no pedido para aceitar ou recusar. Os pedidos vêm da conversa direta. O grupo passa a ter uma ligação própria através do Tor e recebe em primeiro plano. Quando a ligação estiver estabelecida, enviar um texto de cada lado e voltar a abrir a aplicação. O nome é partilhado no grupo ao escrever. A indicação de envio refere-se à aceitação pelo servidor.
+
+Esta primeira versão suporta o proprietário e um membro. Se a app for interrompida durante a preparação do convite, **Retomar convite** exige selecionar o mesmo contacto. A decisão de entrada e o catálogo de grupos são persistentes. O ecrã limpa o histórico em memória quando se fecha a conversa ou se bloqueia a conta. Não há migração de grupos da 0.0.1. A imagem do grupo, o modo incógnito, as ligações partilháveis, os anexos e a gestão de membros continuam pendentes.
+
+## Conta das sessões
+
+Cada conversa continua a ter os seus próprios identificadores, diretório e chave. Ao abrir uma sessão direta, o iOS acrescenta os 16 bytes do UUID da conta local desbloqueada à configuração em memória. Este campo permite ao motor comparar a conta de duas sessões abertas sem associar as conversas na rede. A lista de operadores da build conserva os bytes usados para o consentimento. O ficheiro de distribuição não pode definir a conta nem o tipo de sessão e reserva 64 bytes para os campos locais dentro do limite da ABI.
+
+Os testes de configuração em Swift e Python rejeitam campos reservados, incluindo valores nulos. O teste da ponte com o motor real tenta reabrir a mesma pasta com o mesmo titular e com um titular diferente, ainda sem autorizar uma rota de rede.
+
 ## Comparar o código de segurança
 
 Abrir uma conversa ativa, tocar no nome e em **Verificar código de segurança**. O código decimal e o QR são lidos localmente. Comparar os números em pessoa ou por outro canal de confiança antes de escolher **Marcar como verificado**. Em alternativa, tocar em **Ler código** e usar a câmara, uma imagem selecionada ou o texto que o outro dispositivo partilhou. Um QR de convite nunca serve para verificar uma ligação. A verificação só altera a marca neste dispositivo.
@@ -115,6 +135,14 @@ Premir uma mensagem e escolher **Partilhar** ou **Copiar**. Em **Informação**,
 **Partilhar** abre a folha do sistema com [um fornecedor de texto UTF-8](https://developer.apple.com/documentation/uikit/uiactivityitemsconfiguration/init(itemproviders:)). O fornecedor volta a verificar a sessão, a direção e a versão quando o iOS pede os bytes. Cancelar, bloquear ou mudar de sessão invalida pedidos pendentes. Um destino que já recebeu o texto passa a controlar a sua própria cópia. A opção de cópia geral do sistema fica excluída para manter a política de cópia local.
 
 Para validar P04 e P05 (#18 e #19), usar apenas dados de teste. Copiar uma mensagem recebida e outra enviada, incluindo emoji, espaços, uma edição e uma citação. Conferir os bytes de cada seleção e a expiração. Abrir **Partilhar**, cancelar e repetir com a mensagem alterada ou a aplicação trancada antes da leitura. Confirmar que não aparecem opções de exportação em conteúdo protegido. Os testes de [seleção](HistoryTests/ConversationExportTests.swift) e [partilha](HistoryTests/MessageShareTests.swift) abrangem estas verificações sem escrever na área de transferência do aparelho nem enviar texto a terceiros. Confirmar a apresentação e a expiração em iPhone.
+
+## Reencaminhar texto individual
+
+Manter premida uma mensagem recebida ou aceite pelo servidor, escolher **Reencaminhar**, pesquisar a conversa e confirmar o texto e o destino antes de tocar em **Enviar**. É possível escolher a mesma conversa. A lista inclui apenas ligações ativas e confirmadas da mesma conta. Conversas arquivadas, trancadas, bloqueadas ou apagadas ficam fora desta ação.
+
+A confirmação usa um ecrã separado para conservar os dois rascunhos. Uma edição ou eliminação da mensagem durante a seleção invalida o pedido. O aviso de gravação refere-se à fila local. Verificar a entrega na conversa de destino, onde a cópia tem a indicação **Reencaminhada**. Ao copiar uma resposta, só segue o corpo atual da mensagem. Ficam de fora temporárias, conteúdo protegido, versões anteriores, seleção múltipla, grupos e anexos.
+
+Os testes de [seleção](HistoryTests/ConversationExportTests.swift) e [leitura](HistoryTests/ConversationReplyTests.swift) cobrem a direção, o texto exato, as versões e a marca sem permissão de edição. A validação visual em aparelhos e a verificação de entrega com a 0.0.1 continuam pendentes.
 
 ## Eliminar uma mensagem neste iPhone
 

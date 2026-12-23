@@ -29,6 +29,11 @@ impl Outbox {
             out.extend(event.id.0);
             match event.kind {
                 Kind::Post { selected } => out.push(if selected { 5 } else { 0 }),
+                Kind::Introduction(None) => out.push(6),
+                Kind::Introduction(Some(about)) => {
+                    out.push(7);
+                    out.extend(about.0);
+                }
                 Kind::Profile(post) => {
                     out.push(4);
                     out.extend(post.0);
@@ -104,6 +109,8 @@ impl Reader<'_> {
                         .is_some_and(|e| matches!(e.kind, Kind::Profile(post) if post == id)),
                 },
                 5 if publishing => Kind::Post { selected: true },
+                6 if publishing => Kind::Introduction(None),
+                7 if publishing => Kind::Introduction(Some(MemberId(self.take()?))),
                 4 if publishing => Kind::Profile(MessageId(self.take()?)),
                 2 => Kind::Edit(MessageId(self.take()?)),
                 3 => Kind::Delete(MessageId(self.take()?)),
@@ -166,6 +173,9 @@ impl Reader<'_> {
                 body,
                 peers,
             };
+            if let Kind::Introduction(about) = event.kind {
+                introductions::validate_event(group, &event, about)?;
+            }
             if let Kind::Role {
                 target, assigned, ..
             } = event.kind
@@ -241,7 +251,7 @@ fn check_posts(events: &[Event], rows: &[Record]) -> Result<()> {
                     item.deleted = true;
                 }
             }
-            Kind::Role { .. } | Kind::Profile(_) => {}
+            Kind::Role { .. } | Kind::Profile(_) | Kind::Introduction(_) => {}
         }
     }
     if local.next().is_some() {

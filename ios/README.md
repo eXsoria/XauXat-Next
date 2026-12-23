@@ -19,7 +19,7 @@ O [workflow](../.github/workflows/ios-ui.yml) testa o emissor de QR da 0.0.1, a 
 
 ## O que experimentar
 
-- Criar nome e PIN, concluir a configuração e abrir Conversas, Contactos e Definições. Grupos e Cofre ainda não têm funcionalidades ligadas ao motor.
+- Criar nome e PIN, concluir a configuração e abrir Conversas, Contactos e Definições. Para testar notas privadas, seguir o [percurso dos cofres pessoais](Cofre.md).
 - Seguir o [ensaio de convite e mensagens](Paired.md) numa build configurada.
 - Alterar o tema em Definições → Aspeto. Trancar e voltar a abrir com o PIN. O perfil e a conversa persistem.
 
@@ -33,7 +33,7 @@ O [workflow](../.github/workflows/ios-ui.yml) testa o emissor de QR da 0.0.1, a 
 | QR | Ler um convite válido da 0.0.1 e importar a imagem guardada | Verificar em dispositivo os dois percursos e o regresso após cancelar. Nenhum envia o pedido antes da confirmação. |
 | Conversa | Abrir um contacto real, pesquisar, escrever e enviar texto | Conservar rascunhos, estados de entrega, pesquisa e envio. Ações futuras de multimédia, chamada e conteúdo mostram o aviso. |
 | Ações da lista | Deslizar para a esquerda, abrir Mais e manter o dedo na linha para selecionar | Confirmar Arquivar, Trancar e ações de eliminação sem ocultar, trancar nem apagar dados. |
-| Cofre e partilha | Abrir as opções de cofre e a extensão de partilha | Sem recolha de PIN, leitura de ficheiros, gravação nem envio. |
+| Cofre e partilha | Criar um cofre pessoal, guardar uma nota e reabrir | O desbloqueio é obrigatório após fechar. A lista de cofres não mostra texto das notas. A partilha com outros utilizadores continua em desenvolvimento. |
 | Definições | Abrir perfil, plano, identidades, privacidade, notificações, aspeto, ligação, ajuda e versão | Verificar os menus, a alteração de tema, o bloqueio e o desbloqueio reais. Conferir os links da distribuição. |
 
 Os testes de interface registam capturas no simulador com um perfil criado durante o teste. O teste do compositor usa uma janela isolada no alvo de testes. Os percursos que precisam de câmaras, outros dispositivos ou serviços externos exigem validação própria.

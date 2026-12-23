@@ -31,6 +31,7 @@ use xauxat_transport::{
 };
 use zeroize::Zeroizing;
 mod abi;
+mod groups;
 const INVALID: i64 = -1;
 const CLOSED: i64 = -2;
 const FULL: i64 = -3;
@@ -66,6 +67,8 @@ fn network(e: xauxat_transport::driver::Failure) -> i64 {
 struct Directory {
     enabled: bool,
     routers: Vec<Entry>,
+    #[serde(default)]
+    group_root: bool,
     #[serde(default, deserialize_with = "read_owner")]
     local_owner: Option<[u8; 16]>,
 }
@@ -86,6 +89,7 @@ fn read_owner<'de, D: serde::Deserializer<'de>>(
 
 struct Configuration {
     ops: Vec<Operator>,
+    group_root: bool,
     local_owner: Option<[u8; 16]>,
 }
 #[derive(Deserialize)]
@@ -141,6 +145,7 @@ fn operators(config: &[u8]) -> Result<Configuration> {
     }
     Ok(Configuration {
         ops: list,
+        group_root: d.group_root,
         local_owner: d.local_owner,
     })
 }
@@ -344,6 +349,7 @@ impl<T: Eq> Confirmation<T> {
 // invalidates all of them, including when a write has an uncertain outcome.
 #[derive(Default)]
 struct HistoryTokens {
+    invitations: Vec<Confirmation<[u8; 32]>>,
     clear: Option<Confirmation<HistorySelection>>,
     delete: Option<Confirmation<DeleteSelection>>,
     contact: Option<Confirmation<ContactSelection>>,
@@ -356,6 +362,8 @@ enum HistoryAction {
 
 struct Client {
     folder: PathBuf,
+    group_root: bool,
+    group_inboxes: Mutex<groups::Inboxes>,
     key: Zeroizing<[u8; 32]>,
     scope: [u8; 48],
     local_owner: Option<[u8; 16]>,
@@ -932,6 +940,9 @@ impl Client {
                     if let Some(file) = r.attachment {
                         row["attachment"] = serde_json::json!(file);
                     }
+                    if r.forwarded {
+                        row["forwarded"] = true.into();
+                    }
                     rows.push(row);
                 }
             }
@@ -1004,6 +1015,8 @@ fn legacy_short_alias_requires_the_reviewed_onion_pin_and_port() {
     ]})
     .to_string();
     let reopen = || Client {
+        group_root: false,
+        group_inboxes: Mutex::default(),
         folder: PathBuf::new(),
         key: Zeroizing::new([1; 32]),
         scope: [2; 48],

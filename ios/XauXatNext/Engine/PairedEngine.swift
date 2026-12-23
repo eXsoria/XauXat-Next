@@ -11,11 +11,17 @@ struct PairedAccess: Sendable {
     let config: Data
     let operatorName: String?
     let destinations: [String]
+    let fileTransfersEnabled: Bool
 
     private static let sourcePrefix = "https://github.com/eXsoria/XauXat-Next/tree/"
-    // Canonical XauOperators.json for the reviewed 11-server SimpleX Chat preset.
-    // A changed file always falls back to displaying the actual destinations.
-    private static let simplexPreset = "71b5cd37722e2704fb4848b25b19f2455544f2dffc09c03e3e5f9fb4e0918cb7"
+    // Both reviewed SMP orders, with and without the six XFTP entries.
+    // Unknown files display the actual onion destinations for both services.
+    private static let simplexPresets: Set<String> = [
+        "71b5cd37722e2704fb4848b25b19f2455544f2dffc09c03e3e5f9fb4e0918cb7",
+        "dfa43d9f8819d15d14bba8d1dc1210fa8eb272349ac1cb9b2ec8a9e1ec0a5e8b",
+        "4c84fb99b756e8a8454e042113ca68e4c9d8333327c2d39a96e295bd0b3244f2",
+        "0cf84a405856c2dd57e4d8ac38b2d4d14c033dfa42cc6739c926e639f7a65345"
+    ]
 
     private struct Access: Decodable {
         let terms: String
@@ -31,6 +37,7 @@ struct PairedAccess: Sendable {
         }
         let enabled: Bool
         let routers: [Router]
+        let xftp: [Router]?
     }
 
     static func bundled() -> Self? {
@@ -46,7 +53,10 @@ struct PairedAccess: Sendable {
 
     init?(config: Data, policy: Data, version: String, build: String) {
         let decoder = JSONDecoder()
-        guard !version.isEmpty, !build.isEmpty, config.count <= 65_536, policy.count <= 4096,
+        // Reserve space for the runtime fields inside the 64 KiB ABI limit.
+        guard !version.isEmpty, !build.isEmpty, config.count <= 65_536 - 64, policy.count <= 4096,
+              let fields = try? JSONSerialization.jsonObject(with: config) as? [String: Any],
+              fields["local_owner"] == nil, fields["group_root"] == nil,
               let access = try? decoder.decode(Access.self, from: policy),
               access.version == version, access.build == build,
               access.terms == "https://simplex.chat/privacy/", let terms = URL(string: access.terms),
@@ -56,9 +66,12 @@ struct PairedAccess: Sendable {
               let source = URL(string: access.source),
               let parsed = try? decoder.decode(Config.self, from: config),
               parsed.enabled, (2...64).contains(parsed.routers.count) else { return nil }
+        let files = parsed.xftp ?? []
+        guard files.count <= 64, fields["xftp"] == nil || parsed.xftp != nil else { return nil }
+        let destinations = parsed.routers + files
         var hosts = Set<String>()
         var pins = Set<Data>()
-        for router in parsed.routers {
+        for router in destinations {
             let b64 = router.pin.replacingOccurrences(of: "-", with: "+")
                 .replacingOccurrences(of: "_", with: "/")
             guard router.port > 0, router.onion.utf8.count == 62, router.onion.hasSuffix(".onion"),
@@ -74,8 +87,25 @@ struct PairedAccess: Sendable {
         self.source = source
         self.config = config
         let digest = SHA256.hash(data: config).map { String(format: "%02x", $0) }.joined()
-        self.operatorName = [Self.simplexPreset, "dfa43d9f8819d15d14bba8d1dc1210fa8eb272349ac1cb9b2ec8a9e1ec0a5e8b"].contains(digest) ? "SimpleX Chat Ltd" : nil
-        self.destinations = parsed.routers.map { "\($0.onion):\($0.port)" }
+        self.operatorName = Self.simplexPresets.contains(digest) ? "SimpleX Chat Ltd" : nil
+        self.destinations = destinations.map { "\($0.onion):\($0.port)" }
+        self.fileTransfersEnabled = !files.isEmpty
+    }
+
+    /// Only the unlocked local profile can bind multiple contact slots.
+    /// Keep the exact bundle bytes for preset recognition, consent and audit.
+    func sessionConfig(owner: UUID, groupCatalogue: Bool = false) throws -> Data {
+        let id = withUnsafeBytes(of: owner.uuid) { Data($0) }
+        guard id.contains(where: { $0 != 0 }),
+              let start = config.firstIndex(where: { ![9, 10, 13, 32].contains($0) }),
+              config[start] == 0x7b else { throw PairedFailure.invalid }
+        // Insert into the already validated UTF-8 object. No round trip that
+        // could alter operator strings or collapse duplicate router fields.
+        var result = Data("{\"local_owner\":\"\(id.base64EncodedString())\",".utf8)
+        if groupCatalogue { result.append(contentsOf: "\"group_root\":true,".utf8) }
+        result.append(contentsOf: config[config.index(after: start)...])
+        guard result.count <= 65_536 else { throw PairedFailure.invalid }
+        return result
     }
 }
 
@@ -161,6 +191,7 @@ struct PairedSnapshot: Sendable {
             let previous: [String]?
             let previous_truncated: Bool?
             let quote: ConversationQuote.Reference?
+            let forwarded: Bool?
             let created_at: UInt64?
             let reactions: [ConversationReactions.Wire]?
             let can_react: Bool?
@@ -289,6 +320,7 @@ struct PairedSnapshot: Sendable {
                 editableUntil: row.editable_until.map { Date(timeIntervalSince1970: TimeInterval($0)) },
                 previous: row.previous ?? [], previousTruncated: row.previous_truncated ?? false,
                 quote: row.quote.map { ConversationQuote($0, earlier: earlier) },
+                forwarded: row.forwarded == true,
                 createdAt: XauHistory.Message.creationTime(row.created_at),
                 disconnected: raw.phase == .blocked
             )
@@ -300,6 +332,7 @@ struct PairedSnapshot: Sendable {
             }
             guard earlier[message.rowID] == nil,
                   state != .received || message.editableUntil == nil,
+                  !message.forwarded || (message.quote == nil && message.editableUntil == nil && !message.edited),
                   !message.editPending || (message.edited && message.acceptedOriginal),
                   message.edited || (message.previous.isEmpty && !message.previousTruncated),
                   message.previous.allSatisfy({ !$0.isEmpty && $0.utf8.count <= 16_384 }) else {
@@ -380,7 +413,9 @@ final class PairedEngine: Sendable {
     private let scope: HistoryScope
     private let directory: URL
 
-    init(identity: DirectIdentity, access: PairedAccess) throws {
+    init(identity: DirectIdentity, owner: UUID, access: PairedAccess, groupCatalogue: Bool = false) throws {
+        var config = try access.sessionConfig(owner: owner, groupCatalogue: groupCatalogue)
+        defer { config.resetBytes(in: 0..<config.count) }
         self.identity = identity
         let scope = HistoryScope(environment: identity.environment, profile: identity.profile,
                                  conversation: identity.conversation, paired: true)
@@ -395,10 +430,12 @@ final class PairedEngine: Sendable {
         defer { key.resetBytes(in: 0..<key.count) }
         let directory = try scope.prepareDirectory(creating: !exists)
         let path = Array(directory.path.utf8)
-        let config = Array(access.config)
         let token = key.withUnsafeBytes { (bytes: UnsafeRawBufferPointer) in
-            xau_v3_new(path, path.count, bytes.bindMemory(to: UInt8.self).baseAddress, bytes.count,
-                       scope.bytes, scope.bytes.count, config, config.count)
+            config.withUnsafeBytes { (settings: UnsafeRawBufferPointer) in
+                xau_v3_new(path, path.count, bytes.bindMemory(to: UInt8.self).baseAddress, bytes.count,
+                           scope.bytes, scope.bytes.count, settings.bindMemory(to: UInt8.self).baseAddress,
+                           settings.count)
+            }
         }
         guard token > 0 else { throw PairedFailure(token) }
         self.handle = token
@@ -438,6 +475,10 @@ final class PairedEngine: Sendable {
     }
 
     private func call(_ request: [String: String], output: inout Data) throws -> Int64 {
+        try invoke(request, output: &output)
+    }
+
+    private func invoke<Request: Encodable>(_ request: Request, output: inout Data) throws -> Int64 {
         var input = try JSONEncoder().encode(request)
         defer { input.resetBytes(in: 0..<input.count) }
         let result = input.withUnsafeBytes { (src: UnsafeRawBufferPointer) in
@@ -451,10 +492,38 @@ final class PairedEngine: Sendable {
         return result
     }
 
+    func groupRead<Value: Decodable>(_ request: GroupCommand, as: Value.Type) throws -> Value {
+        let value = try GroupResponse.read(Value.self) { bytes in
+            try invoke(request, output: &bytes)
+        }
+        if request.op == "group_list" { try scope.finishCreation() }
+        return value
+    }
+
+    @discardableResult
+    func groupWrite(_ request: GroupCommand, with contact: PairedEngine? = nil) throws -> Int64 {
+        var operation = request
+        operation.contact = contact?.handle
+        var bytes = Data(count: 1)
+        let result = try invoke(operation, output: &bytes)
+        try contact?.protectCurrent()
+        return result
+    }
+
     func perform(_ request: [String: String]) throws -> Int64 {
         // Commands without an output body.
         var bytes = Data(count: 1)
         return try call(request, output: &bytes)
+    }
+
+    // Keep source handles private to the engine. A forward may also
+    // expire unrelated timed messages while opening the source history.
+    func forward(_ request: [String: String], from origin: PairedEngine) throws {
+        guard request["op"] == "forward", request["source"] == nil else { throw PairedFailure.invalid }
+        var command = request
+        command["source"] = String(origin.handle)
+        guard try perform(command) == 0 else { throw PairedFailure.uncertain }
+        if origin !== self { try origin.protectCurrent() }
     }
 
     func reveal(_ id: XauHistory.Message.RowID) throws -> String {

@@ -43,6 +43,19 @@ final class PairedConversation: NSObject, ObservableObject {
     private var protection = ConversationProtection()
     private var lockScope: ConversationLock.Scope?
     var isConversationLocked: Bool { protection.locked }
+
+    func groupContact(for owner: UUID) -> PairedEngine? {
+        guard account == owner, profileSource?.slotID == owner, foreground, stage == .ready,
+              !isConversationLocked, !isArchived, !busy, snapshot?.phase == .active,
+              snapshot?.profilePrivate == false else { return nil }
+        return engine
+    }
+
+    func groupChanged(on current: PairedEngine) async {
+        guard current === engine, foreground else { return }
+        requestFlush = true
+        _ = try? await refresh(current)
+    }
     private var content: PairedSnapshot? {
         guard !isArchived else { return nil }
         if protection.locked {
@@ -156,6 +169,8 @@ final class PairedConversation: NSObject, ObservableObject {
     }
     @Published var name = ""
     @Published var invitation = ""
+    @Published private(set) var incognito: ContactIncognito?
+    @Published private(set) var incognitoIssue = false
     @Published var ageConfirmed = false
     let access: PairedAccess?
     private var engine: PairedEngine?
@@ -213,7 +228,24 @@ final class PairedConversation: NSObject, ObservableObject {
     }
 
     func pairingProfile(named name: String) -> [String: String] {
-        ProfilePublication.pairing(name: name, account: account, profile: profileSource?.publication)
+        incognito?.fields ?? ProfilePublication.pairing(name: name, account: account, profile: profileSource?.publication)
+    }
+
+    func useIncognito(_ enabled: Bool) async {
+        guard stage == .ready, !busy, foreground, let current = engine,
+              let owner = account, profileSource?.slotID == owner, let displayName = profileSource?.name,
+              snapshot == nil || snapshot?.phase == .inviting || snapshot?.phase == .consent else { return }
+        busy = true
+        let value = enabled ? ContactIncognito.generate(excluding: displayName, previous: incognito?.name) : nil
+        defer { if current === engine { busy = false } }
+        do {
+            try await local.run { try ContactIncognitoStore(current.identity).write(value) }
+            guard current === engine, profileSource?.slotID == owner else { return }
+            incognito = value
+            incognitoIssue = false
+        } catch {
+            if current === engine { incognitoIssue = true }
+        }
     }
 
     func restore(required: Bool) async {
@@ -239,6 +271,7 @@ final class PairedConversation: NSObject, ObservableObject {
     private var currentIdentity: DirectIdentity?
     private var aliasPermit: ContactAlias.Permit?
     private var verificationPermit: ContactAlias.Permit?
+    private var forwardPermit: ProfilePermit?
     private var archive = ConversationArchive()
 
     var isArchived: Bool {
@@ -255,6 +288,7 @@ final class PairedConversation: NSObject, ObservableObject {
         if value.hides(number: localNumber, identity: currentIdentity) {
             aliasPermit?.revoke()
             verificationPermit?.revoke()
+            forwardPermit?.revoke()
         }
         objectWillChange.send()
         archive = value
@@ -342,6 +376,7 @@ final class PairedConversation: NSObject, ObservableObject {
     // another tab, sheet, shortcut or future navigation to the same contact.
     func closeMessages(for route: UUID) {
         cancelTimedReads(for: route)
+        forwardPermit?.revoke()
         guard protection.route == route else { return }
         verificationPermit?.revoke()
         if busy && input.saving {
@@ -477,6 +512,76 @@ final class PairedConversation: NSObject, ObservableObject {
     func exportText(_ selection: ConversationExport, in session: ConversationBookmark) -> String? {
         guard erasing == nil, let snapshot = messages(in: session) else { return nil }
         return selection.text(in: snapshot.rows)
+    }
+
+    func forwardCandidate(owner: UUID) -> PairedSnapshot? {
+        guard account == owner, lockScope?.owner == owner, profileSource?.slotID == owner,
+              !isConversationLocked, !isArchived, let view = messages(in: bookmark),
+              view.phase == .active, !view.chatDeleted, view.confirmationPending == false else { return nil }
+        return view
+    }
+
+    // Recheck both authorized sessions on the main actor immediately before
+    // handing off to the destination's local lane. Preserve both drafts.
+    func forward(_ selection: ConversationExport, in session: ConversationBookmark,
+                 to destination: PairedConversation, session target: ConversationBookmark) async {
+        guard !Task.isCancelled, let owner = account, bookmark === session,
+              let view = forwardCandidate(owner: owner) else { return }
+        guard destination.bookmark === target, destination.profileSource === profileSource,
+              destination.forwardCandidate(owner: owner) != nil,
+              canSelectMessage, destination.canSelectMessage,
+              let origin = engine, let recipient = destination.engine,
+              let request = selection.forward(in: view.rows) else {
+            notice = "A mensagem ou o destino mudou. Escolhe novamente."
+            return
+        }
+        let permit = ProfilePermit()
+        forwardPermit = permit
+        destination.forwardPermit = permit
+        busy = true
+        destination.busy = true
+        defer {
+            if engine === origin, forwardPermit === permit {
+                forwardPermit = nil
+                busy = false
+            }
+            if destination.engine === recipient, destination.forwardPermit === permit {
+                destination.forwardPermit = nil
+                destination.busy = false
+            }
+        }
+        do {
+            try await withTaskCancellationHandler(operation: {
+                try await destination.local.run {
+                    try permit.check()
+                    try recipient.forward(request, from: origin)
+                }
+            }, onCancel: { permit.revoke() })
+        } catch is CancellationError {
+            return
+        } catch {
+            let issue: String
+            switch error as? PairedFailure {
+            case .invalid: issue = "Verifica o tamanho da mensagem e se ainda está disponível."
+            case .full: issue = "A fila está cheia. Tenta novamente mais tarde."
+            case .closed, .refused, .unavailable: issue = "Não foi possível guardar a mensagem no destino."
+            default:
+                if destination.engine === recipient { destination.fail(.uncertain) }
+                issue = "Verifica a conversa de destino antes de voltar a reencaminhar."
+            }
+            if engine === origin, bookmark === session { notice = issue }
+            return
+        }
+        // Zero confirms a local commit. The worker will send over Tor after
+        // reconnection. Never repeat the operation after a superseded read.
+        if destination.engine === recipient, destination.foreground {
+            destination.requestFlush = true
+            do { try await destination.refresh(recipient) }
+            catch { if destination.engine === recipient { destination.fail(.uncertain) } }
+        }
+        if engine === origin, bookmark === session, foreground {
+            notice = "Mensagem guardada para envio."
+        }
     }
 
     func react(_ change: ConversationReactions.Change, in session: ConversationBookmark) async {
@@ -857,6 +962,8 @@ final class PairedConversation: NSObject, ObservableObject {
         aliasPermit = nil
         verificationPermit?.revoke()
         verificationPermit = nil
+        forwardPermit?.revoke()
+        forwardPermit = nil
         stopWorkers()
         attemptedRevocation = false
         profileNeedsSync = true
@@ -884,6 +991,8 @@ final class PairedConversation: NSObject, ObservableObject {
         invitation = ""
         ageConfirmed = false
         name = ""
+        incognito = nil
+        incognitoIssue = false
         notice = nil
         currentIdentity = nil
         if !stay { stage = .locked }
@@ -1062,9 +1171,10 @@ final class PairedConversation: NSObject, ObservableObject {
         requestFlush = false
         let draft = draftStore
         draftStore = nil
-        // All three removals are idempotent and scoped to the retired
+        // All removals are idempotent and scoped to the retired
         // identity. On error, reopen the terminal record before retrying.
         try await local.run {
+            try ContactIncognitoStore(identity).write(nil)
             let store = try draft ?? ConversationDraft(identity: identity)
             try store.discardForDeletedContact()
         }
@@ -1132,6 +1242,8 @@ final class PairedConversation: NSObject, ObservableObject {
         guard engine === current, foreground, !Task.isCancelled, let slot, let identity = currentIdentity,
               snapshot?.phase == .invalidated, let pending = snapshot?.revocationPending,
               !pending || (localOnly && snapshot?.contactDeleted != true) else { return false }
+        try await local.run { try ContactIncognitoStore(identity).write(nil) }
+        guard engine === current, foreground else { return false }
         // The slot also checks that this identity is still first in Keychain.
         _ = try await slot.abandonInvitation(identity)
         guard engine === current, foreground else { return false }
@@ -1164,7 +1276,7 @@ final class PairedConversation: NSObject, ObservableObject {
             let missing = try await slot.missingDirectory(for: identity)
             guard token == generation, foreground else { return }
             guard !missing else { stage = .missing; return }
-            let opened = try await local.run { try PairedEngine(identity: identity, access: access) }
+            let opened = try await local.run { try PairedEngine(identity: identity, owner: account, access: access) }
             guard token == generation, foreground else { opened.close(); return }
             engine = opened
             if opened.existing { try await refresh(opened) }
@@ -1179,6 +1291,15 @@ final class PairedConversation: NSObject, ObservableObject {
                 stage = .ready
                 if waitingForTor { subscribeToTor() }
                 return
+            }
+            if snapshot == nil || snapshot?.phase == .inviting || snapshot?.phase == .consent {
+                let choice = try await local.run { try ContactIncognitoStore(identity).load() }
+                guard engine === opened, foreground else { return }
+                incognito = choice
+            } else if snapshot?.profilePrivate == true {
+                let choice = try? await local.run { try ContactIncognitoStore(identity).load() }
+                guard engine === opened, foreground else { return }
+                incognito = choice
             }
             let restore = snapshot?.phase == .active && !isConversationLocked
             let (store, restored) = try await local.run { () -> (ConversationDraft, ConversationInput?) in
@@ -1233,7 +1354,7 @@ final class PairedConversation: NSObject, ObservableObject {
     }
 
     func join(approved: [String: String]? = nil) async {
-        guard snapshot == nil, connected, validName else { return }
+        guard snapshot == nil, connected, validName, !busy, !incognitoIssue else { return }
         let link = invitation.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !link.isEmpty, link.utf8.count <= 16_384 else {
             notice = "Confirma o link de convite."
@@ -1247,7 +1368,7 @@ final class PairedConversation: NSObject, ObservableObject {
     }
 
     func confirm(approved: [String: String]? = nil) async {
-        guard snapshot?.phase == .consent, connected, validName else { return }
+        guard snapshot?.phase == .consent, connected, validName, !busy, !incognitoIssue else { return }
         var command = pairingProfile(named: name)
         guard ProfilePublication.authorized(command, approved: approved) else { return }
         command["op"] = "confirm"

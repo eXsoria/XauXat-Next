@@ -19,6 +19,8 @@ mod deletions;
 mod edit_tests;
 #[cfg(test)]
 mod erase_tests;
+#[cfg(any(feature = "direct", test))]
+mod forward;
 mod groups;
 pub use groups::{GroupConsent, GroupInvitation, GroupOffer, InvitationStatus};
 mod local;
@@ -118,6 +120,7 @@ pub struct Row {
     pub created_at: Option<u64>,
     pub timed: Option<Timed>,
     pub quote: Option<Quote>,
+    pub forwarded: bool,
     pub reactions: Vec<ReactionState>,
     pub can_react: bool,
     pub reaction_pending: bool,
@@ -571,11 +574,12 @@ impl Thread {
         // read. A read-only callback may take fields out of its disposable
         // stage. Never write those incidental changes or return uncommitted
         // history if retiring the expired rows failed.
-        if let Ok(local) = state.local()
-            && local.expire(&mut ledger, changes::now())?
-        {
-            self.commit(state, &buffer)?;
-            state = Stored::read(&self.state.borrow())?;
+        if let Ok(local) = state.local() {
+            local.validate_references(&ledger)?;
+            if local.expire(&mut ledger, changes::now())? {
+                self.commit(state, &buffer)?;
+                state = Stored::read(&self.state.borrow())?;
+            }
         }
         let result = op(&mut state, &mut ledger)?;
         if write {
@@ -801,6 +805,7 @@ impl Thread {
                         let previous = l.history()?.find(|r| r.state.is_none() && r.id == target);
                         if !s.marked(false, target)
                             && !s.attachments.contains(false, target)
+                            && !s.replies.forwarded(false, target)
                             && (replacement.ttl().is_none() || timed)
                             && let Some(row) = previous
                             && row.text != replacement.text()

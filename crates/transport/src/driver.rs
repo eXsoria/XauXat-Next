@@ -217,13 +217,23 @@ impl Inbox {
     /// One block, in wire order. On any failure reopen from durable state.
     /// The commit closure must authenticate the agent and save state before
     /// returning true, including the updated queue on the first confirmation.
-    pub fn receive(
+    pub fn receive(&mut self, commit: impl FnMut(&Recipient, Delivery) -> bool) -> Result<usize> {
+        self.receive_for(TIME, commit)
+    }
+
+    /// Round-robin group readers can yield an idle subscription to
+    /// another member. A pending SMP reply or a partially read block
+    /// keeps the full transport deadline.
+    pub fn receive_for(
         &mut self,
+        max_idle: Duration,
         mut commit: impl FnMut(&Recipient, Delivery) -> bool,
     ) -> Result<usize> {
         let mut c = self.connection.take().ok_or(Failure::Disconnected)?;
         if self.queue.pending().is_none()
-            && !c.wait_incoming(TIME).map_err(|_| Failure::Disconnected)?
+            && !c
+                .wait_incoming(TIME.min(max_idle))
+                .map_err(|_| Failure::Disconnected)?
         {
             self.connection = Some(c);
             return Ok(0);

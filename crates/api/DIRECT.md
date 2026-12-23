@@ -26,6 +26,7 @@ A opção Cargo `direct` liga a ABI v3 ao ficheiro de conversa, às filas SMP v4
 | forget_contact | | Após decisão explícita de desistir da remoção remota, descarta a credencial pendente de um contacto já apagado |
 | enqueue | text | Guarda o texto localmente no estado ativo |
 | reply | id, direction, expected, text | Responde ao alvo local na direção `sent` ou `received`, após confirmar o texto selecionado |
+| forward | source, id, direction, expected | Guarda uma cópia do texto escolhido na sessão de destino da mesma conta |
 | edit | id, expected, text | Substitui o texto enviado apenas se a versão local ainda corresponder a `expected` |
 | erase | id, direction, expected | Elimina apenas neste dispositivo a versão indicada de uma mensagem `sent` ou `received` |
 | clear_history | expected | Limpa todo o histórico local da conversa selecionada após confirmação com PIN na aplicação |
@@ -82,9 +83,15 @@ Executar uma tarefa de receção e outra de envio. Escoar após join, confirm, e
 
 Se houver desconexão ou recusa durante a abertura da rota, o motor pode tentar o intermediário seguinte com a credencial desse servidor. A revogação ou substituição da rota Tor cancela a seleção. A passagem a outro intermediário termina antes de SKEY e SEND. Não há repetição automática desses comandos durante a seleção.
 
+## Reencaminhar texto direto
+
+Confirmar o acesso à conversa de origem e ao destino no perfil ativo. Chamar `forward` no destino com o handle de origem em `source` como string decimal, o `id` da linha, a direção `sent` ou `received` e o texto exato em `expected`. Pode ser a mesma conversa. O motor valida as duas sessões e o texto novamente com acesso exclusivo. Rejeita destinos removidos da lista, mensagens temporárias, protegidas ou eliminadas, uma edição pendente e texto enviado sem confirmação do servidor. O retorno zero confirma a gravação local. Usar `flush` no destino ao recuperar a ligação. Nunca repetir `forward` automaticamente.
+
+Cada cópia recebe um identificador novo. O evento `x.msg.new` inclui apenas o conteúdo de texto e `forward: true` nos parâmetros. A captura indica `forwarded: true` nas linhas visíveis correspondentes. A extensão opcional `F1` de `Q1` guarda somente a direção e o identificador da cópia no registo cifrado do destino. Não guarda a autoria, a alcunha, a conversa de origem ou uma citação. As cópias admitem eliminação e recusam edição, como na [0.0.1](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/src/Simplex/Chat/Messages.hs#L538). O formato segue o [comportamento de referência](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/src/Simplex/Chat/Protocol.hs#L715) em código Rust independente. Ficam de fora grupos e anexos.
+
 ## Convites de grupo no motor Rust
 
-O cliente usa o diretório de operadores do perfil na receção de `x.grp.inv`. Um [convite de grupo](GROUPS.md#primeiro-convite-de-grupo-pela-conversa-direta) pode ter recibo na fila da conversa direta antes de haver uma decisão sobre a adesão. O estado dessa decisão permanece no ficheiro cifrado do contacto até à recusa, limpeza ou criação da sessão de grupo. A ABI móvel ainda não expõe os pedidos nem as ações de adesão. O campo `link` da captura continua reservado ao emparelhamento direto.
+O cliente usa o diretório de operadores do perfil na receção de `x.grp.inv`. Um [convite de grupo](GROUPS.md#primeiro-convite-de-grupo-pela-conversa-direta) pode ter recibo na fila da conversa direta antes de haver uma decisão sobre a adesão. O estado dessa decisão permanece no ficheiro cifrado do contacto até à recusa, limpeza ou criação da sessão de grupo. A [ABI de grupos](GROUPS.md#catálogo-de-grupos-na-abi-v3) expõe a decisão no contacto e a adesão no catálogo da conta. O campo `link` da captura continua reservado ao emparelhamento direto.
 
 ## Mensagem marcada
 

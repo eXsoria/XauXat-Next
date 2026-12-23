@@ -610,6 +610,40 @@ extension XauProfile {
         _ = try await authenticateOwner(pin, owner: owner)
     }
 
+    // The app PIN uses the same durable attempt budget as App Lock. Only
+    // release a wrapping key for this vault in the current foreground session.
+    struct VaultAuthority: Sendable {
+        fileprivate let owner: UUID
+        fileprivate let vault: UUID
+        fileprivate let key: SymmetricKey
+        fileprivate let salt: Data
+        fileprivate let permit: ProfilePermit
+
+        func wrappingKey(owner: UUID, vault: UUID, salt: Data, separate: String?) throws -> SymmetricKey {
+            try permit.check()
+            guard self.owner == owner, self.vault == vault else { throw PersonalVault.Failure.stale }
+            if let separate {
+                guard try ProfileStore.derive(separate, salt: self.salt) != key else {
+                    throw PersonalVault.Failure.samePIN
+                }
+                return try ProfileStore.derive(separate, salt: salt)
+            }
+            let context = Data("pt.exsoria.xauxat.next.vault.app.v1/\(owner)/\(vault)".utf8)
+            return HKDF<SHA256>.deriveKey(inputKeyMaterial: key, salt: salt, info: context, outputByteCount: 32)
+        }
+    }
+
+    func vaultAuthority(_ pin: String, owner: UUID, vault: UUID) async throws -> VaultAuthority {
+        let session = try await authenticateOwner(pin, owner: owner)
+        guard foreground(), slotID == owner else { throw PersonalVault.Failure.stale }
+        return VaultAuthority(owner: owner, vault: vault, key: session.key, salt: session.salt, permit: profilePermit)
+    }
+
+    func vaultPermit(for owner: UUID) throws -> ProfilePermit {
+        guard foreground(), slotID == owner, name != nil else { throw PersonalVault.Failure.stale }
+        return profilePermit
+    }
+
     private func authenticateOwner(_ pin: String, owner: UUID) async throws -> Session {
         guard !busy, slotID == owner, name != nil, !Task.isCancelled else {
             throw ConversationLock.Issue.unavailable

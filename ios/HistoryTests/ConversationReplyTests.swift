@@ -27,6 +27,28 @@ final class ConversationReplyTests: XCTestCase {
         return try PairedSnapshot(data: data).rows
     }
 
+    func testForwardedRowsKeepTheMarkerAndCannotBecomeEditable() throws {
+        var copied = raw(1, "cópia", sent: true)
+        copied["forwarded"] = true
+        let rows = try snapshot([copied, raw(2, "texto")])
+        XCTAssertTrue(rows[0].forwarded)
+        XCTAssertFalse(rows[1].forwarded)
+        XCTAssertTrue(rows[0].canReply)
+        var stale = rows[0]
+        stale.editableUntil = Date().addingTimeInterval(60)
+        XCTAssertFalse(stale.canEdit())
+        copied["editable_until"] = 100
+        XCTAssertThrowsError(try snapshot([copied]))
+        copied["editable_until"] = nil
+        copied["marked_deleted"] = true
+        let hidden = try snapshot([copied])[0]
+        XCTAssertFalse(hidden.forwarded)
+        XCTAssertNil(ConversationExport(hidden))
+        var quoted = reply(2, to: 1, sent: true, version: 0)
+        quoted["forwarded"] = true
+        XCTAssertThrowsError(try snapshot([quoted]))
+    }
+
     func testReplyDisambiguatesDirectionAndRechecksTheSelectedVersion() throws {
         let rows = [Row(id: id(1), text: "Café", state: .received),
                     Row(id: id(1), text: "Minha", state: .accepted)]

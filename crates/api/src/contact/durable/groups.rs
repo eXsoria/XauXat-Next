@@ -213,26 +213,53 @@ impl Thread {
         queue: group::LocalQueue,
         known: &[KnownRouter<'_>],
     ) -> Result<GroupOffer> {
-        let scope = self.identity();
+        self.invite_for_account(group, role, queue, known, &self.identity())
+    }
+
+    // Ordinary Rust callers use the direct scope itself. The mobile bridge
+    // may map the conversation to its profile's private catalogue **after**
+    // authenticating both handles as belonging to the same unlocked owner.
+    pub(crate) fn invite_for_account(
+        &mut self,
+        group: &mut group::Thread,
+        role: Role,
+        queue: group::LocalQueue,
+        known: &[KnownRouter<'_>],
+        scope: &Scope,
+    ) -> Result<GroupOffer> {
         self.transaction(true, |stored, _| {
             let state = stored.group_contact()?;
             state.can_offer()?;
             let invitation = group
-                .issue_invitation(&scope, role, queue, known)
+                .issue_invitation(scope, role, queue, known)
                 .map_err(failure)?;
-            state.queue_offer(&scope, invitation)
+            state.queue_offer(scope, invitation)
         })
     }
 
     /// The group's live reservation is authoritative. Never accept arbitrary
     /// JSON, a cached link, a caller-supplied member id or a different contact.
     pub fn retry_group_invitation(&mut self, group: &mut group::Thread) -> Result<GroupOffer> {
-        let scope = self.identity();
+        self.retry_for_account(group, &self.identity())
+    }
+
+    pub(crate) fn retry_for_account(
+        &mut self,
+        group: &mut group::Thread,
+        scope: &Scope,
+    ) -> Result<GroupOffer> {
         self.transaction(true, |stored, _| {
             let state = stored.group_contact()?;
-            let invitation = group.pending_invitation(&scope).map_err(failure)?;
-            state.queue_offer(&scope, invitation)
+            let invitation = group.pending_invitation(scope).map_err(failure)?;
+            state.queue_offer(scope, invitation)
         })
+    }
+
+    /// Avoid allocating an unused SMP queue for an ineligible contact.
+    /// The actual offer repeats both checks after the Tor operation.
+    #[cfg(feature = "direct")]
+    pub(crate) fn can_offer_group(&mut self) -> Result<()> {
+        self.transaction(false, |stored, _| stored.group_contact()?.can_offer())
     }
 
     pub fn group_invitation_status(&mut self, event: MessageId) -> Result<InvitationStatus> {

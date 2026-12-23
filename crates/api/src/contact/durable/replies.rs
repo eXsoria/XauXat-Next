@@ -5,10 +5,13 @@ use super::{
     changes, chat, count, delivery, take,
 };
 use sha2::{Digest, Sha256};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 const TAG: &[u8] = b"Q1";
+const FORWARDED: &[u8] = b"F1";
 const SLOTS: usize = 2 * delivery::LIMIT;
+// A row is a quote (66 bytes) or a forward (17 bytes). Even one forward
+// leaves room for the four-byte extension header in the existing budget.
 pub(super) const MAX_BYTES: usize = 6 + delivery::LIMIT * 24 + SLOTS * 66;
 type Key = (bool, [u8; 16]);
 
@@ -31,6 +34,8 @@ struct Target {
 pub(super) struct References {
     arrival: BTreeMap<[u8; 16], u64>,
     links: BTreeMap<Key, Target>,
+    // Destination row only. Never persist the source chat, author or ID.
+    forwarded: BTreeSet<Key>,
 }
 
 fn read_key(input: &mut &[u8]) -> Result<Key> {
@@ -54,6 +59,7 @@ impl References {
             self.arrival.remove(&id.0);
         }
         self.links.remove(&key);
+        self.forwarded.remove(&key);
         for target in self.links.values_mut().filter(|target| target.key == key) {
             target.digest = None;
         }
@@ -73,11 +79,35 @@ impl References {
         self.arrival.insert(text.id().0, broker_time);
         if let Some(quoted) = &text.quote {
             self.link((false, text.id().0), quoted, verified);
+        } else if text.forwarded() {
+            self.forwarded.insert((false, text.id().0));
         }
     }
 
     pub(super) fn received_attachment(&mut self, id: MessageId, broker_time: u64) {
         self.arrival.insert(id.0, broker_time);
+    }
+
+    pub(super) fn forwarded(&self, outgoing: bool, id: MessageId) -> bool {
+        self.forwarded.contains(&(outgoing, id.0))
+    }
+
+    #[cfg(any(feature = "direct", test))]
+    pub(super) fn sent_forward(&mut self, id: MessageId) {
+        self.forwarded.insert((true, id.0));
+    }
+
+    pub(super) fn validate(&self, ledger: &super::Ledger<super::Scratch>) -> Result<()> {
+        if !self.forwarded.is_empty()
+            && ledger
+                .history()?
+                .filter(|m| self.forwarded(m.state.is_some(), m.id))
+                .count()
+                != self.forwarded.len()
+        {
+            return Err(Failure::Invalid);
+        }
+        Ok(())
     }
 
     pub(super) fn resolve(&self, rows: &mut [Row]) {
@@ -111,17 +141,20 @@ impl References {
     }
 
     pub(super) fn size(&self) -> usize {
-        if self.arrival.is_empty() && self.links.is_empty() {
+        if self.arrival.is_empty() && self.links.is_empty() && self.forwarded.is_empty() {
             return 0;
         }
-        6 + self.arrival.len() * 24 + self.links.len() * 66
+        6 + self.arrival.len() * 24
+            + self.links.len() * 66
+            + usize::from(!self.forwarded.is_empty()) * 4
+            + self.forwarded.len() * 17
     }
 
     pub(super) fn save(&self, out: &mut Vec<u8>) -> Result<()> {
         if self.size() == 0 {
             return Ok(());
         }
-        if self.arrival.len() > delivery::LIMIT || self.links.len() > SLOTS {
+        if self.arrival.len() > delivery::LIMIT || self.links.len() + self.forwarded.len() > SLOTS {
             return Err(Failure::Full);
         }
         out.extend(TAG);
@@ -136,6 +169,13 @@ impl References {
             out.extend(key.1);
             write_key(out, target.key);
             out.extend(target.digest.unwrap_or_default());
+        }
+        if !self.forwarded.is_empty() {
+            out.extend(FORWARDED);
+            out.extend((self.forwarded.len() as u16).to_be_bytes());
+            for key in &self.forwarded {
+                write_key(out, *key);
+            }
         }
         Ok(())
     }
@@ -172,6 +212,22 @@ impl References {
                 return Err(Failure::Invalid);
             }
         }
+        if let Some(tail) = input.strip_prefix(FORWARDED) {
+            *input = tail;
+            let n = count(input, SLOTS - refs.links.len())?;
+            if n == 0 {
+                return Err(Failure::Invalid);
+            }
+            for _ in 0..n {
+                let key = read_key(input)?;
+                if (!key.0 && !refs.arrival.contains_key(&key.1))
+                    || refs.links.contains_key(&key)
+                    || !refs.forwarded.insert(key)
+                {
+                    return Err(Failure::Invalid);
+                }
+            }
+        }
         if refs.size() == 0 {
             return Err(Failure::Invalid);
         }
@@ -190,6 +246,39 @@ impl<P: super::HistoryPeer> StateData<P> {
 }
 
 impl StateData {
+    // Compare the exact selected UTF-8 against the latest committed version.
+    // A copy from a peer, a temporary preview or a stale composer never
+    // supplies the body that we seal for a new conversation.
+    pub(super) fn selected_text<'a>(
+        &self,
+        ledger: &'a super::Ledger<super::Scratch>,
+        target: MessageId,
+        outgoing: bool,
+        expected: &str,
+    ) -> Result<&'a str> {
+        if protected(expected)
+            || self.attachments.contains(outgoing, target)
+            || self.marked(outgoing, target)
+            || self.timers.get(outgoing, target).is_some()
+            || (outgoing && self.edit_pending(target))
+        {
+            return Err(Failure::Stale);
+        }
+        ledger
+            .history()?
+            .find(|m| {
+                m.id == target
+                    && m.state.is_some() == outgoing
+                    && m.text == expected
+                    && matches!(
+                        m.state,
+                        None | Some(State::Accepted | State::Delivered | State::Read)
+                    )
+            })
+            .map(|m| m.text)
+            .ok_or(Failure::Stale)
+    }
+
     /// Ordered sends that carry extra wire metadata cannot be reconstructed
     /// later from plain queued bodies. Seal the earlier rows first.
     pub(super) fn stage_earlier(
@@ -239,23 +328,7 @@ impl Thread {
         text: &str,
     ) -> Result<MessageId> {
         self.run(true, |s, l| {
-            if protected(expected)
-                || s.attachments.contains(outgoing, target)
-                || s.marked(outgoing, target)
-                || s.timers.get(outgoing, target).is_some()
-                || (outgoing && s.edit_pending(target))
-                || !l.history()?.any(|m| {
-                    m.id == target
-                        && m.state.is_some() == outgoing
-                        && m.text == expected
-                        && matches!(
-                            m.state,
-                            None | Some(State::Accepted | State::Delivered | State::Read)
-                        )
-                })
-            {
-                return Err(Failure::Stale);
-            }
+            let selected = s.selected_text(l, target, outgoing, expected)?;
             let msg = chat::DirectText::compose(text).map_err(|_| Failure::Invalid)?;
             if s.cleared.contains(msg.id()) {
                 return Err(Failure::Invalid);
@@ -263,7 +336,7 @@ impl Thread {
             let quote = chat::QuotedText {
                 id: target,
                 outgoing,
-                text: expected.to_owned(),
+                text: selected.to_owned(),
             };
             // The wire field is mandatory. For pre-timestamp rows use the
             // instant of quotation only on the wire, never in the old row.

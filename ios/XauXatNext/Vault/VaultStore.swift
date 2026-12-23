@@ -1,0 +1,259 @@
+import CryptoKit
+import Foundation
+import Security
+
+extension PersonalVault {
+    struct Scope: Sendable {
+        let owner: UUID
+        let account: ProfilePermit
+        let view = ProfilePermit()
+
+        func check() throws {
+            try Task.checkCancellation()
+            try account.check()
+            try view.check()
+        }
+    }
+
+    struct Session: Sendable {
+        let scope: Scope
+        fileprivate let key: SymmetricKey
+        fileprivate(set) var header: Header
+        fileprivate(set) var document: Document
+    }
+}
+
+/// Keep names and wrapped keys in the non-synchronising device Keychain.
+/// A separate encrypted file holds each set of notes. The actor never
+/// retains a key or a decrypted document between operations.
+actor VaultStore {
+    static let shared = VaultStore()
+    typealias Scope = PersonalVault.Scope
+    typealias Session = PersonalVault.Session
+    typealias Header = PersonalVault.Header
+    typealias Document = PersonalVault.Document
+    typealias Failure = PersonalVault.Failure
+
+    private struct Entry: Codable {
+        var header: Header
+        var envelope: ProfilePINRecord
+    }
+
+    private func query(_ owner: UUID) -> [String: Any] {
+        [kSecClass as String: kSecClassGenericPassword,
+         kSecAttrService as String: "pt.exsoria.xauxat.next.personal-vault.v1",
+         kSecAttrAccount as String: owner.uuidString,
+         kSecAttrSynchronizable as String: false]
+    }
+
+    private func load(_ owner: UUID) throws -> [Entry] {
+        var item = query(owner)
+        item[kSecReturnData as String] = true
+        var value: CFTypeRef?
+        let status = SecItemCopyMatching(item as CFDictionary, &value)
+        if status == errSecItemNotFound { return [] }
+        guard status == errSecSuccess, let bytes = value as? Data else { throw Failure.unavailable }
+        let entries = try JSONDecoder().decode([Entry].self, from: bytes)
+        guard !entries.isEmpty, entries.allSatisfy({
+            $0.header.valid && $0.envelope.valid && $0.envelope.sealed.count == 60 &&
+                $0.envelope.biometric == nil
+        }), Set(entries.map(\.header.id)).count == entries.count else { throw Failure.unavailable }
+        return entries
+    }
+
+    private func store(_ entries: [Entry], scope: Scope, initial: Bool = false) throws {
+        let bytes = try JSONEncoder().encode(entries)
+        try scope.check()
+        var item = query(scope.owner)
+        let status: OSStatus
+        if initial {
+            item[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+            item[kSecValueData as String] = bytes
+            status = SecItemAdd(item as CFDictionary, nil)
+        } else {
+            status = SecItemUpdate(item as CFDictionary, [kSecValueData as String: bytes] as CFDictionary)
+        }
+        guard status == errSecSuccess else { throw Failure.unavailable }
+    }
+
+    func headers(_ scope: Scope) throws -> [Header] {
+        try scope.check()
+        return try load(scope.owner).map(\.header)
+    }
+
+    private func location(_ owner: UUID, _ id: UUID, creating: Bool = false) throws -> URL {
+        let manager = FileManager.default
+        let support = try manager.url(for: .applicationSupportDirectory, in: .userDomainMask,
+                                      appropriateFor: nil, create: creating)
+        var root = support.appendingPathComponent("XauPersonalVaults", isDirectory: true)
+        if creating && !manager.fileExists(atPath: root.path) {
+            try manager.createDirectory(at: root, withIntermediateDirectories: false,
+                                        attributes: [.protectionKey: FileProtectionType.complete])
+        }
+        let info = try root.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+        guard info.isDirectory == true, info.isSymbolicLink == false else { throw Failure.unavailable }
+        if creating {
+            var policy = URLResourceValues()
+            policy.isExcludedFromBackup = true
+            try root.setResourceValues(policy)
+            root.removeAllCachedResourceValues()
+        }
+        guard try root.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup == true else {
+            throw Failure.unavailable
+        }
+        let name = SHA256.hash(data: context(owner, id)).map { String(format: "%02x", $0) }.joined()
+        return root.appendingPathComponent(name)
+    }
+
+    private func context(_ owner: UUID, _ id: UUID) -> Data {
+        Data("pt.exsoria.xauxat.next.personal-vault.v1/\(owner)/\(id)".utf8)
+    }
+
+    private func envelope(key: SymmetricKey, scope: Scope, id: UUID,
+                          authority: XauProfile.VaultAuthority, pin: String?) throws -> ProfilePINRecord {
+        let salt = SymmetricKey(size: .bits128).withUnsafeBytes { Data($0) }
+        let wrapper = try authority.wrappingKey(owner: scope.owner, vault: id, salt: salt, separate: pin)
+        var bytes = key.withUnsafeBytes { Data($0) }
+        defer { bytes.resetBytes(in: 0..<bytes.count) }
+        guard let sealed = try AES.GCM.seal(bytes, using: wrapper, authenticating: context(scope.owner, id)).combined
+        else { throw Failure.unavailable }
+        return ProfilePINRecord(salt: salt, sealed: sealed)
+    }
+
+    private func notes(_ scope: Scope, id: UUID, key: SymmetricKey) throws -> Document {
+        let path = try location(scope.owner, id)
+        let info = try path.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
+        guard info.isRegularFile == true, info.isSymbolicLink == false,
+              let size = info.fileSize, size > 0, size <= Self.maximum else { throw Failure.unavailable }
+        let box = try AES.GCM.SealedBox(combined: Data(contentsOf: path))
+        var clear = try AES.GCM.open(box, using: key, authenticating: context(scope.owner, id))
+        defer { clear.resetBytes(in: 0..<clear.count) }
+        let result = try JSONDecoder().decode(Document.self, from: clear)
+        guard result.matches(owner: scope.owner, id: id) else { throw Failure.unavailable }
+        return result
+    }
+
+    private static let maximum = 16 * 1024 * 1024
+
+    private func write(_ session: Session, creating: Bool = false) throws -> URL {
+        let scope = session.scope
+        let id = session.header.id
+        let path = try location(scope.owner, id, creating: creating)
+        var clear = try JSONEncoder().encode(session.document)
+        defer { clear.resetBytes(in: 0..<clear.count) }
+        guard clear.count <= Self.maximum - 28, let bytes = try AES.GCM.seal(
+            clear, using: session.key, authenticating: context(scope.owner, id)
+        ).combined else { throw Failure.invalid }
+        try scope.check()
+        if creating {
+            // Until the Keychain commit, a new file is only unreachable ciphertext.
+            try bytes.write(to: path, options: [.withoutOverwriting, .completeFileProtection])
+        } else {
+            try bytes.write(to: path, options: [.atomic, .completeFileProtection])
+        }
+        return path
+    }
+
+    func create(_ scope: Scope, id: UUID, previous: [Header], authority: XauProfile.VaultAuthority,
+                pin: String?, plan: PersonalVault.Plan = .current) throws -> Session {
+        try scope.check()
+        var entries = try load(scope.owner)
+        guard entries.map(\.header) == previous, !previous.contains(where: { $0.id == id }),
+              plan.canCreate(existing: entries.count) else { throw Failure.stale }
+        let name = entries.isEmpty ? "Cofre" : "Cofre \(entries.count + 1)"
+        let header = Header(id: id, title: name, method: pin == nil ? .app : .separate)
+        let session = Session(scope: scope, key: SymmetricKey(size: .bits256), header: header,
+                              document: Document(owner: scope.owner, vault: id))
+        let wrapper = try envelope(key: session.key, scope: scope, id: id, authority: authority, pin: pin)
+        entries.append(Entry(header: header, envelope: wrapper))
+        let path = try write(session, creating: true)
+        do {
+            try store(entries, scope: scope, initial: previous.isEmpty)
+        } catch {
+            // This call created the private file without overwriting an existing one.
+            try? FileManager.default.removeItem(at: path)
+            throw error
+        }
+        return session
+    }
+
+    func open(_ scope: Scope, header: Header, authority: XauProfile.VaultAuthority? = nil,
+              pin: String? = nil) throws -> Session {
+        try scope.check()
+        var entries = try load(scope.owner)
+        guard let i = entries.firstIndex(where: { $0.header == header }) else { throw Failure.stale }
+        let initial = entries[i].envelope
+        let wrapper: SymmetricKey
+        var denied: PINStatus?
+        switch header.method {
+        case .app:
+            guard let authority else { throw Failure.unavailable }
+            wrapper = try authority.wrappingKey(owner: scope.owner, vault: header.id, salt: initial.salt, separate: nil)
+        case .separate:
+            guard let pin else { throw Failure.unavailable }
+            let now = PINClock.now
+            denied = entries[i].envelope.reserve(at: now)
+            if entries[i].envelope != initial { try store(entries, scope: scope) }
+            guard denied != nil else { throw Failure.rejected(entries[i].envelope.status(at: now)) }
+            wrapper = try XauProfile.conversationKey(pin, salt: initial.salt)
+        }
+        try scope.check()
+        let box = try AES.GCM.SealedBox(combined: initial.sealed)
+        guard var raw = try? AES.GCM.open(box, using: wrapper, authenticating: context(scope.owner, header.id)) else {
+            if let denied { throw Failure.rejected(denied) }
+            throw Failure.unavailable
+        }
+        defer { raw.resetBytes(in: 0..<raw.count) }
+        let key = SymmetricKey(data: raw)
+        if header.method == .separate {
+            entries[i].envelope = ProfilePINRecord(salt: initial.salt, sealed: initial.sealed)
+            try store(entries, scope: scope)
+        }
+        let document = try notes(scope, id: header.id, key: key)
+        try scope.check()
+        return Session(scope: scope, key: key, header: header, document: document)
+    }
+
+    func mutate(_ session: Session, _ change: PersonalVault.Mutation) throws -> Session {
+        let scope = session.scope
+        guard try headers(scope).contains(session.header),
+              try notes(scope, id: session.header.id, key: session.key).version == session.document.version
+        else { throw Failure.stale }
+        var next = session
+        try next.document.apply(change)
+        _ = try write(next)
+        return next
+    }
+
+    func rename(_ session: Session, title: String, tint: PersonalVault.Tint?) throws -> Session {
+        var entries = try load(session.scope.owner)
+        guard let i = entries.firstIndex(where: { $0.header == session.header }) else { throw Failure.stale }
+        try entries[i].header.rename(title, tint: tint)
+        try store(entries, scope: session.scope)
+        var next = session
+        next.header = entries[i].header
+        return next
+    }
+
+    func changePIN(_ session: Session, authority: XauProfile.VaultAuthority, pin: String) throws -> Session {
+        let scope = session.scope
+        try scope.check()
+        var entries = try load(scope.owner)
+        guard let i = entries.firstIndex(where: { $0.header == session.header }),
+              session.header.method == .separate else { throw Failure.stale }
+        let old = entries[i].envelope
+        let test = try XauProfile.conversationKey(pin, salt: old.salt)
+        let box = try AES.GCM.SealedBox(combined: old.sealed)
+        if (try? AES.GCM.open(box, using: test, authenticating: context(scope.owner, session.header.id))) != nil {
+            throw Failure.samePIN
+        }
+        entries[i].envelope = try envelope(key: session.key, scope: scope, id: session.header.id,
+                                           authority: authority, pin: pin)
+        entries[i].header.version = UUID()
+        try store(entries, scope: scope)
+        var next = session
+        next.header = entries[i].header
+        return next
+    }
+
+}

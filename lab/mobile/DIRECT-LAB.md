@@ -22,6 +22,8 @@ Em macOS usar a extensão `.dylib`. Em Windows com PowerShell usar `.venv-direct
 
 ## Cobertura e limites
 
+Em `exercise_forward`, quatro sessões representam duas conversas diretas com âmbitos de armazenamento independentes. O teste reencaminha uma resposta sem expor citação ou alcunha, recusa outra conta e uma versão alterada, simula uma falha de gravação e prepara a cópia sem rede. Depois de apagar a origem, perde a confirmação do servidor, reabre, repete o pacote e verifica uma só mensagem e um só recibo. Este ensaio usa pares Next sintéticos.
+
 O ensaio `exercise_legacy_name_update` estabelece uma ligação com U+2028 no nome e uma fotografia. Confirma que uma tentativa de remover a fotografia com esse nome é recusada sem avanço da fila antes e depois do reinício. O outro cliente recebe o nome corrigido com o JPEG anterior e, depois, a remoção da fotografia. No sentido inverso, a adição de uma fotografia com U+200E no nome também exige a correção prévia. Os ensaios de pedido, cancelamento e bloqueio verificam o indicador `profile_private` nas fases elegíveis.
 
 O ensaio `exercise_publish_name` muda apenas o nome, nos dois sentidos e sem fotografia. Recusa uma imagem nova, uma edição obsoleta e pedidos com campos de alcunha ou partilha. Repetir a confirmação depois de reabrir cria uma única atualização por sentido. A mensagem seguinte recebe o recibo de entrega.

@@ -45,6 +45,7 @@ enum XauContactSlots {
 
 @MainActor
 final class XauConversations: ObservableObject {
+    let groups = XauGroups()
     let access: PairedAccess?
     // Keep the receiver of an archived thread alive. All ordinary UI routes,
     // badges, shortcuts and selection operate on the filtered sessions only.
@@ -70,6 +71,7 @@ final class XauConversations: ObservableObject {
     }
 
     func lock() {
+        groups.lock()
         epoch = UUID()
         observations.removeAll()
         members.forEach {
@@ -134,6 +136,10 @@ final class XauConversations: ObservableObject {
         }
         guard current == epoch, ready(profile) else { return }
         restoring = false
+        if let access {
+            await groups.activate(id, access: access)
+        }
+        guard current == epoch, ready(profile) else { return }
         // A previous process may have retired a slot between committing a
         // contact removal and pruning the local publication. An unreadable
         // session is not evidence that the contact has been removed.

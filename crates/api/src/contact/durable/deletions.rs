@@ -61,6 +61,7 @@ impl<P: super::HistoryPeer> StateData<P> {
             created_at: self.created_at(m.id, outgoing),
             timed,
             quote: None,
+            forwarded: false,
             reactions: vec![],
             can_react: false,
             reaction_pending: self.reaction_pending(outgoing, m.id),

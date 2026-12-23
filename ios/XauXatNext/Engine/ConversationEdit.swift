@@ -30,7 +30,7 @@ extension XauHistory.Message {
     }
 
     func canEdit(at now: Date = Date()) -> Bool {
-        guard timed == nil, acceptedOriginal, !markedDeleted, !editPending, !reactions.pending,
+        guard timed == nil, acceptedOriginal, !forwarded, !markedDeleted, !editPending, !reactions.pending,
               !Self.protectedContent(text), let editableUntil else { return false }
         let remaining = editableUntil.timeIntervalSince(now)
         return remaining > 0 && remaining <= 86_400

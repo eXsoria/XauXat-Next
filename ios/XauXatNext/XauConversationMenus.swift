@@ -6,6 +6,7 @@ struct XauMessageActions: View {
     let outgoing: Bool
     let unavailable: () -> Void
     let reply: (() -> Void)?
+    let forward: (() -> Void)?
     let edit: (() -> Void)?
     let information: () -> Void
     let export: ConversationExport?
@@ -29,7 +30,10 @@ struct XauMessageActions: View {
             Button(action: edit) { Label("Editar", systemImage: "square.and.pencil") }
                 .accessibilityIdentifier("message.edit")
         }
-        Button(action: unavailable) { Label("Reencaminhar", systemImage: "arrowshape.turn.up.forward") }
+        if let forward {
+            Button(action: forward) { Label("Reencaminhar", systemImage: "arrowshape.turn.up.forward") }
+                .accessibilityIdentifier("message.forward")
+        }
         Button(action: information) { Label("Informação", systemImage: "info.circle") }
         Button(role: .destructive) { erase?() } label: { Label("Apagar", systemImage: "trash") }
             .disabled(erase == nil)
@@ -155,6 +159,12 @@ struct XauConversationDetails: View {
             }
             .padding(.bottom, 2)
             XauContactNumber(number: chat.localNumber)
+            if live?.profilePrivate == true, let identity = chat.incognito {
+                Label("Incógnito · \(identity.name)", systemImage: "theatermasks")
+                    .font(.footnote)
+                    .foregroundStyle(palette.muted)
+                    .privacySensitive()
+            }
         }
         .frame(maxWidth: .infinity)
     }

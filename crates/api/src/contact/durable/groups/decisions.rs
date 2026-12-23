@@ -18,6 +18,8 @@ pub struct GroupInvitation {
 }
 
 struct Preview {
+    #[cfg(feature = "direct")]
+    group_size: Option<u32>,
     group: Profile,
     host: MemberId,
     host_role: Role,
@@ -26,6 +28,22 @@ struct Preview {
 }
 
 impl GroupInvitation {
+    #[cfg(feature = "direct")]
+    pub(crate) fn supports_named_join(&self, named: bool) -> bool {
+        self.preview.as_ref().is_some_and(|p| match p.group_size {
+            None | Some(1) => true,
+            Some(2) => named,
+            _ => false,
+        })
+    }
+
+    // Local comparison only. The ABI publishes a short-lived random token
+    // for the active handle rather than this stable event digest.
+    #[cfg(feature = "direct")]
+    pub(crate) fn selection(&self) -> [u8; 32] {
+        self.selection
+    }
+
     /// A removed router or an unsupported directory disables joining, but
     /// does not stop the caller from declining an undecided invitation.
     pub fn group(&self) -> Option<&Profile> {
@@ -85,6 +103,8 @@ impl Inbox {
             return None;
         }
         Some(Preview {
+            #[cfg(feature = "direct")]
+            group_size: d.group_size,
             group: d.profile,
             host: d.host,
             host_role: d.host_role,
@@ -182,6 +202,18 @@ impl Thread {
         queue: group::LocalQueue,
         known: &[KnownRouter<'_>],
     ) -> Result<group::Thread> {
+        self.start_named_group_join(consent, root, cipher, queue, known, None)
+    }
+
+    pub(crate) fn start_named_group_join(
+        &mut self,
+        consent: &GroupConsent,
+        root: &Path,
+        cipher: HistoryCipher,
+        queue: group::LocalQueue,
+        known: &[KnownRouter<'_>],
+        name: Option<&str>,
+    ) -> Result<group::Thread> {
         let scope = self.identity();
         self.transaction(true, |stored, _| {
             let item = stored
@@ -197,7 +229,7 @@ impl Thread {
                 return Err(Failure::Stale);
             }
             let group = d
-                .start_approved(root, &scope, cipher, queue, known)
+                .start_approved(root, &scope, cipher, queue, known, name)
                 .map_err(failure)?;
             item.waiting = None;
             Ok(group)

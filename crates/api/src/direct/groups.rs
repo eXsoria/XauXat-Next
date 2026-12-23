@@ -1,0 +1,378 @@
+//! Mobile bridge for the first ordinary group invitation. Group commands
+//! belong to an independent account catalogue. Only preview and refusal
+//! operate directly on an authenticated named contact.
+mod catalogue;
+mod messaging;
+pub(super) use messaging::Inboxes;
+
+use super::*;
+use crate::{
+    chat::group::{
+        durable::{self, LocalQueue, MemberPhase, Thread as Group},
+        role, role_name,
+    },
+    contact::durable::GroupInvitation,
+};
+use catalogue::Catalogue;
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use xauxat_domain::group::{MemberId, Role};
+
+type Id = [u8; 16];
+
+fn identifier(s: &str) -> Result<Id> {
+    STANDARD
+        .decode(s)
+        .ok()
+        .and_then(|b| b.try_into().ok())
+        .filter(|id| *id != [0; 16])
+        .ok_or(INVALID)
+}
+
+fn failure(e: durable::Failure) -> i64 {
+    use durable::Failure::*;
+    match e {
+        Indeterminate => REOPEN,
+        Full | Busy => FULL,
+        Unavailable => STORAGE,
+        Invalid => INVALID,
+        _ => REJECTED,
+    }
+}
+
+fn encode(value: Value) -> Result<Secret> {
+    serde_json::to_vec(&value)
+        .map(Zeroizing::new)
+        .map_err(|_| INVALID)
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "op", deny_unknown_fields)]
+enum Request {
+    #[serde(rename = "group_init")]
+    Init {},
+    #[serde(rename = "group_list")]
+    List {},
+    #[serde(rename = "group_create")]
+    Create { id: String, name: String },
+    #[serde(rename = "group_invite")]
+    Invite {
+        id: String,
+        contact: i64,
+        role: String,
+    },
+    #[serde(rename = "group_join")]
+    Join {
+        contact: i64,
+        token: String,
+        name: Option<String>,
+    },
+    #[serde(rename = "group_snapshot")]
+    Snapshot { id: String },
+    #[serde(rename = "group_post")]
+    Post {
+        id: String,
+        text: String,
+        name: String,
+        image: Option<String>,
+    },
+    #[serde(rename = "group_flush")]
+    Flush { id: String },
+    #[serde(rename = "group_poll")]
+    Poll { id: String },
+}
+
+fn selection(
+    t: &mut Thread,
+    slot: &HistoryTokens,
+    token: &str,
+    known: &[KnownRouter<'_>],
+) -> Result<GroupInvitation> {
+    let token = confirmation_token(token)?;
+    let choice = slot
+        .invitations
+        .iter()
+        .find(|r| *r.value == token)
+        .ok_or(REJECTED)?;
+    t.group_invitations(known)
+        .map_err(store)?
+        .into_iter()
+        .find(|event| event.selection() == choice.selection)
+        .ok_or(REJECTED)
+}
+
+impl Client {
+    pub(super) fn group_invitations(&self) -> Result<Secret> {
+        self.with_selection(|t, slot| {
+            let invitations = t.group_invitations(&self.known()).map_err(store)?;
+            let mut rows = Vec::new();
+            let mut next = Vec::new();
+            for invitation in invitations {
+                let key = invitation.selection();
+                let mut selected = slot
+                    .invitations
+                    .iter()
+                    .position(|v| v.selection == key)
+                    .map(|index| slot.invitations.swap_remove(index));
+                let token = Confirmation::publish(&mut selected, Some(key))?.ok_or(STORAGE)?;
+                next.push(selected.ok_or(STORAGE)?);
+                let profile = invitation.group();
+                rows.push(json!({
+                    "token":token,
+                    "available":invitation.supports_named_join(true),
+                    "approved":invitation.approved(),
+                    "name":profile.map(|p| p.display_name()),
+                    "role":invitation.role().and_then(|r| role_name(r).ok()),
+                }));
+            }
+            slot.invitations = next;
+            encode(json!({"invitations":rows}))
+        })
+    }
+
+    pub(super) fn decline_group(&self, token: &str) -> Result<()> {
+        self.with_selection(|t, slot| {
+            let choice = selection(t, slot, token, &self.known())?;
+            if choice.approved() {
+                return Err(REJECTED);
+            }
+            t.decline_group_invitation(&choice).map_err(store)
+        })
+    }
+
+    fn contact_for_group(&self, handle: i64) -> Result<Arc<Client>> {
+        let c = abi::client(handle)?;
+        c.live()?;
+        // Never nest two catalogues. Both handles must belong to this
+        // unlocked account and agree on the reviewed operator directory.
+        if c.group_root
+            || !self.same_owner(&c)
+            || self.ops.len() != c.ops.len()
+            || self.ops.iter().any(|a| {
+                !c.ops.iter().any(|b| {
+                    a.r.fingerprint == b.r.fingerprint
+                        && a.r.onion == b.r.onion
+                        && a.r.port == b.r.port
+                })
+            })
+        {
+            return Err(REJECTED);
+        }
+        Ok(c)
+    }
+
+    // One authenticated local scope per slot in older iOS releases. The
+    // stable mapped contact is local to this catalogue and never on the wire.
+    fn binding(&self, direct: &Client) -> Scope {
+        let hash = Sha256::new()
+            .chain_update(b"group/catalogue/contact/v1/")
+            .chain_update(self.scope)
+            .chain_update(direct.scope)
+            .finalize();
+        let mut conversation = [0; 16];
+        conversation.copy_from_slice(&hash[..16]);
+        Scope {
+            conversation,
+            ..self.scope()
+        }
+    }
+
+    fn group_queue(&self) -> Result<LocalQueue> {
+        let local = &self.ops[0];
+        let recipient = self
+            .worker()
+            .create_queue(&local.r, local.auth())
+            .map_err(network)?;
+        LocalQueue::from_recipient(recipient, &self.known()[0]).map_err(failure)
+    }
+
+    pub(super) fn call_group(&self, bytes: &[u8]) -> Result<(i64, Option<Secret>)> {
+        self.execute_group(bytes, || self.group_queue())
+    }
+
+    pub(super) fn execute_group(
+        &self,
+        bytes: &[u8],
+        queue: impl FnOnce() -> Result<LocalQueue>,
+    ) -> Result<(i64, Option<Secret>)> {
+        let op: Request = serde_json::from_slice(bytes).map_err(|_| INVALID)?;
+        if let Request::Poll { id } = &op {
+            self.group_poll(identifier(id)?)?;
+            return Ok((0, None));
+        }
+        // Fixed order: catalogue, then at most one direct contact. No direct
+        // writer or client registry lock is held during Tor provisioning.
+        let _lock = self.io.lock().map_err(|_| REOPEN)?;
+        self.live()?;
+        let mut index = Catalogue::load(self, matches!(op, Request::Init {}))?;
+        match op {
+            Request::Init {} => (),
+            Request::List {} => {
+                let mut groups = Vec::new();
+                for e in index.entries() {
+                    let id = STANDARD.encode(e.id);
+                    let row = e.open(self).and_then(|mut t| summary(&mut t, &id));
+                    groups.push(row.unwrap_or_else(|_| {
+                        json!({
+                            "id":id,"phase":"unavailable","can_post":false,"can_invite":false
+                        })
+                    }));
+                }
+                return Ok((0, Some(encode(json!({"groups":groups}))?)));
+            }
+            Request::Create { id, name } => index.create(identifier(&id)?, &name)?,
+            Request::Invite {
+                id,
+                contact,
+                role: value,
+            } => {
+                let contact = self.contact_for_group(contact)?;
+                let role = role(&value).map_err(|_| INVALID)?;
+                if role == Role::Unknown {
+                    return Err(INVALID);
+                }
+                let mut group = index.get(identifier(&id)?)?.open(self)?;
+                self.group_invite(&contact, &mut group, role, queue)?;
+            }
+            Request::Join {
+                contact,
+                token,
+                name,
+            } => {
+                let contact = self.contact_for_group(contact)?;
+                self.group_join(&contact, &mut index, &token, name.as_deref(), queue)?;
+            }
+            Request::Snapshot { id } => {
+                let mut thread = index.get(identifier(&id)?)?.open(self)?;
+                return Ok((0, Some(messaging::snapshot(&mut thread, &id)?)));
+            }
+            Request::Post {
+                id,
+                text,
+                name,
+                image,
+            } => {
+                let mut thread = index.get(identifier(&id)?)?.open(self)?;
+                messaging::post(&mut thread, &text, &name, image.as_deref())?;
+            }
+            Request::Flush { id } => {
+                let mut thread = index.get(identifier(&id)?)?.open(self)?;
+                return Ok((
+                    self.group_flush(identifier(&id)?, &mut thread, queue)?,
+                    None,
+                ));
+            }
+            Request::Poll { .. } => unreachable!(),
+        }
+        Ok((0, None))
+    }
+
+    fn group_invite(
+        &self,
+        contact: &Client,
+        group: &mut Group,
+        role: Role,
+        queue: impl FnOnce() -> Result<LocalQueue>,
+    ) -> Result<()> {
+        let binding = self.binding(contact);
+        let roster = group.roster().map_err(failure)?;
+        if !group.can_add(Some(binding.conversation)).map_err(failure)? {
+            let pending = group.pending_invitation(&binding).map_err(failure)?;
+            if roster
+                .member(pending.member())
+                .is_none_or(|m| m.role != role)
+            {
+                return Err(REJECTED);
+            }
+            return contact.db(|t| {
+                self.live()?;
+                t.retry_for_account(group, &binding)
+                    .map(|_| ())
+                    .map_err(store)
+            });
+        }
+        contact.db(|t| t.can_offer_group().map_err(store))?;
+        let queue = queue()?;
+        contact.db(|t| {
+            self.live()?;
+            t.invite_for_account(group, role, queue, &self.known(), &binding)
+                .map(|_| ())
+                .map_err(store)
+        })
+    }
+
+    fn group_join(
+        &self,
+        contact: &Client,
+        index: &mut Catalogue<'_>,
+        token: &str,
+        name: Option<&str>,
+        queue: impl FnOnce() -> Result<LocalQueue>,
+    ) -> Result<()> {
+        if name.is_some_and(|n| !Group::valid_owned_name(n)) {
+            return Err(INVALID);
+        }
+        let known = self.known();
+        let consent = contact.with_selection(|t, slot| {
+            self.live()?;
+            let choice = selection(t, slot, token, &known)?;
+            if !choice.supports_named_join(name.is_some()) {
+                return Err(REJECTED);
+            }
+            if choice.approved() {
+                choice.consent().ok_or(REJECTED)
+            } else {
+                if index.full() {
+                    return Err(FULL);
+                }
+                t.approve_group_invitation(&choice, &known).map_err(store)
+            }
+        })?;
+        if index.reserve_join(contact, consent.ticket())? {
+            return contact.db(|t| {
+                self.live()?;
+                t.recover_group_join(&consent, &self.folder, self.cipher())
+                    .map(|_| ())
+                    .map_err(store)
+            });
+        }
+        let queue = queue()?;
+        contact.db(|t| {
+            self.live()?;
+            t.start_named_group_join(&consent, &self.folder, self.cipher(), queue, &known, name)
+                .map(|_| ())
+                .map_err(store)
+        })?;
+        index.commit()
+    }
+}
+
+fn summary(group: &mut Group, id: &str) -> Result<Value> {
+    let roster = group.roster().map_err(failure)?;
+    let local = roster.local_id();
+    let role = roster.member(local).ok_or(STORAGE)?.role;
+    let profiles = group.profiles().map_err(failure)?;
+    let name = profiles.group().ok_or(STORAGE)?.display_name();
+    let links = group.managed_peers().map_err(failure)?;
+    let phase = match links
+        .iter()
+        .map(|(_, phase)| *phase)
+        .find(|p| *p == MemberPhase::Connected)
+        .or_else(|| links.first().map(|p| p.1))
+    {
+        None if roster.members().len() == 1 => "ready",
+        Some(MemberPhase::Offering) => "offering",
+        Some(MemberPhase::Joining) => "joining",
+        Some(MemberPhase::Confirming) => "confirming",
+        Some(MemberPhase::Connected) => "connected",
+        Some(MemberPhase::Rejected) => "rejected",
+        Some(MemberPhase::RequiresRecovery) => "recovery",
+        Some(MemberPhase::Closed) | None => "closed",
+    };
+    Ok(json!({
+        "id":id, "name":name, "role":role_name(role).unwrap_or("unknown"), "phase":phase,
+        "member_count":roster.members().len(),
+        "can_post":group.can_publish().map_err(failure)?,
+        "can_invite":group.can_add(None).map_err(failure)?
+    }))
+}

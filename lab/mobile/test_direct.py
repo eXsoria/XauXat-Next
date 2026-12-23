@@ -414,13 +414,16 @@ def load(path):
 
 
 class Device:
-    def __init__(self, dll, network, folder, reverse):
+    def __init__(self, dll, network, folder, reverse, *, owner=None):
         self.dll, self.network = dll, network
         folder.mkdir()
         entries = [op.entry() for op in network.operators.values()]
         if reverse:
             entries[:2] = entries[:2][::-1]
-        config = json.dumps({"enabled": True, "routers": entries})
+        directory = {"enabled": True, "routers": entries}
+        if owner is not None:
+            directory["local_owner"] = base64.b64encode(owner).decode()
+        config = json.dumps(directory)
         self.args = (str(folder).encode(), secrets.token_bytes(32), secrets.token_bytes(48), config.encode())
         self.buffer = ctypes.create_string_buffer(8 * 1024 * 1024)
         self.handle = None
@@ -448,7 +451,7 @@ class Device:
             assert code == expect, (op, code)
             return
         assert code >= 0, (op, code)
-        if op == "snapshot":
+        if op in ("snapshot", "group_invitations", "group_list", "group_snapshot"):
             return json.loads(self.buffer[:code])
         return code
 
@@ -1084,6 +1087,82 @@ def exercise_local_alias(a, b, network):
     print("OK local alias offline, no publication, peer profile update, block and contact removal")
 
 
+def exercise_forward(a, b, network):
+    # a and c are separate contacts of the same account. Each has its own
+    # storage scope, session, profile of the remote contact and SMP queues.
+    pair_for_removal(a, b)
+    with ExitStack() as stack:
+        root = pathlib.Path(a.args[0].decode()).parent
+        c = Device(a.dll, network, root / "c", False, owner=bytes([1]) * 16)
+        stack.callback(c.close)
+        d = Device(a.dll, network, root / "d", True, owner=bytes([3]) * 16)
+        stack.callback(d.close)
+        pair_for_removal(c, d)
+        a.call("local_alias", expected="", alias="só no primeiro contacto")
+        quote, text = "referência do primeiro contacto", "  texto escolhido 👋"
+        a.call("enqueue", text=quote)
+        a.call("flush", expect=1)
+        b.receive()
+        b.call("flush", expect=1)
+        a.receive()
+        b.call("reply", id=b.call("snapshot")["rows"][0]["id"],
+               direction="received", expected=quote, text=text)
+        b.call("flush", expect=1)
+        a.receive()
+        a.call("flush", expect=1)
+        b.receive()
+        selected = a.call("snapshot")["rows"][1]
+        assert selected["quote"]["version"] == 0
+        request = dict(source=str(a.handle), id=selected["id"], direction="received", expected=text)
+        d.call("forward", **request, expect=-10)
+        c.call("forward", **request, text="alterada", expect=-1)
+        c.call("forward", **(request | {"expected": text.strip()}), expect=-1)
+        assert not c.rows() and not d.rows()
+        assert c.dll.xau_v3_route(c.handle, 0, 0) == 0
+        before = list(network.attempts)
+        pending = root / "c" / "pending"
+        pending.mkdir()
+        try:
+            c.call("forward", **request, expect=-5)
+        finally:
+            pending.rmdir()
+        assert not c.rows()
+        c.call("forward", **request, expect=0)
+        assert before == network.attempts
+        copied = c.call("snapshot")["rows"][0]
+        assert copied["forwarded"] and copied["id"] != selected["id"]
+        a.call("erase", id=selected["id"], direction="received", expected=text)
+        c.call("forward", **request, expect=-1)
+        a.close()
+        c.call("forward", **request, expect=-2)
+        c.close()
+        c.open()
+        # A lost destination confirmation forces a retransmission of the
+        # same sealed agent packet after restart. Only one row may survive.
+        network.drop_pres = True
+        c.call("flush", expect=-8)
+        c.close()
+        c.open()
+        c.call("flush", expect=1)
+        first = d.receive()
+        assert d.receive() != first
+        d.call("flush", expect=1)
+        d.call("flush", expect=0)
+        c.receive()
+        assert c.rows() == [(text, 6)] and d.rows() == [(text, 0)]
+        for device in (c, d):
+            view = device.call("snapshot")
+            row = view["rows"][0]
+            assert row["forwarded"] and row["id"] == copied["id"]
+            assert row["quote"] is None and row["editable_until"] is None
+            assert row["previous"] == [] and "local_alias" not in view
+            assert quote not in str(view) and selected["id"] not in str(view)
+        c.call("edit", id=copied["id"], expected=text, text="outra", expect=-1)
+        c.call("flush", expect=0)
+        assert not any(q.pending for op in network.storage for q in op.queues.values())
+        print("OK same-owner forward across two contacts, offline retry, one receipt and no source metadata")
+
+
 def exercise_delete_contact(a, b, network):
     pair_for_removal(a, b)
     before = [set(op.queues) for op in network.storage]
@@ -1496,6 +1575,258 @@ def exercise(a, b, network):
     print("OK offline block, queue revocation, history retention and explicit local clear")
 
 
+def exercise_group_abi(a, b, network):
+    pair_for_removal(a, b)
+
+    def reopen(device):
+        device.close()
+        device.open()
+
+    def attach(device, owner, root):
+        device.close()
+        cfg = json.loads(device.args[-1])
+        cfg.update(group_root=root, local_owner=owner)
+        device.args = (*device.args[:3], json.dumps(cfg).encode())
+        device.open()
+
+    def poll(device, group):
+        device.call("group_poll", id=group, expect=0)
+        network.acked.get(timeout=5)
+        reopen(device)
+
+    roots = []
+    try:
+        for i, direct in enumerate((a, b)):
+            owner = base64.b64encode(secrets.token_bytes(16)).decode()
+            attach(direct, owner, False)
+            path = pathlib.Path(direct.args[0].decode()).with_name(f"catalogue-{i}")
+            root = Device(direct.dll, network, path, i)
+            roots.append(root)
+            attach(root, owner, True)
+            root.call("group_init", expect=0)
+        left, right = roots
+        x = base64.b64encode(secrets.token_bytes(16)).decode()
+        left.call("group_create", name="Grupo", id=x, expect=0)
+        left.call("group_invite", contact=a.handle, id=x, role="member", expect=0)
+        a.call("flush", expect=1)
+        b.receive()
+        b.call("flush", expect=1)
+        a.receive()
+        offer, = b.call("group_invitations")["invitations"]
+        assert offer["role"] == "member" and offer["name"] == "Grupo"
+        right.call("group_join", contact=b.handle, token=offer["token"], expect=0)
+        assert not b.call("group_invitations")["invitations"]
+        y = right.call("group_list")["groups"][0]["id"]
+        assert x != y
+        right.call("group_post", id=y, text="cedo", name="B", expect=-10)
+        for direct in (a, b):
+            assert direct.rows() == []
+            direct.close()
+        for device in roots:
+            reopen(device)
+        right.call("group_flush", id=y, expect=1)
+        poll(left, x)
+        left.call("group_flush", id=x, expect=1)
+        poll(right, y)
+        for device, group in [(left, x), (right, y)]:
+            state = device.call("group_snapshot", id=group)
+            assert state["can_post"] and state["phase"] == "connected" and not state["rows"]
+        print("OK ABI group joined with separate checkpoints and no active direct handles")
+
+        # A waiting subscription must not own the writer or delay a post.
+        started, release = network.delayed_sub = (threading.Event(), threading.Event())
+        with concurrent.futures.ThreadPoolExecutor(1) as pool:
+            request = json.dumps({"op": "group_poll", "id": x}).encode()
+            read = pool.submit(left.dll.xau_v3_call, left.handle, request, len(request), None, 0)
+            try:
+                assert started.wait(5)
+                left.call("group_poll", id=x, expect=-3)
+                left.call("group_post", id=x, text="um", name="Ana", expect=0)
+                row, = left.call("group_snapshot", id=x)["rows"]
+                assert row["text"] == "um" and row["state"] == "queued"
+            finally:
+                release.set()
+            assert read.result(timeout=5) == 0
+        network.delayed_sub = None
+        assert left.dll.xau_v3_route(left.handle, 0, 0) == 0
+        left.call("group_flush", id=x, expect=-9)
+        left.call("group_poll", id=x, expect=-9)
+        reopen(left)
+        assert left.call("group_snapshot", id=x)["rows"] == [row]
+
+        for i, (sender, source, receiver, target) in enumerate(((left, x, right, y), (right, y, left, x))):
+            if i:
+                sender.call("group_post", id=source, text="dois", name="Bruno", expect=0)
+                reopen(sender)
+            # A selected profile precedes the first post, never a text row.
+            for step in range(2):
+                sender.call("group_flush", id=source, expect=1)
+                network.drop_ack = i == 0 and step == 1
+                poll(receiver, target)
+                if i == 0 and step == 1:
+                    before = receiver.call("group_snapshot", id=target)
+                    poll(receiver, target)
+                    assert receiver.call("group_snapshot", id=target) == before
+            sender.call("group_flush", id=source, expect=0)
+            reopen(sender)
+        for i, (device, group) in enumerate(((left, x), (right, y))):
+            first, second = device.call("group_snapshot", id=group)["rows"]
+            assert [first["text"], second["text"]] == ["um", "dois"]
+            assert [first["name"], second["name"]] == ["Ana", "Bruno"]
+            assert first["author"] != second["author"] and first["id"] != second["id"]
+            own, remote = (first, second) if i == 0 else (second, first)
+            assert own["outgoing"] and own["state"] == "accepted" and own["created_ms"]
+            assert not remote["outgoing"] and remote["state"] is None and remote["broker_ms"]
+        print("OK ABI group posting during SUB, route loss, ACK loss and both text directions")
+    finally:
+        for device in roots:
+            device.close()
+
+
+def exercise_three_members(a, b, network):
+    """Fresh catalogues, two independent direct admissions, then a three-way mesh."""
+    folder = pathlib.Path(a.args[0].decode()).parent
+    with ExitStack() as stack:
+        def make(label, reverse):
+            device = Device(a.dll, network, folder / label, reverse)
+            stack.callback(device.close)
+            return device
+
+        def attach(device, owner, root=False):
+            device.close()
+            cfg = json.loads(device.args[-1])
+            cfg.update(group_root=root, local_owner=owner)
+            device.args = (*device.args[:3], json.dumps(cfg).encode())
+            device.open()
+            if root:
+                device.call("group_init", expect=0)
+
+        def random_id():
+            return base64.b64encode(secrets.token_bytes(16)).decode()
+
+        def reopen(device):
+            device.close()
+            device.open()
+
+        def state(root):
+            return root.call("group_snapshot", id=ids[root])
+
+        def send(root, count=1):
+            for _ in range(count):
+                root.call("group_flush", id=ids[root], expect=1)
+            root.call("group_flush", id=ids[root], expect=0)
+
+        def receive(root, count=1):
+            for _ in range(count):
+                for _ in range(2):
+                    # SUB on a quiet sibling must yield to the other queue.
+                    # Revoke the route because this broker closes after ACK.
+                    network.renewing = threading.Event()
+                    network.renewing.set()
+                    root.call("group_poll", id=ids[root], expect=0)
+                    assert root.dll.xau_v3_route(root.handle, 0, 0) == 0
+                    assert root.dll.xau_v3_route(root.handle, 1, network.server_address[1]) == 0
+                    if network.renewing is not None:
+                        network.renewing = None
+                        network.acked.get(timeout=5)
+                        break
+                else:
+                    raise AssertionError("a managed route did not make progress")
+
+        def invite(from_contact, to_contact, guest, name):
+            owner.call("group_invite", contact=from_contact.handle, id=ids[owner], role="member", expect=0)
+            if guest is second:
+                # The outstanding guest has no access to the first pair's history.
+                assert state(owner)["can_post"] and state(first)["can_post"]
+                assert not state(owner)["can_invite"]
+                assert state(owner)["rows"][0]["state"] == "accepted"
+            from_contact.call("flush", expect=1)
+            to_contact.receive()
+            to_contact.call("flush", expect=1)
+            from_contact.receive()
+            offer, = to_contact.call("group_invitations")["invitations"]
+            selection = dict(contact=to_contact.handle, token=offer["token"])
+            if guest is second:
+                guest.call("group_join", **selection, expect=-10)
+            guest.call("group_join", **selection, name=name, expect=0)
+            ids[guest] = guest.call("group_list")["groups"][0]["id"]
+            send(guest)
+            receive(owner)
+            send(owner)
+            receive(guest)
+            send(guest)  # Only the name approved for this membership.
+            receive(owner)
+
+        ac, c = make("ac", False), make("c", True)
+        pair_for_removal(a, b)
+        pair_for_removal(ac, c)
+        owner, first, second = make("A-root", False), make("B-root", True), make("C-root", True)
+        for root, contacts in ((owner, (a, ac)), (first, (b,)), (second, (c,))):
+            principal = random_id()
+            attach(root, principal, True)
+            for direct in contacts:
+                attach(direct, principal)
+        ids = {owner: random_id()}
+        owner.call("group_create", name="Três", id=ids[owner], expect=0)
+        invite(a, b, first, "Bruno")
+        assert state(owner)["can_invite"] and not state(first)["can_invite"]
+        owner.call("group_invite", contact=a.handle, id=ids[owner], role="member", expect=-10)
+        owner.call("group_post", id=ids[owner], name="Ana", text="antes", expect=0)
+        send(owner, 2)
+        receive(first, 2)
+        reopen(owner)
+        invite(ac, c, second, "Carla")
+        assert not state(second)["can_post"] and not state(owner)["can_invite"]
+        for direct in (a, b, ac, c):
+            assert direct.rows() == []
+            direct.close()
+        send(owner, 2)  # new to B and intro to C
+        receive(first)
+        receive(second)
+        assert not state(first)["can_post"]
+        reopen(second)
+        assert second.dll.xau_v3_route(second.handle, 0, 0) == 0
+        second.call("group_flush", id=ids[second], expect=-9)
+        reopen(second)
+        send(second)  # inv to A
+        receive(owner)
+        send(owner)  # fwd to B
+        receive(first)
+        reopen(first)
+        send(first)  # B joins C via their own member queues
+        receive(second)
+        send(second)
+        receive(first)
+        for root in ids:
+            reopen(root)
+            snapshot = state(root)
+            assert snapshot["member_count"] == 3 and snapshot["can_post"] and not snapshot["can_invite"]
+            assert [r["text"] for r in snapshot["rows"]] == ([] if root is second else ["antes"])
+        owner.close()
+        for sender, receiver, name in ((first, second, "Bruno"), (second, first, "Carla")):
+            sender.call("group_post", id=ids[sender], name=name, text=name + " aqui", expect=0)
+            sender.call("group_flush", id=ids[sender], expect=1)
+            assert state(sender)["rows"][-1]["state"] != "accepted"
+            reopen(sender)
+            send(sender, 3)
+            receive(receiver, 2)
+            assert state(receiver)["rows"][-1]["name"] == name
+        owner.open()
+        receive(owner, 4)
+        owner.call("group_post", id=ids[owner], name="Ana", text="Ana aqui", expect=0)
+        send(owner, 3)  # Only the new guest needs the profile announcement.
+        receive(first)
+        receive(second, 2)
+        for root in ids:
+            reopen(root)
+            rows = [r for r in state(root)["rows"] if r["text"] != "antes"]
+            assert len(rows) == len({row["author"] for row in rows}) == 3
+            assert {row["name"] for row in rows} == {"Ana", "Bruno", "Carla"}
+            assert all(row["text"] == row["name"] + " aqui" for row in rows)
+            assert [row["state"] for row in rows if row["outgoing"]] == ["accepted"]
+        print("OK ABI three-member mesh, cold introductions, original audience and direct guest exchange with host offline")
+
+
 def main():
     if not __debug__:
         raise RuntimeError("Run without -O so test assertions are enabled")
@@ -1508,6 +1839,8 @@ def main():
             dll = load(args.library)
     else:
         dll = load(args.library)
+    run_scenario(dll, exercise_group_abi)
+    run_scenario(dll, exercise_three_members)
     for scenario in (exercise, exercise_unicode_profiles, exercise_local_alias, exercise_peer_rename, exercise_publish_name, exercise_legacy_name_update, exercise_clear, exercise_delete_chat, exercise_delete_contact,
                      exercise_contact_races, exercise_cancellation, cancel_during_poll):
         run_scenario(dll, scenario)
@@ -1516,16 +1849,17 @@ def main():
     for accept in (True, False):
         run_scenario(dll, functools.partial(exercise_race, accept=accept))
     run_scenario(dll, exercise_claim_recovery)
+    run_scenario(dll, exercise_forward, owners=(bytes([1]) * 16, bytes([2]) * 16))
 
 
-def run_scenario(dll, scenario):
+def run_scenario(dll, scenario, *, owners=(None, None)):
     with tempfile.TemporaryDirectory() as root, Network() as network:
         thread = threading.Thread(target=network.serve_forever)
         thread.start()
         devices = []
         try:
             for i in range(2):
-                devices.append(Device(dll, network, pathlib.Path(root) / str(i), i))
+                devices.append(Device(dll, network, pathlib.Path(root) / str(i), i, owner=owners[i]))
             scenario(*devices, network)
         finally:
             for device in devices:

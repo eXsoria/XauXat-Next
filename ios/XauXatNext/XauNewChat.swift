@@ -48,6 +48,8 @@ struct XauConnectionStatus: View {
 
 struct XauNewChat: View {
     let name: String
+    let finishGroup: () -> Void
+    @EnvironmentObject private var profile: XauProfile
     @ObservedObject var directory: XauConversations
     @ObservedObject var chat: PairedConversation
     @Environment(\.dismiss) private var dismiss
@@ -63,10 +65,11 @@ struct XauNewChat: View {
     private var palette: XauXatPalette { XauXatPalette(scheme) }
     private var available: Bool {
         !chat.isArchived && !chat.isConversationLocked && !directory.restoring &&
-            chat.stage == .ready && chat.connected && !chat.busy
+            chat.stage == .ready && chat.connected && !chat.busy && !chat.incognitoIssue
     }
 
-    init(name: String, chat: PairedConversation, directory: XauConversations, scan: Bool) {
+    init(name: String, chat: PairedConversation, directory: XauConversations, scan: Bool, finishGroup: @escaping () -> Void) {
+        self.finishGroup = finishGroup
         self.name = name
         self.chat = chat
         self.directory = directory
@@ -99,8 +102,11 @@ struct XauNewChat: View {
                                 let pairing = chat.pairingProfile(named: name)
                                 XauContactNumber(number: chat.localNumber)
                                 Text("Adicionar contacto").font(.title2.bold())
-                                Text(verbatim: ProfilePublication.disclosure(for: pairing, accepting: false))
-                                    .privacySensitive()
+                                contactPrivacy
+                                if chat.incognito == nil {
+                                    Text(verbatim: ProfilePublication.disclosure(for: pairing, accepting: false))
+                                        .privacySensitive()
+                                }
                                 XauXatPrimaryButton(label: "Adicionar contacto", enabled: available && ProfileName.valid(name)) {
                                     Task { @MainActor in
                                         guard scene == .active, available, chat.snapshot == nil else { return }
@@ -195,7 +201,9 @@ struct XauNewChat: View {
                                       value: "Conversa privada")
                 }
                 .accessibilityIdentifier("people.conversation")
-                Button { unavailable = true } label: {
+                NavigationLink {
+                    XauCreateGroup(groups: directory.groups, directory: directory, profile: profile, finish: finishGroup)
+                } label: {
                     XauXatSettingsRow(palette: palette, symbol: "person.3", title: "Criar grupo",
                                       value: "Convidar membros")
                 }
@@ -235,6 +243,7 @@ struct XauNewChat: View {
                 }
             } else {
                 ScrollView {
+                    contactPrivacy.padding(.horizontal, 22)
                     XauInviteOptions(available: available) {
                         Task { @MainActor in
                             guard scene == .active, section == .create, available, chat.snapshot == nil else { return }
@@ -255,17 +264,44 @@ struct XauNewChat: View {
         .background((scheme == .dark ? Color(white: 29 / 255) : palette.background).ignoresSafeArea())
     }
 
+    private var contactPrivacy: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            Toggle("Incógnito", isOn: Binding(
+                get: { chat.incognito != nil },
+                set: { choice in Task { await chat.useIncognito(choice) } }
+            ))
+            .accessibilityIdentifier("invite.incognito")
+            .tint(palette.selectedTab)
+            if let identity = chat.incognito {
+                Text(verbatim: ContactIncognito.disclosure(name: identity.name))
+                    .font(.footnote).foregroundStyle(palette.muted)
+                Button("Gerar outro nome") { Task { await chat.useIncognito(true) } }
+                    .font(.subheadline)
+            }
+            if chat.incognitoIssue {
+                Text("Não foi possível guardar a escolha. Volta a escolher o perfil antes de continuar.")
+                    .font(.footnote).foregroundStyle(palette.danger)
+            }
+        }
+        .disabled(chat.stage != .ready || chat.busy)
+        .privacySensitive()
+    }
+
     @ViewBuilder private func pending(_ thread: PairedSnapshot) -> some View {
         switch thread.phase {
         case .inviting:
             if !chat.busy { shareCode(thread.link) }
+            contactPrivacy
         case .joining:
             Text(verbatim: thread.joiningTitle)
         case .consent:
             let pairing = chat.pairingProfile(named: name)
             Text(verbatim: thread.name).font(.title2.bold())
-            Text(verbatim: ProfilePublication.disclosure(for: pairing, accepting: true))
-                .privacySensitive()
+            contactPrivacy
+            if chat.incognito == nil {
+                Text(verbatim: ProfilePublication.disclosure(for: pairing, accepting: true))
+                    .privacySensitive()
+            }
             XauXatPrimaryButton(label: "Aceitar contacto", enabled: available && ProfileName.valid(name)) {
                 Task {
                     guard scene == .active, available else { return }
