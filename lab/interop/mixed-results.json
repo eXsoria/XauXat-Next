@@ -47,6 +47,19 @@
     "failure": "none"
   },
   {
+    "case": "XX-02",
+    "versions": ["simplex-cli-7.0.2", "xauxat-cli-370"],
+    "network": "isolated-loopback",
+    "run": 51364720971,
+    "commit": "397a9bcd893d361b0018ff55e80869af42a2459f",
+    "jobs": {"restart": 158693823465, "group-roles": 158693823465},
+    "ab": "received",
+    "ba": "received",
+    "offline": "once-after-reopen",
+    "group": "observer-and-restored",
+    "failure": "none"
+  },
+  {
     "case": "NEXT-04",
     "versions": ["next-49513e0", "xauxat-cli-370"],
     "network": "isolated-loopback",
