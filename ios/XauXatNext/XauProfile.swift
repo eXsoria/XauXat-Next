@@ -13,19 +13,29 @@ final class XauProfile: ObservableObject {
     @Published private(set) var busy = false
     @Published var warning: String?
     private(set) var slotID: UUID?
+    @Published private(set) var archive = ConversationArchive()
+    private var archiveManager: (id: UUID, session: Session)?
     private var generation = UUID()
     private var approval: Approval?
     private var pending: Session?
     private var photoFile: ProfilePhotoFile?
-    private let store = ProfileStore()
+    private let store: ProfileStore
+
+    init() { store = ProfileStore() }
+
+    #if DEBUG
+    init(testProfile id: UUID) { store = ProfileStore(account: "test-\(id.uuidString)") }
+    #endif
 
     func lock() {
         generation = UUID()
+        archiveManager = nil
         pending = nil
         photoFile = nil
         publication = nil
         approval = nil
         slotID = nil
+        archive = ConversationArchive()
         if name != nil || stage == .approve { stage = .unlock }
         name = nil
         warning = nil
@@ -80,6 +90,7 @@ final class XauProfile: ObservableObject {
             }
             pending = nil
             approval = session.user.approval
+            archive = session.user.archive ?? ConversationArchive()
             slotID = session.user.slotID
             photoFile = file
             publication = loaded
@@ -137,6 +148,9 @@ private struct UserProfile: Codable, Sendable {
     let slotID: UUID
     let name: String
     var approval: Approval?
+    // Missing in older profiles. An unreadable value fails authentication
+    // rather than exposing archived conversations as normal contacts.
+    var archive: ConversationArchive?
 }
 
 private struct Session: Sendable {
@@ -147,6 +161,9 @@ private struct Session: Sendable {
 
 // Serialize access and keep Keychain I/O and passcode derivation off the main actor.
 private actor ProfileStore {
+    private let account: String
+    init(account: String = "primary") { self.account = account }
+
     func readPhoto(_ file: ProfilePhotoFile, name: String) throws -> ProfilePublication {
         try file.read(name: name)
     }
@@ -164,7 +181,7 @@ private actor ProfileStore {
 
     private var query: [String: Any] {
         [kSecClass as String: kSecClassGenericPassword,
-         kSecAttrAccount as String: "primary",
+         kSecAttrAccount as String: account,
          kSecAttrService as String: "pt.exsoria.xauxat.next.profile.v1",
          kSecAttrSynchronizable as String: false]
     }
@@ -244,6 +261,7 @@ private actor ProfileStore {
         let box = try AES.GCM.SealedBox(combined: stored.sealed)
         guard let bytes = try? AES.GCM.open(box, using: key) else { throw ProfileIssue.wrong }
         let user = try JSONDecoder().decode(UserProfile.self, from: bytes)
+        guard user.archive?.valid != false else { throw ProfileIssue.storage }
         try save(Record(salt: stored.salt, sealed: stored.sealed))
         return Session(user: user, key: key, salt: stored.salt)
     }
@@ -254,5 +272,88 @@ private actor ProfileStore {
         session.user.approval = approval
         try save(record(session))
         return session
+    }
+
+    // Re-read the sealed profile under the same actor before changing only
+    // its archive. Never copy an older approval or reset a newer failed PIN.
+    func changeArchive(_ session: Session, to archive: ConversationArchive) throws -> Session {
+        guard archive.valid, let current = try read(), current.salt == session.salt, current.attempts == 0 else {
+            throw ProfileIssue.storage
+        }
+        let box = try AES.GCM.SealedBox(combined: current.sealed)
+        let bytes = try AES.GCM.open(box, using: session.key)
+        let user = try JSONDecoder().decode(UserProfile.self, from: bytes)
+        guard user.slotID == session.user.slotID, user.archive == session.user.archive else {
+            throw ProfileIssue.storage
+        }
+        var next = session
+        next.user = user
+        next.user.archive = archive
+        let updated = try record(next)
+        try Task.checkCancellation()
+        try save(updated)
+        return next
+    }
+}
+
+extension XauProfile {
+    enum ArchiveAccess {
+        case archived
+        case management(UUID)
+        case failure(String)
+    }
+
+    /// Direct chats use App Lock. A request to hide one row does not grant
+    /// access to the list or to any other conversation.
+    func authenticateArchive(pin: String, hiding target: ConversationArchive.Entry?,
+                             current: @MainActor () -> Bool) async -> ArchiveAccess {
+        let failed = ArchiveAccess.failure(ProfileIssue.storage.message)
+        guard let owner = slotID, name != nil, !busy, current(), !Task.isCancelled else { return failed }
+        archiveManager = nil
+        busy = true
+        defer { busy = false }
+        let start = generation
+        do {
+            let session = try await store.unlock(pin)
+            guard start == generation, owner == session.user.slotID, owner == slotID,
+                  (session.user.archive ?? ConversationArchive()) == archive,
+                  current(), !Task.isCancelled else { return failed }
+            if let target {
+                guard let next = archive.changing(target, archived: true) else { return failed }
+                _ = try await store.changeArchive(session, to: next)
+                guard start == generation else { return failed }
+                archive = next
+                return .archived
+            }
+            let grant = UUID()
+            archiveManager = (grant, session)
+            return .management(grant)
+        } catch {
+            return .failure((error as? ProfileIssue)?.message ?? ProfileIssue.storage.message)
+        }
+    }
+
+    func managesArchive(_ grant: UUID) -> Bool {
+        guard let manager = archiveManager else { return false }
+        return manager.id == grant && slotID == manager.session.user.slotID && name != nil
+    }
+
+    func closeArchive(_ grant: UUID) {
+        if archiveManager?.id == grant { archiveManager = nil }
+    }
+
+    func unarchive(_ target: ConversationArchive.Entry, grant: UUID) async -> Bool {
+        guard !busy, managesArchive(grant), let manager = archiveManager, !Task.isCancelled,
+              let next = archive.changing(target, archived: false) else { return false }
+        busy = true
+        defer { busy = false }
+        let start = generation
+        do {
+            let updated = try await store.changeArchive(manager.session, to: next)
+            guard start == generation else { return false }
+            archive = next
+            if managesArchive(grant) { archiveManager = (grant, updated) }
+            return true
+        } catch { return false }
     }
 }

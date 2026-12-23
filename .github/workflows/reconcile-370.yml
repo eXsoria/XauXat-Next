@@ -1,0 +1,48 @@
+name: M0 · Referência iOS 0.0.1 (370)
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/reconcile-370.yml'
+      - 'docs/ISSUES.md'
+      - 'docs/percursos-368.csv'
+      - 'docs/percursos-370.csv'
+      - 'docs/PERCURSOS-370.md'
+      - 'scripts/*370.py'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  reference-370:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: eXsoria/XauXat
+          ref: 141caa446145ad76b45135fc78409b5c1901362a
+          path: reference-368
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: /docs/xauxat/TESTFLIGHT_NOTES.txt
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: eXsoria/XauXat
+          ref: b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf
+          path: reference-370
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /scripts/ios/test-compose-text-resume.py
+            /scripts/ios/test-support-reports.py
+            /apps/ios/Shared/Model/SimpleXAPI.swift
+            /apps/ios/Shared/Views/Chat/ChatView.swift
+            /apps/ios/Shared/Views/Chat/ComposeMessage/ComposeView.swift
+            /apps/ios/Shared/Views/Helpers/ShareSheet.swift
+      - name: Verificar percursos e repetir as provas isoladas de texto e denúncias
+        run: |
+          swiftc --version
+          python3 -B scripts/test_reconcile_370.py
+          python3 -B scripts/reconcile_370.py reference-370 --baseline reference-368 --replay

@@ -70,7 +70,7 @@ async def expect(ws, kind, token=None):
                     return
 
 
-async def run(root):
+async def run(root, scenario=None):
     if os.getuid() == 0 or {n for _, n in socket.if_nameindex()} != {"lo"}:
         raise RuntimeError("expected isolated namespace")
     with tempfile.TemporaryDirectory(dir=root) as tmp, ExitStack() as processes:
@@ -104,6 +104,9 @@ async def run(root):
             print("connect", flush=True)
             await b.command("/connect " + invitation)
             await asyncio.gather(expect(a, "contactConnected"), expect(b, "contactConnected"))
+            if scenario is not None:
+                await scenario(a, b)
+                return
             for sender, peer, to, marker in [(a, b, "Porto", "ola-A"), (b, a, "Lima", "ola-B")]:
                 print("send", flush=True)
                 reply = await sender.command("@" + to + " " + marker)
