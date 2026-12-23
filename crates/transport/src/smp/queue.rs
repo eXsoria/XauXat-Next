@@ -1,6 +1,7 @@
 //! Single-owner messaging queues. Transport must authenticate the pinned
 //! router before supplying a Session or its responses. Never log queue state.
 pub(crate) mod link;
+mod notifier;
 mod sender;
 #[cfg(test)]
 mod tests;
@@ -9,6 +10,7 @@ use super::{
     Result, Session, byte, short, take, unpad, word,
 };
 use crypto_secretbox::{Nonce, aead::Aead};
+pub use notifier::{NotificationMetadata, Notifier, NotifierKeys};
 use openssl::{
     derive::Deriver,
     pkey::{Id, PKey, Private},

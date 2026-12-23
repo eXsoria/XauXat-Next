@@ -20,7 +20,7 @@ struct XauConversationComposer: View {
     var transfers: XauFileTransfers?
     var sendExpression: ((XauPickedAttachment) async throws -> Void)? = nil
     var covering: (Bool) -> Void = { _ in }
-    var pickAttachment: ((XauPickedAttachment) -> Void)? = nil
+    var pickAttachment: (([XauPickedAttachment]) -> Void)? = nil
     var sendVoice: ((XauPickedAttachment) async throws -> Void)? = nil
     @Environment(\.colorScheme) private var scheme
     @Environment(\.scenePhase) private var scene
@@ -137,10 +137,11 @@ struct XauConversationComposer: View {
         .disabled(selection != nil)
         .overlay {
             if let request = selection {
-                XauAttachmentPicker(source: request.source) { attachment in
+                XauAttachmentPicker(source: request.source, multiple: pickerReply == nil) { files in
                     guard selection?.id == request.id else { return }
                     selection = nil
-                    if let attachment, canPick, pickerReply == replySession { pickAttachment?(attachment) }
+                    guard !files.isEmpty, canPick, pickerReply == replySession else { return }
+                    pickAttachment?(files)
                 }
                 .id(request.id)
             }
