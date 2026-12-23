@@ -18,7 +18,10 @@ A opção Cargo `direct` liga a ABI v3 ao ficheiro de conversa, às filas SMP v4
 | edit | id, expected, text | Substitui o texto enviado apenas se a versão local ainda corresponder a `expected` |
 | poll | | Espera um bloco numa tarefa independente, confirma apenas após gravação |
 | flush | | Envia uma confirmação ou pacote pendente. Retorna 1 se transmitiu, 0 sem trabalho |
-| snapshot | | Devolve o comprimento do JSON de estado no buffer de saída de 8 MiB |
+| snapshot | | Devolve o comprimento do JSON de estado. Falha com -1 se o espaço for insuficiente |
+| snapshot_sized | | Devolve o comprimento do JSON de estado. Se exceder a capacidade, deixa toda a saída intacta e o chamador pode repetir a leitura com mais espaço |
+
+Cada leitura reflete o estado atual, que pode mudar entre pedidos. Usar apenas os bytes de uma resposta completa. O iOS começa com 64 KiB, aumenta pelo menos para o dobro até 16 MiB e limpa cada buffer ao terminar a tentativa. Uma resposta maior ou um identificador encerrado interrompem a leitura. A aplicação só conclui a abertura depois de validar a resposta inteira.
 
 As operações restantes devolvem zero em caso de sucesso. A captura contém `phase` (inviting, joining, consent, active ou invalidated), `link` (só durante o convite), `name` (nome declarado pelo contacto) e `rows`. Cada linha contém `text`, `id` em base64 e `state` com os valores da ABI v2. A direção faz parte do identificador.
 
