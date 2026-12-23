@@ -215,14 +215,21 @@ impl Publication {
 }
 
 impl State {
-    pub(super) fn submit(
+    pub(in crate::chat::group::durable) fn submit(
         &mut self,
         text: &str,
         created_ms: u64,
         choice: Option<MemberProfileUpdate<'_>>,
+        reply: Option<replies::Draft<'_>>,
     ) -> Result<Submitted> {
-        let post = self.session.compose(text)?;
+        let mut post = self.session.compose(text)?;
         let (author, id) = post.item.key();
+        let link = if let Some(draft) = reply {
+            post.body = draft.encode(id, text)?;
+            Some(draft.link)
+        } else {
+            None
+        };
         let selected = choice.is_some();
         let profile = if let Some(choice) = choice {
             self.publication
@@ -236,6 +243,8 @@ impl State {
         self.outbox
             .append(peers, Kind::Post { selected }, post.body)?;
         let mut row = Record::new(author, id, None);
+        row.audience = Some(replies::audience(&self.session.roster));
+        row.quote = link;
         row.local = Some(LocalText {
             created_ms,
             current: Zeroizing::new(text.to_owned()),
@@ -255,6 +264,6 @@ impl Thread {
         created_ms: u64,
         choice: MemberProfileUpdate<'_>,
     ) -> Result<Submitted> {
-        self.write(|s, _| s.submit(text, created_ms, Some(choice)))
+        self.write(|s, _| s.submit(text, created_ms, Some(choice), None))
     }
 }

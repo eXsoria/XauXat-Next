@@ -92,6 +92,7 @@ Continuar o envio e a receção no catálogo enquanto o perfil estiver desbloque
 | `{"op":"group_flush","id":"G"}` | 1 após o servidor confirmar o envio de um pacote ou a eliminação de uma fila de receção. 0 se não havia nada a fazer. O primeiro perfil e o texto são eventos distintos. |
 | `{"op":"group_poll","id":"G"}` | 0 após um bloco, incluindo uma resposta sem novas mensagens. Uma segunda espera no mesmo grupo devolve -3. |
 | `{"op":"group_post","id":"G","text":"Olá","name":"Ana"}` | 0 após guardar o texto e a escolha do perfil localmente. O campo opcional `image` recebe a imagem explicitamente selecionada para esta adesão. Omitir ou passar nulo para publicar sem fotografia. |
+| `{"op":"group_post","id":"G","text":"Sim","name":"Ana","row":"L","expected":"Vamos?"}` | 0 após guardar uma resposta ao texto exato da linha selecionada. Usar `group_flush` para enviar. |
 | `{"op":"group_snapshot","id":"G"}` | Os campos de um registo de `group_list`, `policy`, `members` e `rows`. Exemplo de uma linha em fila, `{"id":"L","author":"A","outgoing":true,"text":"Olá","name":"Ana","state":"queued","created_ms":1000,"broker_ms":null,"edited":false,"deleted":false}`. |
 | `{"op":"group_update_profile","id":"G","expected":"T","name":"Sala","short_description":"","welcome":"Bem-vindos","members_can_send":false,"direct_messages":"off"}` | 0 após gravar a atualização e as entregas pendentes. Chamar `group_flush` para as expedir. |
 | `{"op":"group_mark_read","id":"G","through":"L"}` | 0 após marcar como lidas as mensagens recebidas até à linha visível `L` deste grupo. Uma linha desconhecida devolve -10. |
@@ -129,15 +130,28 @@ O catálogo e a vista passam a `leaving` ou `closing` enquanto falta entregar o 
 
 Enquanto `cleanup_pending` for verdadeiro, manter `group_flush` mesmo num grupo que ainda tem outros participantes. O motor espera pelo fim da leitura em curso antes de eliminar a fila local no operador original via Tor. Uma resposta incerta mantém a limpeza pendente. Se um destinatário perder a fila antes de aceitar o evento de saída, o envio permanece pendente. Os [testes locais](src/chat/group/durable/peers/network/tests/invitations.rs) simulam o servidor e verificam a reabertura e a preservação da conversa.
 
+### Responder a uma mensagem de texto
+
+Usar uma linha com `can_reply` em `group_snapshot`. Enviar os campos `row` e `expected` juntos em `group_post`. O motor volta a verificar a chave do grupo e do autor, o texto em UTF-8, a permissão de escrita e os membros ativos antes de gravar. Recusa um campo isolado ou nulo, uma origem apagada ou protegida e uma resposta que exceda os 13 380 bytes do evento completo. Se o conjunto de participantes mudou desde a gravação local do original, a citação fica indisponível para novo envio. Em registos anteriores sem essa informação, só um grupo que nunca ultrapassou dois membros permite a seleção.
+
+Como na [370](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/src/Simplex/Chat/Library/Internal.hs#L207-L232), o texto original segue em `x.msg.new` com `params.quote.msgRef`. A referência inclui `memberId`, `msgId`, `sentAt` e `sent` relativamente ao autor da resposta. O [motor](src/chat/group/durable/replies.rs) compara a cópia recebida com uma revisão já presente no histórico autenticado desse membro. O ficheiro guarda a posição anterior e o resumo da revisão. Só o pacote pendente de envio contém a cópia necessária para a entrega.
+
+Em cada linha, `quote` nulo indica uma publicação sem citação. `quote.row` liga à linha original no mesmo grupo e `quote.text` tem até 240 valores escalares da revisão local. Resolver o autor nessa linha. Se os dois campos forem nulos, mostrar «Mensagem indisponível» sem salto. Uma cópia sem correspondência à chegada nunca passa a visível por uma edição posterior. A remoção ou moderação do original oculta as citações e cancela entregas pendentes que ainda contenham o texto. Uma tentativa já em trânsito pode ter chegado ao destinatário.
+
+O [ensaio local de três membros](src/chat/group/durable/peers/network/tests/invitations/replies.rs) cobre a divergência da cópia recebida, a edição do original durante o envio, a reabertura com entregas pendentes, a moderação e a alteração de participantes.
+
 ### Alterar uma mensagem do grupo
 
 `group_message` recebe o identificador do grupo em `id`, a chave visível em `row`, o texto visível em `expected` e uma ação em `action`. A chave depende do grupo, do autor e da mensagem. As alterações recusam seleções antigas. O motor volta a verificar a autoria, a permissão e a janela de 24 horas para as ações sobre a própria publicação.
 
 - `edit` recebe o novo `text`. `delete_everyone` retira o texto para os destinatários originais que o podem ter recebido. Ambos guardam a alteração e o envio pendente na mesma transação.
 - `delete_local` apaga apenas a cópia local. Numa linha já marcada, usar uma cadeia vazia em `expected`.
+- `moderate` atua sobre uma publicação intacta de outro membro. Usa `id`, `row` e `expected`, sem `text`. A linha indica `can_moderate` quando as ligações estão prontas e o utilizador tem pelo menos o papel de moderador e hierarquia igual ou superior à do autor. O motor volta a verificar estas condições ao confirmar. A moderação é independente da autorização para escrever e do prazo para retirar uma publicação própria.
 - `versions` devolve a versão visível e o histórico conservado de uma linha editada. `reveal` mostra apenas a última versão de uma linha marcada, mediante ação explícita. As duas leituras devolvem `text`, `previous`, `truncated` e `marked`. A leitura habitual não expõe o histórico anterior nem o conteúdo apagado.
 
-O cenário `exercise_group_abi` de `lab/mobile/test_direct.py` altera uma publicação num grupo de duas contas, reabre o catálogo, recusa a edição pelo destinatário e verifica a diferença entre apagar uma cópia e retirar a publicação.
+A moderação publica `x.msg.del` com `msgId` e `memberId` do original. A alteração e as entregas pendentes aos membros atuais ficam na mesma transação. Após reabrir, `group_flush` retoma as entregas por destinatário. Perder o direito de moderar ou alterar a autorização de eliminação integral invalida os envios ainda pendentes. Se `fullDelete` estiver autorizado para o moderador, `moderated` indica um aviso sem texto recuperável no novo ficheiro. Nos restantes casos, `marked` permite a leitura explícita. Não há garantia de apagar cópias externas.
+
+O cenário `exercise_group_abi` de `lab/mobile/test_direct.py` altera uma publicação num grupo de duas contas, reabre o catálogo, recusa a edição pelo destinatário e verifica a moderação, a revelação explícita e a eliminação de uma só cópia.
 
 ### Informação do grupo e não lidas
 
