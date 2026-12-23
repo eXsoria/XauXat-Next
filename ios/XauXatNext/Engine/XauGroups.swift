@@ -12,6 +12,7 @@ final class XauGroups: ObservableObject {
     @Published private(set) var history: [GroupResponse.Row] = []
     @Published private(set) var members: [GroupResponse.Member] = []
     @Published private(set) var departure: GroupResponse.Departure?
+    @Published private(set) var policy: GroupResponse.PolicySelection?
     @Published private(set) var connected = false
     @Published private(set) var opening = false
     @Published private(set) var busy = false
@@ -163,6 +164,7 @@ final class XauGroups: ObservableObject {
         history = []
         members = []
         departure = nil
+        policy = nil
     }
 
     private func loadHistory(_ engine: PairedEngine) async {
@@ -181,14 +183,27 @@ final class XauGroups: ObservableObject {
             }
             let roster = response.members ?? []
             if members != roster { members = roster }
+            let current = owner.flatMap { account in
+                response.policy.map { GroupResponse.PolicySelection(account: account, room: id, session: ticket, original: $0) }
+            }
+            if policy != current { policy = current }
             let next = owner.flatMap { response.departure(account: $0, session: ticket) }
             if departure != next { departure = next }
         } catch {
             if ticket == selectionTicket && revision == reading {
                 departure = nil
+                policy = nil
                 failed = true
             }
         }
+    }
+
+    func updatePolicy(_ target: GroupResponse.PolicySelection, draft: GroupResponse.Policy) async throws {
+        guard target == policy, target.account == owner, target.room == selected,
+              target.session == selectionTicket, let current = room(target.room), current.role == "owner",
+              !current.departing, !failed else { throw PairedFailure.refused }
+        let command = try target.command(draft)
+        try await change(command, as: target.account, policySelection: target)
     }
 
     func leave(_ target: GroupResponse.Departure) async throws {
@@ -347,7 +362,8 @@ final class XauGroups: ObservableObject {
     }
 
     private func change(_ request: GroupCommand, as account: UUID, chat: PairedConversation? = nil,
-                        contact: PairedEngine? = nil, confirmation: GroupResponse.MemberChange? = nil) async throws {
+                        contact: PairedEngine? = nil, confirmation: GroupResponse.MemberChange? = nil,
+                        policySelection: GroupResponse.PolicySelection? = nil) async throws {
         guard owner == account, !busy, foreground else { throw PairedFailure.closed }
         busy = true
         let revision = generation
@@ -355,6 +371,10 @@ final class XauGroups: ObservableObject {
         try await open(create: true)
         guard revision == generation, let engine = catalogue, foreground else { throw PairedFailure.closed }
         if let confirmation, !accepts(confirmation) { throw PairedFailure.refused }
+        if let policySelection {
+            guard !failed, policy == policySelection, policySelection.session == selectionTicket,
+                  policySelection.room == selected, owner == account else { throw PairedFailure.refused }
+        }
         if let chat, chat.groupContact(for: account) !== contact { throw PairedFailure.refused }
         if contact != nil && !connected { throw PairedFailure.network }
         do {
@@ -365,7 +385,8 @@ final class XauGroups: ObservableObject {
         }
         guard engine === catalogue, foreground else { return }
         if let chat, let contact { await chat.groupChanged(on: contact) }
-        if let id = request.id, request.op == "group_post" || request.op == "group_invite" || confirmation != nil {
+        if let id = request.id, request.op == "group_post" || request.op == "group_invite" ||
+            confirmation != nil || policySelection != nil {
             flush(id)
         }
         // A read failure after a committed post cannot make the UI resend it.

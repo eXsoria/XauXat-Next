@@ -12,7 +12,6 @@ struct XauGroupInformation: View {
     @Environment(\.scenePhase) private var scene
     @Environment(\.colorScheme) private var scheme
     @State private var query = ""
-    @State private var unavailable = false
 
     private var members: [GroupResponse.Member] {
         groups.members
@@ -29,6 +28,23 @@ struct XauGroupInformation: View {
             if scene == .active, groups.selected == id, let owner = profile.slotID,
                owner == groups.owner, let room = groups.room(id) {
                 header(room)
+                if let target = groups.policy, target.account == owner, target.room == id, !room.departing {
+                    Section {
+                        if !target.original.welcome.isEmpty || room.role == "owner" {
+                            NavigationLink {
+                                XauGroupPolicyView(.welcome, target: target, groups: groups, profile: profile)
+                            } label: {
+                                Label(target.original.welcome.isEmpty ? "Adicionar mensagem de boas-vindas" :
+                                        "Mensagem de boas-vindas", systemImage: "message")
+                            }
+                        }
+                        NavigationLink {
+                            XauGroupPolicyView(.permissions, target: target, groups: groups, profile: profile)
+                        } label: {
+                            Label("Preferências do grupo", systemImage: "slider.horizontal.3")
+                        }
+                    }
+                }
                 if room.mayInvite || groups.pendingInvite(in: id) != nil {
                     Section {
                         NavigationLink {
@@ -76,7 +92,6 @@ struct XauGroupInformation: View {
         }
         .interactiveDismissDisabled(groups.busy)
         .privacySensitive()
-        .xauUnavailable($unavailable)
     }
 
     private func header(_ room: GroupResponse.Room) -> some View {
@@ -87,8 +102,18 @@ struct XauGroupInformation: View {
                 .accessibilityHidden(true)
             Text(verbatim: room.title).font(.title2.bold()).multilineTextAlignment(.center)
             Text(verbatim: room.detail).foregroundStyle(.secondary)
-            if room.role == "owner" {
-                Button("Editar perfil do grupo") { unavailable = true }
+            if let target = groups.policy, target.room == id, target.account == profile.slotID {
+                if !target.original.shortDescription.isEmpty {
+                    Text(verbatim: target.original.shortDescription).multilineTextAlignment(.center)
+                }
+                if room.role == "owner" && !room.departing {
+                    NavigationLink {
+                        XauGroupPolicyView(.profile, target: target, groups: groups, profile: profile)
+                    } label: {
+                        Text("Editar perfil do grupo").foregroundStyle(Color.accentColor)
+                    }
+                    .buttonStyle(.plain)
+                }
             }
         }
         .frame(maxWidth: .infinity).padding(.bottom, 8)
