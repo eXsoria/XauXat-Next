@@ -1,4 +1,6 @@
-# Cofres pessoais no iPhone
+# Cofres no iPhone
+
+## Cofres pessoais
 
 Percurso de P10 e [#29](https://github.com/eXsoria/XauXat-Next/issues/29). O primeiro toque em **Cofre** abre a escolha de proteção. Para configurar um PIN independente, confirmar o PIN atual da aplicação e introduzir duas vezes outro PIN de seis dígitos. Se o esquecer, não existe recuperação. Em alternativa, escolher o PIN da aplicação.
 
@@ -13,6 +15,17 @@ Cada perfil tem no porta-chaves do dispositivo os nomes, as cores e as chaves de
 
 O documento de cada cofre fica em Application Support com proteção completa do iOS, excluído de cópias de segurança. A escrita substitui o documento de forma atómica depois de confirmar a versão, o perfil e a sessão. O protótipo aceita até 64 KiB de texto por nota e um documento cifrado de 16 MiB por cofre. Rascunhos só existem enquanto a vista estiver aberta.
 
-A [configuração da revisão 370](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/apps/ios/SimpleXChat/AppGroup.swift#L17) inclui Plus na aplicação. Nesta fase a política local também permite cofres adicionais. O modo Free está coberto nos testes do modelo e restringe apenas a criação de cofres adicionais. Faltam o estado real da subscrição, bloqueio exclusivo por Face ID, anexos, seleção de cofres completos, alertas e cofres partilhados.
+A [configuração da revisão 370](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/apps/ios/SimpleXChat/AppGroup.swift#L17) inclui Plus na aplicação. Nesta fase a política local também permite cofres adicionais. O modo Free está coberto nos testes do modelo e restringe a criação de cofres adicionais e a adição de ficheiros. Faltam o estado real da subscrição, bloqueio exclusivo por Face ID, seleção de cofres completos e alertas.
 
 Os testes de modelo estão em [VaultNotesTests.swift](HistoryTests/VaultNotesTests.swift). O teste de persistência usa um perfil descartável no alvo iOS com porta-chaves e ficheiros reais. O ensaio de navegação cancela o pedido de proteção sem criar dados. Validar o bloqueio em equipamento físico.
+
+## Cofres partilhados
+
+O percurso de [#30](https://github.com/eXsoria/XauXat-Next/issues/30) usa o mesmo catálogo autenticado e a mesma ligação Tor dos grupos. Os comandos e as filas de cada cofre usam o prefixo **vault_**. O separador **Cofre** mostra os nomes e os convites. As notas, os membros e as ações de gestão só ficam disponíveis após confirmar o PIN da aplicação ou configurar o PIN próprio deste cofre neste dispositivo. Este PIN controla o acesso à interface. O catálogo cifrado da conta continua a receber alterações enquanto o perfil está aberto.
+
+1. Em **Cofre → Criar cofre partilhado**, dar um nome, confirmar a criação e escolher a proteção. Convidar um contacto ativo em **Membros do cofre**.
+2. No segundo dispositivo, receber o convite com o separador fechado. Abrir **Cofre**, confirmar o nome do perfil e aceitar ou recusar. Um convite já aprovado que tenha sido interrompido permite retomar a adesão.
+3. Abrir o cofre em cada dispositivo e trocar notas. Fechar, reabrir e confirmar o pedido do PIN. A lista de grupos e as conversas diretas ficam sem prévias destas notas.
+4. No dispositivo do proprietário, remover um membro ou encerrar o cofre. Um membro pode sair. A remoção interrompe a partilha futura e preserva as cópias que os participantes já receberam.
+
+Este percurso inclui notas de texto de até 12 000 bytes. Os anexos partilhados, a edição e a eliminação de notas partilhadas ficam para uma fase posterior. O [teste do modelo](HistoryTests/SharedVaultTests.swift) cobre separação das filas, consentimento e limites das notas.

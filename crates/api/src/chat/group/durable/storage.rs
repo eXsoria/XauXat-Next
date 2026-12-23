@@ -184,7 +184,9 @@ impl Thread {
         let existing = initial.is_none();
         let mut thread = Self::open_file(path, scope, cipher, local, initial)?;
         if existing {
-            thread.load()?;
+            // Revalidate the authenticated reservation before handing an
+            // existing membership to the catalogue, even after offline time.
+            thread.expire_reservation()?;
         }
         Ok(thread)
     }

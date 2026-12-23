@@ -369,11 +369,31 @@ fn vault_admission_and_notes_have_no_ordinary_group_fallback() {
         let mut elevated = invitation.clone();
         elevated["role"] = "admin".into();
         assert_eq!(action(ga, elevated), INVALID);
+        let mut limited = invitation.clone();
+        limited["expires_at"] = json!(253_402_300_799_u64);
+        assert_eq!(action(ga, limited), INVALID);
         allocate(ga, invitation, rx_owner, || {}).unwrap();
+        let pending_vault = read(ga, &owner);
+        let offered = pending_vault["members"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| m["phase"] == "offering")
+            .unwrap();
+        assert!(offered.get("can_revoke").is_none());
+        assert!(offered.get("invite_expires_at").is_none());
+        assert_eq!(
+            action(
+                ga,
+                json!({"op":"group_revoke_invite","id":owner,"member":offered["id"]})
+            ),
+            ABSENT
+        );
         deliver(h, k);
         deliver(k, h);
         let choice = &incoming()[0];
         assert_eq!(choice["name"], "Notas privadas");
+        assert!(choice.get("expires_at").is_none() && choice.get("expired").is_none());
         assert_eq!(invitations(k), pending);
         assert_eq!(action(gb, join(k, choice)), REJECTED);
         assert_eq!(

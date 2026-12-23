@@ -4,6 +4,8 @@ O código do XauXat Next está sob a [GNU Affero General Public License, versão
 
 ## Interface e extensão de partilha
 
+O percurso de cofres partilhados de 23 de dezembro de 2026 adapta [SharedVaultRow e XauXatNotesView](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/apps/ios/Shared/Views/XauXatHomeView.swift#L1408-L1567) e [AddGroupView](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/apps/ios/Shared/Views/NewChat/AddGroupView.swift) da 370. Direitos dos autores do XauXat e do SimpleX Chat, [AGPLv3](LICENSE.reference). O Next mantém o histórico separado, com uma autorização de acesso local para cada cofre.
+
 O formato v1 de conteúdos protegidos por código adapta em 23 de dezembro de 2026 [XauXatCodeLockedContent](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/apps/ios/Shared/Model/XauXatCodeLockedContent.swift) da 0.0.1. Direitos dos autores do XauXat, [AGPLv3](LICENSE.reference). O Next usa as bibliotecas do iOS, reserva tentativas antes da autenticação e separa os registos do Keychain por perfil.
 
 As folhas de código e o controlo de revelação de 23 de dezembro de 2026 adaptam ComposeView, MsgContentView e AppSheet das [vistas da versão 370](https://github.com/eXsoria/XauXat/tree/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/apps/ios/Shared/Views), sob [AGPLv3](LICENSE.reference). O editor de texto protegido é independente do rascunho e do envio em direto.
@@ -39,6 +41,8 @@ Em 23 de dezembro de 2026 os gestos e controlos Swift de gravação foram integr
 A opção Incógnito adapta em 23 de dezembro de 2026 a confirmação de perfil de [NewChatView da 0.0.1](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/apps/ios/Shared/Views/NewChat/NewChatView.swift#L901-L969). Direitos dos autores do XauXat e do SimpleX Chat, [AGPLv3](LICENSE.reference). A geração de pseudónimos e a persistência por convite são do Next.
 
 A criação de grupos adapta em 23 de dezembro de 2026 a disposição de [AddGroupView](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/apps/ios/Shared/Views/NewChat/AddGroupView.swift#L72-L144) e a navegação de [XauXatHomeView](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/apps/ios/Shared/Views/XauXatHomeView.swift#L4079-L4089) da 0.0.1. Direitos dos autores do XauXat e do SimpleX Chat, [AGPLv3](LICENSE.reference). O catálogo e as operações de conversa de grupo são do Next.
+
+A escolha do prazo dos convites de grupo de 23 de dezembro de 2026 adapta o seletor de validade de [NewChatView da 370](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/apps/ios/Shared/Views/NewChat/NewChatView.swift#L354-L398). Direitos dos autores do XauXat e do SimpleX Chat, [AGPLv3](LICENSE.reference). A revogação por membro e a retoma com o prazo original pertencem ao Next.
 
 A seleção múltipla em Conversas e Contactos adapta em 23 de dezembro de 2026 a [barra de eliminação e as regras da 0.0.1 (370)](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/apps/ios/Shared/Views/XauXatHomeView.swift#L1818-L1994). Direitos dos autores do XauXat e do SimpleX Chat, [AGPLv3](LICENSE.reference). A verificação de cada sessão e o aviso de eliminações parciais são do Next.
 
@@ -120,6 +124,10 @@ Em 23 de dezembro de 2026, [XauTimedOptions](XauXatNext/XauTimedOptions.swift), 
 
 O modo de escrita em direto adapta em 23 de dezembro de 2026 o aviso, o intervalo de três segundos e a atualização por palavras de [ComposeView e SendMessageView da 0.0.1](https://github.com/eXsoria/XauXat/tree/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/apps/ios/Shared/Views/Chat/ComposeMessage). Direitos dos autores do XauXat e do SimpleX Chat, [AGPLv3](LICENSE.reference). No Next a retoma é explícita e preserva o rascunho comum da conversa.
 
+O registo do esquema de convites e a abertura após desbloqueio de 23 de dezembro de 2026 seguem [SimpleXApp.swift da 0.0.1](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/apps/ios/Shared/SimpleXApp.swift) e a configuração iOS dessa versão. Direitos dos autores do XauXat e do SimpleX Chat, [AGPLv3](LICENSE.reference). O Next não escreve o endereço recebido no registo do sistema.
+
+O tratamento de hiperligações nas conversas e nos grupos de 23 de dezembro de 2026 adapta o percurso de [MsgContentView da 0.0.1](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/apps/ios/Shared/Views/Chat/ChatItem/MsgContentView.swift) com deteção local e confirmação antes de sair da app. Direitos dos autores do XauXat e do SimpleX Chat, [AGPLv3](LICENSE.reference).
+
 ## Outras revisões da interface
 
 O [trabalho de integração ecf631b](https://github.com/eXsoria/XauXat-Next/tree/ecf631b33a845dc096e02b3702c7c918b10a4ea4/ios) inclui outras adaptações de 21 de dezembro de 2026. Confirmar quais entram na revisão de cada build.
@@ -135,6 +143,8 @@ O [trabalho de integração ecf631b](https://github.com/eXsoria/XauXat-Next/tree
   A distribuição não inclui ficheiros gráficos ou sonoros dessa coleção.
 
 As reações de grupo de 23 de dezembro de 2026 reutilizam a seleção das conversas privadas e adaptam os totais de [ChatView da 0.0.1](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/apps/ios/Shared/Views/Chat/ChatView.swift). Direitos dos autores do XauXat e do SimpleX Chat, [AGPLv3](LICENSE.reference). No Next a autorização de reagir é independente da de publicar.
+
+O seletor de reencaminhamento para grupos de 23 de dezembro de 2026 prolonga a adaptação de ChatItemForwardingView da [referência 370](https://github.com/eXsoria/XauXat/tree/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/apps/ios/Shared/Views/Chat). Direitos dos autores do XauXat e do SimpleX Chat, [AGPLv3](LICENSE.reference). A cópia no Next usa o catálogo da conta.
 
 ## Recursos gráficos e marcas
 

@@ -34,6 +34,8 @@ func modified(_ url: String, field: String, value: Any) throws -> String {
 }
 
 for link in [short, direct, full] {
+    let unchanged = try XauLegacyInvite.unwrap(link)
+    precondition(unchanged == link)
     let rendered = signed([link])
     precondition(rendered.hasPrefix(String(link.prefix { $0 != "#" }) + "?xau_invite="))
     let parsed = try XauLegacyInvite.unwrap(rendered)
@@ -83,4 +85,7 @@ expect(signed([short, direct]), .unsupported)
 expect(signed(["https://smp8.invalid/c#key"]), .invalid)
 expect(signed(["https://smp8.invalid/i#bad"]), .invalid)
 expect(signed([invite]), .invalid)
+expect("simplex:/contact#/?v=8", .unsupported)
+expect("https://simplex.chat.invalid/invitation#/?v=8", .invalid)
+expect("simplex:/i#wrong", .invalid)
 print("OK XauXat 0.0.1 signed invitations, unchanged URI bytes and fail-closed policy checks")

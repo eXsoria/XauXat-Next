@@ -7,6 +7,7 @@ struct XauXatNextApp: App {
     @UIApplicationDelegateAdaptor(XauNotificationDelegate.self) private var notifications
     @StateObject private var profile = XauProfile()
     @StateObject private var directory = XauConversations()
+    @State private var invitations = InvitationInbox()
     @AppStorage("XauXatTheme") private var theme: XauXatThemeMode = .system
     @Environment(\.scenePhase) private var phase
 
@@ -14,19 +15,24 @@ struct XauXatNextApp: App {
         WindowGroup {
             Group {
                 if let name = profile.name {
-                    XauXatHomeView(name: name, profile: profile, directory: directory, theme: $theme)
+                    XauXatHomeView(name: name, profile: profile, directory: directory, shares: directory.shares,
+                                   invitations: $invitations, theme: $theme)
                 } else {
                     XauXatWelcomeView(profile: profile, access: directory.access)
                 }
             }
             .preferredColorScheme(theme.scheme)
+            .onOpenURL { url in
+                invitations.receive(url.absoluteString, owner: profile.slotID)
+            }
             .onAppear { notifications.coordinator = directory.notifications }
             .overlay { if phase != .active { Color(uiColor: .systemBackground).ignoresSafeArea() } }
             .onChange(of: phase) { phase in
                 if phase == .inactive { directory.groups.endProtectedAccess() }
-                if phase == .background { directory.lock(); profile.lock() }
+                if phase == .background { invitations = InvitationInbox(); directory.lock(); profile.lock() }
             }
             .onReceive(NotificationCenter.default.publisher(for: UIApplication.protectedDataWillBecomeUnavailableNotification)) { _ in
+                invitations = InvitationInbox()
                 directory.lock()
                 profile.lock()
             }
@@ -37,6 +43,7 @@ struct XauXatNextApp: App {
 private struct NewChatRoute: Identifiable {
     let chat: PairedConversation
     let scan: Bool
+    var invitation: String? = nil
     let id = UUID()
 }
 
@@ -44,6 +51,8 @@ private struct XauXatHomeView: View {
     let name: String
     @ObservedObject var profile: XauProfile
     @ObservedObject var directory: XauConversations
+    @ObservedObject var shares: XauIncomingShare
+    @Binding var invitations: InvitationInbox
     @Binding var theme: XauXatThemeMode
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.scenePhase) private var phase
@@ -77,6 +86,10 @@ private struct XauXatHomeView: View {
         .navigationViewStyle(.stack)
         .environmentObject(profile)
         .environmentObject(directory)
+        .environment(\.xauOpenChatInvite) { raw in
+            guard phase == .active, let owner = profile.slotID, profile.name != nil else { return }
+            invitations.receiveFromChat(raw, owner: owner)
+        }
         .modifier(XauReceiveShares(shares: directory.shares, directory: directory))
         .tint(palette.ink)
         .sheet(isPresented: $addingGroup) {
@@ -90,7 +103,8 @@ private struct XauXatHomeView: View {
             .tint(palette.ink)
         }
         .sheet(item: $route) { target in
-            XauNewChat(name: name, chat: target.chat, directory: directory, scan: target.scan) {
+            XauNewChat(name: name, chat: target.chat, directory: directory, scan: target.scan,
+                       invitation: target.invitation) {
                 route = nil
                 tab = .groups
             }
@@ -107,6 +121,18 @@ private struct XauXatHomeView: View {
         .task(id: phase) {
             if phase == .active { await directory.activate(profile) }
         }
+        .task(id: pendingInvitation) {
+            guard !Task.isCancelled, let id = pendingInvitation, let account = profile.slotID,
+                  let text = invitations.take(id, for: account) else { return }
+            guard let session = directory.available() else { atCapacity = true; return }
+            route = NewChatRoute(chat: session, scan: false, invitation: text)
+        }
+    }
+
+    private var pendingInvitation: UUID? {
+        guard phase == .active, !directory.restoring, !addingGroup, route == nil,
+              profile.name != nil, profile.slotID != nil, shares.sheet == nil, !atCapacity else { return nil }
+        return invitations.pendingID
     }
 
     private func add(scan: Bool) {
@@ -119,11 +145,12 @@ private struct XauXatHomeView: View {
         switch page {
         case .settings:
             XauXatSettingsHome(name: name, account: profile, directory: directory, theme: $theme) {
+                invitations = InvitationInbox()
                 directory.lock()
                 profile.lock(automatic: false)
             }
         case .notes:
-            XauXatVaultView()
+            XauXatVaultView(directory: directory)
         case .groups:
             XauGroupsPage(groups: directory.groups, directory: directory, profile: profile,
                           palette: palette, create: { addingGroup = true })

@@ -271,15 +271,17 @@ class PushPackaging(unittest.TestCase):
                 self.assertFalse(any(key in env for key in (push.SERVER, push.ENVIRONMENT, push.PLIST, push.RIGHTS)))
                 self.assertTrue(all(uri not in arg and encoded not in arg for arg in args))
                 config = dict(arg.split("=", 1) for arg in args if "=" in arg)
-                if not config[push.PLIST]:
+                base = plistlib.loads(push.APP_TEMPLATE.read_bytes())
+                self.assertEqual(base["CFBundleURLTypes"][0]["CFBundleURLSchemes"], ["simplex"])
+                if config[push.PLIST] == "App-Info.plist":
                     self.assertFalse(config[push.RIGHTS])
-                    (app / "Info.plist").write_bytes(plistlib.dumps({}))
+                    (app / "Info.plist").write_bytes(plistlib.dumps(base))
                     return
-                for key, expected in ((push.PLIST, info), (push.RIGHTS, rights)):
+                for key, expected in ((push.PLIST, {**base, **info}), (push.RIGHTS, rights)):
                     file = Path(config[key])
                     self.assertEqual(plistlib.loads(file.read_bytes()), expected)
                     generated.append(file)
-                (app / "Info.plist").write_bytes(plistlib.dumps(info))
+                (app / "Info.plist").write_bytes(plistlib.dumps({**base, **info}))
 
             with patch.object(subprocess, "run", side_effect=build), patch.object(
                     subprocess, "check_output", side_effect=lambda cmd, **_: plistlib.dumps(
@@ -296,7 +298,8 @@ class PushPackaging(unittest.TestCase):
                 rights.clear()
                 push.archive(path, signed, {push.PLIST: "stale", push.RIGHTS: "stale"})
                 self.assertEqual(len(generated), 2)
-                self.assertEqual(plistlib.loads((app / "Info.plist").read_bytes()), {})
+                self.assertEqual(plistlib.loads((app / "Info.plist").read_bytes()),
+                                 plistlib.loads(push.APP_TEMPLATE.read_bytes()))
 
             def interrupted(args, *, check, env):
                 build(args, check=check, env=env)
