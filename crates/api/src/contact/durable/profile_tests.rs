@@ -240,6 +240,61 @@ fn avatar(n: usize) -> String {
     )
 }
 
+#[cfg(feature = "direct")]
+#[test]
+fn cancelling_after_join_delivery_discards_publication_only_on_commit() {
+    let image = avatar(7782);
+    for share in [SharedPhoto::private(), SharedPhoto::jpeg(&image).unwrap()] {
+        let folder = Folder::new();
+        let q = queue(1);
+        let ops = known(&q);
+        let (_, link) = Invite::create(&q, &ops).unwrap();
+        let mut db = Thread::join_with_photo(
+            &folder.0,
+            folder.scope(),
+            folder.cipher(),
+            JoinRequest {
+                link: &link,
+                reply: &queue(2),
+                name: "Ana",
+                known: &ops,
+            },
+            b"original",
+            share,
+        )
+        .unwrap();
+        let first = db.pending_confirmation().unwrap().unwrap();
+        db.confirmation_accepted(&first).unwrap();
+        // A failed cancellation cannot lose the previous durable settings.
+        fs::create_dir(folder.0.join("pending")).unwrap();
+        let failed = db.cancel_invitation(b"deletion");
+        fs::remove_dir(folder.0.join("pending")).unwrap();
+        assert_eq!(failed, Err(Failure::Unavailable));
+        drop(db);
+        let mut db = folder.reopen();
+        assert!(matches!(db.phase(), Ok(Phase::Joining { .. })));
+        assert_eq!(db.credentials().unwrap().as_slice(), b"original");
+        assert!(
+            db.transaction(false, |s, _| Ok(s.publication == share.publication()))
+                .unwrap()
+        );
+        db.cancel_invitation(b"deletion").unwrap();
+        drop(db);
+        let mut db = folder.reopen();
+        assert!(matches!(
+            db.snapshot_state(),
+            Ok((Phase::Cancelled { pending: true }, false, None))
+        ));
+        assert_eq!(db.credentials().unwrap().as_slice(), b"deletion");
+        db.finish_revocation(b"deletion").unwrap();
+        drop(db);
+        assert!(matches!(
+            folder.reopen().snapshot_state(),
+            Ok((Phase::Cancelled { pending: false }, false, None))
+        ));
+    }
+}
+
 #[test]
 fn published_photo_survives_both_confirmations_and_private_scope() {
     let image = avatar(7782);

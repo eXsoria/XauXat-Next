@@ -18,6 +18,8 @@ pub enum Command<'a> {
         password: Option<&'a [u8]>,
     },
     Subscribe,
+    /// Delete our own receiving queue, including pending deliveries.
+    Delete,
     /// Acknowledge only after the recipient has durably saved the message.
     Acknowledge(&'a MessageId),
 }
@@ -46,6 +48,7 @@ pub(super) enum Kind {
     Ping,
     New,
     Subscribe,
+    Delete,
     Acknowledge,
     Proxy,
     Forward,
@@ -93,6 +96,10 @@ impl Session {
             Command::Subscribe => {
                 signed.extend(b"SUB");
                 Kind::Subscribe
+            }
+            Command::Delete => {
+                signed.extend(b"DEL");
+                Kind::Delete
             }
             Command::Acknowledge(id) => {
                 signed.extend(b"ACK ");

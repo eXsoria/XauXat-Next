@@ -24,7 +24,7 @@ use xauxat_domain::invitation::{self, Invitation};
 use xauxat_transport::{
     Path, TorGate,
     driver::{Inbox, Worker},
-    smp::queue::{Body, Recipient, Sender},
+    smp::queue::{Body, Deletion, Recipient, Sender},
 };
 use zeroize::Zeroizing;
 mod abi;
@@ -245,6 +245,12 @@ impl Credentials {
         })
     }
 }
+#[derive(Default)]
+struct Subscription {
+    cancelled: bool,
+    cached: Option<Inbox>,
+}
+
 struct Client {
     folder: PathBuf,
     key: Zeroizing<[u8; 32]>,
@@ -254,7 +260,8 @@ struct Client {
     closed: AtomicBool,
     io: Mutex<()>,
     send: Mutex<()>,
-    inbox: Mutex<Option<Inbox>>,
+    polling: Mutex<()>,
+    inbox: Mutex<Subscription>,
 }
 impl Client {
     fn live(&self) -> Result<()> {
@@ -439,8 +446,15 @@ impl Client {
     fn transmit(&self, confirm: Option<(&str, SharedPhoto<'_>)>) -> Result<i64> {
         let _send = self.send.lock().map_err(|_| REOPEN)?;
         let stage = self.db(|t| {
-            let mut cred = Credentials::load(t)?;
             let phase = t.phase().map_err(store)?;
+            if matches!(phase, Phase::Cancelled { .. }) {
+                return if confirm.is_none() {
+                    Ok(None)
+                } else {
+                    Err(REJECTED)
+                };
+            }
+            let mut cred = Credentials::load(t)?;
             if let Some((name, _)) = confirm {
                 crate::contact::checked_name(name).map_err(|_| INVALID)?;
                 let Phase::Consent { target, .. } = phase else {
@@ -511,12 +525,70 @@ impl Client {
             }
         })
     }
+    fn cancel(&self) -> Result<()> {
+        // Never race a pending confirm, SKEY or SEND. The receiver uses
+        // the same db lock when it commits a late confirmation.
+        let _send = self.send.lock().map_err(|_| REOPEN)?;
+        self.db(|t| {
+            match t.phase().map_err(store)? {
+                Phase::Active { .. } => return Err(REJECTED),
+                Phase::Cancelled { .. } => return Ok(()),
+                _ => {}
+            }
+            let creds = Credentials::load(t)?;
+            let deletion = Recipient::restore(&creds.recipient)
+                .and_then(Recipient::into_deletion)
+                .map_err(|_| INVALID)?;
+            if deletion.fingerprint() != creds.local {
+                return Err(INVALID);
+            }
+            let saved = deletion.export().map_err(|_| INVALID)?;
+            t.cancel_invitation(&saved).map_err(store)?;
+            // A poll may be waiting on SUB. Only lock the cache, never
+            // wait for network I/O while committing the cancellation.
+            let mut slot = self.inbox.lock().map_err(|_| REOPEN)?;
+            slot.cancelled = true;
+            slot.cached = None;
+            Ok(())
+        })
+    }
+
+    fn revoke(&self) -> Result<()> {
+        let _send = self.send.lock().map_err(|_| REOPEN)?;
+        let token = self.db(|t| match t.phase().map_err(store)? {
+            Phase::Cancelled { pending: true } => t.credentials().map(Some).map_err(store),
+            Phase::Cancelled { pending: false } => Ok(None),
+            _ => Err(REJECTED),
+        })?;
+        let Some(token) = token else { return Ok(()) };
+        let deletion = Deletion::restore(&token).map_err(|_| INVALID)?;
+        let local = self.operator(deletion.fingerprint())?;
+        self.worker()
+            .delete_queue(&local.r, deletion)
+            .map_err(network)?;
+        // If this last write fails, the server may already have deleted
+        // the queue. Do not equate a future AUTH with an acknowledged DEL.
+        self.db(|t| t.finish_revocation(&token).map_err(store))
+    }
+
     fn poll(&self) -> Result<()> {
-        let mut slot = self.inbox.try_lock().map_err(|_| FULL)?;
-        let mut inbox = if let Some(i) = slot.take().filter(|i| !i.route_revoked()) {
+        let _poll = self.polling.try_lock().map_err(|_| FULL)?;
+        let cached = {
+            let mut slot = self.inbox.lock().map_err(|_| REOPEN)?;
+            if slot.cancelled {
+                return Err(REJECTED);
+            }
+            slot.cached.take()
+        };
+        let mut inbox = if let Some(i) = cached.filter(|i| !i.route_revoked()) {
             i
         } else {
-            let data = self.db(Credentials::load)?;
+            let data = self.db(|t| {
+                if matches!(t.phase().map_err(store)?, Phase::Cancelled { .. }) {
+                    return Err(REJECTED);
+                }
+                Credentials::load(t)
+            })?;
             let r = Recipient::restore(&data.recipient).map_err(|_| INVALID)?;
             self.worker()
                 .subscribe(&self.operator(data.local)?.r, r)
@@ -550,22 +622,32 @@ impl Client {
             failure = saved.err();
             failure.is_none()
         });
+        let mut slot = self.inbox.lock().map_err(|_| REOPEN)?;
+        if slot.cancelled {
+            return Err(REJECTED);
+        }
         if let Some(err) = failure {
             return Err(err);
         }
         result.map_err(network)?;
-        *slot = Some(inbox);
+        slot.cached = Some(inbox);
         Ok(())
     }
     fn snapshot(&self) -> Result<Vec<u8>> {
         self.db(|t| {
             let (phase, confirmation_pending, image) = t.snapshot_state().map_err(store)?;
+            let revocation_pending = match &phase {
+                Phase::Cancelled { pending } => Some(*pending),
+                _ => None,
+            };
             let (phase, name, link) = match phase {
                 Phase::Active { name } => ("active", name, String::new()),
                 Phase::Inviting { link } => ("inviting", String::new(), link),
                 Phase::Joining { .. } => ("joining", String::new(), String::new()),
                 Phase::Consent { name, .. } => ("consent", name, String::new()),
-                Phase::Invalidated => ("invalidated", String::new(), String::new()),
+                Phase::Invalidated | Phase::Cancelled { .. } => {
+                    ("invalidated", String::new(), String::new())
+                }
             };
             let mut rows = vec![];
             if phase == "active" {
@@ -601,15 +683,18 @@ impl Client {
                     }));
                 }
             }
-            serde_json::to_vec(&serde_json::json!({
+            let mut view = serde_json::json!({
                 "phase": phase,
                 "name": name,
                 "image": image.map(|photo| photo.data_url()),
                 "link": link,
                 "rows": rows,
                 "confirmation_pending": confirmation_pending,
-            }))
-            .map_err(|_| INVALID)
+            });
+            if let Some(pending) = revocation_pending {
+                view["revocation_pending"] = pending.into();
+            }
+            serde_json::to_vec(&view).map_err(|_| INVALID)
         })
     }
 }
@@ -635,7 +720,8 @@ fn legacy_short_alias_requires_the_reviewed_onion_pin_and_port() {
         gate: Default::default(),
         io: Mutex::new(()),
         send: Mutex::new(()),
-        inbox: Mutex::new(None),
+        polling: Mutex::new(()),
+        inbox: Mutex::default(),
         closed: AtomicBool::new(false),
     };
     let id = URL_SAFE.encode([3; 24]);

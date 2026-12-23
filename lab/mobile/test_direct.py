@@ -6,8 +6,10 @@ This is a synthetic interoperability fixture, not a production server.
 import argparse
 import base64
 import collections
+import concurrent.futures
 import ctypes
 import datetime
+import functools
 import json
 import os
 import pathlib
@@ -227,6 +229,23 @@ class Broker(socketserver.BaseRequestHandler):
             ch.send(req.corr, b"", mailbox.ids)
         elif req.body == b"SUB":
             self.subscribe(op.queues[req.entity], ch, req)
+        elif req.body == b"DEL":
+            self.server.deletions += 1
+            mailbox = op.queues.get(req.entity)
+            if mailbox is None:
+                ch.send(req.corr, req.entity, b"ERR AUTH")
+                return
+            assert req.entity == mailbox.rx
+            req.verify(mailbox.auth, ch.binding)
+            mode = self.server.delete_mode
+            if mode == "reject":
+                ch.send(req.corr, req.entity, b"ERR AUTH")
+            elif mode == "different":
+                ch.send(req.corr, mailbox.tx, b"OK")
+            else:
+                del op.queues[mailbox.rx], op.queues[mailbox.tx]
+                if mode != "lost":
+                    ch.send(req.corr, req.entity, b"OK")
         else:
             self.relay(op, ch, req)
 
@@ -234,6 +253,12 @@ class Broker(socketserver.BaseRequestHandler):
         assert req.entity == mailbox.rx
         req.verify(mailbox.auth, ch.binding)
         corr = req.corr
+        if self.server.delayed_sub is not None:
+            started, release = self.server.delayed_sub
+            started.set()
+            assert release.wait(10)
+            ch.send(corr, mailbox.rx, b"SOK 0")
+            return
         if not mailbox.pending:
             renewing, self.server.renewing = self.server.renewing, None
             ch.send(corr, mailbox.rx, b"SOK 0")
@@ -320,10 +345,13 @@ class Network(socketserver.ThreadingTCPServer):
         self.reject = 0
         self.replace_route = None
         self.renewing = None
+        self.delayed_sub = None
         self.errors = queue.Queue()
         self.acked = queue.Queue()
         self.drop_ack = False
         self.drop_pres = False
+        self.deletions = 0
+        self.delete_mode = "ok"
 
     def handle_error(self, request, client_address):
         self.errors.put(sys.exception())
@@ -393,12 +421,117 @@ class Device:
         return [(r["text"], r["state"]) for r in self.call("snapshot")["rows"]]
 
 
+def cancel_during_poll(a, _b, network):
+    a.call("invite")
+    started, release = network.delayed_sub = (threading.Event(), threading.Event())
+    with concurrent.futures.ThreadPoolExecutor(1) as pool:
+        # A concurrent snapshot must not share the poll's output buffer.
+        request = b'{"op":"poll"}'
+        call = pool.submit(a.dll.xau_v3_call, a.handle, request, len(request), None, 0)
+        try:
+            assert started.wait(8)
+            a.call("cancel", expect=0)
+            assert a.call("snapshot")["revocation_pending"] is True
+        finally:
+            release.set()
+        assert call.result(timeout=5) == -10
+    a.call("poll", expect=-10)
+    a.call("poll", expect=-10)
+    assert a.call("snapshot")["phase"] == "invalidated"
+    print("OK delayed subscription discarded after cancellation")
+
+
+def exercise_cancellation(a, b, network):
+    a.call("invite")
+    link = a.call("snapshot")["link"]
+    b.call("join", link=link, name="Bruno")
+    assert b.call("snapshot")["confirmation_pending"] is True
+    before = [set(op.queues) for op in network.storage]
+    assert [len(q) for q in before] == [2, 2]
+    a.call("revoke", expect=-10)
+    a.call("cancel", entity="wrong", expect=-1)
+    pending = pathlib.Path(a.args[0].decode()) / "pending"
+    pending.mkdir()
+    try:
+        a.call("cancel", expect=-5)
+        assert a.call("snapshot")["link"] == link
+    finally:
+        pending.rmdir()
+    # Neither a network route nor the other participant is needed to
+    # invalidate a still pending invitation. No remote request is implicit.
+    for device in (a, b):
+        assert device.dll.xau_v3_route(device.handle, 0, 0) == 0
+        device.call("cancel", expect=0)
+        device.call("cancel", expect=0)
+        device.call("revoke", expect=-9)
+        device.close()
+        device.open()
+        view = device.call("snapshot")
+        assert view["phase"] == "invalidated" and view["revocation_pending"] is True
+        assert not (view["link"] or view["rows"] or view["name"] or view["confirmation_pending"])
+        device.call("flush", expect=0)
+        device.call("poll", expect=-10)
+        device.call("confirm", name="Ana", expect=-10)
+    assert network.deletions == 0 and [set(op.queues) for op in network.storage] == before
+    for mode in ("reject", "different"):
+        network.delete_mode = mode
+        a.call("revoke", expect=-10)
+        assert a.call("snapshot")["revocation_pending"] is True
+        assert [set(op.queues) for op in network.storage] == before
+    network.delete_mode = "ok"
+    a.call("revoke", expect=0)
+    a.close()
+    a.open()
+    assert a.call("snapshot")["revocation_pending"] is False
+    a.call("cancel", expect=0)
+    a.call("revoke", expect=0)
+    assert network.deletions == 3
+    assert [set(op.queues) for op in network.storage] == [set(), before[1]]
+    network.delete_mode = "lost"
+    b.call("revoke", expect=-8)
+    assert not any(op.queues for op in network.storage)
+    b.close()
+    b.open()
+    b.call("revoke", expect=-10)
+    assert b.call("snapshot")["revocation_pending"] is True
+    assert network.deletions == 5
+    print("OK offline cancellation, restart, signed local DEL, wrong queue, AUTH and lost OK")
+
+
 def profile_picture(white=False):
     """Two synthetic monochrome 8x8 JPEGs, generated offline without metadata."""
     header = ("data:image/jpg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAcFBQYFBAcGBgYIBwcICxILCwoK"
               "CxYPEA0SGhYbGhkWGRgcICgiHB4mHhgZIzAkJiorLS4tGyIyNTEsNSgsLSz/wAALCAAIAAgBAREA/8QA"
               "FAABAAAAAAAAAAAAAAAAAAAACP/EABQQAQAAAAAAAAAAAAAAAAAAAAD/2gAIAQEAAD8A")
     return header + ("SL//2Q==" if white else "Nr//2Q==")
+
+
+def cancel_profile_join(a, b, network, sharing):
+    a.call("invite")
+    link = a.call("snapshot")["link"]
+    profile = {"image": profile_picture()} if sharing == "standard" else {}
+    b.call("join", link=link, name="Bruno", sharing=sharing, **profile)
+    assert b.call("snapshot")["confirmation_pending"] is True
+    before = [set(op.queues) for op in network.storage]
+    assert [len(q) for q in before] == [2, 2]
+    b.call("cancel", expect=0)
+    b.close()
+    b.open()
+    state = b.call("snapshot")
+    assert state["phase"] == "invalidated" and state["revocation_pending"] is True
+    assert not (state["confirmation_pending"] or state.get("image") or state["name"] or state["link"])
+    b.call("flush", expect=0)
+    assert network.deletions == 0
+    b.call("revoke", expect=0)
+    b.close()
+    b.open()
+    state = b.call("snapshot")
+    assert state["phase"] == "invalidated" and state["revocation_pending"] is False
+    assert not state["confirmation_pending"]
+    assert network.deletions == 1
+    assert [set(op.queues) for op in network.storage] == [before[0], set()]
+    assert a.call("snapshot")["link"] == link
+    print("OK cancelled join, reopen and reply queue removal", sharing)
 
 
 def exercise(a, b, network):
@@ -517,6 +650,11 @@ def exercise(a, b, network):
     assert a.call("flush") == 1
     b.receive()
     assert b.rows() == [(text, 0), (answer, 6)]
+    for device in (a, b):
+        device.call("cancel", expect=-10)
+        device.call("revoke", expect=-10)
+        assert device.call("snapshot")["phase"] == "active"
+    assert network.deletions == 0
     print("OK asynchronous encrypted reply and receipt through distinct synthetic relays")
     # One pending edit and one pending photo removal share the same ordered
     # agent chain. Restart with both queued, then with only the removal left.
@@ -562,6 +700,13 @@ def main():
             dll = load(args.library)
     else:
         dll = load(args.library)
+    for scenario in (exercise, exercise_cancellation, cancel_during_poll):
+        run_scenario(dll, scenario)
+    for sharing in ("standard", "private"):
+        run_scenario(dll, functools.partial(cancel_profile_join, sharing=sharing))
+
+
+def run_scenario(dll, scenario):
     with tempfile.TemporaryDirectory() as root, Network() as network:
         thread = threading.Thread(target=network.serve_forever)
         thread.start()
@@ -569,7 +714,7 @@ def main():
         try:
             for i in range(2):
                 devices.append(Device(dll, network, pathlib.Path(root) / str(i), i))
-            exercise(*devices, network)
+            scenario(*devices, network)
         finally:
             for device in devices:
                 device.close()

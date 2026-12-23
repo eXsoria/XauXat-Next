@@ -5,7 +5,7 @@ use crate::{
     block_cipher::ClientCipher,
     smp::{
         self, Request, Response,
-        queue::{Creation, Delivery, Recipient, Sender, Update},
+        queue::{Creation, Deletion, Delivery, Recipient, Sender, Update},
         relay::provider::{Pending, Route, Transfer},
     },
     tls::SmpConnection,
@@ -72,6 +72,26 @@ impl Worker {
         let creation = Creation::new(c.session(), password)?;
         let bytes = exchange(&mut c, creation.request())?;
         Ok(creation.accept(c.session(), &one(&c, &bytes)?)?)
+    }
+    /// Only after saving the user's decision to abandon the local queue.
+    /// AUTH, a terminal notification and loss of the reply are not an OK.
+    /// Retain the durable cancellation until the caller can reconcile it.
+    pub fn delete_queue(&self, router: &Router, deletion: Deletion) -> Result<()> {
+        if router.fingerprint != deletion.fingerprint() {
+            return Err(Failure::Invalid);
+        }
+        let mut c = self.dial(router)?;
+        let request = deletion.request(c.session())?;
+        let bytes = exchange(&mut c, &request)?;
+        let response = one(&c, &bytes)?;
+        if !response.matches(&request) {
+            return Err(Failure::Invalid);
+        }
+        match response.event() {
+            smp::Event::Ok => Ok(()),
+            smp::Event::Rejected => Err(Failure::Rejected),
+            _ => Err(Failure::Invalid),
+        }
     }
     pub fn subscribe(&self, router: &Router, mut queue: Recipient) -> Result<Inbox> {
         let mut c = self.dial(router)?;
