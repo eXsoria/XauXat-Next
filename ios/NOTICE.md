@@ -2,6 +2,8 @@
 
 O código do XauXat Next está sob a [GNU Affero General Public License, versão 3](../LICENSE) (`AGPL-3.0-only`). As adaptações da interface conservam os direitos dos autores do XauXat e do SimpleX Chat e a [licença de origem](LICENSE.reference). Mantêm-se os avisos e as licenças de cada componente de terceiros.
 
+O tema das conversas diretas adapta em 23 de dezembro de 2026 [ChatWallpaperEditorSheet](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/apps/ios/Shared/Views/Chat/ChatInfoView.swift#L1174), [ThemeModeEditor](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/apps/ios/Shared/Views/Helpers/ThemeModeEditor.swift) e [ChatWallpaper](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/apps/ios/Shared/Views/Helpers/ChatWallpaper.swift) da 370. Direitos de Avently e dos autores do XauXat e do SimpleX Chat, copyright © 2024 SimpleX Chat, [AGPLv3](LICENSE.reference). A gravação cifrada por perfil e conversa é do Next.
+
 ## Interface e extensão de partilha
 
 O seletor «Enviar confirmações» de 23 de dezembro de 2026 adapta [SendReceipts e ChatInfoView da 370](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/apps/ios/Shared/Views/Chat/ChatInfoView.swift#L605-L626), direitos dos autores do XauXat e do SimpleX Chat, [AGPLv3](LICENSE.reference). A alteração local é aplicada pelo motor próprio do Next.

@@ -11,6 +11,7 @@ struct XauXatConversationView: View {
     @Environment(\.scenePhase) private var scene
     @Environment(\.dismiss) private var dismiss
     @State private var route = UUID()
+    @StateObject private var appearance = XauChatAppearance()
     @State private var alias = ContactAlias.Editor()
     @FocusState private var composing: Bool
     @FocusState private var finding: Bool
@@ -58,6 +59,7 @@ struct XauXatConversationView: View {
         // to each conditional branch, which would revoke the fresh grant.
         ZStack {
             if let snapshot = live {
+                let style = appearance.current(chat, in: chat.bookmark)?.style(dark: scheme == .dark) ?? .init()
                 VStack(spacing: 0) {
                     if searching { searchBar }
                     aliasWarning
@@ -96,7 +98,12 @@ struct XauXatConversationView: View {
                         }
                     }
                 }
-                .background(ConversationWallpaper(scheme: scheme))
+                .background(XauChatWallpaper(scheme: scheme, style: style).ignoresSafeArea())
+                .environment(\.xauChatStyle, style.bubbleColors)
+                .task(id: ObjectIdentifier(chat.bookmark)) { [bookmark = chat.bookmark] in
+                    await appearance.read(chat, in: bookmark)
+                }
+                .onDisappear { appearance.clear() }
                 .privacySensitive()
                 .toolbar {
                     ToolbarItem(placement: .principal) { title(snapshot.contactName, image: snapshot.photo?.thumbnail) }
@@ -105,6 +112,7 @@ struct XauXatConversationView: View {
                 .sheet(isPresented: $details, onDismiss: closeDetails) {
                     XauConversationDetails(chat: chat, bookmark: chat.bookmark, search: startSearch,
                                            startCall: startCall, alias: $alias, saveAlias: saveAlias)
+                        .environmentObject(appearance)
                 }
                 .sheet(isPresented: $showingRetention) {
                     if let current = live?.localRetention {
@@ -1071,11 +1079,16 @@ struct ChatBubbleStyle: ViewModifier {
 /// attaching a contextual preview of its contents.
 struct ChatBubbleFace: ViewModifier {
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.xauChatStyle) private var style
     let outgoing: Bool
 
     func body(content: Content) -> some View {
+        let custom = style.bubble(outgoing)
+        let ink = custom.map { $0.needsLightInk ? ColorScheme.dark : .light } ?? scheme
+        let fill = (custom ?? ConversationTheme.Style.bubble(dark: scheme == .dark, outgoing: outgoing)).color
         content
-            .foregroundColor(XauXatPalette(scheme).ink)
+            .environment(\.colorScheme, ink)
+            .foregroundColor(XauXatPalette(ink).ink)
             .padding(.horizontal, 12)
             .padding(.vertical, 7)
             .background(fill, in: RoundedRectangle(cornerRadius: 15, style: .continuous))
@@ -1086,14 +1099,5 @@ struct ChatBubbleFace: ViewModifier {
                     .scaleEffect(x: outgoing ? 1 : -1, y: 1)
                     .offset(x: outgoing ? 5 : -5)
             }
-    }
-
-    private var fill: Color {
-        switch (scheme == .dark, outgoing) {
-        case (true, true): return Color(red: 48 / 255, green: 41 / 255, blue: 33 / 255)
-        case (true, false): return Color(red: 38 / 255, green: 38 / 255, blue: 39 / 255)
-        case (false, true): return Color(red: 241 / 255, green: 233 / 255, blue: 218 / 255)
-        case (false, false): return Color(red: 245 / 255, green: 245 / 255, blue: 246 / 255)
-        }
     }
 }
