@@ -51,10 +51,12 @@ pub enum Order {
 /// The wire body contains a one-use connection request. Do not log it.
 pub struct GroupPacket(pub(crate) zeroize::Zeroizing<Vec<u8>>);
 pub struct FilePacket(pub(crate) zeroize::Zeroizing<Vec<u8>>);
+pub struct CallPacket(pub(crate) crate::chat::call::Event);
 
 pub enum Content {
     Hello,
     Control,
+    Call(CallPacket),
     GroupInvitation(GroupPacket),
     Attachment(FilePacket),
     /// Valid chat event whose duration cannot be honoured. Only its
@@ -262,6 +264,7 @@ pub(crate) fn decode_for_contact(bytes: &[u8], last: Option<Reference>) -> Resul
                     Content::GroupInvitation(GroupPacket(zeroize::Zeroizing::new(input.to_vec())))
                 }
                 Some(Control::Other) => Content::Control,
+                Some(Control::Call(event)) => Content::Call(CallPacket(event)),
                 Some(Control::Delete { event, target }) => Content::Delete { event, target },
                 Some(Control::Reaction(r)) => Content::Reaction(r),
                 Some(Control::Profile {
