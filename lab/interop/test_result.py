@@ -40,6 +40,24 @@ class Coverage(unittest.TestCase):
         next(c for c in self.cases if c["id"] == "MIX-01")["status"] = "verified"
         self.reject()
 
+    def test_only_the_two_reference_clis_can_claim_group_roles(self):
+        record = next(r for r in self.records if r["case"] == "XX-02")
+        status = record.pop("group")
+        self.reject()
+        record["group"] = status
+        other = next(r for r in self.records if r["case"] == "NEXT-04")
+        other["group"] = status
+        self.reject()
+        other.pop("group")
+        record["jobs"].pop("restart")
+        self.reject()
+
+    def test_original_370_is_not_an_iphone_or_a_368(self):
+        record = next(r for r in self.records if r["case"] == "XX-02")
+        for version in ("xauxat-370", "xauxat-368"):
+            record["versions"][1] = version
+            self.reject()
+
     def test_pending_clients_and_expectations_must_remain_complete(self):
         for case in self.cases:
             if case["status"] != "pending":
@@ -67,11 +85,36 @@ class Coverage(unittest.TestCase):
         self.reject()
 
     def test_skipped_job_is_not_a_pass(self):
-        record = self.records[0]
-        job = dict(id=record["jobs"]["direct"], head_sha=record["commit"],
-                   name="referencia", run_id=record["run"], conclusion="skipped")
+        # Exercise every job before removing or skipping one. The order of
+        # entries in the proof list must not mask a mismatch in the test.
+        runs = {}
+        for record in self.records:
+            run = record["run"]
+            entries = runs.setdefault(run, {})
+            for scenario, ident in record["jobs"].items():
+                if record["case"] == "REF-01":
+                    name = "referencia"
+                elif record["versions"][-1] == "xauxat-cli-370":
+                    name = "original-370"
+                else:
+                    version = record["versions"][1].removeprefix("simplex-cli-")
+                    name = f"mixed-invitation ({version}, {scenario})"
+                entries[ident] = dict(id=ident, head_sha=record["commit"], name=name,
+                                      run_id=run, conclusion="success")
+
+        def fetch(run):
+            return runs[run].values()
+
+        check_jobs(fetch)
+        for entries in runs.values():
+            for job in entries.values():
+                job["conclusion"] = "skipped"
+                with self.assertRaises(ValueError):
+                    check_jobs(fetch)
+                job["conclusion"] = "success"
+        runs[self.records[0]["run"]].clear()
         with self.assertRaises(ValueError):
-            check_jobs(lambda _: [job])
+            check_jobs(fetch)
 
 
 if __name__ == "__main__":

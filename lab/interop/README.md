@@ -61,18 +61,27 @@ O job `reference-group` cria dois perfis novos num espaço de rede isolado e usa
 
 Esta execução independente fornece uma referência para [#20](https://github.com/eXsoria/XauXat-Next/issues/20). Não envolve o Next nem a 0.0.1. O cenário MIX-01 com três clientes permanece pendente.
 
+## Reinício da 0.0.1 e do SimpleX
+
+O caso [XX-02](https://github.com/eXsoria/XauXat-Next/actions/runs/51364720971/job/158693823465) juntou a CLI 7.0.2 e a CLI da 370. Depois de confirmar texto Unicode e recibos nos dois sentidos, o [ensaio](reference_original.py) terminou ambos os processos. Reabriu apenas o emissor, esperou a aceitação pelo SMP e arrancou o destinatário com a base de dados anterior. O destinatário recebeu sem ter de enviar primeiro. O ensaio repetiu o percurso na direção oposta e reabriu ambos para confirmar uma única cópia de cada texto, os recibos e a identidade do contacto em cada histórico.
+
+A 370 criou depois um grupo com o mesmo contacto. As duas partes receberam mensagens. Ao passar a observador, o membro continuou a receber, deixou de poder enviar e voltou a escrever quando o proprietário repôs o papel. Os dois históricos foram comparados. A prova de grupo é entre estas duas CLI, sem Next.
+
+Para repetir no Ubuntu 24.04, ativar `original_370` no [workflow de convites](../../.github/workflows/mixed.yml). Com a CLI já preparada, executar `bash lab/interop/run.sh --original-370 /caminho/cli-370`. O lançador cria uma rede local isolada para os dois executáveis e o SMP. Os dados são sintéticos e descartáveis.
+
 ## Provas de conversa direta
 
 O [catálogo](cases.json) associa cada resultado ao cliente, ao transporte e às expectativas dessa execução. O [registo misto](mixed-results.json) fixa as revisões e os jobs públicos. A [revisão do Next ensaiada](https://github.com/eXsoria/XauXat-Next/commit/49513e0851b5f4089d5e8119b3af5e5a58dac2eb) é anterior à interface de edição de texto e à publicação da fotografia própria.
 
 | Caso | Participantes | Prova observada |
 |---|---|---|
+| XX-02 | CLI 7.0.2 e CLI da 370 | [Reinício dos dois processos e permissões de grupo](https://github.com/eXsoria/XauXat-Next/actions/runs/51364720971/job/158693823465) |
 | NEXT-01 | Next e CLI 7.1.10 | [Cinco casos](https://github.com/eXsoria/XauXat-Next/actions/runs/51251731801) com convites das duas origens |
 | NEXT-03 | Next e CLI 7.0.2 | [Três casos](https://github.com/eXsoria/XauXat-Next/actions/runs/51251731801) incluindo a recusa esperada do convite completo e a utilização posterior do curto pelo laboratório |
 | UPGRADE-01 | Motor 373, CLI 7.0.2 e motor atualizado | [Troca e retoma com o motor 373](https://github.com/eXsoria/XauXat-Next/actions/runs/51251731801/job/158312523120), seguida da reabertura do histórico e atualização do perfil no novo motor |
 | NEXT-04 | Next e CLI da [0.0.1 (370)](https://github.com/eXsoria/XauXat/commit/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf) | [Quatro casos no mesmo job](https://github.com/eXsoria/XauXat-Next/actions/runs/51251725089/job/158312510145) com convite curto da 370 e três convites completos do Next |
 
-Cada um dos 13 casos mistos verificou receção nos dois sentidos, leitura da fila após reabrir sem enviar primeiro, recibos e uma única cópia de cada mensagem longa. A prova usa um espaço de rede isolado e rotas locais. Os cenários XX-01, NEXT-02 e MIX-01 da 368 continuam pendentes. Não se pode concluir destes resultados que a interface em iPhone, a rede pública, os ficheiros por XFTP ou os grupos mistos funcionam.
+Cada um dos 13 casos com o Next verificou receção nos dois sentidos, leitura da fila após reabrir sem enviar primeiro, recibos e uma única cópia de cada mensagem longa. A prova usa um espaço de rede isolado e rotas locais. Os cenários XX-01, NEXT-02 e MIX-01 da 368 continuam pendentes. A interface em iPhone, a rede pública, os ficheiros por XFTP e os grupos mistos com o Next exigem ensaios próprios.
 
 Executar `python3 lab/interop/check_result.py` e `python3 lab/interop/test_result.py` com jsonschema para verificar o catálogo local e a rejeição de provas incompletas ou trocadas. A opção manual `--github` consulta os metadados públicos dos jobs, confirmando o nome, a revisão e o sucesso. A execução normal dispensa rede e mantém as provas verificáveis localmente mesmo depois do prazo dos logs. Uma nova revisão ou um cenário novo exige observar a execução e rever o âmbito autorizado em `check_result.py`.
 
