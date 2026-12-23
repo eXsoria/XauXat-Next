@@ -1130,7 +1130,19 @@ final class PairedConversation: NSObject, ObservableObject {
         try await applyPreference(request, on: engine, publish: false)
     }
 
-    private func applyPreference(_ request: [String: String], on engine: PairedEngine, publish: Bool) async throws {
+    func changeAddress(_ action: ContactRoute.Action, approved: ContactRoute,
+                       in session: ConversationBookmark) async throws {
+        guard !busy, !Task.isCancelled, let engine, let current = verificationView(in: session),
+              !current.contactDeleted, !current.chatDeleted else { throw PairedFailure.closed }
+        guard action != .start || connected else { throw PairedFailure.network }
+        // The engine compares and consumes the selection of the queue that
+        // was displayed. Never fetch a fresh authorization on the user's behalf.
+        try await applyPreference(approved.command(action), on: engine, publish: true,
+                                  lane: action == .start ? outbox : local)
+    }
+
+    private func applyPreference(_ request: [String: String], on engine: PairedEngine,
+                                 publish: Bool, lane: PairedLane? = nil) async throws {
         let permit = ProfilePermit()
         preferencesPermit = permit
         busy = true
@@ -1139,7 +1151,7 @@ final class PairedConversation: NSObject, ObservableObject {
         }
         do {
             try await withTaskCancellationHandler(operation: {
-                try await local.run {
+                try await (lane ?? local).run {
                     try permit.check()
                     guard try engine.perform(request) == 0 else { throw PairedFailure.uncertain }
                 }

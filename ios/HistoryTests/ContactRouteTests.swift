@@ -27,6 +27,29 @@ final class ContactRouteTests: XCTestCase {
         XCTAssertThrowsError(try view(["tor_ready": false]))
     }
 
+    func testSwitchConsentUsesOnlyTheAuthorizedQueueAndPhase() throws {
+        let token = Data(repeating: 3, count: 32).base64EncodedString()
+        let start = try view(["can_switch": true, "switch_token": token])
+        XCTAssertEqual(try start.command(.start), ["op": "switch_address", "expected": token])
+        XCTAssertThrowsError(try start.command(.abort))
+        XCTAssertThrowsError(try view(["switch_token": token, "can_switch": true, "subscribed": false,
+                                      "tor_ready": false]))
+        for state in ["waiting_key", "securing"] {
+            let pending = try view(["switch_state": state, "switch_token": token, "can_abort": true,
+                                    "receiving": [host, String(repeating: "b", count: 56) + ".onion"],
+                                    "tor_ready": false, "subscribed": false])
+            XCTAssertNotNil(pending.status)
+            XCTAssertThrowsError(try pending.command(.start))
+            XCTAssertEqual(try pending.command(.abort), ["op": "abort_switch", "expected": token])
+        }
+        for state in ["waiting_test", "cleanup"] {
+            XCTAssertThrowsError(try view(["switch_state": state, "switch_token": token, "can_abort": true]))
+            let committed = try view(["switch_state": state])
+            XCTAssertThrowsError(try committed.command(.abort))
+            XCTAssertThrowsError(try committed.command(.start))
+        }
+    }
+
     func testNeverOffersQueueLinksOrUnsupportedCommands() throws {
         for value in ["smp://private@" + host, host + "/queue", host + ":0", host + ":70000",
                       host + ":443:80", host + "\n", "example.org"] {

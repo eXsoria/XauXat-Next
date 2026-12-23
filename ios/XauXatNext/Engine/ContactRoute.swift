@@ -28,7 +28,7 @@ struct ContactRoute: Decodable, Equatable, Sendable {
         guard (7...8).contains(info.agentVersion), !info.subscribed || info.torReady,
               [info.receiving, info.sending].allSatisfy({ (1...2).contains($0.count) && $0.allSatisfy(authority) }),
               !info.canAbort || [.waitingKey, .securing].contains(info.switchState),
-              !info.canSwitch || info.switchState == .idle else { throw PairedFailure.invalid }
+              !info.canSwitch || (info.torReady && info.switchState == .idle) else { throw PairedFailure.invalid }
         if let token = info.switchToken {
             guard token.utf8.count == 44, let data = Data(base64Encoded: token),
                   data.count == 32, data.base64EncodedString() == token else { throw PairedFailure.invalid }
@@ -50,5 +50,34 @@ struct ContactRoute: Decodable, Equatable, Sendable {
     var network: String {
         if !torReady { return "Tor indisponível" }
         return subscribed ? "Subscrição confirmada" : "Subscrição por confirmar"
+    }
+
+    enum Action: String, Sendable {
+        case start = "switch_address", abort = "abort_switch"
+
+        var title: String {
+            self == .start ? "Alterar endereço de receção" : "Cancelar alteração de endereço"
+        }
+
+        var explanation: String {
+            self == .start
+                ? "O XauXat vai criar uma nova fila noutro servidor através do Tor. A conversa e o código de segurança mantêm-se. O contacto precisa de estar online para concluir a alteração."
+                : "A receção vai continuar pelo endereço atual. Se a alteração já tiver avançado, poderá ser tarde para cancelar."
+        }
+    }
+
+    var status: String? {
+        switch switchState {
+        case .idle: return nil
+        case .waitingKey: return "A aguardar a resposta do contacto…"
+        case .securing: return "A preparar a nova fila…"
+        case .waitingTest: return "A confirmar a receção no novo endereço…"
+        case .cleanup: return "A remover a fila que deixou de ser usada…"
+        }
+    }
+
+    func command(_ action: Action) throws -> [String: String] {
+        guard let switchToken, action == .start ? canSwitch : canAbort else { throw PairedFailure.refused }
+        return ["op": action.rawValue, "expected": switchToken]
     }
 }
