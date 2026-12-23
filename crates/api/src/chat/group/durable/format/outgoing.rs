@@ -19,6 +19,14 @@ impl Outbox {
             out.extend(event.id.0);
             match event.kind {
                 Kind::Post => out.push(0),
+                Kind::Edit(target) | Kind::Delete(target) => {
+                    out.push(if matches!(event.kind, Kind::Edit(_)) {
+                        2
+                    } else {
+                        3
+                    });
+                    out.extend(target.0);
+                }
                 Kind::Role {
                     target,
                     previous,
@@ -56,9 +64,9 @@ impl Outbox {
 
 impl Reader<'_> {
     pub(super) fn outbox(&mut self, group: &Group, rows: &[Record]) -> Result<Outbox> {
-        let mut local = rows.iter().filter(|row| row.local.is_some());
         let mut ids = BTreeSet::new();
-        let mut first = BTreeSet::new();
+        let mut in_flight = BTreeSet::new();
+        let mut pending_text = BTreeSet::new();
         let mut events = Vec::new();
         let mut slots = MAX_SLOTS;
         let mut bytes = delivery::MAX_DIRECTION_BYTES;
@@ -69,6 +77,8 @@ impl Reader<'_> {
             }
             let kind = match self.byte()? {
                 0 => Kind::Post,
+                2 => Kind::Edit(MessageId(self.take()?)),
+                3 => Kind::Delete(MessageId(self.take()?)),
                 1 => {
                     let target = MemberId(self.take()?);
                     let previous = read_role(self.byte()?)?;
@@ -105,11 +115,15 @@ impl Reader<'_> {
                 if to == group.local_id() || group.member(to).is_none() {
                     return Err(Failure::Invalid);
                 }
-                if slot.live()
-                    && (!current(group, to)
-                        || (!first.insert(to) && matches!(slot, Slot::InFlight(_))))
+                let text = matches!(kind, Kind::Post | Kind::Edit(_));
+                if (slot.live() && !current(group, to))
+                    || (matches!(slot, Slot::InFlight(_))
+                        && (!in_flight.insert(to) || (text && pending_text.contains(&to))))
                 {
                     return Err(Failure::Invalid);
+                }
+                if slot.live() && text {
+                    pending_text.insert(to);
                 }
                 if peers.insert(to, slot).is_some() {
                     return Err(Failure::Invalid);
@@ -124,40 +138,133 @@ impl Reader<'_> {
                 body,
                 peers,
             };
-            match event.kind {
-                Kind::Post => {
-                    let row = local
-                        .next()
-                        .filter(|r| r.id == event.id)
-                        .ok_or(Failure::Invalid)?;
+            if let Kind::Role {
+                target, assigned, ..
+            } = event.kind
+                && !event.body.is_empty()
+            {
+                let packet = wire::envelope(&event.body).map_err(|_| Failure::Invalid)?;
+                if !event.kind.valid_grant(group)
+                    || packet.id.as_deref().and_then(|v| decode_id(v).ok()) != Some(id)
+                    || !matches!(wire::change(&packet), Ok((Change::SetRole { id, role }, false)) if id == target && role == assigned)
+                {
+                    return Err(Failure::Invalid);
+                }
+            }
+            events.push(event);
+        }
+        check_posts(&events, rows)?;
+        Ok(Outbox(events))
+    }
+}
+
+struct Versions<'a> {
+    row: &'a Record,
+    post: &'a Event,
+    edits: Vec<&'a Event>,
+    deleted: bool,
+}
+
+fn check_posts(events: &[Event], rows: &[Record]) -> Result<()> {
+    let mut local = rows.iter().filter(|r| r.local.is_some());
+    let mut posts = BTreeMap::new();
+    for event in events {
+        match event.kind {
+            Kind::Post => {
+                let row = local
+                    .next()
+                    .filter(|r| r.id == event.id)
+                    .ok_or(Failure::Invalid)?;
+                posts.insert(
+                    event.id.0,
+                    Versions {
+                        row,
+                        post: event,
+                        edits: Vec::new(),
+                        deleted: false,
+                    },
+                );
+            }
+            Kind::Edit(target) | Kind::Delete(target) => {
+                let item = posts.get_mut(&target.0).ok_or(Failure::Invalid)?;
+                if item.deleted
+                    || !event
+                        .peers
+                        .keys()
+                        .all(|to| item.post.peers.contains_key(to))
+                {
+                    return Err(Failure::Invalid);
+                }
+                if matches!(event.kind, Kind::Edit(_)) {
+                    item.edits.push(event);
+                } else {
+                    if item.row.deletion.is_none() {
+                        return Err(Failure::Invalid);
+                    }
                     if !event.body.is_empty() {
-                        let data = row.local.as_ref().ok_or(Failure::Invalid)?;
-                        if row.deletion.is_some()
-                            || !matches!(TextEvent::from_json(&event.body),
-                            Ok(TextEvent::New(post)) if post.id() == row.id && post.text == *data.current)
+                        let env = wire::envelope(&event.body).map_err(|_| Failure::Invalid)?;
+                        if env.event != "x.msg.del"
+                            || env.id.as_deref().and_then(|v| decode_id(v).ok()) != Some(event.id)
+                            || wire::deletion(&env) != Ok((target, None))
                         {
                             return Err(Failure::Invalid);
                         }
                     }
+                    item.deleted = true;
                 }
-                Kind::Role {
-                    target, assigned, ..
-                } if !event.body.is_empty() => {
-                    let packet = wire::envelope(&event.body).map_err(|_| Failure::Invalid)?;
-                    if !event.kind.valid_grant(group)
-                        || packet.id.as_deref().and_then(|v| decode_id(v).ok()) != Some(id)
-                        || !matches!(wire::change(&packet), Ok((Change::SetRole { id, role }, false)) if id == target && role == assigned)
-                    {
-                        return Err(Failure::Invalid);
-                    }
-                }
-                _ => {}
             }
-            events.push(event);
+            Kind::Role { .. } => {}
         }
-        if local.next().is_some() {
+    }
+    if local.next().is_some() {
+        return Err(Failure::Invalid);
+    }
+    for versions in posts.into_values() {
+        versions.check()?;
+    }
+    Ok(())
+}
+
+impl Versions<'_> {
+    fn check(&self) -> Result<()> {
+        let row = self.row;
+        if row.has_body()
+            && (self.edits.len() < row.previous.len()
+                || (self.edits.len() > row.previous.len()) != row.truncated
+                || self.edits.is_empty() == row.last_edit_ms.is_some())
+        {
             return Err(Failure::Invalid);
         }
-        Ok(Outbox(events))
+        let current = &row.local.as_ref().ok_or(Failure::Invalid)?.current;
+        let mut retained =
+            std::iter::once(current.as_str()).chain(row.previous.iter().rev().map(String::as_str));
+        // Even when the version list has been truncated, an older pending
+        // edit must reference the same original, author and immutable ID.
+        for event in self.edits.iter().rev().copied().chain([self.post]) {
+            let expected = retained.next();
+            if event.body.is_empty() {
+                continue;
+            }
+            if row.deletion.is_some() {
+                return Err(Failure::Invalid);
+            }
+            let packet = wire::envelope(&event.body).map_err(|_| Failure::Invalid)?;
+            let parsed = wire::text(&packet, &event.body).map_err(|_| Failure::Invalid)?;
+            let text = match (event.kind, parsed) {
+                (Kind::Post, TextEvent::New(post)) if post.id() == event.id => post.text,
+                (
+                    Kind::Edit(target),
+                    TextEvent::Edit {
+                        event: id,
+                        replacement,
+                    },
+                ) if id == event.id && replacement.id() == target => replacement.text,
+                _ => return Err(Failure::Invalid),
+            };
+            if expected.is_some_and(|version| version != text) {
+                return Err(Failure::Invalid);
+            }
+        }
+        Ok(())
     }
 }

@@ -4,6 +4,9 @@ use super::*;
 use durable::{Delivery, Dispatch};
 use xauxat_api::delivery::MessageId;
 
+#[path = "outgoing_changes.rs"]
+mod outgoing_changes;
+
 fn next(group: &mut Thread, to: u8) -> Dispatch {
     let dispatch = group.next_for(member(to)).unwrap().unwrap();
     assert!(dispatch.to() == member(to));

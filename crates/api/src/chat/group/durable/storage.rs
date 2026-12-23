@@ -88,6 +88,11 @@ pub struct Thread {
     indeterminate: bool,
 }
 
+pub(super) enum Update<T> {
+    Commit(T),
+    Unchanged(T),
+}
+
 impl Thread {
     /// Fresh authenticated enrollment only. Existing files are never replaced.
     pub fn create(path: &Path, scope: Scope, cipher: HistoryCipher, roster: Group) -> Result<Self> {
@@ -169,8 +174,18 @@ impl Thread {
         &mut self,
         op: impl FnOnce(&mut State, &mut Ledger<Scratch>) -> Result<T>,
     ) -> Result<T> {
+        self.update(|state, ledger| Ok(Update::Commit(op(state, ledger)?)))
+    }
+
+    pub(super) fn update<T>(
+        &mut self,
+        op: impl FnOnce(&mut State, &mut Ledger<Scratch>) -> Result<Update<T>>,
+    ) -> Result<T> {
         let (mut state, mut ledger, bytes) = self.load()?;
-        let outcome = op(&mut state, &mut ledger)?;
+        let outcome = match op(&mut state, &mut ledger)? {
+            Update::Unchanged(value) => return Ok(value),
+            Update::Commit(value) => value,
+        };
         // Never publish a checkpoint the next open could not recover.
         let saved = state.save()?;
         State::read(&saved, self.local)?.check_ledger(&ledger)?;

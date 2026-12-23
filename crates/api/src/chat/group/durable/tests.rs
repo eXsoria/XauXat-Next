@@ -394,3 +394,40 @@ fn interrupted_confirmation_reopens_as_the_same_pending_or_accepted_attempt() {
         fs::remove_dir_all(path).unwrap();
     }
 }
+
+#[test]
+fn erasing_a_local_post_scrubs_history_and_outstanding_edits_from_the_saved_image() {
+    let path = std::env::temp_dir().join(format!("xau-withdraw-{:x}", getrandom::u64().unwrap()));
+    fs::create_dir(&path).unwrap();
+    let mut group = Thread::create(&path, scope(), cipher(), joined()).unwrap();
+    let original = "local first revision";
+    let replacement = "local second revision";
+    let id = group.enqueue_at(original, 1).unwrap();
+    group.edit_at(LOCAL, id, original, replacement, 2).unwrap();
+    let (mut state, _, _) = group.load().unwrap();
+    let wrong = MessageId([b'F'; 16]);
+    state.outbox.0[1].kind = outbox::Kind::Edit(wrong);
+    assert!(matches!(
+        State::read(&state.save().unwrap(), LOCAL),
+        Err(Failure::Invalid)
+    ));
+    state.outbox.0[1].kind = outbox::Kind::Edit(id);
+    state.rows[0].previous[0].push('x');
+    assert!(matches!(
+        State::read(&state.save().unwrap(), LOCAL),
+        Err(Failure::Invalid)
+    ));
+    group.delete_local(LOCAL, id, replacement).unwrap();
+    drop(group);
+    let mut group = Thread::reopen(&path, scope(), cipher(), LOCAL).unwrap();
+    let ledger = group.file.load().ok().flatten().unwrap();
+    let data = group.state.borrow();
+    for part in [ledger.as_slice(), data.as_slice()] {
+        for secret in [original, replacement] {
+            assert!(!part.windows(secret.len()).any(|w| w == secret.as_bytes()));
+        }
+    }
+    drop(data);
+    drop(group);
+    fs::remove_dir_all(path).unwrap();
+}

@@ -128,7 +128,7 @@ fn can_arrive(session: &Session, (author, id): Key) -> bool {
 }
 
 impl State {
-    fn index(&self, key: Key) -> Option<usize> {
+    pub(super) fn index(&self, key: Key) -> Option<usize> {
         self.rows.iter().position(|row| row.key() == key)
     }
 
@@ -299,6 +299,12 @@ impl State {
         if !ledger.edit_received_text(row_key(row.author, row.id), text)? {
             return Ok(Effect::Ignored);
         }
+        self.remember(index, old)?;
+        Ok(Effect::Applied)
+    }
+
+    pub(super) fn remember(&mut self, index: usize, old: String) -> Result<()> {
+        let row = &mut self.rows[index];
         row.previous.push(old);
         if row.previous.len() > MAX_VERSIONS {
             row.drop_oldest();
@@ -312,10 +318,10 @@ impl State {
                 .ok_or(Failure::Invalid)?;
             used -= longest.drop_oldest();
         }
-        Ok(Effect::Applied)
+        Ok(())
     }
 
-    fn delete(
+    pub(super) fn delete(
         &mut self,
         ledger: &mut Ledger<Scratch>,
         index: usize,

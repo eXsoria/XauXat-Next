@@ -124,7 +124,7 @@ impl Deferred {
             decode_id(env.id.as_deref().ok_or(Failure::Invalid)?).map_err(|_| Failure::Invalid)?;
         let (action, request) = match env.event.as_str() {
             "x.msg.update" => {
-                let Ok(TextEvent::Edit { replacement, .. }) = TextEvent::from_json(&json) else {
+                let Ok(TextEvent::Edit { replacement, .. }) = wire::text(&env, &json) else {
                     return Err(Failure::Invalid);
                 };
                 (

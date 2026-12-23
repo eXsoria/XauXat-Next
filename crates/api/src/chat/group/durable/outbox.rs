@@ -1,6 +1,7 @@
 //! The direct ledger has one delivery state per text. In a group the same
 //! inner event can be pending for one peer and accepted for another. Keep
 //! that distinction in the group checkpoint, including across restarts.
+mod mutations;
 use super::super::Status;
 use super::*;
 use changes::LocalText;
@@ -82,6 +83,8 @@ impl Dispatch {
 #[derive(Clone, Copy)]
 pub(super) enum Kind {
     Post,
+    Edit(MessageId),
+    Delete(MessageId),
     Role {
         target: MemberId,
         previous: Role,
@@ -107,8 +110,13 @@ impl Kind {
 
     fn authorize(&self, group: &Group) -> Result<()> {
         match self {
-            Self::Post => {
+            Self::Post | Self::Edit(_) => {
                 group.post(Source::Local).map_err(Error::Denied)?;
+            }
+            Self::Delete(_) => {
+                group
+                    .check_delete(group.local_id(), group.local_id())
+                    .map_err(Error::Denied)?;
             }
             Self::Role { .. } if !self.valid_grant(group) => return Err(Failure::Stale),
             Self::Role { .. } => {}
@@ -192,7 +200,7 @@ impl Outbox {
 
     pub(super) fn cancel_text(&mut self, id: MessageId) {
         for event in &mut self.0 {
-            if event.id == id {
+            if event.id == id || matches!(event.kind, Kind::Edit(target) if target == id) {
                 for peer in event.peers.values_mut() {
                     peer.cancel();
                 }
@@ -277,30 +285,45 @@ impl Thread {
     /// One outstanding handoff per member. Request again immediately before
     /// transmission, also after a reconnect, to recheck the current policy.
     pub fn next_for(&mut self, to: MemberId) -> Result<Option<Dispatch>> {
-        self.write(|s, _| {
+        use storage::Update;
+        self.update(|s, _| {
             let group = &s.session.roster;
             group.author(Source::Peer(to)).map_err(Error::Denied)?;
+            // Resume the same attempt first. Never overtake an ambiguous
+            // handoff, even if its authorization is temporarily suspended.
+            for event in &s.outbox.0 {
+                if let Some(Slot::InFlight(token)) = event.peers.get(&to) {
+                    event.kind.authorize(group)?;
+                    return Ok(Update::Unchanged(Some(Dispatch {
+                        to,
+                        id: event.id,
+                        token: *token,
+                        body: event.body.clone(),
+                    })));
+                }
+            }
+            let mut denied = None;
             for event in &mut s.outbox.0 {
-                let Some(slot) = event.peers.get_mut(&to).filter(|p| p.live()) else {
+                let Some(slot @ Slot::Queued) = event.peers.get_mut(&to) else {
                     continue;
                 };
-                event.kind.authorize(group)?;
-                let token = if let Slot::InFlight(key) = slot {
-                    *key
-                } else {
-                    let mut key = [0; 16];
-                    getrandom::fill(&mut key).map_err(|_| Failure::Unavailable)?;
-                    *slot = Slot::InFlight(key);
-                    key
-                };
-                return Ok(Some(Dispatch {
+                // A suspended post cannot block an independently permitted
+                // deletion. Posts and edits share the same authorization.
+                if let Err(error) = event.kind.authorize(group) {
+                    denied.get_or_insert(error);
+                    continue;
+                }
+                let mut token = [0; 16];
+                getrandom::fill(&mut token).map_err(|_| Failure::Unavailable)?;
+                *slot = Slot::InFlight(token);
+                return Ok(Update::Commit(Some(Dispatch {
                     to,
                     id: event.id,
                     token,
                     body: event.body.clone(),
-                }));
+                })));
             }
-            Ok(None)
+            denied.map_or(Ok(Update::Unchanged(None)), Err)
         })
     }
 
