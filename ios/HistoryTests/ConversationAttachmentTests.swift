@@ -41,6 +41,11 @@ final class ConversationAttachmentTests: XCTestCase {
         XCTAssertTrue(incoming.attachment?.available == true)
         XCTAssertFalse(incoming.canReply)
         XCTAssertNil(ConversationExport(incoming))
+        let sent = XauHistory.Message(id: id, text: incoming.text, state: .accepted,
+                                      createdAt: Date(), attachment: incoming.attachment)
+        let erasure = try XCTUnwrap(ConversationErasure(sent))
+        XCTAssertFalse(erasure.canMarkForEveryone())
+        XCTAssertEqual(erasure.command(in: [sent])?["op"], "erase")
         row["marked_deleted"] = true
         XCTAssertNil(try read().attachment)
     }
