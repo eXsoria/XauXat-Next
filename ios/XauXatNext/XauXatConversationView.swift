@@ -6,6 +6,7 @@ import SwiftUI
 
 struct XauXatConversationView: View {
     @ObservedObject var chat: PairedConversation
+    @EnvironmentObject private var directory: XauConversations
     @Environment(\.colorScheme) private var scheme
     @Environment(\.scenePhase) private var scene
     @Environment(\.dismiss) private var dismiss
@@ -15,6 +16,8 @@ struct XauXatConversationView: View {
     @FocusState private var finding: Bool
     @State private var searching = false
     @State private var details = false
+    @State private var showingRetention = false
+    @State private var callWarning = false
     @State private var messageInfo: MessageSelection?
     @State private var forwarding: ForwardSelection?
     @State private var sharing: MessageShare?
@@ -43,7 +46,8 @@ struct XauXatConversationView: View {
     }
 
     private var reading: Bool {
-        presented && !searching && !details && messageInfo == nil && forwarding == nil && sharing == nil &&
+        presented && !searching && !details && !showingRetention && directory.calls.current == nil &&
+        messageInfo == nil && forwarding == nil && sharing == nil &&
         deletion == nil && !unavailable && !attaching && fileSheet == nil && codeText == nil &&
         timedPrompt == nil && customTime == nil && live != nil
     }
@@ -100,7 +104,18 @@ struct XauXatConversationView: View {
                 }
                 .sheet(isPresented: $details, onDismiss: closeDetails) {
                     XauConversationDetails(chat: chat, bookmark: chat.bookmark, search: startSearch,
-                                           alias: $alias, saveAlias: saveAlias)
+                                           startCall: startCall, alias: $alias, saveAlias: saveAlias)
+                }
+                .sheet(isPresented: $showingRetention) {
+                    if let current = live?.localRetention {
+                        XauContactRetention(chat: chat, bookmark: chat.bookmark, original: current)
+                            .id(ObjectIdentifier(chat.bookmark))
+                    }
+                }
+                .alert("Chamada indisponível", isPresented: $callWarning) {
+                    Button("OK", role: .cancel) {}
+                } message: {
+                    Text("Usa uma conversa ativa, sem bloqueio, e conclui a operação em curso antes de ligar.")
                 }
                 .sheet(item: $messageInfo) { selection in
                     XauMessageInfo(chat: chat, selection: selection)
@@ -267,14 +282,28 @@ struct XauXatConversationView: View {
         .privacySensitive()
     }
 
+    private func startCall() {
+        dismissKeyboard()
+        details = false
+        guard presented, live?.phase == .active, !chat.isConversationLocked,
+              chat.liveWriting == nil, !attaching else {
+            callWarning = true
+            return
+        }
+        directory.calls.outgoing(chat, bookmark: chat.bookmark)
+    }
+
     private var options: some View {
         HStack {
-            Button(action: notImplemented) { Image(systemName: "phone") }
+            Button(action: startCall) { Image(systemName: "phone") }
                 .accessibilityLabel("Chamada de áudio")
                 .accessibilityIdentifier("call.start")
             Menu {
                 Button(action: startSearch) { Label("Pesquisar", systemImage: "magnifyingglass") }
-                Button(action: notImplemented) { Label("Apagar automaticamente", systemImage: "clock.arrow.circlepath") }
+                Button { showingRetention = true } label: {
+                    Label("Apagar automaticamente", systemImage: "clock.arrow.circlepath")
+                }
+                .disabled(live?.localRetention == nil || live?.chatDeleted != false || !chat.canEraseMessage)
                 Button(action: chat.toggleMute) { Label(chat.mute.title, systemImage: chat.mute.icon) }
                     .disabled(chat.changingMute)
                     .accessibilityIdentifier("message.mute")
@@ -322,6 +351,8 @@ struct XauXatConversationView: View {
         chat.pauseLive(for: route)
         clearTimedPresentation()
         details = false
+        showingRetention = false
+        callWarning = false
         alias = ContactAlias.Editor()
         messageInfo = nil
         forwarding = nil
