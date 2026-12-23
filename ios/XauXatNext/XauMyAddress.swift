@@ -46,10 +46,11 @@ private struct XauAddressConsent: View {
                             .frame(maxWidth: .infinity)
                         Text(verbatim: ProfileName.singleLine(entry.name))
                             .font(.title2.bold()).frame(maxWidth: .infinity)
+                        XauProfileText(details: entry.details)
                         XauContactPrivacy(chat: chat, palette: palette)
                         let pairing = chat.pairingProfile(named: name)
                         if chat.incognito == nil {
-                            Text(verbatim: ProfilePublication.disclosure(for: pairing, accepting: true))
+                            XauProfileSharing(approved: pairing, accepting: true)
                         }
                         XauConnectionStatus(chat: chat)
                         let session = chat.bookmark

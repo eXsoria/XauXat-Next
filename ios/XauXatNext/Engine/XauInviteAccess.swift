@@ -27,6 +27,102 @@ actor XauInviteAccess {
         return SymmetricKey(data: bytes)
     }
 
+    // At most one sealed QR per account and contact position, including
+    // after reuse. No PIN, short link or signing key in the saved record.
+    private struct Issued: Codable {
+        let binding: Data
+        let qr: String
+    }
+
+    private func issuingQuery(_ request: XauInviteGuard.Outbound) -> [String: Any] {
+        let slot = "xauxat.next.issued-invite.v1/\(request.owner)/\(request.position)"
+        return [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrAccount as String: Data(SHA256.hash(data: Data(slot.utf8))).base64EncodedString(),
+            kSecAttrService as String: "pt.exsoria.xauxat.next.content-attempts.v1",
+            kSecAttrSynchronizable as String: false
+        ]
+    }
+
+    nonisolated static func draft(owner: UUID) throws -> XauInviteGuard.Draft {
+        var entropy = [UInt8](repeating: 0, count: 12)
+        defer { _ = entropy.withUnsafeMutableBytes { $0.initializeMemory(as: UInt8.self, repeating: 0) } }
+        guard SecRandomCopyBytes(kSecRandomDefault, 12, &entropy) == errSecSuccess else { throw Failure.unavailable }
+        return .init(owner: owner, code: try XauInviteGuard.displayCode(entropy))
+    }
+
+    func share(_ request: XauInviteGuard.Outbound, code: String?,
+               permit: ProfilePermit) throws -> XauInviteGuard.Share {
+        try Task.checkCancellation()
+        try permit.check()
+        try request.check()
+        let binding = Data(SHA256.hash(data: Data("\(request.material)/\(request.expiresAt ?? 0)".utf8)))
+        let query = issuingQuery(request)
+        var lookup = query
+        lookup[kSecReturnData as String] = true
+        var item: CFTypeRef?
+        let status = SecItemCopyMatching(lookup as CFDictionary, &item)
+        if status == errSecSuccess {
+            guard let data = item as? Data, let previous = try? JSONDecoder().decode(Issued.self, from: data)
+            else { throw Failure.unavailable }
+            if previous.binding == binding {
+                _ = try XauInviteGuard(previous.qr, owner: request.owner)
+                try permit.check()
+                return .init(link: previous.qr)
+            }
+        } else if status != errSecItemNotFound {
+            throw Failure.unavailable
+        }
+        guard let code, XauPlusAccess.current.isAuthorized(for: .advancedContactInvites) else {
+            throw Failure.unavailable
+        }
+        let result = try seal(request, code: code, permit: permit)
+        try request.check()
+        try Task.checkCancellation()
+        try permit.check()
+        let saved = Issued(binding: binding, qr: result.link)
+        let fields: [String: Any] = [
+            kSecAttrGeneric as String: XauBackupKeychain.tag(request.owner),
+            kSecValueData as String: try JSONEncoder().encode(saved)
+        ]
+        let written: OSStatus
+        if status == errSecItemNotFound {
+            var entry = query.merging(fields) { _, rhs in rhs }
+            entry[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+            written = SecItemAdd(entry as CFDictionary, nil)
+        } else {
+            written = SecItemUpdate(query as CFDictionary, fields as CFDictionary)
+        }
+        guard written == errSecSuccess else { throw Failure.unavailable }
+        try permit.check()
+        return result
+    }
+
+    func seal(_ request: XauInviteGuard.Outbound, code: String, permit: ProfilePermit) throws -> XauInviteGuard.Share {
+        try request.check()
+        try permit.check()
+        var entropy = [UInt8](repeating: 0, count: 16)
+        guard SecRandomCopyBytes(kSecRandomDefault, 16, &entropy) == errSecSuccess else { throw Failure.unavailable }
+        let salt = Data(entropy)
+        let signed = try XauLegacyInvite.signedLink(request.material, expiresAt: request.expiresAt)
+        let payload = XauInviteGuard.Payload(link: signed, expiresAt: request.expiresAt)
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .withoutEscapingSlashes
+        var plain = try encoder.encode(payload)
+        defer { plain.resetBytes(in: plain.startIndex..<plain.endIndex) }
+        let secret = try key(XauInviteGuard.normalize(code), salt: salt)
+        try permit.check()
+        try Task.checkCancellation()
+        func envelope(_ data: Data) -> XauInviteGuard.Envelope {
+            .init(version: 2, kdf: XauInviteGuard.algorithm, iterations: XauInviteGuard.rounds,
+                  salt: salt, sealedLink: data)
+        }
+        let box = try ChaChaPoly.seal(plain, using: secret, authenticating: envelope(Data()).header)
+        let link = try envelope(box.combined).link()
+        guard link.utf8.count <= 2953 else { throw Failure.malformed }
+        return .init(link: link)
+    }
+
     /// The domain, account and encrypted bytes identify this challenge.
     /// Reformatting the JSON must not grant a new attempt.
     private func query(_ request: XauInviteGuard) -> [String: Any] {

@@ -2018,9 +2018,13 @@ final class PairedConversation: NSObject, ObservableObject {
         }
     }
 
-    func invite(expiresAt: Int64? = nil) async {
+    func invite(expiresAt: Int64? = nil, requiringCode: Bool = false) async {
         guard snapshot == nil, connected else { return }
-        var command = ["op": "invite"]
+        guard !requiringCode || XauPlusAccess.current.isAuthorized(for: .advancedContactInvites) else {
+            notice = "A criação de convites com código requer XauXat Plus."
+            return
+        }
+        var command = ["op": requiringCode ? "invite_code" : "invite"]
         if let expiresAt {
             guard Double(expiresAt) > Date().timeIntervalSince1970 else {
                 notice = "Escolhe uma data no futuro."
@@ -2029,6 +2033,14 @@ final class PairedConversation: NSObject, ObservableObject {
             command["expires_at"] = String(expiresAt)
         }
         await mutate(command)
+    }
+
+    func outboundInvitation() -> XauInviteGuard.Outbound? {
+        guard let owner = account, profileSource?.slotID == owner, foreground, stage == .ready,
+              !isArchived, !isConversationLocked, let snapshot, snapshot.phase == .inviting,
+              let material = snapshot.protectedLink else { return nil }
+        return .init(owner: owner, position: localNumber, material: material,
+                     expiresAt: snapshot.inviteExpiresAt.map { Int64($0.timeIntervalSince1970) })
     }
 
     func join(approved: [String: String]? = nil, expiresAt: Int64? = nil) async {
@@ -2084,6 +2096,7 @@ final class PairedConversation: NSObject, ObservableObject {
         guard session === bookmark, owner == account, profileSource?.slotID == owner, connected, !busy,
               let current = snapshot, current.phase == .consent, current.contactRequest,
               reply.phase == .consent, reply.contactRequest, reply.profilePrivate == current.profilePrivate,
+              reply.details == current.details,
               reply.name.utf8.elementsEqual(current.name.utf8) else { return }
         // The engine reuses the originally approved identity, including
         // incognito. Neither the latest profile nor its image may replace it.

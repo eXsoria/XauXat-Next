@@ -61,6 +61,7 @@ struct XauNewChat: View {
     @State private var help = false
     @State private var candidate: XauLegacyInvite.Invitation?
     @State private var locked: XauInviteGuard?
+    @State private var creatingCode: (session: ConversationBookmark, draft: XauInviteGuard.Draft)?
     @State private var inbound: String?
     @State private var copyFailed = false
     @State private var issue: String?
@@ -132,8 +133,7 @@ struct XauNewChat: View {
                                 }
                                 contactPrivacy
                                 if chat.incognito == nil {
-                                    Text(verbatim: ProfilePublication.disclosure(for: pairing, accepting: false))
-                                        .privacySensitive()
+                                    XauProfileSharing(approved: pairing, accepting: false)
                                 }
                                 XauXatPrimaryButton(label: candidate.isAddress ? "Enviar pedido de ligação" : "Adicionar contacto",
                                                     enabled: available && ProfileName.valid(name)) {
@@ -211,16 +211,19 @@ struct XauNewChat: View {
         .overlay { if scene != .active { palette.background.ignoresSafeArea() } }
         .onChange(of: chat.snapshot?.phase) { phase in
             if phase == nil || phase == .active { confirmation = nil }
+            if phase != .inviting { creatingCode = nil }
             if phase == .active { dismiss() }
             if phase != nil { candidate = nil; locked = nil; section = .menu }
         }
         .onChange(of: profile.slotID) { _ in
+            creatingCode = nil
             locked = nil
             candidate = nil
             dismiss()
         }
-        .onChange(of: scene) { if $0 != .active { confirmation = nil } }
+        .onChange(of: scene) { if $0 != .active { confirmation = nil; creatingCode = nil } }
         .onDisappear {
+            creatingCode = nil
             confirmation = nil
             locked = nil
             candidate = nil
@@ -296,10 +299,13 @@ struct XauNewChat: View {
             } else {
                 ScrollView {
                     contactPrivacy.padding(.horizontal, 22)
-                    XauInviteOptions(available: available) { expiresAt in
+                    XauInviteOptions(available: available) { expiresAt, draft in
                         Task { @MainActor in
                             guard scene == .active, section == .create, available, chat.snapshot == nil else { return }
-                            await chat.invite(expiresAt: expiresAt)
+                            if let draft, draft.owner != profile.slotID { return }
+                            creatingCode = draft.map { (session: chat.bookmark, draft: $0) }
+                            await chat.invite(expiresAt: expiresAt, requiringCode: draft != nil)
+                            if chat.snapshot?.protectedLink == nil { creatingCode = nil }
                         }
                     }
                     XauConnectionStatus(chat: chat).padding()
@@ -322,7 +328,17 @@ struct XauNewChat: View {
         if let end = thread.inviteExpiresAt { expiryLabel(end) }
         switch thread.phase {
         case .inviting:
-            if !chat.busy { shareCode(thread.link, until: thread.inviteExpiresAt) }
+            if thread.protectedLink != nil {
+                if scene == .active, !chat.busy, let request = chat.outboundInvitation(),
+                   request.owner == profile.slotID {
+                    let code = creatingCode?.session === chat.bookmark && creatingCode?.draft.owner == request.owner
+                        ? creatingCode?.draft.code : nil
+                    XauIssuedInvite(request: request, chat: chat, code: code)
+                        .id(ObjectIdentifier(chat.bookmark))
+                }
+            } else if !chat.busy {
+                shareCode(thread.link, until: thread.inviteExpiresAt)
+            }
             contactPrivacy
         case .joining:
             Text(verbatim: thread.joiningTitle)
@@ -336,10 +352,10 @@ struct XauNewChat: View {
             } else {
                 let pairing = chat.pairingProfile(named: name)
                 Text(verbatim: thread.name).font(.title2.bold())
+                XauProfileText(details: thread.details)
                 contactPrivacy
                 if chat.incognito == nil {
-                    Text(verbatim: ProfilePublication.disclosure(for: pairing, accepting: true))
-                        .privacySensitive()
+                    XauProfileSharing(approved: pairing, accepting: true)
                 }
                 XauXatPrimaryButton(label: "Aceitar contacto", enabled: available && ProfileName.valid(name)) {
                     Task {
@@ -398,6 +414,7 @@ struct XauNewChat: View {
         return VStack(spacing: 18) {
             XauXatAvatar(placement: .details, image: reply.photo?.thumbnail)
             Text(verbatim: reply.name).font(.title2.bold())
+            XauProfileText(details: reply.details)
             Text(reply.profilePrivate
                  ? "Esta pessoa aceitou o teu pedido. A ligação vai usar o perfil privado que enviaste."
                  : "Esta pessoa aceitou o teu pedido. Confirma para iniciar a conversa com o perfil que enviaste.")

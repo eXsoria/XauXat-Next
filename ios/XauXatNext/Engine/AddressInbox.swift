@@ -9,6 +9,9 @@ struct AddressInbox: Decodable, Sendable {
         let id: String
         let name: String
         let image: String?
+        var bio: String?
+        var description: String?
+        var details: ProfileDetails { ProfileDetails.received(bio: bio, description: description) }
     }
 
     let phase: Phase

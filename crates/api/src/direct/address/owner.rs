@@ -280,12 +280,17 @@ impl Client {
                 .ok_or(REJECTED)?;
             Zeroizing::new(p.link.clone())
         };
-        self.create_using(Creation::Join(&link, name, photo), None, allocate, || {
-            // The queue and response are ready. Recheck after Tor I/O and
-            // retire the token before making any direct outbox flushable.
-            root.live()?;
-            Journal::mailbox(&root)?.remove(token, Some(&link))
-        })
+        self.create_using(
+            Creation::Join(&link, name, photo, Default::default()),
+            None,
+            allocate,
+            || {
+                // The queue and response are ready. Recheck after Tor I/O and
+                // retire the token before making any direct outbox flushable.
+                root.live()?;
+                Journal::mailbox(&root)?.remove(token, Some(&link))
+            },
+        )
     }
 
     pub(in crate::direct) fn call_address(&self, bytes: &[u8]) -> Result<(i64, Option<Secret>)> {

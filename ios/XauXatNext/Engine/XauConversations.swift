@@ -24,11 +24,14 @@ enum XauContactSlots {
         (0..<count).first { !occupied.contains($0 + 1) && !archived.contains($0 + 1) }
     }
 
-    // A Next invitation is always a full link. Compare its queue as well
-    // as the link, so the HTTPS spelling and query order do not matter.
+    // Compare the queue or short invitation identity as well as the
+    // link, so the HTTPS spelling and query order do not matter.
     // The Rust parser still validates every external invitation.
     static func owns(_ link: String, pending: [String]) -> Bool {
         if pending.contains(link) { return true }
+        if let target = XauInviteGuard.shortIdentity(link) {
+            return pending.contains { XauInviteGuard.shortIdentity($0) == target }
+        }
         func queue(_ raw: String) -> String? {
             guard let query = raw.range(of: "#/?") else { return nil }
             for field in raw[query.upperBound...].split(separator: "&") {
@@ -97,7 +100,7 @@ final class XauConversations: ObservableObject {
         if let own = groups.address.status?.link, XauContactSlots.owns(link, pending: [own]) { return true }
         return XauContactSlots.owns(link, pending: sessions.compactMap {
             guard let item = $0.snapshot, item.phase == .inviting else { return nil }
-            return item.link
+            return item.protectedLink ?? item.link
         })
     }
 

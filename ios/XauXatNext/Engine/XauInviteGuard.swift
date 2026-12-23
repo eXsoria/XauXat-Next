@@ -38,6 +38,42 @@ struct XauInviteGuard: Identifiable, Sendable {
         let expiresAt: Int64?
     }
 
+    struct Outbound: Equatable, Sendable {
+        let owner: UUID
+        let position: Int
+        let material: String
+        let expiresAt: Int64?
+
+        func check(now: Date = Date()) throws {
+            guard position > 0, material.hasPrefix("simplex:/i#"), material.utf8.count <= 256,
+                  !material.contains("?xau_invite=") else { throw Failure.malformed }
+            if let expiresAt, now.timeIntervalSince1970 >= Double(expiresAt) { throw Failure.expired }
+        }
+    }
+
+    struct Share: Sendable {
+        let link: String
+    }
+
+    struct Draft: Identifiable {
+        let id = UUID()
+        let owner: UUID
+        let code: String
+    }
+
+    static func displayCode(_ entropy: [UInt8]) throws -> String {
+        guard entropy.count == 12, alphabet.count == 32 else { throw Failure.unavailable }
+        let symbols = entropy.map { alphabet[Int($0 & 31)] }
+        return stride(from: 0, to: 12, by: 4).map { String(symbols[$0..<($0 + 4)]) }.joined(separator: "-")
+    }
+
+    static func shortIdentity(_ input: String) -> String? {
+        guard let mark = input.range(of: "/i#"), input.utf8.count <= 16_384 else { return nil }
+        let parts = input[mark.upperBound...].prefix { $0 != "?" }.split(separator: "/", omittingEmptySubsequences: false)
+        guard parts.count == 2, !parts[0].isEmpty, !parts[1].isEmpty else { return nil }
+        return parts.map { String($0.prefix { $0 != "=" }) }.joined(separator: "/")
+    }
+
     struct Attempts: Codable, Sendable {
         private(set) var failures = 0
         private(set) var blockedUntil = Date.distantPast

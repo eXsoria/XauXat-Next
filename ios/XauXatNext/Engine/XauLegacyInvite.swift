@@ -71,9 +71,12 @@ enum XauLegacyInvite {
 
     /// The issuer also checks the deadline in the engine, including for a
     /// plain QR when the v3 envelope exceeds the capacity of one symbol.
-    static func signedLink(_ link: String, expiresAt: Int64, now: Date = Date()) throws -> String {
-        guard now.timeIntervalSince1970 < Double(expiresAt) else { throw Failure.expired }
-        guard expiresAt <= 253_402_300_799, validLink(link) else { throw Failure.invalid }
+    static func signedLink(_ link: String, expiresAt: Int64?, now: Date = Date()) throws -> String {
+        if let expiresAt {
+            guard now.timeIntervalSince1970 < Double(expiresAt) else { throw Failure.expired }
+            guard expiresAt <= 253_402_300_799 else { throw Failure.invalid }
+        }
+        guard validLink(link) else { throw Failure.invalid }
         let key = P256.Signing.PrivateKey()
         let bytes = canonical([link], expiresAt, true, true)
         let signature = try key.signature(for: bytes)

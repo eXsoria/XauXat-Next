@@ -12,7 +12,7 @@ impl Thread {
         outgoing: bool,
         expected: &str,
     ) -> Result<MessageId> {
-        self.run(true, |s, ledger| {
+        self.write_message(|s, ledger| {
             if s.cleared.chat_deleted {
                 return Err(Failure::Stale);
             }
@@ -51,6 +51,7 @@ impl Thread {
     #[cfg(feature = "direct")]
     pub(crate) fn forward_from_group(&mut self, message: chat::DirectText) -> Result<()> {
         self.transaction(true, |stored, ledger| {
+            stored.require_messages()?;
             if stored.confirmation.is_some() {
                 return Err(Failure::Stale);
             }

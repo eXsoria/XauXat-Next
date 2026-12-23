@@ -88,6 +88,8 @@ struct ContactPreferences: Decodable, Equatable, Sendable {
                 "reactions": reactions.rawValue, "timed_messages": timedMessages.rawValue
             ]
             request["image"] = profile["image"]
+            request["bio"] = profile["bio"]
+            request["description"] = profile["description"]
             for (key, saved, selected) in [("voice", current.voice, voice), ("calls", current.calls, calls),
                                             ("full_delete", current.fullDelete, fullDelete)] {
                 guard let saved else {
