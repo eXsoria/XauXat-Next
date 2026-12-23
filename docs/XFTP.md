@@ -10,6 +10,12 @@ A [tarefa #22](https://github.com/eXsoria/XauXat-Next/issues/22) cobre P02 e P07
 4. `State::Assembled` indica o fim das partes. Obter um `plan` com a lista local de operadores XFTP autorizados em cada arranque ou retoma. A lista SMP do protótipo é independente. Só a combinação aprovada de impressão digital, porta e onion pode ser destino. Os nomes públicos só servem para comparação com aliases locais, sem resolução DNS. Uma alteração de consentimento, de rede ou um cancelamento obriga o futuro cliente a interromper o trabalho e descartar planos antigos.
 5. O cliente terá de usar Tor, validar a identidade TLS do servidor e verificar cada bloco por SHA-256 e o ficheiro cifrado completo por SHA-512. A validação do formato verifica o tamanho destes campos. Para um redirecionamento, só chamar `Plan::resolve` após verificar e decifrar o bloco exterior. A descrição final tem de respeitar a política atual, o tamanho e o resumo indicados. É proibido encadear redirecionamentos.
 
+## Comandos de um destinatário
+
+O módulo `xauxat_transport::xftp` usa o protocolo [FileTransfer.Protocol da revisão de referência](https://github.com/simplex-chat/simplexmq/blob/efaad8e73436d60f5052f07dda6b71151ad5039b/src/Simplex/FileTransfer/Protocol.hs). Cada comando pertence à sessão autenticada e inclui a identificação da sessão TLS. `FNEW` cria autorizações distintas para o remetente e o destinatário de um bloco. Guardar a reserva antes de `FPUT`. Não repetir automaticamente `FNEW` se a entrega do pedido for incerta.
+
+A receção por `FGET` verifica o identificador, a autenticação de transporte e o SHA-256 do bloco cifrado. O chamador ainda tem de verificar o ficheiro completo e guardar o resultado antes de `FACK`. Só as credenciais de envio permitem preparar `FDEL`. O teste local `cargo test --frozen -p xauxat-transport --features smp-tls --lib xftp` cobre este ciclo com respostas sintéticas e verificação de assinaturas. A ligação HTTP/2 aos operadores ainda está pendente.
+
 ## Limites e verificação
 
 O leitor aceita o subconjunto ASCII de YAML emitido pela referência, com mapeamentos em bloco e sequências de servidores e réplicas. Rejeita sintaxe adicional, campos desconhecidos ou repetidos, números de bloco em falta, réplicas sem resumo para o bloco e tamanhos incompatíveis. A pasta de destino, as credenciais de remoção, os nomes dos servidores e o conteúdo dos eventos ficam fora de erros e registos.

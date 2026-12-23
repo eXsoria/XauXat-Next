@@ -31,13 +31,13 @@ pub(super) fn random() -> Result<Correlation> {
     rand_bytes(&mut bytes).map_err(|_| Error::Authentication)?;
     Ok(bytes)
 }
-pub(super) fn public(key: &Key) -> Result<PublicKeyDer> {
+pub(crate) fn public(key: &Key) -> Result<PublicKeyDer> {
     key.public_key_to_der()
         .ok()
         .and_then(|b| b.try_into().ok())
         .ok_or(Error::Authentication)
 }
-pub(super) fn dh(secret: &Key, peer: &PublicKeyDer) -> Result<Secret> {
+pub(crate) fn dh(secret: &Key, peer: &PublicKeyDer) -> Result<Secret> {
     let public = PKey::public_key_from_der(peer).map_err(|_| Error::Authentication)?;
     if public.id() != Id::X25519 || public.public_key_to_der().ok().as_deref() != Some(peer) {
         return Err(Error::Authentication);
