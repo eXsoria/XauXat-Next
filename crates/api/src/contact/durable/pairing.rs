@@ -231,6 +231,7 @@ impl Thread {
                 changes: live.changes,
                 replies: live.replies,
                 reactions: live.reactions,
+                timers: live.timers,
                 seen: live.seen,
             }));
             s.credentials = secret(deletion)?;
@@ -345,6 +346,7 @@ fn active(peer: super::Contact) -> Stage {
         changes: super::changes::Changes::default(),
         replies: super::replies::References::default(),
         reactions: super::reactions::Reactions::default(),
+        timers: super::timed::Timers::default(),
     }))
 }
 fn secret(data: &[u8]) -> Result<Secret> {
@@ -587,6 +589,7 @@ impl Stored {
                 p.changes.save(&mut out)?;
                 p.replies.save(&mut out)?;
                 p.reactions.save(&mut out)?;
+                p.timers.save(&mut out)?;
                 put_profile(&mut out, &p.peer, &[])?;
             }
             Stage::Invalidated => out.push(b'X'),
@@ -686,6 +689,7 @@ impl Stored {
                 let changes = super::changes::Changes::read(&mut d)?;
                 let replies = super::replies::References::read(&mut d)?;
                 let reactions = super::reactions::Reactions::read(&mut d)?;
+                let timers = super::timed::Timers::read(&mut d)?;
                 let (peer, _) = read_profile(&mut d, 0, name)?;
                 Stage::Blocked(Box::new(StateData {
                     peer,
@@ -696,6 +700,7 @@ impl Stored {
                     changes,
                     replies,
                     reactions,
+                    timers,
                 }))
             }
             [b'X'] if packet.is_empty() && received.is_some() => Stage::Invalidated,

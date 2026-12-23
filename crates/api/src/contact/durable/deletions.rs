@@ -34,17 +34,27 @@ impl<P: super::HistoryPeer> StateData<P> {
         self.pending.iter().any(|p| p.kind == Pending::Delete(id))
     }
 
-    pub(super) fn marked_row(&self, m: delivery::TextMessage<'_>) -> Row {
+    pub(super) fn redacted_row(
+        &self,
+        m: delivery::TextMessage<'_>,
+        timed: Option<super::Timed>,
+    ) -> Row {
         let outgoing = m.state.is_some();
         Row {
             id: m.id,
             state: m.state,
-            marked_deleted: true,
+            marked_deleted: timed.is_none(),
             delete_pending: outgoing && self.delete_pending(m.id),
             // Never provide the old body, quote or edit history in the
             // ordinary snapshot, even to a caller unaware of marked items.
-            text: "Mensagem eliminada".to_owned(),
+            text: if timed.is_some() {
+                super::timed::PREVIEW
+            } else {
+                "Mensagem eliminada"
+            }
+            .to_owned(),
             created_at: self.created_at(m.id, outgoing),
+            timed,
             quote: None,
             reactions: vec![],
             can_react: false,
@@ -111,6 +121,7 @@ impl Thread {
     pub fn retract(&mut self, id: MessageId, expected: &str) -> Result<()> {
         self.run(true, |s, ledger| {
             if s.marked(true, id)
+                || s.timers.get(true, id).is_some()
                 || s.edit_pending(id)
                 || s.reaction_pending(true, id)
                 || !s

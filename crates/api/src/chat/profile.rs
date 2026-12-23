@@ -106,11 +106,7 @@ fn timed_preference(bytes: &[u8]) -> Result<TimedPreference, TextError> {
     };
     let policy = object::<Policy>(field.get().as_bytes())?;
     Ok(match policy.allow.as_str() {
-        "yes" | "always"
-            if policy
-                .ttl
-                .is_none_or(|t| (1..=i32::MAX as u32).contains(&t)) =>
-        {
+        "yes" | "always" if policy.ttl.is_none_or(super::valid_ttl) => {
             TimedPreference::Allowed(policy.ttl)
         }
         _ => TimedPreference::Denied,

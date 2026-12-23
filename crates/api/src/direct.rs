@@ -685,7 +685,7 @@ impl Client {
                         Some(State::Delivered) => 6,
                         Some(State::Read) => 7,
                     };
-                    rows.push(serde_json::json!({
+                    let mut row = serde_json::json!({
                         "state": state,
                         "id": STANDARD.encode(r.id.0),
                         "text": r.text,
@@ -705,7 +705,11 @@ impl Client {
                         "previous_truncated": r.previous_truncated,
                         "editable_until": r.editable_until,
                         "previous": r.previous,
-                    }));
+                    });
+                    if let Some(timed) = r.timed {
+                        row["timed"] = serde_json::json!(timed);
+                    }
+                    rows.push(row);
                 }
             }
             let mut view = serde_json::json!({
@@ -718,6 +722,15 @@ impl Client {
             });
             if let Some(pending) = revocation_pending {
                 view["revocation_pending"] = pending.into();
+            }
+            if phase == "active" {
+                use crate::chat::TimedPreference;
+                let (allow, ttl) = match t.timed_preference().map_err(store)? {
+                    TimedPreference::Allowed(ttl) => ("yes", ttl),
+                    TimedPreference::Denied => ("no", None),
+                    TimedPreference::Unknown => ("unknown", None),
+                };
+                view["timed_messages"] = serde_json::json!({"allow":allow, "ttl":ttl});
             }
             serde_json::to_vec(&view).map_err(|_| INVALID)
         })

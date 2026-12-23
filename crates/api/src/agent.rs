@@ -122,7 +122,7 @@ pub fn text(previous: Option<Reference>, dispatch: &Dispatch) -> Result<Outgoing
     if dispatch.plaintext.starts_with(b"X") {
         return Err(Error::Unsupported);
     }
-    DirectText::decode_authenticated(&dispatch.plaintext).map_err(Error::InvalidText)?;
+    DirectText::decode_new(&dispatch.plaintext).map_err(Error::InvalidText)?;
     message(previous, &dispatch.plaintext)
 }
 

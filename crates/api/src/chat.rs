@@ -1,4 +1,5 @@
-//! Direct, non-expiring SimpleX text at the chat layer.
+//! Direct SimpleX text. Only the durable contact path can preserve a
+//! timed message's deadline along with the encrypted row.
 //! The caller must authenticate the session and decrypt before decoding.
 //! Never send the JSON itself to the relay.
 use crate::delivery::{self, Attempt, Checkpoint, Ledger, MessageId, State};
@@ -87,6 +88,21 @@ pub struct DirectText {
     id: MessageId,
     text: String,
     pub(crate) quote: Option<QuotedText>,
+    ttl: Option<u32>,
+}
+
+pub(crate) fn valid_ttl(seconds: u32) -> bool {
+    (1..=i32::MAX as u32).contains(&seconds)
+}
+
+// Missing means ordinary text. Null, zero, signed and fractional values
+// must never silently turn a requested disappearing message into one.
+fn wire_ttl<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<u32>, D::Error> {
+    let seconds = u32::deserialize(d)?;
+    if !valid_ttl(seconds) {
+        return Err(serde::de::Error::custom("invalid message duration"));
+    }
+    Ok(Some(seconds))
 }
 
 #[derive(Serialize, Deserialize)]
@@ -104,6 +120,12 @@ struct Envelope<P> {
 #[serde(deny_unknown_fields)]
 struct Params<C> {
     content: C,
+    #[serde(
+        default,
+        deserialize_with = "wire_ttl",
+        skip_serializing_if = "Option::is_none"
+    )]
+    ttl: Option<u32>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -112,6 +134,12 @@ struct EditParams<C> {
     #[serde(rename = "msgId")]
     target: String,
     content: C,
+    #[serde(
+        default,
+        deserialize_with = "wire_ttl",
+        skip_serializing_if = "Option::is_none"
+    )]
+    ttl: Option<u32>,
 }
 
 pub(crate) enum TextEvent {
@@ -322,8 +350,10 @@ pub(crate) fn control(bytes: &[u8]) -> Option<Control> {
 struct ReplyParams {
     content: Box<RawValue>,
     quote: Box<RawValue>,
+    #[serde(default, deserialize_with = "wire_ttl")]
+    ttl: Option<u32>,
 }
-fn reply_content(params: &[u8]) -> Result<(Box<RawValue>, QuotedText), TextError> {
+fn reply_content(raw: &RawValue) -> Result<QuotedText, TextError> {
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
     struct Quote {
@@ -340,22 +370,18 @@ fn reply_content(params: &[u8]) -> Result<(Box<RawValue>, QuotedText), TextError
         at: String,
         sent: bool,
     }
-    let reply: ReplyParams = object(params)?;
-    let quote: Quote = object(reply.quote.get().as_bytes())?;
+    let quote: Quote = object(raw.get().as_bytes())?;
     let reference: Ref = object(quote.reference.get().as_bytes())?;
     let content: Content = object(quote.content.get().as_bytes())?;
     let id = decode_id(&reference.id)?;
     if reference.at.is_empty() || content.kind != "text" {
         return Err(TextError::Unsupported);
     }
-    Ok((
-        reply.content,
-        QuotedText {
-            id,
-            outgoing: !reference.sent,
-            text: content.text,
-        },
-    ))
+    Ok(QuotedText {
+        id,
+        outgoing: !reference.sent,
+        text: content.text,
+    })
 }
 
 impl DirectText {
@@ -365,6 +391,15 @@ impl DirectText {
         Self::restore(fresh_id()?, text)
     }
 
+    pub(crate) fn timed(text: &str, ttl: u32) -> Result<Self, TextError> {
+        if !valid_ttl(ttl) {
+            return Err(TextError::Invalid);
+        }
+        let mut msg = Self::compose(text)?;
+        msg.ttl = Some(ttl);
+        Ok(msg)
+    }
+
     /// Reconstruct the same uncompressed chat body from a committed outgoing row.
     pub fn restore(id: MessageId, text: &str) -> Result<Self, TextError> {
         validate(text)?;
@@ -372,6 +407,7 @@ impl DirectText {
             id,
             text: text.to_owned(),
             quote: None,
+            ttl: None,
         };
         message.encode()?;
         Ok(message)
@@ -383,6 +419,9 @@ impl DirectText {
     pub fn text(&self) -> &str {
         &self.text
     }
+    pub fn ttl(&self) -> Option<u32> {
+        self.ttl
+    }
 
     pub fn encode(&self) -> Result<Vec<u8>, TextError> {
         let msg = Envelope {
@@ -391,6 +430,7 @@ impl DirectText {
             id: encode_id(self.id)?,
             event: "x.msg.new".to_owned(),
             params: Params {
+                ttl: self.ttl,
                 content: Content {
                     kind: "text".to_owned(),
                     text: self.text.clone(),
@@ -417,6 +457,7 @@ impl DirectText {
             event: "x.msg.update".to_owned(),
             params: EditParams {
                 target: encode_id(target)?,
+                ttl: None,
                 content: Content {
                     kind: "text".to_owned(),
                     text: event.text,
@@ -431,6 +472,15 @@ impl DirectText {
     }
 
     pub fn decode_authenticated(bytes: &[u8]) -> Result<Self, TextError> {
+        // Standalone ledgers have no read/expiry lifecycle.
+        let message = Self::decode_new(bytes)?;
+        if message.ttl.is_some() {
+            return Err(TextError::Unsupported);
+        }
+        Ok(message)
+    }
+
+    pub(crate) fn decode_new(bytes: &[u8]) -> Result<Self, TextError> {
         let json = crate::compressed::Body::Message.decode(bytes)?;
         match TextEvent::from_json(&json)? {
             TextEvent::New(message) => Ok(message),
@@ -448,12 +498,12 @@ impl TextEvent {
         version(env.v.as_deref().unwrap_or("1"))?;
         let event = decode_id(&env.id)?;
         let raw = env.params.get().as_bytes();
-        let (target, body, quote) = match env.event.as_str() {
+        let (target, body, quote, ttl) = match env.event.as_str() {
             "x.msg.new" => match object::<Params<Box<RawValue>>>(raw) {
-                Ok(p) => (None, p.content, None),
+                Ok(p) => (None, p.content, None, p.ttl),
                 Err(_) => {
-                    let (body, quote) = reply_content(raw)?;
-                    (None, body, Some(quote))
+                    let p: ReplyParams = object(raw)?;
+                    (None, p.content, Some(reply_content(&p.quote)?), p.ttl)
                 }
             },
             "x.msg.update" => {
@@ -462,7 +512,7 @@ impl TextEvent {
                 if target == event {
                     return Err(TextError::Invalid);
                 }
-                (Some(target), p.content, None)
+                (Some(target), p.content, None, p.ttl)
             }
             _ => return Err(TextError::Unsupported),
         };
@@ -476,6 +526,7 @@ impl TextEvent {
                 id: event,
                 text: content.text,
                 quote,
+                ttl,
             }),
             Some(id) => Self::Edit {
                 event,
@@ -483,6 +534,7 @@ impl TextEvent {
                     id,
                     text: content.text,
                     quote: None,
+                    ttl,
                 },
             },
         })

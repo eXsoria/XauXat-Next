@@ -255,6 +255,110 @@ fn pair() -> (std::sync::MutexGuard<'static, ()>, Folder, Folder, i64, i64) {
 }
 
 #[test]
+fn timed_abi_keeps_previews_private_and_only_a_successful_open_consumes_the_read() {
+    let (_handles, a, b, h, k) = pair();
+    let text = "privada \"texto\"";
+    let send = json!({"op":"timed","text":text,"ttl":"90"});
+    let policy = json!({"allow":"yes","ttl":null});
+    assert_eq!(snapshot(h)["timed_messages"], policy);
+    assert_eq!(snapshot(k)["timed_messages"], policy);
+    for data in [
+        json!({"op":"enqueue","text":text,"ttl":"90"}),
+        json!({"op":"timed","text":text}),
+        json!({"op":"timed","text":text,"ttl":null}),
+        json!({"op":"timed","text":text,"ttl":90}),
+        json!({"op":"timed","text":text,"ttl":"0"}),
+        json!({"op":"timed","text":text,"ttl":"090"}),
+        json!({"op":"timed","text":text,"ttl":"+90"}),
+        json!({"op":"timed","text":text,"ttl":"2147483648"}),
+    ] {
+        assert_eq!(call(h, data, &mut []), INVALID);
+    }
+    fs::create_dir(a.0.join("pending")).unwrap();
+    assert_eq!(call(h, send.clone(), &mut []), STORAGE);
+    fs::remove_dir(a.0.join("pending")).unwrap();
+    assert_eq!(snapshot(h)["rows"], json!([]));
+    assert_eq!(call(h, send, &mut []), 0);
+    let sent = snapshot(h);
+    let row = &sent["rows"][0];
+    let id = row["id"].clone();
+    assert!(!sent.to_string().contains("privada"));
+    assert_eq!(row["text"], "Mensagem temporária");
+    assert_eq!(row["timed"]["ttl"], 90);
+    assert_eq!(
+        row["timed"]["expires_at"],
+        row["created_at"].as_u64().unwrap() + 90
+    );
+    let packet = client(h)
+        .unwrap()
+        .db(|t| t.next_packet().map_err(store))
+        .unwrap()
+        .unwrap();
+    client(k)
+        .unwrap()
+        .db(|t| t.receive(&packet).map_err(store))
+        .unwrap();
+    client(h)
+        .unwrap()
+        .db(|t| t.accepted(&packet).map_err(store))
+        .unwrap();
+    let unopened = snapshot(k);
+    assert!(!unopened.to_string().contains("privada"));
+    assert_eq!(unopened["rows"][0]["id"], id);
+    assert_eq!(
+        unopened["rows"][0]["timed"],
+        json!({"ttl":90,"expires_at":null})
+    );
+    let open = json!({"op":"open_timed","id":id,"direction":"received"});
+    let mut out = [42; 512];
+    assert_eq!(call(k, open.clone(), &mut out[..2]), INVALID);
+    assert_eq!(
+        call(
+            k,
+            json!({"op":"open_timed","id":id,"direction":"sent"}),
+            &mut out
+        ),
+        INVALID
+    );
+    assert_eq!(
+        call(
+            k,
+            json!({"op":"reveal","id":id,"direction":"received"}),
+            &mut out
+        ),
+        INVALID
+    );
+    fs::create_dir(b.0.join("pending")).unwrap();
+    assert_eq!(call(k, open.clone(), &mut out), STORAGE);
+    fs::remove_dir(b.0.join("pending")).unwrap();
+    assert_eq!(out, [42; 512]);
+    assert_eq!(snapshot(k), unopened);
+    assert_eq!(xau_v3_close(k), 0);
+    assert_eq!(call(k, open.clone(), &mut out), CLOSED);
+    let k = b.open(2, &config());
+    assert_eq!(snapshot(k), unopened);
+    let n = call(k, open.clone(), &mut out);
+    assert!(n > 0);
+    let result: serde_json::Value = serde_json::from_slice(&out[..n as usize]).unwrap();
+    assert_eq!(result["text"], text);
+    assert!(result["expires_at"].is_u64());
+    let read = snapshot(k);
+    assert_eq!(read["rows"][0]["timed"]["expires_at"], result["expires_at"]);
+    assert!(!read.to_string().contains("privada"));
+    assert_eq!(xau_v3_close(k), 0);
+    let k = b.open(2, &config());
+    assert_eq!(snapshot(k), read);
+    let n = call(k, open, &mut out);
+    assert!(n > 0);
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&out[..n as usize]).unwrap(),
+        result
+    );
+    assert_eq!(xau_v3_close(h), 0);
+    assert_eq!(xau_v3_close(k), 0);
+}
+
+#[test]
 fn retract_and_reveal_are_scoped_atomic_and_leave_no_original_in_a_snapshot() {
     let (_handles, a, b, h, k) = pair();
     let original = "versão de teste";

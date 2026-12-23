@@ -57,7 +57,10 @@ impl<'a> SharedPhoto<'a> {
     }
 
     pub(super) fn body(self, name: &str, update: bool) -> Result<Vec<u8>> {
-        let mut profile = json!({"displayName": checked_name(name)?, "fullName": ""});
+        // The build 370 direct default authorises per-message timers.
+        // Advertise the same support for aliases and later full updates.
+        let mut profile = json!({"displayName": checked_name(name)?, "fullName": "",
+            "preferences":{"timedMessages":{"allow":"yes"}}});
         if let Some(image) = self.image {
             profile["image"] = json!(image);
         }

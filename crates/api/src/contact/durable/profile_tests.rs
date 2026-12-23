@@ -29,7 +29,7 @@ fn update(peer: &mut Contact, id: u8, image: Option<&str>) -> Vec<u8> {
     seal(peer, &compressed_json(body.to_string().as_bytes()))
 }
 
-pub(super) struct Folder(PathBuf);
+pub(super) struct Folder(pub(super) PathBuf);
 impl Folder {
     pub(super) fn new() -> Self {
         let p = std::env::temp_dir().join(format!("xau-avatar-{:x}", getrandom::u64().unwrap()));
@@ -542,7 +542,7 @@ fn publication_rollback_replay_restart_and_removal_do_not_affect_text() {
             image: Some(got),
             event,
             allow_reactions: true,
-            ..
+            timed: chat::TimedPreference::Allowed(None),
         } if got.data_url() == image => event,
         _ => panic!(),
     };
@@ -552,7 +552,7 @@ fn publication_rollback_replay_restart_and_removal_do_not_affect_text() {
     let remove = t.next_packet().unwrap().unwrap();
     t.accepted(&remove).unwrap();
     assert!(matches!(peer.receive(&remove).unwrap().content,
-        agent::Content::Profile { image: None, event: next, allow_reactions: true, .. } if next != event));
+        agent::Content::Profile { image: None, event: next, allow_reactions: true, timed: chat::TimedPreference::Allowed(None) } if next != event));
     assert!(t.history().unwrap().is_empty());
     t.enqueue("Depois").unwrap();
     let packet = t.next_packet().unwrap().unwrap();
