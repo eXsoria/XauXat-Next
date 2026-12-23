@@ -321,7 +321,11 @@ private struct XauThreadMore: View {
                     .buttonStyle(.plain)
                     .accessibilityIdentifier("xauxat.more.deleteChat")
                     insetDivider
-                    action("Apagar contacto", "person.crop.circle.badge.xmark", destructive: true)
+                    Button(role: .destructive) { removal = DeleteChatPrompt(chat, contact: true) } label: {
+                        moreRow(title: "Apagar contacto", systemImage: "person.crop.circle.badge.xmark", destructive: true)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("xauxat.more.deleteContact")
                 }
             }
 

@@ -114,6 +114,16 @@ struct ConversationReadMarker: Sendable {
         }
     }
 
+    static func discardForDeletedContact(_ identity: DirectIdentity) async throws {
+        let status: OSStatus = await withCheckedContinuation { continuation in
+            queue.async {
+                let marker = Self(identity: identity)
+                continuation.resume(returning: SecItemDelete(marker.query as CFDictionary))
+            }
+        }
+        guard status == errSecSuccess || status == errSecItemNotFound else { throw PairedFailure.unavailable }
+    }
+
     private func write(_ data: Data) -> OSStatus {
         let item = query
         let value = [kSecValueData as String: data]

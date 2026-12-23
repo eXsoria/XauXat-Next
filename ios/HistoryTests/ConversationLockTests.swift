@@ -139,6 +139,23 @@ final class ConversationLockTests: XCTestCase {
         return try XCTUnwrap(stamp)
     }
 
+    @MainActor
+    func testDeletingAContactRemovesOnlyItsOwnLockAndCanResume() async throws {
+        let (profile, first) = try await openProfile()
+        let other = DirectIdentity(environment: identity.environment, profile: identity.profile, conversation: UUID())
+        let second = Scope(owner: first.owner, identity: other)
+        defer { clean(first); clean(second) }
+        _ = try await setup(first, profile: profile)
+        let otherStamp = try await setup(second, profile: profile)
+        try await store.discardForDeletedContact(first)
+        try await store.discardForDeletedContact(first)
+        let removed = try await store.stamp(for: first)
+        let retained = try await store.stamp(for: second)
+        XCTAssertNil(removed)
+        XCTAssertEqual(retained, otherStamp)
+        try await profile.verifyDeletionPIN(appPIN, owner: first.owner)
+    }
+
     private func rejected(_ request: Request, _ credential: ConversationLock.Credential) async -> ConversationLock.Issue? {
         do {
             _ = try await store.apply(request, with: credential, current: { true })

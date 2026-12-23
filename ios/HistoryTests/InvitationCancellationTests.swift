@@ -5,13 +5,33 @@ final class InvitationCancellationTests: XCTestCase {
     private typealias Request = InvitationCancellation
 
     private func snapshot(_ phase: PairedSnapshot.Phase = .invalidated, pending: Bool? = nil,
-                          confirming: Bool = false) throws -> PairedSnapshot {
+                          confirming: Bool = false, deleted: Bool = false, name: String = "") throws -> PairedSnapshot {
         var wire: [String: Any] = [
-            "phase": phase.rawValue, "rows": [], "name": "", "confirmation_pending": confirming,
+            "phase": phase.rawValue, "rows": [], "name": name, "confirmation_pending": confirming,
             "link": phase == .inviting ? "simplex:/invitation#/fixture" : ""
         ]
         if let pending { wire["revocation_pending"] = pending }
+        if deleted { wire["contact_deleted"] = true }
         return try PairedSnapshot(data: JSONSerialization.data(withJSONObject: wire))
+    }
+
+    @MainActor
+    func testDeletedContactRequiresExplicitForgetBeforeLocalRelease() async throws {
+        let pending = try snapshot(pending: true, deleted: true)
+        let done = try snapshot(pending: false, deleted: true)
+        XCTAssertThrowsError(try snapshot(deleted: true))
+        XCTAssertThrowsError(try snapshot(.blocked, pending: true, deleted: true))
+        XCTAssertThrowsError(try snapshot(pending: true, deleted: true, name: "profile"))
+        XCTAssertTrue(pending.contactDeleted)
+        XCTAssertNil(pending.contactToken)
+        try await check(.retry, [pending], online: false, operations: [], expected: .pending)
+        try await check(.retry, [pending, done], operations: [.revoke], expected: .release)
+        try await check(.retry, [pending, pending], fail: .revoke, operations: [.revoke], expected: .pending)
+        try await check(.retry, [pending, snapshot(pending: false)], operations: [.revoke], expected: .stale)
+        try await check(.forget, [pending, done], online: false, operations: [.forgetContact], expected: .release)
+        try await check(.forget, [pending, pending], operations: [.forgetContact], expected: .stale)
+        try await check(.forget, [pending], lockAfter: .forgetContact, operations: [.forgetContact], expected: .stale)
+        try await check(.forget, [snapshot(pending: true)], online: false, operations: [], expected: .release)
     }
 
     func testOnlyCancelledInvitationsMayCarryARevocation() throws {

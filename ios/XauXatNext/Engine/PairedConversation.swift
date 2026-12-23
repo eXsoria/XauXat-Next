@@ -415,7 +415,9 @@ final class PairedConversation: NSObject, ObservableObject {
     func clearRequest(in session: ConversationBookmark,
                       purpose: ConversationClear.Purpose = .history) -> ConversationClear? {
         guard let scope = lockScope, scope.owner == profileSource?.slotID, account == scope.owner,
-              canEraseMessage, let snapshot = messages(in: session) else { return nil }
+              !busy, erasing == nil, !input.saving, messageEdit?.saving != true,
+              purpose == .contact || canEraseMessage,
+              let snapshot = messages(in: session) else { return nil }
         return ConversationClear(scope: scope, session: token, bookmark: ObjectIdentifier(session),
                                  protection: protection, snapshot: snapshot, purpose: purpose)
     }
@@ -431,6 +433,9 @@ final class PairedConversation: NSObject, ObservableObject {
         guard profileSource === profile, !Task.isCancelled,
               let command = request.command(matching: clearRequest(in: bookmark, purpose: request.purpose)),
               let current = engine else { return ConversationClear.changed }
+        if request.purpose == .contact {
+            return await deleteContact(command, on: current)
+        }
         defer { if engine === current { resumeBlockedQueueIfReady() } }
         let committed = await mutate(command)
         guard engine === current, stage == .ready, foreground else { return nil }
@@ -567,6 +572,7 @@ final class PairedConversation: NSObject, ObservableObject {
         inboxTask = nil
         outboxTask = nil
         requestFlush = false
+        revokeDeletedOnConnect = false
     }
 
     @objc func lock() {
@@ -703,6 +709,89 @@ final class PairedConversation: NSObject, ObservableObject {
         })
     }
 
+    private var revokeDeletedOnConnect = false
+
+    // The local commit is authoritative. Interrupt only this conversation's
+    // workers. A racing delivery changes the selection and must win intact.
+    private func deleteContact(_ command: [String: String], on current: PairedEngine) async -> String? {
+        guard engine === current, foreground, !Task.isCancelled, !busy else { return ConversationClear.changed }
+        busy = true
+        let online = connected
+        stopWorkers()
+        EmbeddedTor.shared.unsubscribe(subscriptionID)
+        connected = current.route(nil)
+        sendingIssue = false
+        receivingIssue = false
+        notice = nil
+        defer {
+            if engine === current {
+                busy = false
+                if foreground {
+                    if waitingForTor { subscribeToTor() }
+                    if snapshot?.phase == .active { startWorkers(current) }
+                }
+            }
+        }
+        do {
+            do {
+                let result = try await local.run { try current.perform(command) }
+                guard result == 0 else { throw PairedFailure.uncertain }
+            } catch PairedFailure.invalid {
+                guard engine === current, foreground else { return nil }
+                try await refresh(current)
+                return ConversationClear.changed
+            } catch PairedFailure.refused {
+                guard engine === current, foreground else { return nil }
+                try await refresh(current)
+                return "Não foi possível apagar o contacto. Volta a verificar a conversa."
+            }
+            guard engine === current, foreground else { return nil }
+            guard let removed = try await refresh(current), removed.contactDeleted,
+                  let pending = removed.revocationPending else { throw PairedFailure.uncertain }
+            if pending {
+                // At most one best-effort attempt following this explicit
+                // action. Later attempts, including after relaunch, require a tap.
+                revokeDeletedOnConnect = online
+            } else {
+                // Removing the original destination can dismiss and cancel
+                // its PIN sheet. Finish local rotation independently of it.
+                _ = try await Task { @MainActor in
+                    try await self.releaseInvitation(current, localOnly: false)
+                }.value
+            }
+        } catch {
+            if engine === current { fail(.uncertain) }
+        }
+        return nil
+    }
+
+    private func finishLocalDeletion(_ current: PairedEngine) async throws {
+        guard engine === current, let identity = currentIdentity, let scope = lockScope,
+              account == scope.owner, snapshot?.contactDeleted == true else { throw PairedFailure.uncertain }
+        draftTask?.cancel()
+        draftTask = nil
+        edit = nil
+        unsavedDraft = nil
+        input = ConversationInput()
+        context = ConversationContext()
+        bookmark = ConversationBookmark()
+        readMarker = nil
+        unreadCount = 0
+        protection = ConversationProtection()
+        profileNeedsSync = false
+        requestFlush = false
+        let draft = draftStore
+        draftStore = nil
+        // All three removals are idempotent and scoped to the retired
+        // identity. On error, reopen the terminal record before retrying.
+        try await local.run {
+            let store = try draft ?? ConversationDraft(identity: identity)
+            try store.discardForDeletedContact()
+        }
+        try await ConversationReadMarker.discardForDeletedContact(identity)
+        try await ConversationLockStore.shared.discardForDeletedContact(scope)
+    }
+
     func cancellation(_ choice: InvitationCancellation.Choice) -> InvitationCancellation? {
         guard stage == .ready, !busy, currentIdentity != nil, engine != nil else { return nil }
         let request = InvitationCancellation(id: token, choice: choice)
@@ -740,7 +829,7 @@ final class PairedConversation: NSObject, ObservableObject {
             }, read: {
                 try await refresh(engine)
             }, perform: { operation in
-                let lane = operation == .cancel ? local : outbox
+                let lane = operation == .revoke ? outbox : local
                 let code = try await lane.run { try engine.perform(["op": operation.rawValue]) }
                 guard code == 0 else { throw PairedFailure.uncertain }
             })
@@ -762,7 +851,7 @@ final class PairedConversation: NSObject, ObservableObject {
     private func releaseInvitation(_ current: PairedEngine, localOnly: Bool) async throws -> Bool {
         guard engine === current, foreground, !Task.isCancelled, let slot, let identity = currentIdentity,
               snapshot?.phase == .invalidated, let pending = snapshot?.revocationPending,
-              !pending || localOnly else { return false }
+              !pending || (localOnly && snapshot?.contactDeleted != true) else { return false }
         // The slot also checks that this identity is still first in Keychain.
         _ = try await slot.abandonInvitation(identity)
         guard engine === current, foreground else { return false }
@@ -806,6 +895,11 @@ final class PairedConversation: NSObject, ObservableObject {
                 _ = try await releaseInvitation(opened, localOnly: false)
                 return
             }
+            if snapshot?.contactDeleted == true {
+                stage = .ready
+                if waitingForTor { subscribeToTor() }
+                return
+            }
             let restore = snapshot?.phase == .active && !isConversationLocked
             let (store, restored) = try await local.run { () -> (ConversationDraft, ConversationInput?) in
                 let store = try ConversationDraft(identity: identity)
@@ -844,6 +938,11 @@ final class PairedConversation: NSObject, ObservableObject {
             self.connected = engine.route(self.foreground ? route : nil)
             if self.connected && self.snapshot?.phase == .blocked {
                 self.resumeBlockedQueueIfReady()
+            } else if self.connected && self.snapshot?.contactDeleted == true {
+                if self.revokeDeletedOnConnect, let request = self.cancellation(.retry) {
+                    self.revokeDeletedOnConnect = false
+                    Task { @MainActor [weak self] in _ = await self?.cancelInvitation(request) }
+                }
             } else if self.connected { self.requestFlush = true }
         }
     }
@@ -995,7 +1094,12 @@ final class PairedConversation: NSObject, ObservableObject {
             bookmark.reconcile(from: previous.rows, to: result.rows)
             context.reconcile(in: result.rows)
         }
+        let justDeleted = result.contactDeleted && snapshot?.contactDeleted != true
         snapshot = protection.receive(result)
+        if justDeleted {
+            try await finishLocalDeletion(engine)
+            guard self.engine === engine, foreground, reading == sequence else { return nil }
+        }
         unreadCount = readMarker?.unread(in: result.rows) ?? 0
         if erasing?.completed(in: result.rows) == true { erasing = nil }
         if !result.phase.runsWorkers && result.revocationPending != true {

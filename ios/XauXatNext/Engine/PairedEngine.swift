@@ -99,7 +99,9 @@ struct PairedSnapshot: Sendable {
     private(set) var rows: [XauHistory.Message]
     private(set) var clearToken: String?
     private(set) var deleteToken: String?
+    private(set) var contactToken: String?
     let chatDeleted: Bool
+    let contactDeleted: Bool
 
     func listedInChats(locked: Bool) -> Bool {
         // A locked contact is absent from Contacts. Keep its only unlock
@@ -112,6 +114,7 @@ struct PairedSnapshot: Sendable {
         result.rows = []
         result.clearToken = nil
         result.deleteToken = nil
+        result.contactToken = nil
         return result
     }
 
@@ -154,6 +157,8 @@ struct PairedSnapshot: Sendable {
         let clear_token: String?
         let delete_token: String?
         let chat_deleted: Bool?
+        let contact_token: String?
+        let contact_deleted: Bool?
         let name: String
         let image: ContactPhoto.Field?
         let link: String
@@ -170,13 +175,19 @@ struct PairedSnapshot: Sendable {
             return token
         }
         chatDeleted = raw.chat_deleted == true
+        contactDeleted = raw.contact_deleted == true
         guard raw.clear_token == nil || (raw.phase.hasHistory && !raw.rows.isEmpty),
               raw.delete_token == nil || (raw.phase == .active && !chatDeleted && raw.clear_token != raw.delete_token),
+              raw.contact_token == nil || (raw.phase.hasHistory && raw.contact_token != raw.clear_token &&
+                                             raw.contact_token != raw.delete_token),
+              !contactDeleted || (raw.phase == .invalidated && raw.revocation_pending != nil &&
+                                  raw.name.isEmpty && raw.image == nil && raw.rows.isEmpty && raw.link.isEmpty),
               !chatDeleted || (raw.phase == .active && raw.rows.isEmpty) else {
             throw PairedFailure.invalid
         }
         clearToken = try validated(raw.clear_token)
         deleteToken = try validated(raw.delete_token)
+        contactToken = try validated(raw.contact_token)
         guard raw.rows.count <= XauHistory.maximumRows,
               raw.revocation_pending == nil || (!raw.phase.runsWorkers && raw.confirmation_pending != true),
               raw.phase != .blocked || (raw.revocation_pending != nil && raw.confirmation_pending == false),

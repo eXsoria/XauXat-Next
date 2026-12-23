@@ -101,6 +101,11 @@ actor ConversationLockStore {
         try read(scope)?.stamp
     }
 
+    func discardForDeletedContact(_ scope: ConversationLock.Scope) throws {
+        let status = SecItemDelete(query(scope) as CFDictionary)
+        guard status == errSecSuccess || status == errSecItemNotFound else { throw Issue.unavailable }
+    }
+
     func status(_ request: ConversationLock.Request) throws -> (PINStatus, ProfilePINRecord.Delay?) {
         guard let record = try read(request.scope), record.stamp == request.expected,
               var pin = record.pin else { throw Issue.unavailable }
