@@ -67,9 +67,11 @@ struct XauPushChallenge: Equatable, Sendable {
     let verification: String
 
     init?(_ userInfo: [AnyHashable: Any]) {
+        // The reference envelope has a 24-byte nonce and up to 3,088
+        // encrypted bytes. Forward the original encoding for engine validation.
         guard let data = userInfo["notificationData"] as? [AnyHashable: Any],
-              let nonce = data["nonce"] as? String, (1...4096).contains(nonce.utf8.count),
-              let verification = data["verification"] as? String, (1...4096).contains(verification.utf8.count)
+              let nonce = data["nonce"] as? String, nonce.utf8.count == 32,
+              let verification = data["verification"] as? String, (1...4120).contains(verification.utf8.count)
         else { return nil }
         self.nonce = nonce
         self.verification = verification
