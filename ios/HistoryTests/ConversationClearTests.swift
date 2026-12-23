@@ -209,6 +209,36 @@ final class ConversationClearTests: XCTestCase {
     }
 
     @MainActor
+    func testBatchClearKeepsBothContactsAndRetriesOnlyUnfinishedHistories() async throws {
+        let ids = [UUID(), UUID()]
+        let other = DirectIdentity(environment: UUID(), profile: UUID(), conversation: UUID())
+        let active = try XCTUnwrap(select(try snapshot(token)))
+        let blocked = try XCTUnwrap(select(try snapshot(token, blocked: true), identity: other))
+        let rows = [(ids[0], Optional(active)), (ids[1], Optional(blocked))]
+        let batch = try XCTUnwrap(ConversationDeletion(contacts: false, clearing: true, selected: rows))
+        XCTAssertNil(ConversationDeletion(contacts: true, clearing: true, selected: rows))
+        XCTAssertNil(ConversationDeletion(contacts: false, selected: rows))
+        var remaining = batch.ids
+        let failed = try await batch.run(current: { $0 == ids[0] ? active : blocked }, verify: {},
+                                         completed: { remaining.remove($0) }) { id, request in
+            XCTAssertEqual(request.purpose, .history)
+            return id == ids[1] ? "falha" : nil
+        }
+        XCTAssertTrue(failed?.contains("1 de 2") == true)
+        XCTAssertEqual(remaining, [ids[1]])
+        let retry = try XCTUnwrap(ConversationDeletion(contacts: false, clearing: true,
+                                                        selected: rows.filter { remaining.contains($0.0) }))
+        var authorized = false
+        let error = try await retry.run(current: { _ in blocked }, verify: { authorized = true }) { id, request in
+            XCTAssertTrue(authorized)
+            XCTAssertEqual(id, ids[1])
+            XCTAssertEqual(request.command(matching: blocked)?["op"], "clear_history")
+            return nil
+        }
+        XCTAssertNil(error)
+    }
+
+    @MainActor
     func testPartialSelectionStopsAtTheFirstChangedItemOrWriteFailure() async throws {
         let (deletion, ids, rows) = try list()
         for unavailable in [false, true] {

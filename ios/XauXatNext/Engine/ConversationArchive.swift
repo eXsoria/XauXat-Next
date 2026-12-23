@@ -34,13 +34,18 @@ struct ConversationArchive: Codable, Equatable, Sendable {
     }
 
     func changing(_ entry: Entry, archived: Bool) -> Self? {
+        if archived { return archiving([entry]) }
         var result = self
-        if archived {
-            result.entries.append(entry)
-        } else {
-            guard let index = result.entries.firstIndex(of: entry) else { return nil }
-            result.entries.remove(at: index)
-        }
+        guard let index = result.entries.firstIndex(of: entry) else { return nil }
+        result.entries.remove(at: index)
+        return result.valid ? result : nil
+    }
+
+    /// Validate the complete batch before the single sealed profile write.
+    func archiving(_ selection: [Entry]) -> Self? {
+        guard !selection.isEmpty else { return nil }
+        var result = self
+        result.entries.append(contentsOf: selection)
         return result.valid ? result : nil
     }
 }
