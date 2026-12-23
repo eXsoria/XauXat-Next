@@ -3,6 +3,38 @@ import XCTest
 @testable import XauXatNext
 
 final class GroupModelTests: XCTestCase {
+    func testReplyUsesConfirmedSourceAndHidesUnavailableQuotes() throws {
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        let first = """
+        {"id":"R","author":"A","name":"Ana","text":"Olá","outgoing":false,
+         "edited":false,"deleted":false,"can_reply":true}
+        """
+        let second = """
+        {"id":"S","author":"B","text":"Viva","outgoing":true,"edited":false,"deleted":false,
+         "quote":{"row":"R","text":"Olá","name":"Ignored"}}
+        """
+        func row(_ value: String) throws -> GroupResponse.Row {
+            try decoder.decode(GroupResponse.Row.self, from: Data(value.utf8))
+        }
+        let source = try row(first), reply = try row(second)
+        let selection = GroupResponse.MessageTarget(account: UUID(), room: "G", session: UUID(), row: source)
+        let command = try selection.reply("Viva", as: "B", live: source)
+        let json = try JSONSerialization.jsonObject(with: JSONEncoder().encode(command)) as? [String: String]
+        XCTAssertEqual(json, ["op":"group_post", "id":"G", "row":"R", "text":"Viva", "expected":"Olá", "name":"B"])
+        let revoked = try row(first.replacingOccurrences(of: "true", with: "false"))
+        let changed = try row(first.replacingOccurrences(of: "Olá", with: "Ola\u{0301}"))
+        XCTAssertThrowsError(try selection.reply("Viva", as: "B", live: revoked))
+        XCTAssertThrowsError(try selection.reply("Viva", as: "B", live: changed))
+        let quote = try XCTUnwrap(reply.quote)
+        XCTAssertEqual(quote.preview(in: [source, reply], for: reply)?.author, "Ana")
+        XCTAssertNil(quote.preview(in: [reply], for: reply))
+        let hidden = try row(first.replacingOccurrences(of: "\"deleted\":false", with: "\"marked\":true,\"deleted\":true"))
+        XCTAssertNil(quote.preview(in: [hidden, reply], for: reply))
+        XCTAssertFalse(hidden.replyable)
+        XCTAssertNil(GroupResponse.Quote(row: nil, text: nil).preview(in: [source, reply], for: reply))
+    }
+
     func testModerationRequiresAnotherAuthorAndLivePermissionWithoutAnEditDeadline() throws {
         let decoder = JSONDecoder()
         decoder.keyDecodingStrategy = .convertFromSnakeCase
@@ -204,6 +236,45 @@ final class GroupModelTests: XCTestCase {
         XCTAssertEqual(result.rows.map(\.name), ["Ana", "Bia"])
         XCTAssertEqual(result.rows.map(\.status), ["A enviar…", nil])
         XCTAssertEqual(result.rows.last?.date?.timeIntervalSince1970, 4)
+    }
+
+    func testGroupProfilePreservesIndependentPrivatePermission() throws {
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        let json = """
+        {"id":"G","rows":[],"policy":{"name":"Sala","members_can_send":true,
+        "direct_messages":"moderator","expected":"choice"}}
+        """
+        func target(_ source: String) throws -> GroupResponse.PolicySelection {
+            let history = try decoder.decode(GroupResponse.History.self, from: Data(source.utf8))
+            return GroupResponse.PolicySelection(account: UUID(), room: history.id, session: UUID(),
+                                                 original: try XCTUnwrap(history.policy))
+        }
+        let selection = try target(json)
+        var draft = selection.original
+        draft.name = "  Sala nova  "
+        draft.shortDescription = "Conversas 💬"
+        draft.welcome = "Olá!\nAté já."
+        draft.membersCanSend = false
+        let encoded = try JSONEncoder().encode(selection.command(draft))
+        let packet = try XCTUnwrap(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+        XCTAssertEqual(packet["op"] as? String, "group_update_profile")
+        XCTAssertEqual(packet["id"] as? String, "G")
+        XCTAssertEqual(packet["name"] as? String, "Sala nova")
+        XCTAssertEqual(packet["expected"] as? String, "choice")
+        XCTAssertEqual(packet["short_description"] as? String, draft.shortDescription)
+        XCTAssertEqual(packet["welcome"] as? String, draft.welcome)
+        XCTAssertEqual(packet["members_can_send"] as? Bool, false)
+        XCTAssertEqual(packet["direct_messages"] as? String, "moderator")
+        let viewer = try target(json.replacingOccurrences(of: "\"choice\"", with: "null"))
+        XCTAssertFalse(viewer.editable)
+        XCTAssertThrowsError(try viewer.command(viewer.original))
+        XCTAssertThrowsError(try target(json.replacingOccurrences(of: "choice", with: "fresh")).command(draft))
+        draft.shortDescription = "A\nB"
+        XCTAssertThrowsError(try selection.command(draft))
+        draft.shortDescription = ""
+        draft.welcome = String(repeating: "💬", count: 1025)
+        XCTAssertThrowsError(try selection.command(draft))
     }
 
     func testOwnerAndReadRequestSendOnlyTheChosenFields() throws {

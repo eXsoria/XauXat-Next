@@ -18,6 +18,8 @@ extension GroupResponse.Row {
         return text
     }
     var editable: Bool { outgoing && canEdit == true && normalText != nil }
+    var replyable: Bool { canReply == true && normalText != nil && !id.isEmpty }
+    var quoteAuthor: String { outgoing ? "Tu" : (name ?? "Membro") }
     var retractable: Bool { outgoing && canDeleteEveryone == true && !hidden }
 
     // Swift strings can compare equal across distinct UTF-8 representations.
@@ -30,6 +32,26 @@ extension GroupResponse.Row {
 }
 
 extension GroupResponse {
+    struct Quote: Decodable, Equatable, Sendable {
+        let row: String?
+        let text: String?
+
+        struct Preview: Equatable {
+            let id: String
+            let author: String
+            let text: String
+        }
+
+        // The engine verifies the revision at reception. Names and navigation
+        // always come from a visible row in this same group snapshot.
+        func preview(in rows: [Row], for reply: Row) -> Preview? {
+            guard reply.normalText != nil, let row, !row.isEmpty, row != reply.id,
+                  let target = rows.first(where: { $0.id == row }), target.normalText != nil,
+                  let text, !text.isEmpty, !XauHistory.Message.protectedContent(text) else { return nil }
+            return Preview(id: row, author: target.quoteAuthor, text: text)
+        }
+    }
+
     struct MessageDetail: Decodable, Sendable {
         let text: String
         let previous: [String]
@@ -53,6 +75,15 @@ extension GroupResponse {
                   !id.isEmpty, let live = rows.first(where: { $0.id == id }),
                   live.sameRevision(as: row) else { return nil }
             return live
+        }
+
+        func reply(_ text: String, as name: String, live: Row) throws -> GroupCommand {
+            guard row.replyable, live.replyable, row.sameRevision(as: live),
+                  !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  text.utf8.count <= 12_000, !XauHistory.Message.protectedContent(text) else {
+                throw PairedFailure.refused
+            }
+            return GroupCommand(op: "group_post", id: room, name: name, text: text, expected: row.text, row: id)
         }
 
         func canReplace(with text: String) -> Bool {

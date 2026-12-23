@@ -90,11 +90,33 @@ pub(super) fn members(view: &Overview, id: &str, tokens: &mut GroupTokens) -> Re
     Ok(Value::Array(rows))
 }
 
+pub(super) fn policy(view: &Overview, tokens: &mut GroupTokens) -> Result<Value> {
+    let profile = view.profiles.group().ok_or(STORAGE)?;
+    let rules = view.roster.rules().permissions;
+    let direct = rules
+        .direct_messages
+        .map_or("off", |r| role_name(r).unwrap_or("unknown"));
+    let selection = durable::PolicySelection::for_group(view);
+    let expected = Confirmation::publish(&mut tokens.policy, selection)?;
+    Ok(json!({
+        "name":profile.display_name(),
+        "short_description":profile.short_description(),
+        "welcome":profile.welcome(),
+        "members_can_send":rules.members_can_send,
+        "direct_messages":direct,
+        "expected":expected,
+    }))
+}
+
 pub(super) fn summary(view: &Overview, id: &str) -> Result<Value> {
     let roster = &view.roster;
     let local = roster.local_id();
     let me = roster.member(local).ok_or(STORAGE)?;
     let role = me.role;
+    let restricted = !roster.deleted()
+        && me.status == Status::Connected
+        && matches!(role, Role::Author | Role::Member | Role::Moderator)
+        && !roster.rules().permissions.members_can_send;
     let name = view.profiles.group().ok_or(STORAGE)?.display_name();
     let connection = match view
         .links
@@ -131,6 +153,7 @@ pub(super) fn summary(view: &Overview, id: &str) -> Result<Value> {
         "member_count":roster.participant_count(),
         "pending_count":pending,
         "can_post":view.can_post, "can_invite":view.can_invite,
+        "posting_restricted":restricted,
         "cleanup_pending":view.links.values().any(|v| *v == MemberPhase::Closed),
         "unread_count":view.unread_count,
         "last_text":last.map(|row|&row.text),

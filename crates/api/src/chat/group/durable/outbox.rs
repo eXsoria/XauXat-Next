@@ -2,6 +2,8 @@
 //! inner event can be pending for one peer and accepted for another. Keep
 //! that distinction in the group checkpoint, including across restarts.
 mod mutations;
+#[cfg(feature = "direct")]
+pub(crate) use mutations::inside_change_window;
 pub(super) mod publication;
 use super::super::Status;
 use super::*;
@@ -104,12 +106,19 @@ pub(super) enum Kind {
     },
     /// A named member update preceding this particular post.
     Profile(MessageId),
+    /// Full group profile and policy, independent of the posting member.
+    Policy,
     /// Ordered, one-recipient admission or introduction event.
     Introduction(Option<MemberId>),
     Departure(Departure),
     Removal(MemberId),
     Edit(MessageId),
     Delete(MessageId),
+    Moderate {
+        author: MemberId,
+        post: MessageId,
+        erase: bool,
+    },
     Role {
         target: MemberId,
         previous: Role,
@@ -123,6 +132,18 @@ impl Kind {
     }
 
     pub(super) fn valid_grant(&self, group: &Group) -> bool {
+        if let Self::Moderate { author, erase, .. } = *self {
+            let actor = group.local_id();
+            return actor != author
+                && group.check_delete(actor, author).is_ok()
+                && group.full_delete(actor) == erase;
+        }
+        if let Self::Policy = self {
+            return group.author(Source::Local).is_ok()
+                && group
+                    .member(group.local_id())
+                    .is_some_and(|m| m.role == Role::Owner);
+        }
         if let Self::Removal(target) = self {
             return management::eligible(group, *target)
                 && group.check_local_removal(*target).is_ok();
@@ -168,12 +189,22 @@ impl Kind {
                     .check_delete(group.local_id(), group.local_id())
                     .map_err(Error::Denied)?;
             }
-            Self::Role { .. } | Self::Introduction(_) | Self::Departure(_) | Self::Removal(_)
+            Self::Policy
+            | Self::Role { .. }
+            | Self::Introduction(_)
+            | Self::Departure(_)
+            | Self::Removal(_)
+            | Self::Moderate { .. }
                 if !self.valid_grant(group) =>
             {
                 return Err(Failure::Stale);
             }
-            Self::Role { .. } | Self::Introduction(_) | Self::Departure(_) | Self::Removal(_) => {}
+            Self::Policy
+            | Self::Role { .. }
+            | Self::Introduction(_)
+            | Self::Departure(_)
+            | Self::Removal(_)
+            | Self::Moderate { .. } => {}
         }
         Ok(())
     }
@@ -333,7 +364,7 @@ impl Outbox {
         // resolve later. Retire only the confirmed one-recipient control.
         // Keeping every pair's three events would fill MAX_EVENTS before
         // the 64th participant, even in a group with no chat history.
-        if matches!(event.kind, Kind::Introduction(_)) && event.body.is_empty() {
+        if matches!(event.kind, Kind::Introduction(_) | Kind::Policy) && event.body.is_empty() {
             self.0.retain(|entry| entry.id != id);
         }
         Ok(())

@@ -27,6 +27,13 @@ struct XauSettingsPrivacy: View {
                 }
                 .accessibilityIdentifier("xauxat.settings.archive")
                 XauGroupArchiveSetting(groups: directory.groups)
+                if XauShareInbox.isConfigured, directory.access != nil {
+                    NavigationLink { XauShareSettings(shares: directory.shares) } label: {
+                        XauXatSettingsRow(palette: palette, symbol: "square.and.arrow.down",
+                                          title: "Partilha de outras apps")
+                    }
+                    .accessibilityIdentifier("account.incomingShares")
+                }
                 NavigationLink { XauSettingsIdentities(name: name, photo: photo, protectedOnly: true) } label: {
                     XauXatSettingsRow(palette: palette, symbol: "person.crop.circle.badge.checkmark",
                                       title: "Perfis protegidos", showSeparator: false)

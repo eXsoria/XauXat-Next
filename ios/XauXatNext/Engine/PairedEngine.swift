@@ -516,7 +516,7 @@ final class PairedEngine: Sendable {
     }
 
     private func invoke<Request: Encodable>(_ request: Request, output: inout Data,
-                                            memoryOnly: Bool = false) throws -> Int64 {
+                                            memoryOnly: Bool = false, forwardingFile: Bool = false) throws -> Int64 {
         let encoder = JSONEncoder()
         // A base64 upload can contain millions of slashes.
         encoder.outputFormatting = .withoutEscapingSlashes
@@ -529,6 +529,7 @@ final class PairedEngine: Sendable {
             }
         }
         if result == -11 { throw CancellationError() }
+        if forwardingFile, result == -4 { throw MissingForwardFile() }
         guard result >= 0 else { throw PairedFailure(result) }
         if !memoryOnly { try protectCurrent() }
         return result
@@ -635,6 +636,21 @@ final class PairedEngine: Sendable {
         var command = request
         command["source"] = String(origin.handle)
         guard try perform(command) == 0 else { throw PairedFailure.uncertain }
+        if origin !== self { try origin.protectCurrent() }
+    }
+
+    struct MissingForwardFile: Error {}
+
+    func forwardAttachment(_ selection: ConversationExport.Forward, from origin: PairedEngine,
+                           transfer: UUID) throws {
+        guard selection.file?.available == true else { throw PairedFailure.invalid }
+        var command = selection.command
+        command["source"] = String(origin.handle)
+        command["transfer"] = transfer.uuidString
+        var buffer = Data(count: 1)
+        guard try invoke(command, output: &buffer, forwardingFile: true) == 0 else {
+            throw PairedFailure.uncertain
+        }
         if origin !== self { try origin.protectCurrent() }
     }
 

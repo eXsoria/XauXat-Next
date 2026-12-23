@@ -128,7 +128,7 @@ struct XauConversationLock<Authority: XauLockAuthority>: View {
             Text(request.scope.archive ? "Como queres abrir os grupos arquivados?" : "Como queres destrancar esta conversa?")
                 .font(.subheadline).foregroundStyle(palette.muted)
             if request.scope.archive {
-                Text("Este PIN protege todos os grupos arquivados neste perfil. Para os consultar, usa o botão de arquivo ou pesquisa pelo PIN próprio em Grupos.")
+                Text("Este PIN protege todos os grupos arquivados neste perfil. Para os consultar, usa o botão de arquivo em Grupos.")
                     .font(.footnote).foregroundStyle(palette.muted)
             }
             XauXatSettingsCard(palette: palette) {

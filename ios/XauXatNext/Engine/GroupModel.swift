@@ -14,10 +14,18 @@ struct GroupCommand: Encodable, Sendable {
     var expected: String?
     var member: String?
     var row: String?
+    var shortDescription: String?
+    var welcome: String?
+    var membersCanSend: Bool?
+    var directMessages: String?
 
     private enum CodingKeys: String, CodingKey {
         case op, id, name, contact, role, token, text, through, action, expected, member, row
         case ownerName = "owner_name"
+        case shortDescription = "short_description"
+        case welcome
+        case membersCanSend = "members_can_send"
+        case directMessages = "direct_messages"
     }
 
     static func create(id: String, title: String, as name: String?) throws -> Self {
@@ -41,12 +49,78 @@ enum GroupResponse {
         let members: [Member]?
         let leaveAction: String?
         let leaveToken: String?
+        var policy: Policy?
 
         func departure(account: UUID, session: UUID) -> Departure? {
             guard let leaveAction, let action = Departure.Action(rawValue: leaveAction),
                   let token = leaveToken, !token.isEmpty, let me = members?.first(where: \.isMe),
                   me.isCreator == (action == .close) else { return nil }
             return Departure(account: account, room: id, session: session, action: action, expected: token)
+        }
+    }
+
+    struct Policy: Decodable, Equatable, Sendable {
+        var name: String
+        var shortDescription: String
+        var welcome: String
+        var membersCanSend: Bool
+        let directMessages: String
+        let expected: String?
+
+        private enum CodingKeys: String, CodingKey {
+            case name, shortDescription, welcome, membersCanSend, directMessages, expected
+        }
+
+        init(from decoder: Decoder) throws {
+            let values = try decoder.container(keyedBy: CodingKeys.self)
+            name = try values.decode(String.self, forKey: .name)
+            shortDescription = try values.decodeIfPresent(String.self, forKey: .shortDescription) ?? ""
+            welcome = try values.decodeIfPresent(String.self, forKey: .welcome) ?? ""
+            membersCanSend = try values.decode(Bool.self, forKey: .membersCanSend)
+            directMessages = try values.decode(String.self, forKey: .directMessages)
+            expected = try values.decodeIfPresent(String.self, forKey: .expected)
+        }
+
+        var validation: String? {
+            if GroupResponse.cleanName(name) == nil { return "Usa um nome de grupo com até 50 caracteres." }
+            if shortDescription.unicodeScalars.count > 160 || !Self.valid(shortDescription, multiline: false) {
+                return "A descrição curta deve ter uma linha e até 160 caracteres."
+            }
+            if welcome.utf8.count > 4096 { return "A mensagem de boas-vindas é demasiado longa." }
+            return Self.valid(welcome, multiline: true) ? nil : "Revê os caracteres da mensagem de boas-vindas."
+        }
+
+        private static func valid(_ value: String, multiline: Bool) -> Bool {
+            value.unicodeScalars.allSatisfy {
+                switch $0.value {
+                case 10: return multiline
+                case 0...31, 127...159, 0x061C, 0x200E, 0x200F, 0x2028...0x202E, 0x2066...0x2069: return false
+                default: return true
+                }
+            }
+        }
+    }
+
+    struct PolicySelection: Equatable, Sendable {
+        let account: UUID
+        let room: String
+        let session: UUID
+        let original: Policy
+
+        var editable: Bool { original.expected?.isEmpty == false }
+
+        func command(_ draft: Policy) throws -> GroupCommand {
+            guard editable, original.expected == draft.expected, original.directMessages == draft.directMessages
+            else { throw PairedFailure.refused }
+            guard draft.validation == nil, let name = GroupResponse.cleanName(draft.name) else {
+                throw PairedFailure.invalid
+            }
+            // In an ordinary group the posting switch does not change
+            // authorisation to start a separate, private conversation.
+            return GroupCommand(op: "group_update_profile", id: room, name: name,
+                                expected: original.expected, shortDescription: draft.shortDescription,
+                                welcome: draft.welcome, membersCanSend: draft.membersCanSend,
+                                directMessages: original.directMessages)
         }
     }
 
@@ -183,6 +257,8 @@ enum GroupResponse {
         let marked: Bool?
         let moderated: Bool?
         let canModerate: Bool?
+        let canReply: Bool?
+        let quote: Quote?
         var date: Date? {
             (createdMs ?? brokerMs).map { Date(timeIntervalSince1970: Double($0) / 1000) }
         }
@@ -217,6 +293,7 @@ enum GroupResponse {
         let canPost: Bool
         let canInvite: Bool
         let cleanupPending: Bool?
+        var postingRestricted: Bool?
         var unread: Int { phase == .unavailable ? 0 : max(0, unreadCount ?? 0) }
         var lastDate: Date? { lastMs.map { Date(timeIntervalSince1970: Double($0) / 1000) } }
         var preview: String {
@@ -227,14 +304,14 @@ enum GroupResponse {
             return lastName.map { "\($0): \(body)" } ?? body
         }
         var title: String { name ?? "Grupo indisponível" }
-        var writable: Bool { phase == .connected && canPost }
+        var writable: Bool { phase == .connected && canPost && postingRestricted != true }
         var mayInvite: Bool { canInvite && (phase == .ready || phase == .connected) }
         func pendingInvitation(in members: [Member]) -> InviteRole? {
             guard !departing, role == "owner", members.contains(where: { $0.isMe && $0.isCreator }),
                   let offering = members.first(where: { $0.phase == "offering" && !$0.isMe }) else { return nil }
             return InviteRole(rawValue: offering.role)
         }
-        var connectingMembers: Bool { phase == .connected && !canPost && role != "observer" }
+        var connectingMembers: Bool { phase == .connected && !canPost && role != "observer" && postingRestricted != true }
         var departing: Bool {
             phase == .leaving || phase == .closing || phase == .left || phase == .deleted || phase == .closed
         }
@@ -253,6 +330,7 @@ enum GroupResponse {
             case .offering: return "Convite enviado"
             case .joining, .confirming: return "A estabelecer ligação…"
             case .connected:
+                if postingRestricted == true { return "Só os administradores podem enviar mensagens." }
                 if connectingMembers { return "A ligar os membros…" }
                 if role == "observer" { return "Só leitura" }
                 return memberCount.map { "\($0) membros" } ?? "Ligação estabelecida"

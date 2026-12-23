@@ -68,7 +68,11 @@ impl State {
             || !roster
                 .member(local)
                 .is_some_and(|m| m.role == Role::Owner && m.invited_by.is_none())
-            || roster.rules() != xauxat_domain::group::Rules::default()
+            || self
+                .session
+                .profiles
+                .verified_group(roster.rules())
+                .is_err()
         {
             return false;
         }
@@ -89,7 +93,7 @@ impl State {
                 .outbox
                 .0
                 .iter()
-                .any(|e| matches!(e.kind, Kind::Introduction(Some(_))) && !e.body.is_empty())
+                .any(|e| matches!(e.kind, Kind::Introduction(Some(_)) | Kind::Policy) && !e.body.is_empty())
             && current.all(|(peer, used)| {
                 contact != Some(*used)
                     && roster.author(Source::Peer(*peer)).is_ok()
@@ -293,6 +297,11 @@ impl State {
 
     #[cfg(feature = "direct")]
     pub(super) fn can_publish(&self) -> bool {
+        self.ready_audience() && self.session.roster.post(Source::Local).is_ok()
+    }
+
+    #[cfg(feature = "direct")]
+    pub(super) fn ready_audience(&self) -> bool {
         if self.outbox.sealed() {
             return false;
         }
@@ -317,7 +326,6 @@ impl State {
         }
         active
             && !matches!(self.introductions.plan, Plan::Connecting{ remaining, ..} if remaining > 0)
-            && group.post(Source::Local).is_ok()
     }
 }
 

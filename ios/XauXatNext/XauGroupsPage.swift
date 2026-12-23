@@ -36,7 +36,6 @@ struct XauGroupsPage: View {
     @State private var pendingRoute: GroupPrivacy.Route?
     @State private var route: GroupPrivacy.Route?
     @State private var archive: GroupPrivacy.Grant?
-    @State private var searchTask: Task<Void, Never>?
 
     private func source(_ row: GroupRequestRow) -> PairedConversation? {
         guard let owner = profile.slotID, owner == groups.owner, scene == .active else { return nil }
@@ -160,9 +159,7 @@ struct XauGroupsPage: View {
                     .textInputAutocapitalization(.never)
                     .submitLabel(.search)
                     .privacySensitive()
-                    .onSubmit(submitSearch)
-                    .onChange(of: query) { _ in searchTask?.cancel(); searchTask = nil }
-                if groups.privacy?.archiveStamp?.method == .appPIN {
+                if groups.privacy?.archiveStamp != nil {
                     Button {
                         closeArchive()
                         challenge = XauGroupChallenge(.browse, groups: groups, profile: profile, finish: received)
@@ -182,24 +179,7 @@ struct XauGroupsPage: View {
         }
     }
 
-    // Only an explicit Search counts as a PIN attempt. The app PIN is never
-    // accepted in this field. It is entered in the dedicated protected form.
-    private func submitSearch() {
-        guard scene == .active, query.utf8.count == 6, query.allSatisfy({ $0.isASCII && $0.isNumber }),
-              groups.privacy?.archiveStamp?.method == .separatePIN,
-              let gate = XauGroupChallenge(.browse, groups: groups, profile: profile, finish: received)
-        else { return }
-        searchTask?.cancel()
-        let input = query
-        searchTask = Task { @MainActor in
-            try? await gate.applyLock(gate.request, with: .separate(input))
-            if !Task.isCancelled, query == input { query = "" }
-        }
-    }
-
     private func closeArchive() {
-        searchTask?.cancel()
-        searchTask = nil
         query = ""
         archive = nil
     }
@@ -541,6 +521,8 @@ private struct XauGroupConversation: View {
     @Environment(\.colorScheme) private var scheme
     @Environment(\.scenePhase) private var scene
     @State private var draft = ""
+    @State private var replying: Target?
+    @State private var interruptedReply = false
     @State private var editing: Target?
     @State private var replacement = ""
     @State private var deleting: Target?
@@ -576,10 +558,20 @@ private struct XauGroupConversation: View {
         return .init(account: owner, room: id, session: session, through: visibleID)
     }
     private var canSend: Bool {
-        guard scene == .active, room?.writable == true, groups.selected == id,
+        guard scene == .active, !interruptedReply, room?.writable == true, groups.selected == id,
               groups.owner == profile.slotID, !submitting, !groups.busy else { return false }
         if let editing { return current(editing)?.editable == true && editing.canReplace(with: replacement) }
+        if let replying, current(replying)?.replyable != true { return false }
         return draft.utf8.count <= 12_000 && !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    private var replyContext: String? {
+        if interruptedReply { return "Resposta interrompida. Escolhe outra vez a mensagem ou cancela a resposta." }
+        guard let replying else { return nil }
+        guard let row = current(replying), row.replyable, let text = row.normalText else {
+            return "Mensagem indisponível. Cancela a resposta ou escolhe outra mensagem."
+        }
+        return row.quoteAuthor + "\n" + String(text.prefix(240))
     }
 
     private func current(_ target: Target) -> GroupResponse.Row? {
@@ -599,9 +591,10 @@ private struct XauGroupConversation: View {
                         .padding(.horizontal, 22).padding(.bottom, 12)
                     if let issue { Text(verbatim: issue).foregroundStyle(.red).font(.footnote) }
                 } else {
-                    if room.phase != .connected || room.connectingMembers {
+                    if room.phase != .connected || room.connectingMembers || room.postingRestricted == true {
                         HStack(spacing: 9) {
-                            if room.needsNetwork { ProgressView() }
+                            if room.postingRestricted == true { Image(systemName: "lock") }
+                            else if room.needsNetwork { ProgressView() }
                             Text(verbatim: room.detail)
                         }
                         .font(.subheadline).padding(10).background(.regularMaterial, in: Capsule())
@@ -624,11 +617,14 @@ private struct XauGroupConversation: View {
                     if room.writable {
                         XauConversationComposer(draft: editing == nil ? $draft : $replacement,
                                                 focus: $composing, canSend: canSend,
-                                                submit: { [editing] in if editing == self.editing { submit() } },
+                                                submit: { [editing, replying] in
+                                                    if editing == self.editing && replying == self.replying { submit() }
+                                                },
                                                 unavailable: { unavailable = true },
                                                 original: editing?.row.normalText, cancelEdit: cancelEdit,
+                                                reply: replyContext, cancelReply: cancelReply,
                                                 covering: { covered = $0 })
-                            .disabled(editing != nil && submitting)
+                            .disabled((editing != nil || replying != nil) && submitting)
                             .background(.regularMaterial)
                     }
                 }
@@ -701,8 +697,8 @@ private struct XauGroupConversation: View {
             }
         }
         .onChange(of: scene) { if $0 != .active { confirmation = nil; clearActions() } }
-        .onChange(of: profile.slotID) { _ in clearActions(); draft = "" }
-        .onChange(of: groups.owner) { _ in clearActions(); draft = "" }
+        .onChange(of: profile.slotID) { _ in clearActions(); cancelReply(); draft = "" }
+        .onChange(of: groups.owner) { _ in clearActions(); cancelReply(); draft = "" }
         .sheet(isPresented: $showingInfo) {
             NavigationView {
                 XauGroupInformation(id: id, groups: groups, directory: directory, profile: profile) {
@@ -753,7 +749,7 @@ private struct XauGroupConversation: View {
                     LazyVStack(spacing: 7) {
                         if groups.selected == id {
                             ForEach(groups.history) { row in
-                                bubble(row).id(row.id)
+                                bubble(row, reader: reader).id(row.id)
                                     .background(GeometryReader { proxy in
                                         let bottom = proxy.frame(in: .named(viewport)).maxY
                                         Color.clear.preference(key: GroupReadEdge.self,
@@ -812,7 +808,7 @@ private struct XauGroupConversation: View {
                 .disabled(!canModerateSelection)
             Button("Cancelar", role: .cancel) {}
         } message: { _ in
-            Text("Consoante as regras do grupo, a mensagem será marcada como moderada ou eliminada definitivamente para todos os membros.")
+            Text("A moderação será enviada aos membros. Se a eliminação completa estiver desativada, os membros poderão revelar a mensagem.")
         }
         .onChange(of: canModerateSelection) { if !$0 { moderating = nil } }
     }
@@ -821,11 +817,46 @@ private struct XauGroupConversation: View {
         room?.mayModerateMessages == true && moderating.flatMap(current)?.moderatable == true
     }
 
-    private func bubble(_ row: GroupResponse.Row) -> some View {
+    private func replyAction(_ row: GroupResponse.Row) -> (() -> Void)? {
+        guard let account = profile.slotID, let session, !groups.busy, !submitting, editing == nil,
+              row.replyable, room?.writable == true else { return nil }
+        let target = Target(account: account, room: id, session: session, row: row)
+        return { perform(.reply, on: target) }
+    }
+
+    @ViewBuilder
+    private func quotePreview(_ quote: GroupResponse.Quote, for row: GroupResponse.Row, reader: ScrollViewProxy) -> some View {
+        if let preview = quote.preview(in: groups.history, for: row) {
+            Button {
+                guard scene == .active, groups.selected == id, groups.owner == profile.slotID,
+                      groups.history.contains(where: { $0.id == preview.id && $0.normalText != nil }) else { return }
+                withAnimation { reader.scrollTo(preview.id, anchor: .center) }
+            } label: {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(verbatim: preview.author).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    Text(verbatim: preview.text).font(.subheadline).lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(.horizontal, 12).padding(.vertical, 6)
+                .background(Color.secondary.opacity(0.13), in: RoundedRectangle(cornerRadius: 8))
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityHint("Ir para a mensagem citada")
+            .accessibilityIdentifier("group.message.quote")
+        } else {
+            Text("Mensagem indisponível").font(.subheadline).italic().foregroundStyle(.secondary)
+        }
+    }
+
+    private func bubble(_ row: GroupResponse.Row, reader: ScrollViewProxy) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             if !row.outgoing {
                 Text(verbatim: row.name ?? "Membro").font(.subheadline.weight(.semibold))
                     .foregroundStyle(XauXatPalette(scheme).selectedTab).lineLimit(1)
+            }
+            if let quote = row.quote, row.normalText != nil {
+                quotePreview(quote, for: row, reader: reader)
             }
             if row.hidden {
                 Text(verbatim: row.placeholder).italic()
@@ -848,13 +879,15 @@ private struct XauGroupConversation: View {
                 let target = Target(account: account, room: id, session: session, row: row)
                 if current(target) != nil {
                     XauGroupMessageMenu(row: row, revealed: revealing?.id == row.id,
-                                        canEdit: editing == nil && room?.writable == true,
+                                        canEdit: editing == nil && replying == nil && !interruptedReply && room?.writable == true,
+                                        canReply: replyAction(row) != nil,
                                         mayModerate: room?.mayModerateMessages == true) { action in
                         perform(action, on: target)
                     }
                 }
             }
         }
+        .modifier(XauReplyGesture(outgoing: row.outgoing, reply: replyAction(row)))
         .padding(row.outgoing ? .leading : .trailing, 46)
         .frame(maxWidth: .infinity, alignment: row.outgoing ? .trailing : .leading)
     }
@@ -864,8 +897,13 @@ private struct XauGroupConversation: View {
         issue = nil
         switch action {
         case .unavailable: unavailable = true
+        case .reply:
+            guard editing == nil, room?.writable == true, row.replyable else { return }
+            interruptedReply = false
+            replying = target
+            composing = true
         case .edit:
-            guard editing == nil, room?.writable == true, row.editable else { return }
+            guard editing == nil, replying == nil, !interruptedReply, room?.writable == true, row.editable else { return }
             replacement = row.text
             editing = target
             composing = true
@@ -915,10 +953,12 @@ private struct XauGroupConversation: View {
 
     private func hide() { revealedText = nil; revealing = nil }
     private func cancelEdit() { editing = nil; replacement = "" }
+    private func cancelReply() { replying = nil; interruptedReply = false }
     private func cancelShare() { sharing?.cancel(); sharing = nil }
     private func clearActions() {
         cancelShare()
         cancelEdit()
+        if replying != nil { interruptedReply = true; replying = nil }
         hide()
         deleting = nil
         moderating = nil
@@ -948,15 +988,21 @@ private struct XauGroupConversation: View {
         guard canSend, let owner = profile.slotID else { return }
         if let editing { change(editing, action: .edit, text: replacement); return }
         let value = draft
+        let target = replying
+        let ticket = session
         submitting = true
         issue = nil
         Task {
             defer { submitting = false }
+            guard scene == .active, owner == profile.slotID, let ticket, ticket == session,
+                  target == replying else { return }
             do {
-                try await groups.post(value, to: id, profile: profile)
-                if owner == profile.slotID && draft.utf8.elementsEqual(value.utf8) { draft = "" }
+                try await groups.post(value, to: id, profile: profile, replyingTo: target)
+                guard owner == profile.slotID, ticket == session else { return }
+                if draft.utf8.elementsEqual(value.utf8) { draft = "" }
+                if target == replying || (target != nil && interruptedReply && draft.isEmpty) { cancelReply() }
             } catch {
-                if owner == profile.slotID { issue = groupFailure(error) }
+                if owner == profile.slotID, ticket == session { issue = groupFailure(error) }
             }
         }
     }

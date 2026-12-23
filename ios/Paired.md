@@ -136,11 +136,13 @@ Premir uma mensagem e escolher **Partilhar** ou **Copiar**. Em **Informação**,
 
 Para validar P04 e P05 (#18 e #19), usar apenas dados de teste. Copiar uma mensagem recebida e outra enviada, incluindo emoji, espaços, uma edição e uma citação. Conferir os bytes de cada seleção e a expiração. Abrir **Partilhar**, cancelar e repetir com a mensagem alterada ou a aplicação trancada antes da leitura. Confirmar que não aparecem opções de exportação em conteúdo protegido. Os testes de [seleção](HistoryTests/ConversationExportTests.swift) e [partilha](HistoryTests/MessageShareTests.swift) abrangem estas verificações sem escrever na área de transferência do aparelho nem enviar texto a terceiros. Confirmar a apresentação e a expiração em iPhone.
 
-## Reencaminhar texto individual
+## Reencaminhar uma mensagem ou um anexo
 
 Manter premida uma mensagem recebida ou aceite pelo servidor, escolher **Reencaminhar**, pesquisar a conversa e confirmar o texto e o destino antes de tocar em **Enviar**. É possível escolher a mesma conversa. A lista inclui apenas ligações ativas e confirmadas da mesma conta. Conversas arquivadas, trancadas, bloqueadas ou apagadas ficam fora desta ação.
 
-A confirmação usa um ecrã separado para conservar os dois rascunhos. Uma edição ou eliminação da mensagem durante a seleção invalida o pedido. O aviso de gravação refere-se à fila local. Verificar a entrega na conversa de destino, onde a cópia tem a indicação **Reencaminhada**. Ao copiar uma resposta, só segue o corpo atual da mensagem. Ficam de fora temporárias, conteúdo protegido, versões anteriores, seleção múltipla, grupos e anexos.
+A confirmação usa um ecrã separado para conservar os dois rascunhos. Uma edição ou eliminação da mensagem durante a seleção invalida o pedido. O aviso de gravação refere-se à fila local. Verificar a entrega na conversa de destino, onde a cópia tem a indicação **Reencaminhada**. Ao copiar uma resposta, só segue o corpo atual da mensagem. Ficam de fora mensagens temporárias, conteúdo protegido ou de abertura única, versões anteriores, seleção múltipla e grupos.
+
+Para fotografias, vídeos, mensagens de voz e documentos comuns, confirmar o nome, o tamanho e a legenda. Se faltar a cópia local de um anexo recebido, a app pede uma segunda confirmação em **Descarregar e reencaminhar**. Um anexo enviado cuja cópia local se perdeu fica indisponível. O motor valida a cópia na origem e cria uma transferência nova para o destino. Testar o cancelamento durante cada transferência e verificar que trancar o perfil ou alterar a sessão impede iniciar um novo envio. Se houver dúvida sobre o resultado, verificar a conversa de destino antes de repetir.
 
 Os testes de [seleção](HistoryTests/ConversationExportTests.swift) e [leitura](HistoryTests/ConversationReplyTests.swift) cobrem a direção, o texto exato, as versões e a marca sem permissão de edição. A validação visual em aparelhos e a verificação de entrega com a 0.0.1 continuam pendentes.
 

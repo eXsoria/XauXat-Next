@@ -5,7 +5,7 @@ use durable::{
     Delivery, MemberProfileUpdate,
     network::{MemberInbox, NetworkFailure, Relay},
 };
-use std::{collections::BTreeMap, time::UNIX_EPOCH};
+use std::collections::BTreeMap;
 
 #[derive(Default)]
 pub(in crate::direct) struct Inboxes {
@@ -58,6 +58,7 @@ pub(super) fn snapshot(group: &mut Group, id: &str, tokens: &mut GroupTokens) ->
     let view = group.overview().map_err(failure)?;
     let mut value = info::summary(&view, id)?;
     value["members"] = info::members(&view, id, tokens)?;
+    value["policy"] = info::policy(&view, tokens)?;
     value["leave_action"] = json!(view.departure.map(|s| s.action.label()));
     value["leave_token"] = json!(Confirmation::publish(
         &mut tokens.departure,
@@ -65,6 +66,8 @@ pub(super) fn snapshot(group: &mut Group, id: &str, tokens: &mut GroupTokens) ->
     )?);
     let profiles = &view.profiles;
     let local = view.roster.local_id();
+    let now = posts::now_ms()?;
+    let may_delete = view.roster.check_delete(local, local).is_ok() && view.departing.is_none();
     let deliveries = group.post_deliveries().map_err(failure)?;
     let mut rows = Vec::new();
     for row in group.history().map_err(failure)? {
@@ -76,12 +79,23 @@ pub(super) fn snapshot(group: &mut Group, id: &str, tokens: &mut GroupTokens) ->
         };
         let member = info::member_key(id, row.author);
         let key = info::row_key(member, row.id.0);
+        let own = outgoing
+            && row.deletion.is_none()
+            && row
+                .created_ms
+                .is_some_and(|ts| durable::inside_change_window(ts, now));
         rows.push(json!({
             "id":STANDARD.encode(key), "author":STANDARD.encode(member),
             "outgoing":outgoing, "name":profiles.member(row.author).map(|p| p.display_name()),
             "text":if row.deletion.is_some() {""} else {&row.text}, "state":state,
             "created_ms":row.created_ms,"broker_ms":row.broker_ms,
-            "edited":row.edited,"deleted":row.deletion.is_some()
+            "edited":row.edited,"deleted":row.deletion.is_some(),
+            "can_edit":own && view.can_post,
+            "can_delete_everyone":own && may_delete,
+            "can_moderate":!outgoing && row.deletion.is_none() && view.ready_audience
+                && view.roster.check_delete(local, row.author).is_ok(),
+            "marked":matches!(row.deletion,Some(durable::Deletion::Marked{..})),
+            "moderated":matches!(row.deletion,Some(durable::Deletion::Moderated{..}))
         }));
     }
     value["rows"] = rows.into();
@@ -94,8 +108,7 @@ pub(super) fn post(group: &mut Group, text: &str, name: &str, image: Option<&str
     if !group.can_publish().map_err(failure)? {
         return Err(REJECTED);
     }
-    let ms = u64::try_from(UNIX_EPOCH.elapsed().map_err(|_| STORAGE)?.as_millis())
-        .map_err(|_| STORAGE)?;
+    let ms = posts::now_ms()?;
     let profile = MemberProfileUpdate {
         display_name: name,
         full_name: "",

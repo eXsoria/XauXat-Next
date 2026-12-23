@@ -4,6 +4,7 @@
 mod catalogue;
 mod info;
 mod messaging;
+mod posts;
 pub(super) use messaging::Inboxes;
 
 use super::*;
@@ -24,6 +25,7 @@ type Id = [u8; 16];
 #[derive(Default)]
 pub(super) struct GroupTokens {
     departure: Option<Confirmation<durable::DepartureSelection>>,
+    policy: Option<Confirmation<durable::PolicySelection>>,
     members: std::collections::BTreeMap<[u8; 32], Confirmation<durable::MemberSelection>>,
 }
 
@@ -87,6 +89,16 @@ enum Request {
     },
     #[serde(rename = "group_snapshot")]
     Snapshot { id: String },
+    #[serde(rename = "group_update_profile")]
+    UpdateProfile {
+        id: String,
+        expected: String,
+        name: String,
+        short_description: String,
+        welcome: String,
+        members_can_send: bool,
+        direct_messages: String,
+    },
     #[serde(rename = "group_set_role")]
     SetRole {
         id: String,
@@ -108,6 +120,14 @@ enum Request {
     },
     #[serde(rename = "group_mark_read")]
     MarkRead { id: String, through: String },
+    #[serde(rename = "group_message")]
+    Message {
+        id: String,
+        row: String,
+        expected: String,
+        action: posts::Action,
+        text: Option<String>,
+    },
     #[serde(rename = "group_post")]
     Post {
         id: String,
@@ -302,6 +322,35 @@ impl Client {
                     Some(messaging::snapshot(&mut thread, &id, confirmation)?),
                 ));
             }
+            Request::UpdateProfile {
+                id,
+                expected,
+                name,
+                short_description,
+                welcome,
+                members_can_send,
+                direct_messages,
+            } => {
+                let key = identifier(&id)?;
+                let mut thread = index.get(key)?.open(self)?;
+                let direct_messages = match direct_messages.as_str() {
+                    "off" => None,
+                    other => Some(role(other).map_err(|_| INVALID)?),
+                };
+                let selection = Confirmation::consume(
+                    &mut lock.groups.get_mut(&key).ok_or(INVALID)?.policy,
+                    confirmation_token(&expected)?,
+                )?;
+                let update = durable::PolicyUpdate {
+                    name,
+                    short_description,
+                    welcome,
+                    members_can_send,
+                    direct_messages,
+                };
+                thread.update_profile(selection, update).map_err(failure)?;
+                lock.groups.remove(&key);
+            }
             Request::SetRole {
                 ref id,
                 ref member,
@@ -346,6 +395,18 @@ impl Client {
             Request::MarkRead { id, through } => {
                 let mut thread = index.get(identifier(&id)?)?.open(self)?;
                 info::mark_read(&mut thread, &id, &through)?;
+            }
+            Request::Message {
+                id,
+                row,
+                expected,
+                action,
+                text,
+            } => {
+                let mut thread = index.get(identifier(&id)?)?.open(self)?;
+                let response =
+                    posts::apply(&mut thread, &id, &row, &expected, action, text.as_deref())?;
+                return Ok((0, response));
             }
             Request::Post {
                 id,

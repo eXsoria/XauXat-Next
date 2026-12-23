@@ -10,6 +10,7 @@ mod outbox;
 #[cfg(feature = "direct")]
 mod overview;
 mod peers;
+mod policy;
 mod storage;
 
 use super::{
@@ -29,6 +30,8 @@ pub(crate) use departure::DepartureSelection;
 #[cfg(feature = "direct")]
 pub(crate) use management::{MemberAction, MemberSelection};
 use outbox::Outbox;
+#[cfg(feature = "direct")]
+pub(crate) use outbox::inside_change_window;
 use outbox::publication::Publication;
 pub use outbox::publication::{MemberProfileUpdate, Submitted};
 pub use outbox::{Delivery, Dispatch, HandoffResult};
@@ -38,6 +41,8 @@ use peers::Peers;
 #[cfg(feature = "direct")]
 pub use peers::network;
 pub use peers::{LocalQueue, MemberPacket, MemberPhase, PacketResult};
+#[cfg(feature = "direct")]
+pub(crate) use policy::{PolicySelection, PolicyUpdate};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 use storage::Scratch;
