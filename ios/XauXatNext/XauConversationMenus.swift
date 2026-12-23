@@ -9,10 +9,15 @@ struct XauMessageActions: View {
     let edit: (() -> Void)?
     let information: () -> Void
 
-    private let emoji = ["👍", "👎", "😀", "😂", "😢", "❤️", "🚀", "✅"]
+    let selection: ConversationReactions.Selection?
+    let react: ((ConversationReactions.Change) -> Void)?
 
     var body: some View {
-        reactions
+        if let selection, let react, !selection.available.isEmpty {
+            reactionMenu(selection.available) { emoji in
+                if let change = selection.change(emoji), change.add { react(change) }
+            }
+        }
         if let reply {
             Button(action: reply) { Label("Responder", systemImage: "arrowshape.turn.up.left") }
                 .accessibilityIdentifier("message.reply")
@@ -32,15 +37,16 @@ struct XauMessageActions: View {
         Button(action: unavailable) { Label("Selecionar", systemImage: "checkmark.circle") }
     }
 
-    @ViewBuilder private var reactions: some View {
+    @ViewBuilder private func reactionMenu(_ emoji: [ConversationReactions.Emoji],
+                                           add: @escaping (ConversationReactions.Emoji) -> Void) -> some View {
         if #available(iOS 16.4, *) {
             ControlGroup {
                 ForEach(emoji.prefix(3), id: \.self) { icon in
-                    Button(icon, action: unavailable)
+                    Button(icon.glyph) { add(icon) }
                 }
                 Menu {
                     ForEach(emoji.dropFirst(3), id: \.self) { icon in
-                        Button(icon, action: unavailable)
+                        Button(icon.glyph) { add(icon) }
                     }
                 } label: { Image(systemName: "ellipsis") }
             }
@@ -48,7 +54,7 @@ struct XauMessageActions: View {
         } else {
             Menu {
                 ForEach(emoji, id: \.self) { icon in
-                    Button(icon, action: unavailable)
+                    Button(icon.glyph) { add(icon) }
                 }
             } label: { Label("Reagir…", systemImage: "face.smiling") }
         }

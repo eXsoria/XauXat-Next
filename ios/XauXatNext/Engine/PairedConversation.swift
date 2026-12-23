@@ -207,6 +207,12 @@ final class PairedConversation: NSObject, ObservableObject {
         return context.select(row)
     }
 
+    func react(_ change: ConversationReactions.Change, in session: ConversationBookmark) async {
+        guard session === bookmark, foreground, canSelectMessage, let snapshot,
+              let command = change.command(in: snapshot.rows) else { return }
+        await mutate(command)
+    }
+
     func cancelReply(session: UUID) {
         guard !input.saving else { return }
         context.cancel(session)
@@ -457,7 +463,7 @@ final class PairedConversation: NSObject, ObservableObject {
         busy = true
         defer { if self.engine === engine { busy = false } }
         notice = nil
-        let lane = ["enqueue", "edit", "reply"].contains(command["op"] ?? "") ? local : outbox
+        let lane = ["enqueue", "edit", "reply", "react"].contains(command["op"] ?? "") ? local : outbox
         do {
             _ = try await lane.run { try engine.perform(command) }
             guard self.engine === engine, foreground else { return true }
@@ -476,6 +482,7 @@ final class PairedConversation: NSObject, ObservableObject {
                 switch command["op"] {
                 case "edit": notice = "Verifica o tamanho da mensagem e se ainda pode ser editada."
                 case "reply": notice = "Verifica o tamanho da resposta e se a citação ainda está disponível."
+                case "react": notice = "Já não é possível reagir a esta mensagem."
                 case "enqueue": notice = "Verifica o tamanho da mensagem."
                 default: notice = "Confirma o nome e o convite."
                 }
@@ -487,6 +494,7 @@ final class PairedConversation: NSObject, ObservableObject {
                 switch command["op"] {
                 case "edit": notice = "Não foi possível guardar a edição."
                 case "reply": notice = "Não foi possível guardar a resposta."
+                case "react": notice = "Não foi possível guardar a reação."
                 default: notice = "O pedido foi recusado. Confirma o convite e o operador."
                 }
             default:

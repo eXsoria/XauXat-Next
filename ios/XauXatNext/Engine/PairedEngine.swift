@@ -117,6 +117,9 @@ struct PairedSnapshot: Sendable {
             let previous_truncated: Bool?
             let quote: ConversationQuote.Reference?
             let created_at: UInt64?
+            let reactions: [ConversationReactions.Wire]?
+            let can_react: Bool?
+            let reaction_pending: Bool?
         }
         let phase: Phase
         let confirmation_pending: Bool?
@@ -146,7 +149,7 @@ struct PairedSnapshot: Sendable {
             guard row.id.count == 16, let state = XauHistory.State(rawValue: row.state) else {
                 throw PairedFailure.invalid
             }
-            let message = XauHistory.Message(
+            var message = XauHistory.Message(
                 id: row.id, text: row.text, state: state,
                 edited: row.edited ?? false, editPending: row.edit_pending ?? false,
                 editableUntil: row.editable_until.map { Date(timeIntervalSince1970: TimeInterval($0)) },
@@ -154,6 +157,12 @@ struct PairedSnapshot: Sendable {
                 quote: row.quote.map { ConversationQuote($0, earlier: earlier) },
                 createdAt: XauHistory.Message.creationTime(row.created_at)
             )
+            if (state == .received || message.acceptedOriginal), !XauHistory.Message.protectedContent(row.text) {
+                message.reactions = ConversationReactions(
+                    row.reactions ?? [], enabled: row.can_react == true && !message.editPending,
+                    pending: row.reaction_pending == true
+                )
+            }
             guard earlier[message.rowID] == nil,
                   state != .received || message.editableUntil == nil,
                   !message.editPending || (message.edited && message.acceptedOriginal),

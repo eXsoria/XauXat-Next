@@ -6,6 +6,8 @@ struct MessageActionSet {
     let reply: ((RowID) -> Void)?
     let edit: ((RowID) -> Void)?
     let information: (RowID) -> Void
+    let react: ((ConversationReactions.Change) -> Void)?
+    let reactionContact: () -> XauReactionContact
 }
 
 private struct MessageActionKey: EnvironmentKey {
