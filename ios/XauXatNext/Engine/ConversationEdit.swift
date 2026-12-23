@@ -8,8 +8,14 @@ extension XauHistory.Message {
         (text.contains("xauxat-code-lock:v1:") || text.contains("xauxat-code-lock-file:v1:"))
     }
 
-    static func visibleText(_ text: String) -> String {
+    private static func visibleText(_ text: String) -> String {
         protectedContent(text) ? "🔒 Conteúdo protegido" : text
+    }
+
+    var displayText: String { Self.visibleText(text) }
+
+    func displayText(forVersionAt index: Int) -> String {
+        Self.visibleText(previous[index])
     }
 
     var acceptedOriginal: Bool {

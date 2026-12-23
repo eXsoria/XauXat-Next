@@ -296,9 +296,9 @@ private struct ConversationHistory: View {
     }
 
     private func openResult(_ id: XauHistory.Message.RowID) {
-        guard chat.bookmark === bookmark, chat.stage == .ready, chat.snapshot?.phase == .active,
-              chat.snapshot?.rows.contains(where: { $0.rowID == id }) == true else { return }
-        bookmark.record(id, atEnd: false, covered: false)
+        guard chat.bookmark === bookmark, chat.stage == .ready,
+              let snapshot = chat.snapshot, snapshot.phase == .active,
+              bookmark.openResult(id, in: snapshot.rows, query: query) else { return }
         navigation = UUID()
         closeSearch()
     }
@@ -326,7 +326,7 @@ private struct ConversationTimeline: View {
          openResult: ((XauHistory.Message.RowID) -> Void)? = nil,
          unavailable: @escaping () -> Void) {
         self.tail = tail
-        let matches = ConversationWindow.matches(rows, query: query, text: \.text)
+        let matches = ConversationWindow.matches(rows, query: query)
         self.matches = matches
         self.query = query
         self.composing = composing
@@ -470,7 +470,7 @@ private struct ConversationTimeline: View {
 
     private func bubble(_ message: XauHistory.Message) -> some View {
         VStack(alignment: .trailing, spacing: 3) {
-            Text(verbatim: XauHistory.Message.visibleText(message.text)).fixedSize(horizontal: false, vertical: true)
+            Text(verbatim: message.displayText).fixedSize(horizontal: false, vertical: true)
             if message.edited || message.state != .received {
                 HStack(spacing: 4) {
                     if message.edited {

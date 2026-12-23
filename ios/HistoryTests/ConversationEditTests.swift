@@ -24,7 +24,37 @@ final class ConversationEditTests: XCTestCase {
         for marker in ["xauxat-code-lock:v1:", "xauxat-code-lock-file:v1:"] {
             let body = "🔒 XauXat protected content. Update XauXat to unlock it.\n" + marker + "fixture"
             XCTAssertNil(ConversationEdit(message(text: body), now: now))
-            XCTAssertFalse(XauHistory.Message.visibleText(body).contains(marker))
+            XCTAssertFalse(message(text: body).displayText.contains(marker))
+        }
+    }
+
+    func testProtectedTextAndFileSearchOnlyMatchTheirVisibleLabel() {
+        let normal = message(text: "Mensagem normal")
+        for marker in ["xauxat-code-lock:v1:", "xauxat-code-lock-file:v1:"] {
+            let body = "🔒 XauXat protected content. Update XauXat to unlock it.\n" + marker + "fixture"
+            var protected = message(.received, text: body)
+            protected.previous = [body, "Versão visível"]
+            let rows = [normal, protected]
+            XCTAssertEqual(normal.displayText, normal.text)
+            XCTAssertEqual(protected.displayText, "🔒 Conteúdo protegido")
+            XCTAssertEqual(protected.displayText(forVersionAt: 0), protected.displayText)
+            XCTAssertEqual(protected.displayText(forVersionAt: 1), "Versão visível")
+            XCTAssertEqual(ConversationWindow.matches(rows, query: "").map(\.rowID), rows.map(\.rowID))
+            XCTAssertEqual(ConversationWindow.matches(rows, query: "normal").map(\.rowID), [normal.rowID])
+            let label = "Conteúdo protegido"
+            XCTAssertEqual(ConversationWindow.matches(rows, query: label).map(\.rowID), [protected.rowID])
+
+            let bookmark = ConversationBookmark()
+            XCTAssertTrue(bookmark.openResult(normal.rowID, in: rows, query: "normal"))
+            for hidden in [marker, "fixture", "unlock", "Versão visível"] {
+                XCTAssertTrue(ConversationWindow.matches(rows, query: hidden).isEmpty)
+                XCTAssertFalse(bookmark.openResult(protected.rowID, in: rows, query: hidden))
+            }
+            XCTAssertFalse(bookmark.openResult(protected.rowID, in: rows, query: ""))
+            XCTAssertFalse(bookmark.openResult(normal.rowID, in: rows, query: label))
+            XCTAssertEqual(bookmark.first, normal.rowID)
+            XCTAssertTrue(bookmark.openResult(protected.rowID, in: rows, query: label))
+            XCTAssertEqual(bookmark.opening(in: rows, unread: 0), 1)
         }
     }
 

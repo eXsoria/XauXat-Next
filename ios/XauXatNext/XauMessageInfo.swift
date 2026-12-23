@@ -45,9 +45,9 @@ struct XauMessageInfo: View {
                             Text(verbatim: row.status)
                         }
                         Section("Histórico") {
-                            version(row.text, label: "Atual")
+                            version(row.displayText, label: "Atual")
                             ForEach(row.previous.indices.reversed(), id: \.self) { index in
-                                version(row.previous[index], label: "Versão anterior")
+                                version(row.displayText(forVersionAt: index), label: "Versão anterior")
                             }
                             if row.edited && row.previous.isEmpty {
                                 Text("As versões anteriores não estão disponíveis.")
@@ -78,7 +78,7 @@ struct XauMessageInfo: View {
     private func version(_ text: String, label: String) -> some View {
         VStack(alignment: .leading, spacing: 5) {
             Text(verbatim: label).font(.caption).foregroundColor(.secondary)
-            Text(verbatim: XauHistory.Message.visibleText(text)).fixedSize(horizontal: false, vertical: true)
+            Text(verbatim: text).fixedSize(horizontal: false, vertical: true)
         }
         .padding(.vertical, 4)
     }
