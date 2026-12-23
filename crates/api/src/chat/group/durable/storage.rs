@@ -82,6 +82,7 @@ impl Checkpoint for Scratch {
 /// One exclusive writer. The caller supplies the protected, backup-excluded
 /// group directory, current environment key and authenticated local membership.
 pub struct Thread {
+    pub(super) scope: Scope,
     file: Box<dyn Checkpoint>,
     state: Buffer,
     local: MemberId,
@@ -171,7 +172,32 @@ impl Thread {
         local: MemberId,
         initial: Option<Secret>,
     ) -> Result<Self> {
+        let existing = initial.is_none();
+        let mut thread = Self::open_file(path, scope, cipher, local, initial)?;
+        if existing {
+            thread.load()?;
+        }
+        Ok(thread)
+    }
+
+    // Admission uses the same protected file, writer lock and empty ledger.
+    // Never return this handle as an active thread until State::read succeeds.
+    pub(super) fn open_file(
+        path: &Path,
+        scope: Scope,
+        cipher: HistoryCipher,
+        local: MemberId,
+        initial: Option<Secret>,
+    ) -> Result<Self> {
         let create = initial.is_some();
+        let recording = initial
+            .as_ref()
+            .is_some_and(|s| s.starts_with(super::admission::PENDING));
+        let identity = Scope {
+            environment: scope.environment,
+            profile: scope.profile,
+            conversation: scope.conversation,
+        };
         let state = Rc::new(RefCell::new(initial.unwrap_or_default()));
         let provider = Combined {
             local,
@@ -184,22 +210,20 @@ impl Thread {
             FileCheckpoint::existing(path, scope, provider)
         }
         .map_err(|error| match error {
+            FileError::AlreadyExists if recording => Failure::InvitationRecorded,
             FileError::Indeterminate => Failure::Indeterminate,
             _ => Failure::Unavailable,
         })?;
-        let mut thread = Self {
+        Ok(Self {
+            scope: identity,
             file: Box::new(file),
             state,
             local,
             indeterminate: false,
-        };
-        if !create {
-            thread.load()?;
-        }
-        Ok(thread)
+        })
     }
 
-    fn load(&mut self) -> Result<(State, Ledger<Scratch>, Buffer)> {
+    fn image(&mut self) -> Result<(Secret, Ledger<Scratch>, Buffer)> {
         if self.indeterminate {
             return Err(Failure::Indeterminate);
         }
@@ -210,9 +234,34 @@ impl Thread {
             .ok_or(Failure::Unavailable)?;
         let buffer = Rc::new(RefCell::new(Zeroizing::new(bytes)));
         let ledger = Ledger::open(Scratch(buffer.clone()))?;
-        let state = State::read(&self.state.take(), self.local)?;
+        Ok((self.state.take(), ledger, buffer))
+    }
+
+    fn load(&mut self) -> Result<(State, Ledger<Scratch>, Buffer)> {
+        let (image, ledger, buffer) = self.image()?;
+        let state = State::read(&image, self.local)?;
         state.check_ledger(&ledger)?;
         Ok((state, ledger, buffer))
+    }
+
+    pub(super) fn pending_image(&mut self) -> Result<Secret> {
+        let (image, _, _) = self.image()?;
+        Ok(image)
+    }
+
+    pub(super) fn decide(&mut self, expected: &[u8], accepted: Option<State>) -> Result<()> {
+        let (image, ledger, buffer) = self.image()?;
+        if image.as_slice() != expected || !image.starts_with(super::admission::PENDING) {
+            return Err(Failure::Stale);
+        }
+        let saved = if let Some(state) = accepted {
+            let saved = state.save()?;
+            State::read(&saved, self.local)?.check_ledger(&ledger)?;
+            saved
+        } else {
+            Zeroizing::new(super::admission::DECLINED.to_vec())
+        };
+        self.publish(saved, buffer)
     }
 
     pub(super) fn read<T>(
@@ -246,11 +295,16 @@ impl Thread {
         // Never publish a checkpoint the next open could not recover.
         let saved = state.save()?;
         State::read(&saved, self.local)?.check_ledger(&ledger)?;
+        self.publish(saved, bytes)?;
+        Ok(outcome)
+    }
+
+    fn publish(&mut self, saved: Secret, bytes: Buffer) -> Result<()> {
         *self.state.borrow_mut() = saved;
         let result = self.file.replace(&bytes.borrow());
         self.state.take();
         match result {
-            Ok(()) => Ok(outcome),
+            Ok(()) => Ok(()),
             Err(WriteFailure::Unchanged) => Err(Failure::Unavailable),
             Err(WriteFailure::Indeterminate) => {
                 self.indeterminate = true;

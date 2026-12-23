@@ -1,5 +1,6 @@
 //! Single-writer checkpoint for one verified group membership. The transport
 //! authenticates and orders every input. Only a successful receive permits ACK.
+pub mod admission;
 mod changes;
 mod format;
 mod outbox;
@@ -58,6 +59,9 @@ pub enum Failure {
     NoRecipients,
     /// The membership was not enrolled for ordinary, named group updates.
     ProfileDisabled,
+    /// This queue has a pending, declined or already accepted invitation.
+    InvitationRecorded,
+    InvitationDeclined,
     RequiresSession,
     RequiresTransport,
     RequiresRecovery,

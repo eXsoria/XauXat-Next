@@ -1,5 +1,6 @@
 //! Local queue credentials and already verified synthetic broker deliveries.
 //! Never dial an operator or validate a Tor listener in this test suite.
+mod invitations;
 mod publication;
 use super::*;
 use crate::{delivery::files::Scope, history::HistoryCipher};

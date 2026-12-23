@@ -1,0 +1,199 @@
+//! First ordinary direct invitation. This boundary is for an authenticated,
+//! active, non-incognito direct contact. The direct agent owns authorization,
+//! ordering and delivery. A group never accepts a direct event via its queues.
+mod incoming;
+pub use incoming::{IncomingInvitation, Ticket};
+
+use super::*;
+use crate::{
+    chat::{encode_id, fresh_id},
+    delivery::files::Scope,
+    history::HistoryCipher,
+};
+use peers::Stage;
+use serde_json::json;
+use std::path::Path;
+use xauxat_domain::group::Rules;
+
+pub(super) const PENDING: &[u8] = b"XGI1";
+pub(super) const DECLINED: &[u8] = b"XGD1";
+
+#[derive(Clone, Copy)]
+pub(super) struct Binding {
+    pub contact: [u8; 16],
+    pub message: MessageId,
+}
+
+/// An immutable direct chat event, not group traffic or an SMP frame.
+/// Never log it. Re-read for the authenticated contact before staging it.
+pub struct DirectInvitation {
+    guest: MemberId,
+    binding: Binding,
+    profile: [u8; 16],
+    environment: [u8; 16],
+    bytes: Secret,
+}
+
+impl DirectInvitation {
+    pub fn member(&self) -> MemberId {
+        self.guest
+    }
+    pub fn contact(&self) -> [u8; 16] {
+        self.binding.contact
+    }
+    pub fn message_id(&self) -> MessageId {
+        self.binding.message
+    }
+    pub fn body_for(&self, direct: &Scope) -> Result<&[u8]> {
+        if self.environment != direct.environment
+            || self.profile != direct.profile
+            || self.binding.contact != direct.conversation
+        {
+            return Err(Failure::Invalid);
+        }
+        Ok(&self.bytes)
+    }
+}
+
+fn encoded(id: MemberId) -> Result<String> {
+    encode_id(MessageId(id.0)).map_err(|_| Failure::Invalid)
+}
+
+fn group_profile(name: &str) -> serde_json::Value {
+    json!({"displayName":name,"fullName":""})
+}
+
+impl State {
+    fn direct_invitation(&self, direct: &Scope) -> Result<DirectInvitation> {
+        let contact = direct.conversation;
+        let group = &self.session.roster;
+        let (&guest, link) = self
+            .peers
+            .links
+            .iter()
+            .find(|(_, l)| {
+                matches!(l.stage,
+                    Stage::Offering{direct:Some(binding),..} if binding.contact==contact
+                )
+            })
+            .ok_or(Failure::Stale)?;
+        let Stage::Offering {
+            direct: Some(binding),
+            link,
+            ..
+        } = &link.stage
+        else {
+            return Err(Failure::Stale);
+        };
+        if !group.pending_invitation(guest) || self.publication.is_none() {
+            return Err(Failure::Stale);
+        }
+        let host = group.local_id();
+        let host_role = group.member(host).ok_or(Failure::Invalid)?.role;
+        let role = group.member(guest).ok_or(Failure::Invalid)?.role;
+        Group::check_inviter(host_role, role, group.rules()).map_err(Error::Denied)?;
+        let profiles = &self.session.profiles;
+        let profile = group_profile(profiles.group().ok_or(Failure::Invalid)?.display_name());
+        let raw = serde_json::value::to_raw_value(&profile).map_err(|_| Failure::Invalid)?;
+        // Do not silently drop a custom policy or share a different profile.
+        if group.rules() != Rules::default()
+            || profiles.comparison != Some(profiles::Comparison::new(&raw)?)
+        {
+            return Err(Error::Unsupported.into());
+        }
+        let event = json!({
+            "v":"1-8","event":"x.grp.inv",
+            "msgId":encode_id(binding.message).map_err(Error::from)?,
+            "params":{"groupInvitation":{
+                "fromMember":{"memberId":encoded(host)?,"memberRole":wire::role_name(host_role)?},
+                "invitedMember":{"memberId":encoded(guest)?,"memberRole":wire::role_name(role)?},
+                "connRequest":link.as_str(),"groupProfile":profile,"groupSize":1
+            }}
+        });
+        let bytes = Zeroizing::new(serde_json::to_vec(&event).map_err(|_| Failure::Invalid)?);
+        if bytes.len() > MAX_BODY {
+            return Err(Failure::Full);
+        }
+        Ok(DirectInvitation {
+            guest,
+            binding: *binding,
+            profile: direct.profile,
+            environment: direct.environment,
+            bytes,
+        })
+    }
+}
+
+impl Thread {
+    /// Create a new named ordinary group with the 370 default policy. Save
+    /// the returned local id with the group scope for subsequent reopens.
+    pub fn create_owned_group(
+        path: &Path,
+        scope: Scope,
+        cipher: HistoryCipher,
+        name: &str,
+    ) -> Result<(Self, MemberId)> {
+        if !profiles::display_name_valid(name) || name.chars().count() > 50 {
+            return Err(Failure::Invalid);
+        }
+        let local = MemberId(fresh_id().map_err(Error::from)?.0);
+        let roster = Group::create(local, Rules::default());
+        let raw = Zeroizing::new(group_profile(name).to_string());
+        let thread = Self::create_for_profile_updates(
+            path,
+            scope,
+            cipher,
+            roster,
+            Some(raw.as_bytes()),
+            [],
+        )?;
+        Ok((thread, local))
+    }
+
+    fn check_contact(&self, direct: &Scope) -> Result<()> {
+        if self.scope.profile != direct.profile
+            || self.scope.environment != direct.environment
+            || self.scope.conversation == direct.conversation
+        {
+            return Err(Failure::Invalid);
+        }
+        Ok(())
+    }
+
+    /// The caller attests the named direct contact can receive x.grp.inv.
+    /// Reserve exactly one role and one dedicated managed invitation. The
+    /// new member is ineligible for all group activity pending confirmation.
+    pub fn issue_invitation(
+        &mut self,
+        direct: &Scope,
+        role: Role,
+        queue: LocalQueue,
+        known: &[KnownRouter<'_>],
+    ) -> Result<DirectInvitation> {
+        self.check_contact(direct)?;
+        queue.require_managed()?;
+        self.write(|s, _| {
+            if s.publication.is_none() {
+                return Err(Failure::ProfileDisabled);
+            }
+            let guest = MemberId(fresh_id().map_err(Error::from)?.0);
+            s.session
+                .roster
+                .invite_first(guest, role)
+                .map_err(Error::Denied)?;
+            let binding = Binding {
+                contact: direct.conversation,
+                message: fresh_id().map_err(Error::from)?,
+            };
+            s.offer_member(guest, queue, known, None, Some(binding))?;
+            s.direct_invitation(direct)
+        })
+    }
+
+    /// Recover the same event for the same direct contact. Never issue a
+    /// second connection or accept a different role on a retry.
+    pub fn pending_invitation(&mut self, direct: &Scope) -> Result<DirectInvitation> {
+        self.check_contact(direct)?;
+        self.read(|s, _| s.direct_invitation(direct))
+    }
+}

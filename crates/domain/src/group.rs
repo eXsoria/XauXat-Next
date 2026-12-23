@@ -60,6 +60,9 @@ impl Default for Rules {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Status {
+    /// Reserved by the direct invitation or waiting for the host's x.ok.
+    /// No posting, forwarding, management or queued text is authorized.
+    Invited,
     /// Introduced by the host. A proper forward can precede a direct connection.
     Announced,
     Connected,
@@ -187,6 +190,69 @@ impl Group {
         self.rules
     }
 
+    /// First contact invitation only. A reserved identity is deliberately
+    /// not an announced member, even if a transport connection is pending.
+    pub fn invite_first(&mut self, peer: MemberId, role: Role) -> Result<(), Denied> {
+        let host = self.author(Source::Local)?;
+        let actor = self.connected(host)?.role;
+        Self::require(actor, Role::Owner)?;
+        Self::check_inviter(actor, role, self.rules)?;
+        if self.members.len() != 1 || self.members.contains_key(&peer) {
+            return Err(Denied::AlreadyKnown);
+        }
+        self.members.insert(
+            peer,
+            Member {
+                role,
+                status: Status::Invited,
+                invited_by: Some(host),
+            },
+        );
+        Ok(())
+    }
+
+    /// Only after validating a direct invitation and obtaining consent.
+    /// Neither party is active on this device until the confirmation.
+    pub fn joining(
+        local: MemberId,
+        role: Role,
+        host: MemberId,
+        host_role: Role,
+        rules: Rules,
+    ) -> Result<Self, Denied> {
+        let mut group = Self::joined(local, role, host, host_role, rules)?;
+        for member in group.members.values_mut() {
+            member.status = Status::Invited;
+        }
+        Ok(group)
+    }
+
+    pub fn pending_invitation(&self, peer: MemberId) -> bool {
+        if self.deleted || self.members.len() != 2 || peer == self.local {
+            return false;
+        }
+        let (Some(me), Some(other)) = (self.member(self.local), self.member(peer)) else {
+            return false;
+        };
+        if other.status != Status::Invited {
+            return false;
+        }
+        match me.status {
+            Status::Connected => {
+                me.invited_by.is_none()
+                    && me.role == Role::Owner
+                    && other.invited_by == Some(self.local)
+                    && Self::check_inviter(me.role, other.role, self.rules).is_ok()
+            }
+            Status::Invited => {
+                me.invited_by == Some(peer)
+                    && other.invited_by.is_none()
+                    && Self::check_inviter(other.role, me.role, self.rules).is_ok()
+            }
+            _ => false,
+        }
+    }
+
     pub fn member(&self, id: MemberId) -> Option<Member> {
         self.members.get(&id).copied()
     }
@@ -234,12 +300,21 @@ impl Group {
             }
             rooted.extend(path);
         }
-        Some(Self {
+        let group = Self {
             local,
             members,
             rules,
             deleted,
-        })
+        };
+        if group.members.values().any(|m| m.status == Status::Invited)
+            && !group
+                .members
+                .keys()
+                .any(|peer| group.pending_invitation(*peer))
+        {
+            return None;
+        }
+        Some(group)
     }
 
     fn current(&self, id: MemberId) -> Result<Member, Denied> {
@@ -261,6 +336,12 @@ impl Group {
     /// Called only by the agent after binding this exact membership to a
     /// verified connection. Losing the network does not revoke membership.
     pub fn connected_peer(&mut self, id: MemberId) -> Result<(), Denied> {
+        if self.pending_invitation(id) {
+            for member in self.members.values_mut() {
+                member.status = Status::Connected;
+            }
+            return Ok(());
+        }
         self.author(Source::Local)?;
         self.current(id)?;
         if id == self.local {
@@ -307,7 +388,7 @@ impl Group {
         Ok(())
     }
 
-    fn check_inviter(actor: Role, assigned: Role, rules: Rules) -> Result<(), Denied> {
+    pub fn check_inviter(actor: Role, assigned: Role, rules: Rules) -> Result<(), Denied> {
         if rules.invite_role < Role::Member || assigned == Role::Unknown {
             return Err(Denied::UnknownRole);
         }
