@@ -159,6 +159,29 @@ struct PairedSnapshot: Sendable {
     }
 }
 
+extension PairedSnapshot {
+    /// Decode exactly one complete response. A concurrent change can make
+    /// a previous size hint stale. Never append data across two reads.
+    static func read(reusing photo: ContactPhoto? = nil,
+                     fetch: (inout Data) throws -> Int64) throws -> PairedSnapshot {
+        let limit = 16 * 1024 * 1024
+        var capacity = 64 * 1024
+        while true {
+            var bytes = Data(count: capacity)
+            defer { bytes.resetBytes(in: 0..<bytes.count) }
+            let size = try fetch(&bytes)
+            guard size > 0 else { throw PairedFailure.invalid }
+            guard size <= Int64(limit) else { throw PairedFailure.full }
+            if size <= Int64(capacity) {
+                return try PairedSnapshot(data: bytes.prefix(Int(size)), reusing: photo)
+            }
+            // Double at minimum, so even repeated concurrent writes cannot
+            // cause an unbounded retry loop. Leave headroom for new rows.
+            capacity = min(limit, max(2 * capacity, Int(size) + Int(size) / 4))
+        }
+    }
+}
+
 enum PairedFailure: Error, Equatable {
     case invalid, closed, full, unavailable, uncertain, exists, network, blocked, refused
 
@@ -275,17 +298,15 @@ final class PairedEngine: Sendable {
     }
 
     func perform(_ request: [String: String]) throws -> Int64 {
-        // Only snapshot has an output body.
+        // Snapshot reads have a dedicated output buffer below.
         var bytes = Data(count: 1)
         return try call(request, output: &bytes)
     }
 
     func snapshot(reusing photo: ContactPhoto? = nil) throws -> PairedSnapshot {
-        var bytes = Data(count: 8_388_608)
-        defer { bytes.resetBytes(in: 0..<bytes.count) }
-        let size = try call(["op": "snapshot"], output: &bytes)
-        guard size > 0, size <= Int64(bytes.count) else { throw PairedFailure.invalid }
-        let snapshot = try PairedSnapshot(data: bytes.prefix(Int(size)), reusing: photo)
+        let snapshot = try PairedSnapshot.read(reusing: photo) { bytes in
+            try call(["op": "snapshot_sized"], output: &bytes)
+        }
         try scope.finishCreation()
         return snapshot
     }
