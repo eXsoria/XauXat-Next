@@ -24,6 +24,12 @@ Escolher `XAUXAT_PUSH_ENVIRONMENT=development` para uma assinatura de desenvolvi
 
 O arquivo inclui o endereço em Base64 no `Info.plist`. Essa codificação é legível por quem recebe a aplicação. Os ficheiros temporários são criados fora do checkout e removidos no fim da preparação. Para voltar a preparar sem notificações, executar `unset XAUXAT_NTF_SERVER XAUXAT_PUSH_ENVIRONMENT`. Os arquivos sem assinatura, o simulador e a extensão de partilha ficam sem esta configuração.
 
+## Partilha a partir de outras aplicações
+
+Para disponibilizar a caixa de partilha no arquivo local, definir `XAUXAT_SHARE_APP_GROUP` com um App Group já autorizado para os dois identificadores. As assinaturas da app e da extensão Share têm de incluir esse grupo. O [preparador](../ci/prepare_ios_push.py) verifica a coincidência e mantém as permissões e o endereço das notificações apenas na aplicação principal.
+
+A opção é independente das notificações. Sem essa variável, o fluxo habitual de arquivo não requer App Group. A preparação não cria perfis, não regista grupos na Apple e não exporta a aplicação.
+
 ## Se os recursos já estiverem preparados
 
 1. Verificar os dois ficheiros de acesso revistos para esse commit e número de build conforme [o ensaio de conversa](Paired.md). Confirmar a disponibilidade das fontes, licença e termos. O número deve estar entre 1 e 9999.
