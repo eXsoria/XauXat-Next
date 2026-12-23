@@ -95,6 +95,8 @@ struct PairedSnapshot: Sendable {
     let revocationPending: Bool?
     let name: String
     let localAlias: String?
+    let profilePrivate: Bool
+    let nameConfirmationRequired: Bool
     let photo: ContactPhoto?
     let link: String
     private(set) var rows: [XauHistory.Message]
@@ -130,6 +132,14 @@ struct PairedSnapshot: Sendable {
 
     var acceptsFlush: Bool {
         phase == .active || (phase == .joining && confirmationPending != false)
+    }
+
+    var acceptsAccountProfile: Bool {
+        !profilePrivate && !contactDeleted && (phase == .active || phase == .joining)
+    }
+
+    var readyForProfileUpdate: Bool {
+        acceptsAccountProfile && phase == .active && confirmationPending == false
     }
 
     var joiningTitle: String {
@@ -168,6 +178,8 @@ struct PairedSnapshot: Sendable {
         let timed_messages: ConversationTimed.Policy?
         let name: String
         let local_alias: String?
+        let profile_private: Bool?
+        let name_confirmation_required: Bool?
         let name_changes: [ContactNameChange.Wire]?
         let image: ContactPhoto.Field?
         let link: String
@@ -185,6 +197,12 @@ struct PairedSnapshot: Sendable {
         }
         chatDeleted = raw.chat_deleted == true
         contactDeleted = raw.contact_deleted == true
+        profilePrivate = raw.profile_private == true
+        nameConfirmationRequired = raw.name_confirmation_required == true
+        guard !profilePrivate || raw.phase == .joining || raw.phase == .active,
+              !nameConfirmationRequired || (raw.phase == .active && !profilePrivate) else {
+            throw PairedFailure.invalid
+        }
         nameChanges = try ContactNameChange.decode(raw.name_changes, current: raw.name,
                                                    phase: raw.phase, rows: raw.rows.count)
         // A rename can be the entire clearable history. It cannot restore
@@ -352,11 +370,13 @@ struct PairedLane: Sendable {
 /// Every operation owns distinct input and output buffers.
 final class PairedEngine: Sendable {
     let existing: Bool
+    let identity: DirectIdentity
     private let handle: Int64
     private let scope: HistoryScope
     private let directory: URL
 
     init(identity: DirectIdentity, access: PairedAccess) throws {
+        self.identity = identity
         let scope = HistoryScope(environment: identity.environment, profile: identity.profile,
                                  conversation: identity.conversation, paired: true)
         let current = try scope.directory().appendingPathComponent("current")

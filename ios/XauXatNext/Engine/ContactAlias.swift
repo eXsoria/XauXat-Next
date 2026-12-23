@@ -142,23 +142,25 @@ enum ContactAlias {
         }
     }
 
-    // A queued local write must not start after the authorizing view was
-    // revoked. DispatchQueue blocks do not inherit Task cancellation.
-    final class Permit: @unchecked Sendable {
-        private let lock = NSLock()
-        private var revoked = false
+    typealias Permit = ProfilePermit
+}
 
-        func revoke() {
-            lock.lock()
-            defer { lock.unlock() }
-            revoked = true
-        }
+// A queued local write must not start after its view or unlocked account
+// was revoked. DispatchQueue blocks do not inherit Task cancellation.
+final class ProfilePermit: @unchecked Sendable {
+    private let lock = NSLock()
+    private var revoked = false
 
-        func check() throws {
-            lock.lock()
-            defer { lock.unlock() }
-            if revoked { throw CancellationError() }
-        }
+    func revoke() {
+        lock.lock()
+        defer { lock.unlock() }
+        revoked = true
+    }
+
+    func check() throws {
+        lock.lock()
+        defer { lock.unlock() }
+        if revoked { throw CancellationError() }
     }
 }
 

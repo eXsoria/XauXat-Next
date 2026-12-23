@@ -101,7 +101,7 @@ struct XauNewChat: View {
                                 Text("Adicionar contacto").font(.title2.bold())
                                 Text(verbatim: ProfilePublication.disclosure(for: pairing, accepting: false))
                                     .privacySensitive()
-                                XauXatPrimaryButton(label: "Adicionar contacto", enabled: available) {
+                                XauXatPrimaryButton(label: "Adicionar contacto", enabled: available && ProfileName.valid(name)) {
                                     Task { @MainActor in
                                         guard scene == .active, available, chat.snapshot == nil else { return }
                                         guard let link = checked(candidate) else { self.candidate = nil; return }
@@ -266,7 +266,7 @@ struct XauNewChat: View {
             Text(verbatim: thread.name).font(.title2.bold())
             Text(verbatim: ProfilePublication.disclosure(for: pairing, accepting: true))
                 .privacySensitive()
-            XauXatPrimaryButton(label: "Aceitar contacto", enabled: available) {
+            XauXatPrimaryButton(label: "Aceitar contacto", enabled: available && ProfileName.valid(name)) {
                 Task {
                     guard scene == .active, available else { return }
                     chat.name = name
