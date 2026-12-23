@@ -115,6 +115,8 @@ struct PairedSnapshot: Sendable {
             let editable_until: UInt64?
             let previous: [String]?
             let previous_truncated: Bool?
+            let quote: ConversationQuote.Reference?
+            let created_at: UInt64?
         }
         let phase: Phase
         let confirmation_pending: Bool?
@@ -139,7 +141,7 @@ struct PairedSnapshot: Sendable {
         name = raw.name
         self.photo = raw.phase == .active ? ContactPhoto(raw.image, reusing: photo) : nil
         link = raw.link
-        var ids = Set<XauHistory.Message.RowID>()
+        var earlier: [XauHistory.Message.RowID: XauHistory.Message] = [:]
         rows = try raw.rows.map { row -> XauHistory.Message in
             guard row.id.count == 16, let state = XauHistory.State(rawValue: row.state) else {
                 throw PairedFailure.invalid
@@ -148,15 +150,18 @@ struct PairedSnapshot: Sendable {
                 id: row.id, text: row.text, state: state,
                 edited: row.edited ?? false, editPending: row.edit_pending ?? false,
                 editableUntil: row.editable_until.map { Date(timeIntervalSince1970: TimeInterval($0)) },
-                previous: row.previous ?? [], previousTruncated: row.previous_truncated ?? false
+                previous: row.previous ?? [], previousTruncated: row.previous_truncated ?? false,
+                quote: row.quote.map { ConversationQuote($0, earlier: earlier) },
+                createdAt: XauHistory.Message.creationTime(row.created_at)
             )
-            guard ids.insert(message.rowID).inserted,
+            guard earlier[message.rowID] == nil,
                   state != .received || message.editableUntil == nil,
                   !message.editPending || (message.edited && message.acceptedOriginal),
                   message.edited || (message.previous.isEmpty && !message.previousTruncated),
                   message.previous.allSatisfy({ !$0.isEmpty && $0.utf8.count <= 16_384 }) else {
                 throw PairedFailure.invalid
             }
+            earlier[message.rowID] = message
             return message
         }
     }

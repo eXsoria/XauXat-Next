@@ -8,11 +8,12 @@ private struct EditorSample: View {
     @FocusState private var focused: Bool
     @State var draft: String
     var original: String?
+    var reply: String?
 
     var body: some View {
         XauConversationComposer(draft: $draft, focus: $focused, canSend: !draft.isEmpty,
                                 submit: { XCTFail("Unexpected submit") },
-                                unavailable: { XCTFail("Unexpected menu action") }, original: original)
+                                unavailable: { XCTFail("Unexpected menu action") }, original: original, reply: reply)
     }
 }
 
@@ -40,6 +41,26 @@ private struct ComposerSample: View {
 
 final class ConversationComposerTests: XCTestCase {
     private let paragraphs = String(repeating: "Olá 👋\nLinha seguinte\n\n", count: 15)
+
+    @MainActor
+    func testReplyContextAndQuoteFitACompactConversation() async {
+        if #available(iOS 16, *) {
+            let size = CGSize(width: 320, height: 330)
+            let message = XauHistory.Message(id: Data(repeating: 3, count: 16),
+                                             text: paragraphs, state: .delivered)
+            let reference = ConversationQuote.Reference(id: message.id.base64EncodedString(),
+                                                        outgoing: true, version: 0)
+            let quote = ConversationQuote(reference, earlier: [message.rowID: message])
+            let sample = VStack(spacing: 0) {
+                XauQuotedText(quote: quote, open: { _ in XCTFail("Unexpected jump") })
+                EditorSample(draft: "Rascunho", reply: message.displayText)
+            }
+            let fit = UIHostingController(rootView: sample).sizeThatFits(in: size)
+            XCTAssertGreaterThan(fit.height, 130)
+            XCTAssertLessThanOrEqual(fit.height, size.height + 1)
+            XCTAssertLessThanOrEqual(fit.width, size.width + 1)
+        }
+    }
 
     @MainActor
     func testEditingShowsContextWithAnEmptyOrLongReplacement() async {

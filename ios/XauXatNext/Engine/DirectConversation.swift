@@ -14,7 +14,7 @@ protocol DirectHistory: AnyObject {
 extension XauHistory: DirectHistory {}
 
 extension XauHistory.Message {
-    struct RowID: Hashable {
+    struct RowID: Hashable, Sendable {
         let outgoing: Bool
         let bytes: Data
     }

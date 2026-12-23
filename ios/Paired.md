@@ -47,6 +47,14 @@ O lápis identifica uma mensagem editada. **Informação → Histórico** mostra
 
 Para verificar P04 e P05 (#19), deixar um rascunho, editar uma mensagem anterior e cancelar. Confirmar que o rascunho se manteve. Repetir sem rede, confirmar, trancar e reabrir. Voltar a ligar e verificar no outro iPhone a mesma linha atualizada, sem duplicação. Editar no sentido inverso e consultar o histórico nos dois aparelhos. Repetir na pesquisa e com uma mensagem recebida, que não deve oferecer **Editar**. Os [testes do compositor](HistoryTests/ConversationEditTests.swift) cobrem permissões, validade, reenvio após falha local e versões incompletas.
 
+## Responder com citação
+
+Manter premida uma mensagem de texto e escolher **Responder**. Também se pode deslizar uma mensagem recebida para a direita ou uma enviada para a esquerda. O texto já escrito fica no compositor. A cruz remove a citação e mantém o rascunho. A seleção desaparece ao trancar a app e ao iniciar uma edição. Se o original mudar enquanto se escreve, voltar a selecioná-lo para confirmar o novo conteúdo.
+
+O Next permite responder a mensagens recebidas e a mensagens próprias já aceites pelo servidor, sem edição pendente. Não oferece esta ação em envelopes protegidos por código. No histórico, a citação usa o texto local confirmado pelo motor para aquela versão. Se faltar o original ou a versão, aparece **Mensagem indisponível**. Tocar numa citação verificada abre a mensagem no contexto da conversa, mesmo que esteja numa página anterior. A hora só aparece nos balões e na ficha de informação quando existe uma data local.
+
+Para validar P04 e P05 (#19), escrever um rascunho e experimentar os dois gestos e o cancelamento. Verificar que deslizar na vertical continua a percorrer as mensagens. Enviar uma resposta em cada sentido, editar um original e confirmar que a citação preserva a versão anterior. Abrir a resposta pela pesquisa e tocar na citação. Confirmar o regresso à mensagem original. Trancar e reabrir com uma resposta por enviar e conferir que o rascunho não contém o texto citado. Os [testes da resposta](HistoryTests/ConversationReplyTests.swift) cobrem a direção do gesto, o comando, a versão, os limites da navegação e os estados do compositor.
+
 ## Vários contactos
 
 1. Com uma conversa ativa, ler um segundo convite privado. Verificar os dois contactos em Conversas e Contactos. A pesquisa por nome deve abrir a conversa escolhida.
