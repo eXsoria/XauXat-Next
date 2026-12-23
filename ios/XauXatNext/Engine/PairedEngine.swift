@@ -83,7 +83,7 @@ struct PairedAccess: Sendable {
 
     /// Only the unlocked local profile can bind multiple contact slots.
     /// Keep the exact bundle bytes for preset recognition, consent and audit.
-    func sessionConfig(owner: UUID) throws -> Data {
+    func sessionConfig(owner: UUID, groupCatalogue: Bool = false) throws -> Data {
         let id = withUnsafeBytes(of: owner.uuid) { Data($0) }
         guard id.contains(where: { $0 != 0 }),
               let start = config.firstIndex(where: { ![9, 10, 13, 32].contains($0) }),
@@ -91,6 +91,7 @@ struct PairedAccess: Sendable {
         // Insert into the already validated UTF-8 object. No round trip that
         // could alter operator strings or collapse duplicate router fields.
         var result = Data("{\"local_owner\":\"\(id.base64EncodedString())\",".utf8)
+        if groupCatalogue { result.append(contentsOf: "\"group_root\":true,".utf8) }
         result.append(contentsOf: config[config.index(after: start)...])
         guard result.count <= 65_536 else { throw PairedFailure.invalid }
         return result
@@ -401,8 +402,8 @@ final class PairedEngine: Sendable {
     private let scope: HistoryScope
     private let directory: URL
 
-    init(identity: DirectIdentity, owner: UUID, access: PairedAccess) throws {
-        var config = try access.sessionConfig(owner: owner)
+    init(identity: DirectIdentity, owner: UUID, access: PairedAccess, groupCatalogue: Bool = false) throws {
+        var config = try access.sessionConfig(owner: owner, groupCatalogue: groupCatalogue)
         defer { config.resetBytes(in: 0..<config.count) }
         self.identity = identity
         let scope = HistoryScope(environment: identity.environment, profile: identity.profile,
@@ -463,6 +464,10 @@ final class PairedEngine: Sendable {
     }
 
     private func call(_ request: [String: String], output: inout Data) throws -> Int64 {
+        try invoke(request, output: &output)
+    }
+
+    private func invoke<Request: Encodable>(_ request: Request, output: inout Data) throws -> Int64 {
         var input = try JSONEncoder().encode(request)
         defer { input.resetBytes(in: 0..<input.count) }
         let result = input.withUnsafeBytes { (src: UnsafeRawBufferPointer) in
@@ -473,6 +478,24 @@ final class PairedEngine: Sendable {
         }
         guard result >= 0 else { throw PairedFailure(result) }
         try protectCurrent()
+        return result
+    }
+
+    func groupRead<Value: Decodable>(_ request: GroupCommand, as: Value.Type) throws -> Value {
+        let value = try GroupResponse.read(Value.self) { bytes in
+            try invoke(request, output: &bytes)
+        }
+        if request.op == "group_list" { try scope.finishCreation() }
+        return value
+    }
+
+    @discardableResult
+    func groupWrite(_ request: GroupCommand, with contact: PairedEngine? = nil) throws -> Int64 {
+        var operation = request
+        operation.contact = contact?.handle
+        var bytes = Data(count: 1)
+        let result = try invoke(operation, output: &bytes)
+        try contact?.protectCurrent()
         return result
     }
 

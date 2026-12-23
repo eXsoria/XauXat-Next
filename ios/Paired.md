@@ -1,5 +1,13 @@
 # XauXat 2.0 para duas pessoas
 
+## Conversas de grupo
+
+Em **Grupos**, tocar em **+**, escrever o nome, criar e escolher um contacto. Também se pode abrir **Nova conversa → Criar grupo**. Se a lista de contactos estiver vazia, é possível concluir e adicionar um membro mais tarde. A lista só mostra conversas diretas ativas da conta em uso, fora do arquivo, sem bloqueio e com perfil identificado.
+
+No outro Next, abrir **Grupos** e tocar no pedido para aceitar ou recusar. Os pedidos vêm da conversa direta. O grupo passa a ter uma ligação própria através do Tor e recebe em primeiro plano. Quando a ligação estiver estabelecida, enviar um texto de cada lado e voltar a abrir a aplicação. O nome é partilhado no grupo ao escrever. A indicação de envio refere-se à aceitação pelo servidor.
+
+Esta primeira versão suporta o proprietário e um membro. Se a app for interrompida durante a preparação do convite, **Retomar convite** exige selecionar o mesmo contacto. A decisão de entrada e o catálogo de grupos são persistentes. O ecrã limpa o histórico em memória quando se fecha a conversa ou se bloqueia a conta. Não há migração de grupos da 0.0.1. A imagem do grupo, o modo incógnito, as ligações partilháveis, os anexos e a gestão de membros continuam pendentes.
+
 ## Conta das sessões
 
 Cada conversa continua a ter os seus próprios identificadores, diretório e chave. Ao abrir uma sessão direta, o iOS acrescenta os 16 bytes do UUID da conta local desbloqueada à configuração em memória. Este campo permite ao motor comparar a conta de duas sessões abertas sem associar as conversas na rede. A lista de operadores da build conserva os bytes usados para o consentimento. O ficheiro de distribuição não pode definir a conta nem o tipo de sessão e reserva 64 bytes para os campos locais dentro do limite da ABI.
