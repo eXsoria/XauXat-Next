@@ -1,6 +1,9 @@
 //! Single-writer checkpoint for one verified group membership. The transport
 //! authenticates and orders every input. Only a successful receive permits ACK.
+mod changes;
 mod format;
+mod outbox;
+mod peers;
 mod storage;
 
 use super::{
@@ -12,6 +15,12 @@ use crate::{
     compressed::Body,
     delivery::{self, Ledger, MessageId},
 };
+pub use changes::{Deletion, Effect};
+use changes::{Record, Request};
+use outbox::Outbox;
+pub use outbox::{Delivery, Dispatch, HandoffResult};
+use peers::Peers;
+pub use peers::{MemberPacket, MemberPhase, PacketResult};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 use storage::Scratch;
@@ -20,7 +29,11 @@ use xauxat_domain::{group::MAX_MEMBERS, invitation::KnownRouter};
 use zeroize::Zeroizing;
 
 // The roster and replay markers have independent room even at a full ledger.
-pub(crate) const STATE_BYTES: usize = 1024 * 1024;
+const VERSION_BYTES: usize = 256 * 1024;
+const MAX_VERSIONS: usize = 16;
+// Separate budgets for local visible text, immutable outgoing bodies and
+// their delivery metadata. No traffic in one direction evicts the other.
+pub(crate) const STATE_BYTES: usize = 8 * 1024 * 1024 + VERSION_BYTES + 64 * 1024;
 const MAX_ACTIONS: usize = 8;
 type Secret = Zeroizing<Vec<u8>>;
 
@@ -34,6 +47,11 @@ pub enum Failure {
     Full,
     Busy,
     Stale,
+    NoRecipients,
+    RequiresSession,
+    RequiresRecovery,
+    RejectedPacket,
+    MissingBrokerTime,
     Event(Error),
 }
 type Result<T> = std::result::Result<T, Failure>;
@@ -56,16 +74,24 @@ impl From<delivery::Error> for Failure {
     }
 }
 
-/// Both outcomes are durable. A refusal consumes only the replay key.
+/// Every outcome is durable. A refusal consumes only the replay key.
 pub enum Committed {
     Accepted(Received),
     Refused(Denied),
+    History(Effect),
 }
 
 pub struct Row {
     pub author: MemberId,
     pub id: MessageId,
     pub text: String,
+    pub broker_ms: Option<u64>,
+    /// Local clock at composition. Never substitute this for broker time.
+    pub created_ms: Option<u64>,
+    pub edited: bool,
+    pub previous: Vec<String>,
+    pub previous_truncated: bool,
+    pub deletion: Option<Deletion>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -73,16 +99,27 @@ pub enum Action {
     Edit,
     PrivateInvitation,
     RemoveMessages,
+    Delete,
 }
 
-/// An authenticated request retained for a separate decision. For example,
-/// only the history layer can determine the edit window. Never send these
-/// cleartext bytes to a relay or treat them as authority to erase messages.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Decision {
+    Manual,
+    ManualBeforeOriginal,
+    WaitingForOriginal,
+}
+
+/// An authenticated request retained for a separate decision. Never send
+/// these cleartext bytes to a relay. Apply by its committed key, not by body.
 pub struct Deferred {
     pub author: MemberId,
     pub event: MessageId,
     pub action: Action,
     pub body: Secret,
+    request: Request,
+    broker_ms: Option<u64>,
+    full_delete: bool,
+    decision: Decision,
 }
 
 impl Deferred {
@@ -91,17 +128,33 @@ impl Deferred {
         let env = wire::envelope(&json).map_err(|_| Failure::Invalid)?;
         let event =
             decode_id(env.id.as_deref().ok_or(Failure::Invalid)?).map_err(|_| Failure::Invalid)?;
-        let action = match env.event.as_str() {
-            "x.msg.update" if matches!(TextEvent::from_json(&json), Ok(TextEvent::Edit { .. })) => {
-                Action::Edit
+        let (action, request) = match env.event.as_str() {
+            "x.msg.update" => {
+                let Ok(TextEvent::Edit { replacement, .. }) = wire::text(&env, &json) else {
+                    return Err(Failure::Invalid);
+                };
+                (
+                    Action::Edit,
+                    Request::Edit(replacement.id(), Zeroizing::new(replacement.text)),
+                )
+            }
+            "x.msg.del" => {
+                let (id, member) = wire::deletion(&env).map_err(|_| Failure::Invalid)?;
+                if member.unwrap_or(author) == author && id == event {
+                    return Err(Failure::Invalid);
+                }
+                (Action::Delete, Request::Delete(id, member))
             }
             // The session already validated the invitation with the operator
             // directory. The contact handler must check it again on use.
             "x.grp.direct.inv" if wire::private_link(&env).is_ok_and(|s| !s.is_empty()) => {
-                Action::PrivateInvitation
+                (Action::PrivateInvitation, Request::Invitation)
             }
-            "x.grp.mem.del" if matches!(wire::change(&env), Ok((Change::Remove(_), true))) => {
-                Action::RemoveMessages
+            "x.grp.mem.del" => {
+                let Ok((Change::Remove(member), true)) = wire::change(&env) else {
+                    return Err(Failure::Invalid);
+                };
+                (Action::RemoveMessages, Request::Member(member))
             }
             _ => return Err(Failure::Invalid),
         };
@@ -110,6 +163,10 @@ impl Deferred {
             event,
             action,
             body: Zeroizing::new(body.to_vec()),
+            request,
+            broker_ms: None,
+            full_delete: false,
+            decision: Decision::Manual,
         })
     }
 }
@@ -158,7 +215,9 @@ impl PendingRole {
 
 struct State {
     session: Session,
-    incoming: Vec<(MemberId, MessageId)>,
+    rows: Vec<Record>,
+    outbox: Outbox,
+    peers: Peers,
     terminal: BTreeSet<[u8; 32]>,
     deferred: Vec<Deferred>,
     pending_role: Option<PendingRole>,
@@ -168,7 +227,9 @@ impl State {
     fn new(roster: Group) -> Self {
         Self {
             session: Session::new(roster),
-            incoming: Vec::new(),
+            rows: Vec::new(),
+            outbox: Outbox::default(),
+            peers: Peers::default(),
             terminal: BTreeSet::new(),
             deferred: Vec::new(),
             pending_role: None,
@@ -181,14 +242,16 @@ impl State {
         source: Source,
         bytes: &[u8],
         directory: &[KnownRouter<'_>],
+        broker_ms: Option<u64>,
     ) -> Result<Committed> {
         if bytes.len() > MAX_BODY {
             return Err(Failure::Invalid);
         }
         let count = self.session.seen.len();
-        let received = match self.session.receive_authenticated(source, bytes, directory) {
+        let mut received = match self.session.receive_authenticated(source, bytes, directory) {
             Ok(event) => event,
             Err(Error::Denied(reason)) if self.session.seen.len() > count => {
+                self.discard_unreachable();
                 return Ok(Committed::Refused(reason));
             }
             Err(Error::Denied(Denied::Inactive | Denied::UnexpectedForwarder))
@@ -198,31 +261,53 @@ impl State {
             }
             Err(error) => return Err(error.into()),
         };
-        match &received {
+        let mut history_effect = None;
+        match &mut received {
             Received::Post { item, text } => {
                 let (author, id) = item.key();
                 if !ledger.receive_text(row_key(author, id), text)? {
                     return Err(Failure::Invalid);
                 }
-                self.incoming.push((author, id));
+                self.rows.push(Record::new(author, id, broker_ms));
+                if self.apply_waiting(ledger, (author, id))? {
+                    if self.rows.last().is_some_and(|row| row.deletion.is_some()) {
+                        received = Received::Hidden(item.clone());
+                    } else {
+                        *text = changes::body(ledger, (author, id))?.to_string();
+                    }
+                }
             }
             Received::PrivateInvitation { .. }
             | Received::Edit { .. }
+            | Received::Delete { .. }
             | Received::Removed {
                 requested_messages: true,
                 ..
             } => {
-                if self.deferred.len() >= MAX_ACTIONS {
-                    return Err(Failure::Full);
-                }
                 let author = match source {
                     Source::Peer(id) | Source::Forwarded { author: id, .. } => id,
                     Source::Local => return Err(Failure::Invalid),
                 };
-                self.deferred.push(Deferred::parse(author, bytes)?);
+                let mut action = Deferred::parse(author, bytes)?;
+                if matches!(action.request, Request::Delete(_, None)) && broker_ms.is_none() {
+                    return Err(Failure::MissingBrokerTime);
+                }
+                action.broker_ms = broker_ms;
+                action.full_delete =
+                    matches!(action.action, Action::Delete | Action::RemoveMessages)
+                        && self.session.roster.full_delete(author);
+                if action.action == Action::PrivateInvitation {
+                    self.queue(action)?;
+                } else {
+                    let result = self.process(ledger, action, broker_ms.is_some())?;
+                    if !matches!(received, Received::Removed { .. }) {
+                        history_effect = Some(result);
+                    }
+                }
             }
             _ => {}
         }
+        self.discard_unreachable();
         if matches!(
             self.session.roster.author(source),
             Err(Denied::Inactive | Denied::UnexpectedForwarder)
@@ -237,7 +322,12 @@ impl State {
         }) {
             self.pending_role = None;
         }
-        Ok(Committed::Accepted(received))
+        let changed = match &received {
+            Received::Change(Change::SetRole { id, .. }) => Some(*id),
+            _ => None,
+        };
+        self.outbox.reconcile(&self.session.roster, changed);
+        Ok(history_effect.map_or(Committed::Accepted(received), Committed::History))
     }
 }
 
@@ -246,34 +336,42 @@ impl Thread {
         self.read(|s, _| Ok(s.session.roster))
     }
 
-    pub fn history(&mut self) -> Result<Vec<Row>> {
-        self.read(|s, ledger| {
-            Ok(s.incoming
-                .into_iter()
-                .zip(ledger.history()?)
-                .map(|((author, id), row)| Row {
-                    author,
-                    id,
-                    text: row.text.to_string(),
-                })
-                .collect())
+    /// The caller must have verified this peer's connection in this group.
+    pub fn connected_peer(&mut self, peer: MemberId) -> Result<()> {
+        self.write(|s, _| {
+            s.peers.unbound(peer)?;
+            Ok(s.session.connected_peer(peer)?)
         })
     }
 
-    /// The caller must have verified this peer's connection in this group.
-    pub fn connected_peer(&mut self, peer: MemberId) -> Result<()> {
-        self.write(|s, _| Ok(s.session.connected_peer(peer)?))
-    }
-
     /// The body and original sender must both have been authenticated by the
-    /// caller. No delivery acknowledgement on any Err, including storage errors.
+    /// caller. Without verified broker time edits and moderation wait for
+    /// apply_deferred. An ordinary delete requires receive_authenticated_at.
     pub fn receive_authenticated(
         &mut self,
         source: Source,
         bytes: &[u8],
         directory: &[KnownRouter<'_>],
     ) -> Result<Committed> {
-        self.write(|s, ledger| s.receive(ledger, source, bytes, directory))
+        self.write(|s, ledger| {
+            s.peers.check_route(source)?;
+            s.receive(ledger, source, bytes, directory, None)
+        })
+    }
+
+    /// Use the original verified broker timestamp in milliseconds since Unix
+    /// epoch. For a forward, never substitute the intermediary's delivery time.
+    pub fn receive_authenticated_at(
+        &mut self,
+        source: Source,
+        bytes: &[u8],
+        directory: &[KnownRouter<'_>],
+        broker_ms: u64,
+    ) -> Result<Committed> {
+        self.write(|s, ledger| {
+            s.peers.check_route(source)?;
+            s.receive(ledger, source, bytes, directory, Some(broker_ms))
+        })
     }
 
     /// Persist one intent and its original inner event. The previous role
@@ -289,6 +387,7 @@ impl Thread {
                 .check_local_role(id, role)
                 .map_err(Error::Denied)?;
             let bytes = wire::role_change(id, role)?;
+            s.outbox.check_role_capacity(&s.session.roster, &bytes)?;
             s.pending_role = Some(PendingRole {
                 body: bytes.clone(),
                 target: id,
@@ -305,21 +404,34 @@ impl Thread {
         self.read(|s, _| Ok(s.pending_role.map(|p| p.body)))
     }
 
-    /// Only after every required queue has durably staged this exact body.
-    /// Recheck authority before committing the role and clearing the intent
-    /// in one replacement. No queue may publish an unstaged grant.
+    /// Release only the uncommitted intent. In particular, membership or
+    /// queue growth after set_role can leave too little room to stage it.
+    /// Never change a committed grant or cancel a replacement intent.
+    pub fn cancel_role(&mut self, original: &[u8]) -> Result<()> {
+        self.write(|s, _| {
+            if !matches!(&s.pending_role, Some(p) if p.body.as_slice() == original) {
+                return Err(Failure::Stale);
+            }
+            s.pending_role = None;
+            Ok(())
+        })
+    }
+
+    /// Recheck authority and stage the same event for all current recipients
+    /// in the replacement that commits the grant. Only next_for may dispatch.
     pub fn role_staged(&mut self, original: &[u8]) -> Result<()> {
         self.write(|s, _| {
             let pending = s
                 .pending_role
-                .as_ref()
+                .take()
                 .filter(|p| p.body.as_slice() == original && p.current(&s.session.roster))
                 .ok_or(Failure::Stale)?;
             s.session.local_change(Change::SetRole {
                 id: pending.target,
                 role: pending.assigned,
             })?;
-            s.pending_role = None;
+            s.outbox.reconcile(&s.session.roster, Some(pending.target));
+            s.outbox.stage_role(&s.session.roster, pending)?;
             Ok(())
         })
     }

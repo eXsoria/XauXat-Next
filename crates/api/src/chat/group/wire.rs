@@ -68,13 +68,30 @@ pub(super) fn role_change(id: MemberId, role: Role) -> Result<Zeroizing<Vec<u8>>
 struct Preferences {
     members_can_send: Option<bool>,
     direct_messages: Option<Box<RawValue>>,
+    full_delete: Option<Box<RawValue>>,
     shared_vault: Option<bool>,
 }
 
 #[derive(Deserialize)]
-struct Direct {
+struct Feature {
     enable: String,
     role: Option<String>,
+}
+
+fn feature(raw: Option<&RawValue>, default: Role) -> Result<Option<Role>, Error> {
+    let Some(raw) = raw else { return Ok(None) };
+    let feature: Feature = read(raw)?;
+    let threshold = feature
+        .role
+        .as_deref()
+        .map(role)
+        .transpose()?
+        .unwrap_or(default);
+    match feature.enable.as_str() {
+        "off" => Ok(None),
+        "on" => Ok(Some(threshold)),
+        _ => Err(Error::Invalid),
+    }
 }
 
 fn permissions(raw: &RawValue) -> Result<Permissions, Error> {
@@ -82,26 +99,10 @@ fn permissions(raw: &RawValue) -> Result<Permissions, Error> {
     if p.shared_vault == Some(true) {
         return Err(Error::Unsupported);
     }
-    let direct_messages = match p.direct_messages {
-        None => None,
-        Some(raw) => {
-            let d: Direct = read(&raw)?;
-            let threshold = d
-                .role
-                .as_deref()
-                .map(role)
-                .transpose()?
-                .unwrap_or(Role::Author);
-            match d.enable.as_str() {
-                "off" => None,
-                "on" => Some(threshold),
-                _ => return Err(Error::Invalid),
-            }
-        }
-    };
     Ok(Permissions {
         members_can_send: p.members_can_send.unwrap_or(true),
-        direct_messages,
+        direct_messages: feature(p.direct_messages.as_deref(), Role::Author)?,
+        full_delete: feature(p.full_delete.as_deref(), Role::Observer)?,
     })
 }
 
@@ -250,13 +251,61 @@ pub(super) fn change(env: &Packet) -> Result<(Change, bool), Error> {
     Ok((change, false))
 }
 
-/// This first group reader deliberately excludes quotes, asGroup, files
-/// and support scopes. Never treat a scoped event as ordinary group text.
-pub(super) fn plain(env: &Packet) -> Result<(), Error> {
-    if env.event == "x.msg.new" {
-        read::<super::super::Params<Box<RawValue>>>(&env.params)?;
+/// The 370 writer omits asGroup for normal posts and may explicitly set
+/// it to false in edits. Keep the direct parser strict and preserve the
+/// raw content object so duplicate or positional fields still fail.
+pub(super) fn text(env: &Packet, json: &[u8]) -> Result<super::TextEvent, Error> {
+    use super::super::{EditParams, Envelope, Params, TextEvent};
+    match env.event.as_str() {
+        "x.msg.new" => {
+            read::<Params<Box<RawValue>>>(&env.params)?;
+            Ok(TextEvent::from_json(json)?)
+        }
+        "x.msg.update" => {
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields, rename_all = "camelCase")]
+            struct Update {
+                msg_id: String,
+                content: Box<RawValue>,
+                #[serde(default)]
+                as_group: bool,
+            }
+            let update: Update = read(&env.params)?;
+            if update.as_group {
+                return Err(Error::Unsupported);
+            }
+            let plain = Envelope {
+                v: env.v.clone(),
+                id: env.id.clone().ok_or(Error::Invalid)?,
+                event: env.event.clone(),
+                params: EditParams {
+                    target: update.msg_id,
+                    content: update.content,
+                },
+            };
+            let bytes = Zeroizing::new(serde_json::to_vec(&plain).map_err(|_| Error::Invalid)?);
+            Ok(TextEvent::from_json(&bytes)?)
+        }
+        _ => Err(Error::Unsupported),
     }
-    Ok(())
+}
+
+pub(super) fn deletion(env: &Packet) -> Result<(MessageId, Option<MemberId>), Error> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields, rename_all = "camelCase")]
+    struct Delete {
+        msg_id: String,
+        member_id: Option<String>,
+        #[serde(default)]
+        only_history: bool,
+    }
+    let request: Delete = read(&env.params)?;
+    if request.only_history {
+        return Err(Error::Unsupported);
+    }
+    let target = super::decode_id(&request.msg_id)?;
+    let member = request.member_id.as_deref().map(member_id).transpose()?;
+    Ok((target, member))
 }
 
 pub(super) fn private_link(env: &Packet) -> Result<Zeroizing<String>, Error> {

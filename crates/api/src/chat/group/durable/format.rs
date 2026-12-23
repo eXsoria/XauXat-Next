@@ -1,4 +1,6 @@
 //! Versioned local format, decoded only after file authentication.
+mod outgoing;
+mod sessions;
 use super::*;
 use crate::chat::encode_id;
 use std::collections::BTreeMap;
@@ -6,7 +8,10 @@ use xauxat_domain::group::{Member, Permissions, Rules, Status};
 
 // Experimental XGR1 already applied pending grants and did not store their
 // previous role. That authority cannot be reconstructed safely.
-const MAGIC: &[u8] = b"XGR2";
+const LEGACY: &[u8] = b"XGR2";
+const VERSION3: &[u8] = b"XGR3";
+const VERSION4: &[u8] = b"XGR4";
+const MAGIC: &[u8] = b"XGR5";
 const NO_DIRECT: u8 = 255;
 const ROLE_BYTES: usize = 512;
 
@@ -71,7 +76,15 @@ impl<'a> Reader<'a> {
         self.0.split_off(..len).ok_or(Failure::Invalid)
     }
 
-    fn roster(&mut self, local: MemberId) -> Result<Group> {
+    fn time(&mut self) -> Result<Option<u64>> {
+        if self.flag()? {
+            Ok(Some(u64::from_be_bytes(self.take()?)))
+        } else {
+            Ok(None)
+        }
+    }
+
+    fn roster(&mut self, local: MemberId, legacy: bool) -> Result<Group> {
         if MemberId(self.take()?) != local {
             return Err(Failure::Invalid);
         }
@@ -81,10 +94,19 @@ impl<'a> Reader<'a> {
             NO_DIRECT => None,
             code => Some(read_role(code)?),
         };
+        let full_delete = if legacy {
+            None
+        } else {
+            match self.byte()? {
+                NO_DIRECT => None,
+                code => Some(read_role(code)?),
+            }
+        };
         let rules = Rules {
             permissions: Permissions {
                 members_can_send,
                 direct_messages,
+                full_delete,
             },
             invite_role: read_role(self.byte()?)?,
         };
@@ -120,6 +142,65 @@ impl<'a> Reader<'a> {
         }
         Group::restore(local, members, rules, deleted).ok_or(Failure::Invalid)
     }
+
+    fn record(&mut self, author: MemberId, id: MessageId, roster: &Group) -> Result<Record> {
+        let mut row = Record::new(author, id, self.time()?);
+        row.last_edit_ms = self.time()?;
+        if row
+            .last_edit_ms
+            .zip(row.broker_ms)
+            .is_some_and(|(edit, original)| edit < original)
+        {
+            return Err(Failure::Invalid);
+        }
+        row.deletion = match self.byte()? {
+            0 => None,
+            1 => Some(Deletion::Marked { by: None }),
+            code @ (2 | 3) => {
+                let by = MemberId(self.take()?);
+                if by == roster.local_id() || roster.member(by).is_none() {
+                    return Err(Failure::Invalid);
+                }
+                Some(if code == 2 {
+                    Deletion::Marked { by: Some(by) }
+                } else {
+                    Deletion::Moderated { by }
+                })
+            }
+            4 => Some(Deletion::Erased),
+            _ => return Err(Failure::Invalid),
+        };
+        row.truncated = self.flag()?;
+        for _ in 0..self.count(MAX_VERSIONS)? {
+            let text = std::str::from_utf8(self.bytes(crate::compressed::MAX_MESSAGE)?)
+                .map_err(|_| Failure::Invalid)?;
+            if text.trim().is_empty() {
+                return Err(Failure::Invalid);
+            }
+            row.previous.push(text.to_string());
+        }
+        if !row.has_body()
+            && (row.last_edit_ms.is_some() || !row.previous.is_empty() || row.truncated)
+        {
+            return Err(Failure::Invalid);
+        }
+        if author == roster.local_id() {
+            let created_ms = u64::from_be_bytes(self.take()?);
+            let text = std::str::from_utf8(self.bytes(MAX_BODY)?).map_err(|_| Failure::Invalid)?;
+            if row.broker_ms.is_some()
+                || row.last_edit_ms.is_some_and(|t| t < created_ms)
+                || (row.has_body() && crate::chat::DirectText::restore(row.id, text).is_err())
+                || (!row.has_body() && !text.is_empty())
+            {
+                return Err(Failure::Invalid);
+            }
+            row.local = Some(changes::LocalText {
+                created_ms,
+                current: Zeroizing::new(text.to_owned()),
+            });
+        }
+        Ok(row)
+    }
 }
 
 fn put_count(bytes: &mut Vec<u8>, count: usize, max: usize) -> Result<()> {
@@ -134,18 +215,71 @@ fn put_count(bytes: &mut Vec<u8>, count: usize, max: usize) -> Result<()> {
     Ok(())
 }
 
+fn put_time(out: &mut Vec<u8>, time: Option<u64>) {
+    out.push(u8::from(time.is_some()));
+    if let Some(t) = time {
+        out.extend(t.to_be_bytes());
+    }
+}
+
+fn put_record(out: &mut Vec<u8>, row: &Record) -> Result<()> {
+    out.extend(row.author.0);
+    out.extend(row.id.0);
+    put_time(out, row.broker_ms);
+    put_time(out, row.last_edit_ms);
+    match row.deletion {
+        None => out.push(0),
+        Some(Deletion::Marked { by: None }) => out.push(1),
+        Some(Deletion::Marked { by: Some(by) }) => {
+            out.push(2);
+            out.extend(by.0);
+        }
+        Some(Deletion::Moderated { by }) => {
+            out.push(3);
+            out.extend(by.0);
+        }
+        Some(Deletion::Erased) => out.push(4),
+    }
+    out.push(u8::from(row.truncated));
+    put_count(out, row.previous.len(), MAX_VERSIONS)?;
+    for text in &row.previous {
+        put_count(out, text.len(), crate::compressed::MAX_MESSAGE)?;
+        out.extend(text.as_bytes());
+    }
+    if let Some(local) = &row.local {
+        out.extend(local.created_ms.to_be_bytes());
+        put_count(out, local.current.len(), MAX_BODY)?;
+        out.extend(local.current.as_bytes());
+    }
+    Ok(())
+}
+
 impl State {
     pub(super) fn save(&self) -> Result<Secret> {
         let group = &self.session.roster;
         let rules = group.rules();
+        let versions: usize = self.rows.iter().map(Record::version_bytes).sum();
+        let local = self.rows.iter().filter_map(|row| row.local.as_ref());
+        let bytes = local.clone().map(|text| text.current.len()).sum::<usize>();
+        if versions > VERSION_BYTES
+            || local.count() > delivery::LIMIT
+            || bytes > delivery::MAX_DIRECTION_BYTES
+        {
+            return Err(Failure::Full);
+        }
         let mut out = Zeroizing::new(Vec::with_capacity(
             48 + group.members().len() * 35
                 + self.session.seen.len() * 33
-                + (self.terminal.len() + self.incoming.len()) * 32
+                + self.terminal.len() * 32
+                + self.rows.len() * 88
+                + bytes
+                + self.outbox.size()?
+                + self.peers.size()?
+                + versions
                 + self
                     .deferred
                     .iter()
-                    .map(|p| p.body.len() + 18)
+                    .map(|p| p.body.len() + 29)
                     .sum::<usize>()
                 + self.pending_role.as_ref().map_or(0, |p| p.body.len()),
         ));
@@ -159,6 +293,7 @@ impl State {
                 .direct_messages
                 .map_or(NO_DIRECT, role_code),
         );
+        out.push(rules.permissions.full_delete.map_or(NO_DIRECT, role_code));
         out.push(role_code(rules.invite_role));
         put_count(&mut out, group.members().len(), MAX_MEMBERS)?;
         for (id, m) in group.members() {
@@ -189,16 +324,22 @@ impl State {
         for digest in &self.terminal {
             out.extend(digest);
         }
-        put_count(&mut out, self.incoming.len(), delivery::LIMIT)?;
-        for (author, id) in &self.incoming {
-            out.extend(author.0);
-            out.extend(id.0);
+        put_count(&mut out, self.rows.len(), 2 * delivery::LIMIT)?;
+        for row in &self.rows {
+            put_record(&mut out, row)?;
         }
         put_count(&mut out, self.deferred.len(), MAX_ACTIONS)?;
         for action in &self.deferred {
             out.extend(action.author.0);
             put_count(&mut out, action.body.len(), MAX_BODY)?;
             out.extend_from_slice(&action.body);
+            put_time(&mut out, action.broker_ms);
+            out.push(u8::from(action.full_delete));
+            out.push(match action.decision {
+                Decision::Manual => 0,
+                Decision::ManualBeforeOriginal => 1,
+                Decision::WaitingForOriginal => 2,
+            });
         }
         if let Some(pending) = &self.pending_role {
             put_count(&mut out, pending.body.len(), ROLE_BYTES)?;
@@ -207,6 +348,8 @@ impl State {
         } else {
             out.extend(0u16.to_be_bytes());
         }
+        self.outbox.put(&mut out)?;
+        self.peers.put(&mut out)?;
         if out.len() + 4 > STATE_BYTES {
             return Err(Failure::Full);
         }
@@ -217,8 +360,19 @@ impl State {
         if bytes.len() > STATE_BYTES - 4 {
             return Err(Failure::Invalid);
         }
-        let mut data = Reader(bytes.strip_prefix(MAGIC).ok_or(Failure::Invalid)?);
-        let mut state = State::new(data.roster(local)?);
+        let (legacy, mut data) = if let Some(d) = bytes.strip_prefix(LEGACY) {
+            (true, Reader(d))
+        } else if let Some(d) = bytes.strip_prefix(VERSION3) {
+            (false, Reader(d))
+        } else if let Some(d) = bytes.strip_prefix(VERSION4) {
+            (false, Reader(d))
+        } else {
+            (
+                false,
+                Reader(bytes.strip_prefix(MAGIC).ok_or(Failure::Invalid)?),
+            )
+        };
+        let mut state = State::new(data.roster(local, legacy)?);
         let roster = &state.session.roster;
         for _ in 0..data.count(MAX_SEEN)? {
             let author = MemberId(data.take()?);
@@ -244,18 +398,80 @@ impl State {
             }
         }
         let mut used = BTreeSet::new();
-        for _ in 0..data.count(delivery::LIMIT)? {
+        let mut version_bytes = 0;
+        let current = bytes.starts_with(MAGIC) || bytes.starts_with(VERSION4);
+        let mut local_count = 0;
+        let mut local_bytes = 0;
+        let count = data.count(2 * delivery::LIMIT)?;
+        for _ in 0..count {
             let author = MemberId(data.take()?);
             let id = MessageId(data.take()?);
             let key = (author, EventId::Message(id.0));
-            if !state.session.seen.contains(&key) || !used.insert(key) {
+            if !(state.session.seen.contains(&key) || (current && author == local))
+                || !used.insert(key)
+            {
                 return Err(Failure::Invalid);
             }
-            state.incoming.push((author, id));
+            let row = if legacy {
+                Record::new(author, id, None)
+            } else {
+                data.record(author, id, roster)?
+            };
+            if let Some(local) = &row.local {
+                local_count += 1;
+                local_bytes += local.current.len();
+            }
+            version_bytes += row.version_bytes();
+            if version_bytes > VERSION_BYTES {
+                return Err(Failure::Invalid);
+            }
+            state.rows.push(row);
+        }
+        if local_count > delivery::LIMIT
+            || count - local_count > delivery::LIMIT
+            || local_bytes > delivery::MAX_DIRECTION_BYTES
+        {
+            return Err(Failure::Invalid);
         }
         for _ in 0..data.count(MAX_ACTIONS)? {
             let author = MemberId(data.take()?);
-            let action = Deferred::parse(author, data.bytes(MAX_BODY)?)?;
+            let mut action = Deferred::parse(author, data.bytes(MAX_BODY)?)?;
+            if !legacy {
+                action.broker_ms = data.time()?;
+                action.full_delete = data.flag()?;
+                action.decision = match data.byte()? {
+                    0 => Decision::Manual,
+                    1 => Decision::ManualBeforeOriginal,
+                    2 => Decision::WaitingForOriginal,
+                    _ => return Err(Failure::Invalid),
+                };
+            }
+            if (action.full_delete
+                && !matches!(action.action, Action::Delete | Action::RemoveMessages))
+                || (legacy && action.action == Action::Delete)
+                || (matches!(action.request, Request::Delete(_, None))
+                    && action.broker_ms.is_none())
+                || (action.decision != Decision::Manual && action.target().is_none())
+            {
+                return Err(Failure::Invalid);
+            }
+            if let Request::Member(id) = action.request
+                && !roster
+                    .member(id)
+                    .is_some_and(|m| m.status == Status::Removed)
+            {
+                return Err(Failure::Invalid);
+            }
+            if let Some((member, id)) = action.target() {
+                let target = state.rows.iter().find(|r| r.author == member && r.id == id);
+                if roster.member(member).is_none()
+                    || (action.decision == Decision::WaitingForOriginal && target.is_some())
+                    || (action.action == Action::Edit
+                        && target.is_some_and(|r| r.deletion.is_some()))
+                {
+                    return Err(Failure::Invalid);
+                }
+            }
             let key = (author, EventId::Message(action.event.0));
             if !state.session.seen.contains(&key) || !used.insert(key) {
                 return Err(Failure::Invalid);
@@ -281,6 +497,12 @@ impl State {
             }
             state.pending_role = Some(pending);
         }
+        if current {
+            state.outbox = data.outbox(roster, &state.rows)?;
+        }
+        if bytes.starts_with(MAGIC) {
+            state.peers = data.peers(roster, &state.outbox)?;
+        }
         if !data.0.is_empty() {
             return Err(Failure::Invalid);
         }
@@ -288,13 +510,22 @@ impl State {
     }
 
     pub(super) fn check_ledger(&self, ledger: &Ledger<Scratch>) -> Result<()> {
-        if ledger.outgoing()?.next().is_some() || self.incoming.len() != ledger.incoming()?.len() {
+        let incoming = self.rows.iter().filter(|row| row.local.is_none());
+        if ledger.outgoing()?.next().is_some()
+            || incoming.clone().count() != ledger.incoming()?.len()
+        {
             return Err(Failure::Invalid);
         }
         let mut rows = ledger.history()?;
-        for &(author, id) in &self.incoming {
+        for (item, key) in incoming.zip(ledger.incoming()?) {
+            if *key != row_key(item.author, item.id) {
+                return Err(Failure::Invalid);
+            }
+            if !item.has_body() {
+                continue;
+            }
             let row = rows.next().ok_or(Failure::Invalid)?;
-            if row.id != row_key(author, id)
+            if row.id != *key
                 || row.state.is_some()
                 || row.text.trim().is_empty()
                 || row.text.len() > crate::compressed::MAX_MESSAGE

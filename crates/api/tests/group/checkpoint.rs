@@ -11,6 +11,15 @@ use xauxat_api::{
 };
 use zeroize::Zeroizing;
 
+#[path = "changes.rs"]
+mod changes;
+
+#[path = "outbox.rs"]
+mod outbox;
+
+#[path = "sessions.rs"]
+mod sessions;
+
 fn scope() -> Scope {
     Scope {
         environment: [11; 16],

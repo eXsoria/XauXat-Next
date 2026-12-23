@@ -28,6 +28,7 @@ fn private_invitations_and_posting_are_independent_across_all_roles() {
                 let permissions = Permissions {
                     members_can_send,
                     direct_messages,
+                    ..Permissions::default()
                 };
                 let rules = Rules {
                     permissions,
@@ -160,6 +161,7 @@ fn forwarded_posts_are_checked_on_both_hops_and_use_the_originating_role() {
         Change::Preferences(Permissions {
             members_can_send: false,
             direct_messages: Some(Role::Member),
+            ..Permissions::default()
         }),
     )
     .unwrap();

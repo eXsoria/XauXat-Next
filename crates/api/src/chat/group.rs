@@ -73,6 +73,13 @@ pub enum Received {
         target: Item,
         replacement: String,
     },
+    /// The history layer must still enforce the ordinary deletion window.
+    Delete {
+        target: Item,
+        moderator: Option<MemberId>,
+    },
+    /// An earlier moderation already suppressed this post.
+    Hidden(Item),
     Change(Change),
     /// The caller must check deletion rights separately before changing history.
     Removed {
@@ -111,6 +118,7 @@ impl PendingText {
 
 enum Input {
     Text(TextEvent),
+    Delete(MessageId, Option<MemberId>),
     PrivateInvitation(Box<Invitation>),
     Change(Change, bool),
 }
@@ -204,9 +212,15 @@ impl Session {
         let json = Body::Message.decode(bytes)?;
         let env = wire::envelope(&json)?;
         let input = match env.event.as_str() {
-            "x.msg.new" | "x.msg.update" => {
-                wire::plain(&env)?;
-                Input::Text(TextEvent::from_json(&json)?)
+            "x.msg.new" | "x.msg.update" => Input::Text(wire::text(&env, &json)?),
+            "x.msg.del" => {
+                let (id, member) = wire::deletion(&env)?;
+                if member.unwrap_or(author) == author
+                    && decode_id(env.id.as_deref().ok_or(Error::Invalid)?)? == id
+                {
+                    return Err(Error::Invalid);
+                }
+                Input::Delete(id, member)
             }
             "x.grp.direct.inv" => {
                 if !matches!(source, Source::Peer(_)) {
@@ -271,6 +285,18 @@ impl Session {
                         },
                         replacement: replacement.text,
                     },
+                }
+            }
+            Input::Delete(id, member) => {
+                let target = member.unwrap_or(author);
+                self.roster.check_delete(author, target)?;
+                Received::Delete {
+                    target: Item {
+                        scope: self.scope.clone(),
+                        author: target,
+                        id,
+                    },
+                    moderator: member.map(|_| author),
                 }
             }
             Input::PrivateInvitation(request) => {

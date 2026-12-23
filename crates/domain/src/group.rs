@@ -28,6 +28,9 @@ pub struct Permissions {
     /// Minimum role for starting a private contact. None disables creation.
     /// Existing, independent direct conversations do not consult this policy.
     pub direct_messages: Option<Role>,
+    /// Minimum role for removing the content of a deleted message. When
+    /// disabled the message is marked and may be revealed explicitly.
+    pub full_delete: Option<Role>,
 }
 
 impl Default for Permissions {
@@ -35,6 +38,7 @@ impl Default for Permissions {
         Self {
             members_can_send: true,
             direct_messages: None,
+            full_delete: None,
         }
     }
 }
@@ -311,6 +315,32 @@ impl Group {
         };
         Self::require(self.current(author)?.role, threshold)?;
         Ok(author)
+    }
+
+    /// XMsgDel addresses the authenticated author's own row unless it has an
+    /// explicit member ID. Moderation is independent of permission to post.
+    pub fn check_delete(&self, actor: MemberId, target: MemberId) -> Result<(), Denied> {
+        self.author(Source::Local)?;
+        let actor_role = self.current(actor)?.role;
+        if actor_role == Role::Unknown {
+            return Err(Denied::UnknownRole);
+        }
+        if actor != target {
+            let role = self.member(target).ok_or(Denied::Inactive)?.role;
+            if role == Role::Unknown {
+                return Err(Denied::UnknownRole);
+            }
+            Self::require(actor_role, Role::Moderator.max(role))?;
+        }
+        Ok(())
+    }
+
+    /// A separate check after authorizing a deletion or member removal.
+    pub fn full_delete(&self, actor: MemberId) -> bool {
+        self.rules.permissions.full_delete.is_some_and(|minimum| {
+            self.current(actor)
+                .is_ok_and(|member| Self::require(member.role, minimum).is_ok())
+        })
     }
 
     /// Check the two ends before forwarding an already authenticated group
