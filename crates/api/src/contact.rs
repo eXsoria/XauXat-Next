@@ -158,37 +158,74 @@ fn field<'a>(input: &mut &'a [u8]) -> Result<&'a [u8]> {
     let n = input.split_off_first().ok_or(Error::Invalid)?;
     input.split_off(..*n as usize).ok_or(Error::Invalid)
 }
+fn reply_router(d: &mut &[u8], known: &[KnownRouter<'_>]) -> Result<Router> {
+    // SMP v4 encodes a list of TransportHosts. The 0.0.1 presets send
+    // both the DNS name and the onion, with an empty service for 5223.
+    let (onion, alias) = match d.split_off_first() {
+        Some(1) => (field(d)?, None),
+        Some(2) => {
+            let (a, b) = (field(d)?, field(d)?);
+            let (onion, alias) = if a.ends_with(b".onion") {
+                (a, b)
+            } else {
+                (b, a)
+            };
+            if alias.is_empty() || alias.ends_with(b".onion") {
+                return Err(Error::UnknownRouter);
+            }
+            (onion, Some(alias))
+        }
+        _ => return Err(Error::Unsupported),
+    };
+    let port = match field(d)? {
+        b"" => 5223,
+        s if s.len() <= 5 && s.iter().all(u8::is_ascii_digit) => std::str::from_utf8(s)
+            .ok()
+            .and_then(|s| s.parse::<u16>().ok())
+            .ok_or(Error::Invalid)?,
+        _ => return Err(Error::Invalid),
+    };
+    let pin: [u8; 32] = field(d)?.try_into().map_err(|_| Error::Invalid)?;
+    // The alias is metadata only. Authorize the complete tuple together
+    // and return only the onion from the trusted local directory.
+    let r = known
+        .iter()
+        .find(|r| {
+            r.onion.as_bytes() == onion
+                && alias.is_none_or(|a| a == r.host.as_bytes())
+                && r.port == port
+                && r.fingerprint == pin
+        })
+        .ok_or(Error::UnknownRouter)?;
+    Ok(Router {
+        onion: r.onion.to_owned(),
+        port: r.port,
+        fingerprint: r.fingerprint,
+    })
+}
 fn read_duplex(data: &[u8], known: &[KnownRouter<'_>]) -> Result<(Queue, PeerProfile)> {
     let mut d = data
-        .strip_prefix(b"D\x01\0\x04\x01")
+        .strip_prefix(b"D\x01\0\x04")
         .ok_or(Error::Unsupported)?;
-    let onion = std::str::from_utf8(field(&mut d)?)
-        .map_err(|_| Error::Invalid)?
-        .to_owned();
-    let port = std::str::from_utf8(field(&mut d)?)
-        .map_err(|_| Error::Invalid)?
-        .parse()
-        .map_err(|_| Error::Invalid)?;
-    let fingerprint = field(&mut d)?.try_into().map_err(|_| Error::Invalid)?;
+    let router = reply_router(&mut d, known)?;
     let sender_id = field(&mut d)?.try_into().map_err(|_| Error::Invalid)?;
     let recipient_spki = field(&mut d)?.try_into().map_err(|_| Error::Invalid)?;
     let q = Queue {
-        router: Router {
-            onion,
-            port,
-            fingerprint,
-        },
+        router,
         sender_id,
         recipient_spki,
         client_version: 4,
         sender_can_secure: true,
     };
-    check(&q, known)?;
+    check_shape(&q)?;
     Ok((
         q,
         read_profile(d.strip_prefix(b"M").ok_or(Error::Unsupported)?)?,
     ))
 }
+
+#[cfg(test)]
+mod reply_tests;
 
 pub struct Invite(Option<Offer>);
 pub struct Joining {
