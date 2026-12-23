@@ -1,4 +1,5 @@
 //! Versioned local format, decoded only after file authentication.
+mod attachments;
 mod directory;
 mod mesh;
 mod outgoing;
@@ -172,6 +173,7 @@ impl<'a> Reader<'a> {
         id: MessageId,
         roster: &Group,
         publishing: bool,
+        budget: &mut usize,
     ) -> Result<Record> {
         let mut row = Record::new(author, id, self.time()?);
         row.last_edit_ms = self.time()?;
@@ -206,11 +208,17 @@ impl<'a> Reader<'a> {
         // Existing records use just bit 0. No row bytes or group member IDs
         // are copied into a link, which always points backwards in this log.
         let flags = self.byte()?;
-        if flags > 31 || (flags > 1 && row.deletion.is_some()) {
+        if flags > 63 || (flags > 1 && row.deletion.is_some()) {
             return Err(Failure::Invalid);
         }
         row.truncated = flags & 1 != 0;
         row.forwarded = flags & 16 != 0;
+        if flags & 32 != 0 {
+            if flags != 32 || row.last_edit_ms.is_some() {
+                return Err(Failure::Invalid);
+            }
+            row.file = Some(self.file(id, author == roster.local_id(), budget)?);
+        }
         if flags & 8 != 0 {
             row.audience = Some(self.take()?);
         }
@@ -232,7 +240,7 @@ impl<'a> Reader<'a> {
             row.previous.push(text.to_string());
         }
         if (row.forwarded && row.quote.is_some())
-            || (!row.has_body() || row.forwarded)
+            || (!row.has_body() || row.forwarded || row.file.is_some())
                 && (row.last_edit_ms.is_some() || !row.previous.is_empty() || row.truncated)
         {
             return Err(Failure::Invalid);
@@ -242,7 +250,10 @@ impl<'a> Reader<'a> {
             let text = std::str::from_utf8(self.bytes(MAX_BODY)?).map_err(|_| Failure::Invalid)?;
             if row.broker_ms.is_some()
                 || row.last_edit_ms.is_some_and(|t| t < created_ms)
-                || (row.has_body() && crate::chat::DirectText::restore(row.id, text).is_err())
+                || row.file.as_ref().is_some_and(|file| file.label() != text)
+                || (row.has_body()
+                    && row.file.is_none()
+                    && crate::chat::DirectText::restore(row.id, text).is_err())
                 || (!row.has_body() && !text.is_empty())
             {
                 return Err(Failure::Invalid);
@@ -302,8 +313,12 @@ fn put_record(out: &mut Vec<u8>, row: &Record) -> Result<()> {
         u8::from(row.truncated)
             | quote
             | (u8::from(row.audience.is_some()) << 3)
-            | (u8::from(row.forwarded) << 4),
+            | (u8::from(row.forwarded) << 4)
+            | (u8::from(row.file.is_some()) << 5),
     );
+    if let Some(file) = &row.file {
+        attachments::put(out, file)?;
+    }
     if let Some(audience) = row.audience {
         out.extend(audience);
     }
@@ -329,6 +344,15 @@ impl State {
         let group = &self.session.roster;
         let rules = group.rules();
         let versions: usize = self.rows.iter().map(Record::version_bytes).sum();
+        let file_bytes: usize = self
+            .rows
+            .iter()
+            .filter_map(|row| row.file.as_ref())
+            .map(|file| file.size())
+            .sum();
+        if file_bytes > files::MAX_BYTES {
+            return Err(Failure::Full);
+        }
         let local = self.rows.iter().filter_map(|row| row.local.as_ref());
         let bytes = local.clone().map(|text| text.current.len()).sum::<usize>();
         if versions > VERSION_BYTES
@@ -347,6 +371,7 @@ impl State {
                 + self.outbox.size()?
                 + self.peers.size()?
                 + versions
+                + file_bytes
                 + self
                     .deferred
                     .iter()
@@ -466,7 +491,7 @@ impl State {
         } else {
             usize::from(profiled)
         };
-        if out.len() + 4 > CORE_BYTES + flags {
+        if out.len() + 4 > CORE_BYTES + flags + file_bytes {
             return Err(Failure::Full);
         }
         if let Some(publication) = &self.publication {
@@ -558,6 +583,7 @@ impl State {
             || routed
             || bytes.starts_with(MAGIC)
             || bytes.starts_with(VERSION4);
+        let mut file_budget = files::MAX_BYTES;
         let mut local_count = 0;
         let mut local_bytes = 0;
         let count = data.count(2 * delivery::LIMIT)?;
@@ -576,13 +602,13 @@ impl State {
             let row = if legacy {
                 Record::new(author, id, None)
             } else {
-                data.record(author, id, roster, publishing)?
+                data.record(author, id, roster, publishing, &mut file_budget)?
             };
             if let Some(replies::Link::Bound { position, .. }) = row.quote
                 && state
                     .rows
                     .get(position)
-                    .is_none_or(|target| target.deletion.is_some())
+                    .is_none_or(|target| target.deletion.is_some() || target.file.is_some())
             {
                 return Err(Failure::Invalid);
             }
@@ -687,7 +713,7 @@ impl State {
         } else {
             usize::from(profiled)
         };
-        if bytes.len() - data.0.len() + 4 > CORE_BYTES + flags {
+        if bytes.len() - data.0.len() + 4 > CORE_BYTES + flags + (files::MAX_BYTES - file_budget) {
             return Err(Failure::Invalid);
         }
         if publishing {
@@ -783,6 +809,10 @@ impl State {
             let row = rows.next().ok_or(Failure::Invalid)?;
             if row.id != *key
                 || row.state.is_some()
+                || item
+                    .file
+                    .as_ref()
+                    .is_some_and(|file| row.text != file.label())
                 || row.text.trim().is_empty()
                 || row.text.len() > crate::compressed::MAX_MESSAGE
             {

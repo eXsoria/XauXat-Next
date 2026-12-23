@@ -532,18 +532,17 @@ pub unsafe extern "C" fn xau_v3_call(
     guard(|| {
         let c = client(handle)?;
         let bytes = unsafe { read(input, input_len, attachment::REQUEST_LIMIT)? };
-        // Keep the smaller limit for all existing operations, including
-        // the group catalogue. Inspect the tag without retaining the file.
+        // Only upload commands may contain encoded file bytes.
         #[derive(Deserialize)]
         struct Tag<'a> {
             op: &'a str,
         }
+        let tag: Tag<'_> = serde_json::from_slice(bytes).map_err(|_| INVALID)?;
         if bytes.len() > 131_072
-            && (c.group_root
-                || serde_json::from_slice::<Tag<'_>>(bytes)
-                    .map_err(|_| INVALID)?
-                    .op
-                    != "attach")
+            && !matches!(
+                (c.group_root, tag.op),
+                (false, "attach") | (true, "group_attach" | "vault_attach")
+            )
         {
             return Err(INVALID);
         }
@@ -558,8 +557,23 @@ pub unsafe extern "C" fn xau_v3_call(
             }
             Ok(bytes.len() as i64)
         };
-        if c.group_root {
-            let tag: Tag<'_> = serde_json::from_slice(bytes).map_err(|_| INVALID)?;
+        if c.group_root
+            && !matches!(
+                tag.op,
+                "transfer_begin" | "transfer_progress" | "transfer_cancel"
+            )
+        {
+            if matches!(
+                tag.op,
+                "group_attach" | "vault_attach" | "group_attachment" | "vault_attachment"
+            ) {
+                if capacity > 0
+                    && (output.is_null() || output.addr().checked_add(capacity).is_none())
+                {
+                    return Err(INVALID);
+                }
+                return c.group_file(bytes, capacity, None)?.map_or(Ok(0), view);
+            }
             let (status, payload) = if tag.op.starts_with("ntf_") {
                 if tag.op == "ntf_notice"
                     && capacity > 0

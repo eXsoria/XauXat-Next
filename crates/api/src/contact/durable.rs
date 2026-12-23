@@ -3,6 +3,7 @@
 mod attachments;
 mod changes;
 pub use attachments::Attachment;
+pub(crate) use attachments::Entry as FileEntry;
 #[cfg(feature = "direct")]
 pub(crate) use attachments::LocalFile;
 mod clear;

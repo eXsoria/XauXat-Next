@@ -3,6 +3,7 @@
 pub mod admission;
 mod changes;
 mod departure;
+mod files;
 mod format;
 mod forward;
 mod introductions;
@@ -30,6 +31,8 @@ use changes::{Record, Request};
 pub(crate) use departure::Departure;
 #[cfg(feature = "direct")]
 pub(crate) use departure::DepartureSelection;
+#[cfg(feature = "direct")]
+pub(crate) use files::{Upload, ordinary};
 #[cfg(feature = "direct")]
 pub(crate) use management::{MemberAction, MemberSelection};
 use outbox::Outbox;
@@ -70,8 +73,12 @@ const CORE_BYTES: usize = 8 * 1024 * 1024
     + 2 * delivery::LIMIT * replies::EXTRA;
 // Space for every roster name, a bounded member image pool and one group
 // image. The extra byte records the routing mode in profiled files.
-pub(crate) const STATE_BYTES: usize =
-    CORE_BYTES + 1 + format::PROFILE_BYTES + format::LOCAL_BYTES + reactions::EXTRA;
+pub(crate) const STATE_BYTES: usize = CORE_BYTES
+    + files::MAX_BYTES
+    + 1
+    + format::PROFILE_BYTES
+    + format::LOCAL_BYTES
+    + reactions::EXTRA;
 const MAX_ACTIONS: usize = 8;
 type Secret = Zeroizing<Vec<u8>>;
 
@@ -138,6 +145,7 @@ pub struct Row {
     pub deletion: Option<Deletion>,
     pub quote: Option<Quote>,
     pub can_reply: bool,
+    pub attachment: Option<crate::contact::durable::Attachment>,
     pub forwarded: bool,
     pub can_forward: bool,
     pub can_react: bool,
@@ -310,6 +318,12 @@ impl State {
     ) -> Result<Committed> {
         if bytes.len() > MAX_BODY {
             return Err(Failure::Invalid);
+        }
+        let json = Body::Message.decode(bytes).map_err(Error::from)?;
+        if crate::chat::xftp::is_attachment(&json) {
+            let result = self.receive_file(ledger, source, bytes, &json, broker_ms)?;
+            self.discard_unreachable();
+            return Ok(result);
         }
         let count = self.session.seen.len();
         let (mut received, quote) = match self.session.receive_with_quote(source, bytes, directory)

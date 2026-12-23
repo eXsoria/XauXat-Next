@@ -118,7 +118,7 @@ impl Thread {
     ) -> Result<Option<MessageId>> {
         self.write(|s, _| {
             let index = s.local_target(author, id, expected, now_ms)?;
-            if s.rows[index].forwarded {
+            if s.rows[index].forwarded || s.rows[index].file.is_some() {
                 return Err(Failure::Stale);
             }
             s.session

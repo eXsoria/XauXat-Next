@@ -52,6 +52,7 @@ impl Record {
         // Older checkpoints have no participant stamp. Only a group
         // that has never had a third member has an unambiguous pair.
         !group.rules().shared_vault
+            && self.file.is_none()
             && self.deletion.is_none()
             && self.original_time().is_some()
             && !protected(text)
@@ -88,7 +89,7 @@ impl State {
             return Ok(Link::Unavailable);
         };
         let row = &self.rows[position];
-        if quote.sent != (member == author) || row.deletion.is_some() {
+        if quote.sent != (member == author) || row.deletion.is_some() || row.file.is_some() {
             return Ok(Link::Unavailable);
         }
         let current = row.visible_text(ledger)?;
@@ -223,7 +224,7 @@ impl<'a> Index<'a> {
         text: &str,
         rows: &[Row],
     ) -> (Option<Quote>, bool) {
-        if item.deletion.is_some() || protected(text) {
+        if item.deletion.is_some() || item.file.is_some() || protected(text) {
             return (None, false);
         }
         let resolved = item.quote.map(|link| {

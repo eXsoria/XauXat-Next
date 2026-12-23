@@ -34,7 +34,7 @@ pub(super) struct Entry {
 }
 
 impl Entry {
-    fn path(self, root: &Client) -> PathBuf {
+    pub(super) fn path(self, root: &Client) -> PathBuf {
         if let Some(s) = self.origin {
             Ticket::from_parts(s.queue, MemberId(self.local)).path(&root.folder)
         } else {
