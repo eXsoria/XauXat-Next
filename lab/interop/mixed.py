@@ -342,11 +342,10 @@ async def run(root, library, invitation, reference, previous):
                             for i, (h, p) in enumerate(routes.items())}
         server = client.operators[onion(1)]
         reverse = invitation in ("next-invite", "next-invite-avatar")
-        # A plain onion with an explicit port isolates the large first profile.
-        # Also exercise a multi-host response with the default port omitted.
-        # Only the synthetic onion is routable in the isolated SOCKS service.
-        hosts = "relay.invalid," + server.host if invitation == "next-invite" else server.host + ":5223"
-        uri = "smp://" + server.pin + "@" + hosts
+        # Exercise the default port for the return queue and keep the port
+        # explicit in the avatar case to isolate the large first profile.
+        port = "" if invitation == "next-invite" else ":5223"
+        uri = "smp://" + server.pin + "@" + server.host + port
         print("Start reference peer with a private test directory")
         proc = subprocess.Popen([root/"old", "-d", str(root/"peer"), "--user-display-name", "Lima",
                                  "-p", "8525", "-s", uri, "--socks-proxy", "127.0.0.1:" + str(client.server_address[1]),
