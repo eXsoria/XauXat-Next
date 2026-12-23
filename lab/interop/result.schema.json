@@ -7,6 +7,10 @@
       "enum": [
         "REF-01",
         "XX-01",
+        "XX-02",
+        "TOR-01",
+        "TOR-02",
+        "TOR-03",
         "NEXT-01",
         "NEXT-02",
         "NEXT-03",
@@ -43,12 +47,14 @@
       "type": "object",
       "minProperties": 1,
       "propertyNames": {
-        "enum": ["direct", "full", "short", "short-avatar", "upgrade-avatar",
+        "enum": ["direct", "restart", "group-roles", "full", "short", "short-avatar", "upgrade-avatar",
                  "next-invite", "next-invite-avatar", "next-explicit-avatar"]
       },
       "additionalProperties": {"type": "integer", "minimum": 1}
     },
     "offline": {"const": "once-after-reopen"},
+    "group": {"const": "observer-and-restored"},
+    "receipts": {"const": "delivered-both-directions"},
     "upgrade": {"const": "history-and-profile"},
     "ab": {
       "enum": [

@@ -1,39 +1,55 @@
 // Adapted from eXsoria/XauXat 141caa446 (368), ChatView and ChatInfoView.
-// See ios/NOTICE.md. Menu actions never capture message text or identifiers.
+// See ios/NOTICE.md. Resolve actions against live rows, without caching text.
 import SwiftUI
 
 struct XauMessageActions: View {
     let outgoing: Bool
     let unavailable: () -> Void
+    let reply: (() -> Void)?
+    let edit: (() -> Void)?
+    let information: () -> Void
+    let export: ConversationExport?
 
-    private let emoji = ["👍", "👎", "😀", "😂", "😢", "❤️", "🚀", "✅"]
+    let selection: ConversationReactions.Selection?
+    let react: ((ConversationReactions.Change) -> Void)?
+    let erase: (() -> Void)?
 
     var body: some View {
-        reactions
-        Button(action: unavailable) { Label("Responder", systemImage: "arrowshape.turn.up.left") }
-        Button(action: unavailable) { Label("Partilhar", systemImage: "square.and.arrow.up") }
-        Button(action: unavailable) { Label("Copiar", systemImage: "doc.on.doc") }
-        if outgoing {
-            Button(action: unavailable) { Label("Editar", systemImage: "square.and.pencil") }
+        if let selection, let react, !selection.available.isEmpty {
+            reactionMenu(selection.available) { emoji in
+                if let change = selection.change(emoji), change.add { react(change) }
+            }
+        }
+        if let reply {
+            Button(action: reply) { Label("Responder", systemImage: "arrowshape.turn.up.left") }
+                .accessibilityIdentifier("message.reply")
+        }
+        XauExportActions(selection: export)
+        if outgoing, let edit {
+            Button(action: edit) { Label("Editar", systemImage: "square.and.pencil") }
+                .accessibilityIdentifier("message.edit")
         }
         Button(action: unavailable) { Label("Reencaminhar", systemImage: "arrowshape.turn.up.forward") }
-        Button(action: unavailable) { Label("Informação", systemImage: "info.circle") }
-        Button(role: .destructive, action: unavailable) { Label("Apagar", systemImage: "trash") }
+        Button(action: information) { Label("Informação", systemImage: "info.circle") }
+        Button(role: .destructive) { erase?() } label: { Label("Apagar", systemImage: "trash") }
+            .disabled(erase == nil)
+            .accessibilityIdentifier("message.erase")
         if !outgoing {
             Button(action: unavailable) { Label("Denunciar", systemImage: "flag") }
         }
         Button(action: unavailable) { Label("Selecionar", systemImage: "checkmark.circle") }
     }
 
-    @ViewBuilder private var reactions: some View {
+    @ViewBuilder private func reactionMenu(_ emoji: [ConversationReactions.Emoji],
+                                           add: @escaping (ConversationReactions.Emoji) -> Void) -> some View {
         if #available(iOS 16.4, *) {
             ControlGroup {
                 ForEach(emoji.prefix(3), id: \.self) { icon in
-                    Button(icon, action: unavailable)
+                    Button(icon.glyph) { add(icon) }
                 }
                 Menu {
                     ForEach(emoji.dropFirst(3), id: \.self) { icon in
-                        Button(icon, action: unavailable)
+                        Button(icon.glyph) { add(icon) }
                     }
                 } label: { Image(systemName: "ellipsis") }
             }
@@ -41,7 +57,7 @@ struct XauMessageActions: View {
         } else {
             Menu {
                 ForEach(emoji, id: \.self) { icon in
-                    Button(icon, action: unavailable)
+                    Button(icon.glyph) { add(icon) }
                 }
             } label: { Label("Reagir…", systemImage: "face.smiling") }
         }
@@ -55,13 +71,15 @@ struct XauConversationDetails: View {
     @Environment(\.colorScheme) private var scheme
     @Environment(\.dismiss) private var dismiss
     @State private var unavailable = false
+    @State private var archiveTarget: ConversationArchive.Entry?
     private var palette: XauXatPalette { XauXatPalette(scheme) }
 
     var body: some View {
         Group {
-            if scene == .active, chat.stage == .ready, let snapshot = chat.snapshot, snapshot.phase == .active {
+            if scene == .active, !chat.isArchived, chat.stage == .ready, let snapshot = chat.snapshot, snapshot.phase == .active {
                 details(name: snapshot.name, image: snapshot.photo?.thumbnail)
                     .privacySensitive()
+                    .xauArchiveCover(chat: chat, target: $archiveTarget)
                     .xauUnavailable($unavailable)
             } else {
                 palette.background.ignoresSafeArea()
@@ -132,7 +150,11 @@ struct XauConversationDetails: View {
             Text("As conversas trancadas ocultam as pré-visualizações das mensagens.")
         }
         Section {
-            row("Arquivar conversa", "archivebox")
+            Button { archiveTarget = chat.archiveTarget } label: {
+                Label("Arquivar conversa", systemImage: "archivebox")
+                    .foregroundColor(palette.ink)
+            }
+            .accessibilityIdentifier("people.archive")
         } footer: {
             Text("Encontras as conversas arquivadas em Privacidade e segurança → Conversas arquivadas.")
         }

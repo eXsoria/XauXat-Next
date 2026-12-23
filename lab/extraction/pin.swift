@@ -11,6 +11,9 @@ precondition(state.recordFailure(policy: safe, now: now, uptime: 10) == .locked(
 let saved = try JSONEncoder().encode(state)
 var restored = try JSONDecoder().decode(XauXatPINAttemptState.self, from: saved)
 precondition(restored.lockRemaining(now: now.addingTimeInterval(60), uptime: 1) == 3540)
+// A policy change during a previous lock must not trigger a destructive action.
+precondition(restored.recordFailure(policy: .destroy, now: now, uptime: 15) == .locked(remaining: 3595))
+precondition(restored.failedAttempts == 3)
 precondition(restored.lockRemaining(now: now, uptime: 3610) == nil)
 precondition(restored.failedAttempts == 0)
 precondition(VaultPINRecord.accepts("654321", excluding: []))

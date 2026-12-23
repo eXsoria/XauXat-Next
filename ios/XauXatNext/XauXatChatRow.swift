@@ -86,7 +86,8 @@ struct XauXatChatRow: View {
                             .lineLimit(1)
                         XauContactNumber(number: localNumber)
                         Spacer(minLength: 10)
-                        if !contactStyle, let last = snapshot.rows.last, last.state != .received {
+                        if !contactStyle, let last = snapshot.rows.last, last.state != .received,
+                           !last.markedDeleted || last.deletePending {
                             Text(verbatim: last.status)
                                 .font(.system(size: 11))
                                 .foregroundStyle(palette.muted)
@@ -94,10 +95,17 @@ struct XauXatChatRow: View {
                         }
                     }
                     HStack(spacing: 7) {
-                        Text(verbatim: contactStyle ? "Sem biografia" : snapshot.rows.last?.text ?? "Ainda sem mensagens")
-                            .font(.system(size: 13.5))
-                            .foregroundStyle(palette.muted)
-                            .lineLimit(1)
+                        Group {
+                            if !contactStyle, snapshot.rows.last?.markedDeleted == true {
+                                Text("Marcada como eliminada").italic()
+                            } else {
+                                Text(verbatim: contactStyle ? "Sem biografia" :
+                                    snapshot.rows.last?.displayText ?? "Ainda sem mensagens")
+                            }
+                        }
+                        .font(.system(size: 13.5))
+                        .foregroundStyle(palette.muted)
+                        .lineLimit(1)
                         if unread > 0 {
                             Spacer(minLength: 8)
                             Text(verbatim: "\(unread)")
