@@ -39,6 +39,45 @@ final class ConversationExportTests: XCTestCase {
         XCTAssertNil(ConversationExport(row("")))
     }
 
+    func testForwardRequiresCurrentBodyAndAcceptedDirection() throws {
+        let received = row(original)
+        let sent = row(original, .accepted)
+        let selection = try XCTUnwrap(ConversationExport(received))
+        XCTAssertEqual(selection.forward(in: [sent, received]), [
+            "op": "forward", "id": received.id.base64EncodedString(),
+            "direction": "received", "expected": original
+        ])
+        XCTAssertNil(selection.forward(in: [sent]))
+        XCTAssertNil(selection.forward(in: [row(original + " ")]))
+        let own = try XCTUnwrap(ConversationExport(sent))
+        XCTAssertEqual(own.forward(in: [sent])?["direction"], "sent")
+        for state in [XauHistory.State.queued, .uncertain, .sending, .rejected] {
+            XCTAssertNil(own.forward(in: [row(original, state)]))
+        }
+        var changed = sent
+        changed.editPending = true
+        XCTAssertNil(own.forward(in: [changed]))
+        changed.editPending = false
+        changed.markedDeleted = true
+        XCTAssertNil(own.forward(in: [changed]))
+        changed.markedDeleted = false
+        changed.disconnected = true
+        XCTAssertNil(own.forward(in: [changed]))
+    }
+
+    func testForwardOfReplyNeverExportsQuoteOrPreviousBody() throws {
+        var source = row("texto atual")
+        source.previous = [original]
+        let response = reply(to: source, version: 1)
+        let rows = [source, response]
+        XCTAssertNil(ConversationExport(response, part: .quote)?.forward(in: rows))
+        XCTAssertNil(ConversationExport(source, part: .previous(0))?.forward(in: rows))
+        XCTAssertEqual(ConversationExport(response)?.forward(in: rows), [
+            "op": "forward", "direction": "sent", "id": response.id.base64EncodedString(),
+            "expected": "Resposta"
+        ])
+    }
+
     func testVersionSelectionCannotMoveToAnotherBody() throws {
         var message = row("Atual")
         message.previous = ["Primeira", "Segunda"]

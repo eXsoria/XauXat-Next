@@ -54,4 +54,13 @@ struct ConversationExport {
         }
         return value
     }
+
+    // A forward always uses the current body of the selected direction.
+    // Never use a quoted copy, an earlier version or text from a draft.
+    func forward(in rows: [Row]) -> [String: String]? {
+        guard case .text = part, let row = rows.first(where: { $0.rowID == source }),
+              row.canReply, !row.disconnected, let expected = text(in: rows) else { return nil }
+        return ["op": "forward", "id": source.bytes.base64EncodedString(),
+                "direction": source.outgoing ? "sent" : "received", "expected": expected]
+    }
 }
