@@ -89,6 +89,16 @@ struct XauXatSettingsHome: View {
                 XauXatSettingsRow(palette: palette, symbol: "bell", title: "Notificações")
             }
             .accessibilityIdentifier("account.notifications")
+            if account.allowsExternalInbox, let owner = account.slotID {
+                NavigationLink {
+                    XauTransferAccount(profile: account, directory: directory, owner: owner)
+                        .id(account.identityGeneration)
+                } label: {
+                    XauXatSettingsRow(palette: palette, symbol: "arrow.left.arrow.right",
+                                      title: "Transferir para outro iPhone")
+                }
+                .accessibilityIdentifier("account.transfer")
+            }
             if let owner = account.slotID {
                 NavigationLink { XauCallSettings(owner: owner) } label: {
                     XauXatSettingsRow(palette: palette, symbol: "phone", title: "Chamadas")

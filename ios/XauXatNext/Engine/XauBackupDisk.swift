@@ -78,6 +78,15 @@ final class XauBackupDisk {
         }
     }
 
+    func checkEmptyDestination() throws {
+        for area in Package.Area.allCases {
+            let folder = root.appendingPathComponent(area.rawValue, isDirectory: true)
+            if try directory(folder, create: false), try !manager.contentsOfDirectory(atPath: folder.path).isEmpty {
+                throw XauBackupIssue.occupied
+            }
+        }
+    }
+
     /// Publish by a same-directory move without replacing any existing path.
     /// A killed process may leave a hidden temporary file, never half a row.
     private func store(_ data: Data, at url: URL) throws {
