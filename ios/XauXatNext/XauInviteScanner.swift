@@ -303,6 +303,7 @@ private extension XauInviteQR.Failure {
 }
 
 struct XauSinglePhotoPicker: UIViewControllerRepresentable {
+    var video = false
     let pick: (NSItemProvider?) -> Void
 
     final class Coordinator: NSObject, PHPickerViewControllerDelegate {
@@ -319,7 +320,7 @@ struct XauSinglePhotoPicker: UIViewControllerRepresentable {
     func makeUIViewController(context: Context) -> PHPickerViewController {
         var config = PHPickerConfiguration()
         config.selectionLimit = 1
-        config.filter = .images
+        config.filter = video ? .videos : .images
         let controller = PHPickerViewController(configuration: config)
         controller.delegate = context.coordinator
         return controller

@@ -6,7 +6,7 @@ import UniformTypeIdentifiers
 /// only route back to the conversation. Selection never submits a message.
 @MainActor
 struct XauAttachmentPicker: View {
-    enum Source { case camera, library, paste, document }
+    enum Source { case camera, library, video, paste, document }
     struct Request: Identifiable {
         let id = UUID()
         let source: Source
@@ -18,6 +18,7 @@ struct XauAttachmentPicker: View {
     private enum Choice {
         case photo(UIImage)
         case provider(NSItemProvider)
+        case movie(NSItemProvider)
         case document(URL)
     }
 
@@ -44,6 +45,8 @@ struct XauAttachmentPicker: View {
                 XauPhotoCamera { select($0.map(Choice.photo)) }.ignoresSafeArea()
             case .library:
                 XauSinglePhotoPicker { select($0.map(Choice.provider)) }
+            case .video:
+                XauSinglePhotoPicker(video: true) { select($0.map(Choice.movie)) }
             case .document:
                 XauDocumentPicker { select($0.map(Choice.document)) }
             case .paste:
@@ -69,7 +72,7 @@ struct XauAttachmentPicker: View {
                 return
             }
             showing = true
-        case .library, .document:
+        case .library, .video, .document:
             showing = true
         case .paste:
             // Read only in response to the explicit paste action.
@@ -94,6 +97,25 @@ struct XauAttachmentPicker: View {
         switch choice {
         case .photo(let image):
             prepare(image)
+        case .movie(let provider):
+            progress = provider.loadFileRepresentation(forTypeIdentifier: UTType.movie.identifier) { url, _ in
+                // Photos grants access to this representation for the duration
+                // of this callback. Do not retain the library URL.
+                let result = XauMovieInput.read(url)
+                DispatchQueue.main.async {
+                    guard !finished else { return }
+                    progress = nil
+                    switch result {
+                    case let .success(movie):
+                        if let file = movie.selected() { complete(file) }
+                        else { problem = "Não foi possível preparar a pré-visualização do vídeo." }
+                    case .failure(.tooLarge):
+                        problem = "Escolhe um vídeo de até 8 MB."
+                    case .failure:
+                        problem = "Não foi possível abrir o vídeo. Escolhe um ficheiro MP4 ou MOV."
+                    }
+                }
+            }
         case .provider(let provider):
             progress = XauAvatarPicker.load(provider) { image in
                 guard !finished else { return }

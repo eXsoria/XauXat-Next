@@ -69,6 +69,11 @@ struct XauAttachmentSheet: View {
                 if file.kind == "image" {
                     XauAttachmentImage(data: file.data, pixels: 1440)
                         .frame(maxHeight: 360).clipShape(RoundedRectangle(cornerRadius: 16))
+                } else if file.kind == "video" {
+                    XauMoviePlayer(data: file.data)
+                        .frame(height: 300).clipShape(RoundedRectangle(cornerRadius: 16))
+                    Text("O vídeo pode incluir metadados, como a localização.")
+                        .font(.footnote).foregroundStyle(.secondary)
                 } else {
                     Image(systemName: "doc.fill").font(.system(size: 60)).foregroundStyle(.secondary)
                     Text(verbatim: file.name).lineLimit(3).truncationMode(.middle)
@@ -131,6 +136,9 @@ private struct XauReceivedFile: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if let data, file.kind == "voice", let seconds = file.duration {
                 XauVoicePlayer(data: data, seconds: seconds)
+            } else if let data, file.kind == "video" {
+                XauMoviePlayer(data: data)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 Image(systemName: "doc.fill").font(.system(size: 60)).foregroundStyle(.secondary)
             }

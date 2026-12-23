@@ -175,6 +175,7 @@ struct XauConversationComposer: View {
                     Button("Autocolantes e sons", action: unavailable)
                     Button("Tirar fotografia") { choose(.camera) }
                     Button("Escolher da fototeca") { choose(.library) }
+                    Button("Escolher vídeo") { choose(.video) }
                     Button("Colar imagem") { choose(.paste) }
                     Button("Escolher ficheiro") { choose(.document) }
                     Button("Cancelar", role: .cancel) {}
