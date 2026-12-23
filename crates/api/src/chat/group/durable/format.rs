@@ -1,5 +1,6 @@
 //! Versioned local format, decoded only after file authentication.
 mod attachments;
+mod batch_store;
 mod directory;
 mod mesh;
 mod outgoing;
@@ -500,6 +501,13 @@ impl State {
         if profiled {
             self.session.profiles.put(&mut out)?;
         }
+        if let Some(batch) = &self.batch {
+            batch.put(&mut out)?;
+        }
+        if let Some(peer) = self.publishing_invite {
+            out.extend(b"IP1");
+            out.extend(peer.0);
+        }
         self.reactions.put(&mut out)?;
         Ok(out)
     }
@@ -762,6 +770,18 @@ impl State {
                 || !state.deferred.is_empty())
         {
             return Err(Failure::Invalid);
+        }
+        state.batch = data.batch(&state)?;
+        if let Some(rest) = data.0.strip_prefix(b"IP1") {
+            data.0 = rest;
+            let peer = MemberId(data.take()?);
+            if !state
+                .reservation()
+                .is_some_and(|(id, end)| id == peer && end.is_some())
+            {
+                return Err(Failure::Invalid);
+            }
+            state.publishing_invite = Some(peer);
         }
         state.reactions = data.reactions(&state)?;
         // A legacy or ordinary journal must not become a vault through a

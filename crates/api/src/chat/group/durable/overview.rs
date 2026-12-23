@@ -11,6 +11,7 @@ pub(crate) struct Overview {
     pub can_post: bool,
     pub ready_audience: bool,
     pub can_invite: bool,
+    pub queued_invites: usize,
     pub reservation: Option<(MemberId, Option<u64>)>,
     pub departure: Option<DepartureSelection>,
     pub departing: Option<Departure>,
@@ -65,7 +66,9 @@ impl Thread {
                 links,
                 can_post: s.can_publish(),
                 ready_audience: s.ready_audience(),
-                can_invite: s.can_add(None),
+                can_invite: s.batch.is_none() && s.can_add(None),
+                queued_invites: s.batch.as_ref().map_or(0, |b| b.contacts.len())
+                    + usize::from(s.publishing_invite.is_some()),
                 reservation: s.reservation(),
                 departure: s.departure_selection(),
                 departing: s.departing(),

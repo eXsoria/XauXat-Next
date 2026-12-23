@@ -1,6 +1,7 @@
 //! Single-writer checkpoint for one verified group membership. The transport
 //! authenticates and orders every input. Only a successful receive permits ACK.
 pub mod admission;
+pub(crate) mod batch;
 mod changes;
 mod departure;
 mod files;
@@ -78,7 +79,8 @@ pub(crate) const STATE_BYTES: usize = CORE_BYTES
     + 1
     + format::PROFILE_BYTES
     + format::LOCAL_BYTES
-    + reactions::EXTRA;
+    + reactions::EXTRA
+    + batch::EXTRA;
 const MAX_ACTIONS: usize = 8;
 type Secret = Zeroizing<Vec<u8>>;
 
@@ -275,6 +277,8 @@ impl PendingRole {
 
 struct State {
     session: Session,
+    batch: Option<batch::Batch>,
+    publishing_invite: Option<MemberId>,
     rows: Vec<Record>,
     reactions: reactions::Reactions,
     outbox: Outbox,
@@ -294,6 +298,8 @@ impl State {
     fn new(roster: Group) -> Self {
         Self {
             session: Session::new(roster),
+            batch: None,
+            publishing_invite: None,
             rows: Vec::new(),
             reactions: reactions::Reactions::default(),
             outbox: Outbox::default(),
