@@ -12,7 +12,9 @@ use xauxat_domain::invitation::KnownRouter;
 use zeroize::Zeroizing;
 
 mod client;
+mod payload;
 pub use client::Client;
+pub use payload::{MessageNotice, message_notices};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Error {
@@ -92,14 +94,15 @@ pub fn public_dh(private: &[u8; 32]) -> Result<[u8; 44]> {
     queue::public(&secret(private, Id::X25519)?).map_err(|_| Error::Invalid)
 }
 
-/// Decode only a fixed-size verification payload, after APNs base64url decoding.
-pub fn verification_code(
+// Both APNs payload types use the registration key. The server chooses
+// the padding length. Bound the envelope before authenticating it.
+fn open_push(
     private: &[u8; 32],
     server: &[u8; 44],
     nonce: &[u8; 24],
     ciphertext: &[u8],
 ) -> Result<Zeroizing<Vec<u8>>> {
-    if ciphertext.len() != PUSH_SIZE + 16 {
+    if !(16 + 2 + CODE_SIZE..=16 + PUSH_SIZE).contains(&ciphertext.len()) {
         return Err(Error::Invalid);
     }
     let dh = queue::dh(&secret(private, Id::X25519)?, server).map_err(|_| Error::Identity)?;
@@ -108,11 +111,22 @@ pub fn verification_code(
             .decrypt(Nonce::from_slice(nonce), ciphertext)
             .map_err(|_| Error::Identity)?,
     );
-    let code = unpad(&clear, PUSH_SIZE)?;
+    let data = unpad(&clear, clear.len())?;
+    Ok(Zeroizing::new(data.to_vec()))
+}
+
+/// Decode only a fixed-size verification code, after APNs base64url decoding.
+pub fn verification_code(
+    private: &[u8; 32],
+    server: &[u8; 44],
+    nonce: &[u8; 24],
+    ciphertext: &[u8],
+) -> Result<Zeroizing<Vec<u8>>> {
+    let code = open_push(private, server, nonce, ciphertext)?;
     if code.len() != CODE_SIZE {
         return Err(Error::Protocol);
     }
-    Ok(Zeroizing::new(code.to_vec()))
+    Ok(code)
 }
 
 fn command(tag: &[u8]) -> Zeroizing<Vec<u8>> {

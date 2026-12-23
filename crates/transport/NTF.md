@@ -33,6 +33,22 @@ transporte pode ocorrer depois de o servidor processar o pedido. A ligação
 é descartada em caso de perda de sincronização e o cliente não repete o
 pedido automaticamente. As mensagens de erro recebidas não passam à app.
 
+## Avisos de mensagem
+
+Os campos `message` e `verification` do APNs usam o mesmo envelope nas
+versões 2 e 3. Depois da descodificação base64url, o nonce tem 24 bytes.
+O cliente aceita de 50 a 3088 bytes de dados cifrados, valida a autenticação
+e só depois interpreta o conteúdo e o preenchimento. O limite superior
+corresponde ao preenchimento de 3072 bytes do serviço de referência.
+
+`message_notices` devolve de um a seis avisos pela ordem recebida, que
+pode incluir notificações anteriores. De cada aviso retém a impressão
+digital do router, o identificador do notificador, o nonce e os 144 bytes
+de metadados cifrados. O motor deve procurar o par local de router e
+notificador e chamar `Notifier::open_metadata` para cada aviso. O endereço
+e a data exteriores aos metadados são descartados. Um aviso não comprova
+a entrega nem autoriza a confirmação de uma mensagem.
+
 As provas usam uma ligação SOCKS/TLS de loopback, certificados e chaves
 efémeros e uma amostra APNs sintética. Não validam a configuração da VPS,
 a entrega pela Apple ou a autorização de notificações no dispositivo.
