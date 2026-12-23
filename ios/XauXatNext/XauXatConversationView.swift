@@ -790,7 +790,9 @@ private struct ConversationTimeline: View {
         .modifier(ChatBubbleStyle(outgoing: id.outgoing, unavailable: unavailable, rowID: id,
                                   editable: message.canEdit(), replyable: message.canReply,
                                   selection: ConversationReactions.Selection(message),
-                                  export: ConversationExport(message), erasure: ConversationErasure(message)))
+                                  export: ConversationExport(message),
+                                  attachmentForward: ConversationExport(message, part: .attachment),
+                                  erasure: ConversationErasure(message)))
     }
 
     private func messageText(_ message: XauHistory.Message) -> some View {
@@ -857,6 +859,7 @@ struct ChatBubbleStyle: ViewModifier {
     var replyable = false
     var selection: ConversationReactions.Selection?
     var export: ConversationExport?
+    var attachmentForward: ConversationExport?
     var erasure: ConversationErasure?
     var marked: XauMarkedMessage.Action?
 
@@ -871,8 +874,8 @@ struct ChatBubbleStyle: ViewModifier {
     }
 
     private var forwardAction: (() -> Void)? {
-        guard replyable, let export, let forward = actions?.forward else { return nil }
-        return { forward(export) }
+        guard replyable, let selection = export ?? attachmentForward, let forward = actions?.forward else { return nil }
+        return { forward(selection) }
     }
 
     private var editAction: (() -> Void)? {

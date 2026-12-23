@@ -33,8 +33,9 @@ final class XauProfile: ObservableObject {
     private var generation = UUID()
     private var approval: Approval?
     private var pending: Session?
-    private var pushSession: Session?
-    var pushIntent: XauPushIntent? { pushSession?.user.notifications }
+    private var settingsSession: Session?
+    var pushIntent: XauPushIntent? { settingsSession?.user.notifications }
+    var sharingEnabled: Bool { settingsSession?.user.sharing == true }
     private var photoFile: ProfilePhotoFile?
     private(set) var expressions: XauExpressionScope?
     private var profilePermit = ProfilePermit()
@@ -64,7 +65,7 @@ final class XauProfile: ObservableObject {
         profileNeedsAttention = false
         archiveManager = nil
         pending = nil
-        pushSession = nil
+        settingsSession = nil
         photoFile = nil
         expressions = nil
         publication = nil
@@ -183,7 +184,7 @@ final class XauProfile: ObservableObject {
             }
             pending = nil
             approval = session.user.approval
-            pushSession = session
+            settingsSession = session
             archive = session.user.archive ?? ConversationArchive()
             slotID = session.user.slotID
             photoFile = file
@@ -208,11 +209,25 @@ final class XauProfile: ObservableObject {
     }
 
     func choosePush(_ intent: XauPushIntent, owner: UUID) async throws {
-        guard foreground(), slotID == owner, name != nil, let pushSession else { throw ProfileIssue.storage }
+        guard foreground(), slotID == owner, name != nil, let session = settingsSession else { throw ProfileIssue.storage }
         let current = generation
-        let updated = try await store.updatePush(pushSession, to: intent, permit: profilePermit)
+        let updated = try await store.updatePush(session, to: intent, permit: profilePermit)
         guard current == generation, slotID == owner else { throw ProfileIssue.storage }
-        self.pushSession = updated
+        settingsSession?.user.notifications = updated.user.notifications
+    }
+
+    func shareInbox(for owner: UUID, enabled: Bool, existing: XauShareInbox?) async throws -> XauShareInbox? {
+        guard foreground(), slotID == owner, name != nil, XauShareInbox.isConfigured,
+              let session = settingsSession else { throw ProfileIssue.storage }
+        let current = generation
+        if enabled, sharingEnabled, let existing { return existing }
+        let inbox = try await store.configureSharing(session, enabled: enabled, existing: existing, permit: profilePermit)
+        guard current == generation, slotID == owner else {
+            inbox?.revoke()
+            throw CancellationError()
+        }
+        settingsSession?.user.sharing = enabled
+        return inbox
     }
 
     func prepareProfile(name updated: String, photo: ProfilePhoto?, recipients: Set<DirectIdentity>?,
@@ -375,6 +390,7 @@ private struct UserProfile: Codable, Sendable {
     // rather than exposing archived conversations as normal contacts.
     var archive: ConversationArchive?
     var notifications: XauPushIntent?
+    var sharing: Bool?
 }
 
 private struct Session: Sendable {
@@ -613,6 +629,35 @@ private actor ProfileStore {
         try Task.checkCancellation()
         try save(updated)
         return next
+    }
+
+    func configureSharing(_ session: Session, enabled: Bool, existing: XauShareInbox?,
+                          permit: ProfilePermit) throws -> XauShareInbox? {
+        var next = try latest(session)
+        guard next.user.sharing == session.user.sharing else { throw ProfileIssue.storage }
+        try permit.check()
+        try Task.checkCancellation()
+        if !enabled {
+            guard let existing else { throw ProfileIssue.storage }
+            next.user.sharing = false
+            let updated = try record(next)
+            try existing.deactivate()
+            try save(updated)
+            return nil
+        }
+        let inbox = try XauShareInbox.activate(owner: next.user.slotID, key: next.key, salt: next.salt)
+        if next.user.sharing != true {
+            do {
+                next.user.sharing = true
+                try permit.check()
+                try Task.checkCancellation()
+                try save(record(next))
+            } catch {
+                try? inbox.deactivate()
+                throw error
+            }
+        }
+        return inbox
     }
 }
 

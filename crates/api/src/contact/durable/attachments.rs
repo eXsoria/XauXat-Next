@@ -317,7 +317,8 @@ impl StateData {
             self.replies.link((false, id.0), &q, digest);
         }
         ledger.receive_text(id, entry.label())?;
-        self.replies.received_attachment(id, broker_time);
+        self.replies
+            .received_attachment(id, broker_time, entry.transfer.offer().forwarded());
         self.attachments.live.insert((false, id.0), entry);
         let bytes = self
             .peer
@@ -366,7 +367,10 @@ impl Thread {
         }
         self.run(true, |s, l| {
             let id = offer.id;
-            if s.cleared.contains(id) || s.attachments.contains(true, id) {
+            if s.cleared.contains(id)
+                || s.attachments.contains(true, id)
+                || (offer.forwarded() && (s.cleared.chat_deleted || reply.is_some()))
+            {
                 return Err(Failure::Stale);
             }
             let quoted = s.quoted_invitation(l, offer, reply)?;
@@ -379,6 +383,9 @@ impl Thread {
             l.enqueue_text(id, entry.label())?;
             l.begin(id)?;
             s.changes.created(id);
+            if offer.forwarded() {
+                s.replies.sent_forward(id);
+            }
             if let Some(q) = reply {
                 let digest = Sha256::digest(q.text().ok_or(Failure::Stale)?.as_bytes()).into();
                 s.replies.link((true, id.0), q, Some(digest));
@@ -420,13 +427,56 @@ pub(crate) struct LocalFile {
 }
 
 #[cfg(feature = "direct")]
+impl Entry {
+    fn ordinary_file(&self) -> LocalFile {
+        let offer = self.transfer.offer();
+        LocalFile {
+            key: self.key.clone(),
+            name: offer.name.clone(),
+            size: offer.size as usize,
+            wire_size: offer.size as usize,
+            photo: None,
+        }
+    }
+}
+
+#[cfg(feature = "direct")]
 impl Thread {
+    // Both the preflight and the final commit must still select the same
+    // ordinary file. A blocked chat's local cache is never a forward source.
+    pub(crate) fn selected_file<T>(
+        &mut self,
+        sent: bool,
+        id: MessageId,
+        expected: &str,
+        read: impl FnOnce(&Offer, LocalFile) -> Result<T>,
+    ) -> Result<T> {
+        self.transaction(false, |stored, ledger| {
+            if stored.confirmation.is_some() {
+                return Err(Failure::Rejected);
+            }
+            let active = stored.active()?;
+            if active.cleared.chat_deleted || (sent && active.pending.iter().any(|p| {
+                matches!(p.kind, Pending::Text(t) | Pending::FilePart(t) | Pending::Delete(t) if t == id)
+            })) {
+                return Err(Failure::Rejected);
+            }
+            active.selected_row(ledger, id, sent, expected)?;
+            let offer = active.attachments.quotable(sent, id).ok_or(Failure::Rejected)?;
+            let entry = active.attachments.live.get(&(sent, id.0)).ok_or(Failure::Stale)?;
+            read(offer, entry.ordinary_file())
+        })
+    }
+
     pub(crate) fn check_upload(&mut self, offer: &Offer, reply: Option<&QuotedText>) -> Result<()> {
         self.transaction(false, |stored, ledger| {
             if stored.confirmation.is_some() {
                 return Err(Failure::Stale);
             }
             let active = stored.active()?;
+            if offer.forwarded() && (active.cleared.chat_deleted || reply.is_some()) {
+                return Err(Failure::Rejected);
+            }
             active.quoted_invitation(ledger, offer, reply)?;
             if active.pending.len() + 2 > MAX_PENDING {
                 return Err(Failure::Full);
@@ -449,14 +499,7 @@ impl Thread {
                         && e.transfer.offer().single().is_none()
                 })
                 .ok_or(Failure::Stale)?;
-            let offer = entry.transfer.offer();
-            Ok(LocalFile {
-                key: entry.key.clone(),
-                name: offer.name.clone(),
-                size: offer.size as usize,
-                wire_size: offer.size as usize,
-                photo: None,
-            })
+            Ok(entry.ordinary_file())
         })
     }
 

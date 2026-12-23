@@ -223,16 +223,38 @@ struct Forward {
     id: String,
     direction: Direction,
     expected: String,
+    #[serde(default, deserialize_with = "attachment::read_transfer")]
+    transfer: Option<String>,
 }
 
 impl Forward {
-    fn enqueue(self, handle: i64, destination: &Client) -> Result<()> {
-        let id = target_id(self.id)?;
-        let outgoing = matches!(self.direction, Direction::Sent);
+    fn source_handle(&self) -> Result<i64> {
         let source = self.source.parse::<i64>().map_err(|_| INVALID)?;
         if source <= 0 || self.source != source.to_string() {
             return Err(INVALID);
         }
+        Ok(source)
+    }
+
+    fn file(self, handle: i64) -> Result<attachment::FileSource> {
+        let source = self.source_handle()?;
+        Ok(attachment::FileSource {
+            origin: client(source)?,
+            first: source < handle,
+            sent: matches!(self.direction, Direction::Sent),
+            id: target_id(self.id)?,
+            expected: Zeroizing::new(self.expected),
+            transfer: self.transfer,
+        })
+    }
+
+    fn enqueue(self, handle: i64, destination: &Client) -> Result<()> {
+        if self.transfer.is_some() {
+            return Err(INVALID);
+        }
+        let source = self.source_handle()?;
+        let id = target_id(self.id)?;
+        let outgoing = matches!(self.direction, Direction::Sent);
         if source == handle {
             return destination.db(|dest| {
                 dest.forward(None, id, outgoing, &self.expected)
@@ -429,6 +451,8 @@ enum Operation {
     OpenTimed(ReadTarget),
     Reply(Reply),
     Forward(Forward),
+    #[serde(rename = "forward_attachment")]
+    ForwardAttachment(Forward),
     Edit(Edit),
     Erase {
         id: String,
@@ -594,6 +618,7 @@ pub unsafe extern "C" fn xau_v3_call(
                 })?;
             }
             Operation::Forward(request) => request.enqueue(handle, &c)?,
+            Operation::ForwardAttachment(request) => c.forward_attachment(request.file(handle)?)?,
             Operation::Cancel(_) => c.disconnect(Disconnect::CancelInvitation)?,
             Operation::Block(_) => c.disconnect(Disconnect::BlockContact)?,
             Operation::Revoke(_) => c.revoke()?,
