@@ -11,11 +11,17 @@ struct PairedAccess: Sendable {
     let config: Data
     let operatorName: String?
     let destinations: [String]
+    let fileTransfersEnabled: Bool
 
     private static let sourcePrefix = "https://github.com/eXsoria/XauXat-Next/tree/"
-    // Canonical XauOperators.json for the reviewed 11-server SimpleX Chat preset.
-    // A changed file always falls back to displaying the actual destinations.
-    private static let simplexPreset = "71b5cd37722e2704fb4848b25b19f2455544f2dffc09c03e3e5f9fb4e0918cb7"
+    // Both reviewed SMP orders, with and without the six XFTP entries.
+    // Unknown files display the actual onion destinations for both services.
+    private static let simplexPresets: Set<String> = [
+        "71b5cd37722e2704fb4848b25b19f2455544f2dffc09c03e3e5f9fb4e0918cb7",
+        "dfa43d9f8819d15d14bba8d1dc1210fa8eb272349ac1cb9b2ec8a9e1ec0a5e8b",
+        "4c84fb99b756e8a8454e042113ca68e4c9d8333327c2d39a96e295bd0b3244f2",
+        "0cf84a405856c2dd57e4d8ac38b2d4d14c033dfa42cc6739c926e639f7a65345"
+    ]
 
     private struct Access: Decodable {
         let terms: String
@@ -31,6 +37,7 @@ struct PairedAccess: Sendable {
         }
         let enabled: Bool
         let routers: [Router]
+        let xftp: [Router]?
     }
 
     static func bundled() -> Self? {
@@ -59,9 +66,12 @@ struct PairedAccess: Sendable {
               let source = URL(string: access.source),
               let parsed = try? decoder.decode(Config.self, from: config),
               parsed.enabled, (2...64).contains(parsed.routers.count) else { return nil }
+        let files = parsed.xftp ?? []
+        guard files.count <= 64, fields["xftp"] == nil || parsed.xftp != nil else { return nil }
+        let destinations = parsed.routers + files
         var hosts = Set<String>()
         var pins = Set<Data>()
-        for router in parsed.routers {
+        for router in destinations {
             let b64 = router.pin.replacingOccurrences(of: "-", with: "+")
                 .replacingOccurrences(of: "_", with: "/")
             guard router.port > 0, router.onion.utf8.count == 62, router.onion.hasSuffix(".onion"),
@@ -77,8 +87,9 @@ struct PairedAccess: Sendable {
         self.source = source
         self.config = config
         let digest = SHA256.hash(data: config).map { String(format: "%02x", $0) }.joined()
-        self.operatorName = [Self.simplexPreset, "dfa43d9f8819d15d14bba8d1dc1210fa8eb272349ac1cb9b2ec8a9e1ec0a5e8b"].contains(digest) ? "SimpleX Chat Ltd" : nil
-        self.destinations = parsed.routers.map { "\($0.onion):\($0.port)" }
+        self.operatorName = Self.simplexPresets.contains(digest) ? "SimpleX Chat Ltd" : nil
+        self.destinations = destinations.map { "\($0.onion):\($0.port)" }
+        self.fileTransfersEnabled = !files.isEmpty
     }
 
     /// Only the unlocked local profile can bind multiple contact slots.

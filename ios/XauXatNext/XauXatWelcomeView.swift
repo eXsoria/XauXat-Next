@@ -422,6 +422,9 @@ struct XauXatWelcomeView: View {
         return VStack(alignment: .leading, spacing: 12) {
             Text("Rede SimpleX").font(.headline)
             Text("O XauXat é uma aplicação independente para utilizar a rede SimpleX através do Tor.")
+            if access.fileTransfersEnabled {
+                Text("As fotografias e os ficheiros também são enviados através do Tor, pelos servidores de ficheiros da rede SimpleX.")
+            }
             if access.operatorName != nil {
                 Text("Servidores geridos por SimpleX Chat Ltd")
             } else {

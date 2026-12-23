@@ -71,6 +71,20 @@ final class PairedConversationTests: XCTestCase {
         XCTAssertEqual(policy.destinations, ["a", "b"].map { String(repeating: $0, count: 56) + ".onion:5223" })
     }
 
+    func testFileServersAreOptionalAndIncludedInConsent() throws {
+        let onion = String(repeating: "c", count: 56) + ".onion"
+        let file: [String: Any] = ["onion": onion, "port": 443, "host": "files.example.invalid",
+                                   "pin": Data(repeating: 3, count: 32).base64EncodedString()]
+        XCTAssertFalse(try XCTUnwrap(access()).fileTransfersEnabled)
+        XCTAssertFalse(try XCTUnwrap(access(extra: ["xftp": []])).fileTransfersEnabled)
+        let policy = try XCTUnwrap(access(extra: ["xftp": [file]]))
+        XCTAssertTrue(policy.fileTransfersEnabled)
+        XCTAssertEqual(policy.destinations.last, onion + ":443")
+        XCTAssertNotEqual(policy.config, try XCTUnwrap(access()).config)
+        XCTAssertNil(try access(extra: ["xftp": [file, file]]))
+        XCTAssertNil(try access(extra: ["xftp": NSNull()]))
+    }
+
     func testSessionAccountOnlyEntersNativeOpeningAndPreservesOperatorBytes() throws {
         let account = try XCTUnwrap(UUID(uuidString: "00010203-0405-0607-0809-0A0B0C0D0E0F"))
         let policy = try XCTUnwrap(access())

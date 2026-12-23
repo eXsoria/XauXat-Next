@@ -34,6 +34,16 @@ class Access(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     check(app, commit)
             valid = dict(enabled=True, routers=[entry(1), entry(2)])
+            relay = dict(entry(3), port=443, host="files.example.invalid")
+            for files in ([], [relay], [relay, entry(4)]):
+                ops.write_text(json.dumps(valid | {"xftp": files}))
+                check(app, commit)
+            for bad in (None, {}, [entry(1)], [relay, dict(entry(4), host=relay["host"])],
+                        [dict(relay, host="https://files.invalid")], [dict(relay, host=relay["onion"])],
+                        [dict(relay, port=0)], [dict(relay, pin=entry(2)["pin"])]):
+                ops.write_text(json.dumps(valid | {"xftp": bad}))
+                with self.assertRaises(ValueError):
+                    check(app, commit)
             for name in ("local_owner", "group_root"):
                 for value in (None, True, "AAECAwQFBgcICQoLDA0ODw=="):
                     ops.write_text(json.dumps(valid | {name: value}))
