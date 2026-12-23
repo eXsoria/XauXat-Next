@@ -3,7 +3,7 @@
 use crate::{
     contact::{
         KnownRouter, Router, SharedPhoto,
-        durable::{Failure, HistorySelection, JoinRequest, Phase, Thread},
+        durable::{DeleteSelection, Failure, HistorySelection, JoinRequest, Phase, Thread},
     },
     delivery::{State, files::Scope},
     history::HistoryCipher,
@@ -259,16 +259,13 @@ enum Disconnect {
 // Neither the internal comparison value nor a PIN crosses the ABI.
 // Refreshes of an unchanged snapshot keep the same token while the user
 // confirms. Any different view, close or attempted use invalidates it.
-struct ClearToken {
+struct Confirmation<T> {
     value: Zeroizing<[u8; 32]>,
-    selection: HistorySelection,
+    selection: T,
 }
 
-impl ClearToken {
-    fn publish(
-        slot: &mut Option<Self>,
-        selection: Option<HistorySelection>,
-    ) -> Result<Option<String>> {
+impl<T: Eq> Confirmation<T> {
+    fn publish(slot: &mut Option<Self>, selection: Option<T>) -> Result<Option<String>> {
         let Some(selection) = selection else {
             *slot = None;
             return Ok(None);
@@ -284,6 +281,25 @@ impl ClearToken {
         *slot = Some(Self { value, selection });
         Ok(Some(token))
     }
+
+    fn consume(slot: &mut Option<Self>, expected: [u8; 32]) -> Result<T> {
+        slot.take_if(|s| *s.value == expected)
+            .map(|s| s.selection)
+            .ok_or(INVALID)
+    }
+}
+
+// Two independent one-use tokens for the same view. A confirmed attempt
+// invalidates both, including when a write has an uncertain outcome.
+#[derive(Default)]
+struct HistoryTokens {
+    clear: Option<Confirmation<HistorySelection>>,
+    delete: Option<Confirmation<DeleteSelection>>,
+}
+
+enum HistoryAction {
+    Clear,
+    Delete,
 }
 
 struct Client {
@@ -293,7 +309,7 @@ struct Client {
     ops: Vec<Operator>,
     gate: Arc<Mutex<TorGate>>,
     closed: AtomicBool,
-    io: Mutex<Option<ClearToken>>,
+    io: Mutex<HistoryTokens>,
     send: Mutex<()>,
     polling: Mutex<()>,
     inbox: Mutex<Subscription>,
@@ -360,7 +376,7 @@ impl Client {
     }
     fn with_selection<T>(
         &self,
-        f: impl FnOnce(&mut Thread, &mut Option<ClearToken>) -> Result<T>,
+        f: impl FnOnce(&mut Thread, &mut HistoryTokens) -> Result<T>,
     ) -> Result<T> {
         let mut slot = self.io.lock().map_err(|_| REOPEN)?;
         self.live()?;
@@ -375,7 +391,10 @@ impl Client {
         let mut t = Thread::reopen(&self.folder, self.scope(), self.cipher()).map_err(store)?;
         f(&mut t, &mut slot)
     }
-    fn clear_history(&self, expected: &str) -> Result<()> {
+    fn change_history(&self, action: HistoryAction, expected: &str) -> Result<()> {
+        if expected.len() != 44 {
+            return Err(INVALID);
+        }
         let token: [u8; 32] = STANDARD
             .decode(expected)
             .map_err(|_| INVALID)?
@@ -383,11 +402,18 @@ impl Client {
             .map_err(|_| INVALID)?;
         self.with_selection(|t, slot| {
             self.live()?;
-            if !slot.as_ref().is_some_and(|s| *s.value == token) {
-                return Err(INVALID);
+            match action {
+                HistoryAction::Clear => {
+                    let selected = Confirmation::consume(&mut slot.clear, token)?;
+                    slot.delete = None;
+                    t.clear_history(selected).map_err(store)
+                }
+                HistoryAction::Delete => {
+                    let selected = Confirmation::consume(&mut slot.delete, token)?;
+                    slot.clear = None;
+                    t.delete_chat(selected).map_err(store)
+                }
             }
-            let selected = slot.take().ok_or(INVALID)?;
-            t.clear_history(selected.selection).map_err(store)
         })
     }
     fn resolve(&self, mut link: invitation::Short) -> Result<(invitation::Full, Sender)> {
@@ -725,11 +751,15 @@ impl Client {
                 }
             };
             let mut rows = vec![];
-            let mut selection = None;
+            let mut clear = None;
+            let mut delete = None;
+            let mut chat_deleted = false;
             if matches!(phase, "active" | "blocked") {
-                let (history, current) = t.history_selection().map_err(store)?;
-                selection = current;
-                for r in history {
+                let history = t.history_snapshot().map_err(store)?;
+                clear = history.clear;
+                delete = history.delete;
+                chat_deleted = history.chat_deleted;
+                for r in history.rows {
                     let state = match r.state {
                         None => 0,
                         Some(State::Queued) => 1,
@@ -774,8 +804,14 @@ impl Client {
             if let Some(pending) = revocation_pending {
                 view["revocation_pending"] = pending.into();
             }
-            if let Some(token) = ClearToken::publish(slot, selection)? {
+            if chat_deleted {
+                view["chat_deleted"] = true.into();
+            }
+            if let Some(token) = Confirmation::publish(&mut slot.clear, clear)? {
                 view["clear_token"] = token.into();
+            }
+            if let Some(token) = Confirmation::publish(&mut slot.delete, delete)? {
+                view["delete_token"] = token.into();
             }
             serde_json::to_vec(&view).map_err(|_| INVALID)
         })

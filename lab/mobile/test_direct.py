@@ -585,6 +585,65 @@ def exercise_clear(a, b, network):
     print("OK local clear offline, lost ACK, late receipt, unchanged peer and next text")
 
 
+def exercise_delete_chat(a, b, network):
+    a.call("invite")
+    invite = a.call("snapshot")
+    assert "delete_token" not in invite
+    b.call("join", link=invite["link"], name="Bruno", image=profile_picture())
+    assert b.call("flush") == 1
+    a.receive()
+    assert "delete_token" not in a.call("snapshot")
+    a.call("confirm", name="Ana")
+    assert a.call("flush") == 1
+    b.receive()
+    before = [set(op.queues) for op in network.storage]
+
+    def hidden():
+        state = a.call("snapshot")
+        assert state["phase"] == "active" and state["chat_deleted"] is True
+        assert state["name"] == "Bruno" and state["image"] == profile_picture()
+        assert not state["rows"] and "delete_token" not in state and "clear_token" not in state
+
+    empty = a.call("snapshot")
+    assert "clear_token" not in empty and "chat_deleted" not in empty
+    a.call("delete_chat", expected=empty["delete_token"], expect=0)
+    a.close()
+    a.open()
+    hidden()
+    b.call("enqueue", text="primeira")
+    assert b.call("flush") == 1
+    network.drop_ack = True
+    first = a.receive()
+    assert a.rows() == [("primeira", 0)] and "chat_deleted" not in a.call("snapshot")
+    assert a.dll.xau_v3_route(a.handle, 0, 0) == 0
+    a.call("enqueue", text="nunca enviar")
+    state = a.call("snapshot")
+    a.call("delete_chat", expected=state["clear_token"], expect=-1)
+    a.call("clear_history", expected=state["delete_token"], expect=-1)
+    assert a.call("snapshot") == state
+    a.call("delete_chat", expected=state["delete_token"], expect=0)
+    hidden()
+    a.close()
+    a.open()
+    assert a.receive() == first
+    hidden()
+    assert a.call("flush") == 1  # only the original receipt
+    b.receive()
+    assert b.rows() == [("primeira", 6)]
+    a.call("enqueue", text="segunda")
+    assert "chat_deleted" not in a.call("snapshot")
+    assert a.call("flush") == 1
+    b.receive()
+    assert b.rows() == [("primeira", 6), ("segunda", 0)]
+    a.call("delete_chat", expected=a.call("snapshot")["delete_token"], expect=0)
+    assert b.call("flush") == 1
+    a.receive()
+    hidden()  # a late receipt does not count as a new message
+    assert a.call("flush") == 0
+    assert [set(op.queues) for op in network.storage] == before and not network.deletions
+    print("OK local chat deletion, contact retained, return on new text, stale receipts ignored")
+
+
 def exercise(a, b, network):
     photo1, photo2 = profile_picture(), profile_picture(white=True)
     a.call("invite")
@@ -810,6 +869,8 @@ def exercise(a, b, network):
     a.call("revoke", expect=-9)
     state = a.call("snapshot")
     assert state["phase"] == "blocked" and state["revocation_pending"] is True
+    assert "delete_token" not in state and "chat_deleted" not in state
+    a.call("delete_chat", expected=state["clear_token"], expect=-1)
     assert state["name"] == active["name"] and state["image"] == active["image"]
     assert not state["link"] and not state["confirmation_pending"]
     assert state["rows"][0]["previous"] == [text] and state["rows"][0]["text"] == edited
@@ -874,7 +935,7 @@ def main():
             dll = load(args.library)
     else:
         dll = load(args.library)
-    for scenario in (exercise, exercise_clear, exercise_cancellation, cancel_during_poll):
+    for scenario in (exercise, exercise_clear, exercise_delete_chat, exercise_cancellation, cancel_during_poll):
         run_scenario(dll, scenario)
     for sharing in ("standard", "private"):
         run_scenario(dll, functools.partial(cancel_profile_join, sharing=sharing))

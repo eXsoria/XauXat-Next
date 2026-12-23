@@ -1,14 +1,16 @@
 //! A local clear is a conditional checkpoint replacement. It never advances
 //! the agent chain or sends a deletion request to the other device.
 use super::{
-    Failure, Ledger, MAX_SEEN, MessageId, Reference, Result, Row, Scratch, State, Thread, count,
-    delivery::ClearHistory, reference, take,
+    Failure, Ledger, LocalHistory, MAX_SEEN, MessageId, Reference, Result, Row, Scratch, State,
+    Stored, Thread, count, delivery::ClearHistory, reference, take,
 };
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 
 const TAG: &[u8] = b"H1";
-pub(super) const MAX_BYTES: usize = 8 + MAX_SEEN * (16 + 16 + 40);
+// V1 controls visibility. D1 is reserved for disappearing messages.
+const CHAT_DELETED: &[u8] = b"V1";
+pub(super) const MAX_BYTES: usize = CHAT_DELETED.len() + 8 + MAX_SEEN * (16 + 16 + 40);
 
 /// Opaque comparison value for a committed contact and its entire ledger,
 /// including hidden text. This stays in the engine. Only a random, handle-
@@ -16,14 +18,35 @@ pub(super) const MAX_BYTES: usize = 8 + MAX_SEEN * (16 + 16 + 40);
 #[derive(PartialEq, Eq)]
 pub struct HistorySelection([u8; 32]);
 
+/// Distinct from the consent to clear messages and keep the list entry.
+#[derive(PartialEq, Eq)]
+pub struct DeleteSelection([u8; 32]);
+
+pub struct HistorySnapshot {
+    pub rows: Vec<Row>,
+    pub chat_deleted: bool,
+    pub clear: Option<HistorySelection>,
+    pub delete: Option<DeleteSelection>,
+}
+
+// Request a fingerprint only for selection transactions. Ordinary sends
+// and receives do not hash the whole checkpoint a second time.
+#[derive(Default)]
+pub(super) enum Capture {
+    #[default]
+    Ignore,
+    Requested,
+    Loaded(HistorySelection),
+}
+
 impl HistorySelection {
-    pub(super) fn of(state: &[u8], ledger: &[u8]) -> Self {
+    // The verified envelope changes with every commit, even if an enqueue
+    // followed by local erasure restores every byte of the old plaintext.
+    pub(super) fn of(envelope: &[u8]) -> Self {
         Self(
             Sha256::new()
-                .chain_update(b"clear-history/v1/")
-                .chain_update((state.len() as u64).to_be_bytes())
-                .chain_update(state)
-                .chain_update(ledger)
+                .chain_update(b"history-checkpoint/v1/")
+                .chain_update(envelope)
                 .finalize()
                 .into(),
         )
@@ -31,14 +54,47 @@ impl HistorySelection {
 }
 
 impl Thread {
+    fn transaction_with_selection<T>(
+        &mut self,
+        write: bool,
+        op: impl FnOnce(&mut Stored, &mut Ledger<Scratch>, HistorySelection) -> Result<T>,
+    ) -> Result<T> {
+        let capture = self.capture.clone();
+        capture.set(Capture::Requested);
+        let result = self.transaction(write, |s, l| {
+            let Capture::Loaded(selection) = capture.take() else {
+                return Err(Failure::Invalid);
+            };
+            op(s, l, selection)
+        });
+        capture.take();
+        result
+    }
+
     /// Bind consent to the same committed image as the displayed rows.
     /// Empty conversations and in-flight changes have no selection.
     pub fn history_selection(&mut self) -> Result<(Vec<Row>, Option<HistorySelection>)> {
+        let view = self.history_snapshot()?;
+        Ok((view.rows, view.clear))
+    }
+
+    /// An active empty chat can be removed from Chats, but only a
+    /// non-empty history has messages to clear. Neither action disconnects.
+    pub fn history_snapshot(&mut self) -> Result<HistorySnapshot> {
         self.transaction_with_selection(false, |s, l, selection| {
+            let active = s.active().ok().map(|a| a.cleared.chat_deleted);
             let local = s.local()?;
             let rows = local.rows(l)?;
-            let ready = !rows.is_empty() && local.can_clear(l)?;
-            Ok((rows, ready.then(selection)))
+            let chat_deleted = active == Some(true) && rows.is_empty();
+            let ready = !chat_deleted && local.can_clear(l)?;
+            let delete = (ready && active.is_some()).then_some(DeleteSelection(selection.0));
+            let clear = (ready && !rows.is_empty()).then_some(selection);
+            Ok(HistorySnapshot {
+                rows,
+                chat_deleted,
+                clear,
+                delete,
+            })
         })
     }
 
@@ -50,10 +106,27 @@ impl Thread {
             if !local.can_clear(l)? {
                 return Err(Failure::Rejected);
             }
-            if l.history()?.next().is_none() || selection() != expected {
+            if l.history()?.next().is_none() || selection != expected {
                 return Err(Failure::Stale);
             }
             local.clear(l)
+        })
+    }
+
+    /// Remove an active conversation from Chats after separate PIN consent.
+    /// Both local effects share a single conditional checkpoint replacement.
+    pub fn delete_chat(&mut self, expected: DeleteSelection) -> Result<()> {
+        self.transaction_with_selection(true, |s, l, selection| {
+            let active = s.active()?;
+            if !active.can_clear(l)? {
+                return Err(Failure::Rejected);
+            }
+            if active.cleared.chat_deleted || selection.0 != expected.0 {
+                return Err(Failure::Stale);
+            }
+            active.clear(l)?;
+            active.cleared.chat_deleted = true;
+            Ok(())
         })
     }
 }
@@ -64,6 +137,7 @@ impl Thread {
 // from recreating a body or making a reaction target unambiguous.
 #[derive(Default)]
 pub(super) struct Cleared {
+    pub(super) chat_deleted: bool,
     incoming: BTreeSet<[u8; 16]>,
     outgoing: BTreeSet<[u8; 16]>,
     receipts: BTreeSet<(i64, [u8; 32])>,
@@ -109,13 +183,21 @@ impl Cleared {
         })
     }
 
-    pub(super) fn size(&self) -> usize {
+    fn archive_size(&self) -> usize {
         let data = (self.incoming.len() + self.outgoing.len()) * 16 + self.receipts.len() * 40;
         if data == 0 { 0 } else { 8 + data }
     }
 
+    pub(super) fn size(&self) -> usize {
+        self.archive_size() + usize::from(self.chat_deleted) * CHAT_DELETED.len()
+    }
+
     pub(super) fn save(&self, out: &mut Vec<u8>) -> Result<()> {
-        if self.size() == 0 {
+        // Optional even for empty conversations, independent of H1.
+        if self.chat_deleted {
+            out.extend(CHAT_DELETED);
+        }
+        if self.archive_size() == 0 {
             return Ok(());
         }
         if self.incoming.len() > MAX_SEEN
@@ -141,6 +223,10 @@ impl Cleared {
 
     pub(super) fn read(input: &mut &[u8]) -> Result<Self> {
         let mut cleared = Self::default();
+        if let Some(tail) = input.strip_prefix(CHAT_DELETED) {
+            *input = tail;
+            cleared.chat_deleted = true;
+        }
         let Some(tail) = input.strip_prefix(TAG) else {
             return Ok(cleared);
         };
@@ -158,7 +244,7 @@ impl Cleared {
                 return Err(Failure::Invalid);
             }
         }
-        if cleared.size() == 0 {
+        if cleared.archive_size() == 0 {
             return Err(Failure::Invalid);
         }
         Ok(cleared)
