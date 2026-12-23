@@ -362,13 +362,13 @@ fn check_posts(events: &[Event], rows: &[Record], actor: MemberId) -> Result<()>
         return Err(Failure::Invalid);
     }
     for versions in posts.into_values() {
-        versions.check()?;
+        versions.check(rows)?;
     }
     Ok(())
 }
 
 impl Versions<'_> {
-    fn check(&self) -> Result<()> {
+    fn check(&self, rows: &[Record]) -> Result<()> {
         let row = self.row;
         if row.has_body()
             && (self.edits.len() < row.previous.len()
@@ -391,7 +391,22 @@ impl Versions<'_> {
                 return Err(Failure::Invalid);
             }
             let packet = wire::envelope(&event.body).map_err(|_| Failure::Invalid)?;
-            let parsed = wire::text(&packet, &event.body).map_err(|_| Failure::Invalid)?;
+            let (parsed, quote) = wire::text(&packet, &event.body).map_err(|_| Failure::Invalid)?;
+            if matches!(event.kind, Kind::Post { .. }) {
+                match (row.quote, quote) {
+                    (None, None) => {}
+                    (Some(replies::Link::Bound { position, digest }), Some(q)) => {
+                        let original = rows.get(position).ok_or(Failure::Invalid)?;
+                        if q.target != Some((original.author, original.id))
+                            || q.digest != digest
+                            || q.sent != (row.author == original.author)
+                        {
+                            return Err(Failure::Invalid);
+                        }
+                    }
+                    _ => return Err(Failure::Invalid),
+                }
+            }
             let text = match (event.kind, parsed) {
                 (Kind::Post { .. }, TextEvent::New(post)) if post.id() == event.id => post.text,
                 (

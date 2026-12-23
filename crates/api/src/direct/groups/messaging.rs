@@ -79,6 +79,17 @@ pub(super) fn snapshot(group: &mut Group, id: &str, tokens: &mut GroupTokens) ->
         };
         let member = info::member_key(id, row.author);
         let key = info::row_key(member, row.id.0);
+        let quote = row.quote.map(|quote| match quote {
+            durable::Quote::Visible {
+                author,
+                id: original,
+                preview,
+            } => {
+                let target = info::row_key(info::member_key(id, author), original.0);
+                json!({"row":STANDARD.encode(target),"text":preview})
+            }
+            durable::Quote::Unavailable => json!({"row":null,"text":null}),
+        });
         let own = outgoing
             && row.deletion.is_none()
             && row
@@ -91,6 +102,8 @@ pub(super) fn snapshot(group: &mut Group, id: &str, tokens: &mut GroupTokens) ->
             "created_ms":row.created_ms,"broker_ms":row.broker_ms,
             "edited":row.edited,"deleted":row.deletion.is_some(),
             "can_edit":own && view.can_post,
+            "can_reply":row.can_reply && view.can_post,
+            "quote":quote,
             "can_delete_everyone":own && may_delete,
             "can_moderate":!outgoing && row.deletion.is_none() && view.ready_audience
                 && view.roster.check_delete(local, row.author).is_ok(),
@@ -102,7 +115,13 @@ pub(super) fn snapshot(group: &mut Group, id: &str, tokens: &mut GroupTokens) ->
     encode(value)
 }
 
-pub(super) fn post(group: &mut Group, text: &str, name: &str, image: Option<&str>) -> Result<()> {
+pub(super) fn post(
+    group: &mut Group,
+    text: &str,
+    name: &str,
+    image: Option<&str>,
+    reply: Option<durable::Row>,
+) -> Result<()> {
     // Additional members require their own authenticated introductions.
     // Avoid claiming delivery to an announced but unreachable recipient.
     if !group.can_publish().map_err(failure)? {
@@ -114,10 +133,15 @@ pub(super) fn post(group: &mut Group, text: &str, name: &str, image: Option<&str
         full_name: "",
         image_data_url: image,
     };
-    group
-        .enqueue_with_profile_at(text, ms, profile)
-        .map(|_| ())
-        .map_err(failure)
+    match reply {
+        Some(row) if row.can_reply => {
+            group.reply_with_profile_at(text, ms, profile, (row.author, row.id), &row.text)
+        }
+        Some(_) => return Err(REJECTED),
+        None => group.enqueue_with_profile_at(text, ms, profile),
+    }
+    .map(|_| ())
+    .map_err(failure)
 }
 
 impl Client {

@@ -8,6 +8,7 @@ mod direct;
 mod management;
 mod policy;
 mod reinvite;
+mod replies;
 
 const NAME: &str = "Sala 🦊";
 fn sender() -> Scope {

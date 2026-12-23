@@ -192,7 +192,25 @@ impl<'a> Reader<'a> {
             4 => Some(Deletion::Erased),
             _ => return Err(Failure::Invalid),
         };
-        row.truncated = self.flag()?;
+        // Existing records use just bit 0. No row bytes or group member IDs
+        // are copied into a link, which always points backwards in this log.
+        let flags = self.byte()?;
+        if flags > 15 || (flags > 1 && row.deletion.is_some()) {
+            return Err(Failure::Invalid);
+        }
+        row.truncated = flags & 1 != 0;
+        if flags & 8 != 0 {
+            row.audience = Some(self.take()?);
+        }
+        row.quote = match flags & 6 {
+            0 => None,
+            2 => Some(replies::Link::Unavailable),
+            4 => Some(replies::Link::Bound {
+                position: self.count(2 * delivery::LIMIT)?,
+                digest: self.take()?,
+            }),
+            _ => return Err(Failure::Invalid),
+        };
         for _ in 0..self.count(MAX_VERSIONS)? {
             let text = std::str::from_utf8(self.bytes(crate::compressed::MAX_MESSAGE)?)
                 .map_err(|_| Failure::Invalid)?;
@@ -262,7 +280,19 @@ fn put_record(out: &mut Vec<u8>, row: &Record) -> Result<()> {
         }
         Some(Deletion::Erased) => out.push(4),
     }
-    out.push(u8::from(row.truncated));
+    let quote = match row.quote {
+        None => 0,
+        Some(replies::Link::Unavailable) => 2,
+        Some(replies::Link::Bound { .. }) => 4,
+    };
+    out.push(u8::from(row.truncated) | quote | (u8::from(row.audience.is_some()) << 3));
+    if let Some(audience) = row.audience {
+        out.extend(audience);
+    }
+    if let Some(replies::Link::Bound { position, digest }) = row.quote {
+        put_count(out, position, 2 * delivery::LIMIT)?;
+        out.extend(digest);
+    }
     put_count(out, row.previous.len(), MAX_VERSIONS)?;
     for text in &row.previous {
         put_count(out, text.len(), crate::compressed::MAX_MESSAGE)?;
@@ -294,7 +324,7 @@ impl State {
                 + self.session.profiles.encoded_size()
                 + self.session.seen.len() * 33
                 + self.terminal.len() * 32
-                + self.rows.len() * 88
+                + self.rows.len() * (88 + replies::EXTRA)
                 + bytes
                 + self.outbox.size()?
                 + self.peers.size()?
@@ -526,6 +556,14 @@ impl State {
             } else {
                 data.record(author, id, roster, publishing)?
             };
+            if let Some(replies::Link::Bound { position, .. }) = row.quote
+                && state
+                    .rows
+                    .get(position)
+                    .is_none_or(|target| target.deletion.is_some())
+            {
+                return Err(Failure::Invalid);
+            }
             if let Some(local) = &row.local {
                 local_count += 1;
                 local_bytes += local.current.len();

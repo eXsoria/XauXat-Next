@@ -134,11 +134,23 @@ enum Request {
         text: String,
         name: String,
         image: Option<String>,
+        #[serde(default, deserialize_with = "reply_field")]
+        row: Option<String>,
+        #[serde(default, deserialize_with = "reply_field")]
+        expected: Option<String>,
     },
     #[serde(rename = "group_flush")]
     Flush { id: String },
     #[serde(rename = "group_poll")]
     Poll { id: String },
+}
+
+// Reject an explicit null instead of silently turning an invalid reply
+// into a new message unrelated to the selected row.
+fn reply_field<'de, D: serde::Deserializer<'de>>(
+    input: D,
+) -> std::result::Result<Option<String>, D::Error> {
+    String::deserialize(input).map(Some)
 }
 
 fn selection(
@@ -413,9 +425,18 @@ impl Client {
                 text,
                 name,
                 image,
+                row,
+                expected,
             } => {
                 let mut thread = index.get(identifier(&id)?)?.open(self)?;
-                messaging::post(&mut thread, &text, &name, image.as_deref())?;
+                let reply = match (row, expected) {
+                    (None, None) => None,
+                    (Some(row), Some(expected)) => {
+                        Some(posts::selected(&mut thread, &id, &row, &expected)?)
+                    }
+                    _ => return Err(INVALID),
+                };
+                messaging::post(&mut thread, &text, &name, image.as_deref(), reply)?;
             }
             Request::Flush { id } => {
                 let mut thread = index.get(identifier(&id)?)?.open(self)?;
