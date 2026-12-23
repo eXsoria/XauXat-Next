@@ -1103,6 +1103,14 @@ final class PairedConversation: NSObject, ObservableObject {
         try await applyPreference(request, on: engine, publish: false)
     }
 
+    func saveReceipts(_ value: ContactReceipts.Choice, approved: ContactReceipts,
+                      in session: ConversationBookmark) async throws {
+        guard !Task.isCancelled, !busy, let engine, let view = verificationView(in: session),
+              !view.contactDeleted else { throw PairedFailure.closed }
+        let request = try approved.request(value, current: view.deliveryReceipts)
+        try await applyPreference(request, on: engine, publish: false)
+    }
+
     private func applyPreference(_ request: [String: String], on engine: PairedEngine, publish: Bool) async throws {
         let permit = ProfilePermit()
         preferencesPermit = permit
