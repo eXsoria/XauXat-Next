@@ -38,6 +38,7 @@ type PairingSnapshot = (
     bool,
     Option<u64>,
     crate::chat::ContactDetails,
+    super::InvitePolicy,
 );
 
 pub struct JoinRequest<'a> {
@@ -86,6 +87,7 @@ enum Stage {
 }
 pub(super) struct Stored {
     stage: Stage,
+    pub(super) invite_policy: super::InvitePolicy,
     expires_at: Option<u64>,
     credentials: Secret,
     received: Option<[u8; 32]>,
@@ -119,7 +121,15 @@ impl Thread {
         expires_at: Option<u64>,
     ) -> Result<Self> {
         let ready = Invite::create(queue, known).map_err(|_| Failure::Rejected)?;
-        Self::start_invitation(path, scope, cipher, ready, credentials, expires_at)
+        Self::start_invitation(
+            path,
+            scope,
+            cipher,
+            ready,
+            credentials,
+            expires_at,
+            Default::default(),
+        )
     }
 
     // Both NEW paths commit exactly one offer, queue, URI and deadline.
@@ -130,9 +140,11 @@ impl Thread {
         (invite, link): (Invite, String),
         credentials: &[u8],
         expires_at: Option<u64>,
+        invite_policy: super::InvitePolicy,
     ) -> Result<Self> {
         let stored = Stored {
             stage: Stage::Inviting(Box::new(invite), link),
+            invite_policy,
             expires_at,
             local_alias: String::new(),
             credentials: secret(credentials)?,
@@ -183,7 +195,9 @@ impl Thread {
         photo: SharedPhoto<'_>,
         expires_at: Option<u64>,
     ) -> Result<Self> {
-        Self::prepare_join(request, credentials, photo, expires_at)?(path, scope, cipher)
+        Self::prepare_join(request, credentials, photo, expires_at, Default::default())?(
+            path, scope, cipher,
+        )
     }
 
     /// Validate the complete handshake before consuming a public request.
@@ -193,6 +207,7 @@ impl Thread {
         credentials: &[u8],
         photo: SharedPhoto<'_>,
         expires_at: Option<u64>,
+        access: super::InviteAccess,
     ) -> Result<impl FnOnce(&Path, Scope, HistoryCipher) -> Result<Self> + use<>> {
         let (joining, target, packet) = Joining::start_with_photo(
             request.link,
@@ -204,6 +219,10 @@ impl Thread {
         .map_err(|_| Failure::Rejected)?;
         let stored = Stored {
             stage: Stage::Joining(Box::new(joining), target),
+            invite_policy: super::InvitePolicy {
+                access,
+                signed_only: false,
+            },
             expires_at,
             local_alias: String::new(),
             credentials: secret(credentials)?,
@@ -286,6 +305,7 @@ impl Thread {
                 s.publication == Publication::Private,
                 s.expires_at,
                 details,
+                s.invite_policy,
             ))
         })
     }
@@ -883,6 +903,7 @@ impl Stored {
             out.extend(DEADLINE);
             out.extend(end.to_be_bytes());
         }
+        self.invite_policy.save(&mut out);
         match &self.stage {
             Stage::Inviting(invite, link) => {
                 out.push(b'I');
@@ -976,6 +997,7 @@ impl Stored {
             }
             return Ok(Self {
                 stage: Stage::Active(Box::new(state)),
+                invite_policy: Default::default(),
                 expires_at: None,
                 local_alias: String::new(),
                 credentials: Zeroizing::default(),
@@ -1031,6 +1053,7 @@ impl Stored {
         } else {
             None
         };
+        let invite_policy = super::InvitePolicy::read(&mut d)?;
         let stage = match take::<1>(&mut d)? {
             [b'I'] if packet.is_empty() && received.is_none() => {
                 let offer = Offer::restore(&mut d).map_err(|_| Failure::Invalid)?;
@@ -1161,6 +1184,7 @@ impl Stored {
         };
         let stored = Self {
             stage,
+            invite_policy,
             expires_at,
             local_alias,
             credentials,

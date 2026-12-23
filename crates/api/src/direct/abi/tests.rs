@@ -9,6 +9,7 @@ mod delete_chat;
 mod delete_contact;
 mod files;
 mod groups;
+mod invite_access;
 mod preferences;
 mod retention;
 mod verification;
@@ -187,8 +188,16 @@ fn protected_invitation_reopens_without_a_plain_share_and_accepts_the_same_offer
     let c = client(h).unwrap();
     let ready = crate::contact::Invite::for_code(secret, link, &queue(5), &c.known()).unwrap();
     drop(
-        Thread::start_invitation(&f.0, c.scope(), c.cipher(), ready, b"before", Some(future))
-            .unwrap(),
+        Thread::start_invitation(
+            &f.0,
+            c.scope(),
+            c.cipher(),
+            ready,
+            b"before",
+            Some(future),
+            Default::default(),
+        )
+        .unwrap(),
     );
     drop(c);
     assert_eq!(xau_v3_close(h), 0);

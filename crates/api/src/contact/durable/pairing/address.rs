@@ -122,6 +122,7 @@ impl Thread {
             packet,
         });
         let stored = Stored {
+            invite_policy: Default::default(),
             stage: Stage::Request(Box::new(Request {
                 wire,
                 invite,

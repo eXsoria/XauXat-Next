@@ -253,7 +253,7 @@ impl Thread {
     /// Only accepted outgoing text can be edited. The expected body prevents
     /// a stale composer from replacing a newer local version.
     pub fn edit(&mut self, id: MessageId, expected: &str, text: &str) -> Result<()> {
-        self.run(true, |s, l| {
+        self.write_message(|s, l| {
             let deadline = s.changes.deadline(id).ok_or(Failure::Stale)?;
             if !(deadline - DAY..deadline).contains(&now())
                 || s.is_live(true, id)

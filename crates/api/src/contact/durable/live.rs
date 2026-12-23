@@ -134,7 +134,7 @@ impl Thread {
         let plaintext = message.encode().map_err(|_| Failure::Invalid)?;
         // Leave enough room to finish with the very same text.
         chat::DirectText::update_body(id, text, false).map_err(|_| Failure::Invalid)?;
-        self.run(true, |s, ledger| {
+        self.write_message(|s, ledger| {
             if s.cleared.contains(id) || s.has_outgoing_live(ledger)? {
                 return Err(Failure::Stale);
             }
@@ -166,7 +166,7 @@ impl Thread {
         finish: bool,
     ) -> Result<()> {
         plain(text)?;
-        self.run(true, |s, ledger| {
+        self.write_message(|s, ledger| {
             s.live_target(ledger, id, expected)?;
             let initial_pending = s.pending.iter().any(|p| p.kind == Pending::Text(id));
             if !finish && (initial_pending || s.edit_pending(id) || text == expected) {

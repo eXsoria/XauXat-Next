@@ -425,7 +425,7 @@ impl Thread {
         for p in parts {
             entry.append(Zeroizing::new(p.plaintext().to_vec()))?;
         }
-        self.run(true, |s, l| {
+        self.write_message(|s, l| {
             s.can_upload(offer)?;
             let id = offer.id;
             if s.cleared.contains(id)
@@ -531,6 +531,7 @@ impl Thread {
 
     pub(crate) fn check_upload(&mut self, offer: &Offer, reply: Option<&QuotedText>) -> Result<()> {
         self.transaction(false, |stored, ledger| {
+            stored.require_messages()?;
             if stored.confirmation.is_some() {
                 return Err(Failure::Stale);
             }

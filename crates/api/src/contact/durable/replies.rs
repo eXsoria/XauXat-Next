@@ -410,7 +410,7 @@ impl Thread {
         text: &str,
         card: chat::LinkPreview,
     ) -> Result<MessageId> {
-        self.run(true, |s, l| {
+        self.write_message(|s, l| {
             let id = chat::DirectText::compose(text)
                 .map_err(|_| Failure::Invalid)?
                 .id();
@@ -454,7 +454,7 @@ impl Thread {
         text: &str,
         preview: Option<chat::LinkPreview>,
     ) -> Result<MessageId> {
-        self.run(true, |s, l| {
+        self.write_message(|s, l| {
             let selected = s.selected_row(l, target, outgoing, expected)?;
             let msg = chat::DirectText::compose(text).map_err(|_| Failure::Invalid)?;
             if s.cleared.contains(msg.id()) {
