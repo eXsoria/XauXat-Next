@@ -1,12 +1,15 @@
 """Offline release preparation with synthetic operators, Xcode and GitHub."""
+import base64
 import json
 from pathlib import Path
+import plistlib
 import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
 
 import prepare_ios_access as prep
+import prepare_ios_push as push
 from test_ios_access import entry
 
 
@@ -113,6 +116,8 @@ class Preparation(unittest.TestCase):
             self.refused()
 
     def test_bad_operators(self):
+        self.external.write_text(json.dumps(self.config | {"ntf": entry(3)}))
+        self.refused()
         for extra in [dict(port=0), dict(pin=entry(1)["pin"]), dict(unexpected="extra")]:
             self.config["routers"][0] = dict(entry(2), **extra)
             self.external.write_text(json.dumps(self.config))
@@ -146,6 +151,163 @@ class Settings(unittest.TestCase):
                                             buildSettings=dict(settings, CONFIGURATION="Debug"))])
         with self.assertRaises(ValueError):
             prep.release_settings(Path.cwd(), None)
+
+
+class PushPackaging(unittest.TestCase):
+    def test_notification_service_has_separate_identity_and_no_access(self):
+        bid = "test.app.notifications"
+        with self.assertRaises(ValueError):
+            push.configuration({push.SERVICE_ID: bid})
+        flags = ["DEVELOPMENT_TEAM=ABCDEFGHIJ", "CURRENT_PROJECT_VERSION=1",
+                 "XAU_APP_ID=test.app", "XAU_SHARE_ID=test.app.share"]
+        with tempfile.TemporaryDirectory() as output:
+            path = Path(output)
+            for other in ("unrelated.app.notifications", "test.app.share"):
+                with self.assertRaises(ValueError):
+                    push.check_service_id(other, "test.app", "test.app.share")
+                with self.assertRaises(ValueError):
+                    push.build_service(path, flags, other, {})
+
+            def build(args, *, check, env):
+                self.assertTrue(check)
+                self.assertEqual(args[args.index("-target")+1], "NotificationService")
+                self.assertIn("XAU_NSE_ID=" + bid, args)
+                self.assertFalse(any("ENTITLEMENTS=" in arg for arg in args))
+                (path / "NotificationProducts/NotificationService.appex").mkdir(parents=True)
+
+            with patch.object(subprocess, "run", side_effect=build):
+                product = Path(push.build_service(path, flags, bid, {}))
+            app = path / "XauXatNext.app"
+            plugins = app / "PlugIns"
+            plugins.mkdir(parents=True)
+            service = plugins / product.name
+            service.mkdir()
+            parent = {"CFBundleVersion": "1", "CFBundleShortVersionString": "2.0"}
+            info = {**parent, "CFBundleIdentifier": bid, "NSExtension": {
+                "NSExtensionPrincipalClass": "NotificationService.NotificationService",
+                "NSExtensionPointIdentifier": "com.apple.usernotifications.service"}}
+            (app / "Info.plist").write_bytes(plistlib.dumps(parent))
+            (service / "Info.plist").write_bytes(plistlib.dumps(info))
+            with patch.object(subprocess, "run"), patch.object(
+                    subprocess, "check_output", return_value=plistlib.dumps({})):
+                push.verify_service(app, bid, {})
+                with self.assertRaises(ValueError):
+                    push.verify_service(app, None, {})
+                (service / "XauAccess.json").touch()
+                with self.assertRaises(ValueError):
+                    push.verify_service(app, bid, {})
+
+    def test_share_group_does_not_transfer_app_credentials(self):
+        group = "group.example.local"
+        for value in ("example", "group.", group + "/tmp", group + "\n", "group..example"):
+            with self.assertRaises(ValueError):
+                push.configuration({push.GROUP: value})
+        source = entry(91)
+        uri = "ntf://" + source["pin"] + "@" + source["onion"]
+        for notifications in (False, True):
+            with tempfile.TemporaryDirectory() as output:
+                root = Path(output)
+                app = root / "Products/Applications/XauXatNext.app"
+                share = app / "PlugIns/Share.appex"
+                share.mkdir(parents=True)
+                env = {push.GROUP: group}
+                if notifications:
+                    env[push.SERVER] = uri
+                rights = {}
+
+                def build(args, *, check, env):
+                    self.assertTrue(check)
+                    self.assertNotIn(push.GROUP, env)
+                    self.assertNotIn(push.SERVER, env)
+                    self.assertTrue(all(group not in arg for arg in args))
+                    cfg = dict(arg.split("=", 1) for arg in args if "=" in arg)
+                    for bundle, info, ent in ((app, push.PLIST, push.RIGHTS),
+                                              (share, push.SHARE_PLIST, push.SHARE_RIGHTS)):
+                        (bundle / "Info.plist").write_bytes(Path(cfg[info]).read_bytes())
+                        rights[str(bundle)] = plistlib.loads(Path(cfg[ent]).read_bytes())
+
+                with patch.object(subprocess, "run", side_effect=build), patch.object(
+                        subprocess, "check_output", side_effect=lambda args, **_: plistlib.dumps(rights[args[-1]])):
+                    push.archive(root, ["xcodebuild", "CODE_SIGNING_ALLOWED=YES", "archive"], env)
+                    self.assertEqual(rights[str(share)], {push.GROUP_RIGHT: [group]})
+                    self.assertEqual("aps-environment" in rights[str(app)], notifications)
+                    template = plistlib.loads(push.SHARE_TEMPLATE.read_bytes())
+                    self.assertEqual(plistlib.loads((share / "Info.plist").read_bytes()),
+                                     {**template, push.GROUP_KEY: group})
+                    rights[str(share)][push.GROUP_RIGHT] = ["group.different"]
+                    with self.assertRaises(ValueError):
+                        push.verify(share, {push.GROUP_KEY: group}, True, {})
+
+    def test_isolated_push_inputs_and_archive(self):
+        source = entry(91)
+        uri = "ntf://" + source["pin"] + "@notify.invalid," + source["onion"] + ":443"
+        onion_only = "ntf://" + source["pin"].rstrip("=") + "@" + source["onion"]
+        self.assertEqual(push.configuration({push.SERVER: onion_only})[push.PROVIDER], "production")
+        for bad in (uri + "/extra", uri.replace("443", "0"), uri.replace("443", "65536"),
+                    uri.replace(source["onion"], "a" * 56 + ".onion"),
+                    uri.replace(source["pin"], entry(0)["pin"]), uri.replace("@", ":password@"),
+                    uri.replace("notify.invalid", "host..invalid"), uri.replace("notify.invalid", source["onion"]),
+                    uri.replace(source["onion"], "other.invalid"), uri.replace("ntf:", "https:")):
+            with self.assertRaises(ValueError):
+                push.configuration({push.SERVER: bad})
+        with self.assertRaises(ValueError):
+            push.configuration({push.SERVER: uri, push.ENVIRONMENT: "wrong"})
+        with tempfile.TemporaryDirectory() as output:
+            path = Path(output)
+            app = path / "Products/Applications/XauXatNext.app"
+            share = app / "PlugIns/Share.appex"
+            share.mkdir(parents=True)
+            (share / "Info.plist").write_bytes(plistlib.dumps({}))
+            env = {push.SERVER: uri, push.ENVIRONMENT: "development"}
+            encoded = base64.b64encode(uri.encode()).decode()
+            info = {push.PROVIDER: "development", push.ADDRESS: encoded,
+                    "UIBackgroundModes": ["remote-notification"]}
+            rights = {"aps-environment": "development"}
+            signed = ["xcodebuild", "CODE_SIGNING_ALLOWED=YES", "archive"]
+            generated = []
+
+            def build(args, *, check, env):
+                self.assertTrue(check)
+                self.assertFalse(any(key in env for key in (push.SERVER, push.ENVIRONMENT, push.PLIST, push.RIGHTS)))
+                self.assertTrue(all(uri not in arg and encoded not in arg for arg in args))
+                config = dict(arg.split("=", 1) for arg in args if "=" in arg)
+                if not config[push.PLIST]:
+                    self.assertFalse(config[push.RIGHTS])
+                    (app / "Info.plist").write_bytes(plistlib.dumps({}))
+                    return
+                for key, expected in ((push.PLIST, info), (push.RIGHTS, rights)):
+                    file = Path(config[key])
+                    self.assertEqual(plistlib.loads(file.read_bytes()), expected)
+                    generated.append(file)
+                (app / "Info.plist").write_bytes(plistlib.dumps(info))
+
+            with patch.object(subprocess, "run", side_effect=build), patch.object(
+                    subprocess, "check_output", side_effect=lambda cmd, **_: plistlib.dumps(
+                        rights if cmd[-1] == str(app) else {})):
+                push.archive(path, signed, env)
+                self.assertEqual(len(generated), 2)
+                self.assertFalse(any(file.exists() for file in generated))
+                rights["aps-environment"] = "production"
+                with self.assertRaises(ValueError):
+                    push.verify(app, info, True, {})
+                with self.assertRaises(ValueError):
+                    push.verify(app, {}, False, {})
+                push.archive(path, ["xcodebuild", "CODE_SIGNING_ALLOWED=NO", "archive"], env)
+                rights.clear()
+                push.archive(path, signed, {push.PLIST: "stale", push.RIGHTS: "stale"})
+                self.assertEqual(len(generated), 2)
+                self.assertEqual(plistlib.loads((app / "Info.plist").read_bytes()), {})
+
+            def interrupted(args, *, check, env):
+                build(args, check=check, env=env)
+                raise subprocess.CalledProcessError(1, args)
+
+            rights["aps-environment"] = "development"
+            with patch.object(subprocess, "run", side_effect=interrupted):
+                with self.assertRaises(subprocess.CalledProcessError):
+                    push.archive(path, signed, env)
+            self.assertEqual(len(generated), 4)
+            self.assertFalse(any(file.exists() for file in generated))
 
 
 if __name__ == "__main__":

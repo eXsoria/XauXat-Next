@@ -137,16 +137,16 @@
       productRefGroup = A00000000000000000000003;
       projectDirPath = "";
       projectRoot = "";
-      targets = (B0000000000000000000000A, A0000000000000000000000A, A00000000000000000000014, A0000000000000000000001E, );
+      targets = (B0000000000000000000000A, A0000000000000000000000A, A00000000000000000000014, A0000000000000000000001E, E00000000000000000000001, );
     };
     A00000000000000000000002 = {
       isa = PBXGroup;
-      children = (B0000000000000000000000B, B00000000000000000000014, A0000000000000000000000B, A00000000000000000000015, A00000000000000000000003, A0000000000000000000001F, );
+      children = (B0000000000000000000000B, B00000000000000000000014, A0000000000000000000000B, A00000000000000000000015, A00000000000000000000003, A0000000000000000000001F, D00000000000000000000001, E00000000000000000000002, );
       sourceTree = "<group>";
     };
     A00000000000000000000003 = {
       isa = PBXGroup;
-      children = (A0000000000000000000000C, B0000000000000000000000C, A00000000000000000000016, A00000000000000000000020, );
+      children = (A0000000000000000000000C, B0000000000000000000000C, A00000000000000000000016, A00000000000000000000020, E00000000000000000000003, );
       name = Products;
       sourceTree = "<group>";
     };
@@ -165,10 +165,10 @@
     A0000000000000000000000A = {
       isa = PBXNativeTarget;
       buildConfigurationList = A0000000000000000000000F;
-      buildPhases = (B00000000000000000000001, A0000000000000000000000D, A0000000000000000000000E, A00000000000000000000012, C00000000000000000000005, A00000000000000000000028, );
+      buildPhases = (B00000000000000000000001, A0000000000000000000000D, A0000000000000000000000E, A00000000000000000000012, C00000000000000000000005, A00000000000000000000028, E00000000000000000000009, );
       buildRules = ();
       dependencies = (A00000000000000000000027, );
-      fileSystemSynchronizedGroups = (A0000000000000000000000B, );
+      fileSystemSynchronizedGroups = (A0000000000000000000000B, D00000000000000000000001, );
       name = XauXatNext;
       packageProductDependencies = (C00000000000000000000002, );
       productName = XauXatNext;
@@ -333,6 +333,11 @@
         GENERATE_INFOPLIST_FILE = YES;
         PRODUCT_NAME = "$(TARGET_NAME)";
         XAU_APP_ID = pt.exsoria.xauxat.next.demo;
+        XAU_PUSH_PLIST = "";
+        XAU_PUSH_ENTITLEMENTS = "";
+        XAU_NSE_PRODUCT = "";
+        "INFOPLIST_FILE[sdk=iphoneos*]" = "$(XAU_PUSH_PLIST)";
+        "CODE_SIGN_ENTITLEMENTS[sdk=iphoneos*]" = "$(XAU_PUSH_ENTITLEMENTS)";
         PRODUCT_BUNDLE_IDENTIFIER = "$(XAU_APP_ID)";
         CURRENT_PROJECT_VERSION = 1;
         MARKETING_VERSION = 2.0;
@@ -386,11 +391,16 @@
       buildPhases = (A00000000000000000000021, A00000000000000000000022, );
       buildRules = ();
       dependencies = ();
-      fileSystemSynchronizedGroups = (A0000000000000000000001F, );
+      fileSystemSynchronizedGroups = (A0000000000000000000001F, D00000000000000000000001, );
       name = Share;
       productName = Share;
       productReference = A00000000000000000000020;
       productType = "com.apple.product-type.app-extension";
+    };
+    D00000000000000000000001 = {
+      isa = PBXFileSystemSynchronizedRootGroup;
+      path = SharedShare;
+      sourceTree = "<group>";
     };
     A0000000000000000000001F = {
       isa = PBXFileSystemSynchronizedRootGroup;
@@ -443,6 +453,10 @@
       buildSettings = {
         GENERATE_INFOPLIST_FILE = YES;
         INFOPLIST_FILE = "Share-Info.plist";
+        XAU_SHARE_PLIST = "Share-Info.plist";
+        XAU_SHARE_ENTITLEMENTS = "";
+        "INFOPLIST_FILE[sdk=iphoneos*]" = "$(XAU_SHARE_PLIST)";
+        "CODE_SIGN_ENTITLEMENTS[sdk=iphoneos*]" = "$(XAU_SHARE_ENTITLEMENTS)";
         INFOPLIST_KEY_CFBundleDisplayName = "XauXat Next";
         PRODUCT_NAME = "$(TARGET_NAME)";
         XAU_SHARE_ID = pt.exsoria.xauxat.next.demo.share;
@@ -482,6 +496,94 @@
       settings = {
         ATTRIBUTES = (RemoveHeadersOnCopy, );
       };
+    };
+    E00000000000000000000001 = {
+      isa = PBXNativeTarget;
+      buildConfigurationList = E00000000000000000000004;
+      buildPhases = (E00000000000000000000005, E00000000000000000000006, );
+      buildRules = ();
+      dependencies = ();
+      fileSystemSynchronizedGroups = (E00000000000000000000002, );
+      name = NotificationService;
+      packageProductDependencies = ();
+      productName = NotificationService;
+      productReference = E00000000000000000000003;
+      productType = "com.apple.product-type.app-extension";
+    };
+    E00000000000000000000002 = {
+      isa = PBXFileSystemSynchronizedRootGroup;
+      path = NotificationService;
+      sourceTree = "<group>";
+    };
+    E00000000000000000000003 = {
+      isa = PBXFileReference;
+      explicitFileType = "wrapper.app-extension";
+      includeInIndex = 0;
+      path = NotificationService.appex;
+      sourceTree = BUILT_PRODUCTS_DIR;
+    };
+    E00000000000000000000004 = {
+      isa = XCConfigurationList;
+      buildConfigurations = (E00000000000000000000007, E00000000000000000000008, );
+      defaultConfigurationIsVisible = 0;
+      defaultConfigurationName = Release;
+    };
+    E00000000000000000000005 = {
+      isa = PBXSourcesBuildPhase;
+      buildActionMask = 2147483647;
+      files = ();
+      runOnlyForDeploymentPostprocessing = 0;
+    };
+    E00000000000000000000006 = {
+      isa = PBXFrameworksBuildPhase;
+      buildActionMask = 2147483647;
+      files = ();
+      runOnlyForDeploymentPostprocessing = 0;
+    };
+    E00000000000000000000007 = {
+      isa = XCBuildConfiguration;
+      buildSettings = {
+        GENERATE_INFOPLIST_FILE = YES;
+        INFOPLIST_FILE = "Notification-Info.plist";
+        INFOPLIST_KEY_CFBundleDisplayName = XauXat;
+        PRODUCT_NAME = "$(TARGET_NAME)";
+        PRODUCT_BUNDLE_IDENTIFIER = pt.exsoria.xauxat.next.demo.notifications;
+        CURRENT_PROJECT_VERSION = 1;
+        MARKETING_VERSION = 2.0;
+        SKIP_INSTALL = YES;
+        APPLICATION_EXTENSION_API_ONLY = YES;
+        CODE_SIGN_STYLE = Automatic;
+      };
+      name = Debug;
+    };
+    E00000000000000000000008 = {
+      isa = XCBuildConfiguration;
+      buildSettings = {
+        GENERATE_INFOPLIST_FILE = YES;
+        INFOPLIST_FILE = "Notification-Info.plist";
+        INFOPLIST_KEY_CFBundleDisplayName = XauXat;
+        PRODUCT_NAME = "$(TARGET_NAME)";
+        XAU_NSE_ID = pt.exsoria.xauxat.next.demo.notifications;
+        PRODUCT_BUNDLE_IDENTIFIER = "$(XAU_NSE_ID)";
+        CURRENT_PROJECT_VERSION = 1;
+        MARKETING_VERSION = 2.0;
+        SKIP_INSTALL = YES;
+        APPLICATION_EXTENSION_API_ONLY = YES;
+        CODE_SIGN_STYLE = Automatic;
+      };
+      name = Release;
+    };
+    E00000000000000000000009 = {
+      isa = PBXShellScriptBuildPhase;
+      alwaysOutOfDate = 1;
+      buildActionMask = 2147483647;
+      files = ();
+      inputPaths = ("$(SRCROOT)/embed-notifications.sh", );
+      name = "Embed optional notification service";
+      outputPaths = ();
+      runOnlyForDeploymentPostprocessing = 0;
+      shellPath = /bin/bash;
+      shellScript = "exec /bin/bash \"$SRCROOT/embed-notifications.sh\"\n";
     };
   };
   rootObject = A00000000000000000000001;
