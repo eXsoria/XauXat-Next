@@ -126,7 +126,7 @@ struct XauGroupMessageInfo: View {
         VStack(alignment: .leading, spacing: 5) {
             Text(verbatim: title).font(.caption).foregroundStyle(.secondary)
             if XauHistory.Message.protectedContent(text) { Text("Conteúdo protegido").italic() }
-            else { Text(verbatim: text).fixedSize(horizontal: false, vertical: true) }
+            else { XauMessageLinks(text: text, allowsLinks: false).fixedSize(horizontal: false, vertical: true) }
         }.padding(.vertical, 4)
     }
 }

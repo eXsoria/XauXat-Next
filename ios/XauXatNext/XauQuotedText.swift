@@ -22,7 +22,7 @@ struct XauQuotedText: View {
             if quote.target?.outgoing == true {
                 Text("Tu").font(.caption).foregroundColor(.secondary)
             }
-            Text(verbatim: quote.displayText)
+            Text(verbatim: MessageFormatting.preview(quote.displayText, truncated: true))
                 .font(.subheadline)
                 .lineLimit(quote.target?.outgoing == true ? 2 : 3)
                 .fixedSize(horizontal: false, vertical: true)
