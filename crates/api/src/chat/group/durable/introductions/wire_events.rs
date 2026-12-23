@@ -38,12 +38,28 @@ fn parse<T: serde::de::DeserializeOwned>(raw: &RawValue) -> Result<T> {
     object(raw.get().as_bytes()).map_err(|_| Failure::RejectedPacket)
 }
 
+fn route_key(q: &contact::Queue) -> [u8; 32] {
+    Sha256::new()
+        .chain_update(b"group/introduced-queue/v1/")
+        .chain_update(q.router.fingerprint)
+        .chain_update(q.sender_id)
+        .finalize()
+        .into()
+}
+
+fn queue_identity(link: &str, known: &[KnownRouter<'_>]) -> Option<[u8; 32]> {
+    let Invitation::Full(invite) = invitation::parse(link, known).ok()? else {
+        return None;
+    };
+    invite.queues.first().map(route_key)
+}
+
 fn queue(
     raw: &RawValue,
     known: &[KnownRouter<'_>],
     peers: &Peers,
     incoming: &peers::Link,
-) -> Result<Zeroizing<String>> {
+) -> Result<(Zeroizing<String>, [u8; 32])> {
     // Reject a nested direct connection, a short link, a second queue or
     // connection data outside the same reviewed hybrid admission profile.
     let link = Zeroizing::new(parse::<Link>(raw)?.group_conn_req);
@@ -64,7 +80,7 @@ fn queue(
     {
         return Err(Failure::RejectedPacket);
     }
-    Ok(link)
+    Ok((link, route_key(&invite.queues[0])))
 }
 
 // Live admission events have one recipient and may only carry the locally
@@ -138,6 +154,13 @@ impl State {
     ) -> Result<bool> {
         let json = Body::Message.decode(body).map_err(Error::from)?;
         let packet = wire::envelope(&json)?;
+        // A mobile invitation can only open a bounded ordinary mesh. Do
+        // not let an extra announcement silently add an unreachable peer.
+        if packet.event == "x.grp.mem.new"
+            && self.introductions.participants(&self.session.roster) >= MAX_MESH_MEMBERS
+        {
+            return Ok(true);
+        }
         if !matches!(
             packet.event.as_str(),
             "x.grp.mem.intro" | "x.grp.mem.inv" | "x.grp.mem.fwd"
@@ -161,10 +184,14 @@ impl State {
         let local = roster.local_id();
         match packet.event.as_str() {
             "x.grp.mem.intro"
-                if self.is_host(sender)
-                    && matches!(self.introductions.plan, Plan::Waiting)
-                    && roster.members().len() == 2 =>
+                if self.is_host(sender) && roster.members().len() < MAX_MESH_MEMBERS =>
             {
+                let Plan::Connecting { remaining, work } = &mut self.introductions.plan else {
+                    return Ok(true);
+                };
+                if *remaining == 0 {
+                    return Ok(true);
+                }
                 let p: Introduction = parse(&packet.params)?;
                 let (peer, role, profile) = wire::announced(&p.member_info)?;
                 if profile.is_some()
@@ -175,41 +202,61 @@ impl State {
                         .is_ok()
                 {
                     self.session.profiles.replace(peer, profile);
-                    self.introductions.plan = Plan::Offer(peer);
+                    *remaining -= 1;
+                    work.insert(peer, Task::Offer);
                 }
             }
             "x.grp.mem.inv"
-                if matches!(self.introductions.plan, Plan::Introduced)
-                    && roster.member(local).is_some_and(|m| m.role == Role::Owner) =>
+                if roster.member(local).is_some_and(|m| m.role == Role::Owner)
+                    && self
+                        .introductions
+                        .guests
+                        .last()
+                        .is_some_and(|(id, _)| *id == sender) =>
             {
-                let &[(first, _), (second, _)] = self.introductions.guests.as_slice() else {
-                    return Err(Failure::Invalid);
+                let Plan::Introducing { pending, used } = &mut self.introductions.plan else {
+                    return Ok(true);
                 };
                 let p: InvitationParams = parse(&packet.params)?;
-                if sender == second
-                    && member_id(&p.member_id)? == first
-                    && roster.author(Source::Peer(first)).is_ok()
-                    && let Ok(link) = queue(&p.member_intro, known, &self.peers, incoming)
+                let target = member_id(&p.member_id)?;
+                if pending.contains(&target)
+                    && roster.author(Source::Peer(target)).is_ok()
+                    && let Ok((link, key)) = queue(&p.member_intro, known, &self.peers, incoming)
+                    && used.insert(key)
                 {
-                    self.announce(first, Some(second), "x.grp.mem.fwd",json!({
-                        "memberInfo":self.info(second)?, "memberIntro":{"groupConnReq":link.as_str()}
+                    pending.remove(&target);
+                    if pending.is_empty() {
+                        self.introductions.plan = Plan::Forwarded;
+                    }
+                    self.announce(target, Some(sender), "x.grp.mem.fwd",json!({
+                        "memberInfo":self.info(sender)?, "memberIntro":{"groupConnReq":link.as_str()}
                     }))?;
-                    self.introductions.plan = Plan::Forwarded;
                 }
             }
-            "x.grp.mem.fwd"
-                if self.is_host(sender)
-                    && matches!(self.introductions.plan, Plan::Idle)
-                    && roster.members().len() == 3 =>
-            {
+            "x.grp.mem.fwd" if self.is_host(sender) => {
                 let p: Forward = parse(&packet.params)?;
                 let (peer, role, _) = wire::announced(&p.member_info)?;
                 if roster.member(peer).is_some_and(|m| {
                     m.status == Status::Announced && m.role == role && m.invited_by == Some(sender)
                 }) && !self.peers.links.contains_key(&peer)
-                    && let Ok(link) = queue(&p.member_intro, known, &self.peers, incoming)
+                    && let Ok((link, key)) = queue(&p.member_intro, known, &self.peers, incoming)
                 {
-                    self.introductions.plan = Plan::Join(peer, link);
+                    if matches!(self.introductions.plan, Plan::Idle) {
+                        self.introductions.plan = Plan::Connecting {
+                            remaining: 0,
+                            work: BTreeMap::new(),
+                        };
+                    }
+                    if let Plan::Connecting { work, .. } = &mut self.introductions.plan
+                        && !work.values().any(|task| {
+                            matches!(task,Task::Join(other)
+                            if queue_identity(other,known)==Some(key))
+                        })
+                    {
+                        // An existing job owns its exact disclosed route even
+                        // when another authenticated forward arrives first.
+                        work.entry(peer).or_insert(Task::Join(link));
+                    }
                 }
             }
             _ => {}
