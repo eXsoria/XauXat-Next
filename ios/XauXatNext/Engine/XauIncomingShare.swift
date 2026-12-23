@@ -97,7 +97,7 @@ final class XauIncomingShare: ObservableObject {
     }
 
     func activate(profile: XauProfile, directory: XauConversations) {
-        guard !profile.isAlternate, XauShareInbox.isConfigured, let owner = profile.slotID, let access = directory.access,
+        guard profile.allowsExternalInbox, XauShareInbox.isConfigured, let owner = profile.slotID, let access = directory.access,
               profile.isApproved(access) else { lock(); return }
         if self.owner != owner || self.profile !== profile || self.directory !== directory {
             lock()
@@ -143,7 +143,7 @@ final class XauIncomingShare: ObservableObject {
                 if sheet == nil { sheet = Sheet(owner: owner) }
             } catch {
                 guard current(id) else { return }
-                note = "Não foi possível aceder às partilhas. Tenta novamente."
+                note = (error as? XauIdentityIssue)?.message ?? "Não foi possível aceder às partilhas. Tenta novamente."
             }
         }
     }

@@ -164,6 +164,62 @@ final class AppBiometricTests: XCTestCase {
     }
 
     @MainActor
+    func testIdentitySwitchAndProtectionPreserveVaultAndIsolateAlternate() async throws {
+        let primary = await profile()
+        let owner = try XCTUnwrap(primary.slotID)
+        let alternate = String(Int.random(in: 900_000...949_999))
+        let password = UUID().uuidString
+        let setup = try await primary.beginPINChange(pin, owner: owner)
+        let created = await primary.createAlternate(name: "Outro", pin: alternate, grant: setup)
+        XCTAssertNil(created)
+        let vault = UUID(), salt = Data(repeating: 7, count: 16)
+        let proof = try await primary.vaultAuthority(pin, owner: owner, vault: vault)
+        let key = try proof.wrappingKey(owner: owner, vault: vault, salt: salt, separate: nil)
+        var disconnected = 0
+        try await primary.chooseIdentity(.create("Segundo"), owner: owner, pin: pin, access: nil) {
+            disconnected += 1
+        }
+        let second = try XCTUnwrap(primary.slotID)
+        XCTAssertNotEqual(second, owner)
+        XCTAssertEqual(disconnected, 1)
+        XCTAssertThrowsError(try proof.wrappingKey(owner: owner, vault: vault, salt: salt, separate: nil))
+        try await primary.chooseIdentity(.protect(owner, password), owner: second, pin: pin, access: nil) {}
+        let visible = try await primary.identities(owner: second)
+        XCTAssertEqual(visible.map(\.id), [second])
+        primary.lock()
+
+        let decoy = await profile()
+        await decoy.submit(displayName: "", pin: alternate, access: nil, agreed: true)
+        let decoyID = try XCTUnwrap(decoy.slotID)
+        XCTAssertEqual(decoy.identityCount, 1)
+        do {
+            _ = try await decoy.identities(owner: decoyID, password: password)
+            XCTFail("Protected identity was visible across PIN environments")
+        } catch XauIdentityIssue.password {}
+        decoy.lock()
+
+        let reopened = await profile()
+        await reopened.submit(displayName: "", pin: pin, access: nil, agreed: true)
+        XCTAssertEqual(reopened.slotID, second)
+        let matches = try await reopened.identities(owner: second, password: password)
+        let token = try XCTUnwrap(matches.first?.id)
+        XCTAssertNotEqual(token, owner)
+        try await reopened.chooseIdentity(.open(token, password), owner: second, access: nil) {}
+        XCTAssertEqual(reopened.slotID, owner)
+        XCTAssertFalse(reopened.allowsExternalInbox)
+        let recovered = try await reopened.vaultAuthority(pin, owner: owner, vault: vault)
+        XCTAssertEqual(try recovered.wrappingKey(owner: owner, vault: vault, salt: salt, separate: nil), key)
+        reopened.lock()
+        await reopened.submit(displayName: "", pin: pin, access: nil, agreed: true)
+        XCTAssertEqual(reopened.slotID, second)
+        try await reopened.chooseIdentity(.unprotect(token, password), owner: second, pin: pin, access: nil) {}
+        XCTAssertEqual(reopened.identityCount, 2)
+        try await reopened.chooseIdentity(.select(owner), owner: second, access: nil) {}
+        XCTAssertEqual(reopened.slotID, owner)
+        XCTAssertTrue(reopened.allowsExternalInbox)
+    }
+
+    @MainActor
     func testAlternatePauseAndPINChangeKeepSeparateIdentityAndVault() async throws {
         let primary = await profile()
         let owner = try XCTUnwrap(primary.slotID)

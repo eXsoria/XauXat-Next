@@ -219,6 +219,23 @@ O registo cifrado `contact-address/current` é independente das conversas e das 
 
 Depois de preparar a fila e a confirmação, o motor volta a verificar a seleção e consome o pedido antes de tornar a conversa transmissível. Uma interrupção entre estas duas gravações pode exigir um novo pedido. Verificar o estado do destino e da caixa antes de voltar a tentar. A desativação do endereço não cancela ligações privadas já aceites.
 
+### Informação da ligação · #56
+
+Na conversa ativa, `{"op":"connection_info"}` consulta o estado local sem
+abrir sockets. A resposta JSON cabe em 2 KiB. `receiving` e `sending` são
+listas de servidores públicos onion do diretório autorizado, com a porta
+quando difere de 5223. O motor valida as credenciais de cada direção contra
+o operador antes de o mostrar. Identificadores de fila, chaves e código de
+verificação ficam fora da resposta.
+
+`agent_version` e `pq_enabled` descrevem a sessão guardada,
+`confirmation_pending` refere-se à confirmação local por expedir e `verified`
+indica a comparação explícita pelo utilizador. `tor_ready` indica a autorização
+local da rota. `subscribed` requer uma subscrição SMP confirmada nessa rota,
+é reposto quando a rota muda ou a app reabre e não indica se o contacto está
+online. A consulta inicial devolve `switch_state="idle"` e deixa `can_switch`
+e `can_abort` a falso.
+
 ### Confirmações e entrega
 
 O campo booleano `confirmation_pending` indica se ainda existe uma confirmação local por enviar ou repetir. Em `joining`, passa a falso quando o servidor de destino aceita o envio. A aceitação da outra pessoa só é conhecida quando chega a resposta e a fase muda para `active`. Do lado de quem criou o convite, a fase já pode ser `active` enquanto a resposta ainda aguarda envio. Estes estados sobrevivem à reabertura. Nunca repetir `join` para recuperar uma ligação pendente.

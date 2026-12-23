@@ -50,23 +50,26 @@ struct ProfileBiometricBinding: Codable, Equatable, Sendable {
 struct ProfilePINStorage: Codable, Equatable, Sendable {
     var lock: ProfilePINRecord
     let rotated: Bool
+    let identities: Bool
 
-    private enum CodingKeys: String, CodingKey { case profileV2, salt, sealed }
+    private enum CodingKeys: String, CodingKey { case identitiesV5, profileV2, salt, sealed }
 
-    init(lock: ProfilePINRecord, rotated: Bool) {
+    init(lock: ProfilePINRecord, rotated: Bool, identities: Bool = false) {
         self.lock = lock
-        self.rotated = rotated
+        self.rotated = rotated || identities
+        self.identities = identities
     }
 
     init(from decoder: Decoder) throws {
         let fields = try decoder.container(keyedBy: CodingKeys.self)
-        rotated = fields.contains(.profileV2)
+        identities = fields.contains(.identitiesV5)
+        rotated = identities || fields.contains(.profileV2)
         if rotated {
-            guard !fields.contains(.salt), !fields.contains(.sealed) else {
+            guard !(identities && fields.contains(.profileV2)), !fields.contains(.salt), !fields.contains(.sealed) else {
                 throw DecodingError.dataCorruptedError(forKey: .profileV2, in: fields,
                                                        debugDescription: "Ambiguous profile format")
             }
-            lock = try fields.decode(ProfilePINRecord.self, forKey: .profileV2)
+            lock = try fields.decode(ProfilePINRecord.self, forKey: identities ? .identitiesV5 : .profileV2)
         } else {
             lock = try ProfilePINRecord(from: decoder)
         }
@@ -75,7 +78,7 @@ struct ProfilePINStorage: Codable, Equatable, Sendable {
     func encode(to encoder: Encoder) throws {
         if rotated {
             var fields = encoder.container(keyedBy: CodingKeys.self)
-            try fields.encode(lock, forKey: .profileV2)
+            try fields.encode(lock, forKey: identities ? .identitiesV5 : .profileV2)
         } else {
             try lock.encode(to: encoder)
         }

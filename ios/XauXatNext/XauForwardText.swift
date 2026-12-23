@@ -5,6 +5,8 @@ struct ForwardSelection: Identifiable {
     let id = UUID()
     let bookmark: ConversationBookmark
     let message: ConversationExport
+    var following: [ConversationExport] = []
+    var messages: [ConversationExport] { [message] + following }
 }
 
 /// Keep only a version selection and session identities. Resolve the name,
@@ -35,6 +37,7 @@ struct XauForwardPicker: View {
     @State private var choice: Choice?
     @State private var submission: Task<Void, Never>?
     @State private var needsDownload = false
+    @State private var sent = 0
     @State private var failure: String?
     private var submitting: Bool { submission != nil }
 
@@ -61,29 +64,35 @@ struct XauForwardPicker: View {
         return owner
     }
 
-    private func item(for owner: UUID) -> Preview? {
+    private func items(for owner: UUID) -> [Preview]? {
         switch source {
         case let .contact(chat, selection):
             guard let original = chat.forwardCandidate(owner: owner),
-                  let item = selection.message.resolveForward(in: original.rows) else { return nil }
-            return Preview(expected: item.expected, file: item.file)
+                  selection.messages.count <= ConversationSelection.forwardLimit else { return nil }
+            var remaining: [Preview] = []
+            for entry in selection.messages.dropFirst(sent) {
+                guard let item = entry.resolveForward(in: original.rows) else { return nil }
+                remaining.append(Preview(expected: item.expected, file: item.file))
+            }
+            return remaining
         case let .group(target):
             guard let text = groups.forwardSource(target)?.normalText else { return nil }
-            return Preview(expected: text, file: nil)
+            return [Preview(expected: text, file: nil)]
         }
     }
 
     var body: some View {
         NavigationView {
             Group {
-                if let owner, let item = item(for: owner) {
+                if let owner, let items = items(for: owner) {
                     if let choice {
-                        confirmation(choice, owner: owner, item: item)
+                        confirmation(choice, owner: owner, items: items)
                     } else {
-                        destinations(owner: owner, includeGroups: item.file == nil)
+                        destinations(owner: owner, includeGroups: items.allSatisfy { $0.file == nil })
                     }
                 } else {
-                    Text("A mensagem já não está disponível.").foregroundColor(.secondary)
+                    Text(sent == 0 ? "A mensagem já não está disponível." :
+                        "A seleção mudou. Já foram guardadas \(sent) mensagens para envio.").foregroundColor(.secondary)
                 }
             }
             .privacySensitive()
@@ -188,7 +197,8 @@ struct XauForwardPicker: View {
     private func ready(_ selected: Choice) -> Bool {
         guard !submitting, !directory.restoring, failure == nil else { return false }
         switch source {
-        case let .contact(chat, _): guard chat.canSelectMessage else { return false }
+        case let .contact(chat, selection):
+            guard sent < selection.messages.count, chat.canSelectMessage else { return false }
         case .group: guard !groups.busy else { return false }
         }
         switch selected {
@@ -199,26 +209,49 @@ struct XauForwardPicker: View {
 
     private func submit(_ selected: Choice, owner: UUID) {
         guard ready(selected), self.owner == owner else { return }
-        let download = needsDownload
         submission = Task { @MainActor in
             defer { submission = nil }
             guard !Task.isCancelled, self.owner == owner, current(selected, owner: owner) else { return }
             do {
-                switch (source, selected) {
-                case let (.contact(chat, selection), .contact(destination, session)):
-                    let result = await chat.forward(selection.message, in: selection.bookmark,
-                                                    to: destination, session: session, downloadFirst: download)
-                    if case .needsDownload = result {
-                        if !Task.isCancelled, self.owner == owner { needsDownload = true }
-                        return
+                switch source {
+                case let .contact(chat, selection):
+                    let batch = selection.messages
+                    while sent < batch.count {
+                        guard !Task.isCancelled, self.owner == owner, current(selected, owner: owner),
+                              items(for: owner) != nil else { throw PairedFailure.refused }
+                        switch selected {
+                        case let .contact(destination, session):
+                            let result = await chat.forward(batch[sent], in: selection.bookmark, to: destination,
+                                                            session: session, downloadFirst: needsDownload)
+                            switch result {
+                            case .needsDownload:
+                                if !Task.isCancelled, self.owner == owner { needsDownload = true }
+                                return
+                            case .failed:
+                                if !Task.isCancelled, self.owner == owner {
+                                    failure = sent > 0
+                                        ? "O reencaminhamento parou aqui. As mensagens anteriores já ficaram guardadas para envio. Verifica o destino antes de repetir as restantes."
+                                        : (chat.notice ?? "O envio foi interrompido. Verifica a conversa de destino.")
+                                }
+                                return
+                            case .done: break
+                            }
+                        case let .group(room):
+                            try await groups.forward(.fromContact(chat, selection.bookmark, batch[sent], room),
+                                                     profile: profile)
+                        }
+                        // Only the confirmed prefix may be skipped when a later
+                        // attachment needs a separate download decision.
+                        sent += 1
+                        needsDownload = false
                     }
-                case let (.contact(chat, selection), .group(room)):
-                    try await groups.forward(.fromContact(chat, selection.bookmark, selection.message, room),
-                                             profile: profile)
-                case let (.group(target), .contact(chat, session)):
-                    try await groups.forward(.toContact(target, chat, session), profile: profile)
-                case let (.group(target), .group(room)):
-                    try await groups.forward(.between(target, room), profile: profile)
+                case let .group(target):
+                    switch selected {
+                    case let .contact(chat, session):
+                        try await groups.forward(.toContact(target, chat, session), profile: profile)
+                    case let .group(room):
+                        try await groups.forward(.between(target, room), profile: profile)
+                    }
                 }
                 if !Task.isCancelled, self.owner == owner { dismiss() }
             } catch {
@@ -230,8 +263,11 @@ struct XauForwardPicker: View {
         }
     }
 
-    private func confirmation(_ selected: Choice, owner: UUID, item: Preview) -> some View {
+    private func confirmation(_ selected: Choice, owner: UUID, items: [Preview]) -> some View {
         List {
+            if sent > 0 {
+                Text("Guardadas para envio: \(sent) de \(sent + items.count)").font(.footnote)
+            }
             if current(selected, owner: owner) {
                 Section("Para") {
                     switch selected {
@@ -240,12 +276,14 @@ struct XauForwardPicker: View {
                     case let .group(room): roomLabel(room)
                     }
                 }
-                Section("Mensagem") { preview(item) }
+                Section(items.count == 1 ? "Mensagem" : "Mensagens") {
+                    ForEach(items.indices, id: \.self) { index in preview(items[index]) }
+                }
                 if needsDownload && !submitting {
                     Text("Este anexo ainda não está no dispositivo. Para o reencaminhar, é preciso descarregá-lo primeiro.")
                         .font(.footnote).foregroundColor(.secondary)
                 }
-                if submitting, item.file != nil, case let .contact(chat, _) = source,
+                if submitting, items.first?.file != nil, case let .contact(chat, _) = source,
                    case let .contact(destination, _) = selected {
                     if chat !== destination {
                         XauTransferStatus(transfers: chat.transfers)
@@ -263,8 +301,10 @@ struct XauForwardPicker: View {
             } else {
                 Text("Esta conversa já não está disponível.").foregroundColor(.secondary)
             }
-            Button("Escolher outra conversa") { needsDownload = false; failure = nil; choice = nil }
-                .disabled(submitting)
+            if sent == 0 {
+                Button("Escolher outra conversa") { needsDownload = false; failure = nil; choice = nil }
+                    .disabled(submitting)
+            }
         }
     }
 }
