@@ -583,8 +583,12 @@ final class PairedEngine: Sendable {
     }
 
     func groupInvitePlan(_ id: String, contacts: [PairedEngine]) throws -> GroupInvitePlan {
-        let request = GroupCommand(op: "group_invite_plan", id: id, contacts: contacts.map(\.handle))
-        return try groupRead(request, as: GroupInvitePlan.self).validated(count: contacts.count)
+        let limit = XauPlusAccess.current.groupMemberLimit
+        let request = GroupCommand(op: "group_invite_plan", id: id, contacts: contacts.map(\.handle),
+                                   memberLimit: limit)
+        let plan = try groupRead(request, as: GroupInvitePlan.self).validated(count: contacts.count)
+        guard plan.memberLimit == limit else { throw PairedFailure.invalid }
+        return plan
     }
 
     func groupInviteBatch(_ request: GroupCommand, contacts: [PairedEngine]) throws {
@@ -621,6 +625,10 @@ final class PairedEngine: Sendable {
     @discardableResult
     func groupWrite(_ request: GroupCommand, with contact: PairedEngine? = nil) throws -> Int64 {
         var operation = request
+        // Never reuse a plan from an earlier screen or a suspended batch.
+        if ["group_invite", "vault_invite", "group_invite_batch"].contains(request.op) {
+            operation.memberLimit = XauPlusAccess.current.groupMemberLimit
+        }
         operation.contact = contact?.handle
         var bytes = Data(count: 1)
         let result = try invoke(operation, output: &bytes)

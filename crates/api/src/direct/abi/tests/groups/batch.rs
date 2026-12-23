@@ -1,4 +1,6 @@
 use super::*;
+use crate::chat::group::durable::{Failure as GroupFailure, batch::MemberLimit};
+use xauxat_domain::group::Role;
 
 fn read(h: i64, cmd: Value) -> Value {
     let mut buffer = vec![0; 16384];
@@ -38,6 +40,53 @@ fn batch_invites_bind_each_contact_survive_interruption_and_reserve_once() {
             json!({"op":"group_invite_plan","id":room,"contacts":[h,p]}),
         )
     };
+    let quota = |n| json!({"op":"group_invite_plan","id":room,"contacts":[],"member_limit":n});
+    assert_eq!(action(ga, quota(64)), INVALID);
+    assert_eq!(plan(ga)["member_limit"], 20);
+    // Exercise both boundaries without creating ninety-nine direct sessions.
+    // The creator consumes the first place. A downgrade must still allow
+    // reopening and cancelling a larger, previously authorized batch.
+    client(ga)
+        .unwrap()
+        .with_group([19; 16], false, |group| {
+            let ids = |n: u8| (1..=n).map(|id| [id; 16]).collect();
+            let free = MemberLimit::default();
+            let plus = MemberLimit::try_from(100u16).unwrap();
+            assert_eq!(
+                group.queue_invitations(ids(20), Role::Member, None, free),
+                Err(GroupFailure::Full)
+            );
+            group
+                .queue_invitations(ids(19), Role::Member, None, free)
+                .unwrap();
+            let reserved = group.invite_plan(&[], free).unwrap();
+            assert_eq!(reserved.remaining, 0);
+            group.cancel_invites(reserved.batch.unwrap(), None).unwrap();
+            assert_eq!(
+                group.queue_invitations(ids(100), Role::Member, None, plus),
+                Err(GroupFailure::Full)
+            );
+            group
+                .queue_invitations(ids(99), Role::Member, None, plus)
+                .unwrap();
+            Ok(())
+        })
+        .unwrap();
+    let full = read(ga, quota(100));
+    assert_eq!(full["occupied"], 1);
+    assert_eq!(full["queued_count"], 99);
+    assert_eq!(full["remaining"], 0);
+    let downgraded = read(ga, quota(20));
+    assert_eq!(downgraded["queued_count"], 99);
+    assert_eq!(downgraded["batch"], full["batch"]);
+    assert_eq!(downgraded["remaining"], 0);
+    assert_eq!(
+        action(
+            ga,
+            json!({"op":"group_cancel_batch","id":room,"batch":full["batch"]})
+        ),
+        0
+    );
     let batch = |contacts| json!({"op":"group_invite_batch","id":room,"contacts":contacts,"role":"moderator"});
     assert_eq!(action(ga, batch([h, p])), INVALID);
     for (contact, name) in [(h, "Bia"), (k, "Ana"), (p, "Bia"), (q, "Ana")] {
@@ -64,7 +113,7 @@ fn batch_invites_bind_each_contact_survive_interruption_and_reserve_once() {
     results.sort_unstable();
     assert_eq!(results, [REJECTED, 0]);
     let before = plan(ga);
-    assert_eq!(before["remaining"], 61);
+    assert_eq!(before["remaining"], 17);
     assert_eq!(before["states"], json!(["ready", "ready"]));
     let cancel =
         |token: &Value| json!({"op":"group_cancel_invite","id":room,"contact":h,"batch":token});
@@ -88,7 +137,8 @@ fn batch_invites_bind_each_contact_survive_interruption_and_reserve_once() {
     let active = plan(ga);
     assert_eq!(active["states"], json!(["sending", "queued"]));
     assert_eq!(active["queued_count"], 1);
-    assert_eq!(active["remaining"], 61);
+    assert_eq!(active["occupied"], 2);
+    assert_eq!(active["remaining"], 17);
     assert_eq!(action(ga, dispatch(h, &current)), REJECTED);
     deliver(h, k);
     assert_eq!(plan(ga)["states"][0], "sent");
@@ -171,7 +221,7 @@ fn batch_invites_bind_each_contact_survive_interruption_and_reserve_once() {
         0
     );
     assert_eq!(action(ga, retry), REJECTED);
-    assert_eq!(plan(ga)["remaining"], 62);
+    assert_eq!(plan(ga)["remaining"], 18);
     for slot in [h, k, p, q, ga, gb] {
         assert_eq!(xau_v3_close(slot), 0);
     }

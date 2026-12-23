@@ -3,7 +3,7 @@ use crate::chat::call::{Ice, Session as RtcSession, Signal};
 use std::{collections::BTreeMap, panic::catch_unwind};
 static CLIENTS: Mutex<BTreeMap<i64, Arc<Client>>> = Mutex::new(BTreeMap::new());
 static NEXT: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(1 << 48);
-const MAX_DIRECT: usize = 64;
+pub(super) const MAX_DIRECT: usize = xauxat_domain::group::MAX_MESH_MEMBERS;
 const MAX_CATALOGUES: usize = 8;
 
 fn guard(f: impl FnOnce() -> Result<i64> + std::panic::UnwindSafe) -> i64 {

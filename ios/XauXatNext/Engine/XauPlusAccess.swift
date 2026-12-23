@@ -68,8 +68,13 @@ struct XauPlusAccess: Equatable, Sendable {
     /// archives, PINs and stored files are never migrated on a transition.
     func isAuthorized(for feature: XauXatPlusFeature) -> Bool { hasAccess }
 
-    // The transport can have a smaller bound. These are plan ceilings only.
-    var groupMemberLimit: Int { isAuthorized(for: .largeGroups) ? 100 : 20 }
+    // Both ceilings include the creator. This is a local invitation
+    // decision and never changes the capacity needed to read a group.
+    static let freeGroupMembers = 20
+    static let plusGroupMembers = 100
+    var groupMemberLimit: Int {
+        isAuthorized(for: .largeGroups) ? Self.plusGroupMembers : Self.freeGroupMembers
+    }
     static let freeVaultFiles = 5
 
     static func resolve(productID: String, current: [XauPlusRecord], latest: XauPlusRecord?,

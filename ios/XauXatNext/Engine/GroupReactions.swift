@@ -28,7 +28,7 @@ extension GroupResponse {
             for entry in entries {
                 let raw = entry.emoji == Emoji.heart.glyph ? Emoji.heart.rawValue : entry.emoji
                 guard let emoji = Emoji(rawValue: raw), !parsed.contains(where: { $0.id == emoji }),
-                      (1...64).contains(entry.total), entry.mine || entry.peer,
+                      (1...XauPlusAccess.plusGroupMembers).contains(entry.total), entry.mine || entry.peer,
                       entry.peer == (entry.total > (entry.mine ? 1 : 0)) else { return }
                 parsed.append(Badge(id: emoji, mine: entry.mine, count: entry.total))
             }

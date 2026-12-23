@@ -3,10 +3,40 @@
 //! The existing one-at-a-time mesh introduction is the only admission path.
 use super::*;
 use std::time::{SystemTime, UNIX_EPOCH};
+use xauxat_domain::group::FREE_MESH_MEMBERS;
 
 type Contact = [u8; 16];
 pub(super) const EXTRA: usize = 3 + 16 + 1 + 8 + 2 + 16 * (MAX_MESH_MEMBERS - 1) + 3 + 16;
 const DAY: u64 = 86_400;
+
+/// A decision by the trusted local StoreKit client, never a peer field.
+/// Missing decisions use Free. Neither a plan nor an old grant can change
+/// the roster bound used to reopen a group.
+#[derive(Clone, Copy, serde::Deserialize)]
+#[serde(try_from = "u16")]
+pub(crate) struct MemberLimit(usize);
+
+impl MemberLimit {
+    pub(crate) fn seats(self) -> usize {
+        self.0
+    }
+}
+
+impl Default for MemberLimit {
+    fn default() -> Self {
+        Self(FREE_MESH_MEMBERS)
+    }
+}
+
+impl TryFrom<u16> for MemberLimit {
+    type Error = &'static str;
+    fn try_from(value: u16) -> std::result::Result<Self, Self::Error> {
+        match usize::from(value) {
+            n @ (FREE_MESH_MEMBERS | MAX_MESH_MEMBERS) => Ok(Self(n)),
+            _ => Err("invalid member limit"),
+        }
+    }
+}
 
 pub(super) struct Batch {
     pub id: [u8; 16],
@@ -19,6 +49,7 @@ pub(super) struct Batch {
 pub(crate) struct Grant {
     pub batch: Option<[u8; 16]>,
     pub expires_at: Option<u64>,
+    pub limit: MemberLimit,
 }
 
 impl State {
@@ -39,6 +70,14 @@ impl State {
         let roster = &self.session.roster;
         (MAX_MESH_MEMBERS.saturating_sub(roster.participant_count()))
             .min(MAX_MEMBERS.saturating_sub(roster.members().len()))
+    }
+
+    fn available_slots(&self, limit: MemberLimit) -> usize {
+        self.free_slots().min(
+            limit
+                .seats()
+                .saturating_sub(self.session.roster.participant_count()),
+        )
     }
 
     fn bound_member(&self, contact: Contact) -> Option<MemberId> {
@@ -102,6 +141,11 @@ impl State {
         if admission::expired(grant.expires_at) {
             return Err(Failure::Stale);
         }
+        // A downgrade pauses new sends at the lower ceiling. Keep the
+        // remaining batch cancellable and any published offer retriable.
+        if self.available_slots(grant.limit) == 0 {
+            return Err(Failure::Full);
+        }
         let Some(batch) = &self.batch else {
             return if grant.batch.is_some() {
                 Err(Failure::Stale)
@@ -144,6 +188,7 @@ mod mobile {
 
     pub(crate) struct Plan {
         pub publishing: Option<MemberId>,
+        pub occupied: usize,
         pub remaining: usize,
         pub queued_count: usize,
         pub batch: Option<[u8; 16]>,
@@ -188,17 +233,23 @@ mod mobile {
     }
 
     impl Thread {
-        pub(crate) fn invite_plan(&mut self, contacts: &[Contact]) -> Result<Plan> {
+        pub(crate) fn invite_plan(
+            &mut self,
+            contacts: &[Contact],
+            limit: MemberLimit,
+        ) -> Result<Plan> {
             self.read(|s, _| {
                 if !s.owner() {
                     return Err(Failure::Stale);
                 }
-                let open = s.can_add(None);
+                let available = s.available_slots(limit);
+                let open = available != 0 && s.can_add(None);
                 let batch = s.batch.as_ref();
                 let queued_count = batch.map_or(0, |b| b.contacts.len());
                 Ok(Plan {
                     publishing: s.publishing_invite,
-                    remaining: s.free_slots().saturating_sub(queued_count),
+                    occupied: s.session.roster.participant_count(),
+                    remaining: available.saturating_sub(queued_count),
                     queued_count,
                     batch: batch.map(|b| b.id),
                     role: batch.map(|b| b.role),
@@ -213,12 +264,13 @@ mod mobile {
             contacts: BTreeSet<Contact>,
             role: Role,
             expires_at: Option<u64>,
+            limit: MemberLimit,
         ) -> Result<()> {
             self.write(|s, _| {
                 if s.batch.is_some() || !s.can_add(None) || admission::expired(expires_at) {
                     return Err(Failure::Stale);
                 }
-                if contacts.len() > s.free_slots() {
+                if contacts.len() > s.available_slots(limit) {
                     return Err(Failure::Full);
                 }
                 let batch = Batch {

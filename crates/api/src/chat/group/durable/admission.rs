@@ -234,6 +234,7 @@ impl Thread {
             batch::Grant {
                 batch: None,
                 expires_at,
+                ..Default::default()
             },
         )
     }
