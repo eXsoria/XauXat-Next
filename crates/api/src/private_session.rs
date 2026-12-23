@@ -287,5 +287,14 @@ pub struct Session {
     next_receive: Key,
 }
 
+impl Session {
+    // Both endpoints retain the same ordered public handshake context even
+    // as the sending and receiving chains advance. Never export the context.
+    pub(crate) fn connection_fingerprint(&self) -> [u8; 32] {
+        use sha2::{Digest, Sha256};
+        Sha256::digest(self.ad).into()
+    }
+}
+
 mod frame;
 mod storage;

@@ -11,7 +11,7 @@ fn forget(h: i64) -> i64 {
 
 // Pair() uses a synthetic offline ratchet without SMP queues. Install
 // test-only recipient material so the production DEL derivation runs too.
-fn install(h: i64, local: u8) -> Secret {
+pub(super) fn install(h: i64, local: u8) -> Secret {
     let mut recipient = Zeroizing::new(b"XQR1".to_vec());
     recipient.extend([1; 32]);
     recipient.extend([2; 24]);

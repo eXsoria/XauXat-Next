@@ -78,6 +78,14 @@ Se houver desconexão ou recusa durante a abertura da rota, o motor pode tentar 
 
 As linhas com `marked_deleted` mostram «Mensagem eliminada». Não usar uma captura antiga, uma prévia de citação ou uma seleção anterior para apresentar o corpo. Após `retract` é preciso chamar `flush`. Enquanto `delete_pending` está ativo, o pedido aguarda aceitação pelo destino. A aceitação não demonstra leitura nem eliminação remota. `reveal` devolve até 16 384 bytes, sem JSON nem terminador. A vista deve descartar o resultado ao sair, trancar ou trocar de sessão.
 
+## Verificar o código de um contacto
+
+1. Abrir o ecrã protegido do contacto em `active` e chamar `{"op":"security_code"}` com espaço para 93 bytes. O resultado positivo dá o comprimento do texto ASCII para comparação em pessoa ou por outro canal de confiança. O QR contém exatamente esse texto. A operação é local e funciona sem rede. O código nunca faz parte de `snapshot`.
+2. Comparar ambos os códigos. Usar `{"op":"verify","code":"…"}` com o texto do outro aparelho, ou o código que o utilizador confirmou explicitamente ter comparado por outro canal. São aceites algarismos ASCII, com ou sem espaços ASCII, até 78 algarismos e 128 bytes. Um formato inválido devolve −1. Um código diferente devolve −10 e preserva o estado anterior. Apenas o sucesso, zero, permite mostrar a marca.
+3. Reler `snapshot`. O indicador local `verified` só aparece com valor verdadeiro para a ligação ativa já verificada. Para o remover, enviar `{"op":"unverify","code":"…"}` com o código apresentado e reler. Bloquear ou eliminar o contacto apaga a marca. Nenhuma operação publica uma mensagem ou altera a marca no outro aparelho.
+
+A representação segue a 0.0.1 (370), em `Simplex.Chat.Types.verificationCode` e `Simplex.Messaging.Agent.getConnectionRatchetAdHash`. O resumo SHA-256 dos dados públicos associados à sessão é apresentado em decimal sem preenchimento, em grupos de cinco algarismos contados da esquerda. A marca fica associada a esse resumo no registo cifrado. Os contactos de versões anteriores começam sem marca. O código identifica a ligação. Não o incluir em análises, notificações, registos ou mensagens enviadas pela própria conversa que se pretende verificar.
+
 ## Cancelar um convite
 
 Depois de uma decisão do utilizador, chamar `cancel` e consultar o estado antes de libertar o lugar da conversa. Um contacto ativo recusa a operação. O cancelamento apaga o convite, a apresentação e a confirmação pendente. Um reinício não volta a ativá-los.
