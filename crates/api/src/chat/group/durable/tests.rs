@@ -98,7 +98,7 @@ fn authenticated_but_invalid_format_does_not_replace_the_committed_file() {
     let (mut state, mut ledger, _) = group.load().unwrap();
     let event = MessageId([b'C'; 16]);
     state.session.seen.insert((HOST, EventId::Message(event.0)));
-    state.incoming.push((HOST, event));
+    state.incoming.push(Record::new(HOST, event, None));
     assert_eq!(state.check_ledger(&ledger), Err(Failure::Invalid));
     ledger
         .receive_text(row_key(LOCAL, event), "outro autor")
@@ -134,13 +134,13 @@ fn checkpoint_validates_structure_membership_and_replay_keys() {
     invalid(&extra);
     assert!(State::read(&saved, HOST).is_err());
     // Magic, booleans, roles, member count, status, inviter flag.
-    for index in [0, 20, 21, 22, 23, 24, 42, 43, 44] {
+    for index in [0, 20, 21, 22, 23, 24, 25, 43, 44, 45] {
         let mut bad = saved.to_vec();
         bad[index] = 128;
         invalid(&bad);
     }
     let mut duplicate = saved.to_vec();
-    duplicate[45..61].copy_from_slice(&HOST.0);
+    duplicate[46..62].copy_from_slice(&HOST.0);
     invalid(&duplicate);
 
     let event = MessageId([b'C'; 16]);
@@ -150,13 +150,121 @@ fn checkpoint_validates_structure_membership_and_replay_keys() {
         .insert((LOCAL, EventId::Message(event.0)));
     invalid(&state.save().unwrap());
     state.session.seen.clear();
-    state.incoming.push((HOST, event));
+    state.incoming.push(Record::new(HOST, event, None));
     invalid(&state.save().unwrap());
     state.session.seen.insert((HOST, EventId::Message(event.0)));
     State::read(&state.save().unwrap(), LOCAL).unwrap();
-    state.incoming.push((HOST, event));
+    state.incoming.push(Record::new(HOST, event, None));
     invalid(&state.save().unwrap());
     state.incoming.pop();
+}
+
+#[test]
+fn xgr2_ledger_and_deferred_edit_upgrade_then_full_moderation_erases_all_copies() {
+    use crate::chat::encode_id;
+    use serde_json::json;
+    let path = std::env::temp_dir().join(format!("xau-upgrade-{:x}", getrandom::u64().unwrap()));
+    fs::create_dir(&path).unwrap();
+    let mut group = Thread::create(&path, scope(), cipher(), joined()).unwrap();
+    let id = MessageId([b'C'; 16]);
+    let edit = MessageId([b'D'; 16]);
+    let original = "sintética antes da edição";
+    let replacement = "sintética revista";
+    let post=json!({"event":"x.msg.new","msgId":encode_id(id).unwrap(),"params":{"content":{"type":"text","text":original}}}).to_string();
+    let update=json!({"event":"x.msg.update","msgId":encode_id(edit).unwrap(),"params":{"msgId":encode_id(id).unwrap(),"content":{"type":"text","text":replacement}}}).to_string();
+    group
+        .receive_authenticated(Source::Peer(HOST), post.as_bytes(), &[])
+        .unwrap();
+    let ledger = group.file.load().ok().flatten().unwrap();
+
+    // Independent XGR2 fixture: joined member, owner, two replay keys,
+    // original incoming text, one authorized edit, no pending role.
+    let mut old = b"XGR2".to_vec();
+    old.extend(LOCAL.0);
+    old.extend([0, 1, 255, 5, 0, 2]);
+    old.extend(HOST.0);
+    old.extend([6, 1, 0]);
+    old.extend(LOCAL.0);
+    old.extend([3, 1, 1]);
+    old.extend(HOST.0);
+    old.extend(2u16.to_be_bytes());
+    for event in [id, edit] {
+        old.extend(HOST.0);
+        old.push(0);
+        old.extend(event.0);
+    }
+    old.extend([0, 0, 0, 1]);
+    old.extend(HOST.0);
+    old.extend(id.0);
+    old.extend(1u16.to_be_bytes());
+    old.extend(HOST.0);
+    old.extend((update.len() as u16).to_be_bytes());
+    old.extend(update.as_bytes());
+    old.extend(0u16.to_be_bytes());
+    *group.state.borrow_mut() = Zeroizing::new(old);
+    assert!(group.file.replace(&ledger).is_ok());
+    drop(group);
+
+    let mut group = Thread::reopen(&path, scope(), cipher(), LOCAL).unwrap();
+    assert_eq!(group.history().unwrap()[0].broker_ms, None);
+    assert_eq!(group.apply_deferred(HOST, edit), Ok(Effect::Applied));
+    let row = group.history().unwrap().remove(0);
+    assert_eq!(row.previous, [original]);
+    assert_eq!(row.text, replacement);
+    let plain=json!({"event":"x.msg.del","msgId":encode_id(MessageId([b'E';16])).unwrap(),"params":{"msgId":encode_id(id).unwrap()}}).to_string();
+    assert!(matches!(
+        group.receive_authenticated_at(Source::Peer(HOST), plain.as_bytes(), &[], 42),
+        Ok(Committed::History(Effect::Ignored))
+    ));
+    let prefs=json!({"event":"x.grp.prefs","msgId":encode_id(MessageId([b'F';16])).unwrap(),"params":{"groupPreferences":{"fullDelete":{"enable":"on"}}}}).to_string();
+    group
+        .receive_authenticated(Source::Peer(HOST), prefs.as_bytes(), &[])
+        .unwrap();
+    let moderation=json!({"event":"x.msg.del","msgId":encode_id(MessageId([b'G';16])).unwrap(),"params":{"memberId":encode_id(MessageId(HOST.0)).unwrap(),"msgId":encode_id(id).unwrap()}}).to_string();
+    assert!(matches!(
+        group.receive_authenticated_at(Source::Peer(HOST), moderation.as_bytes(), &[], 43),
+        Ok(Committed::History(Effect::Applied))
+    ));
+    drop(group);
+    let mut group = Thread::reopen(&path, scope(), cipher(), LOCAL).unwrap();
+    let ledger = group.file.load().ok().flatten().unwrap();
+    let data = group.state.borrow();
+    assert!(data.starts_with(b"XGR3"));
+    for part in [ledger.as_slice(), data.as_slice()] {
+        for secret in [original, replacement] {
+            assert!(!part.windows(secret.len()).any(|w| w == secret.as_bytes()));
+        }
+    }
+    drop(data);
+    assert!(matches!(
+        group.receive_authenticated(Source::Peer(HOST), post.as_bytes(), &[]),
+        Ok(Committed::Accepted(Received::Repeated))
+    ));
+    assert!(group.history().unwrap()[0].text.is_empty());
+    drop(group);
+    fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn group_format_accepts_the_ledger_capacity_and_bounds_previous_text_separately() {
+    let mut state = State::new(joined());
+    for i in 0..delivery::LIMIT {
+        let mut bytes = [0xff; 16];
+        bytes[8..].copy_from_slice(&(i as u64).to_be_bytes());
+        state.session.seen.insert((HOST, EventId::Message(bytes)));
+        state
+            .incoming
+            .push(Record::new(HOST, MessageId(bytes), Some(i as u64)));
+    }
+    // Exactly 256 KiB of previous versions and every ledger key present.
+    for row in &mut state.incoming[..32] {
+        row.previous.push("p".repeat(8190));
+    }
+    let saved = state.save().unwrap();
+    let restored = State::read(&saved, LOCAL).unwrap();
+    assert_eq!(restored.incoming.len(), delivery::LIMIT);
+    state.incoming[0].previous[0].push('x');
+    assert!(matches!(state.save(), Err(Failure::Full)));
 }
 
 #[test]

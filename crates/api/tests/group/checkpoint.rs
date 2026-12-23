@@ -11,6 +11,9 @@ use xauxat_api::{
 };
 use zeroize::Zeroizing;
 
+#[path = "changes.rs"]
+mod changes;
+
 fn scope() -> Scope {
     Scope {
         environment: [11; 16],
