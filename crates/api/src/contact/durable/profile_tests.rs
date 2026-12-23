@@ -69,6 +69,16 @@ fn known(q: &contact::Queue) -> [KnownRouter<'_>; 1] {
 
 // Only this synthetic peer emits an image. The app still sends just its name.
 fn pair(folder: &Folder, image: Option<&str>) -> (Thread, Contact) {
+    let mut data = contact::duplex(&queue(2), "Ana").unwrap();
+    data.truncate(data.len() - contact::profile("Ana").unwrap().len());
+    pair_with_reply_queue(folder, image, data)
+}
+
+fn pair_with_reply_queue(
+    folder: &Folder,
+    image: Option<&str>,
+    mut data: Vec<u8>,
+) -> (Thread, Contact) {
     let q = queue(1);
     let known = &known(&q);
     let mut db =
@@ -80,8 +90,6 @@ fn pair(folder: &Folder, image: Option<&str>) -> (Thread, Contact) {
         panic!()
     };
     let (params, mut session) = Proposal::from_invitation(&full).unwrap().join().unwrap();
-    let mut data = contact::duplex(&queue(2), "Ana").unwrap();
-    data.truncate(data.len() - contact::profile("Ana").unwrap().len());
     data.extend(profile(image));
     let mut packet = contact::JOIN.to_vec();
     packet.extend(params);
@@ -109,6 +117,33 @@ fn photo_of(db: &mut Thread) -> Option<String> {
     let (phase, _, image) = db.snapshot_state().unwrap();
     assert!(matches!(phase, Phase::Active { name } if name=="Ana"));
     image.map(|p| p.data_url())
+}
+
+#[test]
+fn legacy_reply_with_empty_service_reaches_consent_and_preserves_photo_and_text() {
+    // Both the single-onion CLI and the two-host mobile preset omit
+    // the default service. Keep the original reply bytes in the message chain.
+    let q = queue(2);
+    let host = known(&q)[0].host;
+    for alias in [None, Some(host)] {
+        let folder = Folder::new();
+        let mut data = vec![b'D', 1, 0, 4, if alias.is_some() { 2 } else { 1 }];
+        if let Some(host) = alias {
+            contact::short(&mut data, host.as_bytes());
+        }
+        contact::short(&mut data, q.router.onion.as_bytes());
+        contact::short(&mut data, b"");
+        contact::short(&mut data, &q.router.fingerprint);
+        contact::short(&mut data, &q.sender_id);
+        contact::short(&mut data, &q.recipient_spki);
+        data.push(b'M');
+        let (mut db, mut peer) = pair_with_reply_queue(&folder, Some(PNG), data);
+        assert!(db.receive(&packet(&mut peer, 1, None, "Olá")).unwrap());
+        drop(db);
+        let mut db = folder.reopen();
+        assert_eq!(photo_of(&mut db).as_deref(), Some(PNG));
+        assert_eq!(db.history().unwrap()[0].text, "Olá");
+    }
 }
 
 #[test]
