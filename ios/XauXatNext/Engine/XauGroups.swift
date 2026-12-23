@@ -930,6 +930,14 @@ extension XauGroups {
         let plan = try await local.run { try catalogue.groupInvitePlan(id, contacts: contacts) }
         guard !Task.isCancelled, catalogue === self.catalogue, foreground, owner == account,
               room(id)?.departing == false else { throw PairedFailure.closed }
+        // A plan read can expire the last unreserved invitation even while
+        // offline. Ask the engine for the current room, preserving any
+        // reservation that still needs a retry on another contact.
+        if room(id)?.hasBatch == true, plan.queuedCount == 0, !plan.states.contains(.retry) {
+            try await update(catalogue)
+            guard !Task.isCancelled, catalogue === self.catalogue, foreground, owner == account,
+                  room(id)?.departing == false else { throw PairedFailure.closed }
+        }
         return plan
     }
 
