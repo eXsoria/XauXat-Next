@@ -249,6 +249,18 @@ fn sender_keys_confirmations_and_agent_events_commit_with_the_verified_receiving
         deliver(&mut b, HOST, &rb, &confirm, 43),
         Ok(BrokerResult::Packet(PacketResult::Connected))
     ));
+    let worker = Worker::new(Arc::new(Mutex::new(TorGate::default())));
+    assert_eq!(b.transmit_member(HOST, &worker, &known(), &[]), Ok(false));
+    let withdrawn = b.enqueue_at("sem rede", 43_500).unwrap();
+    assert_eq!(
+        b.transmit_member(HOST, &worker, &known(), &[]),
+        Err(NetworkFailure::Transport(driver::Failure::Unavailable))
+    );
+    assert_eq!(b.deliveries(withdrawn).unwrap()[0].1, Delivery::Queued);
+    b.delete_local(LOCAL, withdrawn, "sem rede").unwrap();
+    drop(b);
+    let mut b = left.open(LOCAL);
+    assert_eq!(b.member_phase(HOST).unwrap(), Some(MemberPhase::Connected));
     let id = b.enqueue_at("estado", 44_000).unwrap();
     let text = transfer(&mut b, HOST);
     assert!(

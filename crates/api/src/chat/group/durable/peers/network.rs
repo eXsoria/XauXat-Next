@@ -128,6 +128,26 @@ struct Transfer {
 }
 
 impl State {
+    fn destination(&self, to: MemberId, known: &[KnownRouter<'_>]) -> Result<Option<Queue>> {
+        let link = self.peers.links.get(&to).ok_or(Failure::Stale)?;
+        if link.route.is_none() {
+            return Err(Failure::RequiresTransport);
+        }
+        let available = match link.phase() {
+            MemberPhase::RequiresRecovery => return Err(Failure::RequiresRecovery),
+            MemberPhase::Rejected | MemberPhase::Closed => return Err(Failure::RejectedPacket),
+            MemberPhase::Offering => false,
+            MemberPhase::Joining | MemberPhase::Confirming => link.pending.is_some(),
+            MemberPhase::Connected => self.outbox.select(&self.session.roster, to)?.is_some(),
+        };
+        if !available {
+            return Ok(None);
+        }
+        let target = link.target.as_ref().ok_or(Failure::Invalid)?;
+        contact::check(target, known).map_err(|_| Failure::RejectedPacket)?;
+        Ok(Some(copy_queue(target)))
+    }
+
     fn transfer(
         &mut self,
         to: MemberId,
@@ -239,16 +259,25 @@ impl Thread {
         known: &[KnownRouter<'_>],
         relays: &[Relay<'_>],
     ) -> NetworkResult<bool> {
-        let Some(transfer) = self.update(|s, _| s.transfer(to, known))? else {
+        let Some(target) = self.read(|s, _| s.destination(to, known))? else {
             return Ok(false);
         };
-        let packet = &transfer.packet;
-        let destination = &packet.target.router;
         let candidates = relays
             .iter()
             .filter(|r| trusted(r.router, known))
             .map(|r| (r.router, r.password));
-        let mut route = worker.relay_candidates(candidates, destination)?;
+        // Do not advance the message chain or create an ambiguous attempt
+        // if the gate or relay is unavailable. Revalidate before sealing.
+        let mut route = worker.relay_candidates(candidates, &target.router)?;
+        let Some(transfer) = self.update(|s, _| s.transfer(to, known))? else {
+            return Ok(false);
+        };
+        let packet = &transfer.packet;
+        if !same_queue(&target, &packet.target)
+            || target.recipient_spki != packet.target.recipient_spki
+        {
+            return Err(Failure::Stale.into());
+        }
         if !transfer.secured {
             route.secure(&transfer.sender)?;
             self.write(|s, _| s.secured(packet))?;
