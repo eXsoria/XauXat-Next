@@ -129,6 +129,16 @@ O catálogo e a vista passam a `leaving` ou `closing` enquanto falta entregar o 
 
 Enquanto `cleanup_pending` for verdadeiro, manter `group_flush` mesmo num grupo que ainda tem outros participantes. O motor espera pelo fim da leitura em curso antes de eliminar a fila local no operador original via Tor. Uma resposta incerta mantém a limpeza pendente. Se um destinatário perder a fila antes de aceitar o evento de saída, o envio permanece pendente. Os [testes locais](src/chat/group/durable/peers/network/tests/invitations.rs) simulam o servidor e verificam a reabertura e a preservação da conversa.
 
+### Alterar uma mensagem do grupo
+
+`group_message` recebe o identificador do grupo em `id`, a chave visível em `row`, o texto visível em `expected` e uma ação em `action`. A chave depende do grupo, do autor e da mensagem. As alterações recusam seleções antigas. O motor volta a verificar a autoria, a permissão e a janela de 24 horas para as ações sobre a própria publicação.
+
+- `edit` recebe o novo `text`. `delete_everyone` retira o texto para os destinatários originais que o podem ter recebido. Ambos guardam a alteração e o envio pendente na mesma transação.
+- `delete_local` apaga apenas a cópia local. Numa linha já marcada, usar uma cadeia vazia em `expected`.
+- `versions` devolve a versão visível e o histórico conservado de uma linha editada. `reveal` mostra apenas a última versão de uma linha marcada, mediante ação explícita. As duas leituras devolvem `text`, `previous`, `truncated` e `marked`. A leitura habitual não expõe o histórico anterior nem o conteúdo apagado.
+
+O cenário `exercise_group_abi` de `lab/mobile/test_direct.py` altera uma publicação num grupo de duas contas, reabre o catálogo, recusa a edição pelo destinatário e verifica a diferença entre apagar uma cópia e retirar a publicação.
+
 ### Informação do grupo e não lidas
 
 Cada elemento de `members` tem a forma `{"id":"A","name":"Ana","role":"owner","phase":"local","is_me":true,"is_creator":true}`. O [motor](src/direct/groups/info.rs) usa em `id` a mesma referência opaca de `rows[].author`, limitada ao grupo. O nome só aparece quando o perfil dessa adesão o fornece e pode ser nulo durante o convite. O papel atual é independente de quem criou o grupo. As fases de membro são `local`, `offering`, `joining`, `confirming`, `announced`, `connected`, `rejected`, `recovery`, `closed`, `left` e `removed`. A contagem `pending_count` inclui as ligações conhecidas em preparação, inclusive quando outra ligação já permite a fase de grupo `connected`.

@@ -30,6 +30,8 @@ pub(crate) use departure::DepartureSelection;
 #[cfg(feature = "direct")]
 pub(crate) use management::{MemberAction, MemberSelection};
 use outbox::Outbox;
+#[cfg(feature = "direct")]
+pub(crate) use outbox::inside_change_window;
 use outbox::publication::Publication;
 pub use outbox::publication::{MemberProfileUpdate, Submitted};
 pub use outbox::{Delivery, Dispatch, HandoffResult};

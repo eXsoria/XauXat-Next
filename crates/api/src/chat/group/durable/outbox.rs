@@ -2,6 +2,8 @@
 //! inner event can be pending for one peer and accepted for another. Keep
 //! that distinction in the group checkpoint, including across restarts.
 mod mutations;
+#[cfg(feature = "direct")]
+pub(crate) use mutations::inside_change_window;
 pub(super) mod publication;
 use super::super::Status;
 use super::*;
