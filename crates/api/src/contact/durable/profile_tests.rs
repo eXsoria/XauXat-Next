@@ -350,6 +350,7 @@ fn publication_rollback_replay_restart_and_removal_do_not_affect_text() {
         agent::Content::Profile {
             image: Some(got),
             event,
+            allow_reactions: true,
         } if got.data_url() == image => event,
         _ => panic!(),
     };
@@ -359,7 +360,7 @@ fn publication_rollback_replay_restart_and_removal_do_not_affect_text() {
     let remove = t.next_packet().unwrap().unwrap();
     t.accepted(&remove).unwrap();
     assert!(matches!(peer.receive(&remove).unwrap().content,
-        agent::Content::Profile { image: None, event: next } if next != event));
+        agent::Content::Profile { image: None, event: next, allow_reactions: true } if next != event));
     assert!(t.history().unwrap().is_empty());
     t.enqueue("Depois").unwrap();
     let packet = t.next_packet().unwrap().unwrap();

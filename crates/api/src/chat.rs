@@ -312,16 +312,6 @@ fn reply_content(params: &[u8]) -> Result<(Box<RawValue>, QuotedText), TextError
     ))
 }
 
-fn fresh_id() -> Result<MessageId, TextError> {
-    let mut random = [0; 12];
-    getrandom::fill(&mut random).map_err(|_| TextError::RandomUnavailable)?;
-    let mut local = [0; 16];
-    STANDARD
-        .encode_slice(random, &mut local)
-        .map_err(|_| TextError::Invalid)?;
-    Ok(MessageId(local))
-}
-
 impl DirectText {
     /// Generate a fresh ID from the OS. Never call this for a retry.
     pub fn compose(text: &str) -> Result<Self, TextError> {
