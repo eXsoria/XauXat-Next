@@ -57,6 +57,14 @@ Depois de uma decisão do utilizador, chamar `cancel` e consultar o estado antes
 
 Em `invalidated`, `revocation_pending: true` indica que ainda há uma remoção por confirmar. Usar `revoke` com a rota Tor disponível. A operação só utiliza a fila de receção do próprio convite. Após a confirmação, `revocation_pending` passa a `false` e a operação pode ser repetida sem tráfego. Uma falha de ligação ou recusa não prova que a fila foi eliminada, mesmo que o pedido anterior tenha chegado. Se o campo faltar, não presumir que o servidor confirmou a remoção.
 
+## Bloquear um contacto
+
+Segue a ação de bloqueio da ficha do contacto no [XauXat 370](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/apps/ios/Shared/Views/Chat/ChatInfoView.swift#L680). Após confirmação explícita, chamar `block` sem argumentos na sessão ativa. A ação é irreversível para esta ligação. Um novo convite pode criar outra. Não usar como proibição global de uma pessoa.
+
+O sucesso local grava a fase `blocked`, o nome, a imagem, o histórico e a credencial de remoção da fila de receção. O novo estado deixa de conter a sessão de transporte, os pacotes pendentes, a publicação do perfil e as credenciais de envio. Permite consultar, revelar texto marcado e apagar localmente. Os envios em fila passam a não enviados na vista, as tentativas sem confirmação continuam de resultado incerto. Um envio já em curso pode ter chegado ao contacto. A operação não envia uma notificação de bloqueio.
+
+Ler `revocation_pending` após uma falha ou reinício. Com o valor verdadeiro, usar `revoke` pela rota Tor antes de assinalar a remoção remota como confirmada. Um erro de rede deixa a ligação bloqueada neste aparelho. A remoção no servidor pode ficar sem confirmação se a resposta se perder. As versões anteriores que não reconhecem esta fase devem preservar o ficheiro e recusar a abertura.
+
 ## Verificação
 
 `cargo test --frozen -p xauxat-api --features direct` inclui validação da configuração, revogação, chave e reabertura offline. A opção native TLS precisa de OpenSSL e do SDK da plataforma. Ver também [a integração do relay](../transport/RELAY.md) e [o estado do contacto](CONTACT.md). A interoperabilidade com operadores externos, a compilação no Xcode e o ensaio entre dispositivos continuam a exigir validação.

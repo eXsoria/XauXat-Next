@@ -1,8 +1,8 @@
 //! Pairing and its queue credentials share the ledger's encrypted transaction.
 //! No caller-visible operation can export a raw ratchet or offer.
 use super::{
-    Failure, HistoryCipher, MessageId, Path, Result, Scope, Secret, Session, StateData, Thread,
-    count, put_ref, reference, take,
+    Failure, HistoryCipher, LocalHistory, MessageId, Path, Result, Scope, Secret, Session,
+    StateData, Thread, count, put_ref, reference, take,
 };
 use crate::{
     chat::profile::{ContactPhoto, MAX_BYTES, PeerProfile},
@@ -33,6 +33,7 @@ pub enum Phase {
     Joining { target: Queue },
     Consent { name: String, target: Queue },
     Active { name: String },
+    Blocked { name: String, pending: bool },
     Invalidated,
     Cancelled { pending: bool },
 }
@@ -42,6 +43,7 @@ enum Stage {
     Joining(Box<Joining>, Queue),
     Consent(Box<Accepted>),
     Active(Box<StateData>),
+    Blocked(Box<StateData<PeerProfile>>),
     Invalidated,
     Cancelled,
 }
@@ -143,6 +145,13 @@ impl Thread {
                         name: p.peer.profile.name,
                     }
                 }
+                Stage::Blocked(p) => {
+                    image = p.peer.image;
+                    Phase::Blocked {
+                        name: p.peer.name,
+                        pending: !s.credentials.is_empty(),
+                    }
+                }
                 Stage::Invalidated => Phase::Invalidated,
                 Stage::Cancelled => Phase::Cancelled {
                     pending: !s.credentials.is_empty(),
@@ -158,7 +167,7 @@ impl Thread {
     /// Persist sender material before SKEY. Never replace keys on a timeout.
     pub fn set_credentials(&mut self, credentials: &[u8]) -> Result<()> {
         self.transaction(true, |s, _| {
-            if matches!(s.stage, Stage::Cancelled) {
+            if matches!(s.stage, Stage::Cancelled | Stage::Blocked(_)) {
                 return Err(Failure::Stale);
             }
             s.credentials = secret(credentials)?;
@@ -172,7 +181,12 @@ impl Thread {
     #[cfg(feature = "direct")]
     pub(crate) fn cancel_invitation(&mut self, deletion: &[u8]) -> Result<()> {
         self.transaction(true, |s, _| {
-            if deletion.is_empty() || matches!(s.stage, Stage::Active(_) | Stage::Cancelled) {
+            if deletion.is_empty()
+                || matches!(
+                    s.stage,
+                    Stage::Active(_) | Stage::Blocked(_) | Stage::Cancelled
+                )
+            {
                 return Err(Failure::Stale);
             }
             s.stage = Stage::Cancelled;
@@ -186,12 +200,53 @@ impl Thread {
         })
     }
 
+    /// Disconnect this contact without a peer notification. Save only
+    /// the material required for reading local history and deleting our
+    /// own queue. No pending packet or ratchet survives this transaction.
+    #[cfg(feature = "direct")]
+    pub(crate) fn block_contact(&mut self, deletion: &[u8]) -> Result<()> {
+        self.transaction(true, |s, ledger| {
+            if deletion.is_empty() {
+                return Err(Failure::Stale);
+            }
+            let Stage::Active(mut live) = std::mem::replace(&mut s.stage, Stage::Invalidated)
+            else {
+                return Err(Failure::Stale);
+            };
+            // Retain legacy edit indicators and marks, not the replay log.
+            let mut keep = std::collections::HashSet::new();
+            for row in ledger.history()? {
+                keep.insert(super::deletions::flag(row.state.is_some(), row.id));
+                if row.state.is_none() {
+                    keep.insert(super::edited(row.id));
+                }
+            }
+            live.seen.retain(|hash| keep.contains(hash));
+            live.reactions.disconnect();
+            s.stage = Stage::Blocked(Box::new(StateData {
+                peer: live.peer.profile,
+                pending: vec![],
+                sent: vec![],
+                profiles: vec![],
+                changes: live.changes,
+                replies: live.replies,
+                reactions: live.reactions,
+                seen: live.seen,
+            }));
+            s.credentials = secret(deletion)?;
+            s.publication = Publication::NoPhoto;
+            s.received = None;
+            s.confirmation = None;
+            Ok(())
+        })
+    }
+
     /// Only after a matching OK for the exact saved DEL credential.
     #[cfg(feature = "direct")]
     pub(crate) fn finish_revocation(&mut self, deletion: &[u8]) -> Result<()> {
         self.transaction(true, |s, _| {
             if deletion.is_empty()
-                || !matches!(s.stage, Stage::Cancelled)
+                || !matches!(s.stage, Stage::Cancelled | Stage::Blocked(_))
                 || s.credentials.as_slice() != deletion
             {
                 return Err(Failure::Stale);
@@ -405,6 +460,14 @@ fn read_queue(input: &mut &[u8]) -> Result<Queue> {
 }
 
 impl Stored {
+    pub(super) fn local(&mut self) -> Result<&mut dyn LocalHistory> {
+        match &mut self.stage {
+            Stage::Active(s) => Ok(s.as_mut()),
+            Stage::Blocked(s) => Ok(s.as_mut()),
+            _ => Err(Failure::Stale),
+        }
+    }
+
     pub(super) fn active(&mut self) -> Result<&mut StateData> {
         match &mut self.stage {
             Stage::Active(peer) => Ok(peer),
@@ -420,10 +483,10 @@ impl Stored {
         };
         let mut out = Zeroizing::new(Vec::with_capacity(
             10240
-                + if matches!(self.stage, Stage::Consent(_)) {
-                    MAX_BYTES
-                } else {
-                    0
+                + match &self.stage {
+                    Stage::Consent(_) => MAX_BYTES,
+                    Stage::Blocked(p) => MAX_BYTES + p.metadata_size() + p.seen.len() * 32,
+                    _ => 0,
                 }
                 + self.confirmation.as_ref().map_or(0, Vec::len)
                 + active.as_ref().map_or(0, |v| v.len()),
@@ -488,6 +551,22 @@ impl Stored {
             Stage::Active(_) => {
                 out.push(b'A');
                 out.extend_from_slice(&active.ok_or(Failure::Invalid)?);
+            }
+            Stage::Blocked(p) => {
+                out.push(b'B');
+                put(&mut out, p.peer.name.as_bytes())?;
+                out.extend(
+                    u16::try_from(p.seen.len())
+                        .map_err(|_| Failure::Full)?
+                        .to_be_bytes(),
+                );
+                for marker in &p.seen {
+                    out.extend(marker);
+                }
+                p.changes.save(&mut out)?;
+                p.replies.save(&mut out)?;
+                p.reactions.save(&mut out)?;
+                put_profile(&mut out, &p.peer, &[])?;
             }
             Stage::Invalidated => out.push(b'X'),
             Stage::Cancelled => out.push(b'Z'),
@@ -575,6 +654,28 @@ impl Stored {
                 let data = StateData::read(d)?;
                 d = &[];
                 Stage::Active(Box::new(data))
+            }
+            [b'B'] if packet.is_empty() && received.is_none() => {
+                let name = string(&mut d, 128)?;
+                checked_name(&name).map_err(|_| Failure::Invalid)?;
+                let mut seen = Vec::new();
+                for _ in 0..count(&mut d, super::MAX_SEEN)? {
+                    seen.push(take(&mut d)?);
+                }
+                let changes = super::changes::Changes::read(&mut d)?;
+                let replies = super::replies::References::read(&mut d)?;
+                let reactions = super::reactions::Reactions::read(&mut d)?;
+                let (peer, _) = read_profile(&mut d, 0, name)?;
+                Stage::Blocked(Box::new(StateData {
+                    peer,
+                    sent: vec![],
+                    profiles: vec![],
+                    pending: vec![],
+                    seen,
+                    changes,
+                    replies,
+                    reactions,
+                }))
             }
             [b'X'] if packet.is_empty() && received.is_some() => Stage::Invalidated,
             [b'Z'] if packet.is_empty() && received.is_none() => Stage::Cancelled,

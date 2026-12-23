@@ -76,6 +76,90 @@ pub(super) fn pair(folder: &Folder, image: Option<&str>) -> (Thread, Contact) {
 }
 
 #[test]
+#[cfg(feature = "direct")]
+fn blocking_strips_the_live_session_and_keeps_only_local_history_and_revocation() {
+    let folder = Folder::new();
+    let (mut db, mut peer) = pair(&folder, Some(PNG));
+    let text = "antes do bloqueio";
+    db.receive(&packet(&mut peer, 1, None, text)).unwrap();
+    let incoming = db.history().unwrap().remove(0).id;
+    db.reply(incoming, false, text, "resposta").unwrap();
+    while let Some(p) = db.next_packet().unwrap() {
+        peer.receive(&p).unwrap();
+        db.accepted(&p).unwrap();
+    }
+    let outgoing = db.history().unwrap()[1].id;
+    db.retract(outgoing, "resposta").unwrap();
+    let pending = db.next_packet().unwrap().unwrap();
+    let other = "versão final";
+    db.receive(&packet(&mut peer, 2, Some(URL_SAFE.encode([1; 12])), other))
+        .unwrap();
+    let late = packet(&mut peer, 3, None, "tardia");
+    db.set_credentials(b"previous-credentials").unwrap();
+    assert_eq!(db.block_contact(&[]), Err(Failure::Stale));
+    fs::create_dir(folder.0.join("pending")).unwrap();
+    assert_eq!(db.block_contact(b"delete"), Err(Failure::Unavailable));
+    fs::remove_dir(folder.0.join("pending")).unwrap();
+    assert!(matches!(db.phase(), Ok(Phase::Active { .. })));
+    assert_eq!(db.next_packet().unwrap().unwrap(), pending);
+    db.block_contact(b"delete").unwrap();
+    drop(db);
+    let mut db = folder.reopen();
+    assert!(matches!(db.snapshot_state(),
+        Ok((Phase::Blocked { name, pending:true }, false, Some(image)))
+        if name == "Ana" && image.data_url() == PNG));
+    assert_eq!(db.finish_revocation(b"unrelated"), Err(Failure::Stale));
+    assert_eq!(db.credentials().unwrap().as_slice(), b"delete");
+    assert_eq!(db.receive(&late), Err(Failure::Stale));
+    assert_eq!(db.accepted(&pending), Err(Failure::Stale));
+    assert_eq!(db.next_packet(), Err(Failure::Stale));
+    assert_eq!(db.set_credentials(b"new"), Err(Failure::Stale));
+    assert_eq!(db.cancel_invitation(b"new"), Err(Failure::Stale));
+    assert_eq!(
+        db.publish_photo("Ana", SharedPhoto::default()),
+        Err(Failure::Stale)
+    );
+    assert_eq!(
+        db.reply(incoming, false, other, "falha").err(),
+        Some(Failure::Stale)
+    );
+    assert_eq!(
+        db.react(incoming, false, other, "👍", true),
+        Err(Failure::Stale)
+    );
+    let rows = db.history().unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].text, other);
+    assert_eq!(rows[0].previous, [text]);
+    assert!(rows[1].marked_deleted && !rows[1].delete_pending);
+    assert_ne!(rows[1].text, "resposta");
+    assert_eq!(db.reveal(outgoing, true).unwrap().as_str(), "resposta");
+    assert!(
+        rows.iter()
+            .all(|r| !r.can_react && r.editable_until.is_none())
+    );
+    db.finish_revocation(b"delete").unwrap();
+    db.erase_marked(outgoing, true).unwrap();
+    drop(db);
+    let mut db = folder.reopen();
+    assert!(matches!(
+        db.phase(),
+        Ok(Phase::Blocked { pending: false, .. })
+    ));
+    assert!(db.credentials().unwrap().is_empty());
+    assert_eq!(db.history().unwrap().len(), 1);
+    let saved = db.state.borrow();
+    for removed in [
+        pending.as_slice(),
+        b"previous-credentials".as_slice(),
+        b"delete",
+        b"resposta",
+    ] {
+        assert!(!saved.windows(removed.len()).any(|p| p == removed));
+    }
+}
+
+#[test]
 fn upgraded_edits_remain_partial_even_after_new_versions_and_restart() {
     let folder = Folder::new();
     let (mut db, mut peer) = pair(&folder, None);
