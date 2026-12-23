@@ -123,6 +123,8 @@ struct PairedSnapshot: Sendable {
     // Missing for ordinary failures and earlier engines. Only a persisted
     // false can release a cancelled invitation without further consent.
     let revocationPending: Bool?
+    let inviteExpiresAt: Date?
+    let inviteExpired: Bool
     let name: String
     let localAlias: String?
     let profilePrivate: Bool
@@ -204,6 +206,8 @@ struct PairedSnapshot: Sendable {
         let phase: Phase
         let confirmation_pending: Bool?
         let revocation_pending: Bool?
+        let invite_expires_at: Int64?
+        let invite_expired: Bool?
         let clear_token: String?
         let delete_token: String?
         let chat_deleted: Bool?
@@ -269,6 +273,20 @@ struct PairedSnapshot: Sendable {
         timedMessages = raw.phase == .active ? raw.timed_messages : nil
         confirmationPending = raw.confirmation_pending
         revocationPending = raw.revocation_pending
+        inviteExpired = raw.invite_expired == true
+        guard !inviteExpired || (raw.phase == .invalidated && raw.revocation_pending != nil && !contactDeleted) else {
+            throw PairedFailure.invalid
+        }
+        if let end = raw.invite_expires_at {
+            guard (1...253_402_300_799).contains(end),
+                  raw.phase == .inviting || raw.phase == .consent ||
+                  (raw.phase == .joining && raw.confirmation_pending == true) else {
+                throw PairedFailure.invalid
+            }
+            inviteExpiresAt = Date(timeIntervalSince1970: Double(end))
+        } else {
+            inviteExpiresAt = nil
+        }
         name = raw.name
         localAlias = try ContactAlias.decode(raw.local_alias, phase: raw.phase)
         guard raw.verified == nil || raw.phase == .active else { throw PairedFailure.invalid }

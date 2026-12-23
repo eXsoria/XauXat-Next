@@ -59,7 +59,8 @@ struct XauNewChat: View {
     @State private var section: Section
     @State private var unavailable = false
     @State private var help = false
-    @State private var candidate: String?
+    @State private var candidate: XauLegacyInvite.Invitation?
+    @State private var copyFailed = false
     @State private var issue: String?
     @State private var confirmation: InvitationCancellation?
     private var palette: XauXatPalette { XauXatPalette(scheme) }
@@ -102,6 +103,9 @@ struct XauNewChat: View {
                                 let pairing = chat.pairingProfile(named: name)
                                 XauContactNumber(number: chat.localNumber)
                                 Text("Adicionar contacto").font(.title2.bold())
+                                if let seconds = candidate.expiresAt {
+                                    expiryLabel(Date(timeIntervalSince1970: Double(seconds)))
+                                }
                                 contactPrivacy
                                 if chat.incognito == nil {
                                     Text(verbatim: ProfilePublication.disclosure(for: pairing, accepting: false))
@@ -110,10 +114,19 @@ struct XauNewChat: View {
                                 XauXatPrimaryButton(label: "Adicionar contacto", enabled: available && ProfileName.valid(name)) {
                                     Task { @MainActor in
                                         guard scene == .active, available, chat.snapshot == nil else { return }
-                                        guard let link = checked(candidate) else { self.candidate = nil; return }
+                                        if let end = candidate.expiresAt, Double(end) <= Date().timeIntervalSince1970 {
+                                            self.candidate = nil
+                                            issue = "O convite expirou."
+                                            return
+                                        }
+                                        guard !directory.owns(candidate.link) else {
+                                            self.candidate = nil
+                                            issue = "Este convite é teu. Lê o código de outra pessoa."
+                                            return
+                                        }
                                         chat.name = name
-                                        chat.invitation = link
-                                        await chat.join(approved: pairing)
+                                        chat.invitation = candidate.link
+                                        await chat.join(approved: pairing, expiresAt: candidate.expiresAt)
                                     }
                                 }
                                 .accessibilityIdentifier("contact.confirm")
@@ -239,15 +252,15 @@ struct XauNewChat: View {
             .padding()
             if section != .create {
                 XauInviteReader(startsCamera: section == .scan, suspended: help) { raw in
-                    if checked(raw) != nil { candidate = raw }
+                    candidate = checked(raw)
                 }
             } else {
                 ScrollView {
                     contactPrivacy.padding(.horizontal, 22)
-                    XauInviteOptions(available: available) {
+                    XauInviteOptions(available: available) { expiresAt in
                         Task { @MainActor in
                             guard scene == .active, section == .create, available, chat.snapshot == nil else { return }
-                            await chat.invite()
+                            await chat.invite(expiresAt: expiresAt)
                         }
                     }
                     XauConnectionStatus(chat: chat).padding()
@@ -288,9 +301,10 @@ struct XauNewChat: View {
     }
 
     @ViewBuilder private func pending(_ thread: PairedSnapshot) -> some View {
+        if let end = thread.inviteExpiresAt { expiryLabel(end) }
         switch thread.phase {
         case .inviting:
-            if !chat.busy { shareCode(thread.link) }
+            if !chat.busy { shareCode(thread.link, until: thread.inviteExpiresAt) }
             contactPrivacy
         case .joining:
             Text(verbatim: thread.joiningTitle)
@@ -311,13 +325,16 @@ struct XauNewChat: View {
             }
         case .invalidated:
             if let pending = thread.revocationPending {
-                Text(thread.contactDeleted ? "Contacto apagado" : "Convite cancelado").font(.title2.bold())
+                Text(thread.inviteExpired ? "Convite expirado" : thread.contactDeleted ? "Contacto apagado" : "Convite cancelado")
+                    .font(.title2.bold())
                 if pending && !chat.busy {
-                    Text(thread.contactDeleted
+                    Text(thread.inviteExpired
+                         ? "Este convite deixou de funcionar. Podes pedir a remoção da fila no servidor."
+                         : thread.contactDeleted
                          ? "O contacto e o histórico foram apagados deste dispositivo. Falta confirmar a remoção da fila no servidor."
                          : "O convite foi cancelado neste dispositivo. Falta a confirmação do servidor.")
                         .font(.footnote).foregroundStyle(palette.muted).multilineTextAlignment(.center)
-                    XauXatPrimaryButton(label: "Tentar novamente", enabled: available) {
+                    XauXatPrimaryButton(label: thread.inviteExpired ? "Remover do servidor" : "Tentar novamente", enabled: available) {
                         guard available, let request = chat.cancellation(.retry) else { return }
                         submit(request)
                     }
@@ -349,10 +366,19 @@ struct XauNewChat: View {
         }
     }
 
-    @ViewBuilder private func shareCode(_ link: String) -> some View {
+    private func expiryLabel(_ end: Date) -> some View {
+        Label("Expira a \(end.formatted(date: .abbreviated, time: .shortened))", systemImage: "clock")
+            .font(.footnote).foregroundStyle(palette.muted)
+            .accessibilityIdentifier("invite.deadline")
+    }
+
+    @ViewBuilder private func shareCode(_ link: String, until end: Date?) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("Partilha este código QR de utilização única")
                 .font(.footnote).foregroundStyle(palette.muted).textCase(.uppercase)
+            // The full Next link fits a single QR, while a v3 envelope
+            // repeats that link and exceeds the byte limit. The issuer
+            // always enforces the deadline, even when reading this QR.
             XauInviteCode(link: link)
                 .padding()
                 .background(Color(uiColor: .secondarySystemGroupedBackground),
@@ -361,22 +387,39 @@ struct XauNewChat: View {
                 .font(.footnote).foregroundStyle(palette.muted)
         }
         Button("Copiar link") {
-            UIPasteboard.general.setItems([["public.utf8-plain-text": link]],
-                options: [.localOnly: true, .expirationDate: Date().addingTimeInterval(300)])
+            guard scene == .active, chat.snapshot?.phase == .inviting,
+                  chat.snapshot?.link == link, chat.snapshot?.inviteExpiresAt == end else { return }
+            let now = Date()
+            let limit = now.addingTimeInterval(300)
+            let share: String
+            do {
+                if let end {
+                    share = try XauLegacyInvite.signedLink(link, expiresAt: Int64(end.timeIntervalSince1970), now: now)
+                } else {
+                    share = link
+                }
+                UIPasteboard.general.setItems([["public.utf8-plain-text": share]],
+                    options: [.localOnly: true, .expirationDate: min(limit, end ?? limit)])
+            } catch {
+                copyFailed = true
+            }
+        }
+        .alert("Não foi possível copiar este convite.", isPresented: $copyFailed) {
+            Button("OK", role: .cancel) {}
         }
     }
 
-    private func checked(_ raw: String) -> String? {
+    private func checked(_ raw: String) -> XauLegacyInvite.Invitation? {
         do {
-            let link = try XauLegacyInvite.unwrap(raw)
-            guard !directory.owns(link) else {
+            let invitation = try XauLegacyInvite.read(raw)
+            guard !directory.owns(invitation.link) else {
                 issue = "Este convite é teu. Lê o código de outra pessoa."
                 return nil
             }
-            return link
+            return invitation
         }
         catch XauLegacyInvite.Failure.expired { issue = "O convite expirou." }
-        catch XauLegacyInvite.Failure.unsupported { issue = "Pede um convite privado sem restrições ou prazo." }
+        catch XauLegacyInvite.Failure.unsupported { issue = "Pede um convite privado de utilização única sem restrições de contacto." }
         catch { issue = "Este código QR não é um convite válido." }
         return nil
     }

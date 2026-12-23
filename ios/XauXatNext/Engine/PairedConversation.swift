@@ -1437,12 +1437,20 @@ final class PairedConversation: NSObject, ObservableObject {
         }
     }
 
-    func invite() async {
+    func invite(expiresAt: Int64? = nil) async {
         guard snapshot == nil, connected else { return }
-        await mutate(["op": "invite"])
+        var command = ["op": "invite"]
+        if let expiresAt {
+            guard Double(expiresAt) > Date().timeIntervalSince1970 else {
+                notice = "Escolhe uma data no futuro."
+                return
+            }
+            command["expires_at"] = String(expiresAt)
+        }
+        await mutate(command)
     }
 
-    func join(approved: [String: String]? = nil) async {
+    func join(approved: [String: String]? = nil, expiresAt: Int64? = nil) async {
         guard snapshot == nil, connected, validName, !busy, !incognitoIssue else { return }
         let link = invitation.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !link.isEmpty, link.utf8.count <= 16_384 else {
@@ -1453,11 +1461,23 @@ final class PairedConversation: NSObject, ObservableObject {
         guard ProfilePublication.authorized(command, approved: approved) else { return }
         command["op"] = "join"
         command["link"] = link
+        if let expiresAt {
+            guard Double(expiresAt) > Date().timeIntervalSince1970 else {
+                notice = "O convite expirou."
+                return
+            }
+            command["expires_at"] = String(expiresAt)
+        }
         await mutate(command)
     }
 
     func confirm(approved: [String: String]? = nil) async {
         guard snapshot?.phase == .consent, connected, validName, !busy, !incognitoIssue else { return }
+        if let end = snapshot?.inviteExpiresAt, end <= Date() {
+            notice = "O convite expirou."
+            if let engine { await refreshTimers(engine) }
+            return
+        }
         var command = pairingProfile(named: name)
         guard ProfilePublication.authorized(command, approved: approved) else { return }
         command["op"] = "confirm"
@@ -1583,7 +1603,22 @@ final class PairedConversation: NSObject, ObservableObject {
         reading &+= 1
         let sequence = reading
         let photo = snapshot?.photo
-        let result = try await local.run { try engine.snapshot(reusing: photo) }
+        let result: PairedSnapshot
+        var delay: UInt64 = 80_000_000
+        while true {
+            do {
+                result = try await local.run { try engine.snapshot(reusing: photo) }
+                break
+            } catch PairedFailure.full {
+                // A SEND that started before the deadline can still receive
+                // its OK. Yield the local lane and retry only the snapshot.
+                guard self.engine === engine, foreground, reading == sequence else { return nil }
+                guard let end = snapshot?.inviteExpiresAt, end <= Date() else { throw PairedFailure.full }
+                do { try await Task.sleep(nanoseconds: delay) } catch { return nil }
+                guard self.engine === engine, foreground, reading == sequence else { return nil }
+                delay = min(delay * 2, 1_000_000_000)
+            }
+        }
         guard self.engine === engine, foreground, reading == sequence else { return nil }
         if result.phase.hasHistory, readMarker == nil, let identity = currentIdentity {
             let marker = await ConversationReadMarker.load(identity)
@@ -1608,7 +1643,7 @@ final class PairedConversation: NSObject, ObservableObject {
         }
         let justDeleted = result.contactDeleted && snapshot?.contactDeleted != true
         snapshot = protection.receive(result)
-        scheduleExpiry(result.nextExpiry, on: engine)
+        scheduleExpiry(result.inviteExpiresAt ?? result.nextExpiry, on: engine)
         if !result.acceptsAccountProfile, let publication = profileSource?.publication {
             retireProfileUpdate(publication)
         }

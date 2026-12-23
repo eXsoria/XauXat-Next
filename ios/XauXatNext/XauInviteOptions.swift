@@ -1,12 +1,42 @@
 // Adaptado do XauXat 141caa446, Shared/Views/NewChat/NewChatView.swift.
-// Só a criação normal usa o motor. As opções futuras nunca alteram o convite.
+// The engine stores and checks the absolute deadline, even for an unwrapped QR.
 import SwiftUI
+
+enum XauInviteLifetime: CaseIterable, Hashable {
+    case never, fifteenMinutes, oneHour, oneDay, sevenDays, custom
+
+    var title: String {
+        switch self {
+        case .never: return "Nunca"
+        case .fifteenMinutes: return "15 minutos"
+        case .oneHour: return "1 hora"
+        case .oneDay: return "24 horas"
+        case .sevenDays: return "7 dias"
+        case .custom: return "Data personalizada"
+        }
+    }
+
+    func deadline(custom: Date, now: Date = Date()) -> Int64? {
+        let date: Date
+        switch self {
+        case .never: return nil
+        case .fifteenMinutes: date = now.addingTimeInterval(900)
+        case .oneHour: date = now.addingTimeInterval(3600)
+        case .oneDay: date = now.addingTimeInterval(86_400)
+        case .sevenDays: date = now.addingTimeInterval(604_800)
+        case .custom: date = custom
+        }
+        return Int64(date.timeIntervalSince1970)
+    }
+}
 
 struct XauInviteOptions: View {
     let available: Bool
-    let create: () -> Void
+    let create: (Int64?) -> Void
     @Environment(\.colorScheme) private var scheme
     @State private var unavailable = false
+    @State private var lifetime = XauInviteLifetime.never
+    @State private var custom = Date().addingTimeInterval(86_400)
 
     private var palette: XauXatPalette { XauXatPalette(scheme) }
     private var surface: Color { scheme == .dark ? Color(white: 44 / 255) : .white }
@@ -16,18 +46,34 @@ struct XauInviteOptions: View {
         VStack(alignment: .leading, spacing: 0) {
             heading("VALIDADE DO CONVITE")
             card {
-                Button { unavailable = true } label: {
-                    HStack {
-                        Text("Expira")
-                        Spacer()
-                        Text("Nunca")
-                        Image(systemName: "chevron.up.chevron.down").font(.caption)
+                HStack {
+                    Text("Expira")
+                    Spacer()
+                    Picker("Expira", selection: $lifetime) {
+                        ForEach(XauInviteLifetime.allCases, id: \.self) { choice in
+                            Text(verbatim: choice.title).tag(choice)
+                        }
                     }
-                    .contentShape(Rectangle())
+                    .labelsHidden()
+                    .pickerStyle(.menu)
+                    .tint(primary)
+                    .accessibilityIdentifier("invite.expiry")
                 }
-                .accessibilityIdentifier("invite.expiry")
+                .frame(minHeight: 50)
+                if lifetime == .custom {
+                    Divider()
+                    DatePicker("Data de validade", selection: $custom, in: Date()...,
+                               displayedComponents: [.date, .hourAndMinute])
+                        .tint(primary)
+                        .frame(minHeight: 50)
+                        .accessibilityIdentifier("invite.customExpiry")
+                }
             }
-            note("O convite permanece válido até ser usado ou revogado.")
+            if lifetime == .never {
+                note("O convite permanece válido até ser usado ou revogado.")
+            } else {
+                note("O convite expira no fim do prazo. Aceita o pedido antes dessa hora.")
+            }
             heading("PERMISSÕES DE CONTACTO")
             card {
                 option("Mensagens", enabled: true)
@@ -42,7 +88,7 @@ struct XauInviteOptions: View {
                 Stepper("Máximo de utilizações: 1", onIncrement: { unavailable = true },
                         onDecrement: { unavailable = true })
             }
-            Button(action: create) {
+            Button { create(lifetime.deadline(custom: custom)) } label: {
                 Text("Criar convite")
                     .font(.system(size: 16, weight: .semibold))
                     .foregroundStyle(scheme == .dark ? palette.ivoryInk : Color.white)
