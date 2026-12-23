@@ -2,10 +2,11 @@
 import SwiftUI
 
 struct XauGroupMessageMenu: View {
-    enum Action { case share, copy, edit, information, reveal, hide, erase, moderate, unavailable }
+    enum Action { case reply, share, copy, edit, information, reveal, hide, erase, moderate, unavailable }
     let row: GroupResponse.Row
     let revealed: Bool
     let canEdit: Bool
+    let canReply: Bool
     let mayModerate: Bool
     let perform: (Action) -> Void
 
@@ -17,7 +18,10 @@ struct XauGroupMessageMenu: View {
             }
             .accessibilityIdentifier("group.message.reveal")
         } else if row.normalText != nil {
-            Button { perform(.unavailable) } label: { Label("Responder", systemImage: "arrowshape.turn.up.left") }
+            if canReply {
+                Button { perform(.reply) } label: { Label("Responder", systemImage: "arrowshape.turn.up.left") }
+                    .accessibilityIdentifier("group.message.reply")
+            }
             Button { perform(.share) } label: { Label("Partilhar", systemImage: "square.and.arrow.up") }
             Button { perform(.copy) } label: { Label("Copiar", systemImage: "doc.on.doc") }
             if canEdit && row.editable {
