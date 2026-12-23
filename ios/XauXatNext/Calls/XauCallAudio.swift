@@ -38,6 +38,7 @@ final class XauCallAudio: NSObject, ObservableObject {
     private var accepting = false
     private var connected = false
     private var relayed = false
+    private var pairCheck: UUID?
     private var peer: RTCPeerConnection? { route?.peer }
 
     override convenience init() { self.init(relays: XauCallRelay.bundled) }
@@ -273,6 +274,36 @@ final class XauCallAudio: NSObject, ObservableObject {
         } catch { finish(.failed) }
     }
 
+    /// A reconnect can reuse the same ICE pair and produce no pair-change
+    /// callback. Only the transport's current selected pair may resume audio.
+    private func verifyReconnection(_ connection: RTCPeerConnection) {
+        guard connected, state == .reconnecting else { return }
+        let request = UUID()
+        pairCheck = request
+        connection.statistics { report in
+            let entries = report.statistics
+            let selected = entries.values.filter { $0.type == "transport" }.compactMap {
+                $0.values["selectedCandidatePairId"] as? String
+            }
+            let allowed = !selected.isEmpty && selected.allSatisfy { id in
+                guard let pair = entries[id], pair.type == "candidate-pair",
+                      pair.values["state"] as? String == "succeeded",
+                      let local = pair.values["localCandidateId"] as? String,
+                      let remote = pair.values["remoteCandidateId"] as? String else { return false }
+                return entries[local]?.values["candidateType"] as? String == "relay"
+                    && entries[remote]?.values["candidateType"] as? String == "relay"
+            }
+            Task { @MainActor [weak self] in
+                guard let self, self.pairCheck == request, self.peer === connection,
+                      self.connected, self.state == .reconnecting, connection.connectionState == .connected else { return }
+                self.pairCheck = nil
+                guard allowed else { self.finish(.failed); return }
+                self.relayed = true
+                self.activateIfReady()
+            }
+        }
+    }
+
     private func fail(_ error: Error) -> XauCallError {
         if state == .ended { return .ended }
         finish(.failed)
@@ -284,6 +315,7 @@ final class XauCallAudio: NSObject, ObservableObject {
         timeout?.cancel()
         timeout = nil
         observations.removeAll()
+        pairCheck = nil
         route?.close()
         route = nil
         onICE = nil
@@ -328,9 +360,12 @@ extension XauCallAudio: RTCPeerConnectionDelegate {
             switch newState {
             case .connected:
                 self.connected = true
-                self.activateIfReady()
+                if self.state == .reconnecting { self.verifyReconnection(connection) }
+                else { self.activateIfReady() }
             case .connecting, .disconnected:
                 self.connected = false
+                self.pairCheck = nil
+                if newState == .disconnected || self.state == .connected { self.relayed = false }
                 if self.state == .connected {
                     self.route?.suspend()
                     self.state = .reconnecting
@@ -351,6 +386,10 @@ extension XauCallAudio: RTCPeerConnectionDelegate {
         Task { @MainActor [weak self] in
             guard let self, self.peer === connection else { return }
             guard allowed else { self.finish(.failed); return }
+            if self.state == .reconnecting {
+                self.verifyReconnection(connection)
+                return
+            }
             self.relayed = true
             self.activateIfReady()
         }
