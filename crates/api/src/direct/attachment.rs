@@ -2,6 +2,7 @@
 //! recipient description. File bytes move over the independent XFTP channel.
 mod cache;
 mod code;
+pub(super) mod document;
 mod forward;
 mod group;
 mod network;
@@ -23,7 +24,7 @@ use crate::{
 };
 use base64::Engine;
 pub(super) use forward::FileSource;
-use network::ViaTor;
+pub(super) use network::ViaTor;
 pub(super) use network::{FileEntry, Operators, Transfer};
 use progress::Progress;
 pub(super) use progress::Transfers;
@@ -188,6 +189,7 @@ impl Client {
                     reply.as_ref(),
                     description,
                     &self.xftp.known(),
+                    None,
                     |key| self.save_outgoing(&offer, key, &bytes),
                 )
                 .map(|_| ())
@@ -222,10 +224,7 @@ impl Client {
         job: &Progress,
         commit: impl FnOnce(&[Description]) -> Result<()>,
     ) -> Result<()> {
-        job.check()?;
-        let op = self.xftp.choose()?;
-        let mut reserved = Vec::new();
-        let result = (|| {
+        self.with_upload(net, job, |put| {
             let mut descriptions = Vec::with_capacity(recipients);
             for index in 0..recipients {
                 job.check()?;
@@ -235,27 +234,7 @@ impl Client {
                 }
                 let mut chunks = Vec::new();
                 for (spec, data) in encrypted.chunks() {
-                    job.check()?;
-                    let slot = net.reserve(op, spec)?;
-                    reserved.push(slot);
-                    job.check()?;
-                    let slot = reserved.last().ok_or(REJECTED)?;
-                    net.put(&op.r, slot, data)?;
-                    job.completed()?;
-                    let recipient = &slot.recipient;
-                    chunks.push(Chunk {
-                        size: spec.size,
-                        digest: spec.digest,
-                        replicas: vec![Replica {
-                            destination: Router {
-                                onion: op.r.onion.clone(),
-                                fingerprint: op.r.fingerprint,
-                                port: op.r.port,
-                            },
-                            id: recipient.id(),
-                            key_der: recipient.key_der().map_err(|_| REJECTED)?,
-                        }],
-                    });
+                    chunks.push(put(spec, data)?);
                 }
                 descriptions.push(Description {
                     key: encrypted.key,
@@ -266,7 +245,41 @@ impl Client {
                 });
             }
             commit(&descriptions)
-        })();
+        })
+    }
+
+    fn with_upload(
+        &self,
+        net: &mut (impl Transfer + ?Sized),
+        job: &Progress,
+        work: impl FnOnce(&mut dyn FnMut(Spec, &[u8]) -> Result<Chunk>) -> Result<()>,
+    ) -> Result<()> {
+        job.check()?;
+        let op = self.xftp.choose()?;
+        let mut reserved = Vec::new();
+        let result = work(&mut |spec, data| {
+            job.check()?;
+            let slot = net.reserve(op, spec)?;
+            reserved.push(slot);
+            job.check()?;
+            let slot = reserved.last().ok_or(REJECTED)?;
+            net.put(&op.r, slot, data)?;
+            job.completed()?;
+            let recipient = &slot.recipient;
+            Ok(Chunk {
+                size: spec.size,
+                digest: spec.digest,
+                replicas: vec![Replica {
+                    destination: Router {
+                        onion: op.r.onion.clone(),
+                        fingerprint: op.r.fingerprint,
+                        port: op.r.port,
+                    },
+                    id: recipient.id(),
+                    key_der: recipient.key_der().map_err(|_| REJECTED)?,
+                }],
+            })
+        });
         // An uncertain checkpoint may already have published the offer. Never
         // invalidate its replicas until reopening has resolved the outcome.
         if result.is_err() && result != Err(REOPEN) {
@@ -302,7 +315,7 @@ impl Client {
         let _send = job.send_lock(&self.send)?;
         let (file, cached) = self.db(|t| {
             let (file, readable) = t.local_file(sent, id, lock).map_err(store)?;
-            if !fits(file.size) {
+            if file.size > file::LIMIT || !fits(file.size) {
                 return Err(INVALID);
             }
             let cached = if readable {
@@ -376,8 +389,30 @@ fn fetch<'a>(
     if description.redirect.is_some() || plan.encrypted_size() > file::MAX_ENCRYPTED as u64 {
         return Err(REJECTED);
     }
-    job.start(description.chunks.len())?;
     let mut encrypted = Zeroizing::new(Vec::with_capacity(plan.encrypted_size() as usize));
+    let fetched = fetch_chunks(net, description, job, |data| {
+        encrypted.extend_from_slice(data);
+        Ok(())
+    })?;
+    let data = file::open(
+        &file.name,
+        file.wire_size,
+        &description.digest,
+        &description.key,
+        &description.nonce,
+        encrypted,
+    )
+    .map_err(|_| REJECTED)?;
+    Ok((data, fetched))
+}
+
+fn fetch_chunks<'a>(
+    net: &mut (impl Transfer + ?Sized),
+    description: &'a Description,
+    job: &Progress,
+    mut write: impl FnMut(&[u8]) -> Result<()>,
+) -> Result<Fetched<'a>> {
+    job.start(description.chunks.len())?;
     let mut fetched = Vec::new();
     for chunk in &description.chunks {
         let spec = Spec {
@@ -397,7 +432,7 @@ fn fetch<'a>(
                     if data.len() != chunk.size as usize {
                         return Err(REJECTED);
                     }
-                    encrypted.extend_from_slice(&data);
+                    write(&data)?;
                     fetched.push((r, key));
                     job.completed()?;
                     received = true;
@@ -411,14 +446,5 @@ fn fetch<'a>(
         }
     }
     job.check()?;
-    let data = file::open(
-        &file.name,
-        file.wire_size,
-        &description.digest,
-        &description.key,
-        &description.nonce,
-        encrypted,
-    )
-    .map_err(|_| REJECTED)?;
-    Ok((data, fetched))
+    Ok(fetched)
 }

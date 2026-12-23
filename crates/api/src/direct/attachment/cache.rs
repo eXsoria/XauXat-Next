@@ -11,7 +11,7 @@ use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::path::Path;
 
-fn name(key: &[u8; 32]) -> String {
+pub(super) fn name(key: &[u8; 32]) -> String {
     format!("xftp-{}.v1", URL_SAFE_NO_PAD.encode(Sha256::digest(key)))
 }
 
@@ -23,7 +23,7 @@ fn owned(filename: &str) -> bool {
 }
 
 impl Client {
-    fn file_context(&self, sent: bool, id: MessageId) -> Vec<u8> {
+    pub(super) fn file_context(&self, sent: bool, id: MessageId) -> Vec<u8> {
         [
             b"attachment/v1/".as_slice(),
             &self.scope,
@@ -47,6 +47,9 @@ impl Client {
         context: &[u8],
         file: &LocalFile,
     ) -> Result<Option<Secret>> {
+        if file.size > xauxat_transport::xftp::file::LIMIT {
+            return Err(STORAGE);
+        }
         let path = folder.join(name(&file.key));
         match fs::symlink_metadata(&path) {
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
@@ -133,6 +136,13 @@ impl Client {
                 continue;
             };
             if !owned(filename) || !entry.file_type().is_ok_and(|ty| ty.is_file()) {
+                continue;
+            }
+            // A document can be streaming to a temporary file while the
+            // chat continues to receive or erase messages. Its sender owns
+            // cleanup during the operation, and reopening sweeps leftovers.
+            if filename.ends_with(".part") && self.send.try_lock().is_err() {
+                self.cache_dirty.store(true, Ordering::Release);
                 continue;
             }
             let Ok(keys) = keep.get_or_insert_with(&mut load) else {

@@ -356,6 +356,35 @@ A aplicação pode incluir `xftp` na configuração de `xau_v3_new`. A ausência
 - O campo opcional `row.attachment` inclui `name`, `size`, `kind`, `ready`, `cancelled` e os campos de miniatura e duração conforme a tabela. Validar dimensões antes de apresentar a miniatura. `ready` indica que a descrição chegou por inteiro. O motor só usa a rede por pedido explícito. Para abrir, indicar `id` e `direction` (`sent` ou `received`) da mesma linha e reservar `size` bytes de saída. O retorno positivo indica a quantidade de bytes binários copiados. O envio de voz e vídeo verifica a marca inicial `ftyp`. Cabe ao leitor da plataforma validar as faixas e a duração efetiva antes de reproduzir. Gerar um caminho seguro para exportar.
 - As cópias locais cifradas continuam acessíveis mesmo após bloqueio do contacto ou desativação do XFTP. A abertura de uma cópia em falta requer o contacto ativo e a política atual. Ao apagar a linha, o motor remove a chave da cópia local e limpa o ficheiro cifrado. Ver [XFTP](../../docs/XFTP.md) para os limites do protótipo.
 
+### Documentos grandes em conversas diretas
+
+Para documentos comuns com mais de 8 MiB e até 64 MiB, usar a função síncrona
+`xau_v3_document(handle, input, input_len, context, io)` fora da fila principal.
+Cada chamada de `io(context, bytes, count)` processa até 256 KiB e devolve o número
+de bytes lidos ou escritos, ou -1 em erro. O contexto pertence ao chamador.
+Não guardar os ponteiros nem chamar o motor a partir de `io`.
+
+1. Obter uma reserva com `transfer_begin`. Usar o mesmo UUID em `transfer`
+   e nas operações de progresso e cancelamento. O perfil e a conversa
+   têm de continuar ativos durante a operação.
+2. No envio, usar `{"op":"attach_document","name":"ficheiro.pdf","caption":"Texto","size":9437184,"transfer":"UUID"}`.
+   O campo opcional `reply` segue o formato dos anexos pequenos. Ler o
+   ficheiro escolhido para `bytes` e devolver zero ao atingir o fim. Uma
+   alteração no tamanho impede o envio. Depois do retorno 0 da função,
+   executar `flush` e atualizar a conversa. Se o estado de gravação for
+   incerto, reabrir sem repetir o envio.
+3. Na abertura, usar `{"op":"document","id":"ID","direction":"received","transfer":"UUID"}`
+   ou `sent` para a cópia enviada. Escrever os bytes num ficheiro temporário
+   privado, protegido e excluído das cópias de segurança. Apresentá-lo
+   apenas após retorno 0, verificação do tamanho e confirmação da autorização.
+   Descartá-lo em caso de falha, bloqueio, troca de perfil ou fim da apresentação.
+
+Esta função exclui grupos, cofres, modalidades de abertura única, áudio,
+vídeo, fotografias e conteúdo protegido por código. Não enviar o caminho
+do ficheiro no JSON. O reencaminhamento usa `forward_attachment` com uma
+cópia autenticada em cache. Cada destino recebe nova transferência.
+O limite agregado da cópia de segurança da app continua a ser 64 MiB.
+
 ### Responder com ou a um anexo
 
 Para responder a um texto com um anexo normal, acrescentar a `attach` o campo `"reply":{"id":"…","direction":"received","expected":"Onde?"}`. Usar o identificador Base64 e o texto exato da linha selecionada. A direção é `sent` para uma mensagem própria já aceite ou `received` para uma recebida. Manter a mesma seleção durante a escolha ou gravação do ficheiro. Se o alvo mudar, pedir uma nova seleção. O motor valida a referência e o tamanho do envelope antes da reserva XFTP e volta a validar na gravação. Um campo nulo, uma referência obsoleta ou um envio com `mode` invalidam a resposta. Nunca repetir sem a citação.
