@@ -9,6 +9,7 @@ struct ConversationExport {
         case text
         case previous(Int)
         case quote
+        case attachment
     }
 
     private let source: Row.RowID
@@ -17,12 +18,17 @@ struct ConversationExport {
     private let fingerprint: Data
 
     init?(_ row: Row, part: Part = .text) {
-        guard let value = Self.value(in: row, part: part) else { return nil }
+        if case .attachment = part {
+            guard let digest = Self.attachmentDigest(row) else { return nil }
+            fingerprint = digest
+        } else {
+            guard let value = Self.value(in: row, part: part) else { return nil }
+            fingerprint = Data(SHA256.hash(data: Data(value.utf8)))
+        }
         source = row.rowID
         self.part = part
         if case .quote = part { quoted = row.quote?.target }
         else { quoted = nil }
-        fingerprint = Data(SHA256.hash(data: Data(value.utf8)))
     }
 
     private static func value(in row: Row, part: Part) -> String? {
@@ -36,6 +42,7 @@ struct ConversationExport {
         case .quote:
             guard let quote = row.quote, quote.target != nil else { return nil }
             value = quote.displayText
+        case .attachment: return nil
         }
         guard !value.isEmpty, !Row.protectedContent(value) else { return nil }
         return value
@@ -55,12 +62,54 @@ struct ConversationExport {
         return value
     }
 
-    // A forward always uses the current body of the selected direction.
-    // Never use a quoted copy, an earlier version or text from a draft.
+    // Bind the menu to the exact caption and description without retaining
+    // media in it. The description never enters a forwarding command.
+    private struct AttachmentVersion: Encodable {
+        let text: String
+        let attachment: ConversationAttachment
+    }
+
+    private static func attachmentDigest(_ row: Row) -> Data? {
+        guard let file = row.attachment, row.canReply, !row.disconnected, !row.deletePending, row.id.count == 16,
+              file.available, file.prepared == nil, file.allow_save == nil, file.open_count == nil,
+              !Row.protectedContent(file.name) else { return nil }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        guard let bytes = try? encoder.encode(AttachmentVersion(text: row.text, attachment: file)) else { return nil }
+        return Data(SHA256.hash(data: bytes))
+    }
+
+    struct Forward: Sendable {
+        let id: Row.RowID
+        let expected: String
+        let file: ConversationAttachment?
+
+        var canDownload: Bool { file != nil && !id.outgoing }
+
+        var command: [String: String] {
+            ["op": file == nil ? "forward" : "forward_attachment",
+             "id": id.bytes.base64EncodedString(), "direction": id.outgoing ? "sent" : "received",
+             "expected": expected]
+        }
+    }
+
+    // Resolve only the current body. Never use a quote, a previous version,
+    // a draft or an attachment that changed after the user opened the menu.
+    func resolveForward(in rows: [Row]) -> Forward? {
+        guard let row = rows.first(where: { $0.rowID == source }),
+              row.canReply, !row.disconnected else { return nil }
+        switch part {
+        case .text:
+            guard let expected = text(in: rows) else { return nil }
+            return Forward(id: source, expected: expected, file: nil)
+        case .attachment:
+            guard let file = row.attachment, Self.attachmentDigest(row) == fingerprint else { return nil }
+            return Forward(id: source, expected: row.text, file: file)
+        case .quote, .previous: return nil
+        }
+    }
+
     func forward(in rows: [Row]) -> [String: String]? {
-        guard case .text = part, let row = rows.first(where: { $0.rowID == source }),
-              row.canReply, !row.disconnected, let expected = text(in: rows) else { return nil }
-        return ["op": "forward", "id": source.bytes.base64EncodedString(),
-                "direction": source.outgoing ? "sent" : "received", "expected": expected]
+        resolveForward(in: rows)?.command
     }
 }

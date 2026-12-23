@@ -51,6 +51,7 @@ O pedido `ntf_notice` recebe os textos `nonce` e `message` de `notificationData`
 | open_attachment | id, direction, mode | Regista a abertura única e devolve os bytes preparados |
 | reply | id, direction, expected, text | Responde ao alvo local na direção `sent` ou `received`, após confirmar o texto selecionado |
 | forward | source, id, direction, expected | Guarda uma cópia do texto escolhido na sessão de destino da mesma conta |
+| forward_attachment | source, id, direction, expected, transfer opcional | Carrega uma cópia independente do anexo original no destino |
 | edit | id, expected, text | Substitui o texto enviado apenas se a versão local ainda corresponder a `expected` |
 | erase | id, direction, expected | Elimina apenas neste dispositivo a versão indicada de uma mensagem `sent` ou `received` |
 | clear_history | expected | Limpa todo o histórico local da conversa selecionada após confirmação com PIN na aplicação |
@@ -136,7 +137,7 @@ Para uma resposta de texto a um anexo, usar a operação `reply` com `expected` 
 
 ### Progresso e cancelamento de ficheiros
 
-1. Gerar um UUID novo por tentativa e chamar `{"op":"transfer_begin","transfer":"00000000-0000-4000-8000-000000000001"}` antes de codificar o anexo. Depois do retorno 0, incluir a mesma string `transfer` em `attach`, `attachment` ou `prepare_attachment`. Há uma operação acompanhada por handle. Omitir o campo mantém a chamada anterior sem acompanhamento. Nunca usar este controlo para `open_attachment`.
+1. Gerar um UUID novo por tentativa e chamar `{"op":"transfer_begin","transfer":"00000000-0000-4000-8000-000000000001"}` antes de codificar o anexo. Depois do retorno 0, incluir a mesma string `transfer` em `attach`, `attachment`, `forward_attachment` ou `prepare_attachment`. Há uma operação acompanhada por handle. Omitir o campo mantém a chamada anterior sem acompanhamento. Nunca usar este controlo para `open_attachment`.
 2. Noutro worker do mesmo handle, enviar `transfer_progress` com esse UUID. O resultado tem a forma `{"phase":"transferring","completed":1,"total":2}`. Em `preparing` os contadores começam a zero. Cada bloco conta uma vez após o servidor aceitar o envio ou após a verificação do bloco recebido. Podem faltar a validação do ficheiro completo e a gravação local mesmo quando os dois números coincidem. A operação desaparece no fim e a consulta devolve -4.
 3. Enviar `transfer_cancel` com o UUID para interromper a tentativa, incluindo se a app desistir antes da chamada principal. O retorno 1 indica um pedido aceite. Enquanto a fase for `cancelling`, aguardar o resultado original. O retorno 0 indica uma operação obsoleta ou em `committing`, quando já não se pode cancelar. Só o resultado -11 da chamada principal confirma o cancelamento. Conservar o rascunho e usar um novo UUID se a pessoa decidir repetir. Depois de sucesso ou de resultado incerto (-6), conferir o histórico antes de qualquer novo envio.
 
@@ -158,11 +159,19 @@ O objeto `row.attachment` inclui `mode`, `allow_save`, `prepared` e `open_count`
 2. No gesto de revelação, confirmar que a sessão e a linha continuam ativas e executar `open_attachment` com os mesmos campos e um buffer de `size` bytes. A operação é local. O motor persiste o consumo antes de devolver os bytes. Um buffer curto ou falha de leitura mantém a abertura disponível. Em resultado incerto, reabrir a conversa e consultar `open_count` antes de qualquer ação.
 3. Apresentar os bytes apenas durante a visualização ou reprodução autorizada. Limpar a apresentação ao fechar, trancar, mudar de conta ou passar a segundo plano. No modo de pressão, limpar também quando o dedo se levantar, inclusive se a resposta tiver chegado tarde. Só permitir guardar na visualização em curso se `mode=view_once` e `allow_save=true`. A permissão não autoriza uma segunda leitura.
 
-## Reencaminhar texto direto
+## Reencaminhar mensagens diretas
 
 Confirmar o acesso à conversa de origem e ao destino no perfil ativo. Chamar `forward` no destino com o handle de origem em `source` como string decimal, o `id` da linha, a direção `sent` ou `received` e o texto exato em `expected`. Pode ser a mesma conversa. O motor valida as duas sessões e o texto novamente com acesso exclusivo. Rejeita destinos removidos da lista, mensagens temporárias, protegidas ou eliminadas, uma edição pendente e texto enviado sem confirmação do servidor. O retorno zero confirma a gravação local. Usar `flush` no destino ao recuperar a ligação. Nunca repetir `forward` automaticamente.
 
-Cada cópia recebe um identificador novo. O evento `x.msg.new` inclui apenas o conteúdo de texto e `forward: true` nos parâmetros. A captura indica `forwarded: true` nas linhas visíveis correspondentes. A extensão opcional `F1` de `Q1` guarda somente a direção e o identificador da cópia no registo cifrado do destino. Não guarda a autoria, a alcunha, a conversa de origem ou uma citação. As cópias admitem eliminação e recusam edição, como na [0.0.1](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/src/Simplex/Chat/Messages.hs#L538). O formato segue o [comportamento de referência](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/src/Simplex/Chat/Protocol.hs#L715) em código Rust independente. Ficam de fora grupos e anexos.
+Cada cópia recebe um identificador novo. O evento `x.msg.new` inclui apenas o conteúdo de texto e `forward: true` nos parâmetros. A captura indica `forwarded: true` nas linhas visíveis correspondentes. A extensão opcional `F1` de `Q1` guarda somente a direção e o identificador da cópia no registo cifrado do destino. Não guarda a autoria, a alcunha, a conversa de origem ou uma citação. As cópias admitem eliminação e recusam edição, como na [0.0.1](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/src/Simplex/Chat/Messages.hs#L538). O formato segue o [comportamento de referência](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/src/Simplex/Chat/Protocol.hs#L715) em código Rust independente. Ficam de fora os grupos.
+
+### Anexos
+
+Usar `forward_attachment` no destino com a mesma seleção de `forward`. Passar `row.text` em `expected`, mesmo quando a legenda é vazia e a linha mostra o nome. As duas sessões têm de estar ativas e ter o mesmo `local_owner` explícito. Para acompanhar o progresso e cancelar, reservar o UUID no destino e incluí-lo em `transfer`. Não passar bytes, miniaturas, chaves ou descrições de ficheiro nesta chamada.
+
+São elegíveis documentos, fotografias, vídeos e mensagens de voz comuns com a descrição completa e uma cópia local autenticada. O estado `ready` só indica a conclusão da descrição. O retorno -4 antes do envio indica que a cópia ou o registo local está ausente. Se for um anexo recebido, oferecer uma descarga explícita na origem com `attachment` e permitir nova tentativa com outro UUID. Nunca descarregar em nome do destinatário de um anexo enviado. A abertura única, o acesso por pressão, as mensagens temporárias e os conteúdos apagados não são elegíveis.
+
+O motor confirma a seleção antes do envio e antes da gravação local. Gera novos identificadores, chaves de ficheiro, blocos cifrados e réplicas XFTP pelos operadores do destino via Tor. O novo `x.msg.new` inclui o conteúdo normal, o convite de ficheiro e `forward: true`, sem a citação original. O limite do envelope inclui a marca de reencaminhamento. Depois do retorno zero, chamar `flush` no destino. A entrega e a cópia em disco permanecem independentes de uma posterior eliminação na origem.
 
 ## Convites de grupo no motor Rust
 

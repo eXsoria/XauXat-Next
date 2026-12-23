@@ -88,6 +88,7 @@ impl Offer {
             duration,
             preview: None,
             single: Some(single),
+            forwarded: false,
         };
         offer.invitation()?;
         Ok(offer)

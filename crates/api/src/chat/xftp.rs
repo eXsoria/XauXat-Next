@@ -68,6 +68,7 @@ pub struct Offer {
     preview: Option<Zeroizing<String>>,
     duration: Option<u32>,
     single: Option<Single>,
+    forwarded: bool,
 }
 
 impl Offer {
@@ -120,6 +121,34 @@ impl Offer {
         self.preview.as_ref().map(|s| s.as_str())
     }
 
+    pub(crate) fn forwarded(&self) -> bool {
+        self.forwarded
+    }
+
+    /// Only display metadata crosses into the new upload. A fresh message
+    /// gets no original reference, queue, quote, description or credentials.
+    #[cfg(feature = "direct")]
+    pub(crate) fn forward_copy(&self) -> Result<Self> {
+        self.validate()?;
+        if self.single.is_some() {
+            return Err(Error::Unsupported);
+        }
+        let mut copy = Self::new(
+            &self.name,
+            self.size,
+            &self.caption,
+            self.preview(),
+            self.duration,
+        )?;
+        if copy.id == self.id {
+            return Err(Error::Unavailable);
+        }
+        copy.forwarded = true;
+        // Check the final wire size before allocating any XFTP replica.
+        copy.invitation()?;
+        Ok(copy)
+    }
+
     fn new(
         name: &str,
         size: u64,
@@ -135,6 +164,7 @@ impl Offer {
             preview: preview.map(|s| Zeroizing::new(s.to_owned())),
             duration,
             single: None,
+            forwarded: false,
         };
         offer.invitation()?;
         Ok(offer)

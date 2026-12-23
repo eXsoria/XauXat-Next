@@ -5,6 +5,11 @@ use crate::chat::{delete_body, group::Item};
 
 const LOCAL_WINDOW_MS: u64 = 24 * 60 * 60 * 1000;
 
+pub(crate) fn inside_change_window(created: u64, now: u64) -> bool {
+    now.checked_sub(created)
+        .is_some_and(|elapsed| elapsed < LOCAL_WINDOW_MS)
+}
+
 impl State {
     fn local_target(
         &self,
@@ -22,9 +27,7 @@ impl State {
         if row.deletion.is_some()
             || *local.current != expected
             || row.last_edit_ms.is_some_and(|last| last > now)
-            || !now
-                .checked_sub(local.created_ms)
-                .is_some_and(|elapsed| elapsed < LOCAL_WINDOW_MS)
+            || !inside_change_window(local.created_ms, now)
         {
             return Err(Failure::Stale);
         }
