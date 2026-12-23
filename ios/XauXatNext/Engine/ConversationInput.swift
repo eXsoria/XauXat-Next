@@ -67,8 +67,14 @@ struct ConversationWindow {
     private(set) var lowerBound: Int
     private(set) var following = true
 
-    init(count: Int) {
+    init(count: Int, openingAt index: Int? = nil) {
         lowerBound = max(0, count - Self.batch)
+        if let index, (0..<count).contains(index) {
+            // Include the row before SwiftUI tries to scroll to its ID. Leave
+            // context above it for someone scrolling back from a search hit.
+            lowerBound = min(lowerBound, max(0, index - Self.batch / 2))
+            following = false
+        }
     }
 
     mutating func showEarlier(before start: Int? = nil) {
