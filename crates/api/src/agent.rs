@@ -1,4 +1,4 @@
-//! Private SimpleX agent message format for established direct connections.
+//! Private SimpleX agent messages for established duplex connections.
 //! These bytes are INSIDE the ratchet. Decode only after authentication.
 //! This module does not implement a ratchet, hold keys or authorize I/O.
 use crate::chat::{Control, DirectText, Dispatch, MAX_BODY, TextError, TextEvent};
@@ -47,9 +47,14 @@ pub enum Order {
     Gap,
 }
 
+/// Only the authenticated direct receiver can inspect the embedded offer.
+/// The wire body contains a one-use connection request. Do not log it.
+pub struct GroupPacket(pub(crate) zeroize::Zeroizing<Vec<u8>>);
+
 pub enum Content {
     Hello,
     Control,
+    GroupInvitation(GroupPacket),
     /// Valid chat event whose duration cannot be honoured. Only its
     /// replay identifier is exposed to the authenticated contact path.
     UnsupportedDuration(MessageId),
@@ -60,6 +65,7 @@ pub enum Content {
     Reaction(crate::chat::Reaction),
     Profile {
         event: MessageId,
+        name: String,
         image: Option<crate::chat::ContactPhoto>,
         allow_reactions: bool,
         timed: crate::chat::TimedPreference,
@@ -166,7 +172,7 @@ fn hash(input: &mut &[u8]) -> Result<Option<[u8; 32]>, Error> {
     }
 }
 
-fn read_receipts(mut input: &[u8]) -> Result<Vec<Reference>, Error> {
+pub(crate) fn read_receipts(mut input: &[u8]) -> Result<Vec<Reference>, Error> {
     let [count] = take(&mut input)?;
     if count == 0 {
         return Err(Error::Invalid);
@@ -207,6 +213,26 @@ fn classify(last: Option<Reference>, current: Reference, previous: Option<[u8; 3
     Order::Next
 }
 
+/// The application payload must be decoded according to the authenticated
+/// connection type. Group payloads must never become direct chat events.
+pub(crate) fn frame(
+    bytes: &[u8],
+    last: Option<Reference>,
+) -> Result<(Reference, Order, u8, &[u8]), Error> {
+    if bytes.len() > MAX_FRAME {
+        return Err(Error::TooLarge);
+    }
+    let mut input = bytes;
+    if take::<1>(&mut input)? != *b"M" {
+        return Err(Error::Unsupported);
+    }
+    let sequence = i64::from_be_bytes(take(&mut input)?);
+    let reference = Reference::from_stored(sequence, Sha256::digest(bytes).into())?;
+    let previous = hash(&mut input)?;
+    let order = classify(last, reference, previous);
+    Ok((reference, order, take::<1>(&mut input)?[0], input))
+}
+
 /// Caller must reconcile gaps, older messages and replays before committing.
 /// Do not apply a receipt without matching both sequence and digest to an
 /// outstanding message from this exact conversation and direction.
@@ -219,34 +245,29 @@ pub fn decode_authenticated(bytes: &[u8], last: Option<Reference>) -> Result<Inc
 }
 
 pub(crate) fn decode_for_contact(bytes: &[u8], last: Option<Reference>) -> Result<Incoming, Error> {
-    if bytes.len() > MAX_FRAME {
-        return Err(Error::TooLarge);
-    }
-    let mut input = bytes;
-    if take::<1>(&mut input)? != *b"M" {
-        return Err(Error::Unsupported);
-    }
-    let sequence = i64::from_be_bytes(take(&mut input)?);
-    let reference = Reference::from_stored(sequence, Sha256::digest(bytes).into())?;
-    let previous = hash(&mut input)?;
-    let order = classify(last, reference, previous);
-    let content = match take::<1>(&mut input)?[0] {
+    let (reference, order, kind, input) = frame(bytes, last)?;
+    let content = match kind {
         b'H' if input.is_empty() => Content::Hello,
         b'M' => {
             let json = crate::compressed::Body::Message
                 .decode(input)
                 .map_err(Error::InvalidText)?;
             match crate::chat::control(&json) {
+                Some(Control::GroupInvitation) => {
+                    Content::GroupInvitation(GroupPacket(zeroize::Zeroizing::new(input.to_vec())))
+                }
                 Some(Control::Other) => Content::Control,
                 Some(Control::Delete { event, target }) => Content::Delete { event, target },
                 Some(Control::Reaction(r)) => Content::Reaction(r),
                 Some(Control::Profile {
                     event,
+                    name,
                     image,
                     allow_reactions,
                     timed,
                 }) => Content::Profile {
                     event,
+                    name,
                     image,
                     allow_reactions,
                     timed,

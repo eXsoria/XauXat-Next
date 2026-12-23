@@ -2,6 +2,10 @@ use super::*;
 use crate::contact::Queue;
 use serde_json::json;
 use std::fs;
+mod alias;
+mod delete_chat;
+mod delete_contact;
+mod verification;
 struct Folder(PathBuf);
 impl Folder {
     fn new() -> Self {
@@ -102,12 +106,29 @@ fn declining_a_request_survives_late_confirmation_and_lost_storage() {
     let (_, _, join) = crate::contact::Joining::start(&link, &queue(6), "Ana", &known).unwrap();
     t.receive_confirmation(&join, &known, b"after").unwrap();
     assert!(matches!(t.phase(), Ok(Phase::Consent { .. })));
+    drop(t);
+    assert_eq!(
+        call(h, json!({"op":"security_code"}), &mut [0; 128]),
+        INVALID
+    );
+    assert_eq!(
+        call(h, json!({"op":"verify","code":"123"}), &mut []),
+        INVALID
+    );
+    let mut t = Thread::reopen(&f.0, c.scope(), c.cipher()).unwrap();
     let saved = b"synthetic-pending-delete";
     assert_eq!(t.cancel_invitation(b""), Err(Failure::Stale));
     t.cancel_invitation(saved).unwrap();
+    assert_eq!(t.forget_contact(), Err(Failure::Rejected));
     drop(t);
     let mut t = Thread::reopen(&f.0, c.scope(), c.cipher()).unwrap();
-    assert!(matches!(t.phase(), Ok(Phase::Cancelled { pending: true })));
+    assert!(matches!(
+        t.phase(),
+        Ok(Phase::Cancelled {
+            pending: true,
+            contact_deleted: false
+        })
+    ));
     assert_eq!(
         t.receive_confirmation(&join, &known, b"late"),
         Err(Failure::Stale)
@@ -129,6 +150,9 @@ fn declining_a_request_survives_late_confirmation_and_lost_storage() {
     let final_state = snapshot(h);
     assert_eq!(final_state["revocation_pending"], false);
     assert_eq!(final_state["phase"], "invalidated");
+    assert!(final_state.get("contact_deleted").is_none());
+    assert!(final_state.get("contact_token").is_none());
+    assert_eq!(call(h, json!({"op":"forget_contact"}), &mut []), REJECTED);
     assert_eq!(final_state["link"], "");
     assert_eq!(final_state["name"], "");
     assert!(final_state["image"].is_null());
@@ -219,13 +243,37 @@ fn reopen_paired_abi_and_enqueue_offline_without_touching_local_history() {
     let mut short = [42; 2];
     assert_eq!(call(h, json!({"op":"snapshot"}), &mut short), INVALID);
     assert_eq!(short, [42; 2]);
+    let read = json!({"op":"snapshot_sized"});
+    let size = call(h, read.clone(), &mut short);
+    assert!(size > 2);
+    assert_eq!(short, [42; 2]);
+    assert_eq!(call(h, read.clone(), &mut []), size);
+    let mut buffer = vec![42; size as usize + 1];
+    assert_eq!(call(h, read.clone(), &mut buffer[..size as usize]), size);
+    assert_eq!(buffer.pop(), Some(42));
     let v = snapshot(h);
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&buffer).unwrap(),
+        v
+    );
     assert_eq!(v["phase"], "active");
     assert_eq!(v["confirmation_pending"], true);
     assert_eq!(v["name"], "Ana");
     assert_eq!(v["rows"][0]["text"], "Olá");
     assert_eq!(v["rows"][0]["state"], 1);
+    // A concurrent receive or local enqueue can make the original hint stale.
+    // The second call must not leak a prefix or truncate the new message.
+    assert_eq!(call(h, json!({"op":"enqueue","text":"🌿"}), &mut []), 0);
+    let before = buffer.clone();
+    let grown = call(h, read.clone(), &mut buffer);
+    assert!(grown > size);
+    assert_eq!(buffer, before);
+    buffer.resize(grown as usize, 0);
+    assert_eq!(call(h, read.clone(), &mut buffer), grown);
+    let current: serde_json::Value = serde_json::from_slice(&buffer).unwrap();
+    assert_eq!(current["rows"][1]["text"], "🌿");
     assert_eq!(xau_v3_close(h), 0);
+    assert_eq!(call(h, read, &mut []), CLOSED);
 }
 
 // Multiple two-client fixtures can exhaust the process-wide eight-handle
@@ -255,7 +303,184 @@ fn pair() -> (std::sync::MutexGuard<'static, ()>, Folder, Folder, i64, i64) {
 }
 
 #[test]
+fn publish_name_requires_explicit_legacy_consent_and_no_startup_publication() {
+    // Both initial sessions were created without any local publication tag.
+    let (_handles, a, _b, h, k) = pair();
+    let prior = snapshot(h);
+    assert_eq!(prior["name_confirmation_required"], true);
+    assert!(prior.get("profile_private").is_none());
+    let request = |handle, data| call(handle, data, &mut []);
+    let photo = "data:image/jpg;base64,/9j/2Q==";
+    let next = |handle| {
+        client(handle)
+            .unwrap()
+            .db(|t| t.next_packet().map_err(store))
+            .unwrap()
+    };
+    for _ in 0..2 {
+        assert_eq!(request(h, json!({"op":"profile","name":"unknown"})), 0);
+    }
+    assert_eq!(
+        request(h, json!({"op":"profile","name":"unknown","image":photo})),
+        0
+    );
+    assert!(next(h).is_none());
+    assert_eq!(snapshot(h), prior);
+    let confirm = json!({"op":"publish_name","expected":"Bia","name":"Bia"});
+    fs::create_dir(a.0.join("pending")).unwrap();
+    assert_eq!(request(h, confirm.clone()), STORAGE);
+    fs::remove_dir(a.0.join("pending")).unwrap();
+    assert_eq!(snapshot(h), prior);
+    assert_eq!(request(h, confirm.clone()), 0);
+    assert_eq!(xau_v3_close(h), 0);
+    let h = a.open(1, &config());
+    assert!(snapshot(h).get("name_confirmation_required").is_none());
+    assert_eq!(request(h, confirm), 0);
+    assert!(next(h).is_none());
+    assert_eq!(
+        request(h, json!({"op":"profile","name":"Bia","image":photo})),
+        0
+    );
+    assert!(next(h).is_some());
+
+    // The other legacy account can authorize a real change directly.
+    assert_eq!(snapshot(k)["name_confirmation_required"], true);
+    let rename = json!({"op":"publish_name","expected":"Ana","name":"Nova"});
+    assert_eq!(request(k, rename.clone()), 0);
+    let first = next(k).unwrap();
+    assert_eq!(request(k, rename), 0);
+    assert_eq!(next(k).unwrap(), first);
+    assert!(snapshot(k).get("name_confirmation_required").is_none());
+    assert_eq!(xau_v3_close(h), 0);
+    assert_eq!(xau_v3_close(k), 0);
+}
+
+#[test]
+fn clear_history_binds_one_confirmation_to_the_current_handle_and_whole_checkpoint() {
+    let (_handles, a, _b, h, k) = pair();
+    let clear = |handle, token: &serde_json::Value| {
+        call(
+            handle,
+            json!({"op":"clear_history","expected":token}),
+            &mut [],
+        )
+    };
+    let enqueue = |handle, body| {
+        assert_eq!(
+            call(handle, json!({"op":"enqueue","text":body}), &mut []),
+            0
+        );
+    };
+    assert!(snapshot(h).get("clear_token").is_none());
+    enqueue(h, "uma");
+    enqueue(k, "uma");
+    let before = snapshot(h);
+    let token = &before["clear_token"];
+    assert_eq!(STANDARD.decode(token.as_str().unwrap()).unwrap().len(), 32);
+    assert_ne!(*token, snapshot(k)["clear_token"]);
+    assert_eq!(clear(k, token), INVALID);
+    assert_eq!(clear(h, &json!("?")), INVALID);
+    assert_eq!(clear(h, &json!(STANDARD.encode([1; 16]))), INVALID);
+    assert_eq!(call(h, json!({"op":"clear_history"}), &mut []), INVALID);
+    assert_eq!(
+        call(
+            h,
+            json!({"op":"clear_history","expected":token,"pin":"synthetic"}),
+            &mut []
+        ),
+        INVALID
+    );
+    assert_eq!(snapshot(h), before);
+    assert_eq!(xau_v3_close(h), 0);
+    assert_eq!(clear(h, token), CLOSED);
+    let h = a.open(1, &config());
+    let current = snapshot(h);
+    assert_ne!(current["clear_token"], *token);
+    assert_eq!(clear(h, token), INVALID);
+    enqueue(h, "duas");
+    assert_eq!(clear(h, &current["clear_token"]), INVALID);
+    let after = snapshot(h);
+    assert_eq!(after["rows"].as_array().unwrap().len(), 2);
+    assert_ne!(after["clear_token"], current["clear_token"]);
+    fs::create_dir(a.0.join("pending")).unwrap();
+    let failed = clear(h, &after["clear_token"]);
+    fs::remove_dir(a.0.join("pending")).unwrap();
+    assert_eq!(failed, STORAGE);
+    let retry = snapshot(h);
+    assert_eq!(retry["rows"], after["rows"]);
+    assert_ne!(retry["clear_token"], after["clear_token"]);
+    assert_eq!(clear(h, &after["clear_token"]), INVALID);
+    assert_eq!(clear(h, &retry["clear_token"]), 0);
+    assert_eq!(clear(h, &retry["clear_token"]), INVALID);
+    assert_eq!(snapshot(h)["rows"], json!([]));
+    assert!(snapshot(h).get("clear_token").is_none());
+    assert_eq!(snapshot(k)["rows"][0]["text"], "uma");
+    assert_eq!(xau_v3_close(h), 0);
+    assert_eq!(xau_v3_close(k), 0);
+}
+
+#[test]
+fn clear_history_refuses_an_in_flight_packet_and_a_message_received_during_consent() {
+    let (_handles, _a, _b, h, k) = pair();
+    let clear = |handle, state: &serde_json::Value| {
+        call(
+            handle,
+            json!({"op":"clear_history","expected":state["clear_token"]}),
+            &mut [],
+        )
+    };
+    for handle in [h, k] {
+        assert_eq!(
+            call(handle, json!({"op":"enqueue","text":"uma"}), &mut []),
+            0
+        );
+    }
+    let a = snapshot(h);
+    let b = snapshot(k);
+    let next = |h| {
+        client(h)
+            .unwrap()
+            .db(|t| t.next_packet().map_err(store))
+            .unwrap()
+            .unwrap()
+    };
+    let frame = next(h);
+    assert_eq!(clear(h, &a), REJECTED);
+    assert!(snapshot(h).get("clear_token").is_none());
+    assert_eq!(next(h), frame);
+    client(h)
+        .unwrap()
+        .db(|t| t.accepted(&frame).map_err(store))
+        .unwrap();
+    client(k)
+        .unwrap()
+        .db(|t| t.receive(&frame).map_err(store))
+        .unwrap();
+    // No intermediate snapshot. The final compare happens in the write.
+    assert_eq!(clear(k, &b), INVALID);
+    let received = snapshot(k);
+    assert_eq!(received["rows"].as_array().unwrap().len(), 2);
+    let receipt = next(k);
+    assert_eq!(clear(k, &received), 0);
+    assert_eq!(next(k), receipt);
+    assert_eq!(xau_v3_close(h), 0);
+    assert_eq!(xau_v3_close(k), 0);
+}
+
+#[test]
 fn timed_abi_keeps_previews_private_and_only_a_successful_open_consumes_the_read() {
+    fn after_reopen(k: i64, old: &serde_json::Value) {
+        let fresh = snapshot(k);
+        let mut expected = old.clone();
+        for token in ["clear_token", "delete_token", "contact_token"] {
+            if old.get(token).is_some() {
+                assert!(fresh[token].is_string());
+                assert_ne!(fresh[token], old[token]);
+                expected[token] = fresh[token].clone();
+            }
+        }
+        assert_eq!(fresh, expected);
+    }
     let (_handles, a, b, h, k) = pair();
     let text = "privada \"texto\"";
     let send = json!({"op":"timed","text":text,"ttl":"90"});
@@ -336,7 +561,7 @@ fn timed_abi_keeps_previews_private_and_only_a_successful_open_consumes_the_read
     assert_eq!(xau_v3_close(k), 0);
     assert_eq!(call(k, open.clone(), &mut out), CLOSED);
     let k = b.open(2, &config());
-    assert_eq!(snapshot(k), unopened);
+    after_reopen(k, &unopened);
     let n = call(k, open.clone(), &mut out);
     assert!(n > 0);
     let result: serde_json::Value = serde_json::from_slice(&out[..n as usize]).unwrap();
@@ -347,13 +572,27 @@ fn timed_abi_keeps_previews_private_and_only_a_successful_open_consumes_the_read
     assert!(!read.to_string().contains("privada"));
     assert_eq!(xau_v3_close(k), 0);
     let k = b.open(2, &config());
-    assert_eq!(snapshot(k), read);
-    let n = call(k, open, &mut out);
+    after_reopen(k, &read);
+    let n = call(k, open.clone(), &mut out);
     assert!(n > 0);
     assert_eq!(
         serde_json::from_slice::<serde_json::Value>(&out[..n as usize]).unwrap(),
         result
     );
+    let selected = snapshot(k);
+    assert_eq!(
+        call(
+            k,
+            json!({"op":"clear_history","expected":selected["clear_token"]}),
+            &mut []
+        ),
+        0
+    );
+    assert_eq!(snapshot(k)["rows"], json!([]));
+    assert_eq!(xau_v3_close(k), 0);
+    let k = b.open(2, &config());
+    assert_eq!(snapshot(k)["rows"], json!([]));
+    assert_eq!(call(k, open, &mut out), INVALID);
     assert_eq!(xau_v3_close(h), 0);
     assert_eq!(xau_v3_close(k), 0);
 }

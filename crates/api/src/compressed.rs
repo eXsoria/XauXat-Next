@@ -92,8 +92,15 @@ pub(crate) mod tests {
     // A standard single-segment Zstd frame with one raw block. The mixed
     // harness separately exercises the reference client's actual compressor.
     fn frame(json: &[u8]) -> Vec<u8> {
-        let n = u8::try_from(json.len()).unwrap();
-        let mut bytes = vec![0x28, 0xb5, 0x2f, 0xfd, 0x20, n];
+        let n = u16::try_from(json.len()).unwrap();
+        let mut bytes = vec![0x28, 0xb5, 0x2f, 0xfd];
+        if let Ok(short) = u8::try_from(n) {
+            bytes.extend([0x20, short]);
+        } else {
+            // Group invitations exceed one-byte frame content sizes.
+            bytes.push(0x60);
+            bytes.extend((n - 256).to_le_bytes());
+        }
         bytes.extend(&((u32::from(n) << 3) | 1).to_le_bytes()[..3]);
         bytes.extend(json);
         bytes

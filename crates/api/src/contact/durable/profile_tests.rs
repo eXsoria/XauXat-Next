@@ -11,8 +11,11 @@ use serde_json::json;
 use std::{fs, path::PathBuf};
 use xauxat_domain::invitation::{self, Invitation};
 
+mod publish_name;
+mod renames;
+
 // A synthetic, single-pixel image.
-const PNG: &str = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQYV2NgYPj/HwADAgH/ybKt7gAAAABJRU5ErkJggg==";
+pub(super) const PNG: &str = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQYV2NgYPj/HwADAgH/ybKt7gAAAABJRU5ErkJggg==";
 
 fn profile(image: Option<&str>) -> Vec<u8> {
     let data = json!({"v":"1-19","event":"x.info","params":{"profile":{"displayName":"Ana","image":image}}});
@@ -73,6 +76,25 @@ pub(super) fn pair(folder: &Folder, image: Option<&str>) -> (Thread, Contact) {
     let mut data = contact::duplex(&queue(2), "Ana", photo).unwrap();
     data.truncate(data.len() - photo.body("Ana", false).unwrap().len());
     pair_with_reply_queue(folder, image, data)
+}
+
+#[test]
+fn incoming_profile_does_not_replace_a_local_alias_or_create_a_publication() {
+    let folder = Folder::new();
+    let (mut db, mut peer) = pair(&folder, None);
+    let alias = "só aqui";
+    assert_eq!(db.history_snapshot().unwrap().local_alias, "");
+    db.set_local_alias("", alias).unwrap();
+    assert_eq!(db.next_packet().unwrap(), None);
+    db.receive(&update(&mut peer, 2, Some(PNG))).unwrap();
+    drop(db);
+    let mut db = folder.reopen();
+    assert_eq!(db.history_snapshot().unwrap().local_alias, alias);
+    assert_eq!(photo_of(&mut db, "Outro").as_deref(), Some(PNG));
+    assert_eq!(db.next_packet().unwrap(), None);
+    db.set_local_alias(alias, "").unwrap();
+    assert_eq!(db.next_packet().unwrap(), None);
+    assert_eq!(db.history_snapshot().unwrap().local_alias, "");
 }
 
 #[test]
@@ -240,11 +262,12 @@ fn extended_contact_checkpoint_does_not_increase_standalone_history_limit() {
 }
 
 fn pair_with_reply_queue(folder: &Folder, image: Option<&str>, data: Vec<u8>) -> (Thread, Contact) {
-    pair_with_profile(folder, image, data, profile(image))
+    pair_with_profile(folder, "Ana", image, data, profile(image))
 }
 
 fn pair_with_profile(
     folder: &Folder,
+    expected_name: &str,
     image: Option<&str>,
     mut data: Vec<u8>,
     profile: Vec<u8>,
@@ -273,16 +296,67 @@ fn pair_with_profile(
     drop(db);
     let mut db = folder.reopen();
     let (phase, _, photo) = db.snapshot_state().unwrap();
-    assert!(matches!(phase, Phase::Consent { name,.. } if name=="Ana"));
+    assert!(matches!(phase, Phase::Consent { name,.. } if name == expected_name));
     assert_eq!(photo.map(|p| p.data_url()).as_deref(), image);
     db.confirm("Bia", &[1; 2048]).unwrap();
     let reply = db.pending_confirmation().unwrap().unwrap();
     db.confirmation_accepted(&reply).unwrap();
     drop(db);
     let mut db = folder.reopen();
-    assert_eq!(photo_of(&mut db).as_deref(), image);
+    let (phase, _, photo) = db.snapshot_state().unwrap();
+    assert!(matches!(phase, Phase::Active { name } if name == expected_name));
+    assert_eq!(photo.map(|p| p.data_url()).as_deref(), image);
     (db, peer.finish(&reply).unwrap())
 }
+
+#[test]
+fn legacy_unicode_confirmation_and_updates_allow_the_next_text_after_reopen() {
+    let folder = Folder::new();
+    let name = "漢".repeat(45);
+    let photo = SharedPhoto::default();
+    let mut data = contact::duplex(&queue(2), &name, photo).unwrap();
+    data.truncate(data.len() - photo.body(&name, false).unwrap().len());
+    let profile = json!({"v":"1-19","event":"x.info","params":{"profile":{"displayName":name}}});
+    let (mut db, mut peer) = pair_with_profile(
+        &folder,
+        &name,
+        None,
+        data,
+        compressed_json(profile.to_string().as_bytes()),
+    );
+    db.receive(&update(&mut peer, 1, Some(PNG))).unwrap();
+    let remove = |peer: &mut Contact, id: u8, display: &str| {
+        let body = json!({"event":"x.info","msgId":URL_SAFE.encode([id;12]),
+            "params":{"profile":{"displayName":display}}});
+        seal(peer, &compressed_json(body.to_string().as_bytes()))
+    };
+    // Both controls have valid envelopes but undisplayable names. Neither
+    // may remove the current image or break the authenticated sequence.
+    for (id, invalid) in [(2, "林".repeat(51)), (3, format!("{name}\u{202e}x"))] {
+        assert!(db.receive(&remove(&mut peer, id, &invalid)).unwrap());
+        assert_eq!(db.snapshot_state().unwrap().2.unwrap().data_url(), PNG);
+    }
+    assert!(db.receive(&remove(&mut peer, 4, &"林".repeat(45))).unwrap());
+    drop(db);
+    let mut db = folder.reopen();
+    assert!(matches!(db.snapshot_state(),
+        Ok((Phase::Active { name: current }, false, None)) if current == "林".repeat(45)));
+    let changes = db.history_snapshot().unwrap().name_changes;
+    assert_eq!(changes.len(), 2);
+    assert_eq!(changes[0].from_name, name);
+    assert_eq!(changes[0].to_name, "Outro");
+    assert_eq!(changes[1].to_name, "林".repeat(45));
+    assert!(db.next_packet().unwrap().is_none());
+    assert!(db.receive(&packet(&mut peer, 5, None, "depois")).unwrap());
+    let receipt = db.next_packet().unwrap().unwrap();
+    peer.receive(&receipt).unwrap();
+    db.accepted(&receipt).unwrap();
+    drop(db);
+    let rows = folder.reopen().history().unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].text, "depois");
+}
+
 #[test]
 fn opt_out_survives_consent_activation_and_reopen_alongside_photo() {
     let folder = Folder::new();
@@ -294,6 +368,7 @@ fn opt_out_survives_consent_activation_and_reopen_alongside_photo() {
     }}});
     let (mut db, mut peer) = pair_with_profile(
         &folder,
+        "Ana",
         Some(PNG),
         data,
         compressed_json(profile.to_string().as_bytes()),
@@ -306,9 +381,9 @@ fn opt_out_survives_consent_activation_and_reopen_alongside_photo() {
         Err(Failure::Stale)
     );
 }
-fn photo_of(db: &mut Thread) -> Option<String> {
+fn photo_of(db: &mut Thread, expected: &str) -> Option<String> {
     let (phase, _, image) = db.snapshot_state().unwrap();
-    assert!(matches!(phase, Phase::Active { name } if name=="Ana"));
+    assert!(matches!(phase, Phase::Active { name } if name == expected));
     image.map(|p| p.data_url())
 }
 
@@ -321,7 +396,13 @@ pub(super) fn pair_with_timed(folder: &Folder, timed: serde_json::Value) -> (Thr
             "reactions":{"allow":"no"}, "timedMessages":timed
         }
     }}});
-    pair_with_profile(folder, Some(PNG), data, profile.to_string().into_bytes())
+    pair_with_profile(
+        folder,
+        "Ana",
+        Some(PNG),
+        data,
+        profile.to_string().into_bytes(),
+    )
 }
 
 pub(super) fn update_timed(peer: &mut Contact, id: u8, timed: serde_json::Value) -> Vec<u8> {
@@ -361,7 +442,7 @@ fn timed_preference_tracks_the_full_profile_and_ignores_replayed_events() {
     drop(db);
     let mut db = folder.reopen();
     assert_eq!(check(&mut db), Unknown);
-    assert_eq!(photo_of(&mut db).as_deref(), Some(PNG));
+    assert_eq!(photo_of(&mut db, "Outro").as_deref(), Some(PNG));
 }
 
 // Transport tests use marked binary payloads. iOS tests check the JPEG
@@ -411,22 +492,41 @@ fn cancelling_after_join_delivery_discards_publication_only_on_commit() {
         assert!(matches!(db.phase(), Ok(Phase::Joining { .. })));
         assert_eq!(db.credentials().unwrap().as_slice(), b"original");
         assert!(
-            db.transaction(false, |s, _| Ok(s.publication == share.publication()))
+            db.transaction(false, |s, _| Ok(s.publication == share.publication()
+                && s.published_name == share.confirmed_name("Ana")))
                 .unwrap()
         );
         db.cancel_invitation(b"deletion").unwrap();
         drop(db);
         let mut db = folder.reopen();
+        assert!(
+            db.transaction(false, |s, _| Ok(s.published_name.is_none()))
+                .unwrap()
+        );
         assert!(matches!(
             db.snapshot_state(),
-            Ok((Phase::Cancelled { pending: true }, false, None))
+            Ok((
+                Phase::Cancelled {
+                    pending: true,
+                    contact_deleted: false
+                },
+                false,
+                None
+            ))
         ));
         assert_eq!(db.credentials().unwrap().as_slice(), b"deletion");
         db.finish_revocation(b"deletion").unwrap();
         drop(db);
         assert!(matches!(
             folder.reopen().snapshot_state(),
-            Ok((Phase::Cancelled { pending: false }, false, None))
+            Ok((
+                Phase::Cancelled {
+                    pending: false,
+                    contact_deleted: false
+                },
+                false,
+                None
+            ))
         ));
     }
 }
@@ -493,6 +593,7 @@ fn published_photo_survives_both_confirmations_and_private_scope() {
         drop(b);
         for folder in [&owner, &visitor] {
             let mut t = folder.reopen();
+            assert_eq!(t.snapshot_profile().unwrap().3, private);
             assert_eq!(
                 t.snapshot_state()
                     .unwrap()
@@ -504,11 +605,24 @@ fn published_photo_survives_both_confirmations_and_private_scope() {
             assert!(!t.publish_photo(&name, photo).unwrap());
             assert!(t.next_packet().unwrap().is_none());
             if private {
+                assert!(!t.history_snapshot().unwrap().name_confirmation_required);
+                assert!(
+                    !t.publish_name(&name, "Real account", SharedPhoto::default())
+                        .unwrap()
+                );
+                assert!(
+                    !t.publish_name("Real account", "Real account", SharedPhoto::default())
+                        .unwrap()
+                );
                 assert!(
                     !t.publish_photo("Other", SharedPhoto::jpeg(&avatar(16)).unwrap())
                         .unwrap()
                 );
                 assert!(t.next_packet().unwrap().is_none());
+                assert!(
+                    t.transaction(false, |s, _| Ok(s.published_name.is_none()))
+                        .unwrap()
+                );
             }
         }
     }
@@ -541,9 +655,10 @@ fn publication_rollback_replay_restart_and_removal_do_not_affect_text() {
         agent::Content::Profile {
             image: Some(got),
             event,
+            name,
             allow_reactions: true,
             timed: chat::TimedPreference::Allowed(None),
-        } if got.data_url() == image => event,
+        } if got.data_url() == image && name == "Bia" => event,
         _ => panic!(),
     };
     drop(t);
@@ -552,7 +667,7 @@ fn publication_rollback_replay_restart_and_removal_do_not_affect_text() {
     let remove = t.next_packet().unwrap().unwrap();
     t.accepted(&remove).unwrap();
     assert!(matches!(peer.receive(&remove).unwrap().content,
-        agent::Content::Profile { image: None, event: next, allow_reactions: true, timed: chat::TimedPreference::Allowed(None) } if next != event));
+        agent::Content::Profile { image: None, event: next, name, allow_reactions: true, timed: chat::TimedPreference::Allowed(None) } if next != event && name == "Bia"));
     assert!(t.history().unwrap().is_empty());
     t.enqueue("Depois").unwrap();
     let packet = t.next_packet().unwrap().unwrap();
@@ -583,7 +698,7 @@ fn legacy_reply_with_empty_service_reaches_consent_and_preserves_photo_and_text(
         assert!(db.receive(&packet(&mut peer, 1, None, "Olá")).unwrap());
         drop(db);
         let mut db = folder.reopen();
-        assert_eq!(photo_of(&mut db).as_deref(), Some(PNG));
+        assert_eq!(photo_of(&mut db, "Ana").as_deref(), Some(PNG));
         assert_eq!(db.history().unwrap()[0].text, "Olá");
     }
 }
@@ -628,7 +743,8 @@ fn photo_refresh_is_atomic_private_and_replay_safe() {
     fs::create_dir(folder.0.join("pending")).unwrap();
     assert!(db.receive(&first).is_err());
     fs::remove_dir(folder.0.join("pending")).unwrap();
-    assert!(photo_of(&mut db).is_none());
+    assert!(photo_of(&mut db, "Ana").is_none());
+    assert!(db.history_snapshot().unwrap().name_changes.is_empty());
     assert!(db.receive(&first).unwrap());
     drop(db);
     let bytes = fs::read(folder.0.join("current")).unwrap();
@@ -636,18 +752,19 @@ fn photo_refresh_is_atomic_private_and_replay_safe() {
         assert!(!bytes.windows(data.len()).any(|x| x == data));
     }
     let mut db = folder.reopen();
-    assert_eq!(photo_of(&mut db).as_deref(), Some(PNG));
+    assert_eq!(photo_of(&mut db, "Outro").as_deref(), Some(PNG));
     assert!(db.receive(&update(&mut peer, 3, None)).unwrap());
     drop(db);
     let mut db = folder.reopen();
     assert!(!db.receive(&first).unwrap());
     assert!(db.receive(&update(&mut peer, 2, Some(PNG))).unwrap());
-    assert!(photo_of(&mut db).is_none());
+    assert!(photo_of(&mut db, "Outro").is_none());
     db.receive(&update(&mut peer, 4, Some(PNG))).unwrap();
-    assert_eq!(photo_of(&mut db).as_deref(), Some(PNG));
+    assert_eq!(photo_of(&mut db, "Outro").as_deref(), Some(PNG));
     db.receive(&update(&mut peer, 5, Some("file:///private")))
         .unwrap();
-    assert!(photo_of(&mut db).is_none());
+    assert!(photo_of(&mut db, "Outro").is_none());
+    assert_eq!(db.history_snapshot().unwrap().name_changes.len(), 1);
     assert!(db.next_packet().unwrap().is_none());
     db.receive(&packet(&mut peer, 6, None, "depois")).unwrap();
     let rows = db.history().unwrap();
@@ -707,7 +824,7 @@ fn history_past_the_old_table_and_replay_limits_restarts_and_keeps_receipts() {
     assert!(!db.receive(&first).unwrap());
     assert!(!db.receive(&next).unwrap());
     assert!(db.next_packet().unwrap().is_none());
-    assert_eq!(photo_of(&mut db).as_deref(), Some(PNG));
+    assert_eq!(photo_of(&mut db, "Ana").as_deref(), Some(PNG));
     let rows = db.history().unwrap();
     assert_eq!(rows.len(), 514);
     assert_eq!(rows[0].text, "primeira");
@@ -736,7 +853,7 @@ fn preserve_the_373_ledger_budget_and_all_packet_slots() {
             legacy.extend(b"I1\0\0");
             assert!(StateData::read(&legacy).is_err());
         }
-        s.peer.profile.name = "a".repeat(128);
+        s.peer.profile.name = "\u{20000}".repeat(50);
         let mut bytes = vec![0; MAX_BYTES];
         bytes[..3].copy_from_slice(b"\xff\xd8\xff");
         s.peer.profile.image = Some(ContactPhoto::from_bytes(b'J', bytes).unwrap());
@@ -787,6 +904,6 @@ fn preserve_the_373_ledger_budget_and_all_packet_slots() {
     db.receive(&packet(&mut peer, 8, None, "fim")).unwrap();
     drop(db);
     let mut db = folder.reopen();
-    assert_eq!(photo_of(&mut db).as_deref(), Some(PNG));
+    assert_eq!(photo_of(&mut db, "Outro").as_deref(), Some(PNG));
     assert_eq!(db.history().unwrap()[0].text, "fim");
 }

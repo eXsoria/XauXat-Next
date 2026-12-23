@@ -137,6 +137,16 @@ fn connect(s: &Session, case: Case) -> Result<(Route, Sender, PKey<Private>)> {
 // Synthetic destination decrypts the PFWD from the wire and returns a PRES
 // for the original correlation and queue. Nothing is sent outside the test.
 fn forward(server: &PKey<Private>, op: &Transfer, ack: &[u8]) -> (Vec<u8>, Vec<u8>, PublicKeyDer) {
+    forward_to(server, op, ack, &op.request().correlation, &op.0.queue)
+}
+
+fn forward_to(
+    server: &PKey<Private>,
+    op: &Transfer,
+    ack: &[u8],
+    correlation: &Correlation,
+    queue: &[u8],
+) -> (Vec<u8>, Vec<u8>, PublicKeyDer) {
     let req = op.request();
     let mut raw = req.encoded.as_slice();
     assert!(short(&mut raw).unwrap().is_empty());
@@ -158,7 +168,7 @@ fn forward(server: &PKey<Private>, op: &Transfer, ack: &[u8]) -> (Vec<u8>, Vec<u
     let mut body = b"PRES 1".to_vec();
     let nonce = random().unwrap();
     body.extend(nonce);
-    let inner = reply(&req.correlation, &op.0.queue, ack, 16226);
+    let inner = reply(correlation, queue, ack, 16226);
     body.extend(
         cipher
             .encrypt(Nonce::from_slice(&nonce), inner.as_slice())
@@ -226,6 +236,60 @@ fn rejects_other_issuer_path_or_incorrect_signature() {
         ));
     }
 }
+#[test]
+fn only_an_exact_destination_auth_refusal_can_end_a_sender_claim() {
+    let s = session();
+    let (route, sender, server) = connect(&s, Case::Good).unwrap();
+    for (body, expected) in [
+        (b"OK".as_slice(), Ok(SenderClaim::Secured)),
+        (b"ERR AUTH", Ok(SenderClaim::Denied)),
+        (b"ERR AUTH ", Err(Error::DestinationRejected)),
+        (b"ERR INTERNAL", Err(Error::DestinationRejected)),
+        (b"ERR PROXY AUTH", Err(Error::DestinationRejected)),
+    ] {
+        let op = route.secure(&s, &sender).unwrap();
+        let (bytes, _, _) = forward(&server, &op, body);
+        assert_eq!(
+            op.finish_claim(&s, &s.responses(&bytes).unwrap()[0]),
+            expected
+        );
+    }
+
+    let op = route.secure(&s, &sender).unwrap();
+    let bytes = reply(
+        &op.request().correlation,
+        &BINDING,
+        b"ERR PROXY AUTH",
+        INNER,
+    );
+    assert_eq!(
+        op.finish_claim(&s, &s.responses(&bytes).unwrap()[0]),
+        Err(Error::ProxyRejected)
+    );
+    for wrong_queue in [false, true] {
+        let op = route.secure(&s, &sender).unwrap();
+        let mut correlation = op.request().correlation;
+        let mut queue = QUEUE;
+        if wrong_queue {
+            queue[0] ^= 1;
+        } else {
+            correlation[0] ^= 1;
+        }
+        let (bytes, _, _) = forward_to(&server, &op, b"ERR AUTH", &correlation, &queue);
+        assert_eq!(
+            op.finish_claim(&s, &s.responses(&bytes).unwrap()[0]),
+            Err(Error::BindingMismatch)
+        );
+    }
+    let op = route.secure(&s, &sender).unwrap();
+    let (mut bytes, _, _) = forward(&server, &op, b"ERR AUTH");
+    bytes[150] ^= 1;
+    assert_eq!(
+        op.finish_claim(&s, &s.responses(&bytes).unwrap()[0]),
+        Err(Error::Authentication)
+    );
+}
+
 #[test]
 fn distinguish_command_rejection_from_unauthenticated_response() {
     let s = session();

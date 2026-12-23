@@ -15,6 +15,24 @@ final class ConversationDraftTests: XCTestCase {
                               scope: Array(repeating: scope, count: 48))
     }
 
+    func testContactRemovalFollowsAutosaveAcrossStoresAndPreservesOtherFiles() throws {
+        let first = try folder()
+        let second = try folder()
+        let old = try open(first)
+        let other = try open(second)
+        let sentinel = first.appendingPathComponent("unrelated")
+        try Data([1]).write(to: sentinel)
+        try other.checkpoint(ConversationInput(text: "outro"))
+        try old.autosave(ConversationInput(text: "rascunho")) { _ in }
+        let reopened = try open(first)
+        try reopened.discardForDeletedContact()
+        try reopened.discardForDeletedContact()
+        XCTAssertTrue(try old.restore().text.isEmpty)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: first.appendingPathComponent("composer-v1").path))
+        XCTAssertEqual(try Data(contentsOf: sentinel), Data([1]))
+        XCTAssertEqual(try other.restore().text, "outro")
+    }
+
     func testFreshConversationAndKeychainReopen() throws {
         let id = DirectIdentity(environment: UUID(), profile: UUID(), conversation: UUID())
         let scope = HistoryScope(environment: id.environment, profile: id.profile,
@@ -50,6 +68,22 @@ final class ConversationDraftTests: XCTestCase {
         XCTAssertEqual(restored.text, "")
         restored.complete(rejecting: text)
         XCTAssertEqual(restored.text, text)
+    }
+
+    func testFailedCheckpointCanBeRecoveredOnlyInTheSameConversationWithoutChangingTheFile() throws {
+        let root = try folder()
+        let store = try open(root)
+        try store.checkpoint(ConversationInput(text: "última cópia"))
+        let input = ConversationInput(text: String(repeating: "texto", count: 105_000), rejected: "texto recusado")
+        XCTAssertThrowsError(try store.checkpoint(input))
+        let copy = try store.protectedCopy(input)
+        XCTAssertNil(copy.range(of: Data("texto recusado".utf8)))
+        XCTAssertThrowsError(try open(root, scope: 7).restoreProtectedCopy(copy))
+        XCTAssertThrowsError(try open(root, key: 8).restoreProtectedCopy(copy))
+        let recovered = try open(root).restoreProtectedCopy(copy)
+        XCTAssertEqual(recovered.text, input.text)
+        XCTAssertEqual(recovered.rejected, input.rejected)
+        XCTAssertEqual(try store.restore().text, "última cópia")
     }
 
     func testDifferentConversationKeyAndCorruptionAreRejected() throws {

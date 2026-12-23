@@ -8,6 +8,31 @@ use zeroize::Zeroizing;
 const MAX_IMAGE: usize = 12_500;
 pub(crate) const MAX_BYTES: usize = (MAX_IMAGE - "data:image/jpg;base64,".len()) / 4 * 3;
 
+// Build 370 takes 50 Haskell Char values after filtering (up to 4 UTF-8
+// bytes each). Older Next profiles may exceed 50 scalars within 128 bytes.
+const DIRECT_NAME_SCALARS: usize = 50;
+pub(crate) const DIRECT_NAME_BYTES: usize = DIRECT_NAME_SCALARS * 4;
+
+pub(crate) fn valid_direct_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= DIRECT_NAME_BYTES
+        && (name.len() <= 128 || name.chars().count() <= DIRECT_NAME_SCALARS)
+        && name.trim() == name
+        && !name.chars().any(|c| {
+            c.is_control() || matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+        })
+}
+
+pub(crate) fn valid_direct_update(name: &str) -> bool {
+    valid_direct_name(name)
+        && !name.chars().any(|c| {
+            matches!(
+                c,
+                '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{2028}' | '\u{2029}'
+            )
+        })
+}
+
 struct Format {
     tag: u8,
     prefix: &'static str,

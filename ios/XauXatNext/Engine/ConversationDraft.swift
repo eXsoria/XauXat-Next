@@ -1,4 +1,5 @@
 import CryptoKit
+import Darwin
 import Foundation
 
 /// One sidecar inside the history's protected, backup-excluded directory.
@@ -12,7 +13,9 @@ struct ConversationDraft: Sendable {
     private static let limit = 512 * 1024
     private let file: URL
     private let key: SymmetricKey
-    private let writes = DispatchQueue(label: "pt.exsoria.xauxat.next.draft", qos: .userInitiated)
+    // A reopen can use a new store before the old autosave completes.
+    // Enqueue retirement behind writes from all instances.
+    private static let writes = DispatchQueue(label: "pt.exsoria.xauxat.next.draft", qos: .userInitiated)
 
     // Called off the main thread, after the engine has prepared the directory.
     init(identity: DirectIdentity) throws {
@@ -43,6 +46,10 @@ struct ConversationDraft: Sendable {
         } catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile {
             return ConversationInput()
         }
+        return try restoreProtectedCopy(data)
+    }
+
+    func restoreProtectedCopy(_ data: Data) throws -> ConversationInput {
         let box = try AES.GCM.SealedBox(combined: data)
         var bytes = try AES.GCM.open(box, using: key)
         defer { bytes.resetBytes(in: 0..<bytes.count) }
@@ -50,13 +57,19 @@ struct ConversationDraft: Sendable {
         return ConversationInput(text: contents.text, rejected: contents.rejected)
     }
 
-    private func seal(_ input: ConversationInput) throws -> Data {
-        guard input.text.utf8.count <= Self.limit else { throw PairedFailure.full }
+    // A write failure must not keep an editable plaintext copy in a closed
+    // destination. A temporary copy may be larger than the file budget.
+    func protectedCopy(_ input: ConversationInput) throws -> Data {
         var bytes = try JSONEncoder().encode(Contents(text: input.text, rejected: input.rejected))
         defer { bytes.resetBytes(in: 0..<bytes.count) }
-        guard bytes.count <= Self.limit - 28, let data = try AES.GCM.seal(bytes, using: key).combined else {
-            throw PairedFailure.full
-        }
+        guard let data = try AES.GCM.seal(bytes, using: key).combined else { throw PairedFailure.full }
+        return data
+    }
+
+    private func seal(_ input: ConversationInput) throws -> Data {
+        guard input.text.utf8.count <= Self.limit else { throw PairedFailure.full }
+        let data = try protectedCopy(input)
+        guard data.count <= Self.limit else { throw PairedFailure.full }
         return data
     }
 
@@ -64,16 +77,24 @@ struct ConversationDraft: Sendable {
     /// after any earlier autosave, even if it is still writing.
     func autosave(_ input: ConversationInput, completion: @escaping @MainActor @Sendable (Bool) -> Void) throws {
         let data = try seal(input)
-        writes.async { [file] in
+        Self.writes.async { [file] in
             let success = (try? data.write(to: file, options: [.atomic, .completeFileProtection])) != nil
             DispatchQueue.main.async { completion(success) }
         }
     }
 
     func checkpoint(_ input: ConversationInput) throws {
-        try writes.sync {
+        try Self.writes.sync {
             let data = try seal(input)
             try data.write(to: file, options: [.atomic, .completeFileProtection])
+        }
+    }
+
+    /// Only after the authenticated terminal state, never on a failed or
+    /// uncertain delete command. Unlink only this exact sidecar.
+    func discardForDeletedContact() throws {
+        try Self.writes.sync {
+            guard unlink(file.path) == 0 || errno == ENOENT else { throw PairedFailure.unavailable }
         }
     }
 }

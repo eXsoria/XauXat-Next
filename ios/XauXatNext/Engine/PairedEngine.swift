@@ -80,15 +80,52 @@ struct PairedAccess: Sendable {
 }
 
 struct PairedSnapshot: Sendable {
-    enum Phase: String, Decodable, Sendable { case inviting, joining, consent, active, invalidated }
+    enum Phase: String, Decodable, Sendable {
+        case inviting, joining, consent, active, invalidated, blocked
+
+        var hasHistory: Bool { self == .active || self == .blocked }
+        var runsWorkers: Bool { self != .blocked && self != .invalidated }
+    }
     let phase: Phase
     // Missing on earlier engines. Only an explicit false while joining proves
     // that the outgoing confirmation is no longer waiting for the server.
     let confirmationPending: Bool?
+    // Missing for ordinary failures and earlier engines. Only a persisted
+    // false can release a cancelled invitation without further consent.
+    let revocationPending: Bool?
     let name: String
+    let localAlias: String?
+    let profilePrivate: Bool
+    let nameConfirmationRequired: Bool
+    private(set) var verified: Bool
     let photo: ContactPhoto?
     let link: String
-    let rows: [XauHistory.Message]
+    private(set) var rows: [XauHistory.Message]
+    private(set) var nameChanges: [ContactNameChange]
+    var isHistoryEmpty: Bool { rows.isEmpty && nameChanges.isEmpty }
+    private(set) var clearToken: String?
+    private(set) var deleteToken: String?
+    private(set) var contactToken: String?
+    let chatDeleted: Bool
+    let contactDeleted: Bool
+    let timedMessages: ConversationTimed.Policy?
+
+    func listedInChats(locked: Bool) -> Bool {
+        // A locked contact is absent from Contacts. Keep its only unlock
+        // destination even if a lock was set after removing the chat.
+        !chatDeleted || locked
+    }
+
+    func withoutMessages() -> Self {
+        var result = self
+        result.rows = []
+        result.nameChanges = []
+        result.verified = false
+        result.clearToken = nil
+        result.deleteToken = nil
+        result.contactToken = nil
+        return result
+    }
 
     var awaitingPeer: Bool {
         (phase == .inviting && confirmationPending != true) ||
@@ -97,6 +134,14 @@ struct PairedSnapshot: Sendable {
 
     var acceptsFlush: Bool {
         phase == .active || (phase == .joining && confirmationPending != false)
+    }
+
+    var acceptsAccountProfile: Bool {
+        !profilePrivate && !contactDeleted && (phase == .active || phase == .joining)
+    }
+
+    var readyForProfileUpdate: Bool {
+        acceptsAccountProfile && phase == .active && confirmationPending == false
     }
 
     var joiningTitle: String {
@@ -110,10 +155,35 @@ struct PairedSnapshot: Sendable {
             let id: Data
             let state: UInt8
             let text: String
+            let edited: Bool?
+            let edit_pending: Bool?
+            let editable_until: UInt64?
+            let previous: [String]?
+            let previous_truncated: Bool?
+            let quote: ConversationQuote.Reference?
+            let created_at: UInt64?
+            let reactions: [ConversationReactions.Wire]?
+            let can_react: Bool?
+            let reaction_pending: Bool?
+            let marked_deleted: Bool?
+            let delete_pending: Bool?
+            let timed: ConversationTimed?
         }
         let phase: Phase
         let confirmation_pending: Bool?
+        let revocation_pending: Bool?
+        let clear_token: String?
+        let delete_token: String?
+        let chat_deleted: Bool?
+        let contact_token: String?
+        let contact_deleted: Bool?
+        let timed_messages: ConversationTimed.Policy?
         let name: String
+        let local_alias: String?
+        let profile_private: Bool?
+        let name_confirmation_required: Bool?
+        let verified: Bool?
+        let name_changes: [ContactNameChange.Wire]?
         let image: ContactPhoto.Field?
         let link: String
         let rows: [Row]
@@ -121,8 +191,42 @@ struct PairedSnapshot: Sendable {
 
     init(data: Data, reusing photo: ContactPhoto? = nil) throws {
         let raw = try JSONDecoder().decode(Wire.self, from: data)
+        func validated(_ token: String?) throws -> String? {
+            guard let token else { return nil }
+            guard token.utf8.count == 44,
+                  let bytes = Data(base64Encoded: token), bytes.count == 32,
+                  bytes.base64EncodedString() == token else { throw PairedFailure.invalid }
+            return token
+        }
+        chatDeleted = raw.chat_deleted == true
+        contactDeleted = raw.contact_deleted == true
+        profilePrivate = raw.profile_private == true
+        nameConfirmationRequired = raw.name_confirmation_required == true
+        guard !profilePrivate || raw.phase == .joining || raw.phase == .active,
+              !nameConfirmationRequired || (raw.phase == .active && !profilePrivate) else {
+            throw PairedFailure.invalid
+        }
+        nameChanges = try ContactNameChange.decode(raw.name_changes, current: raw.name,
+                                                   phase: raw.phase, rows: raw.rows.count)
+        // A rename can be the entire clearable history. It cannot restore
+        // a deleted chat to the list or substitute for a new message.
+        let hasContent = !raw.rows.isEmpty || !nameChanges.isEmpty
+        guard raw.clear_token == nil || (raw.phase.hasHistory && hasContent),
+              raw.delete_token == nil || (raw.phase == .active && !chatDeleted && raw.clear_token != raw.delete_token),
+              raw.contact_token == nil || (raw.phase.hasHistory && raw.contact_token != raw.clear_token &&
+                                             raw.contact_token != raw.delete_token),
+              !contactDeleted || (raw.phase == .invalidated && raw.revocation_pending != nil &&
+                                  raw.name.isEmpty && raw.image == nil && raw.rows.isEmpty && raw.link.isEmpty),
+              !chatDeleted || (raw.phase == .active && raw.rows.isEmpty) else {
+            throw PairedFailure.invalid
+        }
+        clearToken = try validated(raw.clear_token)
+        deleteToken = try validated(raw.delete_token)
+        contactToken = try validated(raw.contact_token)
         guard raw.rows.count <= XauHistory.maximumRows,
-              raw.phase == .active || raw.rows.isEmpty,
+              raw.revocation_pending == nil || (!raw.phase.runsWorkers && raw.confirmation_pending != true),
+              raw.phase != .blocked || (raw.revocation_pending != nil && raw.confirmation_pending == false),
+              raw.phase.hasHistory || raw.rows.isEmpty,
               raw.phase == .inviting ? raw.link.hasPrefix("simplex:/invitation#") : raw.link.isEmpty else {
             throw PairedFailure.invalid
         }
@@ -130,18 +234,102 @@ struct PairedSnapshot: Sendable {
         guard received <= XauHistory.rowsPerDirection,
               raw.rows.count - received <= XauHistory.rowsPerDirection else { throw PairedFailure.invalid }
         phase = raw.phase
+        timedMessages = raw.phase == .active ? raw.timed_messages : nil
         confirmationPending = raw.confirmation_pending
+        revocationPending = raw.revocation_pending
         name = raw.name
-        self.photo = raw.phase == .active ? ContactPhoto(raw.image, reusing: photo) : nil
+        localAlias = try ContactAlias.decode(raw.local_alias, phase: raw.phase)
+        guard raw.verified == nil || raw.phase == .active else { throw PairedFailure.invalid }
+        verified = raw.verified == true
+        self.photo = raw.phase.hasHistory ? ContactPhoto(raw.image, reusing: photo) : nil
         link = raw.link
-        var ids = Set<XauHistory.Message.RowID>()
+        var earlier: [XauHistory.Message.RowID: XauHistory.Message] = [:]
         rows = try raw.rows.map { row -> XauHistory.Message in
             guard row.id.count == 16, let state = XauHistory.State(rawValue: row.state) else {
                 throw PairedFailure.invalid
             }
-            let message = XauHistory.Message(id: row.id, text: row.text, state: state)
-            guard ids.insert(message.rowID).inserted else { throw PairedFailure.invalid }
+            if raw.phase == .blocked {
+                guard state != .queued, state != .sending, row.edit_pending != true,
+                      row.reaction_pending != true, row.delete_pending != true,
+                      row.can_react != true, row.editable_until == nil else { throw PairedFailure.invalid }
+            }
+            if row.marked_deleted == true {
+                // Discard all displayable fields even when a mixed-version
+                // engine includes stale content on a marked row.
+                let message = XauHistory.Message(
+                    id: row.id, text: XauHistory.Message.deletedPlaceholder, state: state,
+                    createdAt: XauHistory.Message.creationTime(row.created_at),
+                    reactions: ConversationReactions(pending: row.reaction_pending == true),
+                    markedDeleted: true, deletePending: row.delete_pending == true,
+                    disconnected: raw.phase == .blocked
+                )
+                guard earlier[message.rowID] == nil,
+                      message.acceptedOriginal || (state == .received && !message.deletePending) else {
+                    throw PairedFailure.invalid
+                }
+                earlier[message.rowID] = message
+                return message
+            }
+            guard row.delete_pending != true else { throw PairedFailure.invalid }
+            if let timed = row.timed {
+                guard state == .received || timed.expiresAt != nil else { throw PairedFailure.invalid }
+                // Never trust displayable fields in a mixed-version snapshot.
+                let message = XauHistory.Message(
+                    id: row.id, text: ConversationTimed.placeholder, state: state,
+                    createdAt: XauHistory.Message.creationTime(row.created_at),
+                    disconnected: raw.phase == .blocked, timed: timed
+                )
+                guard earlier[message.rowID] == nil else { throw PairedFailure.invalid }
+                earlier[message.rowID] = message
+                return message
+            }
+            var message = XauHistory.Message(
+                id: row.id, text: row.text, state: state,
+                edited: row.edited ?? false, editPending: row.edit_pending ?? false,
+                editableUntil: row.editable_until.map { Date(timeIntervalSince1970: TimeInterval($0)) },
+                previous: row.previous ?? [], previousTruncated: row.previous_truncated ?? false,
+                quote: row.quote.map { ConversationQuote($0, earlier: earlier) },
+                createdAt: XauHistory.Message.creationTime(row.created_at),
+                disconnected: raw.phase == .blocked
+            )
+            if (state == .received || message.acceptedOriginal), !XauHistory.Message.protectedContent(row.text) {
+                message.reactions = ConversationReactions(
+                    row.reactions ?? [], enabled: row.can_react == true && !message.editPending,
+                    pending: row.reaction_pending == true
+                )
+            }
+            guard earlier[message.rowID] == nil,
+                  state != .received || message.editableUntil == nil,
+                  !message.editPending || (message.edited && message.acceptedOriginal),
+                  message.edited || (message.previous.isEmpty && !message.previousTruncated),
+                  message.previous.allSatisfy({ !$0.isEmpty && $0.utf8.count <= 16_384 }) else {
+                throw PairedFailure.invalid
+            }
+            earlier[message.rowID] = message
             return message
+        }
+    }
+}
+
+extension PairedSnapshot {
+    /// Decode exactly one complete response. A concurrent change can make
+    /// a previous size hint stale. Never append data across two reads.
+    static func read(reusing photo: ContactPhoto? = nil,
+                     fetch: (inout Data) throws -> Int64) throws -> PairedSnapshot {
+        let limit = 16 * 1024 * 1024
+        var capacity = 64 * 1024
+        while true {
+            var bytes = Data(count: capacity)
+            defer { bytes.resetBytes(in: 0..<bytes.count) }
+            let size = try fetch(&bytes)
+            guard size > 0 else { throw PairedFailure.invalid }
+            guard size <= Int64(limit) else { throw PairedFailure.full }
+            if size <= Int64(capacity) {
+                return try PairedSnapshot(data: bytes.prefix(Int(size)), reusing: photo)
+            }
+            // Double at minimum, so even repeated concurrent writes cannot
+            // cause an unbounded retry loop. Leave headroom for new rows.
+            capacity = min(limit, max(2 * capacity, Int(size) + Int(size) / 4))
         }
     }
 }
@@ -187,11 +375,13 @@ struct PairedLane: Sendable {
 /// Every operation owns distinct input and output buffers.
 final class PairedEngine: Sendable {
     let existing: Bool
+    let identity: DirectIdentity
     private let handle: Int64
     private let scope: HistoryScope
     private let directory: URL
 
     init(identity: DirectIdentity, access: PairedAccess) throws {
+        self.identity = identity
         let scope = HistoryScope(environment: identity.environment, profile: identity.profile,
                                  conversation: identity.conversation, paired: true)
         let current = try scope.directory().appendingPathComponent("current")
@@ -262,17 +452,39 @@ final class PairedEngine: Sendable {
     }
 
     func perform(_ request: [String: String]) throws -> Int64 {
-        // Only snapshot has an output body.
+        // Commands without an output body.
         var bytes = Data(count: 1)
         return try call(request, output: &bytes)
     }
 
-    func snapshot(reusing photo: ContactPhoto? = nil) throws -> PairedSnapshot {
-        var bytes = Data(count: 8_388_608)
+    func reveal(_ id: XauHistory.Message.RowID) throws -> String {
+        var bytes = Data(count: ConversationReveal.limit)
         defer { bytes.resetBytes(in: 0..<bytes.count) }
-        let size = try call(["op": "snapshot"], output: &bytes)
-        guard size > 0, size <= Int64(bytes.count) else { throw PairedFailure.invalid }
-        let snapshot = try PairedSnapshot(data: bytes.prefix(Int(size)), reusing: photo)
+        let size = try call(ConversationReveal.request(id), output: &bytes)
+        guard let value = ConversationReveal.decode(bytes, size: size) else { throw PairedFailure.refused }
+        return value
+    }
+
+    func verificationCode() throws -> ContactVerification {
+        var buffer = Data(count: ContactVerification.capacity)
+        defer { buffer.resetBytes(in: 0..<buffer.count) }
+        let size = try call(["op": "security_code"], output: &buffer)
+        return try ContactVerification(buffer: buffer, size: size)
+    }
+
+    func openTimed(_ id: XauHistory.Message.RowID, timer: ConversationTimed,
+                   permit: ConversationTimed.ReadPermit) throws -> ConversationTimed.Opened {
+        var bytes = Data(count: ConversationTimed.limit)
+        defer { bytes.resetBytes(in: 0..<bytes.count) }
+        try permit.check()
+        let size = try call(ConversationTimed.request(id), output: &bytes)
+        return try timer.decode(bytes, size: size)
+    }
+
+    func snapshot(reusing photo: ContactPhoto? = nil) throws -> PairedSnapshot {
+        let snapshot = try PairedSnapshot.read(reusing: photo) { bytes in
+            try call(["op": "snapshot_sized"], output: &bytes)
+        }
         try scope.finishCreation()
         return snapshot
     }

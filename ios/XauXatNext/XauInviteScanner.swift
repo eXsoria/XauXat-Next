@@ -87,6 +87,7 @@ struct XauInviteReader: View {
     // even if the user previously granted permission for an explicit scan.
     var startsCamera = true
     var suspended = false
+    var purpose: XauInviteQR.Purpose = .invitation
     let onRead: (String) -> Void
 
     private var palette: XauXatPalette { XauXatPalette(scheme) }
@@ -121,7 +122,7 @@ struct XauInviteReader: View {
                         // Never inspect the pasteboard on opening the scanner.
                         read([UIPasteboard.general.string ?? ""])
                     } label: {
-                        Label("Colar link", systemImage: "doc.on.clipboard")
+                        Label(purpose == .verification ? "Colar código" : "Colar link", systemImage: "doc.on.clipboard")
                             .frame(maxWidth: .infinity, minHeight: 44)
                     }
                     .accessibilityIdentifier("invite.paste")
@@ -129,7 +130,8 @@ struct XauInviteReader: View {
                 .disabled(!active)
                 .padding(.top, 16)
                 if let problem {
-                    Text(problem.message)
+                    Text(purpose == .verification && problem == .invalid
+                         ? "O código de segurança é inválido." : problem.message)
                         .font(.footnote).foregroundStyle(palette.danger)
                         .multilineTextAlignment(.center)
                         .frame(maxWidth: .infinity)
@@ -181,7 +183,7 @@ struct XauInviteReader: View {
             ProgressView("A ler código QR…")
         } else if active, startsCamera || cameraRequested, permission == .authorized, problem == nil {
             let ticket = generation
-            XauInviteCamera { result in
+            XauInviteCamera(purpose: purpose) { result in
                 guard ticket == generation, active else { return }
                 finish(result)
             }
@@ -235,7 +237,7 @@ struct XauInviteReader: View {
         // A full-screen picker can dismiss before the reader reappears.
         guard ready, let provider = photo.takeProvider() else { return }
         let ticket = generation
-        loading = Self.load(provider) { result in
+        loading = Self.load(provider, for: purpose) { result in
             guard ticket == generation, loading != nil else { return }
             loading = nil
             photo.decoded = result
@@ -254,6 +256,7 @@ struct XauInviteReader: View {
     // of the view's actor and only hand the result back to the main actor.
     nonisolated static func load(
         _ provider: NSItemProvider,
+        for purpose: XauInviteQR.Purpose = .invitation,
         completion: @escaping @MainActor @Sendable (Result<String, XauInviteQR.Failure>) -> Void
     ) -> Progress {
         provider.loadFileRepresentation(forTypeIdentifier: UTType.image.identifier) { url, _ in
@@ -261,7 +264,7 @@ struct XauInviteReader: View {
             let result: Result<String, XauInviteQR.Failure>
             do {
                 guard let url else { throw XauInviteQR.Failure.noCode }
-                result = .success(try XauInviteQR.readImage(at: url))
+                result = .success(try XauInviteQR.readImage(at: url, for: purpose))
             } catch {
                 result = .failure(error as? XauInviteQR.Failure ?? .noCode)
             }
@@ -270,7 +273,7 @@ struct XauInviteReader: View {
     }
 
     private func read(_ strings: [String]) {
-        do { finish(.success(try XauInviteQR.single(strings))) }
+        do { finish(.success(try XauInviteQR.single(strings, for: purpose))) }
         catch { finish(.failure(error as? XauInviteQR.Failure ?? .invalid)) }
     }
 

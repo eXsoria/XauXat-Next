@@ -64,12 +64,22 @@ impl Reactions {
         }
     }
 
+    pub(super) fn clear_history(&mut self) {
+        self.rows.clear();
+        self.early.clear();
+        // Keep the replay window of received reaction frames.
+    }
+
     pub(super) fn seen(&self, hash: &[u8; 32]) -> bool {
         self.recent.iter().any(|(packet, _)| packet == hash)
     }
 
+    pub(super) fn received_event(&self, event: MessageId) -> bool {
+        self.recent.iter().any(|(_, id)| *id == event.0)
+    }
+
     fn remember(&mut self, hash: [u8; 32], event: MessageId) -> bool {
-        let fresh = !self.recent.iter().any(|(_, id)| *id == event.0);
+        let fresh = !self.received_event(event);
         if self.recent.len() == WINDOW {
             self.recent.pop_front();
         }
@@ -224,6 +234,7 @@ impl<P: super::HistoryPeer> StateData<P> {
     pub(super) fn allows_reaction(&self, id: MessageId, state: Option<State>, text: &str) -> bool {
         P::ACTIVE
             && self.peer.profile().allow_reactions
+            && !self.cleared.contains(id)
             && self.timers.get(state.is_some(), id).is_none()
             && matches!(
                 state,
@@ -242,9 +253,14 @@ impl StateData {
         r: chat::Reaction,
         hash: [u8; 32],
     ) -> Result<()> {
+        // Even a conflicting event needs its packet hash in the bounded
+        // reaction window so a broker redelivery can be acknowledged.
         if !self.reactions.remember(hash, r.event)
+            || self.groups.claimed(r.event)
             || !self.peer.profile.allow_reactions
             || r.event == r.target
+            || self.cleared.received(r.event)
+            || self.cleared.contains(r.target)
             || ledger.incoming()?.contains(&r.event)
         {
             return Ok(());

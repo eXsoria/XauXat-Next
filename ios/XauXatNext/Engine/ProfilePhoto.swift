@@ -52,6 +52,9 @@ struct ProfilePublication: Sendable, Equatable {
     let account: UUID
     let name: String
     let photo: ProfilePhoto?
+    var revision: UUID?
+    var destinations: Set<DirectIdentity> = []
+    var awaitingPreviousName: Set<DirectIdentity> = []
 
     func command(for id: UUID) -> [String: String]? {
         guard account == id else { return nil }
@@ -62,7 +65,7 @@ struct ProfilePublication: Sendable, Equatable {
 
     static func pairing(name: String, account: UUID?, profile: Self?) -> [String: String] {
         var fields = ["name": name]
-        if let profile, profile.account == account, profile.name == name {
+        if let profile, profile.account == account, ProfileName.same(profile.name, name) {
             fields["image"] = profile.photo?.dataURL
         } else {
             fields["sharing"] = "private"
@@ -72,10 +75,19 @@ struct ProfilePublication: Sendable, Equatable {
 
     static func disclosure(for fields: [String: String], accepting: Bool) -> String {
         let name = fields["name"] ?? ""
+        guard ProfileName.valid(name) else {
+            return "Corrige o nome do teu perfil em Definições antes de adicionar este contacto."
+        }
         let shared = fields["image"] == nil
             ? "o teu nome, \(name)"
             : "o teu nome, \(name), e a tua fotografia de perfil"
         return accepting ? "Ao aceitar, partilhas \(shared)." : "O contacto vai ver \(shared)."
+    }
+
+    static func authorized(_ command: [String: String], approved: [String: String]?) -> Bool {
+        guard let approved else { return command["image"] == nil }
+        guard let name = command["name"], let confirmed = approved["name"] else { return false }
+        return ProfileName.same(name, confirmed) && command == approved
     }
 
     // Missing publication means the file did not open. A blank draft then
@@ -87,9 +99,10 @@ struct ProfilePublication: Sendable, Equatable {
     }
 }
 
-/// Keep the large image out of the Keychain profile item. The unlocked
-/// session retains only a file-specific subkey, never the PIN or profile key.
-/// ProfileStore serializes file operations with unlock and re-approval.
+/// A confirmed edit replaces the old JPEG-only payload with one sealed
+/// decision, including the display name and progress for each destination.
+/// The unlocked session retains only the file subkey, never the PIN or
+/// profile key. ProfileStore serializes all reads, edits and checkpoints.
 struct ProfilePhotoFile: Sendable {
     enum Failure: Error { case unavailable }
     let account: UUID
@@ -125,29 +138,86 @@ struct ProfilePhotoFile: Sendable {
         return root.appendingPathComponent(account.uuidString)
     }
 
-    func read(name: String) throws -> ProfilePublication {
+    private static let tag = Data("XauProfile.v2\n".utf8)
+
+    private func contents() throws -> Data {
         let url = try location()
-        let empty = ProfilePublication(account: account, name: name, photo: nil)
         let info: URLResourceValues
         do {
             info = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
         } catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile {
             // Profiles created before photos were supported have no file.
-            return empty
+            return Data()
         }
         guard info.isRegularFile == true, info.isSymbolicLink == false, let size = info.fileSize,
-              (28...ProfilePhoto.limit + 28).contains(size) else { throw Failure.unavailable }
+              (28...ProfileDelivery.maxBytes + 28).contains(size) else { throw Failure.unavailable }
         let box = try AES.GCM.SealedBox(combined: Data(contentsOf: url))
-        let bytes = try AES.GCM.open(box, using: key, authenticating: context)
-        if bytes.isEmpty { return empty }
+        return try AES.GCM.open(box, using: key, authenticating: context)
+    }
+
+    private func decode(_ bytes: Data) throws -> ProfileDelivery {
+        guard bytes.starts(with: Self.tag) else { throw Failure.unavailable }
+        let state = try JSONDecoder().decode(ProfileDelivery.self, from: bytes.dropFirst(Self.tag.count))
+        guard state.account == account else { throw Failure.unavailable }
+        return state
+    }
+
+    private func load(name: String) throws -> (ProfilePublication, ProfileDelivery?) {
+        let bytes = try contents()
+        if bytes.starts(with: Self.tag) {
+            let state = try decode(bytes)
+            return (try state.publication(for: account), state)
+        }
+        if bytes.isEmpty { return (ProfilePublication(account: account, name: name, photo: nil), nil) }
         guard let value = String(data: bytes, encoding: .utf8), let photo = ProfilePhoto(dataURL: value) else {
             throw Failure.unavailable
         }
-        return ProfilePublication(account: account, name: name, photo: photo)
+        return (ProfilePublication(account: account, name: name, photo: photo), nil)
     }
 
+    func read(name: String) throws -> ProfilePublication {
+        try load(name: name).0
+    }
+
+    func save(_ edit: ProfileEdit, permit: ProfilePermit) throws -> ProfilePublication {
+        guard edit.account == account, edit.valid else { throw Failure.unavailable }
+        let current = try? load(name: edit.previousName)
+        guard edit.matches(current?.0) else { throw Failure.unavailable }
+        let next = try ProfileDelivery(edit, replacing: current?.1)
+        let publication = try next.publication(for: account)
+        try Task.checkCancellation()
+        try permit.check()
+        try checkpoint(next)
+        return publication
+    }
+
+    func advance(revision: UUID, identity: DirectIdentity, legacy: Bool,
+                 perform: ([String: String]) throws -> Void) throws -> ProfileDelivery.Outcome {
+        var state = try decode(contents())
+        guard state.revision == revision else { return .complete }
+        return try state.advance(identity: identity, legacy: legacy, perform: perform, checkpoint: checkpoint)
+    }
+
+    func discard(_ retired: Set<DirectIdentity>, revision: UUID, permit: ProfilePermit) throws {
+        var state = try decode(contents())
+        guard state.revision == revision, !state.destinations.isDisjoint(with: retired) else { return }
+        state.discard(retired)
+        try permit.check()
+        try checkpoint(state)
+    }
+
+    private func checkpoint(_ state: ProfileDelivery) throws {
+        let bytes = Self.tag + (try JSONEncoder().encode(state))
+        guard bytes.count <= ProfileDelivery.maxBytes else { throw Failure.unavailable }
+        try protect(bytes)
+    }
+
+    // Generate a genuine previous-format file in upgrade tests.
     func write(_ photo: ProfilePhoto?) throws {
-        let bytes = Data((photo?.dataURL ?? "").utf8)
+        try protect(Data((photo?.dataURL ?? "").utf8))
+    }
+
+    private func protect(_ bytes: Data) throws {
         guard let encrypted = try AES.GCM.seal(bytes, using: key, authenticating: context).combined else {
             throw Failure.unavailable
         }

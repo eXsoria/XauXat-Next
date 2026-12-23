@@ -9,6 +9,10 @@ use zeroize::Zeroizing;
 const SEND_WINDOW: u64 = 24 * 3600;
 const RECEIVE_WINDOW: u64 = 78 * 3600;
 
+pub(super) fn delete_event(id: MessageId) -> [u8; 32] {
+    marker(b"x.msg.del/v1/", id, "")
+}
+
 pub(super) fn flag(outgoing: bool, id: MessageId) -> [u8; 32] {
     marker(
         if outgoing {
@@ -92,14 +96,15 @@ impl StateData {
         target: MessageId,
         broker_time: u64,
     ) -> Result<()> {
-        let key = marker(b"x.msg.del/v1/", event, "");
-        if self.seen.contains(&key) {
+        let key = delete_event(event);
+        if self.groups.claimed(event) || self.seen.contains(&key) {
             return Ok(());
         }
         // Consume an unknown, expired or wrong-author request exactly
         // once. It must not be re-applied when the target appears later.
         self.seen.push(key);
         if event != target
+            && !self.cleared.received(event)
             && !ledger.incoming()?.contains(&event)
             && !self.marked(false, target)
             && self

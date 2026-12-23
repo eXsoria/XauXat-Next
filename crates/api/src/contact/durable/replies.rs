@@ -252,6 +252,9 @@ impl Thread {
                 return Err(Failure::Stale);
             }
             let msg = chat::DirectText::compose(text).map_err(|_| Failure::Invalid)?;
+            if s.cleared.contains(msg.id()) {
+                return Err(Failure::Invalid);
+            }
             let quote = chat::QuotedText {
                 id: target,
                 outgoing,
