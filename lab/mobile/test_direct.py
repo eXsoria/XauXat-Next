@@ -734,6 +734,17 @@ def exercise(a, b, network):
     # re-enable sending, or disclose even a pending profile update.
     before = [set(op.queues) for op in network.storage]
     a.call("block", entity="wrong", expect=-1)
+    uncertain = "resposta do servidor perdida"
+    a.call("enqueue", text=uncertain, expect=0)
+    network.drop_pres = True
+    a.call("flush", expect=-8)
+    a.close()
+    a.open()
+    b.receive()
+    attempt = a.call("snapshot")["rows"][-1]
+    assert attempt["state"] == 3 and b.rows() == [(uncertain, 0)]
+    remove = dict(id=attempt["id"], direction="sent", expected=uncertain)
+    a.call("erase", **remove, expect=-1)
     assert a.dll.xau_v3_route(a.handle, 0, 0) == 0
     a.call("enqueue", text="não enviar depois do bloqueio", expect=0)
     a.call("profile", name="Ana", image=photo2, expect=0)
@@ -753,7 +764,7 @@ def exercise(a, b, network):
     assert state["name"] == active["name"] and state["image"] == active["image"]
     assert not state["link"] and not state["confirmation_pending"]
     assert state["rows"][0]["previous"] == [text] and state["rows"][0]["text"] == edited
-    assert state["rows"][2]["state"] == 4
+    assert [r["state"] for r in state["rows"][2:]] == [3, 4]
     assert all(not row["can_react"] and row["editable_until"] is None for row in state["rows"])
     a.close()
     a.open()
@@ -782,6 +793,11 @@ def exercise(a, b, network):
     assert network.deletions == 2 and b.call("snapshot")["phase"] == "active"
     a.call("erase", id=state["rows"][0]["id"], direction="sent", expected=edited, expect=0)
     assert a.call("snapshot")["rows"] == state["rows"][1:]
+    a.call("erase", **remove, expect=0)
+    a.close()
+    a.open()
+    assert a.call("snapshot")["rows"] == [state["rows"][1], state["rows"][3]]
+    assert b.rows() == [(uncertain, 0)]
     print("OK offline block, silent local queue revocation and retained local history")
 
 

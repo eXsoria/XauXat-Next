@@ -102,12 +102,15 @@ impl<P: HistoryPeer> LocalHistory for StateData<P> {
                 &hidden
             }
         };
-        ledger
-            .erase_text(id, outgoing, expected)
-            .map_err(|e| match e {
-                delivery::Error::InvalidTransition => Failure::Stale,
-                _ => e.into(),
-            })?;
+        if outgoing && !P::ACTIVE {
+            ledger.erase_sent_after_disconnect(id, expected)
+        } else {
+            ledger.erase_text(id, outgoing, expected)
+        }
+        .map_err(|e| match e {
+            delivery::Error::InvalidTransition => Failure::Stale,
+            _ => e.into(),
+        })?;
         self.changes.erase(outgoing, id);
         self.replies.erase(outgoing, id);
         self.reactions.erase(outgoing, id);
