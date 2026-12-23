@@ -245,6 +245,12 @@ impl Credentials {
         })
     }
 }
+#[derive(Default)]
+struct Subscription {
+    cancelled: bool,
+    cached: Option<Inbox>,
+}
+
 struct Client {
     folder: PathBuf,
     key: Zeroizing<[u8; 32]>,
@@ -254,7 +260,8 @@ struct Client {
     closed: AtomicBool,
     io: Mutex<()>,
     send: Mutex<()>,
-    inbox: Mutex<Option<Inbox>>,
+    polling: Mutex<()>,
+    inbox: Mutex<Subscription>,
 }
 impl Client {
     fn live(&self) -> Result<()> {
@@ -535,14 +542,14 @@ impl Client {
                 return Err(INVALID);
             }
             let saved = deletion.export().map_err(|_| INVALID)?;
-            t.cancel_invitation(&saved).map_err(store)
-        })?;
-        // A poll may still be waiting on a revoked route. Its commit will
-        // see the cancellation and cannot restore the old queue material.
-        if let Ok(mut inbox) = self.inbox.try_lock() {
-            *inbox = None;
-        }
-        Ok(())
+            t.cancel_invitation(&saved).map_err(store)?;
+            // A poll may be waiting on SUB. Only lock the cache, never
+            // wait for network I/O while committing the cancellation.
+            let mut slot = self.inbox.lock().map_err(|_| REOPEN)?;
+            slot.cancelled = true;
+            slot.cached = None;
+            Ok(())
+        })
     }
 
     fn revoke(&self) -> Result<()> {
@@ -564,8 +571,15 @@ impl Client {
     }
 
     fn poll(&self) -> Result<()> {
-        let mut slot = self.inbox.try_lock().map_err(|_| FULL)?;
-        let mut inbox = if let Some(i) = slot.take().filter(|i| !i.route_revoked()) {
+        let _poll = self.polling.try_lock().map_err(|_| FULL)?;
+        let cached = {
+            let mut slot = self.inbox.lock().map_err(|_| REOPEN)?;
+            if slot.cancelled {
+                return Err(REJECTED);
+            }
+            slot.cached.take()
+        };
+        let mut inbox = if let Some(i) = cached.filter(|i| !i.route_revoked()) {
             i
         } else {
             let data = self.db(|t| {
@@ -607,11 +621,15 @@ impl Client {
             failure = saved.err();
             failure.is_none()
         });
+        let mut slot = self.inbox.lock().map_err(|_| REOPEN)?;
+        if slot.cancelled {
+            return Err(REJECTED);
+        }
         if let Some(err) = failure {
             return Err(err);
         }
         result.map_err(network)?;
-        *slot = Some(inbox);
+        slot.cached = Some(inbox);
         Ok(())
     }
     fn snapshot(&self) -> Result<Vec<u8>> {
@@ -692,7 +710,8 @@ fn legacy_short_alias_requires_the_reviewed_onion_pin_and_port() {
         gate: Default::default(),
         io: Mutex::new(()),
         send: Mutex::new(()),
-        inbox: Mutex::new(None),
+        polling: Mutex::new(()),
+        inbox: Mutex::default(),
         closed: AtomicBool::new(false),
     };
     let id = URL_SAFE.encode([3; 24]);

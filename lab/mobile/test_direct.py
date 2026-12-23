@@ -6,6 +6,7 @@ This is a synthetic interoperability fixture, not a production server.
 import argparse
 import base64
 import collections
+import concurrent.futures
 import ctypes
 import datetime
 import json
@@ -251,6 +252,12 @@ class Broker(socketserver.BaseRequestHandler):
         assert req.entity == mailbox.rx
         req.verify(mailbox.auth, ch.binding)
         corr = req.corr
+        if self.server.delayed_sub is not None:
+            started, release = self.server.delayed_sub
+            started.set()
+            assert release.wait(10)
+            ch.send(corr, mailbox.rx, b"SOK 0")
+            return
         if not mailbox.pending:
             renewing, self.server.renewing = self.server.renewing, None
             ch.send(corr, mailbox.rx, b"SOK 0")
@@ -337,6 +344,7 @@ class Network(socketserver.ThreadingTCPServer):
         self.reject = 0
         self.replace_route = None
         self.renewing = None
+        self.delayed_sub = None
         self.errors = queue.Queue()
         self.acked = queue.Queue()
         self.drop_ack = False
@@ -410,6 +418,26 @@ class Device:
 
     def rows(self):
         return [(r["text"], r["state"]) for r in self.call("snapshot")["rows"]]
+
+
+def cancel_during_poll(a, _b, network):
+    a.call("invite")
+    started, release = network.delayed_sub = (threading.Event(), threading.Event())
+    with concurrent.futures.ThreadPoolExecutor(1) as pool:
+        # A concurrent snapshot must not share the poll's output buffer.
+        request = b'{"op":"poll"}'
+        call = pool.submit(a.dll.xau_v3_call, a.handle, request, len(request), None, 0)
+        try:
+            assert started.wait(8)
+            a.call("cancel", expect=0)
+            assert a.call("snapshot")["revocation_pending"] is True
+        finally:
+            release.set()
+        assert call.result(timeout=5) == -10
+    a.call("poll", expect=-10)
+    a.call("poll", expect=-10)
+    assert a.call("snapshot")["phase"] == "invalidated"
+    print("OK delayed subscription discarded after cancellation")
 
 
 def exercise_cancellation(a, b, network):
@@ -590,7 +618,7 @@ def main():
             dll = load(args.library)
     else:
         dll = load(args.library)
-    for scenario in (exercise, exercise_cancellation):
+    for scenario in (exercise, exercise_cancellation, cancel_during_poll):
         run_scenario(dll, scenario)
 
 

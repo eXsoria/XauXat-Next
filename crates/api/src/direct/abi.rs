@@ -67,7 +67,8 @@ pub unsafe extern "C" fn xau_v3_new(
                 gate: Default::default(),
                 io: Mutex::new(()),
                 send: Mutex::new(()),
-                inbox: Mutex::new(None),
+                polling: Mutex::new(()),
+                inbox: Mutex::default(),
                 closed: AtomicBool::new(false),
             }),
         );
