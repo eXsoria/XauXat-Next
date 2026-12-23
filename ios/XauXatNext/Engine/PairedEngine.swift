@@ -96,7 +96,13 @@ struct PairedSnapshot: Sendable {
     let name: String
     let photo: ContactPhoto?
     let link: String
-    let rows: [XauHistory.Message]
+    private(set) var rows: [XauHistory.Message]
+
+    func withoutMessages() -> Self {
+        var result = self
+        result.rows = []
+        return result
+    }
 
     var awaitingPeer: Bool {
         (phase == .inviting && confirmationPending != true) ||

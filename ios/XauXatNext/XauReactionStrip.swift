@@ -70,8 +70,7 @@ struct XauReactionContact: View {
     @Environment(\.scenePhase) private var scene
 
     var body: some View {
-        if scene == .active, chat.stage == .ready, chat.bookmark === bookmark,
-           let snapshot = chat.snapshot, snapshot.phase.hasHistory {
+        if scene == .active, let snapshot = chat.messages(in: bookmark) {
             Button(action: open) {
                 Label {
                     Text(verbatim: snapshot.name)

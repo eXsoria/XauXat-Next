@@ -150,7 +150,7 @@ private struct XauThreadList: View {
 
     var body: some View {
         let visible = entries(page)
-        let eligible = visible.filter { $0.snapshot?.phase.hasHistory == true }.map(\.subscriptionID)
+        let eligible = visible.filter { !$0.isConversationLocked && $0.snapshot?.phase.hasHistory == true }.map(\.subscriptionID)
         VStack(spacing: 0) {
             if page == .contacts { selectionBar(eligible) }
             Text(page.title)
@@ -322,6 +322,7 @@ private struct XauThreadList: View {
         guard page != .groups else { return [] }
         let query = term
         let matches = directory.sessions.filter { chat in
+            if page == .contacts && chat.isConversationLocked { return false }
             guard let item = chat.snapshot else {
                 return query.isEmpty && [.missing, .unavailable, .uncertain].contains(chat.stage)
             }
@@ -341,9 +342,12 @@ private struct XauThreadList: View {
                 let id = chat.subscriptionID
                 let label = XauXatChatRow(localNumber: chat.localNumber, snapshot: thread,
                                           unread: page == .chats ? chat.unreadCount : 0,
-                                          contactStyle: page == .contacts)
-                if let selected = selection {
+                                          contactStyle: page == .contacts, locked: chat.isConversationLocked)
+                if selection != nil && chat.isConversationLocked {
+                    label.disabled(true)
+                } else if let selected = selection {
                     Button {
+                        guard !chat.isConversationLocked else { return }
                         if selected.contains(id) { selection?.remove(id) }
                         else { selection?.insert(id) }
                     } label: {
@@ -358,8 +362,12 @@ private struct XauThreadList: View {
                     XauThreadDestination(chat: chat, palette: palette,
                                          contactStyle: page == .contacts, label: label)
                         .contextMenu {
-                            Button { selection = [id] } label: {
-                                Label("Selecionar mais", systemImage: "checkmark.circle")
+                            if !chat.isConversationLocked {
+                                Button {
+                                    if !chat.isConversationLocked { selection = [id] }
+                                } label: {
+                                    Label("Selecionar mais", systemImage: "checkmark.circle")
+                                }
                             }
                         }
                 }

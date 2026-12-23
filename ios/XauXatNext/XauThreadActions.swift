@@ -81,6 +81,7 @@ struct XauThreadDestination: View {
     let contactStyle: Bool
     let label: XauXatChatRow
     @State private var showMoreActions = false
+    @State private var lockRequest: ConversationLock.Request?
     @State private var archiveTarget: ConversationArchive.Entry?
     @State private var unavailable = false
     @State private var opened = false
@@ -93,7 +94,7 @@ struct XauThreadDestination: View {
 
     var body: some View {
         Group {
-            if chat.isArchived {
+            if chat.isArchived || (contactStyle && chat.isConversationLocked) {
                 EmptyView()
             } else if contactStyle {
                 NavigationLink { XauXatConversationView(chat: chat) } label: { label }
@@ -113,6 +114,7 @@ struct XauThreadDestination: View {
             }
         }
         .xauArchiveCover(chat: chat, target: $archiveTarget)
+        .xauLockCover(chat: chat, request: $lockRequest)
         .onDisappear { closeSwipe() }
     }
 
@@ -133,6 +135,9 @@ struct XauThreadDestination: View {
             .modifier(XauXatListPan(horizontal: true, changed: trackSwipe, ended: finishSwipe))
             .accessibilityAction(named: Text("Mais")) { showMoreActions = true }
             .accessibilityAction(named: Text("Arquivar")) { archiveTarget = chat.archiveTarget }
+            .accessibilityAction(named: Text(chat.isConversationLocked ? "Destrancar" : "Trancar")) {
+                lockRequest = chat.lockRequest()
+            }
             .overlay(alignment: .trailing) {
                 if swipeOffset < -1 {
                     swipeActions
@@ -155,8 +160,12 @@ struct XauThreadDestination: View {
                 closeSwipe()
                 archiveTarget = chat.archiveTarget
             }
-            swipeAction(title: "Trancar", systemImage: "lock.fill", foreground: palette.ivoryInk,
-                        background: palette.ivory, action: pending)
+            swipeAction(title: chat.isConversationLocked ? "Destrancar" : "Trancar",
+                        systemImage: chat.isConversationLocked ? "lock.open.fill" : "lock.fill",
+                        foreground: palette.ivoryInk, background: palette.ivory) {
+                closeSwipe()
+                lockRequest = chat.lockRequest()
+            }
             swipeAction(title: "Apagar", systemImage: "trash.fill", foreground: .white,
                         background: .red, action: pending)
         }
@@ -251,11 +260,13 @@ private struct XauThreadMore: View {
     let palette: XauXatPalette
     @State private var unavailable = false
     @State private var archiveTarget: ConversationArchive.Entry?
+    @State private var lockRequest: ConversationLock.Request?
 
     var body: some View {
         if scene == .active, !chat.isArchived, chat.stage == .ready, let snapshot = chat.snapshot, snapshot.phase.hasHistory {
             menu(snapshot.name, image: snapshot.photo?.thumbnail)
                 .xauArchiveCover(chat: chat, target: $archiveTarget)
+                .xauLockCover(chat: chat, request: $lockRequest)
         } else {
             palette.background.ignoresSafeArea()
         }
@@ -294,7 +305,12 @@ private struct XauThreadMore: View {
                     .buttonStyle(.plain)
                     .accessibilityIdentifier("xauxat.more.archive")
                     insetDivider
-                    action("Trancar conversa", "lock")
+                    Button { lockRequest = chat.lockRequest() } label: {
+                        moreRow(title: chat.isConversationLocked ? "Destrancar conversa" : "Trancar conversa",
+                                systemImage: chat.isConversationLocked ? "lock.open" : "lock", destructive: false)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("xauxat.more.lock")
                     insetDivider
                     action("Apagar conversa", "bubble.left", destructive: true)
                     insetDivider
