@@ -91,6 +91,29 @@ pub extern "C" fn xau_v3_close(handle: i64) -> i64 {
         Ok(0)
     })
 }
+fn target_id(id: String) -> Result<crate::delivery::MessageId> {
+    let bytes = STANDARD
+        .decode(id)
+        .map_err(|_| INVALID)?
+        .try_into()
+        .map_err(|_| INVALID)?;
+    Ok(crate::delivery::MessageId(bytes))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Direction {
+    Sent,
+    Received,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum ReactionAction {
+    Add,
+    Remove,
+}
+
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "lowercase")]
 enum Operation {
@@ -107,7 +130,7 @@ enum Operation {
     },
     Reply {
         id: String,
-        direction: String,
+        direction: Direction,
         expected: String,
         text: String,
     },
@@ -115,6 +138,13 @@ enum Operation {
         id: String,
         expected: String,
         text: String,
+    },
+    React {
+        id: String,
+        direction: Direction,
+        expected: String,
+        emoji: String,
+        action: ReactionAction,
     },
     Snapshot,
     Flush,
@@ -147,32 +177,29 @@ pub unsafe extern "C" fn xau_v3_call(
                 expected,
                 text,
             } => {
-                let id = STANDARD
-                    .decode(id)
-                    .map_err(|_| INVALID)?
-                    .try_into()
-                    .map_err(|_| INVALID)?;
-                let outgoing = match direction.as_str() {
-                    "sent" => true,
-                    "received" => false,
-                    _ => return Err(INVALID),
-                };
+                let id = target_id(id)?;
+                let outgoing = matches!(direction, Direction::Sent);
                 c.db(|t| {
-                    t.reply(crate::delivery::MessageId(id), outgoing, &expected, &text)
+                    t.reply(id, outgoing, &expected, &text)
                         .map(|_| ())
                         .map_err(store)
                 })?;
             }
+            Operation::React {
+                id,
+                direction,
+                expected,
+                emoji,
+                action,
+            } => {
+                let id = target_id(id)?;
+                let outgoing = matches!(direction, Direction::Sent);
+                let add = matches!(action, ReactionAction::Add);
+                c.db(|t| t.react(id, outgoing, &expected, &emoji, add).map_err(store))?;
+            }
             Operation::Edit { id, expected, text } => {
-                let id = STANDARD
-                    .decode(id)
-                    .map_err(|_| INVALID)?
-                    .try_into()
-                    .map_err(|_| INVALID)?;
-                c.db(|t| {
-                    t.edit(crate::delivery::MessageId(id), &expected, &text)
-                        .map_err(store)
-                })?;
+                let id = target_id(id)?;
+                c.db(|t| t.edit(id, &expected, &text).map_err(store))?;
             }
             Operation::Snapshot => {
                 let bytes = Zeroizing::new(c.snapshot()?);

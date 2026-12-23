@@ -69,6 +69,35 @@ impl ContactPhoto {
 pub(crate) struct PeerProfile {
     pub name: String,
     pub image: Option<ContactPhoto>,
+    pub allow_reactions: bool,
+}
+
+// Next has the original default "yes". Missing preferences have that
+// same default. An explicit "no" or malformed policy disables reactions
+// without throwing away the rest of the profile or blocking the session.
+fn allows_reactions(bytes: &[u8]) -> Result<bool, TextError> {
+    #[derive(Deserialize)]
+    struct Profile {
+        preferences: Option<Box<RawValue>>,
+    }
+    #[derive(Deserialize)]
+    struct Preferences {
+        reactions: Option<Box<RawValue>>,
+    }
+    #[derive(Deserialize)]
+    struct Policy {
+        allow: String,
+    }
+    let Some(p) = object::<Profile>(bytes)?.preferences else {
+        return Ok(true);
+    };
+    let Some(r) = object::<Preferences>(p.get().as_bytes())?.reactions else {
+        return Ok(true);
+    };
+    Ok(matches!(
+        object::<Policy>(r.get().as_bytes())?.allow.as_str(),
+        "yes" | "always"
+    ))
 }
 
 impl PeerProfile {
@@ -89,7 +118,12 @@ impl PeerProfile {
         let image = object::<Photo>(bytes)
             .ok()
             .and_then(|p| ContactPhoto::parse(&p.image));
-        Ok(Self { name, image })
+        let allow_reactions = allows_reactions(bytes).unwrap_or(false);
+        Ok(Self {
+            name,
+            image,
+            allow_reactions,
+        })
     }
 }
 

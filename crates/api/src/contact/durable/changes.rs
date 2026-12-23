@@ -197,6 +197,9 @@ impl StateData {
             text: m.text.to_owned(),
             created_at: self.created_at(m.id, outgoing),
             quote: None,
+            reactions: self.reactions.display(outgoing, m.id),
+            reaction_pending: self.reaction_pending(outgoing, m.id),
+            can_react: self.allows_reaction(m.id, m.state, m.text),
             edited: !previous.is_empty() || previous_truncated,
             previous_truncated,
             edit_pending: outgoing && self.edit_pending(m.id),
@@ -218,6 +221,7 @@ impl Thread {
             let deadline = s.changes.deadline(id).ok_or(Failure::Stale)?;
             if !(deadline - DAY..deadline).contains(&now())
                 || s.edit_pending(id)
+                || s.reaction_pending(true, id)
                 || expected == text
                 || !l
                     .history()?

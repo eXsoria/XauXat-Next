@@ -4,9 +4,13 @@ mod changes;
 #[cfg(test)]
 mod edit_tests;
 mod pairing;
+#[cfg(test)]
+mod reaction_tests;
+mod reactions;
 mod replies;
 #[cfg(test)]
 mod reply_tests;
+pub use reactions::ReactionState;
 pub use replies::Quote;
 #[cfg(test)]
 mod profile_tests;
@@ -34,7 +38,8 @@ const MAX_PENDING: usize = 8;
 const MAX_SEEN: usize = delivery::LIMIT * 2;
 const RESERVED: usize = 180_000;
 pub(crate) const EDIT_BYTES: usize = 256 * 1024;
-pub(crate) const CONTACT_METADATA: usize = EDIT_BYTES + replies::MAX_BYTES;
+pub(crate) const CONTACT_METADATA: usize =
+    EDIT_BYTES + replies::MAX_BYTES + reactions::MAX_BYTES + 2;
 #[derive(Debug, PartialEq, Eq)]
 pub enum Failure {
     Unavailable,
@@ -60,6 +65,9 @@ pub struct Row {
     pub text: String,
     pub created_at: Option<u64>,
     pub quote: Option<Quote>,
+    pub reactions: Vec<ReactionState>,
+    pub can_react: bool,
+    pub reaction_pending: bool,
     pub edited: bool,
     pub edit_pending: bool,
     pub previous_truncated: bool,
@@ -72,6 +80,7 @@ enum Pending {
     Control,
     Text(MessageId),
     Edit(MessageId),
+    Reaction(bool, MessageId),
 }
 struct Packet {
     kind: Pending,
@@ -85,6 +94,7 @@ struct StateData {
     profiles: Vec<MessageId>,
     changes: changes::Changes,
     replies: replies::References,
+    reactions: reactions::Reactions,
 }
 // Keep the build 371 edit markers. They are scoped to this contact
 // and stored inside the encrypted checkpoint alongside packet digests.
@@ -125,6 +135,13 @@ fn count(data: &mut &[u8], max: usize) -> Result<usize> {
     }
 }
 impl StateData {
+    fn metadata_size(&self) -> usize {
+        self.changes.size()
+            + self.replies.size()
+            + self.reactions.size()
+            + 2 * usize::from(!self.peer.profile.allow_reactions)
+    }
+
     fn save(&self) -> Result<Secret> {
         if self.pending.len() > MAX_PENDING
             || self.sent.len() > delivery::LIMIT
@@ -135,8 +152,7 @@ impl StateData {
         }
         let mut out = Zeroizing::new(Vec::with_capacity(
             6000 + self.pending.len() * (SIZE + 17)
-                + self.changes.size()
-                + self.replies.size()
+                + self.metadata_size()
                 + self.sent.len() * 56
                 + self.seen.len() * 32
                 + self.profiles.len() * 16
@@ -183,12 +199,17 @@ impl StateData {
                     out.push(2);
                     out.extend(id.0);
                 }
+                Pending::Reaction(outgoing, id) => {
+                    out.push(if outgoing { 4 } else { 3 });
+                    out.extend(id.0);
+                }
             }
             out.extend(&p.bytes)
         }
         self.changes.save(&mut out)?;
         self.replies.save(&mut out)?;
-        pairing::put_profile(&mut out, self.peer.profile.image.as_ref(), &self.profiles)?;
+        self.reactions.save(&mut out)?;
+        pairing::put_profile(&mut out, &self.peer.profile, &self.profiles)?;
         Ok(out)
     }
     fn read(bytes: &[u8]) -> Result<Self> {
@@ -222,6 +243,8 @@ impl StateData {
                 [0] => Pending::Control,
                 [1] => Pending::Text(MessageId(take(&mut d)?)),
                 [2] => Pending::Edit(MessageId(take(&mut d)?)),
+                [3] => Pending::Reaction(false, MessageId(take(&mut d)?)),
+                [4] => Pending::Reaction(true, MessageId(take(&mut d)?)),
                 _ => return Err(Failure::Invalid),
             };
             let bytes = d.split_off(..SIZE).ok_or(Failure::Invalid)?.to_vec();
@@ -229,7 +252,8 @@ impl StateData {
         }
         let changes = changes::Changes::read(&mut d)?;
         let replies = replies::References::read(&mut d)?;
-        let (image, profiles) = pairing::read_profile(&mut d, seen.len())?;
+        let reactions = reactions::Reactions::read(&mut d)?;
+        let (profile, profiles) = pairing::read_profile(&mut d, seen.len(), name)?;
         if !d.is_empty() {
             return Err(Failure::Invalid);
         }
@@ -239,7 +263,7 @@ impl StateData {
                 session,
                 sent: sent_reference,
                 received,
-                profile: chat::profile::PeerProfile { name, image },
+                profile,
             },
             sent,
             seen,
@@ -247,6 +271,7 @@ impl StateData {
             pending,
             changes,
             replies,
+            reactions,
         })
     }
 }
@@ -255,9 +280,7 @@ impl Stored {
     fn save_for_ledger(mut self, ledger_bytes: usize) -> Result<Secret> {
         // Keep the 373 ledger limit. The reserve fits all packet hashes
         // and profile IDs, or a full photo with up to 256 profile changes.
-        let metadata = self
-            .active()
-            .map_or(0, |s| s.changes.size() + s.replies.size());
+        let metadata = self.active().map_or(0, |s| s.metadata_size());
         if ledger_bytes > delivery::MAX_SNAPSHOT_BYTES - RESERVED || metadata > CONTACT_METADATA {
             return Err(Failure::Full);
         }
@@ -344,6 +367,7 @@ impl Thread {
             profiles: vec![],
             changes: changes::Changes::default(),
             replies: replies::References::default(),
+            reactions: reactions::Reactions::default(),
         };
         let saved = data.save();
         *slot = Some(data.peer);
@@ -421,6 +445,7 @@ impl Thread {
         self.run(false, |s, l| {
             let mut rows: Vec<_> = l.history()?.map(|m| s.row(m)).collect();
             s.replies.resolve(&mut rows);
+            reactions::disable_ambiguous(&mut rows);
             Ok(rows)
         })
     }
@@ -482,10 +507,11 @@ impl Thread {
         let hash: [u8; 32] = Sha256::digest(packet).into();
         self.transaction(true, |stored, l| {
             let s = stored.active()?;
-            if s.seen.contains(&hash) {
+            if s.seen.contains(&hash) || s.reactions.seen(&hash) {
                 return Ok(false);
             }
             let incoming = s.peer.receive(packet).map_err(|_| Failure::Rejected)?;
+            let is_reaction = matches!(incoming.content, agent::Content::Reaction(_));
             match incoming.content {
                 agent::Content::Text(t) => {
                     if s.seen.contains(&edited(t.id())) {
@@ -506,6 +532,7 @@ impl Thread {
                             false
                         };
                         s.replies.received(&t, verified);
+                        s.reactions.received_text(&t);
                     }
                     let bytes = s
                         .peer
@@ -552,18 +579,26 @@ impl Thread {
                         s.pending.retain(|p| p.kind != Pending::Text(id));
                     }
                 }
-                agent::Content::Profile { event, image } => {
+                agent::Content::Reaction(r) => s.received_reaction(l, r, hash)?,
+                agent::Content::Profile {
+                    event,
+                    image,
+                    allow_reactions,
+                } => {
                     // A retry in another envelope must not restore an old
                     // photo. A full profile without an image removes it.
                     if !s.profiles.contains(&event) && !l.incoming()?.contains(&event) {
                         s.peer.profile.image = image;
+                        s.peer.profile.allow_reactions = allow_reactions;
                         s.profiles.push(event);
                     }
                 }
                 agent::Content::Control => {}
                 agent::Content::Hello => return Err(Failure::Rejected),
             }
-            s.seen.push(hash);
+            if !is_reaction {
+                s.seen.push(hash);
+            }
             // The first authenticated reply proves receipt of our confirmation,
             // even when a relay OK was lost or has yet to arrive.
             stored.confirmation = None;

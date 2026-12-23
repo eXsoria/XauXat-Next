@@ -4,7 +4,7 @@
 
 ## Contrato de integração
 
-O limite normal de leitura e gravação do adaptador é `MAX_SEALED`. Uma implementação que autentique estado da aplicação na mesma gravação pode definir `Protection::MAX_CHECKPOINT` para uma dimensão maior e fixa. A conversa direta usa essa extensão para até 256 KiB de histórico de edições e 39 942 bytes de [datas e referências das respostas](../api/CONTACT.md). Os limites do registo de entrega e dos ficheiros independentes mantêm-se.
+O limite normal de leitura e gravação do adaptador é `MAX_SEALED`. Uma implementação que autentique estado da aplicação na mesma gravação pode definir `Protection::MAX_CHECKPOINT` para uma dimensão maior e fixa. A conversa direta usa essa extensão para até 256 KiB de histórico de edições, 39 942 bytes de datas e referências das respostas e 210 698 bytes de [reações e respetiva preferência](../api/CONTACT.md). Os limites do registo de entrega e dos ficheiros independentes mantêm-se.
 
 - Fornecer um diretório privado, estável, exclusivo desta conversa, sem entradas controladas por terceiros, protegido pelo sistema e excluído de backups antes da criação. Todos os escritores têm de respeitar o ficheiro de bloqueio. Nunca remover nem substituir o diretório ou o bloqueio em uso.
 - O adaptador de plataforma implementa `Protection` com cifra autenticada, chaves por ambiente e gestão segura de nonces. Tem de autenticar o contexto fornecido, que inclui finalidade, versão do contexto, ambiente, perfil e conversa. A versão do contexto mantém-se para permitir abrir o esquema XDL1 e gravar XDL2 na mesma conversa. O motor não fornece um adaptador por omissão. O limite normal reserva 4 KiB adicionais sobre `MAX_SNAPSHOT_BYTES` para o invólucro cifrado.

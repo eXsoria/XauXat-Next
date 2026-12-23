@@ -181,7 +181,7 @@ impl StateData {
     }
 }
 
-fn protected(text: &str) -> bool {
+pub(super) fn protected(text: &str) -> bool {
     text.starts_with("🔒 XauXat protected content. Update XauXat to unlock it.")
         && (text.contains("xauxat-code-lock:v1:") || text.contains("xauxat-code-lock-file:v1:"))
 }
