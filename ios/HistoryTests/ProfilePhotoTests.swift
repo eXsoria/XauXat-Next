@@ -131,4 +131,116 @@ final class ProfilePhotoTests: XCTestCase {
         XCTAssertEqual(ProfilePublication.disclosure(for: withoutImage, accepting: true),
                        "Ao aceitar, partilhas o teu nome, Ana.")
     }
+
+    @MainActor
+    func testEncryptedUpgradeKeepsExactJPEGAndDropsOnlyRetiredDestinations() throws {
+        let account = UUID(), key = SymmetricKey(size: .bits256), salt = Data(repeating: 3, count: 16)
+        let first = DirectIdentity(environment: UUID(), profile: UUID(), conversation: UUID())
+        let other = DirectIdentity(environment: UUID(), profile: UUID(), conversation: UUID())
+        let file = ProfilePhotoFile(account: account, key: key, salt: salt)
+        let url = try file.location()
+        defer { try? FileManager.default.removeItem(at: url) }
+        let photo = try XCTUnwrap(ProfilePhoto.encode(image()))
+        try file.write(photo)
+        let old = try file.read(name: "Ana")
+        XCTAssertNil(old.revision)
+        let edit = ProfileEdit(session: UUID(), account: account, previousName: "Ana", current: old,
+                               name: "Eva de ensaio", photo: photo, recipients: [first, other],
+                               removeUnreadable: false, confirmPhotoAgain: false)
+        let revoked = ProfilePermit()
+        revoked.revoke()
+        XCTAssertThrowsError(try file.save(edit, permit: revoked))
+        XCTAssertEqual(try file.read(name: "Ana"), old)
+        let saved = try file.save(edit, permit: ProfilePermit())
+        XCTAssertEqual(saved.name, edit.name)
+        XCTAssertThrowsError(try file.save(edit, permit: ProfilePermit()))
+        let bytes = try Data(contentsOf: url)
+        for secret in [edit.name, photo.dataURL, first.conversation.uuidString, edit.id.uuidString] {
+            XCTAssertNil(bytes.range(of: Data(secret.utf8)))
+        }
+        let resumed = ProfilePhotoFile(account: account, key: key, salt: salt)
+        XCTAssertEqual(try resumed.read(name: "Ana"), saved)
+        try resumed.discard([other], revision: UUID(), permit: ProfilePermit())
+        XCTAssertEqual(try resumed.read(name: "Ana").destinations, [first, other])
+        try resumed.discard([other], revision: edit.id, permit: ProfilePermit())
+        XCTAssertEqual(try resumed.read(name: "Ana").destinations, [first])
+        for (revision, recipient) in [(UUID(), first), (edit.id, other)] {
+            _ = try resumed.advance(revision: revision, identity: recipient, legacy: false) { _ in
+                XCTFail("Stale decision or retired recipient")
+            }
+        }
+        var commands: [[String: String]] = []
+        let result = try resumed.advance(revision: edit.id, identity: first, legacy: true) { commands.append($0) }
+        XCTAssertEqual(result, .complete)
+        XCTAssertEqual(commands.count, 1)
+        XCTAssertEqual(commands.first?["op"], "publish_name")
+        XCTAssertEqual(commands.first?["expected"], "Ana")
+        XCTAssertTrue(commands.first?["image"] == photo.dataURL)
+        XCTAssertTrue(try file.read(name: "Ana").destinations.isEmpty)
+        _ = try file.advance(revision: edit.id, identity: first, legacy: false) { _ in XCTFail("Duplicate rename") }
+    }
+
+    @MainActor
+    func testCorrectingALegacyNamePreservesTheOldJPEGUntilItsRemovalIsAuthorized() throws {
+        let account = UUID(), key = SymmetricKey(size: .bits256), salt = Data(repeating: 4, count: 16)
+        let peer = DirectIdentity(environment: UUID(), profile: UUID(), conversation: UUID())
+        let old = "Ana\u{2028}Maria"
+        let file = ProfilePhotoFile(account: account, key: key, salt: salt)
+        let url = try file.location()
+        defer { try? FileManager.default.removeItem(at: url) }
+        let photo = try XCTUnwrap(ProfilePhoto.encode(image()))
+        try file.write(photo)
+        let edit = ProfileEdit(session: UUID(), account: account, previousName: old,
+                               current: try file.read(name: old), name: "Ana Maria", photo: nil,
+                               recipients: [peer], removeUnreadable: false, confirmPhotoAgain: false)
+        _ = try file.save(edit, permit: ProfilePermit())
+        let result = try file.advance(revision: edit.id, identity: peer, legacy: false) { command in
+            XCTAssertEqual(command["op"], "publish_name")
+            XCTAssertEqual(command["expected"], old)
+            XCTAssertTrue(command["image"] == photo.dataURL)
+        }
+        XCTAssertEqual(result, .more)
+        let resumed = ProfilePhotoFile(account: account, key: key, salt: salt)
+        let removal = try resumed.advance(revision: edit.id, identity: peer, legacy: false) { command in
+            XCTAssertEqual(command, ["op": "profile", "name": "Ana Maria"])
+        }
+        XCTAssertEqual(removal, .complete)
+        let updated = try file.read(name: old)
+        XCTAssertNil(updated.photo)
+        XCTAssertEqual(updated.name, "Ana Maria")
+        XCTAssertTrue(updated.destinations.isEmpty)
+    }
+
+    @MainActor
+    func testAnInterruptedCombinedEditResumesWithTheAlreadyAuthorizedNewPhoto() throws {
+        let account = UUID(), key = SymmetricKey(size: .bits256), salt = Data(repeating: 5, count: 16)
+        let peer = DirectIdentity(environment: UUID(), profile: UUID(), conversation: UUID())
+        let file = ProfilePhotoFile(account: account, key: key, salt: salt)
+        let url = try file.location()
+        defer { try? FileManager.default.removeItem(at: url) }
+        let photo = try XCTUnwrap(ProfilePhoto.encode(image()))
+        let edit = ProfileEdit(session: UUID(), account: account, previousName: "Ana",
+                               current: try file.read(name: "Ana"), name: "Eva", photo: photo,
+                               recipients: [peer], removeUnreadable: false, confirmPhotoAgain: false)
+        _ = try file.save(edit, permit: ProfilePermit())
+        let staged = try file.advance(revision: edit.id, identity: peer, legacy: false) { command in
+            XCTAssertEqual(command["op"], "profile")
+            XCTAssertEqual(command["name"], "Ana")
+            XCTAssertTrue(command["image"] == photo.dataURL)
+        }
+        XCTAssertEqual(staged, .more)
+        XCTAssertThrowsError(try file.advance(revision: edit.id, identity: peer, legacy: false) { command in
+            XCTAssertEqual(command["op"], "publish_name")
+            XCTAssertEqual(command["name"], "Eva")
+            XCTAssertTrue(command["image"] == photo.dataURL)
+            throw PairedFailure.uncertain
+        })
+        let resumed = ProfilePhotoFile(account: account, key: key, salt: salt)
+        let recovered = try resumed.advance(revision: edit.id, identity: peer, legacy: false) { command in
+            XCTAssertEqual(command, ["op": "publish_name", "expected": "Eva", "name": "Eva"])
+        }
+        XCTAssertEqual(recovered, .complete)
+        XCTAssertEqual(try file.read(name: "Ana").name, "Eva")
+        XCTAssertTrue(try file.read(name: "Ana").destinations.isEmpty)
+    }
 }

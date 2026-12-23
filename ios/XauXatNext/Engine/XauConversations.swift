@@ -88,6 +88,13 @@ final class XauConversations: ObservableObject {
         return access.map { profile.isApproved($0) } ?? true
     }
 
+    /// Archive and PIN govern access to messages. Existing normal contacts
+    /// keep their negotiated sharing policy independent of list visibility.
+    func profileRecipients(for profile: XauProfile) -> Set<DirectIdentity>? {
+        guard !restoring, activeProfile == profile.slotID, ready(profile) else { return nil }
+        return Set(members.compactMap { $0.profileRecipient(of: profile) })
+    }
+
     func activate(_ profile: XauProfile) async {
         guard ready(profile), let id = profile.slotID else { return }
         if activeProfile != id {
@@ -96,9 +103,10 @@ final class XauConversations: ObservableObject {
             members = (0..<XauContactSlots.count).map { index in
                 let session = PairedConversation(access: access)
                 session.bind(to: id, position: index, source: profile)
-                profile.$publication.dropFirst().sink { [weak session] _ in
-                    session?.profileChanged()
-                }.store(in: &observations)
+                profile.$publication.removeDuplicates { $0?.revision == $1?.revision }
+                    .dropFirst().sink { [weak session] publication in
+                        session?.profileChanged(publication)
+                    }.store(in: &observations)
                 observe(session)
                 return session
             }
@@ -126,6 +134,14 @@ final class XauConversations: ObservableObject {
         }
         guard current == epoch, ready(profile) else { return }
         restoring = false
+        // A previous process may have retired a slot between committing a
+        // contact removal and pruning the local publication. An unreadable
+        // session is not evidence that the contact has been removed.
+        if access != nil, members.allSatisfy({ $0.stage == .ready || $0.stage == .permission }),
+           let publication = profile.publication, let revision = publication.revision,
+           let eligible = profileRecipients(for: profile) {
+            await profile.discardProfile(publication.destinations.subtracting(eligible), revision: revision)
+        }
     }
 
     func canArchive(_ chat: PairedConversation, entry: ConversationArchive.Entry,
