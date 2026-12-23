@@ -506,6 +506,8 @@ impl Thread {
                         {
                             if !s.seen.contains(&flag) {
                                 s.seen.extend([flag, original(target, row.text)]);
+                            } else {
+                                s.changes.already_edited(target);
                             }
                             s.changes.remember(false, target, row.text);
                         }

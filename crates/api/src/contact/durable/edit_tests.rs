@@ -133,6 +133,7 @@ fn edits_commit_with_session_once_and_never_rewrite_local_rows() {
     assert!(rows[0].state.is_none() && rows[0].text == latest);
     assert!(rows[0].edited && !rows[0].edit_pending);
     assert_eq!(rows[0].previous, ["antes", "edição anterior"]);
+    assert!(!rows[0].previous_truncated);
     assert_eq!(rows[0].editable_until, None);
     assert_eq!(db.edit(rows[0].id, latest, "inválida"), Err(Failure::Stale));
     assert!(rows[1].state == Some(State::Queued) && rows[1].text == "local");

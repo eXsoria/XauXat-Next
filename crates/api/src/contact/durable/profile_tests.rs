@@ -76,6 +76,32 @@ fn pair(folder: &Folder, image: Option<&str>) -> (Thread, Contact) {
 }
 
 #[test]
+fn upgraded_edits_remain_partial_even_after_new_versions_and_restart() {
+    let folder = Folder::new();
+    let (mut db, mut peer) = pair(&folder, None);
+    let target = || Some(URL_SAFE.encode([1; 12]));
+    db.receive(&packet(&mut peer, 1, None, "A")).unwrap();
+    db.receive(&packet(&mut peer, 2, target(), "B")).unwrap();
+    // Build 374 wrote the replacement and replay markers, without E1.
+    db.run(true, |s, _| {
+        s.changes = changes::Changes::default();
+        Ok(())
+    })
+    .unwrap();
+    drop(db);
+    let mut db = folder.reopen();
+    let row = db.history().unwrap().remove(0);
+    assert!(row.edited && row.previous_truncated && row.previous.is_empty());
+    db.receive(&packet(&mut peer, 3, target(), "C")).unwrap();
+    db.receive(&packet(&mut peer, 4, target(), "D")).unwrap();
+    drop(db);
+    let row = folder.reopen().history().unwrap().remove(0);
+    assert_eq!(row.text, "D");
+    assert_eq!(row.previous, ["B", "C"]);
+    assert!(row.edited && row.previous_truncated);
+}
+
+#[test]
 fn long_edits_still_allow_a_following_message_after_restart() {
     let folder = Folder::new();
     let (mut db, mut peer) = pair(&folder, None);
