@@ -11,6 +11,8 @@ use std::collections::BTreeSet;
 pub use xauxat_domain::invitation::{KnownRouter, Router};
 use zeroize::Zeroizing;
 
+#[cfg(feature = "direct")]
+pub(crate) use description::check_directory;
 pub use description::{Chunk, Description, Plan, Redirect, Replica};
 pub use wire::Packet;
 pub(crate) use wire::is_attachment;

@@ -3,6 +3,8 @@
 mod attachments;
 mod changes;
 pub use attachments::Attachment;
+#[cfg(feature = "direct")]
+pub(crate) use attachments::LocalFile;
 mod clear;
 #[cfg(feature = "direct")]
 pub(crate) use clear::ContactSelection;

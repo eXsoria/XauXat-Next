@@ -58,6 +58,8 @@ pub unsafe extern "C" fn xau_v3_new(
             scope,
             local_owner: directory.local_owner,
             ops: directory.ops,
+            xftp: directory.xftp,
+            cache_dirty: AtomicBool::new(true),
             gate: Default::default(),
             io: Mutex::default(),
             send: Mutex::new(()),
@@ -247,7 +249,7 @@ struct Timed {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct OpenTimed {
+struct ReadTarget {
     id: String,
     direction: Direction,
 }
@@ -323,9 +325,11 @@ enum Operation {
     #[serde(rename = "local_alias")]
     LocalAlias(AliasRequest),
     Enqueue(Enqueue),
+    Attach(attachment::Attach),
+    Attachment(ReadTarget),
     Timed(Timed),
     #[serde(rename = "open_timed")]
-    OpenTimed(OpenTimed),
+    OpenTimed(ReadTarget),
     Reply(Reply),
     Forward(Forward),
     Edit(Edit),
@@ -373,7 +377,23 @@ pub unsafe extern "C" fn xau_v3_call(
 ) -> i64 {
     guard(|| {
         let c = client(handle)?;
-        let bytes = unsafe { read(input, input_len, 131072)? };
+        let bytes = unsafe { read(input, input_len, attachment::REQUEST_LIMIT)? };
+        // Keep the smaller limit for all existing operations, including
+        // the group catalogue. Inspect the tag without retaining the file.
+        if bytes.len() > 131_072 {
+            #[derive(Deserialize)]
+            struct Tag<'a> {
+                op: &'a str,
+            }
+            if c.group_root
+                || serde_json::from_slice::<Tag<'_>>(bytes)
+                    .map_err(|_| INVALID)?
+                    .op
+                    != "attach"
+            {
+                return Err(INVALID);
+            }
+        }
         c.live()?;
         let view = |bytes: Secret| {
             c.live()?;
@@ -432,6 +452,7 @@ pub unsafe extern "C" fn xau_v3_call(
             Operation::Enqueue(Enqueue { text }) => {
                 c.db(|t| t.enqueue(&text).map(|_| ()).map_err(store))?
             }
+            Operation::Attach(request) => c.attach(request)?,
             Operation::Timed(Timed { text, ttl }) => {
                 if ttl.starts_with('0') || !ttl.bytes().all(|b| b.is_ascii_digit()) {
                     return Err(INVALID);
@@ -490,7 +511,11 @@ pub unsafe extern "C" fn xau_v3_call(
             } => {
                 let id = target_id(id)?;
                 let outgoing = matches!(direction, Direction::Sent);
-                c.db(|t| t.erase(id, outgoing, &expected).map_err(store))?;
+                c.db(|t| {
+                    t.erase(id, outgoing, &expected).map_err(store)?;
+                    c.cache_dirty.store(true, Ordering::Release);
+                    Ok(())
+                })?;
             }
             Operation::Retract { id, expected } => {
                 let id = target_id(id)?;
@@ -504,13 +529,16 @@ pub unsafe extern "C" fn xau_v3_call(
             read @ (Operation::Snapshot
             | Operation::SnapshotSized
             | Operation::SecurityCode(_)
+            | Operation::Attachment(_)
             | Operation::Reveal { .. }
             | Operation::OpenTimed(_)) => {
                 let sized = matches!(read, Operation::SnapshotSized);
                 let fits = |n| {
                     !output.is_null() && capacity >= n && output.addr().checked_add(n).is_some()
                 };
-                let bytes = if let Operation::OpenTimed(OpenTimed { id, direction }) = read {
+                let bytes = if let Operation::Attachment(ReadTarget { id, direction }) = read {
+                    c.attachment(matches!(direction, Direction::Sent), target_id(id)?, fits)?
+                } else if let Operation::OpenTimed(ReadTarget { id, direction }) = read {
                     #[derive(serde::Serialize)]
                     struct View<'a> {
                         text: &'a str,

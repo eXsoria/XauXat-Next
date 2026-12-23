@@ -31,6 +31,7 @@ use xauxat_transport::{
 };
 use zeroize::Zeroizing;
 mod abi;
+mod attachment;
 mod groups;
 const INVALID: i64 = -1;
 const CLOSED: i64 = -2;
@@ -69,6 +70,8 @@ struct Directory {
     routers: Vec<Entry>,
     #[serde(default)]
     group_root: bool,
+    #[serde(default)]
+    xftp: Vec<attachment::FileEntry>,
     #[serde(default, deserialize_with = "read_owner")]
     local_owner: Option<[u8; 16]>,
 }
@@ -90,6 +93,7 @@ fn read_owner<'de, D: serde::Deserializer<'de>>(
 struct Configuration {
     ops: Vec<Operator>,
     group_root: bool,
+    xftp: attachment::Operators,
     local_owner: Option<[u8; 16]>,
 }
 #[derive(Deserialize)]
@@ -146,6 +150,7 @@ fn operators(config: &[u8]) -> Result<Configuration> {
     Ok(Configuration {
         ops: list,
         group_root: d.group_root,
+        xftp: attachment::Operators::new(d.xftp)?,
         local_owner: d.local_owner,
     })
 }
@@ -368,9 +373,11 @@ struct Client {
     scope: [u8; 48],
     local_owner: Option<[u8; 16]>,
     ops: Vec<Operator>,
+    xftp: attachment::Operators,
     gate: Arc<Mutex<TorGate>>,
     closed: AtomicBool,
     io: Mutex<HistoryTokens>,
+    cache_dirty: AtomicBool,
     send: Mutex<()>,
     polling: Mutex<()>,
     inbox: Mutex<Subscription>,
@@ -460,12 +467,19 @@ impl Client {
             return Err(ABSENT);
         }
         let mut t = Thread::reopen(&self.folder, self.scope(), self.cipher()).map_err(store)?;
-        f(&mut t, &mut slot)
+        let result = f(&mut t, &mut slot);
+        // A failed/uncertain commit must never cause cleanup of bytes that
+        // might have been published. Reopening resolves that case.
+        if result.is_ok() && self.cache_dirty.swap(false, Ordering::AcqRel) {
+            self.sweep_files(&t);
+        }
+        result
     }
     fn change_history(&self, action: HistoryAction, expected: &str) -> Result<()> {
         let token = confirmation_token(expected)?;
         self.with_selection(|t, slot| {
             self.live()?;
+            self.cache_dirty.store(true, Ordering::Release);
             match action {
                 HistoryAction::Clear => {
                     let selected = Confirmation::consume(&mut slot.clear, token)?;
@@ -744,6 +758,7 @@ impl Client {
             };
             if matches!(result, Ok(()) | Err(Failure::Indeterminate)) {
                 *tokens = HistoryTokens::default();
+                self.cache_dirty.store(true, Ordering::Release);
                 slot.cancelled = true;
                 slot.cached = None;
             }
@@ -823,6 +838,7 @@ impl Client {
                         Some(&self.known()),
                     )
                     .map_err(store)?;
+                    self.cache_dirty.store(true, Ordering::Release);
                     Ok(())
                 }
                 // This notification belongs to the broker, not the agent
@@ -1022,6 +1038,8 @@ fn legacy_short_alias_requires_the_reviewed_onion_pin_and_port() {
         scope: [2; 48],
         local_owner: None,
         ops: operators(config.as_bytes()).unwrap().ops,
+        xftp: attachment::Operators::new(vec![]).unwrap(),
+        cache_dirty: AtomicBool::new(true),
         gate: Default::default(),
         io: Mutex::default(),
         send: Mutex::new(()),

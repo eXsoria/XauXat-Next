@@ -1,0 +1,259 @@
+//! Direct files and photos. SMP carries only the authenticated offer and
+//! recipient description. File bytes move over the independent XFTP channel.
+mod cache;
+mod network;
+
+use super::{
+    ABSENT, Client, Deserialize, Failure, HistoryCipher, INVALID, KnownRouter, NETWORK, Operator,
+    Ordering, REJECTED, REOPEN, Result, Router, STANDARD, STORAGE, Secret, Thread, Zeroizing,
+    store,
+};
+use crate::{
+    chat::{
+        ContactPhoto,
+        xftp::{Chunk, Description, Offer, Plan, Replica},
+    },
+    contact::durable::LocalFile,
+    delivery::MessageId,
+};
+use base64::Engine;
+use network::ViaTor;
+pub(super) use network::{FileEntry, Operators, Transfer};
+use xauxat_transport::xftp::{
+    Credential, Recipient, Spec,
+    file::{self, Encrypted},
+};
+use zeroize::Zeroize;
+
+const ENCODED_LIMIT: usize = file::LIMIT.div_ceil(3) * 4;
+pub(super) const REQUEST_LIMIT: usize = 131_072 + ENCODED_LIMIT;
+
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Kind {
+    File,
+    Image,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Attach {
+    name: String,
+    kind: Kind,
+    caption: String,
+    data: String,
+    preview: Option<String>,
+}
+
+impl Drop for Attach {
+    fn drop(&mut self) {
+        self.name.zeroize();
+        self.caption.zeroize();
+        self.data.zeroize();
+        self.preview.zeroize();
+    }
+}
+
+impl Attach {
+    fn prepare(self) -> Result<(Offer, Secret)> {
+        if self.data.len() > ENCODED_LIMIT
+            || self.name.len() > 255
+            || self.caption.len() > crate::chat::MAX_BODY
+        {
+            return Err(INVALID);
+        }
+        let bytes = Zeroizing::new(STANDARD.decode(&self.data).map_err(|_| INVALID)?);
+        if !(1..=file::LIMIT).contains(&bytes.len()) {
+            return Err(INVALID);
+        }
+        let size = bytes.len() as u64;
+        let offer = match (&self.kind, self.preview.as_deref()) {
+            (Kind::File, None) => Offer::compose(&self.name, size, &self.caption),
+            (Kind::Image, Some(preview)) => {
+                let image = ContactPhoto::parse(preview).ok_or(INVALID)?;
+                if image.parts().1.len() > 6 * 1024
+                    || !(bytes.starts_with(b"\xff\xd8\xff")
+                        || bytes.starts_with(b"\x89PNG\r\n\x1a\n"))
+                {
+                    return Err(INVALID);
+                }
+                Offer::image(&self.name, size, &self.caption, preview)
+            }
+            _ => return Err(INVALID),
+        }
+        .map_err(|_| INVALID)?;
+        Ok((offer, bytes))
+    }
+}
+
+impl Client {
+    pub(super) fn attach(&self, request: Attach) -> Result<()> {
+        self.upload(request, &mut ViaTor::new(self))
+    }
+
+    pub(super) fn upload(&self, request: Attach, net: &mut impl Transfer) -> Result<()> {
+        let (offer, bytes) = request.prepare()?;
+        let op = self.xftp.choose()?;
+        // Serialize against disconnect/revoke, not against incoming chat.
+        let _send = self.send.lock().map_err(|_| REOPEN)?;
+        self.db(|t| t.check_upload().map_err(store))?;
+        let encrypted = Encrypted::seal(&offer.name, &bytes).map_err(|_| INVALID)?;
+        let mut reserved = Vec::new();
+        let result = (|| {
+            let mut chunks = Vec::new();
+            for (spec, data) in encrypted.chunks() {
+                let slot = net.reserve(op, spec)?;
+                reserved.push(slot);
+                let slot = reserved.last().ok_or(REJECTED)?;
+                net.put(&op.r, slot, data)?;
+                let recipient = &slot.recipient;
+                chunks.push(Chunk {
+                    size: spec.size,
+                    digest: spec.digest,
+                    replicas: vec![Replica {
+                        destination: Router {
+                            onion: op.r.onion.clone(),
+                            fingerprint: op.r.fingerprint,
+                            port: op.r.port,
+                        },
+                        id: recipient.id(),
+                        key_der: recipient.key_der().map_err(|_| REJECTED)?,
+                    }],
+                });
+            }
+            let description = Description {
+                key: encrypted.key,
+                nonce: encrypted.nonce,
+                digest: encrypted.digest,
+                chunks,
+                redirect: None,
+            };
+            self.db(|t| {
+                t.enqueue_attachment(&offer, &description, &self.xftp.known(), |key| {
+                    self.save_file(true, offer.id, key, &bytes)
+                })
+                .map(|_| ())
+                .map_err(store)
+            })
+        })();
+        // An uncertain checkpoint may already have published the offer. Never
+        // invalidate its replicas until reopening has resolved the outcome.
+        if result.is_err() && result != Err(REOPEN) {
+            for slot in reserved {
+                let _ = net.delete(&op.r, &slot.sender);
+            }
+        }
+        result
+    }
+
+    pub(super) fn attachment(
+        &self,
+        sent: bool,
+        id: MessageId,
+        fits: impl Fn(usize) -> bool,
+    ) -> Result<Secret> {
+        self.download(sent, id, fits, &mut ViaTor::new(self))
+    }
+
+    pub(super) fn download(
+        &self,
+        sent: bool,
+        id: MessageId,
+        fits: impl Fn(usize) -> bool,
+        net: &mut impl Transfer,
+    ) -> Result<Secret> {
+        let _send = self.send.lock().map_err(|_| REOPEN)?;
+        let (file, cached) = self.db(|t| {
+            let file = t.local_file(sent, id).map_err(store)?;
+            if !fits(file.size) {
+                return Err(INVALID);
+            }
+            let cached = self.cached(sent, id, &file)?;
+            Ok((file, cached))
+        })?;
+        if let Some(data) = cached {
+            return Ok(data);
+        }
+        // Never consume the intended recipient's capabilities for our copy.
+        if sent {
+            return Err(ABSENT);
+        }
+        let plan = self.db(|t| {
+            t.attachment_plan(id, &file, &self.xftp.known())
+                .map_err(store)
+        })?;
+        let (data, fetched) = fetch(net, &file, &plan)?;
+        self.db(|t| {
+            // Erase, cancellation or history clearing may have happened while
+            // receiving. The same active record must still own the cache key.
+            t.attachment_plan(id, &file, &self.xftp.known())
+                .map_err(store)?;
+            self.save_file(false, id, &file.key, &data).map_err(store)
+        })?;
+        // FACK may delete the remote copy. A durable local copy comes first.
+        for (r, key) in fetched {
+            let _ = net.ack(r, &key);
+        }
+        self.db(|t| {
+            let current = t.local_file(false, id).map_err(store)?;
+            if current.key != file.key {
+                return Err(REJECTED);
+            }
+            Ok(data)
+        })
+    }
+}
+
+type Fetched<'a> = Vec<(&'a Router, Credential<Recipient>)>;
+
+fn fetch<'a>(
+    net: &mut impl Transfer,
+    file: &LocalFile,
+    plan: &'a Plan,
+) -> Result<(Secret, Fetched<'a>)> {
+    let description = plan.description();
+    if description.redirect.is_some() || plan.encrypted_size() > file::MAX_ENCRYPTED as u64 {
+        return Err(REJECTED);
+    }
+    let mut encrypted = Zeroizing::new(Vec::with_capacity(plan.encrypted_size() as usize));
+    let mut fetched = Vec::new();
+    for chunk in &description.chunks {
+        let spec = Spec {
+            size: chunk.size,
+            digest: chunk.digest,
+        };
+        let mut last_error = REJECTED;
+        let mut received = false;
+        for replica in &chunk.replicas {
+            let r = &replica.destination;
+            let Ok(key) = Credential::restore(r.fingerprint, replica.id, &replica.key_der) else {
+                continue;
+            };
+            match net.get(r, &key, spec) {
+                Ok(data) => {
+                    if data.len() != chunk.size as usize {
+                        return Err(REJECTED);
+                    }
+                    encrypted.extend_from_slice(&data);
+                    fetched.push((r, key));
+                    received = true;
+                    break;
+                }
+                Err(error) => last_error = error,
+            }
+        }
+        if !received {
+            return Err(last_error);
+        }
+    }
+    let data = file::open(
+        &file.name,
+        file.size,
+        &description.digest,
+        &description.key,
+        &description.nonce,
+        encrypted,
+    )
+    .map_err(|_| REJECTED)?;
+    Ok((data, fetched))
+}
