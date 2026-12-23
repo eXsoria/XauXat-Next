@@ -6,9 +6,10 @@ final class VoiceEffectTests: XCTestCase {
     func testPlusAndUnsupportedSelectionsNeverFallBackToOriginal() {
         let effects = XauVoiceEffect.filters(plus: true)
         XCTAssertEqual(effects.compactMap(\.pitch), [-420, 320, -700, 610])
-        XCTAssertEqual(XauVoiceEffect.filters(plus: false), [.veil])
+        XCTAssertEqual(XauVoiceEffect.filters(plus: false), [.veil, .stealth])
+        XCTAssertTrue(effects.contains(.stealth))
         for (preset, background, plus) in [
-            ("stealth", "off", true), ("hollow", "off", false), ("veil", "unknown", false),
+            ("hollow", "off", false), ("veil", "unknown", false),
             ("unknown", "off", true), ("natural", "off", true)
         ] {
             XCTAssertEqual(XauVoiceEffect.selection(enabled: true, preset: preset, background: background,
@@ -18,6 +19,21 @@ final class VoiceEffectTests: XCTestCase {
         XCTAssertEqual(XauVoiceEffect.selection(enabled: true, preset: "veil", background: "off", plus: false), .veil)
         XCTAssertEqual(XauVoiceEffect.limit(-0.2), -0.317, accuracy: 0.001)
         XCTAssertLessThan(XauVoiceEffect.limit(1), 0.9)
+    }
+
+    func testStealthHasNoPitchFallbackAndNeverExposesUnrenderedAudio() {
+        let selection = XauVoiceEffect.selection(enabled: true, preset: "stealth", background: "rain", plus: false)
+        XCTAssertTrue(selection.usesModel && selection.requiresRendering)
+        XCTAssertNil(selection.pitch)
+        XCTAssertEqual(selection.ambience, .rain)
+        let source = XauPickedAttachment(name: "voice.m4a", kind: "voice", data: Data([1]), preview: nil, duration: 7)
+        var draft = XauVoiceDraft(source: source, effect: selection)
+        let revision = draft.revision
+        XCTAssertFalse(draft.apply(source.data, revision: revision))
+        XCTAssertNil(draft.playable)
+        XCTAssertEqual(draft.source.data, source.data)
+        XCTAssertTrue(draft.apply(Data([2]), revision: revision))
+        XCTAssertEqual(draft.playable?.data, Data([2]))
     }
 
     func testChangingAmbienceInvalidatesTheEntirePreview() {

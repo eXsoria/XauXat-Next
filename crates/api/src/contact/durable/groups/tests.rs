@@ -10,6 +10,47 @@ use base64::{Engine, engine::general_purpose::URL_SAFE};
 use serde_json::{Value, json};
 use zeroize::Zeroizing;
 
+impl Thread {
+    /// Simulate the original app as an authenticated V7 direct peer. Its
+    /// direct chat still uses the normal hybrid offer, independently of
+    /// the kind of group invitation delivered inside the message.
+    pub(crate) fn receive_370_fixture(
+        root: &std::path::Path,
+        scope: Scope,
+        cipher: crate::history::HistoryCipher,
+        offer: &xauxat_domain::invitation::Queue,
+        reply: &xauxat_domain::invitation::Queue,
+        known: &[KnownRouter<'_>],
+        event: &[u8],
+    ) -> Self {
+        use crate::contact::{Wire, durable::JoinRequest};
+        let (mut invite, link) = Invite::create_wire(offer, known, Wire::V7).unwrap();
+        let mut thread = Self::join(
+            root,
+            scope,
+            cipher,
+            JoinRequest {
+                link: &link,
+                reply,
+                known,
+                name: "Bia",
+            },
+            b"local",
+        )
+        .unwrap();
+        let packet = thread.pending_confirmation().unwrap().unwrap();
+        thread.confirmation_accepted(&packet).unwrap();
+        let mut accepted = invite.receive_wire(&packet, known, Wire::V7).unwrap();
+        let (mut peer, response) = accepted.confirm("Andre").unwrap();
+        thread
+            .receive_confirmation(&response, known, b"ready")
+            .unwrap();
+        let packet = seal(&mut peer, event);
+        assert!(thread.receive_with_routers(&packet, known).unwrap());
+        thread
+    }
+}
+
 fn known() -> [KnownRouter<'static>; 1] {
     [KnownRouter {
         host: "lab.invalid",

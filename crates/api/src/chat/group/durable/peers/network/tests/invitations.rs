@@ -4,6 +4,7 @@
 use super::*;
 use admission::{IncomingInvitation, Ticket};
 use serde_json::{Value, json};
+mod classic;
 mod direct;
 mod expiry;
 mod files;

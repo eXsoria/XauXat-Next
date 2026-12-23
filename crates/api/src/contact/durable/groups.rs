@@ -106,6 +106,11 @@ impl StateData {
         let Ok(d) = admission::describe(scope, &body, known) else {
             return Ok(());
         };
+        // The 370 group transport is offered by the authenticated v7
+        // contact, never by altering a Next v8 invitation.
+        if d.classic && self.peer.wire != crate::contact::Wire::V7 {
+            return Ok(());
+        }
         let queue = d.ticket.parts().0;
         if let Some(id) = d.message
             && (self.groups.claimed(id)

@@ -18,9 +18,9 @@ pub struct GroupInvitation {
 }
 
 struct Preview {
+    classic: bool,
     expires_at: Option<u64>,
     vault: bool,
-    #[cfg(feature = "direct")]
     group_size: Option<u32>,
     group: Profile,
     host: MemberId,
@@ -30,6 +30,20 @@ struct Preview {
 }
 
 impl GroupInvitation {
+    pub fn classic(&self) -> bool {
+        self.preview.as_ref().is_some_and(|p| p.classic)
+    }
+
+    fn supports_classic(&self) -> bool {
+        self.preview.as_ref().is_some_and(|p| {
+            p.classic
+                && !p.vault
+                && p.group_size == Some(1)
+                && p.host_role == Role::Owner
+                && matches!(p.role, Role::Member | Role::Observer)
+        })
+    }
+
     pub fn expires_at(&self) -> Option<u64> {
         self.preview.as_ref().and_then(|p| p.expires_at)
     }
@@ -40,6 +54,9 @@ impl GroupInvitation {
 
     #[cfg(feature = "direct")]
     pub(crate) fn supports_named_join(&self, named: bool) -> bool {
+        if self.classic() {
+            return named && self.supports_classic();
+        }
         self.preview.as_ref().is_some_and(|p| match p.group_size {
             None | Some(1) => true,
             Some(n) => named && (2..xauxat_domain::group::MAX_MESH_MEMBERS).contains(&(n as usize)),
@@ -69,10 +86,15 @@ impl GroupInvitation {
     }
     /// Reconstruct the exact authorized choice after reopening the contact.
     pub fn consent(&self) -> Option<GroupConsent> {
-        if !self.approved {
+        self.consent_for_mode(false)
+    }
+
+    pub(crate) fn consent_for_mode(&self, classic: bool) -> Option<GroupConsent> {
+        if !self.approved || self.classic() != classic || (classic && !self.supports_classic()) {
             return None;
         }
         Some(GroupConsent {
+            classic,
             selection: self.selection,
             ticket: self.preview.as_ref()?.ticket,
             vault: self.preview.as_ref()?.vault,
@@ -84,6 +106,7 @@ impl GroupInvitation {
 /// the ticket in the private group catalogue with the original direct scope
 /// before provisioning a managed member queue.
 pub struct GroupConsent {
+    classic: bool,
     selection: [u8; 32],
     ticket: Ticket,
     vault: bool,
@@ -114,9 +137,9 @@ impl Inbox {
             return None;
         }
         Some(Preview {
+            classic: d.classic,
             expires_at: d.expires_at,
             vault: d.rules.shared_vault,
-            #[cfg(feature = "direct")]
             group_size: d.group_size,
             group: d.profile,
             host: d.host,
@@ -208,6 +231,18 @@ impl Thread {
         invitation: &GroupInvitation,
         known: &[KnownRouter<'_>],
     ) -> Result<GroupConsent> {
+        self.approve_group_mode(invitation, known, false)
+    }
+
+    pub(crate) fn approve_group_mode(
+        &mut self,
+        invitation: &GroupInvitation,
+        known: &[KnownRouter<'_>],
+        classic: bool,
+    ) -> Result<GroupConsent> {
+        if invitation.classic() != classic || (classic && !invitation.supports_classic()) {
+            return Err(Failure::Rejected);
+        }
         let scope = self.identity();
         let selection = invitation.selection;
         self.transaction(true, |stored, _| {
@@ -216,7 +251,7 @@ impl Thread {
                 .groups
                 .selected(&scope, selection, false)?;
             let preview = item.preview(&scope, known).ok_or(Failure::Rejected)?;
-            if admission::expired(preview.expires_at) {
+            if preview.classic != classic || admission::expired(preview.expires_at) {
                 return Err(Failure::Stale);
             }
             let (ticket, vault) = (preview.ticket, preview.vault);
@@ -225,6 +260,7 @@ impl Thread {
             }
             item.waiting.as_mut().ok_or(Failure::Stale)?.approved = true;
             Ok(GroupConsent {
+                classic,
                 selection,
                 ticket,
                 vault,
@@ -232,7 +268,7 @@ impl Thread {
         })
     }
 
-    /// Save the initial hybrid x.grp.acpt before returning the new thread.
+    /// Save the initial x.grp.acpt before returning the new thread.
     /// On any uncertain write, reopen and try recover_group_join first. The
     /// same queue must never be repurposed for another invitation.
     pub fn start_group_join(
@@ -264,6 +300,8 @@ impl Thread {
             let waiting = item.waiting.as_ref().ok_or(Failure::Stale)?;
             let d = admission::describe(&scope, &waiting.body, known).map_err(failure)?;
             if d.ticket != consent.ticket
+                || d.classic != consent.classic
+                || (d.classic && name.is_none())
                 || d.rules.shared_vault != consent.vault
                 || d.ticket.parts().0 != item.queue
                 || d.message != item.event

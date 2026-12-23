@@ -399,6 +399,7 @@ impl Thread {
             let mut replies = replies::Index::new(&s.session.roster);
             let reactions = reactions::Index::new(&s.outbox, &s.session.roster, &s.reactions);
             let forwards = forward::Index::new(&s.outbox, &s.session.roster);
+            let classic = s.peers.classic();
             for (position, item) in s.rows.into_iter().enumerate() {
                 if item.deletion == Some(Deletion::Erased) {
                     continue;
@@ -414,9 +415,10 @@ impl Thread {
                 let (quote, can_reply) = replies.context(position, &item, text, &rows);
                 let mut row = item.project(text, false);
                 row.quote = quote;
-                row.can_reply = can_reply;
+                row.can_reply = can_reply && !classic;
                 reactions.project(position, &mut row);
-                row.can_forward = forwards.allowed(&row);
+                row.can_react &= !classic;
+                row.can_forward = !classic && forwards.allowed(&row);
                 rows.push(row);
             }
             Ok(rows)
