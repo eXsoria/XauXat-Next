@@ -150,7 +150,6 @@ impl State {
         self.deferred.retain_mut(|a| {
             if a.decision == Decision::ManualBeforeOriginal
                 && a.target() == Some(key)
-                && a.author != key.0
                 && matches!(a.request, Request::Delete(_, Some(_)))
             {
                 if roster.check_delete(a.author, key.0).is_err() {
@@ -249,7 +248,7 @@ impl State {
                     if !age.is_some_and(|delta| delta < DELETE_WINDOW_MS) {
                         return Ok(Effect::Ignored);
                     }
-                } else if action.decision != Decision::Manual && action.author != key.0 {
+                } else if action.decision != Decision::Manual {
                     // The moderator had to qualify at receipt. Recheck when
                     // the referenced post arrives, as in applyModeration.
                     let roster = self.session.roster();

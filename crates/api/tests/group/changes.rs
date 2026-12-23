@@ -306,6 +306,45 @@ fn early_manual_moderation_cannot_upgrade_marking_after_the_original_arrived() {
 }
 
 #[test]
+fn early_explicit_moderation_of_own_text_uses_the_policy_at_arrival() {
+    for manual in [true, false] {
+        let dir = Directory::new();
+        let mut group = dir.member();
+        receive(&mut group, peer(1), &full(1), 1);
+        let request = delete(2, 3, Some(3));
+        if manual {
+            group.receive_authenticated(peer(3), &request, &[]).unwrap();
+        } else {
+            effect(
+                &mut group,
+                peer(3),
+                &request,
+                30,
+                Effect::WaitingForOriginal,
+            );
+        }
+        let action = group.deferred().unwrap().remove(0);
+        receive(&mut group, peer(1), &profile(4, json!({})), 60);
+        receive(&mut group, peer(3), &post(3, "conservar"), 20);
+        drop(group);
+        let mut group = dir.open(2);
+        receive(&mut group, peer(1), &full(5), 70);
+        if manual {
+            assert_eq!(
+                group.apply_deferred(action.author, action.event),
+                Ok(Effect::Applied)
+            );
+        }
+        let row = group.history().unwrap().remove(0);
+        assert!(matches!(row.deletion, Some(Deletion::Marked { .. })));
+        assert_eq!(
+            group.reveal_marked(member(3), row.id).unwrap().text,
+            "conservar"
+        );
+    }
+}
+
+#[test]
 fn a_member_removal_preserves_its_original_full_delete_decision_and_other_authors() {
     for erase in [true, false] {
         let dir = Directory::new();
