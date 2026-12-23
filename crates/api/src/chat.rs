@@ -12,6 +12,7 @@ pub mod group;
 pub(crate) mod profile;
 pub(crate) mod reaction;
 mod reply;
+pub mod xftp;
 pub use profile::ContactPhoto;
 pub use reaction::Reaction;
 pub(crate) use reply::{QuotedText, reply_body};
