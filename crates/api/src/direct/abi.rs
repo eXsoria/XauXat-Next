@@ -511,6 +511,8 @@ enum Operation {
     PublishName(PublishName),
     #[serde(rename = "contact_preferences")]
     ContactPreferences(crate::contact::durable::PreferenceUpdate),
+    #[serde(rename = "delivery_receipts")]
+    DeliveryReceipts(crate::contact::durable::ReceiptUpdate),
     #[serde(rename = "call_invite")]
     CallInvite(LocalQueue),
     #[serde(rename = "call_offer")]
@@ -697,6 +699,9 @@ pub unsafe extern "C" fn xau_v3_call(
             }
             Operation::ContactPreferences(request) => {
                 c.db(|t| t.update_preferences(&request).map_err(store))?
+            }
+            Operation::DeliveryReceipts(request) => {
+                c.db(|t| t.set_receipts(request).map_err(store))?
             }
             Operation::CallInvite(_) => c.db(|t| t.invite_call().map_err(store))?,
             Operation::CallState(CallTarget { id }) => {
