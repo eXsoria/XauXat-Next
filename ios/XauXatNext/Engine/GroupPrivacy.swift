@@ -250,7 +250,7 @@ final class XauGroupChallenge: XauLockAuthority, Identifiable {
     var lockUnavailable: Bool { !current(request) }
     func staysOpen(after previous: ConversationLock.Request) -> Bool { previous.id != request.id }
 
-    var linkedArchivePIN: Bool { original.archiveStamp?.method == .appPIN }
+    var linkedArchivePIN: Bool { request.scope.archive && original.archiveStamp?.method == .appPIN }
 
     var protectionAction: XauProtectionAction {
         switch purpose {
