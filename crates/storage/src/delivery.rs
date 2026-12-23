@@ -392,6 +392,28 @@ impl<C: Checkpoint> Ledger<C> {
         self.replace_text(Slot::Outgoing(index), text)
     }
 
+    /// Update the local projection of a live message while its first, already
+    /// sealed frame is awaiting confirmation. The caller must commit the
+    /// immutable frame and its follow-up in the same checkpoint. Keep the
+    /// original receipt, attempt number and dispatch state untouched.
+    pub fn finish_live_text(&mut self, attempt: &Attempt, text: &str) -> Result<bool, Error> {
+        validate_text(text)?;
+        if !Arc::ptr_eq(&self.owner, &attempt.owner) {
+            return Err(Error::StaleAttempt);
+        }
+        let index = self
+            .current()?
+            .outgoing
+            .iter()
+            .position(|row| {
+                row.id == attempt.id
+                    && row.number == attempt.number
+                    && row.state == State::Uncertain
+            })
+            .ok_or(Error::StaleAttempt)?;
+        self.replace_text(Slot::Outgoing(index), text)
+    }
+
     fn replace_text(&mut self, slot: Slot, text: &str) -> Result<bool, Error> {
         let snapshot = self.current()?;
         let Some(row) = snapshot.history.iter().position(|body| body.slot == slot) else {

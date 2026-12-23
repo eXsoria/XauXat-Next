@@ -1038,6 +1038,15 @@ impl Client {
                     if r.forwarded {
                         row["forwarded"] = true.into();
                     }
+                    if r.live {
+                        row["live"] = true.into();
+                    }
+                    if r.live_finishing {
+                        row["live_finishing"] = true.into();
+                    }
+                    if r.live_cancelling {
+                        row["live_cancelling"] = true.into();
+                    }
                     rows.push(row);
                 }
             }

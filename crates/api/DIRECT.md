@@ -42,6 +42,10 @@ O pedido `ntf_notice` recebe os textos `nonce` e `message` de `notificationData`
 | delete_contact | expected | Apaga localmente o contacto ativo ou bloqueado e as mensagens sem avisar a outra pessoa |
 | forget_contact | | Após decisão explícita de desistir da remoção remota, descarta a credencial pendente de um contacto já apagado |
 | enqueue | text | Guarda o texto localmente no estado ativo |
+| live_start | text | Inicia uma mensagem em direto após ativação explícita |
+| live_update | id, expected, text | Atualiza a mesma linha durante a escrita |
+| live_finish | id, expected, text | Termina a escrita nessa linha, mesmo sem mudança de texto |
+| live_cancel | id, expected | Marca a linha já criada e prepara o pedido de marcação para o contacto |
 | transfer_begin | transfer | Reserva um UUID novo para a operação de ficheiro |
 | transfer_progress | transfer | Devolve a fase e os contadores de blocos |
 | transfer_cancel | transfer | Pede cancelamento antes da gravação final |
@@ -115,6 +119,21 @@ Após substituir uma rota Tor, o primeiro `poll` descarta a subscrição revogad
 Executar uma tarefa de receção e outra de envio. Escoar após join, confirm, enqueue, receção ou retoma. Respeitar o recuo após erros. O OK do destino não implica entrega. A aplicação não liga diretamente ao servidor de destino se o relay falhar. O limite do protótipo é uma conversa por handle e receção em primeiro plano.
 
 Se houver desconexão ou recusa durante a abertura da rota, o motor pode tentar o intermediário seguinte com a credencial desse servidor. A revogação ou substituição da rota Tor cancela a seleção. A passagem a outro intermediário termina antes de SKEY e SEND. Não há repetição automática desses comandos durante a seleção.
+
+## Escrever em direto
+
+Na [370](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/apps/ios/Shared/Views/Chat/ComposeMessage/ComposeView.swift#L2057-L2111), quem escreve ativa este modo de forma explícita. Antes do primeiro texto a enviar, a aplicação mantém apenas uma indicação local. Cancelar nessa altura dispensa qualquer pedido ao motor. Manter o rascunho normal separado. O modo em direto está disponível entre contactos ativos, para texto simples. Exclui notas, anexos, respostas, reencaminhamentos, mensagens com prazo e conteúdo protegido por código.
+
+1. Enviar `{"op":"live_start","text":"Bom"}` só após o aviso e a ativação. O motor só permite uma linha própria em direto por conversa. O resultado zero dos quatro comandos indica gravação local. Ler `snapshot` após gravar e chamar `flush` para escoar a fila, como no envio normal.
+2. Na linha enviada com `live` verdadeiro, guardar `id` em Base64 e o texto exato atual como `expected`. Por exemplo, `{"op":"live_update","id":"I","expected":"Bom","text":"Bom dia"}`. O novo texto passa a ser visível e a valer como `expected` logo após a gravação. Enquanto o original aguarda confirmação ou `edit_pending` está ativo, manter o texto mais recente no compositor e evitar novas atualizações intermédias.
+3. Enviar `{"op":"live_finish","id":"I","expected":"Bom dia","text":"Bom dia!"}`. O motor envia [`x.msg.new` e `x.msg.update`](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/src/Simplex/Chat/Protocol.hs#L487) com `live:true` durante a escrita e [omite esse campo ao terminar](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/src/Simplex/Chat/Library/Commands.hs#L769-L781). Cada atualização usa o identificador original em `params.msgId`. A conclusão fica com `live_finishing` e `edit_pending` até à aceitação do último pacote. O texto fica na mesma linha, sem versões intermédias em `previous`. Uma edição normal posterior conserva o texto final.
+4. Para cancelar em vez de concluir, enviar `{"op":"live_cancel","id":"I","expected":"Bom dia"}` dentro das 24 horas da criação. A fila mantém a ordem dos pacotes já preparados e acrescenta `x.msg.del`. A linha mostra `marked_deleted`, `delete_pending` e `live_cancelling`. O contacto pode já ter visto o conteúdo e a marcação permite revelação explícita.
+
+Os campos `live`, `live_finishing` e `live_cancelling` são opcionais, mutuamente exclusivos e só aparecem com valor verdadeiro. O estado numérico acompanha o envio original. A conclusão ou o cancelamento pode ficar pendente antes do primeiro OK ou depois da aceitação ou entrega do original. A retoma escoa os pacotes guardados e permite recuperar a linha ativa da mesma conversa. Exigir nova ação explícita para continuar a transmitir texto escrito após a retoma.
+
+Uma atualização vazia durante a escrita na 370 pode ser temporária. O recetor aguarda o texto seguinte. Se o autor concluir com uma atualização vazia, o recetor retira o fragmento da conversa. Uma atualização vazia nunca apaga uma mensagem normal.
+
+O [teste local de duas sessões](src/contact/durable/live.rs) usa dados sintéticos e exercita as duas direções, a reabertura durante um envio, a repetição do pacote, a conclusão com e sem mudança de texto, a conclusão vazia e o cancelamento antes da confirmação. A prova de compatibilidade com um dispositivo na 370 continua pendente.
 
 ## Anexos diretos
 

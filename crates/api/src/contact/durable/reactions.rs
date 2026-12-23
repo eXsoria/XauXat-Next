@@ -234,6 +234,7 @@ impl<P: super::HistoryPeer> StateData<P> {
     pub(super) fn allows_reaction(&self, id: MessageId, state: Option<State>, text: &str) -> bool {
         P::ACTIVE
             && self.peer.profile().allow_reactions
+            && !self.is_live(state.is_some(), id)
             && !self.cleared.contains(id)
             && self.timers.get(state.is_some(), id).is_none()
             && matches!(
@@ -282,6 +283,7 @@ impl StateData {
         };
         if targets.next().is_none()
             && !self.marked(row.state.is_some(), row.id)
+            && !self.is_live(row.state.is_some(), row.id)
             && self.timers.get(row.state.is_some(), row.id).is_none()
             && !matches!(row.state, Some(State::Queued | State::Rejected))
             && !replies::protected(row.text)

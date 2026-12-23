@@ -294,6 +294,13 @@ struct Edit {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct LiveCancel {
+    id: String,
+    expected: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Timed {
     text: String,
     ttl: String,
@@ -444,6 +451,14 @@ enum Operation {
     #[serde(rename = "local_alias")]
     LocalAlias(AliasRequest),
     Enqueue(Enqueue),
+    #[serde(rename = "live_start")]
+    LiveStart(Enqueue),
+    #[serde(rename = "live_update")]
+    LiveUpdate(Edit),
+    #[serde(rename = "live_finish")]
+    LiveFinish(Edit),
+    #[serde(rename = "live_cancel")]
+    LiveCancel(LiveCancel),
     #[serde(rename = "transfer_begin")]
     TransferBegin(TransferControl),
     #[serde(rename = "transfer_progress")]
@@ -598,6 +613,21 @@ pub unsafe extern "C" fn xau_v3_call(
             })?,
             Operation::Enqueue(Enqueue { text }) => {
                 c.db(|t| t.enqueue(&text).map(|_| ()).map_err(store))?
+            }
+            Operation::LiveStart(Enqueue { text }) => {
+                c.db(|t| t.live_start(&text).map(|_| ()).map_err(store))?
+            }
+            Operation::LiveUpdate(Edit { id, expected, text }) => {
+                let id = target_id(id)?;
+                c.db(|t| t.live_update(id, &expected, &text, false).map_err(store))?
+            }
+            Operation::LiveFinish(Edit { id, expected, text }) => {
+                let id = target_id(id)?;
+                c.db(|t| t.live_update(id, &expected, &text, true).map_err(store))?
+            }
+            Operation::LiveCancel(LiveCancel { id, expected }) => {
+                let id = target_id(id)?;
+                c.db(|t| t.live_cancel(id, &expected).map_err(store))?
             }
             Operation::TransferBegin(request) => c.transfers.begin(request.transfer)?,
             Operation::TransferProgress(request) => {

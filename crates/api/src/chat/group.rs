@@ -227,18 +227,32 @@ impl Session {
         bytes: &[u8],
         directory: &[KnownRouter<'_>],
     ) -> Result<Received, Error> {
+        self.receive_with_quote(source, bytes, directory)
+            .map(|value| value.0)
+    }
+
+    fn receive_with_quote(
+        &mut self,
+        source: Source,
+        bytes: &[u8],
+        directory: &[KnownRouter<'_>],
+    ) -> Result<(Received, Option<wire::Quotation>), Error> {
         if matches!(source, Source::Local) {
             return Err(Denied::WrongAuthor.into());
         }
         let author = self.roster.author(source)?;
         let json = Body::Message.decode(bytes)?;
         let env = wire::envelope(&json)?;
+        let mut quote = None;
         let input = match env.event.as_str() {
             "x.info" | "x.grp.info" | "x.grp.prefs" | "x.grp.mem.new" => wire::identity(&env)?,
             "x.msg.new" | "x.msg.update" => match wire::text(&env, &json)? {
-                TextEvent::New(message) => Input::Post(message),
-                TextEvent::Edit { replacement, .. } => Input::Edit(replacement),
-                TextEvent::UnsupportedDuration(_) => return Err(Error::Unsupported),
+                (TextEvent::New(message), reference) => {
+                    quote = reference;
+                    Input::Post(message)
+                }
+                (TextEvent::Edit { replacement, .. }, _) => Input::Edit(replacement),
+                (TextEvent::UnsupportedDuration(_), _) => return Err(Error::Unsupported),
             },
             "x.msg.del" => {
                 let (id, member) = wire::deletion(&env)?;
@@ -271,7 +285,7 @@ impl Session {
         // Both valid delivery routes share the first permission decision.
         let key = (author, id);
         if self.seen.contains(&key) {
-            return Ok(Received::Repeated);
+            return Ok((Received::Repeated, None));
         }
         if self.seen.len() >= MAX_SEEN {
             return Err(Error::Full);
@@ -300,7 +314,7 @@ impl Session {
         {
             self.seen.insert(key);
         }
-        result.map_err(Error::Denied)
+        result.map(|value| (value, quote)).map_err(Error::Denied)
     }
 
     fn apply(

@@ -464,7 +464,7 @@ impl Outbox {
 impl Thread {
     /// Snapshot current members once. A later join never gains a queued post.
     pub fn enqueue_at(&mut self, text: &str, created_ms: u64) -> Result<MessageId> {
-        self.write(|s, _| Ok(s.submit(text, created_ms, None)?.post))
+        self.write(|s, _| Ok(s.submit(text, created_ms, None, None)?.post))
     }
 
     pub fn deliveries(&mut self, id: MessageId) -> Result<Vec<(MemberId, Delivery)>> {

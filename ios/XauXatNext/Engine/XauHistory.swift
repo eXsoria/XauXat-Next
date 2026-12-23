@@ -18,6 +18,8 @@ final class XauHistory: NSObject {
         let id: Data
         let text: String
         let state: State
+        var live = false
+        var liveFinishing = false
         var edited = false
         var editPending = false
         var editableUntil: Date?

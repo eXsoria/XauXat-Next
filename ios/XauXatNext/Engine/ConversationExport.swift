@@ -32,7 +32,8 @@ struct ConversationExport {
     }
 
     private static func value(in row: Row, part: Part) -> String? {
-        guard row.attachment == nil, row.timed == nil, !row.markedDeleted, !Row.protectedContent(row.text) else { return nil }
+        guard !row.live, row.attachment == nil, row.timed == nil, !row.markedDeleted,
+              !Row.protectedContent(row.text) else { return nil }
         let value: String
         switch part {
         case .text: value = row.text
