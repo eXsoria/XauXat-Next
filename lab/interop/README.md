@@ -2,7 +2,7 @@
 
 ## Clientes 7.0.2 e 7.1.10 com Next e retoma offline
 
-O [ensaio misto](../../.github/workflows/mixed.yml) testa convites curtos e completos de cada CLI SimpleX com a biblioteca Rust de Next e dois servidores SMP 7.1.0 com proxy obrigatório em ambos os sentidos. Cada combinação usa perfis novos num ambiente isolado. O [programa](mixed.py) corre apenas em loopback, com dados sintéticos e SOCKS limitado às rotas locais. Cobre parte de [#14](https://github.com/eXsoria/XauXat-Next/issues/14) e [#15](https://github.com/eXsoria/XauXat-Next/issues/15).
+O [ensaio misto](../../.github/workflows/mixed.yml) testa convites curtos e completos criados pelas duas CLI SimpleX e convites completos criados pelo Next. Usa a biblioteca Rust do Next e dois servidores SMP 7.1.0 com proxy obrigatório em ambos os sentidos. Cada combinação usa perfis novos num ambiente isolado. O [programa](mixed.py) corre apenas em loopback, com dados sintéticos e SOCKS limitado às rotas locais. Cobre parte de [#14](https://github.com/eXsoria/XauXat-Next/issues/14) e [#15](https://github.com/eXsoria/XauXat-Next/issues/15).
 
 1. Verificar a ligação, o texto nos dois sentidos e a resposta citada seguida de outro texto. A 7.1.10 permite testar diretamente os dois formatos. Na 7.0.2, o convite completo omite a chave híbrida. Nesse caso o ensaio exige que o Next recuse o convite, reabre o motor, confirma que nenhum contacto foi guardado e usa explicitamente a forma curta do mesmo convite para os passos seguintes. Esta escolha é feita pelo laboratório. A app nunca reduz os requisitos de cifragem para estabelecer a ligação.
 2. Fechar o handle do Next antes de enviar uma mensagem de mais de 5 000 bytes com acentos e emoji. Confirmar no histórico da referência que o servidor a aceitou. Reabrir o Next, receber sem enviar primeiro e verificar o texto exato após outra reabertura. Só depois transmitir o recibo e exigir o estado de entrega confirmado pela referência.
@@ -11,7 +11,21 @@ O [ensaio misto](../../.github/workflows/mixed.yml) testa convites curtos e comp
 4. No caso `short-avatar` com 7.0.2, usar uma imagem PNG sintética de 11 850 bytes em formato de URL de dados, dentro do limite da 0.0.1. Exigir que a referência confirme a ligação antes de o Next receber o perfil. Comparar a imagem recebida após reabertura. Testar também um texto superior a 13 380 bytes, a reabertura, o recibo e a mensagem seguinte. A versão 8 do protocolo de chat permite comprimir uma única mensagem ou perfil. A versão do agente continua a ser 7 nesta ligação.
 5. No caso `upgrade-avatar`, criar o contacto e trocar mensagens com o [motor da 373](https://github.com/eXsoria/XauXat-Next/commit/8c7b6db5de0f4d5f67e4e4cadc259d290917dcaa). Reabrir a mesma pasta com o motor atual, as mesmas chaves e o mesmo histórico. A 373 guardava apenas o nome. Alterar a preferência de reações na referência só para esse contacto e verificar que o perfil reenviado traz a fotografia original. Repor a preferência. Nos dois casos com imagem, substituir e remover a fotografia, reabrir após cada alteração e assegurar que as linhas e recibos continuam intactos. Ver [#153](https://github.com/eXsoria/XauXat-Next/issues/153).
 
-Para repetir um caso no ambiente Ubuntu do workflow, executar `bash lab/interop/next_smp.sh target/debug/libxauxat_api.so --mixed short 7.1.10`. Escolher `short` ou `full` e uma das duas versões fixadas, ou `short-avatar 7.0.2` para o teste com imagem. Para ensaiar a atualização, compilar o motor da 373 numa pasta separada com a funcionalidade `direct` e usar `--mixed upgrade-avatar 7.0.2 /caminho/373/libxauxat_api.so`. Omitir a versão no teste simples seleciona 7.0.2, a base do XauXat 0.0.1. Este teste não mede a leitura de QR em iPhone, a reativação do Tor incorporado, a receção em segundo plano ou as notificações. A perda artificial de ACK e a duplicação no servidor são ensaiadas à parte em [test_direct.py](../mobile/test_direct.py).
+Para repetir um caso no ambiente Ubuntu do workflow, executar `bash lab/interop/next_smp.sh target/debug/libxauxat_api.so --mixed short 7.1.10`. Escolher `short` ou `full` e uma das duas versões fixadas, ou `short-avatar 7.0.2` para o teste com imagem. Para ensaiar a atualização, compilar o motor da 373 numa pasta separada com a funcionalidade `direct` e usar `--mixed upgrade-avatar 7.0.2 /caminho/373/libxauxat_api.so`. Omitir a versão quando a CLI cria o convite seleciona 7.0.2.
+
+### Quando o Next cria o convite
+
+O Next oferece a versão 8 do protocolo do agente. O XauXat 0.0.1 inclui uma alteração que permite essa versão. A CLI oficial 7.0.2 suporta até à versão 7, pelo que o laboratório usa a 7.1.10 para ler o convite completo sem o alterar. A versão do agente é independente da versão do protocolo de chat.
+
+| Caso com a CLI 7.1.10 | Porta na fila de resposta | Fotografia do perfil que lê o convite |
+| --- | --- | --- |
+| `next-invite` | Omitida, usa 5223 | Sem foto |
+| `next-invite-avatar` | Omitida, usa 5223 | PNG sintético de 11 850 bytes em URL de dados |
+| `next-explicit-avatar` | 5223 explícita | O mesmo PNG |
+
+O Next gera o convite por `invite`. A CLI usa `/_connect plan` e `/_connect` com o perfil normal, tal como o cliente iOS. Depois de `sentConfirmation`, o Next tem de mostrar o pedido em `consent` com o nome e a fotografia esperados, mesmo após reabertura. Não pode enviar uma confirmação antes de `confirm`. Após a aceitação explícita, a CLI tem de indicar `contactConnected` e o Next tem de reabrir com o contacto ativo. Seguem-se os mesmos testes de texto, recibos, reabertura sem duplicação e, nos casos com fotografia, alteração e remoção da imagem.
+
+Para repetir o caso com fotografia e porta omitida, executar `bash lab/interop/next_smp.sh target/debug/libxauxat_api.so --mixed next-invite-avatar 7.1.10`. O laboratório usa apenas endereços onion sintéticos. Os ensaios não verificam os nomes alternativos dos servidores públicos, a leitura do QR em iPhone, a reativação do Tor incorporado, a receção em segundo plano ou as notificações. A perda artificial de ACK e a duplicação no servidor são ensaiadas à parte em [test_direct.py](../mobile/test_direct.py).
 
 ## Next com dois servidores SMP oficiais
 
