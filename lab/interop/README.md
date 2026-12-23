@@ -27,6 +27,12 @@ O Next gera o convite por `invite`. A CLI usa `/_connect plan` e `/_connect` com
 
 Para repetir o caso com fotografia e porta omitida, executar `bash lab/interop/next_smp.sh target/debug/libxauxat_api.so --mixed next-invite-avatar 7.1.10`. O laboratório usa apenas endereços onion sintéticos. Os ensaios não verificam os nomes alternativos dos servidores públicos, a leitura do QR em iPhone, a reativação do Tor incorporado, a receção em segundo plano ou as notificações. A perda artificial de ACK e a duplicação no servidor são ensaiadas à parte em [test_direct.py](../mobile/test_direct.py).
 
+### CLI da versão 0.0.1 (370) do XauXat
+
+No [workflow de convites](../../.github/workflows/mixed.yml), ativar `original_370` ao iniciar manualmente o ensaio. A CLI de Linux é compilada a partir da [revisão da 370](https://github.com/eXsoria/XauXat/tree/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf) com GHC 9.6.3, Cabal 3.10.2.0 e o índice fixado no projeto. A [preparação](original_370.py) verifica as árvores, aplica as quatro alterações de `simplexmq` e a de SQLCipher indicadas em `flake.nix` e ativa os comandos de filas adicionais. As dependências originais ficam em `target/`, separadas da aplicação e do grafo Cargo.
+
+O caso `short-avatar` exercita um convite curto criado pela 0.0.1. Os três casos da tabela usam convites completos do Next. Cada um verifica a ligação e a troca de mensagens com perfis novos num espaço de rede local isolado. O ensaio cobre parte de [#8](https://github.com/eXsoria/XauXat-Next/issues/8) e [#15](https://github.com/eXsoria/XauXat-Next/issues/15). A CLI usa JSON de Linux e OpenSSL. A confirmação no iPhone, incluindo a leitura do QR e a interface Swift, continua a exigir um ensaio no dispositivo.
+
 ## Next com dois servidores SMP oficiais
 
 O [ensaio de referência](https://github.com/eXsoria/XauXat-Next/actions/runs/50912554039) usa a biblioteca Rust do Next através da ABI v3 e duas instâncias descartáveis de `smp-server` 7.1.0. Passaram o convite, a aceitação explícita, o envio e a leitura dos recibos de entrega nos dois sentidos. Os servidores fazem o encaminhamento PRXY. O SOCKS local só pode alcançar o serviço esperado em loopback. Este ensaio não mede a disponibilidade dos operadores públicos.

@@ -1,7 +1,7 @@
 name: Convites entre o cliente de referência e o Next
 on:
   pull_request:
-    paths: ['crates/**', 'Cargo.*', 'lab/mobile/**', 'lab/interop/reference.py', 'lab/interop/mixed.py', 'lab/interop/next_smp.*', '.github/workflows/mixed.yml']
+    paths: ['crates/**', 'Cargo.*', 'lab/mobile/**', 'lab/interop/reference.py', 'lab/interop/mixed.py', 'lab/interop/original_370.py', 'lab/interop/next_smp.*', '.github/workflows/mixed.yml']
   workflow_dispatch:
     inputs:
       original_370:
@@ -15,7 +15,7 @@ jobs:
   original-370:
     if: github.event_name == 'workflow_dispatch' && inputs.original_370
     runs-on: ubuntu-24.04
-    timeout-minutes: 150
+    timeout-minutes: 120
     env:
       OPENSSL_NO_VENDOR: "1"
     steps:
@@ -28,35 +28,54 @@ jobs:
           ref: b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf
           path: target/original-370
           persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: simplex-chat/simplexmq
+          ref: efaad8e73436d60f5052f07dda6b71151ad5039b
+          path: target/simplexmq
+          submodules: true
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: simplex-chat/direct-sqlcipher
+          ref: f814ee68b16a9447fbb467ccc8f29bdd3546bfd9
+          path: target/direct-sqlcipher
+          persist-credentials: false
       - name: Confirmar fontes da 0.0.1 e preparar o motor do Next
         run: |
-          test "$(git -C target/original-370 rev-parse HEAD^{tree})" = b27b0f1718de2794e4110e06eeebf5af3c931706
+          python3 -I -B lab/interop/original_370.py
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends libnuma1 libssl-dev
+          sudo apt-get install -y --no-install-recommends libgmp-dev libffi-dev zlib1g-dev libnuma-dev libssl-dev
           rustup toolchain install 1.100.1 --profile minimal
           cargo +1.100.1 fetch --locked
           cargo +1.100.1 build --frozen -p xauxat-api --features direct
           df -h .
-      - uses: DeterminateSystems/nix-installer-action@3138316df39ed29be04236d7ffc686fa525866aa
+      - uses: haskell-actions/setup@0f8e8c99d88aeb3fbfd523f1ef2c6f762d10d64d
         with:
-          extra-conf: |
-            extra-substituters = https://cache.iog.io
-            extra-trusted-public-keys = hydra.iohk.io:f/Ea+s+dFdN+3Y/G+FDgSq+a5NEWhJGzdjvKNGv0/EQ=
+          ghc-version: '9.6.3'
+          cabal-version: '3.10.2.0'
+          cabal-update: false
+      - name: Atualizar o índice antes de usar a data fixada pelas fontes
+        working-directory: ${{ runner.temp }}
+        run: cabal update
       - name: Compilar a CLI da mesma revisão do XauXat 0.0.1 com as alterações do agente
         working-directory: target/original-370
         run: |
-          test -z "$(git status --porcelain)"
-          nix --extra-experimental-features 'nix-command flakes' build \
-            '.#hydraJobs.x86_64-linux."exe:simplex-chat"' \
-            --accept-flake-config --no-update-lock-file --max-jobs 2 \
-            --out-link "$RUNNER_TEMP/cli-370"
-          test -x "$RUNNER_TEMP/cli-370/bin/simplex-chat"
+          test "$(ghc --numeric-version)" = 9.6.3
+          test "$(cabal --numeric-version)" = 3.10.2.0
+          cabal build --project-file=cabal.project.370 -j3 exe:simplex-chat
+          cli=$(cabal list-bin --project-file=cabal.project.370 exe:simplex-chat)
+          install -m 700 "$cli" "$RUNNER_TEMP/cli-370"
       - name: Confirmar pedidos, mensagens, recibos e fotografias nos dois sentidos
         run: |
-          for test_case in next-invite-avatar next-invite short-avatar; do
+          failed=0
+          for test_case in next-invite-avatar next-invite short-avatar next-explicit-avatar; do
+            echo "::group::$test_case"
             bash lab/interop/next_smp.sh target/debug/libxauxat_api.so \
-              --original-370 "$test_case" "$RUNNER_TEMP/cli-370/bin/simplex-chat"
+              --original-370 "$test_case" "$RUNNER_TEMP/cli-370" || failed=1
+            echo "::endgroup::"
           done
+          exit "$failed"
 
   mixed-invitation:
     if: github.event_name != 'workflow_dispatch' || !inputs.original_370

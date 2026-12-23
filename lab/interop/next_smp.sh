@@ -5,7 +5,7 @@ library=$(realpath -e "$1")
 previous=""
 mode=$#
 if [[ "$#" == 4 && "$2" == --original-370 ]]; then
-    [[ "$3" == next-invite-avatar || "$3" == next-invite || "$3" == short-avatar ]]
+    [[ "$3" == next-invite-avatar || "$3" == next-invite || "$3" == short-avatar || "$3" == next-explicit-avatar ]]
     original=$(realpath -e "$4")
     test -x "$original"
     mode=original
