@@ -10,6 +10,7 @@ final class XauProfile: ObservableObject {
     enum Stage { case checking, create, unlock, approve, unavailable }
     @Published private(set) var stage: Stage = .checking
     @Published private(set) var name: String?
+    @Published private(set) var publication: ProfilePublication?
     @Published private(set) var busy = false
     @Published private(set) var pinStatus: PINStatus = .ready
     @Published private var biometricID: UUID?
@@ -30,6 +31,7 @@ final class XauProfile: ObservableObject {
     private var generation = UUID()
     private var approval: Approval?
     private var pending: Session?
+    private var photoFile: ProfilePhotoFile?
     private let store: ProfileStore
 
     init() { store = ProfileStore() }
@@ -53,6 +55,8 @@ final class XauProfile: ObservableObject {
         request = nil
         archiveManager = nil
         pending = nil
+        photoFile = nil
+        publication = nil
         approval = nil
         slotID = nil
         archive = ConversationArchive()
@@ -155,10 +159,20 @@ final class XauProfile: ObservableObject {
                 stage = .approve
                 return
             }
+            let file = ProfilePhotoFile(account: session.user.slotID, key: session.key, salt: session.salt)
+            // A damaged optional file must not lock the account or silently
+            // propagate a photo removal to all existing contacts.
+            let loaded = try? await store.readPhoto(file, name: session.user.name)
+            guard generation == current, !Task.isCancelled else {
+                stage = .unlock
+                return
+            }
             pending = nil
             approval = session.user.approval
             archive = session.user.archive ?? ConversationArchive()
             slotID = session.user.slotID
+            photoFile = file
+            publication = loaded
             name = session.user.name
         } catch AppBiometricError.cancelled {
             return
@@ -230,6 +244,21 @@ extension XauProfile {
             return ProfileIssue.storage.message
         }
     }
+
+    func savePhoto(_ photo: ProfilePhoto?, removeUnreadable: Bool = false) async -> Bool {
+        guard !busy, let name, let photoFile, slotID == photoFile.account, !Task.isCancelled,
+              ProfilePublication.canSave(photo, current: publication, removeUnreadable: removeUnreadable)
+        else { return false }
+        busy = true
+        defer { busy = false }
+        let current = generation
+        do {
+            try await store.writePhoto(photo, to: photoFile)
+            guard generation == current else { return false }
+            publication = ProfilePublication(account: photoFile.account, name: name, photo: photo)
+            return true
+        } catch { return false }
+    }
 }
 
 private struct Approval: Codable, Equatable, Sendable {
@@ -279,6 +308,14 @@ private struct Session: Sendable {
 private actor ProfileStore {
     private let account: String
     init(account: String = "primary") { self.account = account }
+
+    func readPhoto(_ file: ProfilePhotoFile, name: String) throws -> ProfilePublication {
+        try file.read(name: name)
+    }
+
+    func writePhoto(_ photo: ProfilePhoto?, to file: ProfilePhotoFile) throws {
+        try file.write(photo)
+    }
 
     private typealias Record = ProfilePINRecord
 

@@ -90,16 +90,18 @@ struct XauNewChat: View {
                                 Text(verbatim: issue)
                                 retry
                             } else if let candidate {
+                                let pairing = chat.pairingProfile(named: name)
                                 XauContactNumber(number: chat.localNumber)
                                 Text("Adicionar contacto").font(.title2.bold())
-                                Text("O contacto vai ver o teu nome, \(name).")
+                                Text(verbatim: ProfilePublication.disclosure(for: pairing, accepting: false))
+                                    .privacySensitive()
                                 XauXatPrimaryButton(label: "Adicionar contacto", enabled: available) {
                                     Task { @MainActor in
                                         guard scene == .active, available, chat.snapshot == nil else { return }
                                         guard let link = checked(candidate) else { self.candidate = nil; return }
                                         chat.name = name
                                         chat.invitation = link
-                                        await chat.join()
+                                        await chat.join(approved: pairing)
                                     }
                                 }
                                 .accessibilityIdentifier("contact.confirm")
@@ -242,10 +244,16 @@ struct XauNewChat: View {
         case .joining:
             Text(verbatim: thread.joiningTitle)
         case .consent:
+            let pairing = chat.pairingProfile(named: name)
             Text(verbatim: thread.name).font(.title2.bold())
-            Text("Ao aceitar, partilhas o teu nome, \(name).")
+            Text(verbatim: ProfilePublication.disclosure(for: pairing, accepting: true))
+                .privacySensitive()
             XauXatPrimaryButton(label: "Aceitar contacto", enabled: available) {
-                Task { chat.name = name; await chat.confirm() }
+                Task {
+                    guard scene == .active, available else { return }
+                    chat.name = name
+                    await chat.confirm(approved: pairing)
+                }
             }
         case .invalidated:
             Text("Este convite já não é válido.")

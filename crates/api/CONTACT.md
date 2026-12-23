@@ -79,7 +79,9 @@ O teste `long_edits_still_allow_a_following_message_after_restart` reproduz 73 e
 
 ## Fotografia recebida · P01 e P04
 
-O motor lê a fotografia da apresentação inicial nos dois sentidos e de cada novo perfil completo `x.info` autenticado, incluindo a forma comprimida. A falta de imagem, um valor nulo ou um formato inválido mostram o avatar padrão. O nome inicial mantém-se. Uma atualização de perfil avança a sequência sem criar linhas de conversa nem recibos de texto. O cliente continua a enviar apenas o seu nome.
+O motor lê a fotografia da apresentação inicial nos dois sentidos e de cada novo perfil completo `x.info` autenticado, incluindo a forma comprimida. A falta de imagem, um valor nulo ou um formato inválido mostram o avatar padrão. O nome inicial mantém-se. Uma atualização de perfil avança a sequência sem criar linhas de conversa nem recibos de texto.
+
+O nome e a fotografia local seguem dentro das confirmações cifradas e das atualizações de perfil, nunca no convite partilhado. O marcador opcional `U1` antes da fase guarda o resumo da última fotografia publicada ou enfileirada. `U0` impede enviar atualizações do perfil principal a uma identidade privada. A remoção num perfil normal omite ambos os marcadores. As conversas sem estes campos continuam a abrir. A build 374 não lê conversas com os novos marcadores. Não tentar reverter o motor reutilizando históricos mais recentes.
 
 Os ficheiros da 373 abrem sem conversão. Essa versão descartava a foto, pelo que uma conversa existente precisa de receber um novo perfil do contacto para a mostrar. A imagem binária e os identificadores de eventos de perfil ficam no sufixo opcional `P1` da mesma gravação cifrada. Depois de gravar o sufixo, a 373 já não consegue abrir esse ficheiro, mesmo após a remoção da foto. Manter a versão atualizada e nunca substituir os dados por uma cópia anterior.
 

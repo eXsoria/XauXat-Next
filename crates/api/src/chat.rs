@@ -183,7 +183,17 @@ fn decode_id(id: &str) -> Result<MessageId, TextError> {
     Ok(MessageId(local))
 }
 
-fn encode_id(id: MessageId) -> Result<String, TextError> {
+pub(crate) fn fresh_id() -> Result<MessageId, TextError> {
+    let mut random = [0; 12];
+    getrandom::fill(&mut random).map_err(|_| TextError::RandomUnavailable)?;
+    let mut local = [0; 16];
+    STANDARD
+        .encode_slice(random, &mut local)
+        .map_err(|_| TextError::Invalid)?;
+    Ok(MessageId(local))
+}
+
+pub(crate) fn encode_id(id: MessageId) -> Result<String, TextError> {
     let bytes = if id.0.starts_with(&SHORT) {
         &id.0[4..]
     } else {
@@ -345,16 +355,6 @@ fn reply_content(params: &[u8]) -> Result<(Box<RawValue>, QuotedText), TextError
             text: content.text,
         },
     ))
-}
-
-fn fresh_id() -> Result<MessageId, TextError> {
-    let mut random = [0; 12];
-    getrandom::fill(&mut random).map_err(|_| TextError::RandomUnavailable)?;
-    let mut local = [0; 16];
-    STANDARD
-        .encode_slice(random, &mut local)
-        .map_err(|_| TextError::Invalid)?;
-    Ok(MessageId(local))
 }
 
 impl DirectText {

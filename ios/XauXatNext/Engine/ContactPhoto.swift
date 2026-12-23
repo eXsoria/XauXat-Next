@@ -31,8 +31,8 @@ struct ContactPhoto: Sendable {
         thumbnail = Self.decode(value)
     }
 
-    private static func decode(_ value: String) -> CGImage? {
-        guard let comma = value.firstIndex(of: ",") else { return nil }
+    static func decode(_ value: String) -> CGImage? {
+        guard value.utf8.count <= 12_500, let comma = value.firstIndex(of: ",") else { return nil }
         let type: UTType
         switch value[..<comma] {
         case "data:image/png;base64": type = .png
