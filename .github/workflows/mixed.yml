@@ -16,6 +16,8 @@ jobs:
         include:
           - reference: '7.0.2'
             invitation: short-avatar
+          - reference: '7.0.2'
+            invitation: upgrade-avatar
     runs-on: ubuntu-24.04
     timeout-minutes: 18
     env:
@@ -30,8 +32,27 @@ jobs:
           rustup toolchain install 1.100.1 --profile minimal
           cargo +1.100.1 fetch --locked
           cargo +1.100.1 build --locked --offline -p xauxat-api --features direct
+      - name: Obter o motor publicado na 373
+        if: matrix.invitation == 'upgrade-avatar'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          ref: 8c7b6db5de0f4d5f67e4e4cadc259d290917dcaa
+          path: target/source-373
+      - name: Compilar a versão anterior para criar a conversa antes da atualização
+        if: matrix.invitation == 'upgrade-avatar'
+        working-directory: target/source-373
+        run: |
+          test "$(git rev-parse HEAD^{tree})" = 145cbca93c42c0390e42e657b3346865db5dfcbf
+          cargo +1.100.1 fetch --locked
+          cargo +1.100.1 build --frozen -p xauxat-api --features direct --target-dir "$RUNNER_TEMP/engine-373"
       - name: Testar convite e mensagens nas duas direções
         env:
           INVITATION: ${{ matrix.invitation }}
           REFERENCE: ${{ matrix.reference }}
-        run: bash lab/interop/next_smp.sh target/debug/libxauxat_api.so --mixed "$INVITATION" "$REFERENCE"
+        run: |
+          extra=()
+          if [[ "$INVITATION" == upgrade-avatar ]]; then
+            extra=("$RUNNER_TEMP/engine-373/debug/libxauxat_api.so")
+          fi
+          bash lab/interop/next_smp.sh target/debug/libxauxat_api.so --mixed "$INVITATION" "$REFERENCE" "${extra[@]}"

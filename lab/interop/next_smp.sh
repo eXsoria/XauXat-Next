@@ -2,6 +2,12 @@
 set -euo pipefail
 umask 077
 library=$(realpath -e "$1")
+previous=""
+if [[ "$#" == 5 ]]; then
+    [[ "$2" == --mixed && "$3" == upgrade-avatar && "$4" == 7.0.2 ]]
+    previous=$(realpath -e "$5")
+    [[ ! "$library" -ef "$previous" ]]
+fi
 cd "$(dirname "$0")"
 tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
@@ -10,9 +16,9 @@ echo "a121a139e7a5b36c9132e9b74fa0730eb23b1661e811066db5a26cd7e6e3063b  $tmp/rel
 chmod 700 "$tmp/relay"
 case "$#" in
     1) script=next_smp.py; duration=180 ;;
-    3|4)
+    3|4|5)
         test "$2" = --mixed
-        [[ "$3" == full || "$3" == short || "$3" == short-avatar ]]
+        [[ "$3" == full || "$3" == short || "$3" == short-avatar || -n "$previous" ]]
         reference=${4-7.0.2}
         case "$reference" in
             7.0.2) digest=895fb14cfaa662d1c0947f2f871141fc89680fe3e70bff64c366cbe9e59aa4f0 ;;
@@ -44,5 +50,5 @@ python3 -m venv "$tmp/env"
 sudo unshare --net --pid --fork --kill-child -- bash -ec '
   ip link set lo up
   exec setpriv --reuid "$1" --regid "$2" --clear-groups --no-new-privs env -i PATH=/usr/bin:/bin LANG=C.UTF-8 HOME="$3" \
-      timeout "$6" "$3/env/bin/python" -I -B -u "$5" "$3" "$4" "$7" "$8"
-' run "$(id -u)" "$(id -g)" "$tmp" "$library" "$script" "$duration" "${3:-}" "${reference:-}"
+      timeout "$6" "$3/env/bin/python" -I -B -u "$5" "$3" "$4" "$7" "$8" "$9"
+' run "$(id -u)" "$(id -g)" "$tmp" "$library" "$script" "$duration" "${3:-}" "${reference:-}" "$previous"
