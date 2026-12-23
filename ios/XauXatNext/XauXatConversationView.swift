@@ -10,6 +10,7 @@ struct XauXatConversationView: View {
     @Environment(\.scenePhase) private var scene
     @Environment(\.dismiss) private var dismiss
     @State private var route = UUID()
+    @State private var alias = ContactAlias.Editor()
     @FocusState private var composing: Bool
     @FocusState private var finding: Bool
     @State private var searching = false
@@ -46,6 +47,7 @@ struct XauXatConversationView: View {
             if let snapshot = live {
                 VStack(spacing: 0) {
                     if searching { searchBar }
+                    aliasWarning
                     if let notice = chat.notice {
                         Text(verbatim: notice)
                             .font(.footnote).padding(10)
@@ -75,11 +77,12 @@ struct XauXatConversationView: View {
                 .background(ConversationWallpaper(scheme: scheme))
                 .privacySensitive()
                 .toolbar {
-                    ToolbarItem(placement: .principal) { title(snapshot.name, image: snapshot.photo?.thumbnail) }
+                    ToolbarItem(placement: .principal) { title(snapshot.contactName, image: snapshot.photo?.thumbnail) }
                     ToolbarItem(placement: .navigationBarTrailing) { options }
                 }
-                .sheet(isPresented: $details) {
-                    XauConversationDetails(chat: chat, bookmark: chat.bookmark, search: startSearch)
+                .sheet(isPresented: $details, onDismiss: closeDetails) {
+                    XauConversationDetails(chat: chat, bookmark: chat.bookmark, search: startSearch,
+                                           alias: $alias, saveAlias: saveAlias)
                 }
                 .sheet(item: $messageInfo) { selection in
                     XauMessageInfo(chat: chat, selection: selection)
@@ -132,6 +135,7 @@ struct XauXatConversationView: View {
         .onAppear { presented = true }
         .onDisappear {
             presented = false
+            alias = ContactAlias.Editor()
             deletion = nil
             if chat.isConversationLocked { clearPresentation() }
             chat.closeMessages(for: route)
@@ -163,6 +167,47 @@ struct XauXatConversationView: View {
 
     private var deleting: Binding<Bool> {
         Binding(get: { deletion != nil }, set: { if !$0 { deletion = nil } })
+    }
+
+    // The sheet can disappear before its focus notification or the result
+    // of a local write. Keep only a generic warning on this authorized route.
+    @ViewBuilder private var aliasWarning: some View {
+        if presented, !details, let warning = alias.warning(in: chat.bookmark) {
+            HStack(spacing: 12) {
+                Text(verbatim: warning).font(.footnote)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                Button { alias = ContactAlias.Editor() } label: {
+                    Image(systemName: "xmark").frame(width: 44, height: 44)
+                }
+                .accessibilityLabel("Fechar aviso")
+            }
+            .padding(.horizontal, 12)
+            .background(.regularMaterial)
+            .accessibilityIdentifier("people.alias.notice")
+        }
+    }
+
+    private func saveAlias() {
+        guard presented, details, let snapshot = live,
+              let change = alias.begin(in: snapshot, bookmark: chat.bookmark) else { return }
+        writeAlias(change)
+    }
+
+    private func closeDetails() {
+        guard presented else { alias = ContactAlias.Editor(); return }
+        if let change = alias.dismiss(in: live, bookmark: chat.bookmark) {
+            writeAlias(change)
+        }
+    }
+
+    private func writeAlias(_ change: ContactAlias.Change) {
+        let destination = route
+        Task { @MainActor in
+            guard presented, route == destination, live != nil, change.bookmark === chat.bookmark else { return }
+            let failure = await chat.setContactAlias(change)
+            guard presented, route == destination, live != nil, change.bookmark === chat.bookmark else { return }
+            alias.finish(change, failure: failure)
+        }
     }
 
     private func title(_ name: String, image: CGImage?) -> some View {
@@ -238,6 +283,7 @@ struct XauXatConversationView: View {
 
     private func clearPresentation() {
         details = false
+        alias = ContactAlias.Editor()
         messageInfo = nil
         sharing?.cancel()
         sharing = nil

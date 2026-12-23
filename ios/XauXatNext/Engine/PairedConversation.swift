@@ -192,6 +192,7 @@ final class PairedConversation: NSObject, ObservableObject {
     }
 
     private var currentIdentity: DirectIdentity?
+    private var aliasPermit: ContactAlias.Permit?
     private var archive = ConversationArchive()
 
     var isArchived: Bool {
@@ -205,6 +206,7 @@ final class PairedConversation: NSObject, ObservableObject {
 
     func applyArchive(_ value: ConversationArchive) {
         guard archive != value else { return }
+        if value.hides(number: localNumber, identity: currentIdentity) { aliasPermit?.revoke() }
         objectWillChange.send()
         archive = value
         if isArchived, let route = protection.route { closeMessages(for: route) }
@@ -412,6 +414,55 @@ final class PairedConversation: NSObject, ObservableObject {
         await mutate(command)
     }
 
+    /// A rename is local, even for an active contact. Keep this operation
+    /// off the profile publisher and do not wake the outbox or change drafts.
+    func setContactAlias(_ change: ContactAlias.Change) async -> ContactAlias.Issue? {
+        guard let engine, let scope = lockScope, scope.owner == profileSource?.slotID, account == scope.owner,
+              !Task.isCancelled, let view = messages(in: change.bookmark) else { return .closed }
+        guard !busy, erasing == nil, !input.saving, messageEdit?.saving != true else { return .unavailable }
+        guard let command = change.command(in: view, session: bookmark) else { return .changed }
+
+        let permit = ContactAlias.Permit()
+        aliasPermit = permit
+        busy = true
+        defer {
+            if self.engine === engine, aliasPermit === permit {
+                aliasPermit = nil
+                busy = false
+            }
+        }
+        var outcome: ContactAlias.Issue?
+        do {
+            try await withTaskCancellationHandler(operation: {
+                try await local.run {
+                    try permit.check()
+                    _ = try engine.perform(command)
+                }
+            }, onCancel: { permit.revoke() })
+        } catch is CancellationError {
+            return .closed
+        } catch {
+            guard self.engine === engine else { return .closed }
+            switch error as? PairedFailure {
+            case .invalid: outcome = .changed
+            case .full, .refused, .unavailable: return .unavailable
+            default:
+                fail(.uncertain)
+                return .closed
+            }
+        }
+        // Even a stale expected alias must reload the actual name before
+        // the next edit. Never publish a speculative value into the list.
+        guard self.engine === engine, foreground else { return .closed }
+        do { try await refresh(engine) }
+        catch {
+            if self.engine === engine { fail(.uncertain) }
+            return .closed
+        }
+        guard self.engine === engine, messages(in: change.bookmark) != nil else { return .closed }
+        return outcome
+    }
+
     func clearRequest(in session: ConversationBookmark,
                       purpose: ConversationClear.Purpose = .history) -> ConversationClear? {
         guard let scope = lockScope, scope.owner == profileSource?.slotID, account == scope.owner,
@@ -609,6 +660,8 @@ final class PairedConversation: NSObject, ObservableObject {
     @objc func lock() {
         let stay = stage == .permission || stage == .uncertain
         token = UUID()
+        aliasPermit?.revoke()
+        aliasPermit = nil
         stopWorkers()
         attemptedRevocation = false
         profileNeedsSync = true
