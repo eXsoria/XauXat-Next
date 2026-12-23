@@ -132,6 +132,7 @@ fn notification_enrollment_routes_each_authenticated_hint_once() {
     let mut q = Queue {
         key: [2; 32],
         pin: [3; 32],
+        removing_queue: None,
         keys: vec![1; 124],
         notifier: [b"XNN1".as_slice(), &[24], &[6; 24], &[9; 32]].concat(),
         subscription: vec![7; 24],

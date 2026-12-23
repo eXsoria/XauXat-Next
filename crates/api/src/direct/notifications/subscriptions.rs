@@ -11,6 +11,8 @@ pub(super) const RECENT: usize = 96;
 pub(super) struct Queue {
     pub(super) key: [u8; 32],
     pin: [u8; 32],
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    removing_queue: Option<[u8; 32]>,
     keys: Vec<u8>,
     notifier: Vec<u8>,
     subscription: Vec<u8>,
@@ -26,6 +28,7 @@ impl Drop for Queue {
         self.notifier.zeroize();
         self.subscription.zeroize();
         self.key.zeroize();
+        self.removing_queue.zeroize();
     }
 }
 
@@ -59,6 +62,7 @@ impl Queue {
                 && (self.subscription.is_empty() || (has_token && self.subscription.len() == 24));
         }
         has_token
+            && self.removing_queue.is_none()
             && !self.detached
             && self.keys.len() == 124
             && (self.notifier.is_empty() || (53..=61).contains(&self.notifier.len()))
@@ -68,8 +72,18 @@ impl Queue {
     pub(super) fn subscribed(&self) -> bool {
         !self.removing && !self.subscription.is_empty()
     }
+
+    fn matches_removal(&self, pin: [u8; 32], binding: [u8; 32]) -> bool {
+        self.removing && self.pin == pin && self.removing_queue == Some(binding)
+    }
+
     // Stop trusting notices before attempting either remote operation.
     fn withdraw(&mut self) {
+        if !self.removing {
+            self.removing_queue = NotifierKeys::restore(&self.keys)
+                .ok()
+                .map(|keys| keys.notification_binding());
+        }
         self.removing = true;
         self.keys.zeroize();
         self.notifier.zeroize();
@@ -78,6 +92,53 @@ impl Queue {
         self.withdraw();
         self.subscription.zeroize();
     }
+}
+
+#[test]
+fn deferred_ndel_matches_the_original_queue_even_after_return_to_the_same_router() {
+    let inbox = |id| {
+        let mut bytes = Zeroizing::new(b"XQR1".to_vec());
+        bytes.extend([3; 32]);
+        bytes.extend([id; 24]);
+        bytes.extend([7; 24]);
+        for n in 2..5 {
+            bytes.extend([n; 32]);
+        }
+        bytes.push(0);
+        Recipient::restore(&bytes).unwrap()
+    };
+    let original = inbox(5);
+    let replacement = inbox(6);
+    let mut row = Queue {
+        key: [1; 32],
+        pin: [3; 32],
+        keys: NotifierKeys::new(&original)
+            .unwrap()
+            .export()
+            .unwrap()
+            .to_vec(),
+        removing_queue: None,
+        notifier: vec![],
+        subscription: vec![],
+        delete_requested: false,
+        removing: false,
+        detached: false,
+    };
+    row.withdraw();
+    assert!(row.keys.is_empty());
+    let mut row: Queue = serde_json::from_slice(&serde_json::to_vec(&row).unwrap()).unwrap();
+    row.withdraw();
+    assert!(row.matches_removal([3; 32], original.notification_binding()));
+    assert!(!row.matches_removal([3; 32], replacement.notification_binding()));
+    let original = original.into_deletion().unwrap();
+    let replacement = replacement.into_deletion().unwrap();
+    assert!(row.matches_removal(original.fingerprint(), original.notification_binding()));
+    assert!(!row.matches_removal(
+        replacement.fingerprint(),
+        replacement.notification_binding()
+    ));
+    row.removing_queue = None; // Legacy pending withdrawal with erased keys.
+    assert!(!row.matches_removal(original.fingerprint(), original.notification_binding()));
 }
 
 impl Journal {
@@ -115,26 +176,32 @@ impl Journal {
 
     fn remove(&mut self, service: &mut impl Remote, direct: &Client, i: usize) -> Result<()> {
         self.saved.queues[i].withdraw();
+        let binding = self.saved.queues[i].removing_queue;
+        if binding.is_none() && !self.saved.queues[i].detached {
+            // Legacy pending withdrawal with erased keys. We can still
+            // unsubscribe from NTF, but no longer prove the SMP target.
+            self.saved.unconfirmed = true;
+        }
         self.save()?;
         if !self.saved.queues[i].detached {
             let pin = self.saved.queues[i].pin;
-            let router = &direct.operator(pin)?.r;
             let phase = direct.db(|t| match t.phase().map_err(store)? {
                 Phase::Active { .. } => {
                     let data = Credentials::load(t)?;
-                    if data.local != pin {
-                        // The old queue has its own durable DEL. Never
-                        // send its NDEL against the replacement.
-                        return Ok(None);
-                    }
-                    Ok(Some(Ok(
-                        Recipient::restore(&data.recipient).map_err(|_| STORAGE)?
-                    )))
+                    // The old queue has its own durable DEL. Never send
+                    // its NDEL against a replacement on the same operator.
+                    let recipient = Recipient::restore(&data.recipient).map_err(|_| STORAGE)?;
+                    Ok(self.saved.queues[i]
+                        .matches_removal(data.local, recipient.notification_binding())
+                        .then_some(Ok(recipient)))
                 }
                 Phase::Cancelled { pending: true, .. } | Phase::Blocked { pending: true, .. } => {
                     Ok(Credentials::deletions(&t.credentials().map_err(store)?)?
                         .into_iter()
-                        .find(|q| q.fingerprint() == pin)
+                        .find(|q| {
+                            self.saved.queues[i]
+                                .matches_removal(q.fingerprint(), q.notification_binding())
+                        })
                         .map(Err))
                 }
                 // DEL already completed, so the notifier no longer exists.
@@ -146,11 +213,11 @@ impl Journal {
             let result = match phase {
                 Some(Ok(recipient)) => direct
                     .worker()
-                    .disable_notifications(router, &recipient)
+                    .disable_notifications(&direct.operator(pin)?.r, &recipient)
                     .map_err(network),
                 Some(Err(deletion)) => direct
                     .worker()
-                    .disable_notifications_for_deletion(router, &deletion)
+                    .disable_notifications_for_deletion(&direct.operator(pin)?.r, &deletion)
                     .map_err(network),
                 None => Ok(()),
             };
@@ -224,6 +291,7 @@ impl Journal {
             self.saved.queues.push(Queue {
                 key,
                 pin: data.local,
+                removing_queue: None,
                 keys: keys.to_vec(),
                 notifier: vec![],
                 subscription: vec![],
