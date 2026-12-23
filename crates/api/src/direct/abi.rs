@@ -92,6 +92,29 @@ pub extern "C" fn xau_v3_close(handle: i64) -> i64 {
         Ok(0)
     })
 }
+fn target_id(id: String) -> Result<crate::delivery::MessageId> {
+    let bytes = STANDARD
+        .decode(id)
+        .map_err(|_| INVALID)?
+        .try_into()
+        .map_err(|_| INVALID)?;
+    Ok(crate::delivery::MessageId(bytes))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Direction {
+    Sent,
+    Received,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum ReactionAction {
+    Add,
+    Remove,
+}
+
 // Queue identity comes only from the encrypted invitation for this handle.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -141,10 +164,41 @@ enum Operation {
     Enqueue {
         text: String,
     },
+    Reply {
+        id: String,
+        direction: Direction,
+        expected: String,
+        text: String,
+    },
     Edit {
         id: String,
         expected: String,
         text: String,
+    },
+    Erase {
+        id: String,
+        direction: Direction,
+        expected: String,
+    },
+    Retract {
+        id: String,
+        expected: String,
+    },
+    Reveal {
+        id: String,
+        direction: Direction,
+    },
+    #[serde(rename = "erase_marked")]
+    EraseMarked {
+        id: String,
+        direction: Direction,
+    },
+    React {
+        id: String,
+        direction: Direction,
+        expected: String,
+        emoji: String,
+        action: ReactionAction,
     },
     Snapshot,
     Flush,
@@ -183,21 +237,65 @@ pub unsafe extern "C" fn xau_v3_call(
                 })?;
             }
             Operation::Enqueue { text } => c.db(|t| t.enqueue(&text).map(|_| ()).map_err(store))?,
-            Operation::Edit { id, expected, text } => {
-                let id = STANDARD
-                    .decode(id)
-                    .map_err(|_| INVALID)?
-                    .try_into()
-                    .map_err(|_| INVALID)?;
+            Operation::Reply {
+                id,
+                direction,
+                expected,
+                text,
+            } => {
+                let id = target_id(id)?;
+                let outgoing = matches!(direction, Direction::Sent);
                 c.db(|t| {
-                    t.edit(crate::delivery::MessageId(id), &expected, &text)
+                    t.reply(id, outgoing, &expected, &text)
+                        .map(|_| ())
                         .map_err(store)
                 })?;
             }
             Operation::Cancel(_) => c.cancel()?,
             Operation::Revoke(_) => c.revoke()?,
-            Operation::Snapshot => {
-                let bytes = Zeroizing::new(c.snapshot()?);
+            Operation::React {
+                id,
+                direction,
+                expected,
+                emoji,
+                action,
+            } => {
+                let id = target_id(id)?;
+                let outgoing = matches!(direction, Direction::Sent);
+                let add = matches!(action, ReactionAction::Add);
+                c.db(|t| t.react(id, outgoing, &expected, &emoji, add).map_err(store))?;
+            }
+            Operation::Edit { id, expected, text } => {
+                let id = target_id(id)?;
+                c.db(|t| t.edit(id, &expected, &text).map_err(store))?;
+            }
+            Operation::Erase {
+                id,
+                direction,
+                expected,
+            } => {
+                let id = target_id(id)?;
+                let outgoing = matches!(direction, Direction::Sent);
+                c.db(|t| t.erase(id, outgoing, &expected).map_err(store))?;
+            }
+            Operation::Retract { id, expected } => {
+                let id = target_id(id)?;
+                c.db(|t| t.retract(id, &expected).map_err(store))?;
+            }
+            Operation::EraseMarked { id, direction } => {
+                let id = target_id(id)?;
+                let outgoing = matches!(direction, Direction::Sent);
+                c.db(|t| t.erase_marked(id, outgoing).map_err(store))?;
+            }
+            read @ (Operation::Snapshot | Operation::Reveal { .. }) => {
+                let bytes = if let Operation::Reveal { id, direction } = read {
+                    let id = target_id(id)?;
+                    let outgoing = matches!(direction, Direction::Sent);
+                    let body = c.db(|t| t.reveal(id, outgoing).map_err(store))?;
+                    Zeroizing::new(body.as_bytes().to_vec())
+                } else {
+                    Zeroizing::new(c.snapshot()?)
+                };
                 if output.is_null()
                     || capacity < bytes.len()
                     || output.addr().checked_add(bytes.len()).is_none()

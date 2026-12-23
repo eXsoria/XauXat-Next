@@ -18,12 +18,22 @@ A opção Cargo `direct` liga a ABI v3 ao ficheiro de conversa, às filas SMP v4
 | cancel | | Invalida o convite ou pedido pendente no dispositivo, mesmo sem rede |
 | revoke | | Tenta remover do servidor a fila local de um convite já cancelado |
 | enqueue | text | Guarda o texto localmente no estado ativo |
+| reply | id, direction, expected, text | Responde ao alvo local na direção `sent` ou `received`, após confirmar o texto selecionado |
 | edit | id, expected, text | Substitui o texto enviado apenas se a versão local ainda corresponder a `expected` |
+| erase | id, direction, expected | Elimina apenas neste dispositivo a versão indicada de uma mensagem `sent` ou `received` |
+| retract | id, expected | Marca uma mensagem própria e prepara o pedido de marcação para a outra pessoa |
+| reveal | id, direction | Após uma ação explícita, lê o texto de uma linha marcada em UTF-8 no buffer de saída e devolve o número de bytes |
+| erase_marked | id, direction | Elimina localmente uma mensagem já marcada, se não houver ação pendente nessa mensagem |
+| react | id, direction, expected, emoji, action | Aplica `add` ou `remove` à reação própria na linha `sent` ou `received` se o texto ainda corresponder ao observado em `expected` |
 | poll | | Espera um bloco numa tarefa independente, confirma apenas após gravação |
 | flush | | Envia uma confirmação ou pacote pendente. Retorna 1 se transmitiu, 0 sem trabalho |
 | snapshot | | Devolve o comprimento do JSON de estado no buffer de saída de 8 MiB |
 
 As operações restantes devolvem zero em caso de sucesso. A captura contém `phase` (inviting, joining, consent, active ou invalidated), `link` (só durante o convite), `name` (nome declarado pelo contacto) e `rows`. Cada linha contém `text`, `id` em base64 e `state` com os valores da ABI v2. A direção faz parte do identificador.
+
+O campo `created_at` indica o instante local de criação das mensagens enviadas e o instante da entrega SMP das novas mensagens recebidas, em segundos Unix. Nas conversas antigas pode corresponder à primeira receção local, faltar ou valer `null`. Uma resposta tem um objeto `quote` com o `id` da mensagem citada, `outgoing` relativo a este cliente e `version` relativo à mesma captura. O valor zero seleciona o corpo atual do alvo. Um valor positivo seleciona `previous[version - 1]` do alvo. Com `null`, alvo ausente ou índice inválido, mostrar a mensagem citada como indisponível e impedir o salto. Um objeto `quote` ausente ou `null` corresponde a uma mensagem simples. A prévia respeita a proteção do conteúdo local.
+
+Cada linha inclui `reactions`, uma lista de objetos com `emoji`, `mine` e `peer`. As duas marcas booleanas são independentes. Para retirar uma reação própria, usar `remove` apenas se `mine` for verdadeiro. O campo `can_react` exige uma mensagem disponível e permissão do contacto. Com `reaction_pending` verdadeiro, aguardar o envio antes de editar ou reagir novamente. Após `react`, atualizar a vista e chamar `flush` até escoar a fila. A aceitação da reação é independente do recibo da mensagem.
 
 Uma linha pode incluir `edited`, `edit_pending`, `editable_until` (segundos Unix ou `null`), `previous` (versões anteriores disponíveis por ordem cronológica) e `previous_truncated`. O último campo indica que faltam versões, mesmo quando a lista está vazia. Atualizar a vista e escoar a fila após `edit`. A aceitação da edição é distinta do recibo do texto original. As versões anteriores são conteúdo privado, sujeito ao mesmo isolamento e bloqueio. Ver os [limites de conservação](CONTACT.md).
 
@@ -38,6 +48,8 @@ Após substituir uma rota Tor, o primeiro `poll` descarta a subscrição revogad
 Executar uma tarefa de receção e outra de envio. Escoar após join, confirm, enqueue, receção ou retoma. Respeitar o recuo após erros. O OK do destino não implica entrega. A aplicação não liga diretamente ao servidor de destino se o relay falhar. O limite do protótipo é uma conversa por handle e receção em primeiro plano.
 
 Se houver desconexão ou recusa durante a abertura da rota, o motor pode tentar o intermediário seguinte com a credencial desse servidor. A revogação ou substituição da rota Tor cancela a seleção. A passagem a outro intermediário termina antes de SKEY e SEND. Não há repetição automática desses comandos durante a seleção.
+
+As linhas com `marked_deleted` mostram «Mensagem eliminada». Não usar uma captura antiga, uma prévia de citação ou uma seleção anterior para apresentar o corpo. Após `retract` é preciso chamar `flush`. Enquanto `delete_pending` está ativo, o pedido aguarda aceitação pelo destino. A aceitação não demonstra leitura nem eliminação remota. `reveal` devolve até 16 384 bytes, sem JSON nem terminador. A vista deve descartar o resultado ao sair, trancar ou trocar de sessão.
 
 ## Cancelar um convite
 

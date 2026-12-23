@@ -9,7 +9,11 @@ use base64::{
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 pub(crate) mod profile;
+pub(crate) mod reaction;
+mod reply;
 pub use profile::ContactPhoto;
+pub use reaction::Reaction;
+pub(crate) use reply::{QuotedText, reply_body};
 
 /// Conservative limit for one uncompressed body, including JSON escaping.
 pub const MAX_BODY: usize = 13_380;
@@ -82,6 +86,7 @@ pub fn receive_authenticated<C: Checkpoint>(
 pub struct DirectText {
     id: MessageId,
     text: String,
+    pub(crate) quote: Option<QuotedText>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -210,10 +215,39 @@ fn validate(text: &str) -> Result<(), TextError> {
 
 pub(crate) enum Control {
     Other,
+    Delete {
+        event: MessageId,
+        target: MessageId,
+    },
+    Reaction(Reaction),
     Profile {
         event: MessageId,
         image: Option<ContactPhoto>,
+        allow_reactions: bool,
     },
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct DirectDelete {
+    #[serde(rename = "msgId")]
+    target: String,
+}
+
+pub(crate) fn delete_body(target: MessageId) -> Result<Vec<u8>, TextError> {
+    let event = fresh_id()?;
+    if event == target {
+        return Err(TextError::Invalid);
+    }
+    serde_json::to_vec(&Envelope {
+        v: Some("1".to_owned()),
+        id: encode_id(event)?,
+        event: "x.msg.del".to_owned(),
+        params: DirectDelete {
+            target: encode_id(target)?,
+        },
+    })
+    .map_err(|_| TextError::Invalid)
 }
 
 // Controls advance the agent chain without a delivery receipt or text row.
@@ -225,31 +259,24 @@ pub(crate) fn control(bytes: &[u8]) -> Option<Control> {
     }
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
-    struct Reaction {
-        #[serde(rename = "msgId")]
-        id: String,
-        reaction: Box<RawValue>,
-        #[serde(rename = "add")]
-        _add: bool,
-    }
-    #[derive(Deserialize)]
-    #[serde(deny_unknown_fields)]
-    struct Emoji {
-        #[serde(rename = "type")]
-        kind: String,
-        emoji: String,
-    }
-    #[derive(Deserialize)]
-    #[serde(deny_unknown_fields)]
     struct Info {
         profile: Box<RawValue>,
     }
     if bytes.len() > crate::compressed::MAX_MESSAGE {
         return None;
     }
-    let env = object::<Envelope<Box<RawValue>>>(bytes).ok()?;
-    let event = decode_id(&env.id).ok()?;
+    let env = match object::<Envelope<Box<RawValue>>>(bytes) {
+        Ok(env) => env,
+        Err(_) => return reaction::extended_envelope(bytes),
+    };
     version(env.v.as_deref().unwrap_or("1")).ok()?;
+    let event = match decode_id(&env.id) {
+        Ok(id) => id,
+        // A shared id may use a representation outside our two supported
+        // formats. Consume the authenticated control without marking a row.
+        Err(_) if env.event == "x.msg.del" => return Some(Control::Other),
+        Err(_) => return None,
+    };
     let params = env.params.get().as_bytes();
     let valid = match env.event.as_str() {
         "x.info.probe" => object::<Probe>(params).is_ok_and(|p| {
@@ -257,11 +284,18 @@ pub(crate) fn control(bytes: &[u8]) -> Option<Control> {
                 .decode(p.probe)
                 .is_ok_and(|v| matches!(v.len(), 32 | 44))
         }),
-        "x.msg.react" => object::<Reaction>(params).is_ok_and(|r| {
-            decode_id(&r.id).is_ok()
-                && object::<Emoji>(r.reaction.get().as_bytes())
-                    .is_ok_and(|e| e.kind == "emoji" && !e.emoji.is_empty() && e.emoji.len() <= 64)
-        }),
+        "x.msg.react" => return reaction::read(event, params),
+        "x.msg.del" => {
+            // Group moderation and history-only deletions have no meaning
+            // in a direct conversation. Never apply them as author actions.
+            let Ok(delete) = object::<DirectDelete>(params) else {
+                return Some(Control::Other);
+            };
+            let Ok(target) = decode_id(&delete.target) else {
+                return Some(Control::Other);
+            };
+            return Some(Control::Delete { event, target });
+        }
         "x.info" => {
             let info = object::<Info>(params).ok()?;
             let p = profile::PeerProfile::read(&info.profile).ok()?;
@@ -269,6 +303,7 @@ pub(crate) fn control(bytes: &[u8]) -> Option<Control> {
                 Control::Profile {
                     event,
                     image: p.image,
+                    allow_reactions: p.allow_reactions,
                 },
             );
         }
@@ -278,15 +313,15 @@ pub(crate) fn control(bytes: &[u8]) -> Option<Control> {
 }
 
 // A text reply can contain a peer-provided copy of an earlier message.
-// Validate its shape but render only the new text. Never trust a peer to
-// provide the local history or change its author. No TTL or live fallback.
+// Validate the envelope. Only a matching local row (including direction
+// and version) can supply the quote shown to the reader.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ReplyParams {
     content: Box<RawValue>,
     quote: Box<RawValue>,
 }
-fn reply_content(params: &[u8]) -> Result<Box<RawValue>, TextError> {
+fn reply_content(params: &[u8]) -> Result<(Box<RawValue>, QuotedText), TextError> {
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
     struct Quote {
@@ -301,18 +336,24 @@ fn reply_content(params: &[u8]) -> Result<Box<RawValue>, TextError> {
         id: String,
         #[serde(rename = "sentAt")]
         at: String,
-        #[serde(rename = "sent")]
-        _sent: bool,
+        sent: bool,
     }
     let reply: ReplyParams = object(params)?;
     let quote: Quote = object(reply.quote.get().as_bytes())?;
     let reference: Ref = object(quote.reference.get().as_bytes())?;
     let content: Content = object(quote.content.get().as_bytes())?;
-    decode_id(&reference.id)?;
+    let id = decode_id(&reference.id)?;
     if reference.at.is_empty() || content.kind != "text" {
         return Err(TextError::Unsupported);
     }
-    Ok(reply.content)
+    Ok((
+        reply.content,
+        QuotedText {
+            id,
+            outgoing: !reference.sent,
+            text: content.text,
+        },
+    ))
 }
 
 impl DirectText {
@@ -328,6 +369,7 @@ impl DirectText {
         let message = Self {
             id,
             text: text.to_owned(),
+            quote: None,
         };
         message.encode()?;
         Ok(message)
@@ -404,21 +446,21 @@ impl TextEvent {
         version(env.v.as_deref().unwrap_or("1"))?;
         let event = decode_id(&env.id)?;
         let raw = env.params.get().as_bytes();
-        let (target, body) = match env.event.as_str() {
-            "x.msg.new" => (
-                None,
-                match object::<Params<Box<RawValue>>>(raw) {
-                    Ok(p) => p.content,
-                    Err(_) => reply_content(raw)?,
-                },
-            ),
+        let (target, body, quote) = match env.event.as_str() {
+            "x.msg.new" => match object::<Params<Box<RawValue>>>(raw) {
+                Ok(p) => (None, p.content, None),
+                Err(_) => {
+                    let (body, quote) = reply_content(raw)?;
+                    (None, body, Some(quote))
+                }
+            },
             "x.msg.update" => {
                 let p: EditParams<Box<RawValue>> = object(raw)?;
                 let target = decode_id(&p.target)?;
                 if target == event {
                     return Err(TextError::Invalid);
                 }
-                (Some(target), p.content)
+                (Some(target), p.content, None)
             }
             _ => return Err(TextError::Unsupported),
         };
@@ -431,12 +473,14 @@ impl TextEvent {
             None => Self::New(DirectText {
                 id: event,
                 text: content.text,
+                quote,
             }),
             Some(id) => Self::Edit {
                 event,
                 replacement: DirectText {
                     id,
                     text: content.text,
+                    quote: None,
                 },
             },
         })
