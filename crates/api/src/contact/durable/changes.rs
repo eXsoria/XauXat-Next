@@ -55,7 +55,11 @@ impl Changes {
     pub(super) fn contains_previous(&self, quote: &chat::QuotedText) -> bool {
         self.0
             .get(&(quote.outgoing, quote.id.0))
-            .is_some_and(|versions| versions.previous.contains(&quote.text))
+            .is_some_and(|versions| {
+                quote
+                    .text()
+                    .is_some_and(|text| versions.previous.iter().any(|v| v == text))
+            })
     }
 
     pub(super) fn created(&mut self, id: MessageId) {

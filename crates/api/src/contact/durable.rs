@@ -761,19 +761,9 @@ impl Thread {
                         if let Some(ttl) = t.ttl() {
                             s.timers.received(t.id(), ttl);
                         }
-                        let verified = if let Some(q) = &t.quote {
-                            t.ttl().is_none()
-                                && s.timers.get(q.outgoing, q.id).is_none()
-                                && !s.marked(q.outgoing, q.id)
-                                && !s.attachments.contains(q.outgoing, q.id)
-                                && (q.outgoing || q.id != t.id())
-                                && l.history()?.any(|m| {
-                                    m.id == q.id
-                                        && m.state.is_some() == q.outgoing
-                                        && (m.text == q.text || s.changes.contains_previous(q))
-                                })
-                        } else {
-                            false
+                        let verified = match &t.quote {
+                            Some(q) if t.ttl().is_none() => s.verified_quote(l, t.id(), q)?,
+                            _ => None,
                         };
                         s.replies.received(&t, verified, broker_time);
                         if t.ttl().is_some() {

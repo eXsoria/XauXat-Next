@@ -65,17 +65,27 @@ impl References {
         }
     }
 
-    fn link(&mut self, source: Key, quoted: &chat::QuotedText, verified: bool) {
+    pub(super) fn link(
+        &mut self,
+        source: Key,
+        quoted: &chat::QuotedText,
+        digest: Option<[u8; 32]>,
+    ) {
         self.links.insert(
             source,
             Target {
                 key: (quoted.outgoing, quoted.id.0),
-                digest: verified.then(|| Sha256::digest(quoted.text.as_bytes()).into()),
+                digest,
             },
         );
     }
 
-    pub(super) fn received(&mut self, text: &chat::DirectText, verified: bool, broker_time: u64) {
+    pub(super) fn received(
+        &mut self,
+        text: &chat::DirectText,
+        verified: Option<[u8; 32]>,
+        broker_time: u64,
+    ) {
         self.arrival.insert(text.id().0, broker_time);
         if let Some(quoted) = &text.quote {
             self.link((false, text.id().0), quoted, verified);
@@ -116,7 +126,13 @@ impl References {
         }
         let mut versions = BTreeMap::new();
         for row in rows {
-            if row.marked_deleted || row.timed.is_some() {
+            if row.marked_deleted
+                || row.timed.is_some()
+                || row
+                    .attachment
+                    .as_ref()
+                    .is_some_and(|a| a.cancelled || a.mode.is_some() || !a.ready)
+            {
                 continue;
             }
             let source = (row.state.is_some(), row.id.0);
@@ -246,6 +262,47 @@ impl<P: super::HistoryPeer> StateData<P> {
 }
 
 impl StateData {
+    // A reference can disclose only the matching, earlier local version.
+    // For media compare all typed fields, including the thumbnail. Hash
+    // the local display label even when the quoted caption was empty.
+    pub(super) fn verified_quote(
+        &self,
+        ledger: &super::Ledger<super::Scratch>,
+        source: MessageId,
+        q: &chat::QuotedText,
+    ) -> Result<Option<[u8; 32]>> {
+        if self.timers.get(q.outgoing, q.id).is_some()
+            || self.marked(q.outgoing, q.id)
+            || (!q.outgoing && q.id == source)
+        {
+            return Ok(None);
+        }
+        let Some(row) = ledger
+            .history()?
+            .find(|m| m.id == q.id && m.state.is_some() == q.outgoing)
+        else {
+            return Ok(None);
+        };
+        let text = if let Some(text) = q.text() {
+            if self.attachments.contains(q.outgoing, q.id)
+                || protected(text)
+                || (row.text != text && !self.changes.contains_previous(q))
+            {
+                return Ok(None);
+            }
+            text
+        } else {
+            let Some(offer) = self.attachments.quotable(q.outgoing, q.id) else {
+                return Ok(None);
+            };
+            if !q.matches_attachment(offer) || protected(row.text) {
+                return Ok(None);
+            }
+            row.text
+        };
+        Ok(Some(Sha256::digest(text.as_bytes()).into()))
+    }
+
     // Compare the exact selected UTF-8 against the latest committed version.
     // A copy from a peer, a temporary preview or a stale composer never
     // supplies the body that we seal for a new conversation.
@@ -256,8 +313,20 @@ impl StateData {
         outgoing: bool,
         expected: &str,
     ) -> Result<&'a str> {
+        if self.attachments.contains(outgoing, target) {
+            return Err(Failure::Stale);
+        }
+        self.selected_row(ledger, target, outgoing, expected)
+    }
+
+    fn selected_row<'a>(
+        &self,
+        ledger: &'a super::Ledger<super::Scratch>,
+        target: MessageId,
+        outgoing: bool,
+        expected: &str,
+    ) -> Result<&'a str> {
         if protected(expected)
-            || self.attachments.contains(outgoing, target)
             || self.marked(outgoing, target)
             || self.timers.get(outgoing, target).is_some()
             || (outgoing && self.edit_pending(target))
@@ -328,16 +397,21 @@ impl Thread {
         text: &str,
     ) -> Result<MessageId> {
         self.run(true, |s, l| {
-            let selected = s.selected_text(l, target, outgoing, expected)?;
+            let selected = s.selected_row(l, target, outgoing, expected)?;
             let msg = chat::DirectText::compose(text).map_err(|_| Failure::Invalid)?;
             if s.cleared.contains(msg.id()) {
                 return Err(Failure::Invalid);
             }
-            let quote = chat::QuotedText {
-                id: target,
-                outgoing,
-                text: selected.to_owned(),
+            let quote = if s.attachments.contains(outgoing, target) {
+                let offer = s
+                    .attachments
+                    .quotable(outgoing, target)
+                    .ok_or(Failure::Stale)?;
+                chat::QuotedText::attachment(offer, outgoing)
+            } else {
+                chat::QuotedText::plain(target, outgoing, selected.to_owned())
             };
+            let digest = Sha256::digest(selected.as_bytes()).into();
             // The wire field is mandatory. For pre-timestamp rows use the
             // instant of quotation only on the wire, never in the old row.
             let time = s.created_at(target, outgoing).unwrap_or_else(changes::now);
@@ -347,7 +421,7 @@ impl Thread {
             let id = msg.id();
             l.enqueue_text(id, text)?;
             s.changes.created(id);
-            s.replies.link((true, id.0), &quote, true);
+            s.replies.link((true, id.0), &quote, Some(digest));
             s.stage_text(
                 id,
                 chat::Dispatch {

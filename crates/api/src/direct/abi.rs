@@ -194,6 +194,27 @@ struct Reply {
     text: String,
 }
 
+pub(super) fn read_reply<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<Option<crate::chat::QuotedText>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Selection {
+        id: String,
+        direction: Direction,
+        expected: String,
+    }
+
+    // An explicit null or malformed selection never becomes a plain file.
+    let target = Selection::deserialize(d)?;
+    let id = target_id(target.id).map_err(|_| serde::de::Error::custom("invalid reply"))?;
+    Ok(Some(crate::chat::QuotedText::plain(
+        id,
+        matches!(target.direction, Direction::Sent),
+        target.expected,
+    )))
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Forward {
