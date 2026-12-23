@@ -2,6 +2,7 @@ use super::*;
 use crate::contact::Queue;
 use serde_json::json;
 use std::fs;
+mod delete_chat;
 struct Folder(PathBuf);
 impl Folder {
     fn new() -> Self {

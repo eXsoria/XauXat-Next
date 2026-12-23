@@ -23,6 +23,7 @@ A opção Cargo `direct` liga a ABI v3 ao ficheiro de conversa, às filas SMP v4
 | edit | id, expected, text | Substitui o texto enviado apenas se a versão local ainda corresponder a `expected` |
 | erase | id, direction, expected | Elimina apenas neste dispositivo a versão indicada de uma mensagem `sent` ou `received` |
 | clear_history | expected | Limpa todo o histórico local da conversa selecionada após confirmação com PIN na aplicação |
+| delete_chat | expected | Apaga o histórico e remove a conversa ativa da lista até à próxima mensagem, conservando o contacto |
 | retract | id, expected | Marca uma mensagem própria e prepara o pedido de marcação para a outra pessoa |
 | reveal | id, direction | Após uma ação explícita, lê o texto de uma linha marcada em UTF-8 no buffer de saída e devolve o número de bytes |
 | erase_marked | id, direction | Elimina localmente uma mensagem já marcada, se não houver ação pendente nessa mensagem |
@@ -82,6 +83,17 @@ A aplicação deve avisar que esta ação é irreversível e afeta apenas este a
 4. Com resultado zero, descartar texto, versões, seleções, citações, pesquisa e contadores antigos. Voltar a ler a conversa, pois podem já ter chegado mensagens posteriores. A limpeza não requer `flush`. A entrega de recibos anteriores segue o fluxo normal.
 
 O token mantém-se entre capturas iguais, expira ao fechar a sessão e é consumido quando o motor verifica o pedido na conversa. O motor compara o estado integral no mesmo acesso exclusivo que grava a alteração. Uma mensagem, edição, reação ou outra alteração persistida pode invalidar a seleção. Um pedido obsoleto ou inválido devolve -1. Se entretanto há um pacote de texto, edição, reação ou marcação por confirmar ou um envio com resultado incerto, o motor recusa a ação com -10. Em Swift correspondem a `PairedFailure.invalid` e `PairedFailure.refused`. Em -5 a gravação falhou. Em -6 fechar, reabrir e conferir o resultado. Em caso de erro nunca repetir automaticamente. Para voltar a tentar, obter uma nova captura e novo consentimento.
+
+## Apagar a conversa
+
+Uma conversa ativa e visível pode incluir `delete_token` mesmo sem mensagens. O valor tem o mesmo formato que `clear_token`, com 32 bytes aleatórios em Base64 padrão e preenchimento. Cada ação tem o seu próprio token. Um pedido com o token da outra ação é inválido. Sem `delete_token` a aplicação não deve iniciar esta operação.
+
+1. Fixar a seleção, a sessão e a ação antes da confirmação, aplicar as verificações de PIN e titular de [Limpar a conversa](#limpar-a-conversa) e verificar que o destino continua ativo e autorizado. O cliente é responsável pela restrição de acesso a conversas trancadas.
+2. Na mesma sessão, enviar apenas `{"op":"delete_chat","expected":"<delete_token>"}`. O motor grava a limpeza e a remoção da lista em conjunto. Não envia pedidos ao contacto ou ao servidor. Não chamar `flush` por causa desta ação.
+3. Reler `snapshot`. Uma conversa removida tem `phase` igual a `active`, `chat_deleted` igual a `true` e `rows` vazia. Omitir essa conversa da lista de conversas e manter a ligação acessível em Contactos. A ausência de `chat_deleted` equivale a falso. Uma conversa vazia só por ter sido limpa continua na lista.
+4. Continuar a receber mensagens. Uma nova mensagem guardada, incluindo uma colocada em fila sem rede, repõe a conversa. Mesmo que essa linha seja apagada entretanto, a conversa permanece visível. Recibos, alterações de perfil e retransmissões de mensagens apagadas mantêm a conversa fora da lista.
+
+Ambos os tokens identificam uma revisão exata do ficheiro autenticado. Qualquer gravação posterior pode exigir nova confirmação, mesmo se o conteúdo apresentado voltar a ser o mesmo. Ao usar um token válido, o motor consome as duas autorizações dessa captura. Os erros de seleção, envio pendente e armazenamento seguem os códigos de `clear_history`. Em resultado incerto (-6), fechar e reabrir a sessão, consultar o estado e evitar presumir sucesso ou falha. Nunca repetir o pedido automaticamente.
 
 ## Verificação
 

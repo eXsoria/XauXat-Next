@@ -132,6 +132,25 @@ fn only_announced_support_allows_a_send_and_no_invalid_send_becomes_ordinary() {
 }
 
 #[test]
+fn history_selected_during_expiry_is_bound_to_the_new_checkpoint() {
+    let f = Folder::new();
+    let (mut db, mut peer) = pair(&f, None);
+    db.receive_at(&message(&mut peer, 1, 120, "passageira"), 1234)
+        .unwrap();
+    let id = db.history().unwrap()[0].id;
+    db.open_timed(id, false).unwrap();
+    db.enqueue("guardar").unwrap();
+    let before = db.history_snapshot().unwrap().delete.unwrap();
+    due(&mut db, false, id);
+    let after = db.history_snapshot().unwrap();
+    assert_eq!(after.rows.len(), 1);
+    assert_eq!(after.rows[0].text, "guardar");
+    assert_eq!(db.delete_chat(before), Err(Failure::Stale));
+    db.clear_history(after.clear.unwrap()).unwrap();
+    assert!(db.history().unwrap().is_empty());
+}
+
+#[test]
 fn incoming_only_starts_on_open_and_a_retry_edit_or_quote_never_discloses_the_body() {
     let f = Folder::new();
     let (mut db, mut peer) = pair(&f, None);
