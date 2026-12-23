@@ -17,6 +17,8 @@ mod deletions;
 mod edit_tests;
 #[cfg(test)]
 mod erase_tests;
+mod groups;
+pub use groups::{GroupConsent, GroupInvitation, GroupOffer, InvitationStatus};
 mod local;
 mod names;
 pub use names::NameChange;
@@ -75,6 +77,7 @@ const ROW_METADATA: usize = changes::MAX_BYTES
     + clear::MAX_BYTES
     + names::MAX_BYTES
     + timed::MAX_BYTES
+    + groups::MAX_BYTES
     + 2
     + 6;
 pub(crate) const CONTACT_METADATA: usize = RESERVED + ROW_METADATA;
@@ -119,6 +122,7 @@ pub struct Row {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Pending {
     Control,
+    Invitation(MessageId),
     Delete(MessageId),
     Text(MessageId),
     Edit(MessageId),
@@ -136,6 +140,7 @@ struct StateData<P = Contact> {
     sent: Vec<(MessageId, Reference)>,
     seen: Vec<[u8; 32]>,
     profiles: Vec<MessageId>,
+    groups: groups::Journal,
     names: names::Changes,
     changes: changes::Changes,
     replies: replies::References,
@@ -155,6 +160,9 @@ fn marker(domain: &[u8], id: MessageId, body: &str) -> [u8; 32] {
 }
 fn edited(id: MessageId) -> [u8; 32] {
     marker(b"edited/v1/", id, "")
+}
+fn edit_event(id: MessageId) -> [u8; 32] {
+    marker(b"x.msg.update/v1/", id, "")
 }
 fn unsupported_duration(id: MessageId) -> [u8; 32] {
     marker(b"unsupported-duration/v1/", id, "")
@@ -234,6 +242,10 @@ impl StateData {
             }
             match p.kind {
                 Pending::Control => out.push(0),
+                Pending::Invitation(id) => {
+                    out.push(6);
+                    out.extend(id.0);
+                }
                 Pending::Delete(id) => {
                     out.push(5);
                     out.extend(id.0);
@@ -259,6 +271,7 @@ impl StateData {
         self.cleared.save(&mut out)?;
         self.timers.save(&mut out)?;
         self.names.save(&mut out)?;
+        self.groups.save(&mut out, &self.pending)?;
         pairing::put_profile(&mut out, &self.peer.profile, &self.profiles)?;
         Ok(out)
     }
@@ -296,6 +309,7 @@ impl StateData {
                 [3] => Pending::Reaction(false, MessageId(take(&mut d)?)),
                 [4] => Pending::Reaction(true, MessageId(take(&mut d)?)),
                 [5] => Pending::Delete(MessageId(take(&mut d)?)),
+                [6] => Pending::Invitation(MessageId(take(&mut d)?)),
                 _ => return Err(Failure::Invalid),
             };
             let bytes = d.split_off(..SIZE).ok_or(Failure::Invalid)?.to_vec();
@@ -307,6 +321,7 @@ impl StateData {
         let cleared = clear::Cleared::read(&mut d)?;
         let timers = timed::Timers::read(&mut d)?;
         let names = names::Changes::read(&mut d, &name)?;
+        let groups = groups::Journal::read(&mut d, &pending, sent_reference)?;
         let (profile, profiles) = pairing::read_profile(&mut d, seen.len(), name)?;
         if !d.is_empty() || !names.recorded_in(&profiles) {
             return Err(Failure::Invalid);
@@ -322,6 +337,7 @@ impl StateData {
             sent,
             seen,
             profiles,
+            groups,
             names,
             pending,
             changes,
@@ -409,11 +425,23 @@ impl Checkpoint for Scratch {
     }
 }
 pub struct Thread {
+    scope: Scope,
     file: FileCheckpoint<Combined>,
     state: Buffer,
     capture: Rc<Cell<clear::Capture>>,
 }
+fn copy_scope(scope: &Scope) -> Scope {
+    Scope {
+        environment: scope.environment,
+        profile: scope.profile,
+        conversation: scope.conversation,
+    }
+}
 impl Thread {
+    fn identity(&self) -> Scope {
+        copy_scope(&self.scope)
+    }
+
     pub fn create(
         path: &Path,
         scope: Scope,
@@ -426,6 +454,7 @@ impl Thread {
             pending: vec![],
             seen: vec![],
             profiles: vec![],
+            groups: Default::default(),
             names: Default::default(),
             changes: changes::Changes::default(),
             replies: replies::References::default(),
@@ -447,7 +476,7 @@ impl Thread {
         let capture = Rc::new(Cell::default());
         let file = match FileCheckpoint::create(
             path,
-            scope,
+            copy_scope(&scope),
             Combined {
                 cipher: cipher.for_contact(),
                 state: state.clone(),
@@ -461,6 +490,7 @@ impl Thread {
             Err(_) => return Err(Failure::Unavailable),
         };
         Ok(Self {
+            scope,
             file,
             state,
             capture,
@@ -471,7 +501,7 @@ impl Thread {
         let capture = Rc::new(Cell::default());
         let file = FileCheckpoint::existing(
             path,
-            scope,
+            copy_scope(&scope),
             Combined {
                 cipher: cipher.for_contact(),
                 state: state.clone(),
@@ -480,6 +510,7 @@ impl Thread {
         )
         .map_err(|_| Failure::Unavailable)?;
         let mut thread = Self {
+            scope,
             file,
             state,
             capture,
@@ -609,11 +640,31 @@ impl Thread {
         self.receive_at(packet, changes::now())
     }
     pub(crate) fn receive_at(&mut self, packet: &[u8], broker_time: u64) -> Result<bool> {
+        self.receive_routed(packet, broker_time, None)
+    }
+    /// Pass the trusted directory used for this profile on connections
+    /// that can receive group invitations. Only Ok permits a broker ACK.
+    pub fn receive_with_routers(
+        &mut self,
+        packet: &[u8],
+        known: &[super::KnownRouter<'_>],
+    ) -> Result<bool> {
+        self.receive_routed(packet, changes::now(), Some(known))
+    }
+
+    pub(crate) fn receive_routed(
+        &mut self,
+        packet: &[u8],
+        broker_time: u64,
+        known: Option<&[super::KnownRouter<'_>]>,
+    ) -> Result<bool> {
         if packet.len() != SIZE {
             return Err(Failure::Rejected);
         }
         let hash: [u8; 32] = Sha256::digest(packet).into();
+        let scope = self.identity();
         self.transaction(true, |stored, l| {
+            let named = stored.named_for_groups();
             let s = stored.active()?;
             if s.seen.contains(&hash) || s.reactions.seen(&hash) {
                 return Ok(false);
@@ -621,16 +672,34 @@ impl Thread {
             let incoming = s.peer.receive(packet).map_err(|_| Failure::Rejected)?;
             let is_reaction = matches!(incoming.content, agent::Content::Reaction(_));
             match incoming.content {
+                agent::Content::GroupInvitation(body) => {
+                    if named {
+                        s.receive_invitation(
+                            &scope,
+                            body.0,
+                            known
+                                .filter(|routers| !routers.is_empty())
+                                .ok_or(Failure::Stale)?,
+                            incoming.reference,
+                            l,
+                        )?;
+                    }
+                }
                 agent::Content::UnsupportedDuration(event) => {
                     // This authenticated, in-order frame can be ACKed after
                     // commit. Never claim delivery or accept a later retry
                     // of the event as non-expiring text.
                     let key = unsupported_duration(event);
-                    if !s.seen.contains(&key) && !l.incoming()?.contains(&event) {
+                    if !s.groups.claimed(event)
+                        && !s.seen.contains(&key)
+                        && !l.incoming()?.contains(&event)
+                    {
                         s.seen.push(key);
                     }
                 }
-                agent::Content::Text(t) if s.seen.contains(&unsupported_duration(t.id())) => {}
+                agent::Content::Text(t)
+                    if s.groups.claimed(t.id())
+                        || s.seen.contains(&unsupported_duration(t.id())) => {}
                 agent::Content::Text(t) => {
                     let erased = s.cleared.received(t.id())
                         || (l.incoming()?.contains(&t.id())
@@ -683,12 +752,12 @@ impl Thread {
                 agent::Content::Edit { event, replacement } => {
                     // Track the chat event as well as the exact packet. A peer
                     // retry in a new agent frame must not undo a later edit.
-                    let event_marker = marker(b"x.msg.update/v1/", event, "");
-                    if !s.seen.contains(&event_marker)
+                    let event_marker = edit_event(event);
+                    if !s.groups.claimed(event)
+                        && !s.seen.contains(&event_marker)
                         && !s.cleared.received(event)
                         && !s.seen.contains(&unsupported_duration(event))
                         && !l.incoming()?.contains(&event)
-                        && !s.marked(false, replacement.id())
                     {
                         let target = replacement.id();
                         let timed = s.timers.get(false, target).is_some();
@@ -696,7 +765,8 @@ impl Thread {
                         // An edit may repeat a TTL, but cannot create or
                         // reset one. Never copy timed bodies into versions.
                         let previous = l.history()?.find(|r| r.state.is_none() && r.id == target);
-                        if (replacement.ttl().is_none() || timed)
+                        if !s.marked(false, target)
+                            && (replacement.ttl().is_none() || timed)
                             && let Some(row) = previous
                             && row.text != replacement.text()
                         {
@@ -720,6 +790,10 @@ impl Thread {
                 }
                 agent::Content::Receipts(list) => {
                     for r in list {
+                        if let Some(id) = s.groups.delivered(r) {
+                            s.pending.retain(|p| p.kind != Pending::Invitation(id));
+                            continue;
+                        }
                         if s.cleared.acknowledges(r) {
                             continue;
                         }
@@ -744,7 +818,8 @@ impl Thread {
                     // A retry in another envelope must not restore an old
                     // name or photo. The local alias and publication policy
                     // belong to this device and never come from the peer.
-                    if !s.profiles.contains(&event)
+                    if !s.groups.claimed(event)
+                        && !s.profiles.contains(&event)
                         && !s.cleared.received(event)
                         && !l.incoming()?.contains(&event)
                     {

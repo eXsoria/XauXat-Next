@@ -133,19 +133,23 @@ impl Ticket {
     }
 }
 
-struct Description {
-    ticket: Ticket,
-    message: Option<MessageId>,
-    host: MemberId,
-    host_role: Role,
-    role: Role,
+pub(crate) struct Description {
+    pub(crate) ticket: Ticket,
+    pub(crate) message: Option<MessageId>,
+    pub(crate) host: MemberId,
+    pub(crate) host_role: Role,
+    pub(crate) role: Role,
     rules: Rules,
-    profile: Profile,
+    pub(crate) profile: Profile,
     stamp: profiles::Comparison,
     request: Zeroizing<String>,
 }
 
-fn describe(direct: &Scope, body: &[u8], known: &[KnownRouter<'_>]) -> Result<Description> {
+pub(crate) fn describe(
+    direct: &Scope,
+    body: &[u8],
+    known: &[KnownRouter<'_>],
+) -> Result<Description> {
     let json = Body::Message.decode(body).map_err(Error::from)?;
     let envelope = wire::envelope(&json)?;
     if envelope.event != "x.grp.inv" {
@@ -330,6 +334,16 @@ impl IncomingInvitation {
         {
             return Err(Failure::Invalid);
         }
+        let state = d.join(queue, known)?;
+        self.file.decide(&self.image, Some(state))?;
+        Ok(self.file)
+    }
+}
+
+impl Description {
+    fn join(self, queue: LocalQueue, known: &[KnownRouter<'_>]) -> Result<State> {
+        queue.require_managed()?;
+        let d = self;
         let roster = Group::joining(d.ticket.local, d.role, d.host, d.host_role, d.rules)
             .map_err(Error::Denied)?;
         let mut state = State::new(roster);
@@ -337,7 +351,29 @@ impl IncomingInvitation {
         state.session.profiles.group = Some(d.profile);
         state.session.profiles.comparison = Some(d.stamp);
         state.join_member(d.host, &d.request, queue, known, None)?;
-        self.file.decide(&self.image, Some(state))?;
-        Ok(self.file)
+        Ok(state)
+    }
+
+    // The direct conversation already owns the encrypted pending event
+    // and the consent record. Create only the final joining checkpoint.
+    // An existing group must be explicitly recovered, never overwritten.
+    pub(crate) fn start_approved(
+        self,
+        root: &Path,
+        direct: &Scope,
+        cipher: HistoryCipher,
+        queue: LocalQueue,
+        known: &[KnownRouter<'_>],
+    ) -> Result<Thread> {
+        let key = self.ticket;
+        let saved = self.join(queue, known)?.save()?;
+        State::read(&saved, key.local)?;
+        Thread::open_file(
+            &key.folder(root, true)?,
+            key.scope(direct),
+            cipher,
+            key.local,
+            Some(saved),
+        )
     }
 }

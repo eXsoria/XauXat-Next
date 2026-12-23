@@ -74,8 +74,12 @@ impl Reactions {
         self.recent.iter().any(|(packet, _)| packet == hash)
     }
 
+    pub(super) fn received_event(&self, event: MessageId) -> bool {
+        self.recent.iter().any(|(_, id)| *id == event.0)
+    }
+
     fn remember(&mut self, hash: [u8; 32], event: MessageId) -> bool {
-        let fresh = !self.recent.iter().any(|(_, id)| *id == event.0);
+        let fresh = !self.received_event(event);
         if self.recent.len() == WINDOW {
             self.recent.pop_front();
         }
@@ -249,7 +253,10 @@ impl StateData {
         r: chat::Reaction,
         hash: [u8; 32],
     ) -> Result<()> {
+        // Even a conflicting event needs its packet hash in the bounded
+        // reaction window so a broker redelivery can be acknowledged.
         if !self.reactions.remember(hash, r.event)
+            || self.groups.claimed(r.event)
             || !self.peer.profile.allow_reactions
             || r.event == r.target
             || self.cleared.received(r.event)
