@@ -117,7 +117,15 @@ final class PairedConversationTests: XCTestCase {
         XCTAssertTrue(PairedConversation.validName("João"))
         XCTAssertFalse(PairedConversation.validName(" "))
         XCTAssertFalse(PairedConversation.validName("Olá\nPessoa"))
-        XCTAssertFalse(PairedConversation.validName(String(repeating: "🇵🇹", count: 17)))
+        XCTAssertTrue(PairedConversation.validName(String(repeating: "客", count: 45)))
+        XCTAssertTrue(PairedConversation.validName(String(repeating: "🦊", count: 50)))
+        XCTAssertFalse(PairedConversation.validName(String(repeating: "客", count: 51)))
+        XCTAssertTrue(PairedConversation.validName(String(repeating: "🇵🇹", count: 25)))
+        XCTAssertFalse(PairedConversation.validName(String(repeating: "🇵🇹", count: 26)))
+        XCTAssertTrue(PairedConversation.validName(String(repeating: "a", count: 128)))
+        XCTAssertFalse(PairedConversation.validName(String(repeating: "a", count: 129)))
+        XCTAssertFalse(PairedConversation.validName("A\u{202E}B"))
+        XCTAssertFalse(PairedConversation.validName(" Nome"))
     }
 
     private func pendingSnapshot(_ phase: String, pending: Bool?) throws -> PairedSnapshot {
