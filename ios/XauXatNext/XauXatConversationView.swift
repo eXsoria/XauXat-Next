@@ -8,6 +8,8 @@ struct XauXatConversationView: View {
     @ObservedObject var chat: PairedConversation
     @Environment(\.colorScheme) private var scheme
     @Environment(\.scenePhase) private var scene
+    @Environment(\.dismiss) private var dismiss
+    @State private var route = UUID()
     @FocusState private var composing: Bool
     @FocusState private var finding: Bool
     @State private var searching = false
@@ -27,8 +29,8 @@ struct XauXatConversationView: View {
     // The parent owns the profile, PIN and reactivation after a system prompt.
     // Never keep a copy of the contact or its messages after the engine locks.
     private var live: PairedSnapshot? {
-        guard scene == .active, !chat.isArchived, chat.stage == .ready, chat.snapshot?.phase.hasHistory == true else { return nil }
-        return chat.snapshot
+        guard scene == .active else { return nil }
+        return chat.messages(for: route)
     }
 
     private var reading: Bool {
@@ -37,7 +39,10 @@ struct XauXatConversationView: View {
     }
 
     var body: some View {
-        Group {
+        // Keep a single navigation lifetime when the PIN challenge is
+        // replaced by the authorised history. Group forwards onDisappear
+        // to each conditional branch, which would revoke the fresh grant.
+        ZStack {
             if let snapshot = live {
                 VStack(spacing: 0) {
                     if searching { searchBar }
@@ -74,7 +79,7 @@ struct XauXatConversationView: View {
                     ToolbarItem(placement: .navigationBarTrailing) { options }
                 }
                 .sheet(isPresented: $details) {
-                    XauConversationDetails(chat: chat, search: startSearch)
+                    XauConversationDetails(chat: chat, bookmark: chat.bookmark, search: startSearch)
                 }
                 .sheet(item: $messageInfo) { selection in
                     XauMessageInfo(chat: chat, selection: selection)
@@ -100,6 +105,9 @@ struct XauXatConversationView: View {
                     Button("Cancelar", role: .cancel) {}
                 }
                 .xauUnavailable($unavailable)
+            } else if presented, scene == .active, let request = chat.lockRequest(opening: route) {
+                XauConversationLock(chat: chat, request: request)
+                    .id(request.session)
             } else {
                 ZStack {
                     palette.background.ignoresSafeArea()
@@ -125,11 +133,19 @@ struct XauXatConversationView: View {
         .onDisappear {
             presented = false
             deletion = nil
+            if chat.isConversationLocked { clearPresentation() }
+            chat.closeMessages(for: route)
         }
         .navigationBarTitleDisplayMode(.inline)
         .onChange(of: scene) { if $0 != .active { clearPresentation() } }
         .onChange(of: chat.stage) { if $0 != .ready { clearPresentation() } }
         .onChange(of: chat.isArchived) { if $0 { clearPresentation() } }
+        .onChange(of: chat.isConversationLocked) { protected in
+            if protected && details {
+                clearPresentation()
+                dismiss()
+            }
+        }
         .onChange(of: ObjectIdentifier(chat)) { _ in clearPresentation() }
         .onChange(of: ObjectIdentifier(chat.bookmark)) { _ in clearPresentation() }
     }
@@ -327,7 +343,7 @@ struct XauXatConversationView: View {
     private func showInformation(_ id: XauHistory.Message.RowID) {
         guard presented, !chat.busy, live?.rows.contains(where: { $0.rowID == id }) == true else { return }
         dismissKeyboard()
-        messageInfo = MessageSelection(conversation: chat.subscriptionID, row: id)
+        messageInfo = MessageSelection(conversation: chat.subscriptionID, bookmark: chat.bookmark, row: id)
     }
 
     private var composer: some View {
@@ -393,7 +409,7 @@ private struct ConversationHistory: View {
                 .id(navigation)
                 .onPreferenceChange(VisibleReadTail.self) { tail in
                     guard reading, let tail else { return }
-                    chat.markVisible(tail)
+                    chat.markVisible(tail, in: bookmark)
                 }
                 .opacity(query.isEmpty ? 1 : 0)
                 .allowsHitTesting(query.isEmpty)
@@ -407,16 +423,14 @@ private struct ConversationHistory: View {
     }
 
     private func openResult(_ id: XauHistory.Message.RowID) {
-        guard chat.bookmark === bookmark, chat.stage == .ready,
-              let snapshot = chat.snapshot, snapshot.phase.hasHistory,
+        guard let snapshot = chat.messages(in: bookmark),
               bookmark.openResult(id, in: snapshot.rows, query: query) else { return }
         navigation = UUID()
         closeSearch()
     }
 
     private func openQuote(_ source: XauHistory.Message.RowID, _ target: XauHistory.Message.RowID) {
-        guard chat.bookmark === bookmark, chat.stage == .ready,
-              let snapshot = chat.snapshot, snapshot.phase.hasHistory,
+        guard let snapshot = chat.messages(in: bookmark),
               bookmark.openQuote(from: source, target: target, in: snapshot.rows) else { return }
         navigation = UUID()
         closeSearch()

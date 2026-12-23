@@ -70,6 +70,7 @@ struct XauXatChatRow: View {
     let snapshot: PairedSnapshot
     let unread: Int
     var contactStyle = false
+    var locked = false
     @Environment(\.colorScheme) private var scheme
     @Environment(\.scenePhase) private var phase
 
@@ -86,12 +87,12 @@ struct XauXatChatRow: View {
                             .lineLimit(1)
                         XauContactNumber(number: localNumber)
                         Spacer(minLength: 10)
-                        if snapshot.phase == .blocked {
+                        if !locked, snapshot.phase == .blocked {
                             Image(systemName: "hand.raised.fill")
                                 .font(.caption)
                                 .foregroundStyle(palette.muted)
                                 .accessibilityLabel("Contacto bloqueado")
-                        } else if !contactStyle, let last = snapshot.rows.last, last.state != .received,
+                        } else if !locked, !contactStyle, let last = snapshot.rows.last, last.state != .received,
                            !last.markedDeleted || last.deletePending {
                             Text(verbatim: last.status)
                                 .font(.system(size: 11))
@@ -101,7 +102,12 @@ struct XauXatChatRow: View {
                     }
                     HStack(spacing: 7) {
                         Group {
-                            if !contactStyle, snapshot.rows.last?.markedDeleted == true {
+                            if locked {
+                                Image(systemName: "lock.fill")
+                                    .font(.system(size: 10, weight: .semibold))
+                                    .accessibilityHidden(true)
+                                Text("Conversa trancada")
+                            } else if !contactStyle, snapshot.rows.last?.markedDeleted == true {
                                 Text("Marcada como eliminada").italic()
                             } else {
                                 Text(verbatim: contactStyle ? "Sem biografia" :

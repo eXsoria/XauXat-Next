@@ -1,0 +1,27 @@
+# Trancar uma conversa direta
+
+[P09 · #27](https://github.com/eXsoria/XauXat-Next/issues/27) e [#59](https://github.com/eXsoria/XauXat-Next/issues/59). Na lista de conversas, deslizar para a esquerda ou abrir **Mais** e escolher **Trancar**. A ficha do contacto também permite **Trancar conversa**. A proteção exige o PIN da aplicação para configurar um dos dois modos.
+
+- **PIN da aplicação** pede o PIN atual em cada abertura ou remoção e partilha o contador da aplicação e do [arquivo](Archive.md).
+- **PIN próprio** exige um novo PIN de seis dígitos, diferente do PIN da aplicação, confirmado duas vezes. Abrir e destrancar usam o mesmo contador desta conversa. O PIN da aplicação não permite recuperar o PIN próprio esquecido nem retirar essa proteção.
+
+Em ambos os modos, o terceiro erro inicia uma espera de uma hora. A [política de tentativas](Privacy.md#tentativas-de-pin-da-aplicação) regista cada tentativa antes da verificação. Uma verificação concluída com êxito repõe o contador. Cancelar uma verificação em curso pode consumir uma tentativa.
+
+## Alcance e limites
+
+Tal como na 0.0.1 (370), a lista de conversas mantém o nome, a imagem, o número local e o indicador de mensagens por ler. Ainda é possível encontrar a pessoa pelo nome. A prévia passa a **Conversa trancada**. Contactos, seleção múltipla e atalhos de convite excluem a conversa. Para a ocultar da lista e dos contadores, usar **Arquivar**. Mostrar uma conversa arquivada preserva o trinco. O contacto continua a poder escrever e a receção via Tor mantém-se.
+
+A lista recebe uma cópia sem mensagens mesmo durante uma abertura autorizada. O histórico e o rascunho são apresentados apenas no destino autenticado. Pesquisa no histórico, ações, marcação de leitura e partilha de texto dependem da sessão atual. Sair da conversa, arquivá-la ou suspender a aplicação revoga a autorização. **Destrancar** pede o PIN correspondente para retirar a proteção de forma persistente.
+
+O Keychain local guarda o método e, quando aplicável, um verificador do PIN próprio com sal aleatório e contador de tentativas. O âmbito inclui a conta local, o ambiente, o perfil e a conversa. Um registo ilegível impede abrir a conversa. O bloqueio controla a interface local, sem alterar a chave de cifragem do histórico. Evitar instalar versões anteriores que desconheçam estes registos.
+
+O Face ID continua a apresentar «not implemented». A extensão de partilha de entrada, a abertura por notificações e as ligações externas diretas para o histórico ainda não estão ligadas a este fluxo. Quando existirem, devem passar pelo mesmo pedido de acesso antes de mostrar ou selecionar mensagens. A partilha de texto já entregue a outra aplicação fica fora do controlo do XauXat.
+
+## Verificação
+
+Os [testes](HistoryTests/ConversationLockTests.swift) cobrem o isolamento dos âmbitos e dos destinos, a ocultação de versões anteriores das mensagens, o cancelamento, a substituição do trinco, o arquivo independente e a persistência das tentativas. Os testes do Keychain usam contas de ensaio aleatórias.
+
+1. Num iPhone de ensaio, criar dois contactos com o mesmo nome. Trancar um pelo menu **Mais** e o outro pela ficha, com PINs diferentes. Confirmar que a pesquisa por texto, os atalhos e a seleção não revelam mensagens.
+2. Receber mensagens com a conversa trancada. Abrir e voltar sem autenticar. Só após introduzir o PIN correto e mostrar as mensagens deve desaparecer o indicador de leitura. Verificar também o rascunho, a pesquisa e a partilha de uma versão anterior.
+3. Voltar à lista, abrir novamente, alternar de aplicação durante o pedido de PIN e repetir com um envio em curso. Confirmar que o PIN é sempre pedido e que um envio interrompido não é repetido automaticamente.
+4. Arquivar, mostrar e voltar a abrir. Alternar entre **Destrancar** e abrir até ao terceiro erro no PIN próprio. Reiniciar e verificar a espera, acesso independente à outra conversa e remoção com o PIN correto após a espera. Repetir com VoiceOver e os temas claro e escuro.
