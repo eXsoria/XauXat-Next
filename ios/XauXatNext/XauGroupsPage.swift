@@ -445,9 +445,10 @@ private struct XauGroupConversation: View {
                         .padding(.horizontal, 22).padding(.bottom, 12)
                     if let issue { Text(verbatim: issue).foregroundStyle(.red).font(.footnote) }
                 } else {
-                    if room.phase != .connected || room.connectingMembers {
+                    if room.phase != .connected || room.connectingMembers || room.postingRestricted == true {
                         HStack(spacing: 9) {
-                            if room.needsNetwork { ProgressView() }
+                            if room.postingRestricted == true { Image(systemName: "lock") }
+                            else if room.needsNetwork { ProgressView() }
                             Text(verbatim: room.detail)
                         }
                         .font(.subheadline).padding(10).background(.regularMaterial, in: Capsule())
