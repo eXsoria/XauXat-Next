@@ -10,6 +10,7 @@ import socket
 import struct
 import subprocess
 import sys
+import time
 import traceback
 from urllib.parse import urlsplit, parse_qs
 import zlib
@@ -459,6 +460,182 @@ async def exercise_offline(peer, device, target):
     print("Queued, accepted and delivered across restarts, one Unicode item on each side OK")
 
 
+async def reference_expired(peer, target, *item_ids):
+    """Wait for the 370 cleanup thread. Require a complete, nonempty history."""
+    for _ in range(40):
+        response = await peer.command(f"/_get chat @{target} count=100")
+        assert response["type"] == "apiChat"
+        items = response["chat"]["chatItems"]
+        assert 0 < len(items) < 100
+        if all(item["meta"]["itemId"] not in item_ids for item in items):
+            return
+        await asyncio.sleep(.15)
+    raise TimeoutError
+
+
+async def send_reference_timed(peer, target, ttl, text):
+    reply = await peer.command(f"/_send @{target} live=off ttl={ttl} text {text}")
+    assert reply["type"] == "newChatItems"
+    entry, = reply["chatItems"]
+    assert entry["chatInfo"]["contact"]["contactId"] == target
+    item = entry["chatItem"]
+    assert item["chatDir"]["type"] == "directSnd"
+    meta = item["meta"]
+    assert meta["itemText"] == text and meta["itemTimed"]["ttl"] == ttl
+    assert meta["itemTimed"]["deleteAt"]
+    return meta["itemId"]
+
+
+def open_received_timer(device, row, expected):
+    size = device.call("open_timed", id=row["id"], direction="received")
+    assert 0 < size <= len(device.buffer)
+    try:
+        opened = json.loads(device.buffer[:size])
+    finally:
+        device.buffer[:size] = bytes(size)
+    assert opened["text"] == expected
+    return opened["expires_at"]
+
+
+def check_reopened_snapshot(before, current):
+    """Keep the entire payload comparison except for fresh consent handles."""
+    expected = before.copy()
+    tokens = ("clear_token", "delete_token", "contact_token")
+    previous = {before[field] for field in tokens if field in before}
+    renewed = set()
+    for field in tokens:
+        if field in before:
+            value = current[field]
+            assert isinstance(value, str) and value not in previous and value not in renewed
+            raw = base64.b64decode(value, validate=True)
+            assert len(raw) == 32 and base64.b64encode(raw).decode() == value
+            renewed.add(value)
+            expected[field] = value
+    assert current == expected
+
+
+async def exercise_timed(peer, device, target, checkpoint):
+    """Exercise both real clocks with the 370 WebSocket API, which does not auto-read."""
+    ttl = 6
+    outgoing, incoming = "Porto-13", "Lima-14"
+    before = device.call("snapshot")
+    assert before["timed_messages"] == {"allow": "yes", "ttl": None}
+    assert device.call("flush") == 0
+
+    def rows():
+        view = device.call("snapshot")
+        assert all(text not in str(view) for text in (outgoing, incoming))
+        assert view["rows"][:len(before["rows"])] == before["rows"]
+        added = view["rows"][len(before["rows"]):]
+        for row in added:
+            assert row["text"] == "Mensagem temporária" and row["timed"]["ttl"] == ttl
+            assert row["quote"] is None and not row["previous"] and not row["can_react"]
+        return added
+
+    # Next starts its own deadline at creation, before the relay OK.
+    device.call("timed", text=outgoing, ttl=str(ttl), expect=0)
+    sent, = rows()
+    assert sent["timed"]["expires_at"] == sent["created_at"] + ttl
+    device.close()
+    device.open()
+    assert rows() == [sent]
+    assert device.call("flush") == 1
+    other = await reference_status(peer, target, outgoing, "directRcv", {"rcvNew"})
+    assert other["itemTimed"]["ttl"] == ttl and not other["itemTimed"].get("deleteAt")
+    for _ in range(8):
+        device.call("poll")
+        delivered, = rows()
+        if delivered["state"] == 6:
+            break
+    assert delivered["state"] == 6 and delivered["timed"] == sent["timed"]
+
+    # The 370 sends a per-item TTL without changing this contact's preferences.
+    sender_id = await send_reference_timed(peer, target, ttl, incoming)
+    for _ in range(8):
+        device.call("poll")
+        if len(rows()) == 2:
+            break
+    _, received = rows()
+    assert received["state"] == 0 and received["timed"]["expires_at"] is None
+    assert device.call("flush") == 1 and device.call("flush") == 0
+    receipt = await reference_status(peer, target, incoming, "directSnd", {"sndRcvd"})
+    assert receipt["itemId"] == sender_id and receipt["itemTimed"]["ttl"] == ttl
+    device.close()
+    await asyncio.sleep(ttl + .2)
+    await reference_expired(peer, target, sender_id)
+    device.open()
+    assert rows() == [received]
+    device.call("open_timed", id=sent["id"], direction="sent", expect=-1)
+    unread = await reference_status(peer, target, outgoing, "directRcv", {"rcvNew"})
+    assert unread["itemId"] == other["itemId"] and not unread["itemTimed"].get("deleteAt")
+    print("Both sent copies expired while both received copies stayed unread")
+
+    # Only an explicit read starts each recipient's independent deadline.
+    read = await peer.command(f"/_read chat items @{target} {other['itemId']}")
+    assert read["type"] == "itemsReadForChat"
+    opened = await reference_status(peer, target, outgoing, "directRcv", {"rcvRead"})
+    assert opened["itemId"] == other["itemId"] and opened["itemTimed"]["deleteAt"]
+    start = int(time.time())
+    deadline = open_received_timer(device, received, incoming)
+    assert start + ttl <= deadline <= int(time.time()) + ttl
+    device.close()
+    # Cross a whole second so restarting a second-resolution deadline fails.
+    await asyncio.sleep(1.05)
+    device.open()
+    active, = rows()
+    assert active["id"] == received["id"] and active["timed"]["expires_at"] == deadline
+    assert open_received_timer(device, received, incoming) == deadline
+    assert device.call("flush") == 0
+    device.close()
+    await asyncio.sleep(ttl + .2)
+    device.open()
+    assert not rows()
+    device.call("open_timed", id=received["id"], direction="received", expect=-1)
+    await reference_expired(peer, target, sender_id, other["itemId"])
+    print("Both explicit reads expired, Next kept its deadline across a reopen")
+
+    # A zero-duration packet has no visible row. Check the atomic checkpoint
+    # replacement, without reading or logging any checkpoint bytes.
+    device.call("timed", text="Porto-15", ttl="0", expect=-1)
+    assert device.call("flush") == 0
+    prior = checkpoint.stat()
+    await send_reference_timed(peer, target, 0, "Lima-15")
+    for _ in range(8):
+        device.call("poll")
+        if not os.path.samestat(prior, checkpoint.stat()):
+            break
+    assert not os.path.samestat(prior, checkpoint.stat())
+    device.close()
+    device.open()
+    check_reopened_snapshot(before, device.call("snapshot"))
+    assert device.call("flush") == 0
+    following = "Lima-16"
+    assert (await peer.command("@Porto " + following))["type"] == "newChatItems"
+    for _ in range(8):
+        device.call("poll")
+        if (following, 0) in device.rows():
+            break
+    final = device.call("snapshot")["rows"]
+    assert final[:-1] == before["rows"] and final[-1]["text"] == following
+    assert final[-1]["state"] == 0 and not final[-1].get("timed")
+    assert device.call("flush") == 1 and device.call("flush") == 0
+    await reference_status(peer, target, following, "directSnd", {"sndRcvd"})
+    answer = "Porto-17"
+    device.call("enqueue", text=answer, expect=0)
+    assert device.call("flush") == 1
+    meta = await reference_status(peer, target, answer, "directRcv", {"rcvNew", "rcvRead"})
+    assert not meta.get("itemTimed")
+    for _ in range(8):
+        device.call("poll")
+        if (answer, 6) in device.rows():
+            break
+    device.close()
+    device.open()
+    assert device.rows()[-2:] == [(following, 0), (answer, 6)]
+    assert device.call("flush") == 0
+    print("Zero TTL consumed without a row or delivery receipt, subsequent texts delivered both ways")
+
+
 async def next_invites(peer, device, image):
     """Use the original iOS plan and connect commands with a full Next link."""
     device.call("invite")
@@ -633,6 +810,12 @@ async def run(root, library, invitation, reference, previous):
             if image:
                 await exercise_publication(a, b, target, bool(previous))
                 await exercise_compressed_text(a, b, target)
+            if reference == "xauxat-370":
+                if image:
+                    # The compressed text exercise ends with one receipt pending.
+                    assert b.call("flush") == 1
+                    await reference_status(a, target, "Lima-09", "directSnd", {"sndRcvd"})
+                await exercise_timed(a, b, target, root / "B" / "current")
             for listener in [client, *forward]:
                 listener.check()
             assert client.used.is_set() and all(s.used.is_set() for s in forward)
@@ -646,6 +829,7 @@ if __name__ == "__main__":
         print("Stopped", type(e).__name__, [(f.name, f.lineno) for f in traceback.extract_tb(e.__traceback__)[-5:]])
         if isinstance(e, AssertionError) and e.args and isinstance(e.args[0], tuple):
             op, code = e.args[0]
-            if op in ("invite", "join", "confirm", "profile", "flush", "poll", "snapshot", "enqueue", "edit", "reply") and type(code) is int:
+            if op in ("invite", "join", "confirm", "profile", "flush", "poll", "snapshot", "enqueue",
+                      "edit", "reply", "timed", "open_timed") and type(code) is int:
                 print(op, code)
         sys.exit(1)
