@@ -2,6 +2,22 @@
 
 [P04 e P05 · #19](https://github.com/eXsoria/XauXat-Next/issues/19) e [P06 · #20](https://github.com/eXsoria/XauXat-Next/issues/20). A [lista de membros](../domain/src/group.rs) e o [leitor de eventos](src/chat/group.rs) tratam o grupo P2P normal depois de a adesão ser aceite. A [camada persistente](src/chat/group/durable.rs) guarda o estado local de cada adesão num ficheiro cifrado. Os testes usam eventos de chat entre sessões Rust, sem enviar dados a um operador.
 
+## Pré-visualizar uma ligação de grupo da 370
+
+No catálogo da conta desbloqueada, apenas após a pessoa pedir a consulta, usar
+`{"op":"group_link_preview","link":"..."}`. A resposta
+`{"classic":true,"name":null,"expected":"..."}` contém uma referência local
+ligada à versão do convite apresentada. A referência perde a validade ao mudar
+de ligação ou fechar o catálogo. A consulta não reserva uma fila, cria um
+contacto, entra no grupo ou publica o perfil.
+
+Uma ligação curta `/g#` exige LGET via Tor e o nome provém dos dados assinados
+do grupo. Uma ligação completa `/contact#` com `data.groupLinkId` é validada
+localmente e não identifica o nome antes da resposta do anfitrião. Só são
+aceites filas de contacto de operadores conhecidos, com suporte do agente 7.
+Ligações pessoais, canais, cofres e links com relays de canal ficam fora
+deste percurso. A prévia é informativa e nunca autentica um membro.
+
 ## Regras aplicadas
 
 | Ação | Condição |

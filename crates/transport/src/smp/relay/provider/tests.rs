@@ -490,6 +490,49 @@ fn personal_lget_checks_the_public_queue_and_both_signatures() {
     assert_eq!(result.queue.sender_id, QUEUE);
     assert!(!result.queue.sender_can_secure);
     assert_eq!(&*result.user_data, b"{}");
+
+    // Same public queue mode, but a group is selected by client data
+    // inside the signed fixed link. Changing the path cannot change it.
+    let data = br#"{"groupLinkId":"AQEBAQEBAQEBAQEBAQEBAQ=="}"#;
+    fixed.truncate(fixed.len() - 34); // no client data and the entity hash
+    fixed.push(b'1');
+    fixed.extend((data.len() as u16).to_be_bytes());
+    fixed.extend(data);
+    let fragment = openssl::hash::hash(MessageDigest::sha3_256(), &fixed).unwrap();
+    let link = xauxat_domain::invitation::parse_short_group(
+        &format!("https://alias.test/g#{}", encode(&fragment)),
+        known,
+    )
+    .unwrap();
+    hkdf::Hkdf::<sha2::Sha512>::new(None, &fragment)
+        .expand(b"SimpleXContactLink", &mut material)
+        .unwrap();
+    let key = material[24..].try_into().unwrap();
+    let mut reply = b"LNK ".to_vec();
+    put_short(&mut reply, &QUEUE).unwrap();
+    for bytes in [
+        signed_link_data(&root, &fixed, &key, 6, 2008),
+        signed_link_data(&root, user, &key, 7, 13784),
+    ] {
+        reply.extend((bytes.len() as u16).to_be_bytes());
+        reply.extend(bytes);
+    }
+    let lookup = Lookup::new(&link, "alias.test").unwrap();
+    let op = route.lookup(&s, &lookup).unwrap();
+    let (bytes, _, _) = forward(&server, &op, &reply);
+    assert_eq!(
+        op.finish_lookup(&s, &s.responses(&bytes).unwrap()[0], lookup)
+            .err(),
+        Some(Error::Unsupported)
+    );
+    let lookup = Lookup::new(&link, "alias.test").unwrap();
+    let op = route.lookup(&s, &lookup).unwrap();
+    let (bytes, _, _) = forward(&server, &op, &reply);
+    let group = op
+        .finish_group_lookup(&s, &s.responses(&bytes).unwrap()[0], lookup)
+        .unwrap();
+    assert_eq!(group.client_data.as_slice(), data);
+    assert!(!group.address.queue.sender_can_secure);
 }
 
 #[test]

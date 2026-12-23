@@ -1,4 +1,4 @@
-//! Read-only LGET for a personal contact. The key stays local. Both
+//! Read-only LGET for a personal contact or a group. The key stays local. Both
 //! signatures, the link digest and the queue identity precede decoding.
 use super::{queue_prefix, verified, versions};
 use crate::smp::{Error, Event, Result, byte, large, short};
@@ -14,6 +14,12 @@ pub struct ResolvedContact {
     /// Signed chat metadata. The caller must validate the contact type
     /// and discard the preview before submitting the private invitation.
     pub user_data: Zeroizing<Vec<u8>>,
+}
+
+pub struct ResolvedGroup {
+    pub address: ResolvedContact,
+    /// Signed CRDataGroup. Must be checked by the chat layer.
+    pub client_data: Zeroizing<Vec<u8>>,
 }
 
 pub(crate) struct Lookup<'a> {
@@ -49,6 +55,14 @@ impl<'a> Lookup<'a> {
     }
 
     pub(crate) fn accept(self, event: &Event<'_>) -> Result<ResolvedContact> {
+        self.read(event, false).map(|p| p.address)
+    }
+
+    pub(crate) fn accept_group(self, event: &Event<'_>) -> Result<ResolvedGroup> {
+        self.read(event, true)
+    }
+
+    fn read(self, event: &Event<'_>, group: bool) -> Result<ResolvedGroup> {
         verified(
             event,
             &self.link.link_key,
@@ -57,16 +71,31 @@ impl<'a> Lookup<'a> {
                 if byte(&mut fixed)? != b'C' || byte(&mut meta)? != b'C' {
                     return Err(Error::Unsupported);
                 }
-                let (agent_version, queue) =
-                    queue_prefix(&mut fixed, self.host, &self.link.router, sender, false)?;
+                let max_agent = if group { 7 } else { 8 };
+                let (agent_version, queue) = queue_prefix(
+                    &mut fixed,
+                    self.host,
+                    &self.link.router,
+                    sender,
+                    false,
+                    max_agent,
+                )?;
                 // SMP 4 C, SMP 3 False, or a range starting at 1/2 which
-                // omits the mode for public queues. No chat client data.
+                // omits the mode for public queues.
                 if matches!(fixed.first(), Some(b'C' | b'F')) {
                     byte(&mut fixed)?;
                 }
-                if byte(&mut fixed)? != b'0' {
-                    return Err(Error::Unsupported);
-                }
+                let client_data = match (group, byte(&mut fixed)?) {
+                    (false, b'0') => &[][..],
+                    (true, b'1') => {
+                        let data = large(&mut fixed)?;
+                        if data.is_empty() || data.len() > 256 || !fixed.is_empty() {
+                            return Err(Error::Unsupported);
+                        }
+                        data
+                    }
+                    _ => return Err(Error::Unsupported),
+                };
                 // New public addresses include the hash of the raw Ed25519
                 // root public key. Older links can omit the entity entirely.
                 if !fixed.is_empty() {
@@ -77,7 +106,7 @@ impl<'a> Lookup<'a> {
                         return Err(Error::BindingMismatch);
                     }
                 }
-                versions(&mut meta, 7, 8)?;
+                versions(&mut meta, 7, max_agent)?;
                 // Direct, no additional owners, no relay list.
                 if byte(&mut meta)? != b'T' || byte(&mut meta)? != 0 || byte(&mut meta)? != 0 {
                     return Err(Error::Unsupported);
@@ -91,10 +120,13 @@ impl<'a> Lookup<'a> {
                 if data.is_empty() || !meta.is_empty() {
                     return Err(Error::InvalidBlock);
                 }
-                Ok(ResolvedContact {
-                    agent_version,
-                    queue,
-                    user_data: Zeroizing::new(data.to_vec()),
+                Ok(ResolvedGroup {
+                    address: ResolvedContact {
+                        agent_version,
+                        queue,
+                        user_data: Zeroizing::new(data.to_vec()),
+                    },
+                    client_data: Zeroizing::new(client_data.to_vec()),
                 })
             },
         )
