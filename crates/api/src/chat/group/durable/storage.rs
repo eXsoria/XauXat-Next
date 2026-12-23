@@ -110,8 +110,44 @@ impl Thread {
         group: Option<&[u8]>,
         members: impl IntoIterator<Item = (MemberId, &'a [u8])>,
     ) -> Result<Self> {
+        Self::enroll(path, scope, cipher, roster, group, members, None)
+    }
+
+    /// Like create_with_profiles, but exclusively for a verified ordinary
+    /// group and a non-incognito local membership. No profile is sent by
+    /// creating the file, receiving updates, or posting with enqueue_at.
+    /// This decision is immutable for the lifetime of the membership.
+    pub fn create_for_profile_updates<'a>(
+        path: &Path,
+        scope: Scope,
+        cipher: HistoryCipher,
+        roster: Group,
+        group: Option<&[u8]>,
+        members: impl IntoIterator<Item = (MemberId, &'a [u8])>,
+    ) -> Result<Self> {
+        Self::enroll(
+            path,
+            scope,
+            cipher,
+            roster,
+            group,
+            members,
+            Some(super::Publication::default()),
+        )
+    }
+
+    fn enroll<'a>(
+        path: &Path,
+        scope: Scope,
+        cipher: HistoryCipher,
+        roster: Group,
+        group: Option<&[u8]>,
+        members: impl IntoIterator<Item = (MemberId, &'a [u8])>,
+        publication: Option<super::Publication>,
+    ) -> Result<Self> {
         let local = roster.local_id();
         let mut state = State::new(roster);
+        state.publication = publication;
         state.session.profiles =
             super::Profiles::enrollment(&state.session.roster, group, members)?;
         let saved = state.save()?;
@@ -204,6 +240,9 @@ impl Thread {
             Update::Commit(value) => value,
         };
         state.peers.reconcile(&state.session.roster, &state.outbox);
+        if let Some(publication) = &mut state.publication {
+            publication.reconcile(&state.session.roster, &state.outbox);
+        }
         // Never publish a checkpoint the next open could not recover.
         let saved = state.save()?;
         State::read(&saved, self.local)?.check_ledger(&ledger)?;
