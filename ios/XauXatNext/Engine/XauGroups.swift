@@ -126,6 +126,15 @@ final class XauGroups: ObservableObject {
 
     func room(_ id: String) -> Room? { rooms.first { $0.id == id } }
 
+    /// Notification registration shares the unlocked account root and its
+    /// existing Tor route. A user with no rooms can still opt in explicitly.
+    func notificationEngine(for id: UUID, create: Bool) async throws -> PairedEngine? {
+        guard id == owner, foreground, access?.notifications != nil else { throw PairedFailure.closed }
+        if catalogue == nil { try await open(create: create) }
+        guard id == owner, foreground else { throw PairedFailure.closed }
+        return catalogue
+    }
+
     func pendingInvite(in id: String) -> GroupResponse.InviteRole? {
         guard selected == id else { return nil }
         return room(id)?.pendingInvitation(in: members)

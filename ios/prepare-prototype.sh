@@ -7,6 +7,13 @@ if [[ $# != 4 || $1 != --confirm-reviewed || ! $2 =~ ^[0-9a-f]{40}$ ||
     exit 1
 fi
 : "${TEAM_ID:?}" "${APP_ID:?}" "${SHARE_ID:?}"
+# Keep optional signing inputs out of the tools fetching public presets and
+# the unrelated Xcode settings probe. Validate before creating outputs.
+set +x
+push_server=${XAUXAT_NTF_SERVER:-}
+push_environment=${XAUXAT_PUSH_ENVIRONMENT:-}
+share_group=${XAUXAT_SHARE_APP_GROUP:-}
+unset XAUXAT_NTF_SERVER XAUXAT_PUSH_ENVIRONMENT XAUXAT_SHARE_APP_GROUP
 if [[ -e "$4" || -L "$4" ]]; then
     echo "Choose a new directory outside the checkout" >&2
     exit 1
@@ -16,6 +23,8 @@ leaf=$(basename -- "$4")
 out="$parent/$leaf"
 cd "$(dirname "$0")/.."
 root=$(pwd -P)
+XAUXAT_NTF_SERVER="$push_server" XAUXAT_PUSH_ENVIRONMENT="$push_environment" XAUXAT_SHARE_APP_GROUP="$share_group" \
+    python3 -B ci/prepare_ios_push.py --check
 if [[ "$out" == "$root"/* || "$(git rev-parse HEAD)" != "$2" ]]; then
     echo "Check the output directory and revision" >&2
     exit 1
@@ -28,5 +37,6 @@ curl -fsS "https://raw.githubusercontent.com/simplex-chat/simplex-chat/$ref/src/
 curl -fsS "https://raw.githubusercontent.com/simplex-chat/simplexmq/$mq/src/Simplex/FileTransfer/Client/Presets.hs" -o "$out/Files.hs"
 python3 -B ci/simplex_presets.py "$out/Presets.hs" "$out/operators.json" --release-order --xftp-source "$out/Files.hs"
 python3 -B ci/prepare_ios_access.py --commit "$2" --operators "$out/operators.json" --build "$3" --confirm-reviewed
-bash ios/verify-device.sh "$out" --candidate "$TEAM_ID" "$APP_ID" "$SHARE_ID" "$3"
+XAUXAT_NTF_SERVER="$push_server" XAUXAT_PUSH_ENVIRONMENT="$push_environment" XAUXAT_SHARE_APP_GROUP="$share_group" \
+    bash ios/verify-device.sh "$out" --candidate "$TEAM_ID" "$APP_ID" "$SHARE_ID" "$3"
 printf 'Validated local archive at %s/XauXatNext.xcarchive\n' "$out"
