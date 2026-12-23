@@ -12,7 +12,12 @@ final class XauVoiceCapture: ObservableObject {
     @Published private(set) var processing = false
     private var maskWorker: Task<Data?, Never>?
     private var requested: XauVoiceEffect = .natural
-    var clip: XauPickedAttachment? { draft?.playable }
+    @Published var listenOnce = false
+    var clip: XauPickedAttachment? {
+        guard var selected = draft?.playable else { return nil }
+        if listenOnce { selected.single = .listenOnce }
+        return selected
+    }
     var hasRecording: Bool { draft != nil }
     @Published private(set) var submission: UUID?
     @Published var problem: String?
@@ -227,6 +232,7 @@ final class XauVoiceCapture: ObservableObject {
     }
 
     func cancelSegment() {
+        if !hasRecording { listenOnce = false }
         generation = UUID()
         let url = recorder?.url
         stop()

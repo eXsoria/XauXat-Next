@@ -418,7 +418,7 @@ struct XauXatConversationView: View {
                 }
             },
             openAttachment: { id in
-                guard reading, !chat.busy, chat.fileInfo(id, for: route, in: bookmark)?.available == true else { return }
+                guard reading, !chat.busy, chat.fileInfo(id, for: route, in: bookmark)?.canPresent(id) == true else { return }
                 dismissKeyboard()
                 fileSheet = XauAttachmentSelection(route: route, bookmark: bookmark, action: .open(id))
             }
@@ -447,7 +447,7 @@ struct XauXatConversationView: View {
         let session = chat.messageEdit?.session
         let reply = chat.replySession
         let bookmark = chat.bookmark
-        let voice: ((XauPickedAttachment) async throws -> Void)? = chat.access?.fileTransfersEnabled == true ? { file in
+        let upload: ((XauPickedAttachment) async throws -> Void)? = chat.access?.fileTransfersEnabled == true ? { file in
             guard presented, live?.phase == .active, chat.bookmark === bookmark, fileSheet == nil,
                   !details, !searching else { throw PairedFailure.closed }
             guard chat.canAttach else { throw PairedFailure.full }
@@ -475,7 +475,8 @@ struct XauXatConversationView: View {
                                        reply: chat.replyPreview,
                                        cancelReply: { if let reply { chat.cancelReply(session: reply) } },
                                        timed: chat.canSendTimed ? selectTimed : nil,
-                                       covering: { attaching = $0 }, pickAttachment: pick, sendVoice: voice)
+                                       expressions: chat.expressions(for: route), sendExpression: upload,
+                                       covering: { attaching = $0 }, pickAttachment: pick, sendVoice: upload)
             // Replace the editor as well as its binding. Undo and marked
             // text must not cross from an edit to the restored draft.
             .id(session)
@@ -790,7 +791,7 @@ private struct ConversationTimeline: View {
             if let file = message.attachment, openResult == nil {
                 XauFileBubble(file: file, id: message.rowID)
             }
-            if message.attachment?.name != message.displayText || openResult != nil {
+            if message.attachment?.name != message.text || openResult != nil {
                 Text(verbatim: message.displayText).fixedSize(horizontal: false, vertical: true)
             }
             if message.edited || message.createdAt != nil || message.state != .received {

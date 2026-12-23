@@ -545,8 +545,9 @@ final class PairedEngine: Sendable {
         guard try invoke(request, output: &buffer) == 0 else { throw PairedFailure.uncertain }
     }
 
-    func attachment(_ file: ConversationAttachment, id: XauHistory.Message.RowID) throws -> Data {
-        let request = try file.request(for: id)
+    func attachment(_ file: ConversationAttachment, id: XauHistory.Message.RowID,
+                    single: Bool = false) throws -> Data {
+        let request = try single ? file.singleRequest(id, opening: true) : file.request(for: id)
         var bytes = Data(count: Int(file.size))
         do {
             guard try call(request, output: &bytes) == Int64(file.size) else { throw PairedFailure.invalid }

@@ -20,6 +20,15 @@ const MAX_CREDENTIALS: usize = 2048;
 const JOIN_SIZE: usize = 15817;
 const REPLY_SIZE: usize = 13474;
 const LINK_BOUND: usize = 4096;
+const DEADLINE: &[u8] = b"D1";
+
+// Local, absolute seconds. Do not copy this policy into a SimpleX link
+// or use it to expire an established conversation.
+pub(crate) fn invitation_expired(expires_at: Option<u64>) -> bool {
+    expires_at.is_some_and(|end| super::changes::now() >= end)
+}
+
+type PairingSnapshot = (Phase, bool, Option<ContactPhoto>, bool, Option<u64>);
 
 pub struct JoinRequest<'a> {
     pub link: &'a str,
@@ -64,6 +73,7 @@ enum Stage {
 }
 pub(super) struct Stored {
     stage: Stage,
+    expires_at: Option<u64>,
     credentials: Secret,
     received: Option<[u8; 32]>,
     pub(super) publication: Publication,
@@ -83,9 +93,22 @@ impl Thread {
         known: &[KnownRouter<'_>],
         credentials: &[u8],
     ) -> Result<Self> {
+        Self::invite_until(path, scope, cipher, queue, known, credentials, None)
+    }
+
+    pub(crate) fn invite_until(
+        path: &Path,
+        scope: Scope,
+        cipher: HistoryCipher,
+        queue: &Queue,
+        known: &[KnownRouter<'_>],
+        credentials: &[u8],
+        expires_at: Option<u64>,
+    ) -> Result<Self> {
         let (invite, link) = Invite::create(queue, known).map_err(|_| Failure::Rejected)?;
         let stored = Stored {
             stage: Stage::Inviting(Box::new(invite), link),
+            expires_at,
             local_alias: String::new(),
             credentials: secret(credentials)?,
             received: None,
@@ -123,6 +146,18 @@ impl Thread {
         credentials: &[u8],
         photo: SharedPhoto<'_>,
     ) -> Result<Self> {
+        Self::join_until(path, scope, cipher, request, credentials, photo, None)
+    }
+
+    pub(crate) fn join_until(
+        path: &Path,
+        scope: Scope,
+        cipher: HistoryCipher,
+        request: JoinRequest<'_>,
+        credentials: &[u8],
+        photo: SharedPhoto<'_>,
+        expires_at: Option<u64>,
+    ) -> Result<Self> {
         let (joining, target, packet) = Joining::start_with_photo(
             request.link,
             request.reply,
@@ -133,6 +168,7 @@ impl Thread {
         .map_err(|_| Failure::Rejected)?;
         let stored = Stored {
             stage: Stage::Joining(Box::new(joining), target),
+            expires_at,
             local_alias: String::new(),
             credentials: secret(credentials)?,
             received: None,
@@ -148,14 +184,24 @@ impl Thread {
         self.snapshot_state().map(|(phase, ..)| phase)
     }
 
+    // Let the offline test cross a deadline deterministically without
+    // changing the process clock or racing real wall time.
+    #[cfg(all(feature = "direct", test))]
+    pub(crate) fn expire_test_invitation(&mut self) -> Result<()> {
+        self.transaction(true, |s, _| {
+            *s.expires_at.as_mut().ok_or(Failure::Stale)? = 1;
+            Ok(())
+        })
+    }
+
     /// Read the phase, pending flag and optional image from one checkpoint.
     pub(crate) fn snapshot_state(&mut self) -> Result<(Phase, bool, Option<ContactPhoto>)> {
         self.snapshot_profile()
-            .map(|(phase, pending, image, _)| (phase, pending, image))
+            .map(|(phase, pending, image, ..)| (phase, pending, image))
     }
 
     /// The local policy comes from the same checkpoint as the phase.
-    pub(crate) fn snapshot_profile(&mut self) -> Result<(Phase, bool, Option<ContactPhoto>, bool)> {
+    pub(crate) fn snapshot_profile(&mut self) -> Result<PairingSnapshot> {
         self.transaction(false, |s, _| {
             // Read-only stages are disposable. Move the public fields out.
             let mut image = None;
@@ -193,6 +239,7 @@ impl Thread {
                 s.confirmation.is_some(),
                 image,
                 s.publication == Publication::Private,
+                s.expires_at,
             ))
         })
     }
@@ -216,8 +263,19 @@ impl Thread {
     /// for the local queue DEL, never a sender or a ratchet.
     #[cfg(feature = "direct")]
     pub(crate) fn cancel_invitation(&mut self, deletion: &[u8]) -> Result<()> {
+        self.retire_invitation(deletion, false)
+    }
+
+    #[cfg(feature = "direct")]
+    pub(crate) fn expire_invitation(&mut self, deletion: &[u8]) -> Result<()> {
+        self.retire_invitation(deletion, true)
+    }
+
+    #[cfg(feature = "direct")]
+    fn retire_invitation(&mut self, deletion: &[u8], expired: bool) -> Result<()> {
         self.transaction(true, |s, _| {
             if deletion.is_empty()
+                || (expired && !invitation_expired(s.expires_at))
                 || matches!(
                     s.stage,
                     Stage::Active(_) | Stage::Blocked(_) | Stage::Cancelled { .. }
@@ -226,7 +284,13 @@ impl Thread {
                 return Err(Failure::Stale);
             }
             s.credentials = secret(deletion)?;
+            // Only automatic retirement keeps the local deadline. On a
+            // terminal record this existing tag denotes the reason.
+            let deadline = s.expires_at;
             s.cancel(false);
+            if expired {
+                s.expires_at = deadline;
+            }
             Ok(())
         })
     }
@@ -327,6 +391,14 @@ impl Thread {
         }
         let digest: [u8; 32] = Sha256::digest(packet).into();
         self.transaction(true, |s, _| {
+            // The host must still be able to consent. A reply received by
+            // the joining side proves its request reached the host, even
+            // if the proxy lost the sender's OK.
+            if matches!(s.stage, Stage::Inviting(..) | Stage::Consent(_))
+                && invitation_expired(s.expires_at)
+            {
+                return Err(Failure::Rejected);
+            }
             if s.received == Some(digest) {
                 return Ok(false);
             }
@@ -343,6 +415,9 @@ impl Thread {
                 }
                 _ => return Err(Failure::Stale),
             };
+            if !matches!(s.stage, Stage::Consent(_)) {
+                s.expires_at = None;
+            }
             s.credentials = secret(credentials)?;
             s.received = Some(digest);
             Ok(true)
@@ -364,10 +439,14 @@ impl Thread {
             let Stage::Consent(peer) = &mut s.stage else {
                 return Err(Failure::Stale);
             };
+            if invitation_expired(s.expires_at) {
+                return Err(Failure::Rejected);
+            }
             let (contact, reply) = peer
                 .confirm_with_photo(name, photo)
                 .map_err(|_| Failure::Rejected)?;
             s.stage = active(contact);
+            s.expires_at = None;
             s.publication = photo.publication();
             s.published_name = photo.confirmed_name(name);
             s.confirmation = Some(reply);
@@ -378,7 +457,12 @@ impl Thread {
 
     /// Retries reuse the same agent bytes with fresh outer SMP protection.
     pub fn pending_confirmation(&mut self) -> Result<Option<Vec<u8>>> {
-        self.transaction(false, |s, _| Ok(s.confirmation.take()))
+        self.transaction(false, |s, _| {
+            if s.confirmation.is_some() && invitation_expired(s.expires_at) {
+                return Err(Failure::Rejected);
+            }
+            Ok(s.confirmation.take())
+        })
     }
 
     /// Require the exact envelope and the authenticated destination OK.
@@ -387,6 +471,7 @@ impl Thread {
             if s.confirmation.as_deref() != Some(packet) {
                 return Err(Failure::Stale);
             }
+            s.expires_at = None;
             s.confirmation = None;
             Ok(())
         })
@@ -544,6 +629,22 @@ fn read_queue(input: &mut &[u8]) -> Result<Queue> {
 }
 
 impl Stored {
+    fn valid_deadline(&self) -> bool {
+        match self.expires_at {
+            None => true,
+            Some(0) => false,
+            Some(_) => match self.stage {
+                Stage::Inviting(..)
+                | Stage::Consent(_)
+                | Stage::Cancelled {
+                    contact_deleted: false,
+                } => true,
+                Stage::Joining(..) => self.confirmation.is_some(),
+                _ => false,
+            },
+        }
+    }
+
     fn valid_publication(&self) -> bool {
         if let Stage::Active(state) = &self.stage
             && state.groups.size() > 0
@@ -567,9 +668,10 @@ impl Stored {
 
     #[cfg(feature = "direct")]
     fn cancel(&mut self, contact_deleted: bool) {
-        // A terminal record carries only the operation kind and possibly
-        // our recipient DEL credential. In particular no profile survives.
+        // Reset all invitation and profile state. Only the local operation
+        // kind and possibly the recipient DEL credential survive here.
         self.stage = Stage::Cancelled { contact_deleted };
+        self.expires_at = None;
         self.local_alias.clear();
         self.publication = Publication::NoPhoto;
         self.published_name = None;
@@ -609,6 +711,9 @@ impl Stored {
     }
 
     pub(super) fn save(&self) -> Result<Secret> {
+        if !self.valid_deadline() {
+            return Err(Failure::Invalid);
+        }
         if !self.valid_publication() || self.verified.is_some_and(|id| {
             !matches!(&self.stage, Stage::Active(p) if p.peer.session.connection_fingerprint() == id)
         }) {
@@ -662,6 +767,10 @@ impl Stored {
         if let Some(id) = self.verified {
             out.extend(super::verification::TAG);
             out.extend(id);
+        }
+        if let Some(end) = self.expires_at {
+            out.extend(DEADLINE);
+            out.extend(end.to_be_bytes());
         }
         match &self.stage {
             Stage::Inviting(invite, link) => {
@@ -740,6 +849,7 @@ impl Stored {
             }
             return Ok(Self {
                 stage: Stage::Active(Box::new(state)),
+                expires_at: None,
                 local_alias: String::new(),
                 credentials: Zeroizing::default(),
                 received: None,
@@ -785,6 +895,12 @@ impl Stored {
         let verified = if let Some(rest) = d.strip_prefix(super::verification::TAG) {
             d = rest;
             Some(take(&mut d)?)
+        } else {
+            None
+        };
+        let expires_at = if let Some(after) = d.strip_prefix(DEADLINE) {
+            d = after;
+            Some(u64::from_be_bytes(take(&mut d)?))
         } else {
             None
         };
@@ -892,6 +1008,7 @@ impl Stored {
         };
         let stored = Self {
             stage,
+            expires_at,
             local_alias,
             credentials,
             received,
@@ -900,7 +1017,7 @@ impl Stored {
             verified,
             confirmation,
         };
-        if !d.is_empty() || !stored.valid_publication() {
+        if !d.is_empty() || !stored.valid_publication() || !stored.valid_deadline() {
             return Err(Failure::Invalid);
         }
         Ok(stored)

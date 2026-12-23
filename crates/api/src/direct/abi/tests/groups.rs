@@ -127,6 +127,49 @@ fn deliver(from: i64, to: i64) {
 }
 
 #[test]
+fn departure_uses_a_one_time_confirmation_bound_to_room_action_and_handle() {
+    let d = Root::new();
+    let h = d.init(55, Some(3));
+    assert_eq!(create(h, 9), 0);
+    assert_eq!(create(h, 10), 0);
+    let read = |handle| {
+        let mut bytes = vec![0; 8192];
+        let n = call(
+            handle,
+            json!({"op":"group_snapshot","id":id(9)}),
+            &mut bytes,
+        );
+        assert!(n > 0);
+        serde_json::from_slice::<Value>(&bytes[..n as usize]).unwrap()
+    };
+    let close = |v, action: &str, view: &Value| json!({"op":"group_leave","id":id(v),"action":action,"expected":view["leave_token"]});
+    let first = read(h);
+    assert_eq!(first["leave_action"], "close");
+    assert_eq!(first, read(h));
+    assert_eq!(action(h, close(10, "close", &first)), INVALID);
+    assert_eq!(action(h, close(9, "leave", &first)), REJECTED);
+    assert_eq!(action(h, close(9, "close", &first)), INVALID);
+    let selected = read(h);
+    assert_ne!(first["leave_token"], selected["leave_token"]);
+    assert_eq!(xau_v3_close(h), 0);
+    let h = d.open(55, Some(3));
+    assert_eq!(action(h, close(9, "close", &selected)), INVALID);
+    let cmd = close(9, "close", &read(h));
+    assert_eq!(action(h, cmd.clone()), 0);
+    assert_eq!(action(h, cmd), INVALID);
+    assert_eq!(xau_v3_close(h), 0);
+    let h = d.open(55, Some(3));
+    let v = read(h);
+    assert_eq!(v["phase"], "deleted");
+    assert_eq!(v["cleanup_pending"], false);
+    assert_eq!(v["can_invite"], false);
+    assert!(v["leave_token"].is_null() && v["leave_action"].is_null());
+    assert_eq!(groups(h)[1]["phase"], "ready");
+    assert_eq!(action(h, json!({"op":"group_flush","id":id(9)})), 0);
+    assert_eq!(xau_v3_close(h), 0);
+}
+
+#[test]
 fn catalogue_authenticates_the_account_and_never_replaces_missing_groups() {
     let d = Root::new();
     let h = d.init(55, Some(3));
@@ -150,7 +193,7 @@ fn catalogue_authenticates_the_account_and_never_replaces_missing_groups() {
         first,
         json!([{"id":id(9),"name":"Encontro privado","role":"owner",
         "member_count":1,"phase":"ready","can_post":false,"can_invite":true,
-        "pending_count":0,"unread_count":0,"last_ms":null,
+        "pending_count":0,"unread_count":0,"last_ms":null,"cleanup_pending":false,
         "last_text":null,"last_outgoing":null,"last_name":null}])
     );
     assert_eq!(action(h, invite(h, 9)), REJECTED);

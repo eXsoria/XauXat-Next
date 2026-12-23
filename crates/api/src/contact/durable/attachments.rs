@@ -4,7 +4,9 @@ use super::{
     Failure, Ledger, MAX_PENDING, MessageId, Packet, Pending, Result, Scratch, Secret, StateData,
     Thread, agent, count, delivery, take, unsupported_duration,
 };
-use crate::chat::xftp::{self, Description, KnownRouter, Offer, State, Transfer};
+use crate::chat::xftp::{self, Description, KnownRouter, Mode, Offer, State, Transfer};
+mod single;
+use single::Opened;
 use std::collections::BTreeMap;
 use zeroize::Zeroizing;
 
@@ -24,12 +26,21 @@ pub struct Attachment {
     pub preview: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub duration: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mode: Option<Mode>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub allow_save: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub prepared: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub open_count: Option<u8>,
 }
 
 struct Entry {
     transfer: Transfer,
     frames: Vec<Secret>,
     key: Zeroizing<[u8; 32]>,
+    prepared: bool,
 }
 
 impl Entry {
@@ -43,6 +54,7 @@ impl Entry {
             transfer,
             frames: vec![body],
             key,
+            prepared: false,
         })
     }
 
@@ -50,6 +62,7 @@ impl Entry {
         self.transfer.apply(&frame).map_err(|_| Failure::Invalid)?;
         if self.transfer.state() == State::Cancelled {
             self.frames.truncate(1);
+            self.prepared = false;
         }
         self.frames.push(frame);
         Ok(())
@@ -73,60 +86,80 @@ impl Entry {
 }
 
 #[derive(Default)]
-pub(super) struct Table(BTreeMap<(bool, [u8; 16]), Entry>);
+pub(super) struct Table {
+    live: BTreeMap<(bool, [u8; 16]), Entry>,
+    opened: BTreeMap<[u8; 16], Opened>,
+}
 
 impl Table {
     pub(super) fn contains(&self, sent: bool, id: MessageId) -> bool {
-        self.0.contains_key(&(sent, id.0))
+        self.live.contains_key(&(sent, id.0)) || (!sent && self.opened.contains_key(&id.0))
     }
 
     pub(super) fn erase(&mut self, sent: bool, id: MessageId) {
-        self.0.remove(&(sent, id.0));
+        self.live.remove(&(sent, id.0));
+        if !sent {
+            self.opened.remove(&id.0);
+        }
     }
 
     pub(super) fn metadata(&self, sent: bool, id: MessageId) -> Option<Attachment> {
-        let record = self.0.get(&(sent, id.0))?;
+        if !sent && let Some(opened) = self.opened.get(&id.0) {
+            return Some(opened.metadata());
+        }
+        let record = self.live.get(&(sent, id.0))?;
         let t = &record.transfer;
         let offer = t.offer();
-        if offer.protected() {
+        if offer.unsupported() {
             return None;
         }
         Some(Attachment {
             name: offer.name.clone(),
-            size: offer.size,
+            size: offer.display_size(),
             kind: offer.kind(),
             duration: offer.duration(),
             ready: t.state() == State::Assembled,
             cancelled: t.state() == State::Cancelled,
             preview: offer.preview().map(str::to_owned),
+            mode: offer.single().map(|s| s.mode),
+            allow_save: offer.single().map(|s| s.allow_save),
+            prepared: offer.single().map(|_| record.prepared),
+            open_count: offer.single().map(|_| 0),
         })
     }
 
     pub(super) fn size(&self) -> usize {
-        if self.0.is_empty() {
+        if self.live.is_empty() && self.opened.is_empty() {
             0
         } else {
-            TAG.len() + 2 + self.0.values().map(Entry::size).sum::<usize>()
+            TAG.len()
+                + 2
+                + self.live.values().map(Entry::size).sum::<usize>()
+                + self.opened.values().map(Opened::size).sum::<usize>()
         }
     }
 
     pub(super) fn save(&self, out: &mut Vec<u8>) -> Result<()> {
-        if self.0.is_empty() {
+        let count = self.live.len() + self.opened.len();
+        if count == 0 {
             return Ok(());
         }
-        if self.size() > MAX_BYTES || self.0.len() > delivery::LIMIT * 2 {
+        if self.size() > MAX_BYTES || count > delivery::LIMIT * 2 {
             return Err(Failure::Full);
         }
         out.extend(TAG);
-        out.extend((self.0.len() as u16).to_be_bytes());
-        for ((sent, _), entry) in &self.0 {
-            out.push(u8::from(*sent));
+        out.extend((count as u16).to_be_bytes());
+        for ((sent, _), entry) in &self.live {
+            out.push(if entry.prepared { 2 } else { u8::from(*sent) });
             out.extend(entry.key.as_slice());
             out.extend((entry.frames.len() as u16).to_be_bytes());
             for frame in &entry.frames {
                 out.extend((frame.len() as u16).to_be_bytes());
                 out.extend(frame.as_slice());
             }
+        }
+        for (id, opened) in &self.opened {
+            opened.save(id, out);
         }
         Ok(())
     }
@@ -145,9 +178,20 @@ impl Table {
         let rows = count(&mut d, delivery::LIMIT * 2)?;
         let mut budget = MAX_BYTES - TAG.len() - 2;
         for _ in 0..rows {
-            let sent = match take::<1>(&mut d)? {
-                [0] => false,
-                [1] => true,
+            let (sent, prepared) = match take::<1>(&mut d)? {
+                [0] => (false, false),
+                [1] => (true, false),
+                [2] => (false, true),
+                [3] => {
+                    let id = take(&mut d)?;
+                    let opened = Opened::read(&mut d)?;
+                    budget = budget.checked_sub(opened.size()).ok_or(Failure::Invalid)?;
+                    if table.contains(false, MessageId(id)) {
+                        return Err(Failure::Invalid);
+                    }
+                    table.opened.insert(id, opened);
+                    continue;
+                }
                 _ => return Err(Failure::Invalid),
             };
             let key = Zeroizing::new(take(&mut d)?);
@@ -162,17 +206,20 @@ impl Table {
                 transfer,
                 frames: vec![body],
                 key,
+                prepared,
             };
             for _ in 1..n {
                 entry.append(frame(&mut d)?)?;
             }
             budget = budget.checked_sub(entry.size()).ok_or(Failure::Invalid)?;
             if entry.frames.len() != n
-                || (sent && entry.transfer.state() != State::Assembled)
-                || table.0.insert((sent, id.0), entry).is_some()
+                || ((sent || prepared) && entry.transfer.state() != State::Assembled)
+                || (prepared && entry.transfer.offer().single().is_none())
+                || table.contains(sent, id)
             {
                 return Err(Failure::Invalid);
             }
+            table.live.insert((sent, id.0), entry);
         }
         if rows == 0 || table.size() > MAX_BYTES {
             return Err(Failure::Invalid);
@@ -195,7 +242,7 @@ impl StateData {
             {
                 return Ok(());
             }
-            if let Some(entry) = self.attachments.0.get_mut(&(false, target.0)) {
+            if let Some(entry) = self.attachments.live.get_mut(&(false, target.0)) {
                 // Out-of-order or duplicate fragments cannot advance this
                 // transfer, but must not stall subsequent authenticated chat.
                 if entry.append(body).is_ok() && cancel && self.attachments.size() > MAX_BYTES {
@@ -229,7 +276,7 @@ impl StateData {
         }
         ledger.receive_text(id, entry.label())?;
         self.replies.received_attachment(id, broker_time);
-        self.attachments.0.insert((false, id.0), entry);
+        self.attachments.live.insert((false, id.0), entry);
         let bytes = self
             .peer
             .receipt(reference)
@@ -290,8 +337,10 @@ impl Thread {
                 };
                 s.pending.push(Packet { kind, bytes });
             }
-            cache(&entry.key)?;
-            s.attachments.0.insert((true, id.0), entry);
+            if offer.single().is_none() {
+                cache(&entry.key)?;
+            }
+            s.attachments.live.insert((true, id.0), entry);
             Ok(id)
         })
     }
@@ -302,6 +351,8 @@ pub(crate) struct LocalFile {
     pub key: Zeroizing<[u8; 32]>,
     pub name: String,
     pub size: usize,
+    pub wire_size: usize,
+    pub photo: Option<xftp::PhotoKey>,
 }
 
 #[cfg(feature = "direct")]
@@ -325,10 +376,12 @@ impl Thread {
             let entry = stored
                 .local()?
                 .attachments()
-                .0
+                .live
                 .get(&(sent, id.0))
                 .filter(|e| {
-                    e.transfer.state() == State::Assembled && !e.transfer.offer().protected()
+                    e.transfer.state() == State::Assembled
+                        && !e.transfer.offer().unsupported()
+                        && e.transfer.offer().single().is_none()
                 })
                 .ok_or(Failure::Stale)?;
             let offer = entry.transfer.offer();
@@ -336,6 +389,8 @@ impl Thread {
                 key: entry.key.clone(),
                 name: offer.name.clone(),
                 size: offer.size as usize,
+                wire_size: offer.size as usize,
+                photo: None,
             })
         })
     }
@@ -349,7 +404,7 @@ impl Thread {
         self.run(false, |state, _| {
             let entry = state
                 .attachments
-                .0
+                .live
                 .get(&(false, id.0))
                 .filter(|entry| entry.key == file.key)
                 .ok_or(Failure::Stale)?;
@@ -367,9 +422,12 @@ impl Thread {
         };
         Ok(local
             .attachments()
-            .0
+            .live
             .values()
-            .filter(|e| e.transfer.state() == State::Assembled)
+            .filter(|e| {
+                e.transfer.state() == State::Assembled
+                    && (e.prepared || e.transfer.offer().single().is_none())
+            })
             .map(|e| name(&e.key))
             .collect())
     }

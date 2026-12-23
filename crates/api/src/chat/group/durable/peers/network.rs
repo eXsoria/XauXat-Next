@@ -260,10 +260,15 @@ impl Thread {
             let mut candidates = BTreeSet::new();
             let mut available = false;
             let mut terminal = false;
+            let mut cleanup = false;
             for (&peer, link) in s.peers.links.iter().filter(|(_, l)| l.route.is_some()) {
+                if link.phase() == MemberPhase::Closed {
+                    cleanup = true;
+                    continue;
+                }
                 if matches!(
                     link.phase(),
-                    MemberPhase::Rejected | MemberPhase::RequiresRecovery | MemberPhase::Closed
+                    MemberPhase::Rejected | MemberPhase::RequiresRecovery
                 ) {
                     terminal = true;
                     continue;
@@ -273,7 +278,7 @@ impl Thread {
                     candidates.insert(peer);
                 }
             }
-            if !available && terminal {
+            if !available && terminal && !cleanup {
                 return Err(Failure::RequiresRecovery);
             }
             for event in s.outbox.0.iter().filter(|e| !e.body.is_empty()) {

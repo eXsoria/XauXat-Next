@@ -15,6 +15,8 @@ struct XauConversationComposer: View {
     var reply: String?
     var cancelReply: () -> Void = {}
     var timed: (() -> Void)?
+    var expressions: XauExpressionScope?
+    var sendExpression: ((XauPickedAttachment) async throws -> Void)? = nil
     var covering: (Bool) -> Void = { _ in }
     var pickAttachment: ((XauPickedAttachment) -> Void)? = nil
     var sendVoice: ((XauPickedAttachment) async throws -> Void)? = nil
@@ -25,8 +27,41 @@ struct XauConversationComposer: View {
     @State private var voiceSettings = false
     @State private var attaching = false
     @State private var selection: XauAttachmentPicker.Request?
+    @State private var collection: XauXatExpressionLibrary?
+    @State private var expressionKind = XauXatExpressionKind.sticker
+    @State private var expressionProblem = false
+    @State private var chosenSound: XauExpressionSound?
 
     private var canPick: Bool { original == nil && reply == nil && pickAttachment != nil }
+
+    private var covered: Bool {
+        attaching || selection != nil || voice.visible || voiceSettings || collection != nil || chosenSound != nil
+    }
+
+    private func showExpressions(_ kind: XauXatExpressionKind) {
+        guard let expressions else { unavailable(); return }
+        guard scene == .active, !voice.visible, !voiceSettings, selection == nil, chosenSound == nil else { return }
+        focus.wrappedValue = false
+        expressionKind = kind
+        do { collection = try expressions.open() }
+        catch { expressionProblem = true }
+    }
+
+    private var showingCollection: Binding<Bool> {
+        Binding(get: { collection != nil }, set: { if !$0 { collection = nil } })
+    }
+
+    @ViewBuilder private var expressionTray: some View {
+        if let library = collection {
+            XauXatExpressionsView(library: library, kind: $expressionKind, send: canPick ? sendExpression : nil,
+                                  close: { if collection === library { collection = nil } },
+                                  choose: { sound in
+                                      guard collection === library, scene == .active, canPick else { return }
+                                      chosenSound = sound
+                                      collection = nil
+                                  })
+        }
+    }
 
     private func choose(_ source: XauAttachmentPicker.Source) {
         guard canPick else { unavailable(); return }
@@ -59,9 +94,15 @@ struct XauConversationComposer: View {
                 Divider()
             }
             ZStack(alignment: .trailing) {
-                controls.opacity(voice.visible ? 0 : 1)
-                    .allowsHitTesting(!voice.visible)
-                    .accessibilityHidden(voice.visible)
+                if let chosenSound {
+                    XauExpressionSoundComposer(sound: chosenSound, send: canPick ? sendExpression : nil,
+                                               close: { self.chosenSound = nil })
+                        .foregroundColor(champagne)
+                } else {
+                    controls.opacity(voice.visible ? 0 : 1)
+                        .allowsHitTesting(!voice.visible)
+                        .accessibilityHidden(voice.visible)
+                }
                 if voice.visible { voiceStatus }
                 // Keep the touch surface in place while the composer changes
                 // around it, so releasing a long press still reaches UIKit.
@@ -95,13 +136,18 @@ struct XauConversationComposer: View {
         }
         .onChange(of: canPick) { if !$0 { selection = nil } }
         .sheet(isPresented: $voiceSettings, onDismiss: voice.updateEffect) { XauVoiceSettings() }
-        .onChange(of: attaching || selection != nil || voice.visible || voiceSettings) { covering($0) }
+        .sheet(isPresented: showingCollection) { expressionTray }
+        .alert("Não foi possível abrir a coleção neste dispositivo.", isPresented: $expressionProblem) {
+            Button("OK") {}
+        }
+        .onChange(of: expressions?.session) { _ in collection = nil; chosenSound = nil }
+        .onChange(of: covered) { covering($0) }
         .onChange(of: scene) {
-            if $0 != .active { voice.discard() }
+            if $0 != .active { voice.discard(); collection = nil; chosenSound = nil }
             if $0 == .background { voiceSettings = false }
         }
         .onDisappear {
-            if attaching || selection != nil || voice.visible || voiceSettings { covering(false) }
+            if covered { covering(false) }
             voice.discard()
         }
         .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.interruptionNotification)) { _ in
@@ -129,14 +175,15 @@ struct XauConversationComposer: View {
     }
 
     private var canRecord: Bool {
-        draft.isEmpty && original == nil && reply == nil && sendVoice != nil && selection == nil && !attaching
+        draft.isEmpty && original == nil && reply == nil && sendVoice != nil && selection == nil && !attaching &&
+        collection == nil && chosenSound == nil
     }
 
     @ViewBuilder private var voiceStatus: some View {
         if voice.gesture.active {
             VoiceRecordingStatus(interaction: voice.gesture, time: voice.elapsed, levels: voice.levels,
                                  color: champagne, deleteRecording: voice.discard,
-                                 listenOnce: unavailable)
+                                 listenOnce: $voice.listenOnce)
                 .padding(.leading, 14).padding(.trailing, 64)
         } else if voice.hasRecording {
             HStack(spacing: 2) {
@@ -154,6 +201,7 @@ struct XauConversationComposer: View {
                         Text("Efeito indisponível").font(.caption).frame(maxWidth: .infinity)
                     }
                     effectsButton
+                    XauListenOnceButton(enabled: $voice.listenOnce).disabled(voice.processing)
                     if !voice.processing && voice.elapsed + 0.3 < XauVoiceCapture.maximum {
                         Button {
                             // Let the preview release its player before activating the input.
@@ -206,7 +254,7 @@ struct XauConversationComposer: View {
                 .accessibilityIdentifier("composer.attach")
                 .confirmationDialog("Anexar", isPresented: $attaching, titleVisibility: .visible) {
                     Button("Proteger conteúdo com código", action: unavailable)
-                    Button("Autocolantes e sons", action: unavailable)
+                    Button("Autocolantes e sons") { showExpressions(.sticker) }
                     Button("Tirar fotografia") { choose(.camera) }
                     Button("Escolher da fototeca") { choose(.library) }
                     Button("Escolher vídeo") { choose(.video) }
@@ -239,13 +287,13 @@ struct XauConversationComposer: View {
         return HStack(alignment: .bottom, spacing: 0) {
             messageInput
             if original == nil {
-                Button(action: unavailable) {
+                Button { showExpressions(.sound) } label: {
                     Image(systemName: "waveform").font(.body).frame(width: 36, height: 44)
                         .contentShape(Rectangle())
                 }
                 .accessibilityLabel("Autocolantes de áudio")
                 .accessibilityIdentifier("composer.sounds")
-                Button(action: unavailable) {
+                Button { showExpressions(.sticker) } label: {
                     Image(systemName: "face.smiling").font(.body).frame(width: 36, height: 44)
                         .contentShape(Rectangle())
                 }

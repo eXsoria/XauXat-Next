@@ -4,6 +4,8 @@ O código do XauXat Next está sob a [GNU Affero General Public License, versão
 
 ## Interface e extensão de partilha
 
+As opções de visualização única, pressão contínua e audição única seguem os controlos de [ComposeImageView](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/apps/ios/Shared/Views/Chat/ComposeMessage/ComposeImageView.swift), [CIImageView](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/apps/ios/Shared/Views/Chat/ChatItem/CIImageView.swift) e [VoiceRecordingControls](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/apps/ios/Shared/Views/Chat/ComposeMessage/VoiceRecordingControls.swift) da 370. Adaptação de 23 de dezembro de 2026. Direitos dos autores do XauXat e do SimpleX Chat, [AGPLv3](LICENSE.reference). O controlo local de acesso ao ficheiro é do Next.
+
 A validade de convites de 23 de dezembro de 2026 adapta [NewChatView](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/apps/ios/Shared/Views/NewChat/NewChatView.swift#L354-L399) e o formato v3 de [KeyChain](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/apps/ios/SimpleXChat/KeyChain.swift#L745-L868) da 0.0.1. Direitos dos autores do XauXat e do SimpleX Chat, [AGPLv3](LICENSE.reference). A aplicação de prazos no motor Next é independente.
 
 Os efeitos locais Veil, Alloy, Hollow e Wisp adaptam o processamento de [AudioRecPlay.swift da 370](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/apps/ios/Shared/Model/AudioRecPlay.swift#L28-L210), criado por Evgeny, Copyright © 2022 SimpleX Chat, e os [controlos de ComposeView.swift](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/apps/ios/Shared/Views/Chat/ComposeMessage/ComposeView.swift#L1643-L1680). Adaptação de 23 de dezembro de 2026. Direitos dos autores do XauXat e do SimpleX Chat, [AGPLv3](LICENSE.reference). O processamento usa AVFoundation. Os pesos LLVC e as gravações de ambiente ficam fora desta versão.
@@ -95,6 +97,13 @@ O [trabalho de integração ecf631b](https://github.com/eXsoria/XauXat-Next/tree
 
 - O editor local de avatar deriva de `Shared/Views/Helpers/XauXatAvatarEditor.swift`. Os [controlos de gravação](https://github.com/eXsoria/XauXat-Next/blob/ecf631b33a845dc096e02b3702c7c918b10a4ea4/ios/Media.md) adaptam `VoiceRecordingControls.swift` e `VoiceRecordingInteraction.swift` de `Shared/Views/Chat/ComposeMessage` sem o motor de origem.
 - Os [catálogos em 18 idiomas](https://github.com/eXsoria/XauXat-Next/blob/ecf631b33a845dc096e02b3702c7c918b10a4ea4/ios/Localization.md) adaptam os ficheiros `*.lproj/Localizable.strings` da build 368, com chaves em português e ajustes de contexto. Mantêm-se os direitos dos tradutores do SimpleX Chat e do XauXat e a [AGPLv3 de origem](LICENSE.reference).
+
+- A [biblioteca de autocolantes e sons](XauXatNext/Expressions/) adapta os ficheiros
+  `XauXatExpressionLibrary.swift` e `XauXatExpressionsView.swift` de
+  [eXsoria/XauXat, build 370](https://github.com/eXsoria/XauXat/tree/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/apps/ios/Shared/Views/Chat/ComposeMessage).
+  Mantêm-se os direitos dos autores originais e a [AGPLv3 de origem](LICENSE.reference).
+  A coleção inicial usa emoji renderizados pelo iOS e tons sintetizados no dispositivo.
+  A distribuição não inclui ficheiros gráficos ou sonoros dessa coleção.
 
 ## Recursos gráficos e marcas
 

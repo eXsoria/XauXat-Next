@@ -22,6 +22,8 @@ struct XauAttachmentSheet: View {
     @State private var caption = ""
     @State private var loading = false
     @State private var problem: String?
+    @State private var mode: XauSingleMode?
+    @State private var allowSave = false
 
     private var live: PairedSnapshot? {
         guard scene == .active, chat.bookmark === selection.bookmark else { return nil }
@@ -37,10 +39,15 @@ struct XauAttachmentSheet: View {
                         if live.phase == .active { confirmation(file, recipient: live.contactName) }
                         else { unavailable }
                     case let .open(id):
-                        if let file = chat.fileInfo(id, for: selection.route, in: selection.bookmark), file.available {
-                            XauReceivedFile(file: file) {
-                                try await chat.readFile(id, for: selection.route, in: selection.bookmark)
-                            }
+                        if let file = chat.fileInfo(id, for: selection.route, in: selection.bookmark) {
+                            if let single = file.single, !id.outgoing, !file.cancelled {
+                                XauSinglePreview(chat: chat, route: selection.route, bookmark: selection.bookmark,
+                                                 row: id, mode: single, file: file)
+                            } else if file.available {
+                                XauReceivedFile(file: file) {
+                                    try await chat.readFile(id, for: selection.route, in: selection.bookmark)
+                                }
+                            } else { unavailable }
                         } else { unavailable }
                     }
                 } else { unavailable }
@@ -69,6 +76,7 @@ struct XauAttachmentSheet: View {
                 if file.kind == "image" {
                     XauAttachmentImage(data: file.data, pixels: 1440)
                         .frame(maxHeight: 360).clipShape(RoundedRectangle(cornerRadius: 16))
+                    photoOptions.disabled(loading)
                 } else if file.kind == "video" {
                     XauMoviePlayer(data: file.data)
                         .frame(height: 300).clipShape(RoundedRectangle(cornerRadius: 16))
@@ -96,10 +104,16 @@ struct XauAttachmentSheet: View {
                         loading = true
                         problem = nil
                         let text = caption
+                        var selected = file
+                        if file.kind == "image" {
+                            selected.single = mode
+                            selected.allowSave = mode == .viewOnce && allowSave
+                        }
+                        let confirmed = selected
                         Task { @MainActor in
                             defer { loading = false }
                             do {
-                                try await chat.upload(file, caption: text, for: selection.route, in: selection.bookmark)
+                                try await chat.upload(confirmed, caption: text, for: selection.route, in: selection.bookmark)
                                 dismiss()
                             } catch { problem = attachmentIssue(error, sending: true) }
                         }
@@ -107,6 +121,23 @@ struct XauAttachmentSheet: View {
                     .accessibilityIdentifier("attachment.confirm")
                 }
             }.padding(22)
+        }
+    }
+
+    @ViewBuilder private var photoOptions: some View {
+        Picker("Visualização", selection: $mode) {
+            Text("Fotografia normal").tag(nil as XauSingleMode?)
+            Label("Ver uma vez", systemImage: "1.circle").tag(XauSingleMode?.some(.viewOnce))
+            if PersonalVault.Plan.current == .plus {
+                Label("Manter premido para ver", systemImage: "hand.tap").tag(XauSingleMode?.some(.pressToView))
+            }
+        }
+        .pickerStyle(.menu)
+        .onChange(of: mode) { _ in allowSave = false }
+        if mode == .viewOnce { Toggle("Permitir guardar", isOn: $allowSave) }
+        if mode != nil {
+            Text("Usa esta opção com contactos que tenham o XauXat atualizado. Outros clientes podem não abrir a fotografia ou não respeitar o limite. A legenda fica na conversa.")
+                .font(.footnote).foregroundStyle(.secondary)
         }
     }
 }
@@ -164,20 +195,21 @@ private struct XauReceivedFile: View {
                 if !Task.isCancelled { data = result }
             } catch { if !Task.isCancelled { problem = attachmentIssue(error, sending: false) } }
         }
-        .fileExporter(isPresented: $exporting, document: data.map { Export(bytes: $0) },
+        .fileExporter(isPresented: $exporting, document: data.map { XauAttachmentExport(bytes: $0) },
                       contentType: .data, defaultFilename: file.name) { result in
             if case .failure = result { problem = "Não foi possível guardar o ficheiro." }
         }
     }
 
-    // Only the explicit export action hands verified bytes to the system.
-    private struct Export: FileDocument {
-        static var readableContentTypes: [UTType] { [.data] }
-        let bytes: Data
-        init(bytes: Data) { self.bytes = bytes }
-        init(configuration: ReadConfiguration) throws { throw CocoaError(.fileReadUnknown) }
-        func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
-            FileWrapper(regularFileWithContents: bytes)
-        }
+}
+
+// Only the explicit export action hands verified bytes to the system.
+struct XauAttachmentExport: FileDocument {
+    static var readableContentTypes: [UTType] { [.data] }
+    let bytes: Data
+    init(bytes: Data) { self.bytes = bytes }
+    init(configuration: ReadConfiguration) throws { throw CocoaError(.fileReadUnknown) }
+    func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
+        FileWrapper(regularFileWithContents: bytes)
     }
 }

@@ -53,6 +53,93 @@ fn reopen(dir: &Folder, key: Ticket) -> Result<Thread> {
 }
 
 #[test]
+fn departure_works_for_observers_and_owners_and_keeps_history_after_queue_deletion() {
+    for close in [false, true] {
+        let (own, left) = (Folder::new(), Folder::new());
+        let (mut a, host) = owner(&own);
+        let stale = a.overview().unwrap().departure.unwrap();
+        let envelope = a
+            .issue_invitation(&sender(), Role::Observer, local(1), &known())
+            .unwrap();
+        let guest = envelope.member();
+        assert!(a.overview().unwrap().departure.is_none());
+        assert_eq!(a.request_departure(stale), Err(Failure::Stale));
+        let request = record(&left, envelope.body_for(&sender()).unwrap()).unwrap();
+        let key = request.ticket();
+        let mut b = request
+            .accept(&recipient_scope(), local(12), &known())
+            .unwrap();
+        let ra = bound(1, 40);
+        let rb = bound(12, 80);
+        let join = transfer(&mut b, host);
+        ok(&mut b, &join);
+        deliver(&mut a, guest, &ra, &join, 42).unwrap();
+        let confirm = transfer(&mut a, guest);
+        ok(&mut a, &confirm);
+        deliver(&mut b, host, &rb, &confirm, 43).unwrap();
+        assert_eq!(a.request_departure(stale), Err(Failure::Stale));
+        a.enqueue_at("fica no histórico", 2).unwrap();
+        assert!(a.overview().unwrap().departure.is_none());
+        let post = transfer(&mut a, guest);
+        deliver(&mut b, host, &rb, &post, 44).unwrap();
+        ok(&mut a, &post);
+        let (actor, to) = if close {
+            (&mut a, guest)
+        } else {
+            (&mut b, host)
+        };
+        let selected = actor.overview().unwrap().departure.unwrap();
+        assert_eq!(
+            selected.action.label(),
+            if close { "close" } else { "leave" }
+        );
+        actor.request_departure(selected).unwrap();
+        assert!(!actor.can_publish().unwrap() && !actor.can_add(None).unwrap());
+        assert_eq!(actor.request_departure(selected), Err(Failure::Stale));
+        let first = transfer(actor, to);
+        drop(a);
+        drop(b);
+        let mut a = own.open(host);
+        let mut b = reopen(&left, key).unwrap();
+        let (actor, other, from, rx) = if close {
+            (&mut a, &mut b, host, &rb)
+        } else {
+            (&mut b, &mut a, guest, &ra)
+        };
+        assert!(actor.overview().unwrap().departing == Some(selected.action));
+        assert!(actor.pending_queue_deletions().unwrap().is_empty());
+        let tx = transfer(actor, to);
+        assert!(first.packet.bytes() == tx.packet.bytes());
+        ok(actor, &tx);
+        deliver(other, from, rx, &tx, 45).unwrap();
+        for (thread, queue) in [(&mut a, guest), (&mut b, host)] {
+            let view = thread.overview().unwrap();
+            assert!(view.departing.is_none());
+            assert_eq!(view.roster.deleted(), close);
+            if !close {
+                assert_eq!(view.roster.member(guest).unwrap().status, Status::Left);
+            }
+            assert!(!view.can_post);
+            assert!(thread.next_pending_member(None).unwrap().is_none());
+            assert!(thread.pending_queue_deletions().unwrap() == [queue]);
+            assert!(
+                thread
+                    .retire_queue(queue, &known(), |_, _| Err(driver::Failure::Disconnected))
+                    .is_err()
+            );
+            assert!(thread.pending_queue_deletions().unwrap() == [queue]);
+            thread.retire_queue(queue, &known(), |_, _| Ok(())).unwrap();
+        }
+        drop(a);
+        drop(b);
+        for mut thread in [own.open(host), reopen(&left, key).unwrap()] {
+            assert!(thread.pending_queue_deletions().unwrap().is_empty());
+            assert_eq!(thread.history().unwrap()[0].text, "fica no histórico");
+        }
+    }
+}
+
+#[test]
 fn direct_invitation_then_explicit_consent_drives_real_hybrid_sessions_and_two_way_text() {
     let (own, left) = (Folder::new(), Folder::new());
     let (mut a, host) = owner(&own);

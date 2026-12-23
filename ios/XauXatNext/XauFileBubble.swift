@@ -39,7 +39,7 @@ struct XauAttachmentImage: View {
         guard !data.isEmpty, data.count <= XauPickedAttachment.maxBytes,
               let source = CGImageSourceCreateWithData(data as CFData, nil),
               let type = CGImageSourceGetType(source),
-              [UTType.jpeg.identifier, UTType.png.identifier].contains(type as String),
+              [UTType.jpeg.identifier, UTType.png.identifier, UTType.gif.identifier].contains(type as String),
               let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
               let width = properties[kCGImagePropertyPixelWidth] as? Int,
               let height = properties[kCGImagePropertyPixelHeight] as? Int,
@@ -62,12 +62,18 @@ struct XauFileBubble: View {
     private var detail: String {
         if file.cancelled { return "Transferência cancelada" }
         if !file.supported { return "Ficheiro indisponível nesta versão" }
+        if file.open_count == 1 { return file.single == .listenOnce ? "Ouvida" : "Vista" }
         if !file.ready { return "A receber informação do ficheiro…" }
+        if file.restricted {
+            if id.outgoing { return "Enviada" }
+            return file.canPresent(id) ? "Toca para abrir" : "Indisponível"
+        }
         if let seconds = file.duration { return xauVoiceTime(seconds) + " · " + xauFileSize(file.size) }
         return xauFileSize(file.size)
     }
 
     private var title: String {
+        if file.restricted { return file.single?.label ?? "Conteúdo protegido" }
         switch file.kind {
         case "voice": return "Mensagem de voz"
         case "video": return "Vídeo"
@@ -79,14 +85,14 @@ struct XauFileBubble: View {
     var body: some View {
         Button { actions?.openAttachment?(id) } label: {
             VStack(alignment: .leading, spacing: 6) {
-                if (file.kind == "image" || file.kind == "video"), !file.cancelled,
+                if (file.kind == "image" || file.kind == "video"), !file.cancelled, !file.restricted,
                    let data = ConversationAttachment.previewBytes(file.preview) {
                     XauAttachmentImage(data: data, pixels: 480)
                         .frame(maxWidth: 232, maxHeight: 240)
                         .clipShape(RoundedRectangle(cornerRadius: 10))
                 }
                 HStack(spacing: 9) {
-                    Image(systemName: file.cancelled ? "xmark.circle" : (file.kind == "voice" ? "waveform" : "arrow.down.circle"))
+                    Image(systemName: file.cancelled ? "xmark.circle" : (file.single?.icon ?? (file.kind == "voice" ? "waveform" : "arrow.down.circle")))
                         .font(.title2)
                     VStack(alignment: .leading, spacing: 2) {
                         Text(verbatim: title)
@@ -98,7 +104,7 @@ struct XauFileBubble: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .disabled(!file.available || actions?.openAttachment == nil)
+        .disabled(!file.canPresent(id) || actions?.openAttachment == nil)
         .accessibilityIdentifier("message.attachment")
     }
 }

@@ -2,6 +2,7 @@
 //! authenticates and orders every input. Only a successful receive permits ACK.
 pub mod admission;
 mod changes;
+mod departure;
 mod format;
 mod introductions;
 mod outbox;
@@ -21,6 +22,9 @@ use crate::{
 };
 pub use changes::{Deletion, Effect};
 use changes::{Record, Request};
+pub(crate) use departure::Departure;
+#[cfg(feature = "direct")]
+pub(crate) use departure::DepartureSelection;
 use outbox::Outbox;
 use outbox::publication::Publication;
 pub use outbox::publication::{MemberProfileUpdate, Submitted};
@@ -419,7 +423,7 @@ impl Thread {
     /// stays effective until role_staged commits the new one.
     pub fn set_role(&mut self, id: MemberId, role: Role) -> Result<Secret> {
         self.write(|s, _| {
-            if s.pending_role.is_some() {
+            if s.pending_role.is_some() || s.departing().is_some() {
                 return Err(Failure::Busy);
             }
             let previous = s

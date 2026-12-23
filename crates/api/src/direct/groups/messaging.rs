@@ -5,15 +5,12 @@ use durable::{
     Delivery, MemberProfileUpdate,
     network::{MemberInbox, NetworkFailure, Relay},
 };
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    time::UNIX_EPOCH,
-};
+use std::{collections::BTreeMap, time::UNIX_EPOCH};
 
 #[derive(Default)]
 pub(in crate::direct) struct Inboxes {
     cache: BTreeMap<(Id, MemberId), MemberInbox>,
-    running: BTreeSet<Id>,
+    running: BTreeMap<Id, MemberId>,
     last_read: BTreeMap<Id, MemberId>,
     last_write: BTreeMap<Id, MemberId>,
 }
@@ -30,7 +27,7 @@ fn rotate(group: &mut Group, previous: Option<&MemberId>) -> Result<Vec<MemberId
             .then_some(*id)
         })
         .collect();
-    if peers.is_empty() && !rows.is_empty() {
+    if peers.is_empty() && rows.iter().any(|(_, p)| *p != MemberPhase::Closed) {
         return Err(REJECTED);
     }
     if let Some(last) = previous {
@@ -57,10 +54,16 @@ fn status(delivery: &Delivery) -> &'static str {
     }
 }
 
-pub(super) fn snapshot(group: &mut Group, id: &str) -> Result<Secret> {
+pub(super) fn snapshot(
+    group: &mut Group,
+    id: &str,
+    confirmation: &mut Option<Confirmation<durable::DepartureSelection>>,
+) -> Result<Secret> {
     let view = group.overview().map_err(failure)?;
     let mut value = info::summary(&view, id)?;
     value["members"] = info::members(&view, id);
+    value["leave_action"] = json!(view.departure.map(|s| s.action.label()));
+    value["leave_token"] = json!(Confirmation::publish(confirmation, view.departure)?);
     let profiles = &view.profiles;
     let local = view.roster.local_id();
     let deliveries = group.post_deliveries().map_err(failure)?;
@@ -123,7 +126,30 @@ impl Client {
             .get(&id)
             .copied();
         let Some(peer) = group.next_pending_member(previous).map_err(failure)? else {
-            return Ok(0);
+            let mut closed = group.pending_queue_deletions().map_err(failure)?;
+            if closed.is_empty() {
+                return Ok(0);
+            }
+            if let Some(last) = previous {
+                let start = closed.partition_point(|id| *id <= last);
+                closed.rotate_left(start);
+            }
+            let peer = {
+                let mut slots = self.group_inboxes.lock().map_err(|_| REOPEN)?;
+                // A concurrent receive may still be issuing the final ACK.
+                // Let it finish and evict its cached inbox before DEL.
+                let peer = closed
+                    .into_iter()
+                    .find(|p| slots.running.get(&id) != Some(p))
+                    .ok_or(FULL)?;
+                slots.cache.remove(&(id, peer));
+                slots.last_write.insert(id, peer);
+                peer
+            };
+            group
+                .delete_member_queue(peer, &self.worker(), &self.known())
+                .map_err(transport)?;
+            return Ok(1);
         };
         let relays = self
             .ops
@@ -155,7 +181,7 @@ impl Client {
         let known = self.known();
         let subscription = self.with_group(id, |group| {
             let mut slots = self.group_inboxes.lock().map_err(|_| REOPEN)?;
-            if slots.running.contains(&id) {
+            if slots.running.contains_key(&id) {
                 return Err(FULL);
             }
             let peers = rotate(group, slots.last_read.get(&id))?;
@@ -164,7 +190,7 @@ impl Client {
             };
             slots.last_read.insert(id, peer);
             let subscription = group.subscription(peer, &known).map_err(failure)?;
-            slots.running.insert(id);
+            slots.running.insert(id, peer);
             slots.cache.retain(|(group, who), inbox| {
                 (*group != id || peers.contains(who)) && !inbox.route_revoked()
             });

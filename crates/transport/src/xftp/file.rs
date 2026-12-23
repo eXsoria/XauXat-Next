@@ -11,6 +11,51 @@ const MIB: usize = 1024 * 1024;
 pub const LIMIT: usize = 8 * MIB;
 pub const MAX_ENCRYPTED: usize = LIMIT + 4 * MIB;
 
+/// Build 370 stores xauxat.image in a CryptoFile before passing it to XFTP.
+/// The inner file is a standard secretbox with the detached tag at the end.
+/// Its key is independent of every XFTP and cache key.
+pub struct PhotoFile {
+    pub key: Zeroizing<[u8; 32]>,
+    pub nonce: [u8; 24],
+    pub bytes: Zeroizing<Vec<u8>>,
+}
+
+impl PhotoFile {
+    pub const OVERHEAD: usize = 16;
+
+    pub fn seal(mut bytes: Zeroizing<Vec<u8>>) -> Result<Self> {
+        if bytes.is_empty() || bytes.len() > LIMIT - Self::OVERHEAD {
+            return Err(Error::Invalid);
+        }
+        let mut key = Zeroizing::new([0; 32]);
+        let mut nonce = [0; 24];
+        rand_bytes(key.as_mut())?;
+        rand_bytes(&mut nonce)?;
+        let tag = smp_box(&key)
+            .encrypt_in_place_detached(Nonce::from_slice(&nonce), b"", &mut bytes)
+            .map_err(|_| Error::Crypto)?;
+        bytes.extend_from_slice(&tag);
+        Ok(Self { key, nonce, bytes })
+    }
+
+    pub fn open(
+        key: &[u8; 32],
+        nonce: &[u8; 24],
+        mut bytes: Zeroizing<Vec<u8>>,
+    ) -> Result<Zeroizing<Vec<u8>>> {
+        if bytes.len() <= Self::OVERHEAD || bytes.len() > LIMIT {
+            return Err(Error::Invalid);
+        }
+        let cut = bytes.len() - Self::OVERHEAD;
+        let (body, tag) = bytes.split_at_mut(cut);
+        smp_box(key)
+            .decrypt_in_place_detached(Nonce::from_slice(nonce), b"", body, Tag::from_slice(tag))
+            .map_err(|_| Error::Integrity)?;
+        bytes.truncate(cut);
+        Ok(bytes)
+    }
+}
+
 pub struct Encrypted {
     pub key: Zeroizing<[u8; 32]>,
     pub nonce: [u8; 24],

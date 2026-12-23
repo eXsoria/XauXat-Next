@@ -18,7 +18,7 @@ struct VoiceRecordingStatus: View {
     let levels: [CGFloat]
     let color: Color
     var deleteRecording: (() -> Void)? = nil
-    var listenOnce: (() -> Void)? = nil
+    var listenOnce: Binding<Bool>? = nil
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var pulse = false
     @ScaledMetric(relativeTo: .callout) private var timeLabelSize: CGFloat = 16
@@ -64,7 +64,7 @@ struct VoiceRecordingStatus: View {
             } else {
                 VoiceRecordingWaveform(levels: levels)
                 if interaction.phase == .locked, let listenOnce {
-                    Button(action: listenOnce) { Image(systemName: "1.circle").font(.title2).frame(width: 44, height: 44) }.accessibilityLabel("Ouvir uma vez")
+                    XauListenOnceButton(enabled: listenOnce)
                 }
             }
             Spacer(minLength: 0)
@@ -73,6 +73,29 @@ struct VoiceRecordingStatus: View {
             if !reduceMotion {
                 withAnimation(.easeInOut(duration: 0.8).repeatForever(autoreverses: true)) { pulse = true }
             }
+        }
+    }
+}
+
+struct XauListenOnceButton: View {
+    @Binding var enabled: Bool
+    @AppStorage("xauxatVoiceOnceCompatibilityNotice.next") private var seen = false
+    @State private var warning = false
+
+    var body: some View {
+        Button {
+            if enabled || seen { enabled.toggle() } else { warning = true }
+        } label: {
+            Image(systemName: enabled ? "1.circle.fill" : "1.circle")
+                .font(.title2).frame(width: 36, height: 44)
+        }
+        .accessibilityLabel("Ouvir uma vez")
+        .accessibilityValue(enabled ? "Ativado" : "Desativado")
+        .alert("Ouvir uma vez", isPresented: $warning) {
+            Button("Ativar") { seen = true; enabled = true }
+            Button("Cancelar", role: .cancel) {}
+        } message: {
+            Text("Usa esta opção com contactos que tenham o XauXat atualizado. Outros clientes podem permitir mais do que uma reprodução.")
         }
     }
 }
