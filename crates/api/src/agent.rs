@@ -57,6 +57,7 @@ pub enum Content {
     Reaction(crate::chat::Reaction),
     Profile {
         event: MessageId,
+        name: String,
         image: Option<crate::chat::ContactPhoto>,
         allow_reactions: bool,
     },
@@ -230,10 +231,12 @@ pub fn decode_authenticated(bytes: &[u8], last: Option<Reference>) -> Result<Inc
                 Some(Control::Reaction(r)) => Content::Reaction(r),
                 Some(Control::Profile {
                     event,
+                    name,
                     image,
                     allow_reactions,
                 }) => Content::Profile {
                     event,
+                    name,
                     image,
                     allow_reactions,
                 },
