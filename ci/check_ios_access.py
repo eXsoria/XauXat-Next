@@ -28,6 +28,26 @@ def read(path, limit):
     return json.loads(path.read_bytes(), object_pairs_hook=unique_fields)
 
 
+def check_onion(host):
+    require(re.fullmatch("[a-z2-7]{56}[.]onion", host))
+    raw = base64.b32decode(host[:56].upper())
+    checksum = hashlib.sha3_256(b".onion checksum" + raw[:32] + b"\x03").digest()[:2]
+    require(raw[32:] == checksum + b"\x03")
+
+
+def check_pin(pin):
+    fingerprint = base64.urlsafe_b64decode(pin)
+    require(len(fingerprint) == 32 and any(fingerprint))
+    require(base64.urlsafe_b64encode(fingerprint).decode("ascii") == pin)
+
+
+def check_alias(name):
+    require(isinstance(name, str) and 0 < len(name) <= 253)
+    require(not name.endswith(".onion") and "." in name)
+    require(all(re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", label)
+                for label in name.split(".")))
+
+
 def check(app, commit):
     require(re.fullmatch("[0-9a-f]{40}", commit))
     info = plistlib.loads((app / "Info.plist").read_bytes())
@@ -51,23 +71,17 @@ def check(app, commit):
         require(isinstance(entry, dict))
         if "host" in entry:
             name = entry["host"]
-            require(isinstance(name, str) and 0 < len(name) <= 253 and name not in aliases)
-            require(not name.endswith(".onion") and "." in name)
-            require(all(re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", label)
-                        for label in name.split(".")))
+            check_alias(name)
+            require(name not in aliases)
             aliases.add(name)
     hosts, pins = set(), set()
     for entry in routers + files:
         require(isinstance(entry, dict))
         host, port, pin = entry["onion"], entry["port"], entry["pin"]
         require(type(port) is int and 1 <= port <= 65535)
-        require(re.fullmatch("[a-z2-7]{56}[.]onion", host) and host not in hosts)
-        raw = base64.b32decode(host[:56].upper())
-        checksum = hashlib.sha3_256(b".onion checksum" + raw[:32] + b"\x03").digest()[:2]
-        require(raw[32:] == checksum + b"\x03")
-        fingerprint = base64.urlsafe_b64decode(pin)
-        require(len(fingerprint) == 32 and any(fingerprint) and pin not in pins)
-        require(base64.urlsafe_b64encode(fingerprint).decode("ascii") == pin)
+        check_onion(host)
+        check_pin(pin)
+        require(host not in hosts and pin not in pins)
         if "password" in entry:
             require(re.fullmatch(r"[!-~]{1,255}", entry["password"]))
             require(not set(entry["password"]).intersection("@:/"))

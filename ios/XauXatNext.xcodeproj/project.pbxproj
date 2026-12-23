@@ -333,6 +333,10 @@
         GENERATE_INFOPLIST_FILE = YES;
         PRODUCT_NAME = "$(TARGET_NAME)";
         XAU_APP_ID = pt.exsoria.xauxat.next.demo;
+        XAU_PUSH_PLIST = "";
+        XAU_PUSH_ENTITLEMENTS = "";
+        "INFOPLIST_FILE[sdk=iphoneos*]" = "$(XAU_PUSH_PLIST)";
+        "CODE_SIGN_ENTITLEMENTS[sdk=iphoneos*]" = "$(XAU_PUSH_ENTITLEMENTS)";
         PRODUCT_BUNDLE_IDENTIFIER = "$(XAU_APP_ID)";
         CURRENT_PROJECT_VERSION = 1;
         MARKETING_VERSION = 2.0;

@@ -1,12 +1,15 @@
 """Offline release preparation with synthetic operators, Xcode and GitHub."""
+import base64
 import json
 from pathlib import Path
+import plistlib
 import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
 
 import prepare_ios_access as prep
+import prepare_ios_push as push
 from test_ios_access import entry
 
 
@@ -146,6 +149,79 @@ class Settings(unittest.TestCase):
                                             buildSettings=dict(settings, CONFIGURATION="Debug"))])
         with self.assertRaises(ValueError):
             prep.release_settings(Path.cwd(), None)
+
+
+class PushPackaging(unittest.TestCase):
+    def test_isolated_push_inputs_and_archive(self):
+        source = entry(91)
+        uri = "ntf://" + source["pin"] + "@notify.invalid," + source["onion"] + ":443"
+        onion_only = "ntf://" + source["pin"].rstrip("=") + "@" + source["onion"]
+        self.assertEqual(push.configuration({push.SERVER: onion_only})[push.PROVIDER], "production")
+        for bad in (uri + "/extra", uri.replace("443", "0"), uri.replace("443", "65536"),
+                    uri.replace(source["onion"], "a" * 56 + ".onion"),
+                    uri.replace(source["pin"], entry(0)["pin"]), uri.replace("@", ":password@"),
+                    uri.replace("notify.invalid", "host..invalid"), uri.replace("notify.invalid", source["onion"]),
+                    uri.replace(source["onion"], "other.invalid"), uri.replace("ntf:", "https:")):
+            with self.assertRaises(ValueError):
+                push.configuration({push.SERVER: bad})
+        with self.assertRaises(ValueError):
+            push.configuration({push.SERVER: uri, push.ENVIRONMENT: "wrong"})
+        with tempfile.TemporaryDirectory() as output:
+            path = Path(output)
+            app = path / "Products/Applications/XauXatNext.app"
+            share = app / "PlugIns/Share.appex"
+            share.mkdir(parents=True)
+            (share / "Info.plist").write_bytes(plistlib.dumps({}))
+            env = {push.SERVER: uri, push.ENVIRONMENT: "development"}
+            encoded = base64.b64encode(uri.encode()).decode()
+            info = {push.PROVIDER: "development", push.ADDRESS: encoded,
+                    "UIBackgroundModes": ["remote-notification"]}
+            rights = {"aps-environment": "development"}
+            signed = ["xcodebuild", "CODE_SIGNING_ALLOWED=YES", "archive"]
+            generated = []
+
+            def build(args, *, check, env):
+                self.assertTrue(check)
+                self.assertFalse(any(key in env for key in (push.SERVER, push.ENVIRONMENT, push.PLIST, push.RIGHTS)))
+                self.assertTrue(all(uri not in arg and encoded not in arg for arg in args))
+                config = dict(arg.split("=", 1) for arg in args if "=" in arg)
+                if not config[push.PLIST]:
+                    self.assertFalse(config[push.RIGHTS])
+                    (app / "Info.plist").write_bytes(plistlib.dumps({}))
+                    return
+                for key, expected in ((push.PLIST, info), (push.RIGHTS, rights)):
+                    file = Path(config[key])
+                    self.assertEqual(plistlib.loads(file.read_bytes()), expected)
+                    generated.append(file)
+                (app / "Info.plist").write_bytes(plistlib.dumps(info))
+
+            with patch.object(subprocess, "run", side_effect=build), patch.object(
+                    subprocess, "check_output", side_effect=lambda cmd, **_: plistlib.dumps(
+                        rights if cmd[-1] == str(app) else {})):
+                push.archive(path, signed, env)
+                self.assertEqual(len(generated), 2)
+                self.assertFalse(any(file.exists() for file in generated))
+                rights["aps-environment"] = "production"
+                with self.assertRaises(ValueError):
+                    push.verify(app, info, True, {})
+                with self.assertRaises(ValueError):
+                    push.verify(app, {}, False, {})
+                push.archive(path, ["xcodebuild", "CODE_SIGNING_ALLOWED=NO", "archive"], env)
+                rights.clear()
+                push.archive(path, signed, {push.PLIST: "stale", push.RIGHTS: "stale"})
+                self.assertEqual(len(generated), 2)
+                self.assertEqual(plistlib.loads((app / "Info.plist").read_bytes()), {})
+
+            def interrupted(args, *, check, env):
+                build(args, check=check, env=env)
+                raise subprocess.CalledProcessError(1, args)
+
+            rights["aps-environment"] = "development"
+            with patch.object(subprocess, "run", side_effect=interrupted):
+                with self.assertRaises(subprocess.CalledProcessError):
+                    push.archive(path, signed, env)
+            self.assertEqual(len(generated), 4)
+            self.assertFalse(any(file.exists() for file in generated))
 
 
 if __name__ == "__main__":

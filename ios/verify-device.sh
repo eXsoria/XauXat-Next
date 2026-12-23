@@ -5,6 +5,10 @@ if [[ $# != 1 && ( $# != 6 || ${2:-} != --candidate ) ]] || [[ -z "${1:-}" ]]; t
     echo "Usage: bash ios/verify-device.sh OUTPUT [--candidate TEAM APP_ID SHARE_ID BUILD]" >&2
     exit 1
 fi
+set +x
+push_server=${XAUXAT_NTF_SERVER:-}
+push_environment=${XAUXAT_PUSH_ENVIRONMENT:-}
+unset XAUXAT_NTF_SERVER XAUXAT_PUSH_ENVIRONMENT
 flags=(CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO)
 if [[ $# == 6 ]]; then
     id='^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$'
@@ -50,9 +54,12 @@ if [[ $# == 6 ]]; then
         fi
     done
 fi
-xcodebuild -project XauXatNext.xcodeproj -scheme XauXatNext -configuration Release \
+XAUXAT_NTF_SERVER="$push_server" XAUXAT_PUSH_ENVIRONMENT="$push_environment" \
+    python3 -B ../ci/prepare_ios_push.py "$archive" \
+    xcodebuild -project XauXatNext.xcodeproj -scheme XauXatNext -configuration Release \
     -destination 'generic/platform=iOS' -derivedDataPath "$out/DerivedData" \
     -archivePath "$archive" "${flags[@]}" archive
+unset push_server push_environment
 app="$archive/Products/Applications/XauXatNext.app"
 share="$app/PlugIns/Share.appex"
 for item in "$app" "$share"; do
