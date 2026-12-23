@@ -131,7 +131,7 @@ def reachable(client, host):
         return False
 
 
-def main(root, library):
+def main(root, library, *, run_reference=None):
     if not __debug__ or os.getuid() == 0 or {n for _, n in socket.if_nameindex()} != {"lo"}:
         raise RuntimeError
     sys.path[:0] = [str(Path(__file__).resolve().parent), str(Path(__file__).resolve().parents[1] / "mobile")]
@@ -174,7 +174,8 @@ def main(root, library):
         # Wait for descriptor publication before allocating a queue. Never
         # replay a NEW command or a message as a readiness probe.
         for i, host in enumerate(hosts):
-            for source in (clients[i], services[1 - i]):
+            sources = clients if run_reference else [clients[i]]
+            for source in (*sources, services[1 - i]):
                 while not reachable(source, host):
                     for node in nodes:
                         node.check()
@@ -182,6 +183,14 @@ def main(root, library):
                         raise TimeoutError
                     time.sleep(3)
         print("OK both onion services reached through Tor")
+        if run_reference is not None:
+            for client in clients:
+                client.operators = operators
+            run_reference(root, library, clients, operators)
+            for node in nodes:
+                node.check()
+            print("OK mixed client exchange through isolated Tor and SMP")
+            return
         dll = load(library)
         devices = []
         for i, client in enumerate(clients):
