@@ -121,6 +121,54 @@
     "evidence": "https://github.com/eXsoria/XauXat-Next/actions/runs/51364720971"
   },
   {
+    "id": "TOR-01",
+    "clients": [
+      "next-5cece36",
+      "simplex-cli-7.0.2"
+    ],
+    "expect": [
+      "A→B texto longo",
+      "B→A texto longo",
+      "retoma do Next com os dois recibos por Tor"
+    ],
+    "status": "verified",
+    "relay": "smp-server-7.1.0",
+    "transport": "isolated-tor-lab",
+    "evidence": "https://github.com/eXsoria/XauXat-Next/actions/runs/51366835713"
+  },
+  {
+    "id": "TOR-02",
+    "clients": [
+      "next-5cece36",
+      "simplex-cli-7.1.10"
+    ],
+    "expect": [
+      "A→B texto longo",
+      "B→A texto longo",
+      "retoma do Next com os dois recibos por Tor"
+    ],
+    "status": "verified",
+    "relay": "smp-server-7.1.0",
+    "transport": "isolated-tor-lab",
+    "evidence": "https://github.com/eXsoria/XauXat-Next/actions/runs/51366835713"
+  },
+  {
+    "id": "TOR-03",
+    "clients": [
+      "next-5cece36",
+      "xauxat-cli-370"
+    ],
+    "expect": [
+      "A→B texto longo",
+      "B→A texto longo",
+      "retoma do Next com os dois recibos por Tor"
+    ],
+    "status": "verified",
+    "relay": "smp-server-7.1.0",
+    "transport": "isolated-tor-lab",
+    "evidence": "https://github.com/eXsoria/XauXat-Next/actions/runs/51366843226"
+  },
+  {
     "id": "MIX-01",
     "clients": [
       "next",
