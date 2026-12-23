@@ -21,6 +21,8 @@ struct XauConversationComposer: View {
     @Environment(\.colorScheme) private var scheme
     @Environment(\.scenePhase) private var scene
     @StateObject private var voice = XauVoiceCapture()
+    @AppStorage(XauVoiceEffect.enabledKey) private var maskEnabled = false
+    @State private var voiceSettings = false
     @State private var attaching = false
     @State private var selection: XauAttachmentPicker.Request?
 
@@ -92,10 +94,14 @@ struct XauConversationComposer: View {
             }
         }
         .onChange(of: canPick) { if !$0 { selection = nil } }
-        .onChange(of: attaching || selection != nil || voice.visible) { covering($0) }
-        .onChange(of: scene) { if $0 != .active { voice.discard() } }
+        .sheet(isPresented: $voiceSettings, onDismiss: voice.updateEffect) { XauVoiceSettings() }
+        .onChange(of: attaching || selection != nil || voice.visible || voiceSettings) { covering($0) }
+        .onChange(of: scene) {
+            if $0 != .active { voice.discard() }
+            if $0 == .background { voiceSettings = false }
+        }
         .onDisappear {
-            if attaching || selection != nil || voice.visible { covering(false) }
+            if attaching || selection != nil || voice.visible || voiceSettings { covering(false) }
             voice.discard()
         }
         .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.interruptionNotification)) { _ in
@@ -132,7 +138,7 @@ struct XauConversationComposer: View {
                                  color: champagne, deleteRecording: voice.discard,
                                  listenOnce: unavailable)
                 .padding(.leading, 14).padding(.trailing, 64)
-        } else if let clip = voice.clip {
+        } else if voice.hasRecording {
             HStack(spacing: 2) {
                 if voice.submission != nil {
                     ProgressView("A enviar…").frame(maxWidth: .infinity)
@@ -140,8 +146,15 @@ struct XauConversationComposer: View {
                     Button(action: voice.discard) {
                         Image(systemName: "trash").frame(width: 42, height: 44)
                     }.accessibilityLabel("Apagar gravação")
-                    XauVoicePlayer(data: clip.data, seconds: clip.duration ?? 1, speeds: false)
-                    if voice.elapsed + 0.3 < XauVoiceCapture.maximum {
+                    if voice.processing {
+                        ProgressView("A aplicar o efeito…").frame(maxWidth: .infinity)
+                    } else if let clip = voice.clip {
+                        XauVoicePlayer(data: clip.data, seconds: clip.duration ?? 1, speeds: false)
+                    } else {
+                        Text("Efeito indisponível").font(.caption).frame(maxWidth: .infinity)
+                    }
+                    effectsButton
+                    if !voice.processing && voice.elapsed + 0.3 < XauVoiceCapture.maximum {
                         Button {
                             // Let the preview release its player before activating the input.
                             voice.resumeAfterPreview()
@@ -153,10 +166,31 @@ struct XauConversationComposer: View {
                     }
                     .accessibilityLabel("Enviar mensagem de voz")
                     .accessibilityIdentifier("voice.send")
+                    .disabled(voice.processing)
                 }
             }
             .padding(.horizontal, 12).buttonStyle(.plain).foregroundColor(champagne)
         }
+    }
+
+    private var effectsButton: some View {
+        Button {
+            guard sendVoice != nil else { unavailable(); return }
+            guard !voice.gesture.active, !voice.processing, voice.submission == nil else { return }
+            NotificationCenter.default.post(name: .xauVoiceWillRecord, object: nil)
+            focus.wrappedValue = false
+            voiceSettings = true
+        } label: {
+            Image("xauxat-mask").renderingMode(.template).resizable().scaledToFit()
+                .frame(width: 24, height: 24)
+                .frame(width: 38, height: 44)
+                .foregroundColor(maskEnabled ? champagne : .secondary.opacity(0.8))
+                .contentShape(Rectangle())
+        }
+        .accessibilityLabel("Efeitos de voz")
+        .accessibilityValue(maskEnabled ? "Ativados" : "Desativados")
+        .accessibilityIdentifier("composer.effects")
+        .disabled(voice.processing)
     }
 
     private var controls: some View {
@@ -183,15 +217,7 @@ struct XauConversationComposer: View {
             }
 
             if draft.isEmpty && original == nil {
-                Button(action: unavailable) {
-                    Image("xauxat-mask").renderingMode(.template).resizable().scaledToFit()
-                        .frame(width: 24, height: 24)
-                        .frame(width: 38, height: 44)
-                        .foregroundColor(.secondary.opacity(0.8))
-                        .contentShape(Rectangle())
-                }
-                .accessibilityLabel("Efeitos de voz")
-                .accessibilityIdentifier("composer.effects")
+                effectsButton
             }
             HStack(alignment: .bottom, spacing: 4) {
                 editor
