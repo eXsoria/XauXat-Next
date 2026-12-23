@@ -110,7 +110,7 @@ struct XauGroupsPage: View {
             if let name = item.profileName {
                 Text("Ao entrares em \(item.offer.name ?? "este grupo"), os membros vão ver o teu nome «\(name)».")
             } else {
-                Text("Define um nome no teu perfil antes de entrares no grupo.")
+                Text("Para entrares no grupo, define um nome de perfil válido com até 50 caracteres.")
             }
         }
         .onChange(of: scene) { if $0 != .active { prompt = nil; requests = []; issue = nil; query = "" } }

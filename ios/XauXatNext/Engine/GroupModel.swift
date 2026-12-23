@@ -103,8 +103,7 @@ enum GroupResponse {
 
     static func cleanName(_ name: String) -> String? {
         let clean = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !clean.isEmpty, clean.unicodeScalars.count <= 50,
-              clean.rangeOfCharacter(from: .controlCharacters) == nil else { return nil }
+        guard clean.unicodeScalars.count <= 50, ProfileName.valid(clean) else { return nil }
         return clean
     }
 

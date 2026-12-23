@@ -18,6 +18,8 @@ final class GroupModelTests: XCTestCase {
         let parameters = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(join)) as? [String: Any])
         XCTAssertEqual(parameters["contact"] as? Int, 17)
         XCTAssertEqual(parameters["name"] as? String, "Ana 👋")
+        XCTAssertEqual(try GroupCommand.join(token: "selection", as: "Ana 👩‍💻").name, "Ana 👩‍💻")
+        XCTAssertThrowsError(try GroupCommand.join(token: "selection", as: String(repeating: "A", count: 51)))
         XCTAssertEqual(Set(parameters.keys), Set(["op", "token", "contact", "name"]))
         let post = GroupCommand(op: "group_post", id: id, name: name, text: "Olá")
         let fields = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(post)) as? [String: Any])
