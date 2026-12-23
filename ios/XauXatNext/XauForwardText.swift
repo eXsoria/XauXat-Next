@@ -13,6 +13,21 @@ struct XauForwardText: View {
     @ObservedObject var chat: PairedConversation
     let selection: ForwardSelection
     @EnvironmentObject private var directory: XauConversations
+    var body: some View {
+        XauForwardPicker(groups: directory.groups, source: .contact(chat, selection))
+    }
+}
+
+@MainActor
+struct XauForwardPicker: View {
+    enum Source {
+        case contact(PairedConversation, ForwardSelection)
+        case group(GroupResponse.MessageTarget)
+    }
+
+    @ObservedObject var groups: XauGroups
+    let source: Source
+    @EnvironmentObject private var directory: XauConversations
     @EnvironmentObject private var profile: XauProfile
     @Environment(\.scenePhase) private var scene
     @Environment(\.dismiss) private var dismiss
@@ -20,30 +35,52 @@ struct XauForwardText: View {
     @State private var choice: Choice?
     @State private var submission: Task<Void, Never>?
     @State private var needsDownload = false
+    @State private var failure: String?
     private var submitting: Bool { submission != nil }
 
-    private struct Choice {
-        let contact: UUID
-        let session: ConversationBookmark
+    private enum Choice {
+        case contact(PairedConversation, ConversationBookmark)
+        case group(XauGroups.ForwardRoom)
+    }
+
+    private struct Preview {
+        let expected: String
+        let file: ConversationAttachment?
     }
 
     private var owner: UUID? {
         guard scene == .active, profile.name != nil, let owner = profile.slotID,
-              chat.bookmark === selection.bookmark,
-              directory.sessions.contains(where: { $0 === chat }),
-              chat.forwardCandidate(owner: owner) != nil else { return nil }
+              directory.groups === groups else { return nil }
+        switch source {
+        case let .contact(chat, selection):
+            guard chat.bookmark === selection.bookmark, directory.sessions.contains(where: { $0 === chat }),
+                  chat.forwardCandidate(owner: owner) != nil else { return nil }
+        case let .group(target):
+            guard owner == target.account, groups.forwardSource(target) != nil else { return nil }
+        }
         return owner
+    }
+
+    private func item(for owner: UUID) -> Preview? {
+        switch source {
+        case let .contact(chat, selection):
+            guard let original = chat.forwardCandidate(owner: owner),
+                  let item = selection.message.resolveForward(in: original.rows) else { return nil }
+            return Preview(expected: item.expected, file: item.file)
+        case let .group(target):
+            guard let text = groups.forwardSource(target)?.normalText else { return nil }
+            return Preview(expected: text, file: nil)
+        }
     }
 
     var body: some View {
         NavigationView {
             Group {
-                if let owner, let original = chat.forwardCandidate(owner: owner),
-                   let item = selection.message.resolveForward(in: original.rows) {
+                if let owner, let item = item(for: owner) {
                     if let choice {
                         confirmation(choice, owner: owner, item: item)
                     } else {
-                        destinations(owner: owner)
+                        destinations(owner: owner, includeGroups: item.file == nil)
                     }
                 } else {
                     Text("A mensagem já não está disponível.").foregroundColor(.secondary)
@@ -64,24 +101,38 @@ struct XauForwardText: View {
         .onDisappear { submission?.cancel() }
     }
 
-    private func destinations(owner: UUID) -> some View {
+    private func destinations(owner: UUID, includeGroups: Bool) -> some View {
         let search = query.trimmingCharacters(in: .whitespacesAndNewlines)
         let candidates = directory.sessions.filter {
             $0.forwardCandidate(owner: owner)?.matchesContactName(search, contacts: true) == true
         }
+        let rooms = groups.rooms.compactMap { row -> XauGroups.ForwardRoom? in
+            guard includeGroups, !row.locked, search.isEmpty || row.title.localizedStandardContains(search)
+            else { return nil }
+            return groups.forwardRoom(row.id, owner: owner)
+        }
         return List {
-            if candidates.isEmpty {
+            if candidates.isEmpty && rooms.isEmpty {
                 Text("Nenhuma conversa encontrada.").foregroundColor(.secondary)
             }
             ForEach(candidates, id: \.subscriptionID) { destination in
                 if let view = destination.forwardCandidate(owner: owner) {
                     Button {
-                        choice = Choice(contact: destination.subscriptionID, session: destination.bookmark)
+                        choice = .contact(destination, destination.bookmark)
                     } label: {
                         contact(destination, view)
                     }
                     .disabled(!destination.canSelectMessage || directory.restoring)
                     .accessibilityIdentifier("message.forward.destination")
+                }
+            }
+            if !rooms.isEmpty {
+                Section("Grupos") {
+                    ForEach(rooms) { room in
+                        Button { choice = .group(room) } label: { roomLabel(room) }
+                            .disabled(groups.busy || directory.restoring)
+                            .accessibilityIdentifier("message.forward.group")
+                    }
                 }
             }
         }
@@ -99,7 +150,17 @@ struct XauForwardText: View {
         .contentShape(Rectangle())
     }
 
-    @ViewBuilder private func preview(_ item: ConversationExport.Forward) -> some View {
+    private func roomLabel(_ room: XauGroups.ForwardRoom) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: "person.2.fill").frame(width: 40, height: 40)
+            Text(verbatim: room.title).lineLimit(1)
+            Spacer()
+        }
+        .foregroundColor(.primary)
+        .contentShape(Rectangle())
+    }
+
+    @ViewBuilder private func preview(_ item: Preview) -> some View {
         if let file = item.file {
             if let bytes = ConversationAttachment.previewBytes(file.preview) {
                 XauAttachmentImage(data: bytes, pixels: 480).frame(maxHeight: 180)
@@ -114,51 +175,96 @@ struct XauForwardText: View {
         }
     }
 
-    private func submit(_ selected: Choice, to destination: PairedConversation, owner: UUID) {
-        guard !submitting, self.owner == owner else { return }
+    private func current(_ selected: Choice, owner: UUID) -> Bool {
+        switch selected {
+        case let .contact(chat, bookmark):
+            return directory.sessions.contains(where: { $0 === chat }) &&
+                chat.bookmark === bookmark && chat.forwardCandidate(owner: owner) != nil
+        case let .group(room):
+            return groups.forwardRoom(room.id, owner: owner) == room
+        }
+    }
+
+    private func ready(_ selected: Choice) -> Bool {
+        guard !submitting, !directory.restoring, failure == nil else { return false }
+        switch source {
+        case let .contact(chat, _): guard chat.canSelectMessage else { return false }
+        case .group: guard !groups.busy else { return false }
+        }
+        switch selected {
+        case let .contact(chat, _): return chat.canSelectMessage
+        case .group: return !groups.busy
+        }
+    }
+
+    private func submit(_ selected: Choice, owner: UUID) {
+        guard ready(selected), self.owner == owner else { return }
         let download = needsDownload
         submission = Task { @MainActor in
             defer { submission = nil }
-            guard !Task.isCancelled, self.owner == owner,
-                  directory.sessions.contains(where: { $0 === destination }) else { return }
-            let result = await chat.forward(selection.message, in: selection.bookmark,
-                                            to: destination, session: selected.session, downloadFirst: download)
-            guard !Task.isCancelled, self.owner == owner else { return }
-            switch result {
-            case .done: dismiss()
-            case .needsDownload: needsDownload = true
+            guard !Task.isCancelled, self.owner == owner, current(selected, owner: owner) else { return }
+            do {
+                switch (source, selected) {
+                case let (.contact(chat, selection), .contact(destination, session)):
+                    let result = await chat.forward(selection.message, in: selection.bookmark,
+                                                    to: destination, session: session, downloadFirst: download)
+                    if case .needsDownload = result {
+                        if !Task.isCancelled, self.owner == owner { needsDownload = true }
+                        return
+                    }
+                case let (.contact(chat, selection), .group(room)):
+                    try await groups.forward(.fromContact(chat, selection.bookmark, selection.message, room),
+                                             profile: profile)
+                case let (.group(target), .contact(chat, session)):
+                    try await groups.forward(.toContact(target, chat, session), profile: profile)
+                case let (.group(target), .group(room)):
+                    try await groups.forward(.between(target, room), profile: profile)
+                }
+                if !Task.isCancelled, self.owner == owner { dismiss() }
+            } catch {
+                guard !Task.isCancelled, self.owner == owner else { return }
+                failure = (error as? PairedFailure) == .refused
+                    ? "A mensagem ou o destino mudou. Escolhe novamente."
+                    : "Não foi possível confirmar o envio. Verifica a conversa de destino antes de repetir."
             }
         }
     }
 
-    private func confirmation(_ selected: Choice, owner: UUID, item: ConversationExport.Forward) -> some View {
-        let destination = directory.sessions.first { $0.subscriptionID == selected.contact }
-        return List {
-            if let destination, destination.bookmark === selected.session,
-               let view = destination.forwardCandidate(owner: owner) {
-                Section("Para") { contact(destination, view) }
+    private func confirmation(_ selected: Choice, owner: UUID, item: Preview) -> some View {
+        List {
+            if current(selected, owner: owner) {
+                Section("Para") {
+                    switch selected {
+                    case let .contact(destination, _):
+                        if let view = destination.forwardCandidate(owner: owner) { contact(destination, view) }
+                    case let .group(room): roomLabel(room)
+                    }
+                }
                 Section("Mensagem") { preview(item) }
                 if needsDownload && !submitting {
                     Text("Este anexo ainda não está no dispositivo. Para o reencaminhar, é preciso descarregá-lo primeiro.")
                         .font(.footnote).foregroundColor(.secondary)
                 }
-                if submitting && item.file != nil {
+                if submitting, item.file != nil, case let .contact(chat, _) = source,
+                   case let .contact(destination, _) = selected {
                     if chat !== destination {
                         XauTransferStatus(transfers: chat.transfers)
                     }
                     XauTransferStatus(transfers: destination.transfers)
                 }
-                Button { submit(selected, to: destination, owner: owner) } label: {
+                if let failure { Text(verbatim: failure).font(.footnote).foregroundColor(.secondary) }
+                Button { submit(selected, owner: owner) } label: {
                     if submitting { ProgressView() }
                     else if needsDownload { Label("Descarregar e reencaminhar", systemImage: "arrow.down.circle") }
                     else { Label("Enviar", systemImage: "paperplane.fill") }
                 }
-                .disabled(submitting || !destination.canSelectMessage || !chat.canSelectMessage)
+                .disabled(!ready(selected))
                 .accessibilityIdentifier("message.forward.send")
             } else {
                 Text("Esta conversa já não está disponível.").foregroundColor(.secondary)
             }
-            Button("Escolher outra conversa") { needsDownload = false; choice = nil }.disabled(submitting)
+            Button("Escolher outra conversa") { needsDownload = false; failure = nil; choice = nil }
+                .disabled(submitting)
         }
     }
 }

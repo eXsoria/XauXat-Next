@@ -18,6 +18,9 @@ impl State {
         expected: &str,
         now: u64,
     ) -> Result<usize> {
+        if self.session.roster.rules().shared_vault {
+            return Err(Error::Denied(Denied::Protected).into());
+        }
         if self.session.roster.local_id() != author {
             return Err(Error::Denied(Denied::WrongAuthor).into());
         }

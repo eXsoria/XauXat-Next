@@ -34,6 +34,7 @@ final class XauGroups: ObservableObject {
     private var inviteExpiry: Date?
     private var inviteTimer: Task<Void, Never>?
     private var messagePermit = ProfilePermit()
+    private var forwardingPermit: PairedConversation.ForwardPermit?
     private(set) lazy var vaults = XauSharedVaults(groups: self)
     private var readers: [XauCatalogueQueue: Task<Void, Never>] = [:]
     private var senders: [XauCatalogueQueue: Task<Void, Never>] = [:]
@@ -47,6 +48,8 @@ final class XauGroups: ObservableObject {
     }
 
     func lock() {
+        forwardingPermit?.revoke()
+        forwardingPermit = nil
         vaults.lock()
         generation = UUID()
         openTicket = UUID()
@@ -205,6 +208,7 @@ final class XauGroups: ObservableObject {
 
     func endProtectedAccess() {
         guard var privacy else { return }
+        forwardingPermit?.revoke()
         privacyPermit.revoke()
         privacyPermit = ProfilePermit()
         privacy.session = UUID()
@@ -214,6 +218,7 @@ final class XauGroups: ObservableObject {
 
     func didSetGroupLock(_ stamp: ConversationLock.Stamp?, room: String, owner: UUID) {
         guard var state = privacy, state.owner == owner else { return }
+        forwardingPermit?.revoke()
         state.locks[room] = stamp
         privacy = state
         publishRooms()
@@ -221,6 +226,7 @@ final class XauGroups: ObservableObject {
 
     func didSetGroupArchive(_ archive: GroupArchive, stamp: ConversationLock.Stamp, owner: UUID) {
         guard var state = privacy, state.owner == owner else { return }
+        forwardingPermit?.revoke()
         state.updateArchive(archive, stamp: stamp)
         privacy = state
         publishRooms()
@@ -546,6 +552,95 @@ final class XauGroups: ObservableObject {
               !current.departing, let engine = catalogue else { throw PairedFailure.closed }
         let command = try selection.command(owner: owner, ticket: selectionTicket, selected: selected, members: members)
         try await writeMessage(command, engine: engine, room: current)
+    }
+
+    struct ForwardRoom: Identifiable, Equatable {
+        let id: String
+        let title: String
+        let owner: UUID
+        let session: UUID
+    }
+
+    func forwardRoom(_ id: String, owner account: UUID) -> ForwardRoom? {
+        guard account == owner, foreground, !failed, let privacy, privacy.owner == account,
+              !privacy.hidden.contains(id), privacy.locks[id] == nil,
+              let room = room(id), room.writable else { return nil }
+        return ForwardRoom(id: id, title: room.title, owner: account, session: privacy.session)
+    }
+
+    func forwardSource(_ target: GroupResponse.MessageTarget) -> GroupResponse.Row? {
+        guard let privacy, !privacy.hidden.contains(target.room), privacy.locks[target.room] == nil,
+              target.row.forwardable, let row = message(target), row.forwardable else { return nil }
+        return row
+    }
+
+    enum Forward {
+        case between(GroupResponse.MessageTarget, ForwardRoom)
+        case toContact(GroupResponse.MessageTarget, PairedConversation, ConversationBookmark)
+        case fromContact(PairedConversation, ConversationBookmark, ConversationExport, ForwardRoom)
+    }
+
+    /// Reserve both foreground sessions before writing on the catalogue lane.
+    /// A successful write is already durable, even while Tor reconnects.
+    func forward(_ copy: Forward, profile: XauProfile) async throws {
+        guard !Task.isCancelled, !busy, foreground, !failed, let account = profile.slotID,
+              owner == account, let name = profile.name, let engine = catalogue else { throw PairedFailure.closed }
+        let command: GroupCommand
+        let contact: PairedConversation?
+        let handle: PairedEngine?
+        let target: ForwardRoom?
+        let sourcePermit: ProfilePermit?
+        let permit = PairedConversation.ForwardPermit()
+        switch copy {
+        case let .between(source, room):
+            guard let row = forwardSource(source), forwardRoom(room.id, owner: account) == room
+            else { throw PairedFailure.refused }
+            command = try source.forward(live: row, toGroup: room.id, as: name)
+            contact = nil
+            handle = nil
+            sourcePermit = messagePermit
+            target = room
+        case let .toContact(source, chat, session):
+            guard let row = forwardSource(source) else { throw PairedFailure.refused }
+            command = try source.forward(live: row)
+            contact = chat
+            handle = try chat.reserveGroupForward(owner: account, session: session, permit: permit)
+            sourcePermit = messagePermit
+            target = nil
+        case let .fromContact(chat, session, source, room):
+            guard let original = chat.forwardCandidate(owner: account),
+                  let item = source.resolveForward(in: original.rows), item.file == nil,
+                  forwardRoom(room.id, owner: account) == room, let author = GroupResponse.cleanName(name)
+            else { throw PairedFailure.refused }
+            command = GroupCommand(op: "group_forward_from_contact", id: room.id, name: author,
+                                   expected: item.expected, row: item.id.bytes.base64EncodedString(),
+                                   direction: item.id.outgoing ? "sent" : "received")
+            contact = chat
+            handle = try chat.reserveGroupForward(owner: account, session: session, permit: permit)
+            sourcePermit = nil
+            target = room
+        }
+        busy = true
+        forwardingPermit = permit
+        defer {
+            contact?.releaseGroupForward(permit)
+            if forwardingPermit === permit { forwardingPermit = nil; busy = false }
+        }
+        try await withTaskCancellationHandler(operation: {
+            try await local.run {
+                try permit.check()
+                try sourcePermit?.check()
+                guard try engine.groupWrite(command, with: handle) == 0 else { throw PairedFailure.uncertain }
+            }
+        }, onCancel: { permit.revoke() })
+        if let target {
+            guard catalogue === engine, foreground else { return }
+            flush(.group(target.id))
+            do { try await update(engine) }
+            catch { if catalogue === engine { failed = true } }
+        } else if let contact, let handle {
+            await contact.groupChanged(on: handle)
+        }
     }
 
     func acceptsCodeText(_ request: XauGroupCodeText) -> Bool {

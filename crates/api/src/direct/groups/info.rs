@@ -147,18 +147,24 @@ pub(super) fn summary(view: &Overview, id: &str) -> Result<Value> {
             )
         })
         .count();
-    let last = view.last.as_ref();
-    Ok(json!({
+    let mut value = json!({
         "id":id, "name":name, "role":role_name(role).unwrap_or("unknown"), "phase":connection,
         "member_count":roster.participant_count(),
         "pending_count":pending,
         "can_post":view.can_post, "can_invite":view.can_invite,
         "posting_restricted":restricted,
         "cleanup_pending":view.links.values().any(|v| *v == MemberPhase::Closed),
-        "unread_count":view.unread_count,
-        "last_text":last.map(|row|&row.text),
-        "last_ms":last.and_then(|row|row.time_ms),
-        "last_name":last.and_then(|row|view.profiles.member(row.author)).map(|p|p.display_name()),
-        "last_outgoing":last.map(|row|row.author==local)
-    }))
+        "unread_count":view.unread_count
+    });
+    if !roster.rules().shared_vault {
+        let last = view.last.as_ref();
+        value["last_text"] = json!(last.map(|row| &row.text));
+        value["last_ms"] = json!(last.and_then(|row| row.time_ms));
+        value["last_name"] = json!(
+            last.and_then(|row| view.profiles.member(row.author))
+                .map(|p| p.display_name())
+        );
+        value["last_outgoing"] = json!(last.map(|row| row.author == local));
+    }
+    Ok(value)
 }
