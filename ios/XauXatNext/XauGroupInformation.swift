@@ -32,7 +32,7 @@ struct XauGroupInformation: View {
                     Section {
                         Label("Cifragem clássica", systemImage: "lock.shield")
                     } footer: {
-                        Text("Neste grupo da versão 0.0.1 podes trocar texto sem proteção pós-quântica. As conversas privadas mantêm a sua proteção.")
+                        Text("Este grupo da versão 0.0.1 usa cifragem clássica, sem proteção pós-quântica. Podes ler mensagens e abrir ficheiros recebidos. O envio está limitado a texto e depende da tua função. As conversas privadas mantêm a sua proteção.")
                     }
                 } else if let target = groups.policy, target.account == owner, target.room == id, !room.departing {
                     Section {

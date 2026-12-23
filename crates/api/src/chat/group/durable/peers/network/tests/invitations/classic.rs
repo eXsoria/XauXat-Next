@@ -1,8 +1,40 @@
 //! Synthetic 370 host using a named V7 direct contact to invite a Next
 //! member. Local broker callbacks substitute only for remote SMP delivery.
 use super::*;
+use crate::chat::xftp;
 use crate::contact::{durable::Thread as Direct, quote};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE};
+
+fn file_offer(directory: &[KnownRouter<'_>]) -> (xftp::Offer, xftp::Description) {
+    let bytes = b"ficheiro de teste";
+    let offer = xftp::Offer::compose("data.bin", bytes.len() as u64, "").unwrap();
+    let encrypted = xauxat_transport::xftp::file::Encrypted::seal(&offer.name, bytes).unwrap();
+    let (spec, _) = encrypted.chunks().next().unwrap();
+    let mut der = [3; 48];
+    der[..16].copy_from_slice(&[48, 46, 2, 1, 0, 48, 5, 6, 3, 43, 101, 112, 4, 34, 4, 32]);
+    let server = &directory[0];
+    let destination = xftp::Router {
+        onion: server.onion.to_owned(),
+        port: server.port,
+        fingerprint: server.fingerprint,
+    };
+    let description = xftp::Description {
+        key: encrypted.key,
+        nonce: encrypted.nonce,
+        digest: encrypted.digest,
+        redirect: None,
+        chunks: vec![xftp::Chunk {
+            size: spec.size,
+            digest: spec.digest,
+            replicas: vec![xftp::Replica {
+                destination,
+                id: [1; 16],
+                key_der: Zeroizing::new(der),
+            }],
+        }],
+    };
+    (offer, description)
+}
 
 fn event(dh: [[u8; 68]; 2]) -> (String, Value) {
     let q = local(1).queue;
@@ -128,20 +160,48 @@ fn classic_group_370_joins_only_with_consent_and_exchanges_text_after_restart() 
     }
     let body = json!({"v":"1-19","event":"x.msg.new","msgId":URL_SAFE.encode([41;12]),
         "params":{"content":{"type":"text","text":"texto 370"}}});
-    let outgoing = agent::message(
-        Some(contact::first(answer).unwrap()),
-        body.to_string().as_bytes(),
-    )
-    .unwrap();
-    let mut packet = b"\0\x07M".to_vec();
-    packet.extend(host.seal(Frame::Message, &outgoing.plaintext).unwrap());
-    incoming(&mut group, QueueBody::Message(packet)).unwrap();
+    let mut reference = contact::first(answer).unwrap();
+    let mut receive = |group: &mut Thread, body: &[u8]| {
+        let outgoing = agent::message(Some(reference), body).unwrap();
+        let mut packet = b"\0\x07M".to_vec();
+        packet.extend(host.seal(Frame::Message, &outgoing.plaintext).unwrap());
+        incoming(group, QueueBody::Message(packet)).unwrap();
+        reference = outgoing.reference;
+    };
+    let directory = &[KnownRouter {
+        host: "files.invalid",
+        onion: ONION,
+        port: 443,
+        fingerprint: [11; 32],
+    }];
+    let (file, description) = file_offer(directory);
+    let selected = |from, id| from == owner && id == file.id;
+    receive(&mut group, file.invitation().unwrap().plaintext());
+    assert!(group.select_file(selected).is_err());
+    for part in file.parts(&description, directory).unwrap() {
+        receive(&mut group, part.plaintext());
+    }
+    receive(&mut group, body.to_string().as_bytes());
     drop(group);
     let mut group = reopen(&groups, ticket).unwrap();
     let rows = group.history().unwrap();
-    assert_eq!(rows.len(), 2);
-    assert!(rows[0].text == "texto Next" && rows[1].text == "texto 370");
-    assert!(rows[1].author == owner && !rows[1].can_reply && !rows[1].can_forward);
+    assert_eq!(rows.len(), 3);
+    assert!(rows[0].text == "texto Next" && rows[2].text == "texto 370");
+    assert!(rows[2].author == owner && !rows[2].can_reply && !rows[2].can_forward);
+    assert!(rows[1].attachment.as_ref().unwrap().ready && !rows[1].can_forward);
+    let choice = group.select_file(selected).unwrap();
+    assert!(group.file_plan(&choice, &[]).is_err());
+    let plan = group.file_plan(&choice, directory).unwrap();
+    assert!(plan.description().digest == description.digest);
+    assert!(
+        group
+            .file_audience(MemberProfileUpdate {
+                display_name: "Bia",
+                full_name: "",
+                image_data_url: None,
+            })
+            .is_err()
+    );
     assert!(member.history().unwrap().is_empty());
     let leave = group.overview().unwrap().departure.unwrap();
     group.request_departure(leave).unwrap();
@@ -151,5 +211,6 @@ fn classic_group_370_joins_only_with_consent_and_exchanges_text_after_restart() 
     drop(group);
     let mut group = reopen(&groups, ticket).unwrap();
     assert!(group.overview().unwrap().classic && !group.can_publish().unwrap());
-    assert_eq!(group.history().unwrap().len(), 2);
+    assert!(group.select_file(selected).is_err());
+    assert_eq!(group.history().unwrap().len(), 3);
 }

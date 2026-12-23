@@ -129,7 +129,7 @@ impl Thread {
     ) -> Result<Selected> {
         self.read(|s, _| {
             let group = &s.session.roster;
-            if s.peers.classic() || s.outbox.sealed() || group.author(Source::Local).is_err() {
+            if s.outbox.sealed() || group.author(Source::Local).is_err() {
                 return Err(Failure::Stale);
             }
             let row = s
@@ -139,7 +139,11 @@ impl Thread {
                 .ok_or(Failure::Stale)?;
             let file = row.file.as_ref().ok_or(Failure::Stale)?;
             let sent = row.author == group.local_id();
-            if row.deletion.is_some() || (!sent && file.transfer.state() != xftp::State::Assembled)
+            // A classic room may read an ordinary, fully assembled
+            // incoming transfer. Uploads remain disabled in both stages.
+            if row.deletion.is_some()
+                || (s.peers.classic() && (sent || !ordinary(file.transfer.offer())))
+                || (!sent && file.transfer.state() != xftp::State::Assembled)
             {
                 return Err(Failure::Stale);
             }
