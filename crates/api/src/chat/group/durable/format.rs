@@ -1,5 +1,8 @@
 //! Versioned local format, decoded only after file authentication.
+mod directory;
 mod outgoing;
+mod publication;
+mod sessions;
 use super::*;
 use crate::chat::encode_id;
 use std::collections::BTreeMap;
@@ -9,7 +12,12 @@ use xauxat_domain::group::{Member, Permissions, Rules, Status};
 // previous role. That authority cannot be reconstructed safely.
 const LEGACY: &[u8] = b"XGR2";
 const VERSION3: &[u8] = b"XGR3";
-const MAGIC: &[u8] = b"XGR4";
+const VERSION4: &[u8] = b"XGR4";
+const MAGIC: &[u8] = b"XGR5";
+const ROUTED: &[u8] = b"XGR6";
+const PROFILED: &[u8] = b"XGR7";
+const PUBLISHING: &[u8] = b"XGR8";
+pub(super) const PROFILE_BYTES: usize = directory::LIMIT + publication::LIMIT + 1;
 const NO_DIRECT: u8 = 255;
 const ROLE_BYTES: usize = 512;
 
@@ -117,6 +125,7 @@ impl<'a> Reader<'a> {
                 1 => Status::Connected,
                 2 => Status::Left,
                 3 => Status::Removed,
+                4 => Status::Invited,
                 _ => return Err(Failure::Invalid),
             };
             let invited_by = if self.flag()? {
@@ -267,11 +276,13 @@ impl State {
         }
         let mut out = Zeroizing::new(Vec::with_capacity(
             48 + group.members().len() * 35
+                + self.session.profiles.encoded_size()
                 + self.session.seen.len() * 33
                 + self.terminal.len() * 32
                 + self.rows.len() * 88
                 + bytes
                 + self.outbox.size()?
+                + self.peers.size()?
                 + versions
                 + self
                     .deferred
@@ -280,7 +291,18 @@ impl State {
                     .sum::<usize>()
                 + self.pending_role.as_ref().map_or(0, |p| p.body.len()),
         ));
-        out.extend(MAGIC);
+        let routed = self.peers.links.values().any(|link| link.route.is_some());
+        let profiled = !self.session.profiles.is_empty();
+        if self.publication.is_some() {
+            out.extend(PUBLISHING);
+            out.push(u8::from(routed));
+            out.push(u8::from(profiled));
+        } else if profiled {
+            out.extend(PROFILED);
+            out.push(u8::from(routed));
+        } else {
+            out.extend(if routed { ROUTED } else { MAGIC });
+        }
         out.extend(group.local_id().0);
         out.push(u8::from(group.deleted()));
         out.push(u8::from(rules.permissions.members_can_send));
@@ -301,6 +323,7 @@ impl State {
                 Status::Connected => 1,
                 Status::Left => 2,
                 Status::Removed => 3,
+                Status::Invited => 4,
             });
             out.push(u8::from(m.invited_by.is_some()));
             if let Some(parent) = m.invited_by {
@@ -346,8 +369,20 @@ impl State {
             out.extend(0u16.to_be_bytes());
         }
         self.outbox.put(&mut out)?;
-        if out.len() + 4 > STATE_BYTES {
+        self.peers.put(&mut out, routed)?;
+        let flags = if self.publication.is_some() {
+            2
+        } else {
+            usize::from(profiled)
+        };
+        if out.len() + 4 > CORE_BYTES + flags {
             return Err(Failure::Full);
+        }
+        if let Some(publication) = &self.publication {
+            publication.put(&mut out)?;
+        }
+        if profiled {
+            self.session.profiles.put(&mut out)?;
         }
         Ok(out)
     }
@@ -356,15 +391,35 @@ impl State {
         if bytes.len() > STATE_BYTES - 4 {
             return Err(Failure::Invalid);
         }
-        let (legacy, mut data) = if let Some(d) = bytes.strip_prefix(LEGACY) {
+        let publishing = bytes.starts_with(PUBLISHING);
+        let (legacy, mut data) = if let Some(d) = bytes
+            .strip_prefix(PUBLISHING)
+            .or_else(|| bytes.strip_prefix(PROFILED))
+        {
+            (false, Reader(d))
+        } else if let Some(d) = bytes.strip_prefix(LEGACY) {
             (true, Reader(d))
         } else if let Some(d) = bytes.strip_prefix(VERSION3) {
+            (false, Reader(d))
+        } else if let Some(d) = bytes.strip_prefix(VERSION4) {
+            (false, Reader(d))
+        } else if let Some(d) = bytes.strip_prefix(ROUTED) {
             (false, Reader(d))
         } else {
             (
                 false,
                 Reader(bytes.strip_prefix(MAGIC).ok_or(Failure::Invalid)?),
             )
+        };
+        let routed = if publishing || bytes.starts_with(PROFILED) {
+            data.flag()?
+        } else {
+            bytes.starts_with(ROUTED)
+        };
+        let profiled = if publishing {
+            data.flag()?
+        } else {
+            bytes.starts_with(PROFILED)
         };
         let mut state = State::new(data.roster(local, legacy)?);
         let roster = &state.session.roster;
@@ -393,7 +448,11 @@ impl State {
         }
         let mut used = BTreeSet::new();
         let mut version_bytes = 0;
-        let current = bytes.starts_with(MAGIC);
+        let current = publishing
+            || profiled
+            || routed
+            || bytes.starts_with(MAGIC)
+            || bytes.starts_with(VERSION4);
         let mut local_count = 0;
         let mut local_bytes = 0;
         let count = data.count(2 * delivery::LIMIT)?;
@@ -492,7 +551,38 @@ impl State {
             state.pending_role = Some(pending);
         }
         if current {
-            state.outbox = data.outbox(roster, &state.rows)?;
+            state.outbox = data.outbox(roster, &state.rows, publishing)?;
+        }
+        if publishing || profiled || routed || bytes.starts_with(MAGIC) {
+            state.peers = data.peers(roster, &state.outbox, routed)?;
+        }
+        let flags = if publishing { 2 } else { usize::from(profiled) };
+        if bytes.len() - data.0.len() + 4 > CORE_BYTES + flags {
+            return Err(Failure::Invalid);
+        }
+        if publishing {
+            state.publication = Some(data.publication(&state.peers)?);
+        }
+        if profiled {
+            state.session.profiles = data.profiles(roster)?;
+        }
+        if let Some(publication) = &state.publication {
+            publication.check(&state)?;
+        }
+        if roster
+            .members()
+            .values()
+            .any(|m| m.status == Status::Invited)
+            && (!publishing
+                || !routed
+                || state.peers.links.len() != 1
+                || !state.rows.is_empty()
+                || !state.outbox.0.is_empty()
+                || state.pending_role.is_some()
+                || !state.session.seen.is_empty()
+                || !state.deferred.is_empty())
+        {
+            return Err(Failure::Invalid);
         }
         if !data.0.is_empty() {
             return Err(Failure::Invalid);

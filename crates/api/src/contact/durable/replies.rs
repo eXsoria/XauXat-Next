@@ -82,7 +82,7 @@ impl References {
         }
         let mut versions = BTreeMap::new();
         for row in rows {
-            if row.marked_deleted {
+            if row.marked_deleted || row.timed.is_some() {
                 continue;
             }
             let source = (row.state.is_some(), row.id.0);
@@ -175,13 +175,36 @@ impl References {
     }
 }
 
-impl StateData {
+impl<P: super::HistoryPeer> StateData<P> {
     pub(super) fn created_at(&self, id: MessageId, outgoing: bool) -> Option<u64> {
         if outgoing {
             self.changes.created_at(id)
         } else {
             self.replies.arrival.get(&id.0).copied().filter(|v| *v != 0)
         }
+    }
+}
+
+impl StateData {
+    /// Ordered sends that carry extra wire metadata cannot be reconstructed
+    /// later from plain queued bodies. Seal the earlier rows first.
+    pub(super) fn stage_earlier(
+        &mut self,
+        ledger: &mut super::Ledger<super::Scratch>,
+    ) -> Result<()> {
+        let queued: Vec<_> = ledger
+            .outgoing()?
+            .filter(|(_, state)| *state == State::Queued)
+            .map(|(id, _)| id)
+            .collect();
+        if queued.len() + self.pending.len() >= MAX_PENDING {
+            return Err(Failure::Full);
+        }
+        for earlier in queued {
+            let dispatch = chat::prepare(ledger, earlier).map_err(|_| Failure::Invalid)?;
+            self.stage_text(earlier, dispatch)?;
+        }
+        Ok(())
     }
 
     pub(super) fn stage_text(&mut self, id: MessageId, dispatch: chat::Dispatch) -> Result<()> {
@@ -214,6 +237,7 @@ impl Thread {
         self.run(true, |s, l| {
             if protected(expected)
                 || s.marked(outgoing, target)
+                || s.timers.get(outgoing, target).is_some()
                 || (outgoing && s.edit_pending(target))
                 || !l.history()?.any(|m| {
                     m.id == target
@@ -227,15 +251,10 @@ impl Thread {
             {
                 return Err(Failure::Stale);
             }
-            let queued: Vec<_> = l
-                .outgoing()?
-                .filter(|(_, state)| *state == State::Queued)
-                .map(|(id, _)| id)
-                .collect();
-            if queued.len() + s.pending.len() >= MAX_PENDING {
-                return Err(Failure::Full);
-            }
             let msg = chat::DirectText::compose(text).map_err(|_| Failure::Invalid)?;
+            if s.cleared.contains(msg.id()) {
+                return Err(Failure::Invalid);
+            }
             let quote = chat::QuotedText {
                 id: target,
                 outgoing,
@@ -246,10 +265,7 @@ impl Thread {
             let time = s.created_at(target, outgoing).unwrap_or_else(changes::now);
             let plaintext =
                 chat::reply_body(msg.id(), text, &quote, time).map_err(|_| Failure::Invalid)?;
-            for earlier in queued {
-                let dispatch = chat::prepare(l, earlier).map_err(|_| Failure::Invalid)?;
-                s.stage_text(earlier, dispatch)?;
-            }
+            s.stage_earlier(l)?;
             let id = msg.id();
             l.enqueue_text(id, text)?;
             s.changes.created(id);

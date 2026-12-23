@@ -51,6 +51,12 @@ pub(super) struct Reactions {
 }
 
 impl Reactions {
+    #[cfg(feature = "direct")]
+    pub(super) fn disconnect(&mut self) {
+        self.early.clear();
+        self.recent.clear();
+    }
+
     pub(super) fn erase(&mut self, outgoing: bool, id: MessageId) {
         self.rows.remove(&(outgoing, id.0));
         if !outgoing {
@@ -58,12 +64,22 @@ impl Reactions {
         }
     }
 
+    pub(super) fn clear_history(&mut self) {
+        self.rows.clear();
+        self.early.clear();
+        // Keep the replay window of received reaction frames.
+    }
+
     pub(super) fn seen(&self, hash: &[u8; 32]) -> bool {
         self.recent.iter().any(|(packet, _)| packet == hash)
     }
 
+    pub(super) fn received_event(&self, event: MessageId) -> bool {
+        self.recent.iter().any(|(_, id)| *id == event.0)
+    }
+
     fn remember(&mut self, hash: [u8; 32], event: MessageId) -> bool {
-        let fresh = !self.recent.iter().any(|(_, id)| *id == event.0);
+        let fresh = !self.received_event(event);
         if self.recent.len() == WINDOW {
             self.recent.pop_front();
         }
@@ -208,7 +224,7 @@ pub(super) fn disable_ambiguous(rows: &mut [Row], ledger: &Ledger<Scratch>) -> R
     Ok(())
 }
 
-impl StateData {
+impl<P: super::HistoryPeer> StateData<P> {
     pub(super) fn reaction_pending(&self, outgoing: bool, id: MessageId) -> bool {
         self.pending
             .iter()
@@ -216,7 +232,10 @@ impl StateData {
     }
 
     pub(super) fn allows_reaction(&self, id: MessageId, state: Option<State>, text: &str) -> bool {
-        self.peer.profile.allow_reactions
+        P::ACTIVE
+            && self.peer.profile().allow_reactions
+            && !self.cleared.contains(id)
+            && self.timers.get(state.is_some(), id).is_none()
             && matches!(
                 state,
                 None | Some(State::Accepted | State::Delivered | State::Read)
@@ -225,16 +244,23 @@ impl StateData {
             && !(state.is_some() && self.edit_pending(id))
             && !self.reaction_pending(state.is_some(), id)
     }
+}
 
+impl StateData {
     pub(super) fn received_reaction(
         &mut self,
         ledger: &Ledger<Scratch>,
         r: chat::Reaction,
         hash: [u8; 32],
     ) -> Result<()> {
+        // Even a conflicting event needs its packet hash in the bounded
+        // reaction window so a broker redelivery can be acknowledged.
         if !self.reactions.remember(hash, r.event)
+            || self.groups.claimed(r.event)
             || !self.peer.profile.allow_reactions
             || r.event == r.target
+            || self.cleared.received(r.event)
+            || self.cleared.contains(r.target)
             || ledger.incoming()?.contains(&r.event)
         {
             return Ok(());
@@ -256,6 +282,7 @@ impl StateData {
         };
         if targets.next().is_none()
             && !self.marked(row.state.is_some(), row.id)
+            && self.timers.get(row.state.is_some(), row.id).is_none()
             && !matches!(row.state, Some(State::Queued | State::Rejected))
             && !replies::protected(row.text)
         {

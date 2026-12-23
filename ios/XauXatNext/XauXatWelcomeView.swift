@@ -19,11 +19,8 @@ struct XauXatWelcomeView: View {
     @State private var ageConfirmed = false
     @FocusState private var focusedField: Field?
     private var palette: XauXatPalette { XauXatPalette(colorScheme) }
-    private var compactName: String { displayName.trimmingCharacters(in: .whitespacesAndNewlines) }
-    private var validName: Bool {
-        PairedConversation.validName(compactName)
-            && !compactName.unicodeScalars.contains { (0x202a...0x202e).contains($0.value) || (0x2066...0x2069).contains($0.value) }
-    }
+    private var compactName: String { ProfileName.editing(displayName) }
+    private var validName: Bool { ProfileName.valid(compactName) }
     private var validPIN: Bool { pin.count == 6 }
     private var unlocking: Bool { profile.stage == .unlock }
     private var waiting: Bool { unlocking && profile.pinStatus.blocked }

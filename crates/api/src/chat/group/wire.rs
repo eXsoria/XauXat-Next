@@ -1,6 +1,8 @@
-//! Only policy-bearing data is retained. Decode each nested object by name
+//! Decode each nested object by name
 //! (serde also accepts positional arrays for structs unless checked first).
-use super::{Change, Error, MemberId, Permissions, Role, Rules, member_id};
+use super::{
+    Change, Error, Input, MemberId, Permissions, Role, Rules, member_id, profiles::Comparison,
+};
 use crate::{
     chat::{encode_id, fresh_id, object, version},
     delivery::MessageId,
@@ -23,14 +25,14 @@ pub(super) struct Packet {
     #[serde(rename = "msgId")]
     pub(super) id: Option<String>,
     pub(super) event: String,
-    params: Box<RawValue>,
+    pub(super) params: Box<RawValue>,
 }
 
 fn read<T: DeserializeOwned>(raw: &RawValue) -> Result<T, Error> {
     Ok(object(raw.get().as_bytes())?)
 }
 
-fn role(value: &str) -> Result<Role, Error> {
+pub(super) fn role(value: &str) -> Result<Role, Error> {
     Ok(match value {
         "observer" => Role::Observer,
         "author" => Role::Author,
@@ -44,8 +46,8 @@ fn role(value: &str) -> Result<Role, Error> {
     })
 }
 
-pub(super) fn role_change(id: MemberId, role: Role) -> Result<Zeroizing<Vec<u8>>, Error> {
-    let value = match role {
+pub(super) fn role_name(role: Role) -> Result<&'static str, Error> {
+    Ok(match role {
         Role::Unknown => return Err(Error::Unsupported),
         Role::Observer => "observer",
         Role::Author => "author",
@@ -53,7 +55,11 @@ pub(super) fn role_change(id: MemberId, role: Role) -> Result<Zeroizing<Vec<u8>>
         Role::Moderator => "moderator",
         Role::Admin => "admin",
         Role::Owner => "owner",
-    };
+    })
+}
+
+pub(super) fn role_change(id: MemberId, role: Role) -> Result<Zeroizing<Vec<u8>>, Error> {
+    let value = role_name(role)?;
     let event = serde_json::json!({
         "v": "1", "event":"x.grp.mem.role", "msgId":encode_id(fresh_id()?)?,
         "params":{"memberId":encode_id(MessageId(id.0))?,"role":value}
@@ -109,7 +115,8 @@ fn permissions(raw: &RawValue) -> Result<Permissions, Error> {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Profile {
-    display_name: String,
+    #[serde(rename = "displayName")]
+    _display_name: String,
     #[serde(rename = "fullName")]
     _full_name: String,
     public_group: Option<Box<RawValue>>,
@@ -123,11 +130,10 @@ struct Admission {
     invite_role: Option<String>,
 }
 
-fn rules(raw: &RawValue) -> Result<Rules, Error> {
+pub(super) fn group_profile(
+    raw: &RawValue,
+) -> Result<(Rules, Option<super::Profile>, Comparison), Error> {
     let p: Profile = read(raw)?;
-    if p.display_name.trim().is_empty() {
-        return Err(Error::Invalid);
-    }
     if p.public_group.is_some() {
         return Err(Error::Unsupported);
     }
@@ -148,10 +154,14 @@ fn rules(raw: &RawValue) -> Result<Rules, Error> {
         .map(role)
         .transpose()?
         .unwrap_or(Role::Admin);
-    Ok(Rules {
-        permissions,
-        invite_role,
-    })
+    Ok((
+        Rules {
+            permissions,
+            invite_role,
+        },
+        super::Profile::read(raw)?,
+        Comparison::new(raw)?,
+    ))
 }
 
 #[derive(Deserialize)]
@@ -201,32 +211,47 @@ struct MemberInfo {
 }
 
 #[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct MemberProfile {
-    display_name: String,
+#[serde(deny_unknown_fields)]
+struct Update {
+    profile: Box<RawValue>,
+}
+
+pub(super) fn identity(env: &Packet) -> Result<Input, Error> {
+    let raw = &env.params;
+    match env.event.as_str() {
+        "x.info" => Ok(Input::MemberProfile(super::Profile::read(
+            &read::<Update>(raw)?.profile,
+        )?)),
+        "x.grp.info" => {
+            let (rules, profile, comparison) =
+                group_profile(&read::<GroupInfo>(raw)?.group_profile)?;
+            Ok(Input::GroupProfile(rules, profile, comparison))
+        }
+        "x.grp.prefs" => {
+            let prefs = read::<GroupPreferences>(raw)?.group_preferences;
+            Ok(Input::Preferences(
+                permissions(&prefs)?,
+                Comparison::preferences(&prefs)?,
+            ))
+        }
+        "x.grp.mem.new" => {
+            let member: MemberInfo = read(&read::<Announcement>(raw)?.member_info)?;
+            if let Some(v) = member.v {
+                version(&v)?;
+            }
+            Ok(Input::Announcement(
+                member_id(&member.member_id)?,
+                role(&member.member_role)?,
+                super::Profile::read(&member.profile)?,
+            ))
+        }
+        _ => Err(Error::Unsupported),
+    }
 }
 
 pub(super) fn change(env: &Packet) -> Result<(Change, bool), Error> {
     let raw = &env.params;
     let change = match env.event.as_str() {
-        "x.grp.info" => Change::Profile(rules(&read::<GroupInfo>(raw)?.group_profile)?),
-        "x.grp.prefs" => Change::Preferences(permissions(
-            &read::<GroupPreferences>(raw)?.group_preferences,
-        )?),
-        "x.grp.mem.new" => {
-            let member: MemberInfo = read(&read::<Announcement>(raw)?.member_info)?;
-            let profile: MemberProfile = read(&member.profile)?;
-            if profile.display_name.trim().is_empty() {
-                return Err(Error::Invalid);
-            }
-            if let Some(v) = member.v {
-                version(&v)?;
-            }
-            Change::Announce {
-                id: member_id(&member.member_id)?,
-                role: role(&member.member_role)?,
-            }
-        }
         "x.grp.mem.role" => {
             let p: MemberRole = read(raw)?;
             Change::SetRole {
@@ -258,7 +283,11 @@ pub(super) fn text(env: &Packet, json: &[u8]) -> Result<super::TextEvent, Error>
     use super::super::{EditParams, Envelope, Params, TextEvent};
     match env.event.as_str() {
         "x.msg.new" => {
-            read::<Params<Box<RawValue>>>(&env.params)?;
+            // Until group expiry is supported, never reinterpret a timed
+            // direct-style payload as a permanent group post.
+            if read::<Params<Box<RawValue>>>(&env.params)?.ttl.is_some() {
+                return Err(Error::Unsupported);
+            }
             Ok(TextEvent::from_json(json)?)
         }
         "x.msg.update" => {
@@ -281,6 +310,7 @@ pub(super) fn text(env: &Packet, json: &[u8]) -> Result<super::TextEvent, Error>
                 params: EditParams {
                     target: update.msg_id,
                     content: update.content,
+                    ttl: None,
                 },
             };
             let bytes = Zeroizing::new(serde_json::to_vec(&plain).map_err(|_| Error::Invalid)?);

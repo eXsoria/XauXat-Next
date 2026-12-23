@@ -129,11 +129,15 @@ private struct XauThreadList: View {
     @State private var query = ""
     @State private var searching = false
     @State private var selection: Set<UUID>?
-    @State private var unavailable = false
+    @EnvironmentObject private var profile: XauProfile
+    @Environment(\.scenePhase) private var scene
+    @State private var confirming = false
+    @State private var pending: ConversationDeletion?
+    @State private var challenge: ConversationDeletion?
 
     private func needsRelay(_ chat: PairedConversation) -> Bool {
         guard chat.stage == .ready, let snapshot = chat.snapshot else { return false }
-        return snapshot.phase != .invalidated
+        return snapshot.phase.runsWorkers
     }
 
     private var relayIssue: Bool {
@@ -150,7 +154,7 @@ private struct XauThreadList: View {
 
     var body: some View {
         let visible = entries(page)
-        let eligible = visible.filter { $0.snapshot?.phase == .active }.map(\.subscriptionID)
+        let eligible = visible.filter { !$0.isConversationLocked && $0.snapshot?.phase.hasHistory == true }.map(\.subscriptionID)
         VStack(spacing: 0) {
             if page == .contacts { selectionBar(eligible) }
             Text(page.title)
@@ -193,12 +197,50 @@ private struct XauThreadList: View {
             }
         }
         .onChange(of: eligible) { ids in selection?.formIntersection(ids) }
+        .onChange(of: scene) { if $0 != .active { cancelDeletion() } }
+        .onChange(of: profile.slotID) { _ in reset() }
         .onChange(of: page) { _ in reset() }
         .onDisappear { reset() }
-        .xauUnavailable($unavailable)
+        .alert(pending == nil ? "Apagar seleção" : "Apagar os itens selecionados?", isPresented: $confirming) {
+            if let pending {
+                Button("Apagar (\(pending.count))", role: .destructive) {
+                    if scene == .active { challenge = pending }
+                    self.pending = nil
+                }
+                Button("Cancelar", role: .cancel) { self.pending = nil }
+            } else {
+                Button("OK", role: .cancel) {}
+            }
+        } message: {
+            if let pending {
+                Text(pending.contacts
+                     ? "Os contactos selecionados, as conversas e os rascunhos serão apagados definitivamente deste dispositivo. Os contactos não serão avisados."
+                     : "O histórico e as mensagens por enviar serão apagados apenas neste dispositivo. Mantêm-se os contactos ativos. Os contactos bloqueados serão apagados com as suas mensagens e rascunhos.")
+            } else {
+                Text("Não é possível apagar todos os itens selecionados. Verifica as conversas e as alterações por confirmar.")
+            }
+        }
+        .sheet(item: $challenge) { deletion in
+            XauDeletionPIN(owner: deletion.owner, ready: true) { pin in
+                let error = try await PairedConversation.deleteSelection(deletion, pin: pin, profile: profile) { id in
+                    guard challenge?.id == deletion.id, scene == .active, selection?.contains(id) == true,
+                          page == (deletion.contacts ? .contacts : .chats) else { return nil }
+                    return entries(page).first { $0.subscriptionID == id }
+                }
+                if error == nil && challenge?.id == deletion.id { selection = nil }
+                return error
+            }
+        }
+    }
+
+    private func cancelDeletion() {
+        confirming = false
+        pending = nil
+        challenge = nil
     }
 
     private func reset() {
+        cancelDeletion()
         query = ""
         searching = false
         selection = nil
@@ -211,10 +253,20 @@ private struct XauThreadList: View {
                 Spacer()
                 Button("Selecionar tudo") { selection = Set(ids) }
                 Spacer()
-                Button(role: .destructive) { unavailable = true } label: {
+                Button(role: .destructive) {
+                    guard scene == .active else { return }
+                    let contacts = page == .contacts
+                    let targets = entries(page).filter { selected.contains($0.subscriptionID) }
+                    pending = targets.count == selected.count ? ConversationDeletion(
+                        contacts: contacts,
+                        selected: targets.map { ($0.subscriptionID, $0.listRequest(contacts: contacts)) }
+                    ) : nil
+                    confirming = true
+                } label: {
                     Label("Apagar (\(selected.intersection(ids).count))", systemImage: "trash")
                 }
                 .disabled(selected.isDisjoint(with: ids))
+                .accessibilityIdentifier("thread.selection.delete")
             }
             .font(.subheadline)
             .padding(.horizontal, 22)
@@ -322,27 +374,33 @@ private struct XauThreadList: View {
         guard page != .groups else { return [] }
         let query = term
         let matches = directory.sessions.filter { chat in
+            if page == .contacts && chat.isConversationLocked { return false }
             guard let item = chat.snapshot else {
                 return query.isEmpty && [.missing, .unavailable, .uncertain].contains(chat.stage)
             }
-            if item.phase != .active { return page == .chats && query.isEmpty }
-            return query.isEmpty || item.name.localizedCaseInsensitiveContains(query)
+            if !item.phase.hasHistory { return page == .chats && query.isEmpty }
+            if item.phase == .blocked && page != .chats { return false }
+            if page == .chats && !item.listedInChats(locked: chat.isConversationLocked) { return false }
+            return item.matchesContactName(query, contacts: page == .contacts)
         }
         guard page == .contacts else { return matches }
         return matches.sorted {
-            ($0.snapshot?.name ?? "").localizedStandardCompare($1.snapshot?.name ?? "") == .orderedAscending
+            ($0.snapshot?.contactName ?? "").localizedStandardCompare($1.snapshot?.contactName ?? "") == .orderedAscending
         }
     }
 
     @ViewBuilder private func row(_ chat: PairedConversation, in page: XauXatTab) -> some View {
         if let thread = chat.snapshot {
-            if thread.phase == .active {
+            if thread.phase.hasHistory {
                 let id = chat.subscriptionID
                 let label = XauXatChatRow(localNumber: chat.localNumber, snapshot: thread,
                                           unread: page == .chats ? chat.unreadCount : 0,
-                                          contactStyle: page == .contacts)
-                if let selected = selection {
+                                          contactStyle: page == .contacts, locked: chat.isConversationLocked)
+                if selection != nil && chat.isConversationLocked {
+                    label.disabled(true)
+                } else if let selected = selection {
                     Button {
+                        guard !chat.isConversationLocked else { return }
                         if selected.contains(id) { selection?.remove(id) }
                         else { selection?.insert(id) }
                     } label: {
@@ -357,8 +415,12 @@ private struct XauThreadList: View {
                     XauThreadDestination(chat: chat, palette: palette,
                                          contactStyle: page == .contacts, label: label)
                         .contextMenu {
-                            Button { selection = [id] } label: {
-                                Label("Selecionar mais", systemImage: "checkmark.circle")
+                            if !chat.isConversationLocked {
+                                Button {
+                                    if !chat.isConversationLocked { selection = [id] }
+                                } label: {
+                                    Label("Selecionar mais", systemImage: "checkmark.circle")
+                                }
                             }
                         }
                 }
@@ -384,7 +446,14 @@ private struct XauThreadList: View {
         switch thread.phase {
         case .consent: "Pedido de contacto"
         case .joining: LocalizedStringKey(thread.joiningTitle)
-        case .invalidated: "Convite inválido"
+        case .invalidated:
+            switch (thread.contactDeleted, thread.revocationPending) {
+            case (true, true?): "Contacto apagado · remoção pendente"
+            case (true, _): "Contacto apagado"
+            case (false, true?): "Cancelamento pendente"
+            case (false, false?): "Convite cancelado"
+            case (false, nil): "Convite inválido"
+            }
         default: "Código QR privado"
         }
     }

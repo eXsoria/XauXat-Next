@@ -30,6 +30,35 @@ impl Checkpoint for &mut Fixture {
 }
 
 #[test]
+fn expiring_bodies_is_atomic_preserves_ids_and_never_orphans_a_queued_send() {
+    let mut disk = Fixture::default();
+    {
+        let mut l = Ledger::open(&mut disk).unwrap();
+        l.enqueue_text(A, "local").unwrap();
+        l.receive_text(A, "incoming").unwrap();
+        l.receive_text(B, "other").unwrap();
+        let keys = [(false, B), (true, A)];
+        assert_eq!(l.expire_texts(&keys), Err(Error::InvalidTransition));
+        assert_eq!(
+            l.expire_texts(&[(false, A), (false, A)]),
+            Err(Error::InvalidTransition)
+        );
+        assert_eq!(l.history().unwrap().len(), 3);
+        l.begin(A).unwrap();
+        l.expire_texts(&keys).unwrap();
+    }
+    let mut l = Ledger::open(&mut disk).unwrap();
+    assert!(l.history().unwrap().map(|m| m.text).eq(["incoming"]));
+    assert_eq!(l.state(A), Ok(Some(State::Uncertain)));
+    assert_eq!(l.receive(B), Ok(false));
+    let confirmation = l.pending_confirmation(A).unwrap();
+    l.finish(&confirmation, Outcome::Accepted).unwrap();
+    l.receipt(A, Receipt::Delivered).unwrap();
+    assert_eq!(l.state(A), Ok(Some(State::Delivered)));
+    assert!(l.history().unwrap().map(|m| m.text).eq(["incoming"]));
+}
+
+#[test]
 fn edits_preserve_direction_order_and_quota_after_reopen() {
     let mut disk = Fixture::default();
     {

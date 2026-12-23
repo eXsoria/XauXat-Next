@@ -2,6 +2,7 @@
 //! inner event can be pending for one peer and accepted for another. Keep
 //! that distinction in the group checkpoint, including across restarts.
 mod mutations;
+pub(super) mod publication;
 use super::super::Status;
 use super::*;
 use changes::LocalText;
@@ -68,7 +69,7 @@ impl Slot {
 pub struct Dispatch {
     to: MemberId,
     id: MessageId,
-    token: Token,
+    pub(super) token: Token,
     body: Secret,
 }
 
@@ -97,7 +98,12 @@ impl Dispatch {
 
 #[derive(Clone, Copy)]
 pub(super) enum Kind {
-    Post,
+    /// Only posts with an explicit choice keep a shared update alive.
+    Post {
+        selected: bool,
+    },
+    /// A named member update preceding this particular post.
+    Profile(MessageId),
     Edit(MessageId),
     Delete(MessageId),
     Role {
@@ -125,7 +131,7 @@ impl Kind {
 
     fn authorize(&self, group: &Group) -> Result<()> {
         match self {
-            Self::Post | Self::Edit(_) => {
+            Self::Post { .. } | Self::Edit(_) | Self::Profile(_) => {
                 group.post(Source::Local).map_err(Error::Denied)?;
             }
             Self::Delete(_) => {
@@ -234,6 +240,13 @@ impl Outbox {
                 event.release();
             }
         }
+        for (index, to) in self.unneeded_updates() {
+            let event = &mut self.0[index];
+            if let Some(slot) = event.peers.get_mut(&to) {
+                slot.cancel();
+            }
+            event.release();
+        }
     }
 
     pub(super) fn reconcile(&mut self, group: &Group, changed: Option<MemberId>) {
@@ -251,6 +264,95 @@ impl Outbox {
             }
             event.release();
         }
+    }
+
+    pub(super) fn attempt(&self, to: MemberId) -> Option<(MessageId, [u8; 16])> {
+        self.0.iter().find_map(|e| match e.peers.get(&to) {
+            Some(Slot::InFlight(token)) => Some((e.id, *token)),
+            _ => None,
+        })
+    }
+
+    pub(super) fn accepted_packet(
+        &mut self,
+        to: MemberId,
+        id: MessageId,
+        token: [u8; 16],
+    ) -> Result<()> {
+        let event = self
+            .0
+            .iter_mut()
+            .find(|e| e.id == id)
+            .ok_or(Failure::Stale)?;
+        let slot = event.peers.get_mut(&to).ok_or(Failure::Stale)?;
+        if !matches!(slot,Slot::InFlight(t) if *t==token) {
+            return Err(Failure::Stale);
+        }
+        *slot = Slot::Accepted(token);
+        event.release();
+        Ok(())
+    }
+
+    /// Also used before opening a Tor relay. Inspection must not consume
+    /// a handoff token or advance the private session for an offline queue.
+    pub(super) fn select(&self, group: &Group, to: MemberId) -> Result<Option<usize>> {
+        group.author(Source::Peer(to)).map_err(Error::Denied)?;
+        // Resume the same attempt first. Never overtake an ambiguous
+        // handoff, even if its authorization is temporarily suspended.
+        for (index, event) in self.0.iter().enumerate() {
+            if let Some(Slot::InFlight(_)) = event.peers.get(&to) {
+                event.kind.authorize(group)?;
+                return Ok(Some(index));
+            }
+        }
+        let mut denied = None;
+        for (index, event) in self.0.iter().enumerate() {
+            let Some(Slot::Queued) = event.peers.get(&to) else {
+                continue;
+            };
+            // A suspended post cannot block an independently permitted
+            // deletion. Posts and edits share the same authorization.
+            if let Err(error) = event.kind.authorize(group) {
+                denied.get_or_insert(error);
+                continue;
+            }
+            return Ok(Some(index));
+        }
+        denied.map_or(Ok(None), Err)
+    }
+
+    pub(super) fn dispatch(
+        &mut self,
+        group: &Group,
+        to: MemberId,
+    ) -> Result<storage::Update<Option<Dispatch>>> {
+        use storage::Update;
+        let Some(index) = self.select(group, to)? else {
+            return Ok(Update::Unchanged(None));
+        };
+        let event = &mut self.0[index];
+        let slot = event.peers.get_mut(&to).ok_or(Failure::Invalid)?;
+        let (token, changed) = match slot {
+            Slot::InFlight(token) => (*token, false),
+            Slot::Queued => {
+                let mut token = [0; 16];
+                getrandom::fill(&mut token).map_err(|_| Failure::Unavailable)?;
+                *slot = Slot::InFlight(token);
+                (token, true)
+            }
+            _ => return Err(Failure::Invalid),
+        };
+        let dispatch = Some(Dispatch {
+            to,
+            id: event.id,
+            token,
+            body: event.body.clone(),
+        });
+        Ok(if changed {
+            Update::Commit(dispatch)
+        } else {
+            Update::Unchanged(dispatch)
+        })
     }
 
     fn finish(
@@ -285,19 +387,7 @@ impl Outbox {
 impl Thread {
     /// Snapshot current members once. A later join never gains a queued post.
     pub fn enqueue_at(&mut self, text: &str, created_ms: u64) -> Result<MessageId> {
-        self.write(|s, _| {
-            let post = s.session.compose(text)?;
-            let (author, id) = post.item.key();
-            let peers = audience(&s.session.roster);
-            s.outbox.append(peers, Kind::Post, post.body)?;
-            let mut row = Record::new(author, id, None);
-            row.local = Some(LocalText {
-                created_ms,
-                current: Zeroizing::new(text.to_owned()),
-            });
-            s.rows.push(row);
-            Ok(id)
-        })
+        self.write(|s, _| Ok(s.submit(text, created_ms, None)?.post))
     }
 
     pub fn deliveries(&mut self, id: MessageId) -> Result<Vec<(MemberId, Delivery)>> {
@@ -319,45 +409,9 @@ impl Thread {
     /// One outstanding handoff per member. Request again immediately before
     /// transmission, also after a reconnect, to recheck the current policy.
     pub fn next_for(&mut self, to: MemberId) -> Result<Option<Dispatch>> {
-        use storage::Update;
         self.update(|s, _| {
-            let group = &s.session.roster;
-            group.author(Source::Peer(to)).map_err(Error::Denied)?;
-            // Resume the same attempt first. Never overtake an ambiguous
-            // handoff, even if its authorization is temporarily suspended.
-            for event in &s.outbox.0 {
-                if let Some(Slot::InFlight(token)) = event.peers.get(&to) {
-                    event.kind.authorize(group)?;
-                    return Ok(Update::Unchanged(Some(Dispatch {
-                        to,
-                        id: event.id,
-                        token: *token,
-                        body: event.body.clone(),
-                    })));
-                }
-            }
-            let mut denied = None;
-            for event in &mut s.outbox.0 {
-                let Some(slot @ Slot::Queued) = event.peers.get_mut(&to) else {
-                    continue;
-                };
-                // A suspended post cannot block an independently permitted
-                // deletion. Posts and edits share the same authorization.
-                if let Err(error) = event.kind.authorize(group) {
-                    denied.get_or_insert(error);
-                    continue;
-                }
-                let mut token = [0; 16];
-                getrandom::fill(&mut token).map_err(|_| Failure::Unavailable)?;
-                *slot = Slot::InFlight(token);
-                return Ok(Update::Commit(Some(Dispatch {
-                    to,
-                    id: event.id,
-                    token,
-                    body: event.body.clone(),
-                })));
-            }
-            denied.map_or(Ok(Update::Unchanged(None)), Err)
+            s.peers.unbound(to)?;
+            s.outbox.dispatch(&s.session.roster, to)
         })
     }
 
@@ -371,7 +425,10 @@ impl Thread {
         attempt_id: [u8; 16],
         result: HandoffResult,
     ) -> Result<()> {
-        self.write(|s, _| s.outbox.finish(to, id, attempt_id, result))
+        self.write(|s, _| {
+            s.peers.unbound(to)?;
+            s.outbox.finish(to, id, attempt_id, result)
+        })
     }
 
     /// Call only after authenticating the transport response for this

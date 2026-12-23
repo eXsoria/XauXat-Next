@@ -15,12 +15,19 @@ A opção Cargo `direct` liga a ABI v3 ao ficheiro de conversa, às filas SMP v4
 | join | link, name, image e sharing opcionais | Cria a fila de resposta, guarda o remetente e a primeira confirmação |
 | confirm | name, image e sharing opcionais | Só após aceitação explícita, protege a fila de resposta e prepara a segunda confirmação |
 | profile | name e image opcional | Guarda uma alteração de fotografia local para envio por flush. Omitir image para remover a fotografia |
+| local_alias | expected e alias | Compara o nome local anterior e grava o novo sem rede. A string vazia remove o nome local |
+| publish_name | expected, name e image opcional | Após confirmação, guarda a mudança do nome da conta preservando a fotografia já partilhada |
 | cancel | | Invalida o convite ou pedido pendente no dispositivo, mesmo sem rede |
-| revoke | | Tenta remover do servidor a fila local de um convite já cancelado |
+| block | | Bloqueia a ligação local e preserva o histórico |
+| revoke | | Tenta remover do servidor a fila local de um convite cancelado ou contacto bloqueado ou apagado |
+| delete_contact | expected | Apaga localmente o contacto ativo ou bloqueado e as mensagens sem avisar a outra pessoa |
+| forget_contact | | Após decisão explícita de desistir da remoção remota, descarta a credencial pendente de um contacto já apagado |
 | enqueue | text | Guarda o texto localmente no estado ativo |
 | reply | id, direction, expected, text | Responde ao alvo local na direção `sent` ou `received`, após confirmar o texto selecionado |
 | edit | id, expected, text | Substitui o texto enviado apenas se a versão local ainda corresponder a `expected` |
 | erase | id, direction, expected | Elimina apenas neste dispositivo a versão indicada de uma mensagem `sent` ou `received` |
+| clear_history | expected | Limpa todo o histórico local da conversa selecionada após confirmação com PIN na aplicação |
+| delete_chat | expected | Apaga o histórico e remove a conversa ativa da lista até à próxima mensagem, conservando o contacto |
 | retract | id, expected | Marca uma mensagem própria e prepara o pedido de marcação para a outra pessoa |
 | reveal | id, direction | Após uma ação explícita, lê o texto de uma linha marcada em UTF-8 no buffer de saída e devolve o número de bytes |
 | erase_marked | id, direction | Elimina localmente uma mensagem já marcada, se não houver ação pendente nessa mensagem |
@@ -32,7 +39,13 @@ A opção Cargo `direct` liga a ABI v3 ao ficheiro de conversa, às filas SMP v4
 
 Cada leitura reflete o estado atual, que pode mudar entre pedidos. Usar apenas os bytes de uma resposta completa. O iOS começa com 64 KiB, aumenta pelo menos para o dobro até 16 MiB e limpa cada buffer ao terminar a tentativa. Uma resposta maior ou um identificador encerrado interrompem a leitura. A aplicação só conclui a abertura depois de validar a resposta inteira.
 
-As operações restantes devolvem zero em caso de sucesso. A captura contém `phase` (inviting, joining, consent, active ou invalidated), `link` (só durante o convite), `name` (nome declarado pelo contacto) e `rows`. Cada linha contém `text`, `id` em base64 e `state` com os valores da ABI v2. A direção faz parte do identificador.
+As operações restantes devolvem zero em caso de sucesso. A captura contém `phase` (inviting, joining, consent, active, blocked ou invalidated), `link` (só durante o convite), `name` (nome declarado pelo contacto) e `rows`. Cada linha contém `text`, `id` em base64 e `state` com os valores da ABI v2. A direção faz parte do identificador.
+
+Em `join`, `confirm` e `profile`, o campo `name` aceita até 50 valores escalares Unicode ou até 128 bytes UTF-8. Em Swift usar `unicodeScalars.count` e `utf8.count`. Um nome vazio, com espaços nas extremidades, caracteres de controlo, U+202A a U+202E ou U+2066 a U+2069 devolve -1. Um comprimento superior a ambos os limites também devolve -1. O nome da captura acompanha as alterações válidas recebidas por `x.info`. Ver [nome do contacto direto](CONTACT.md#nome-do-contacto-direto--p01-e-p04).
+
+Em `active` e `blocked`, o campo opcional `name_changes` contém até 64 avisos locais por ordem de receção. A ausência equivale a uma lista vazia. Cada aviso contém `id` (16 bytes em Base64 padrão com preenchimento), `from_name`, `to_name`, `created_at` (segundos Unix ou `null`) e `after_rows` (quantidade de linhas anteriores em `rows`, de zero ao total). Apresentar os avisos pela ordem indicada, mesmo quando coincidem na posição ou os relógios divergem. Distinguir os identificadores de avisos e de mensagens dentro de cada conversa.
+
+Apresentar os nomes como texto simples na conversa autorizada. Manter estes dados fora das notificações, da pesquisa, das prévias, das contagens de mensagens e das ações de mensagem. Respeitar o bloqueio da conta e da conversa e descartar a vista ao mudar de perfil. Não usar os nomes para procurar ou associar identidades. Um aviso não reabre uma conversa apagada nem altera a alcunha escolhida localmente.
 
 O campo `created_at` indica o instante local de criação das mensagens enviadas e o instante da entrega SMP das novas mensagens recebidas, em segundos Unix. Nas conversas antigas pode corresponder à primeira receção local, faltar ou valer `null`. Uma resposta tem um objeto `quote` com o `id` da mensagem citada, `outgoing` relativo a este cliente e `version` relativo à mesma captura. O valor zero seleciona o corpo atual do alvo. Um valor positivo seleciona `previous[version - 1]` do alvo. Com `null`, alvo ausente ou índice inválido, mostrar a mensagem citada como indisponível e impedir o salto. Um objeto `quote` ausente ou `null` corresponde a uma mensagem simples. A prévia respeita a proteção do conteúdo local.
 
@@ -44,6 +57,21 @@ O campo opcional `image` contém a fotografia do contacto em `consent` ou `activ
 
 Para publicar a fotografia própria, `join`, `confirm` e `profile` aceitam um JPEG recortado e sem metadados, limitado a 10 400 caracteres com o prefixo `data:image/jpg;base64,`. A imagem é opcional. O modo `sharing` predefinido é `standard`. Para uma identidade que não deva partilhar o perfil principal, usar `private` em `join` ou `confirm` sem imagem. A opção fica guardada e impede futuras publicações para esse contacto. Só executar `profile` num contacto ativo depois de confirmar as filas, com a conta correspondente desbloqueada. Repetir depois de reabrir para retomar uma alteração interrompida. Uma imagem igual à anterior não cria outro pacote.
 
+### Publicar o nome da conta
+
+O indicador opcional `snapshot.profile_private` só aparece com valor `true` em `joining` e `active` quando a ligação usa uma identidade privada. A ausência equivale a falso. É incompatível com `name_confirmation_required`. Excluir estes destinos antes de guardar uma edição pendente ou associar dados da conta ao pedido. Descartar a pendência se a ligação deixar de ser elegível e voltar a consultar ambos os indicadores após reabrir.
+
+1. A aplicação pede autorização explícita ao guardar. Mostra o nome que vai partilhar e explica que a atualização segue para os contactos diretos normais. Preservar a escolha de incógnito na criação da ligação. O motor ignora `publish_name` e `profile` em contactos privados. Nunca preencher os pedidos com `snapshot.name`, o nome de um contacto, uma alcunha local ou uma identidade privada.
+2. No iOS, guardar a edição autorizada com o perfil protegido antes de a distribuir. Conservar, por destino, o nome anterior e o novo, a escolha de fotografia autorizada e a sessão correspondente. Descartar tentativas ultrapassadas por outra edição. Só retomar pendências autorizadas da mesma conta e ligação após desbloqueio. Serializar as operações com a reconciliação de fotografia. Aguardar `phase` igual a `active`, `confirmation_pending` falso e o escoamento dos envios anteriores.
+3. Para mudar apenas o nome enviar `{"op":"publish_name","expected":"Ana","name":"Ana Maria"}` se a pessoa não partilhava fotografia. Se já tinha fotografia, incluir em `image` o mesmo JPEG anteriormente partilhado, byte por byte. O motor compara o nome anterior com o último nome autorizado nesta ligação e a imagem com o resumo da fotografia atual. Um pedido de mudança de nome não pode ativar, substituir nem remover a fotografia. Não inferir remoção a partir de uma leitura falhada do ficheiro.
+4. Antes de alterar a fotografia consultar `snapshot.name_confirmation_required`. Só aparece, com valor `true`, em ligações normais antigas sem registo do nome partilhado. Ao arrancar não pedir confirmação nem fazer envio por causa desse indicador. Enquanto estiver presente, `profile` devolve zero sem gravar nem enviar, mesmo que a fotografia local seja diferente. Ao guardar uma fotografia, confirmar também o nome visível da conta no mesmo diálogo. Chamar primeiro `{"op":"publish_name","expected":"Ana","name":"Ana"}` sem imagem. Com os dois nomes iguais a operação apenas regista o nome autorizado. Reler a captura e verificar que o indicador desapareceu. Uma alteração explícita apenas do nome pode seguir diretamente o passo 3 nos registos antigos.
+5. Se o titular autorizou também uma alteração de imagem, usar `profile` com o nome ainda partilhado e a nova fotografia, omitindo `image` para a remover. Escoar com `flush`. Se a mudança de nome continua por publicar, seguir o passo 3 com a fotografia agora partilhada. Se o nome já estiver atualizado, usar o nome novo na alteração posterior da fotografia. Revalidar a conta, a ligação e a decisão entre passos.
+6. Zero indica que o motor terminou a operação local. Chamar `flush` até devolver zero. Um pedido idêntico já registado não acrescenta um segundo pacote. Em -1 verificar nome anterior, fotografia, sessão e consentimento. Em -3 escoar a fila antes de retomar. Em -5 manter a alteração autorizada pendente. Em -6 fechar e reabrir, reler a sessão e reconciliar apenas a última decisão válida. Não executar `publish_name` a cada arranque sem uma edição confirmada pendente.
+
+Uma atualização efetiva com U+061C, U+200E, U+200F, U+2028 ou U+2029 no nome devolve -1 sem alterar a fila ou os resumos. Uma ligação antiga com esse nome continua a abrir e a reconciliação sem alterações mantém-se silenciosa. Neste caso, antes de alterar a fotografia, pedir autorização para corrigir o nome. Enviar `publish_name` com o nome anterior exato em `expected`, um nome válido em `name` e a fotografia já partilhada em `image`, caso exista. Escoar o envio e só depois chamar `profile` com o novo nome e a alteração de fotografia autorizada.
+
+### Confirmações e entrega
+
 O campo booleano `confirmation_pending` indica se ainda existe uma confirmação local por enviar ou repetir. Em `joining`, passa a falso quando o servidor de destino aceita o envio. A aceitação da outra pessoa só é conhecida quando chega a resposta e a fase muda para `active`. Do lado de quem criou o convite, a fase já pode ser `active` enquanto a resposta ainda aguarda envio. Estes estados sobrevivem à reabertura. Nunca repetir `join` para recuperar uma ligação pendente.
 
 Após substituir uma rota Tor, o primeiro `poll` descarta a subscrição revogada e volta a subscrever a mesma fila, mesmo quando a porta SOCKS se mantém. Uma operação que estava em curso durante a revogação ainda pode devolver um erro de rede.
@@ -52,7 +80,21 @@ Executar uma tarefa de receção e outra de envio. Escoar após join, confirm, e
 
 Se houver desconexão ou recusa durante a abertura da rota, o motor pode tentar o intermediário seguinte com a credencial desse servidor. A revogação ou substituição da rota Tor cancela a seleção. A passagem a outro intermediário termina antes de SKEY e SEND. Não há repetição automática desses comandos durante a seleção.
 
+## Convites de grupo no motor Rust
+
+O cliente usa o diretório de operadores do perfil na receção de `x.grp.inv`. Um [convite de grupo](GROUPS.md#primeiro-convite-de-grupo-pela-conversa-direta) pode ter recibo na fila da conversa direta antes de haver uma decisão sobre a adesão. O estado dessa decisão permanece no ficheiro cifrado do contacto até à recusa, limpeza ou criação da sessão de grupo. A ABI móvel ainda não expõe os pedidos nem as ações de adesão. O campo `link` da captura continua reservado ao emparelhamento direto.
+
+## Mensagem marcada
+
 As linhas com `marked_deleted` mostram «Mensagem eliminada». Não usar uma captura antiga, uma prévia de citação ou uma seleção anterior para apresentar o corpo. Após `retract` é preciso chamar `flush`. Enquanto `delete_pending` está ativo, o pedido aguarda aceitação pelo destino. A aceitação não demonstra leitura nem eliminação remota. `reveal` devolve até 16 384 bytes, sem JSON nem terminador. A vista deve descartar o resultado ao sair, trancar ou trocar de sessão.
+
+## Verificar o código de um contacto
+
+1. Abrir o ecrã protegido do contacto em `active` e chamar `{"op":"security_code"}` com espaço para 93 bytes. O resultado positivo dá o comprimento do texto ASCII para comparação em pessoa ou por outro canal de confiança. O QR contém exatamente esse texto. A operação é local e funciona sem rede. O código nunca faz parte de `snapshot`.
+2. Comparar ambos os códigos. Usar `{"op":"verify","code":"…"}` com o texto do outro aparelho, ou o código que o utilizador confirmou explicitamente ter comparado por outro canal. São aceites algarismos ASCII, com ou sem espaços ASCII, até 78 algarismos e 128 bytes. Um formato inválido devolve −1. Um código diferente devolve −10 e preserva o estado anterior. Apenas o sucesso, zero, permite mostrar a marca.
+3. Reler `snapshot`. O indicador local `verified` só aparece com valor verdadeiro para a ligação ativa já verificada. Para o remover, enviar `{"op":"unverify","code":"…"}` com o código apresentado e reler. Bloquear ou eliminar o contacto apaga a marca. Nenhuma operação publica uma mensagem ou altera a marca no outro aparelho.
+
+A representação segue a 0.0.1 (370), em `Simplex.Chat.Types.verificationCode` e `Simplex.Messaging.Agent.getConnectionRatchetAdHash`. O resumo SHA-256 dos dados públicos associados à sessão é apresentado em decimal sem preenchimento, em grupos de cinco algarismos contados da esquerda. A marca fica associada a esse resumo no registo cifrado. Os contactos de versões anteriores começam sem marca. O código identifica a ligação. Não o incluir em análises, notificações, registos ou mensagens enviadas pela própria conversa que se pretende verificar.
 
 ## Cancelar um convite
 
@@ -63,6 +105,54 @@ Uma recusa do intermediário, outra resposta de erro ou a perda da resposta à r
 Depois de uma decisão do utilizador, chamar `cancel` e consultar o estado antes de libertar o lugar da conversa. Um contacto ativo recusa a operação. O cancelamento apaga o convite, a apresentação e a confirmação pendente. Um reinício não volta a ativá-los.
 
 Em `invalidated`, `revocation_pending: true` indica que ainda há uma remoção por confirmar. Usar `revoke` com a rota Tor disponível. A operação só utiliza a fila de receção do próprio convite. Após a confirmação, `revocation_pending` passa a `false` e a operação pode ser repetida sem tráfego. Uma falha de ligação ou recusa não prova que a fila foi eliminada, mesmo que o pedido anterior tenha chegado. Se o campo faltar, não presumir que o servidor confirmou a remoção.
+
+## Bloquear um contacto
+
+Segue a ação de bloqueio da ficha do contacto no [XauXat 370](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/apps/ios/Shared/Views/Chat/ChatInfoView.swift#L680). Após confirmação explícita, chamar `block` sem argumentos na sessão ativa. A ação é irreversível para esta ligação. Um novo convite pode criar outra. Não usar como proibição global de uma pessoa.
+
+O sucesso local grava a fase `blocked`, o nome, a imagem, o histórico e a credencial de remoção da fila de receção. O novo estado deixa de conter a sessão de transporte, os pacotes pendentes, a publicação do perfil e as credenciais de envio. Permite consultar, revelar texto marcado e apagar localmente. Os envios em fila passam a não enviados na vista, as tentativas sem confirmação continuam de resultado incerto. Um envio já em curso pode ter chegado ao contacto. A operação não envia uma notificação de bloqueio.
+
+Ler `revocation_pending` após uma falha ou reinício. Com o valor verdadeiro, usar `revoke` pela rota Tor antes de assinalar a remoção remota como confirmada. Um erro de rede deixa a ligação bloqueada neste aparelho. A remoção no servidor pode ficar sem confirmação se a resposta se perder. As versões anteriores que não reconhecem esta fase devem preservar o ficheiro e recusar a abertura.
+
+## Nome local do contacto
+
+Em `active` e `blocked`, o campo opcional `local_alias` é o nome atribuído apenas neste dispositivo. Se faltar, usar `""` como valor de `expected`. Comparar pelo UTF-8 exato. Em caso de mudança concorrente, atualizar a vista e deixar o utilizador decidir se ainda quer editar. O campo `name` continua a representar o nome do perfil do par. A ficha pode assim mostrar os dois em separado.
+
+O nome local aceita até 1024 bytes UTF-8 após retirar espaços Unicode das extremidades. São recusados caracteres de controlo, os separadores U+2028 e U+2029 e os controlos de escrita bidirecional U+061C, U+200E, U+200F, U+202A a U+202E e U+2066 a U+2069. Um nome só com espaços equivale a remover o nome local.
+
+O prefixo opcional `L1` fica dentro do registo cifrado do contacto, separado das publicações de perfil. Não há pacote a enviar, pedido de sincronização ou alteração da fotografia. Limpar ou apagar a conversa e bloquear o contacto preservam o nome local. Apagar o contacto retira-o também do estado terminal.
+
+## Limpar a conversa
+
+A aplicação deve avisar que esta ação é irreversível e afeta apenas este aparelho. A ação preserva o contacto, a fotografia, a ligação ativa ou o bloqueio e qualquer remoção pendente da fila. Não exige rede. Uma mensagem por enviar, sem tentativa anterior, também é eliminada.
+
+1. Obter `snapshot` na sessão do titular da conversa. Em `active` ou `blocked` com linhas ou avisos de mudança de nome e sem envios inseguros, `clear_token` contém 32 bytes aleatórios em Base64 padrão com preenchimento. Sem esse campo, não iniciar a operação. O valor pertence apenas ao modelo privado em memória. Nunca o guardar, mostrar ou registar em logs.
+2. Fixar a sessão, o perfil, a conversa, o âmbito de acesso e o valor original antes de pedir o PIN. A aplicação de confiança é responsável pela validação do PIN e pela autorização de acesso à conversa, incluindo quando está trancada. Descartar a seleção se a aplicação bloquear, mudar de perfil, sessão ou conversa, ou perder autorização.
+3. Após confirmar o PIN e revalidar o titular e o destino, enviar apenas `{"op":"clear_history","expected":"<clear_token>"}`. Não substituir o valor original por um mais recente. O motor rejeita campos adicionais, incluindo o PIN. O token confirma a seleção e não comprova a autenticação do utilizador.
+4. Com resultado zero, descartar texto, versões, avisos de mudança de nome, seleções, citações, pesquisa e contadores antigos. Voltar a ler a conversa, pois podem já ter chegado mensagens posteriores. A limpeza não requer `flush`. A entrega de recibos anteriores segue o fluxo normal.
+
+O token mantém-se entre capturas iguais, expira ao fechar a sessão e é consumido quando o motor verifica o pedido na conversa. O motor compara o estado integral no mesmo acesso exclusivo que grava a alteração. Uma mensagem, edição, reação ou outra alteração persistida pode invalidar a seleção. Um pedido obsoleto ou inválido devolve -1. Se entretanto há um pacote de texto, edição, reação ou marcação por confirmar ou um envio com resultado incerto, o motor recusa a ação com -10. Em Swift correspondem a `PairedFailure.invalid` e `PairedFailure.refused`. Em -5 a gravação falhou. Em -6 fechar, reabrir e conferir o resultado. Em caso de erro nunca repetir automaticamente. Para voltar a tentar, obter uma nova captura e novo consentimento.
+
+## Apagar a conversa
+
+Uma conversa ativa e visível pode incluir `delete_token` mesmo sem mensagens. O valor tem o mesmo formato que `clear_token`, com 32 bytes aleatórios em Base64 padrão e preenchimento. Cada ação tem o seu próprio token. Um pedido com o token da outra ação é inválido. Sem `delete_token` a aplicação não deve iniciar esta operação.
+
+1. Fixar a seleção, a sessão e a ação antes da confirmação, aplicar as verificações de PIN e titular de [Limpar a conversa](#limpar-a-conversa) e verificar que o destino continua ativo e autorizado. O cliente é responsável pela restrição de acesso a conversas trancadas.
+2. Na mesma sessão, enviar apenas `{"op":"delete_chat","expected":"<delete_token>"}`. O motor grava a limpeza e a remoção da lista em conjunto. Não envia pedidos ao contacto ou ao servidor. Não chamar `flush` por causa desta ação.
+3. Reler `snapshot`. Uma conversa removida tem `phase` igual a `active`, `chat_deleted` igual a `true` e `rows` vazia. Omitir essa conversa da lista de conversas e manter a ligação acessível em Contactos. A ausência de `chat_deleted` equivale a falso. Uma conversa vazia só por ter sido limpa continua na lista.
+4. Continuar a receber mensagens. Uma nova mensagem guardada, incluindo uma colocada em fila sem rede, repõe a conversa. Mesmo que essa linha seja apagada entretanto, a conversa permanece visível. Recibos, alterações de perfil e retransmissões de mensagens apagadas mantêm a conversa fora da lista.
+
+Os tokens identificam uma revisão exata do ficheiro autenticado. Qualquer gravação posterior pode exigir nova confirmação, mesmo se o conteúdo apresentado voltar a ser o mesmo. Ao usar um token válido, o motor consome as autorizações dessa captura. Os erros de seleção, envio pendente e armazenamento seguem os códigos de `clear_history`. Em resultado incerto (-6), fechar e reabrir a sessão, consultar o estado e evitar presumir sucesso ou falha. Nunca repetir o pedido automaticamente.
+
+## Apagar o contacto
+
+1. Em `active` ou `blocked`, o campo `contact_token` de `snapshot` contém 32 bytes aleatórios em Base64 padrão com preenchimento. Também está disponível com a conversa vazia, fora da lista ou com pacotes por confirmar. Usar só na sessão que o emitiu e só para esta ação. Guardar o valor original em memória privada durante a confirmação.
+2. Avisar que o contacto e as mensagens serão eliminados neste dispositivo e que um envio em curso pode já ter chegado. Depois de confirmar o PIN e revalidar a sessão, o titular, o destino e o acesso, enviar apenas `{"op":"delete_contact","expected":"<contact_token>"}`. O pedido não inclui o PIN, a identidade da fila nem opções de notificação do contacto.
+3. O resultado zero confirma a gravação local, possível sem rede. Descartar a vista e os dados locais associados à conversa. Voltar a ler `snapshot`. A fase passa a `invalidated`, com `contact_deleted` igual a `true`, sem nome, fotografia, convite, mensagens ou tokens. Este indicador mantém-se após reinício e revogação até a aplicação substituir o espaço local da conversa. Convites inválidos ou cancelados não incluem esse indicador.
+4. Se `revocation_pending` for verdadeiro, manter o espaço reservado. Usar `revoke` com Tor disponível para tentar remover a nossa fila. Não chamar `flush` para apagar um contacto. Um contacto bloqueado pode já ter concluído a revogação e devolver `revocation_pending` falso desde o início.
+5. Se o servidor não confirmar a remoção, manter a pendência. A alternativa «Remover deste dispositivo» exige consentimento explícito após explicar que se perde a capacidade de remover a fila, que pode continuar no servidor. Só nessa situação enviar `{"op":"forget_contact"}` sem argumentos. A operação não envia tráfego. O resultado zero descarta a credencial pendente e grava `revocation_pending` falso, sem confirmar a eliminação no servidor. Nunca executar esta opção automaticamente após um erro, perda da resposta ou reinício.
+
+Antes de reutilizar o espaço, confirmar `contact_deleted` verdadeiro e `revocation_pending` falso, retirar o rascunho e o marcador local de leitura do âmbito anterior. Se faltar qualquer indicador, não inferir que este percurso terminou. Uma seleção obsoleta ou campos inválidos devolvem -1. A tentativa de desistir sem uma revogação pendente de contacto apagado devolve -10, incluindo nos convites cancelados. Em -5, preservar a vista confirmada e consultar a gravação. Em -6, fechar e reabrir antes de decidir o que mostrar. Nunca repetir uma decisão destrutiva sem novo consentimento.
 
 ## Verificação
 

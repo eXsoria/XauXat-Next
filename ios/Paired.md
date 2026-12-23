@@ -1,5 +1,15 @@
 # XauXat 2.0 para duas pessoas
 
+## Comparar o código de segurança
+
+Abrir uma conversa ativa, tocar no nome e em **Verificar código de segurança**. O código decimal e o QR são lidos localmente. Comparar os números em pessoa ou por outro canal de confiança antes de escolher **Marcar como verificado**. Em alternativa, tocar em **Ler código** e usar a câmara, uma imagem selecionada ou o texto que o outro dispositivo partilhou. Um QR de convite nunca serve para verificar uma ligação. A verificação só altera a marca neste dispositivo.
+
+Após reiniciar, confirmar o escudo na ficha do contacto. **Ver código de segurança → Limpar verificação** remove a marca. A lista protegida e o histórico não recebem o código. A comparação termina ao trancar a conversa ou ao sair da sessão. As duas partes podem confirmar independentemente e sem rede. Bloquear ou apagar o contacto remove a marca.
+
+Os testes `ContactVerificationTests` e `QRPhotoSelectionTests` cobrem a apresentação por grupos, formatos inválidos, a separação de convites e códigos, a leitura de imagem e o estado protegido. Num iPhone, verificar ainda a leitura do QR de outro aparelho, a partilha pelo painel do sistema e a saída durante a câmara.
+
+## Conversas e convites
+
 O percurso **Conversas → Nova conversa** depende da ABI v3 do motor Rust e do gestor Tor embebido. Usa uma pasta própria em `Application Support/XauPaired`, uma identidade aleatória e um serviço Keychain separados da demonstração e do histórico local. O nome visível vem do contacto e não prova a sua identidade. Usar apenas texto de ensaio. Há até oito conversas ou convites em simultâneo por perfil. É o limite atual da ABI v3. Cada conversa tem pasta, chave e sessão próprias. Todas partilham a ligação Tor, sem partilhar o conteúdo nem os recibos.
 
 ## Antes de ligar
@@ -19,7 +29,7 @@ Estes ficheiros não são fornecidos por convites, utilizadores ou respostas de 
 4. Trocar textos distintivos nos dois sentidos. Conferir os recibos. A aceitação pelo servidor é diferente de entrega ao contacto.
 5. Colocar um iPhone em segundo plano, enviar uma mensagem no outro e reabrir a conversa. Confirmar a recuperação sem duplicação e o recibo no remetente. Repetir com troca de Wi-Fi para dados móveis. Confirmar que a lista apresenta apenas o contacto real.
 
-O ciclo de receção usa uma fila de execução independente do envio e do histórico. A perda de Tor revoga a rota. A app descarta chaves em uso, textos em memória da vista e o handle ao bloquear. Reabrir exige primeiro plano e dados protegidos disponíveis. Não há receção em segundo plano nem notificações neste percurso. Uma operação de resultado incerto exige reabrir e conferir o histórico antes de repetir. Para abandonar um convite pendente usar o menu e confirmar a mudança de identidade. Esta ação local não elimina filas no servidor.
+O ciclo de receção usa uma fila de execução independente do envio e do histórico. A perda de Tor revoga a rota. A app descarta chaves em uso, textos em memória da vista e o handle ao bloquear. Reabrir exige primeiro plano e dados protegidos disponíveis. Não há receção em segundo plano nem notificações neste percurso. Uma operação de resultado incerto exige reabrir e conferir o histórico antes de repetir.
 
 ## Convite pendente
 
@@ -27,15 +37,50 @@ Após ler o QR, **A enviar pedido…** significa que o motor ainda tem a primeir
 
 Com o convite aberto e o Tor ligado, **Voltar a ligar** renova a receção apenas desse convite. Não é preciso cancelar nem voltar a ler o QR. Para testar, manter uma conversa ativa, ler um convite num segundo lugar e aguardar a aceitação pelo servidor. Tocar em **Voltar a ligar** e aceitar o pedido do outro lado. Confirmar que não aparece um segundo pedido e que ambas as conversas funcionam. Repetir depois de trancar e desbloquear.
 
+## Cancelar um convite
+
+Em **Conversas**, abrir o convite, tocar em **Cancelar convite** e confirmar. A app verifica novamente a fase na mesma sessão. Um contacto que entretanto ficou ativo mantém a conversa. A operação `cancel` invalida o convite neste dispositivo mesmo sem rede. Com o Tor ligado, a app pede ao servidor a remoção da sua própria fila de receção com `revoke`. O pedido não apaga dados do outro dispositivo.
+
+Até o motor guardar a confirmação do servidor, a linha **Cancelamento pendente** conserva o lugar e permite **Tentar novamente** por Tor. Reabrir a app ou restabelecer a ligação não repete o pedido por si só. **Remover deste dispositivo** exige uma segunda confirmação. Liberta o lugar sem garantir a remoção da fila no servidor e perde-se a opção de repetir o pedido. Um convite inválido sem registo de cancelamento continua a mostrar o erro original.
+
+Para validar #13 em aparelho, manter outra conversa ativa e ensaiar os dois sentidos do QR com perfis de teste.
+
+1. Abrir o aviso, voltar atrás e confirmar que o convite funciona. Repetir com a aceitação do contacto enquanto o aviso está aberto. A conversa ativa deve sobreviver.
+2. Desligar a rede, confirmar o cancelamento e reiniciar a app. Verificar que o QR desapareceu e que o cancelamento continua pendente. Ligar o Tor e tocar em **Tentar novamente**. Uma confirmação guardada liberta só esse lugar, mesmo se a app fechar antes da mudança de identidade.
+3. Noutro convite, cancelar sem rede e escolher **Remover deste dispositivo**. Verificar que **Voltar** mantém a opção de repetir e que confirmar liberta apenas o lugar escolhido. Verificar as mensagens e os recibos na conversa inicial.
+
+Os [testes do modelo](HistoryTests/InvitationCancellationTests.swift) usam respostas sintéticas e cobrem a aceitação concorrente, bloqueio, falha de leitura, ausência de rede e perda da resposta do servidor.
+
 ## Não lidas em Conversas
 
 A lista soma as mensagens recebidas após a última leitura local de cada conversa. Ao chegar ao fim da conversa em primeiro plano, fora da pesquisa, a app guarda no Keychain o identificador da última mensagem recebida. O marcador é exclusivo dessa identidade e desse dispositivo. Não altera recibos nem envia eventos à outra pessoa. Ao trancar, a app limpa o marcador em memória. Sem marcador válido, por exemplo na primeira atualização ou após falha do Keychain, as mensagens recebidas sem prova de leitura voltam a contar.
 
 Para validar P04 e P05 (#18, #15), receber duas mensagens numa conversa e outra numa segunda. Confirmar três no separador e os totais de cada linha. Abrir a primeira, chegar ao fim e voltar. Confirmar que resta uma após trancar e desbloquear. Na segunda, procurar uma mensagem antiga, receber outra e sair durante a pesquisa. Repetir com a conversa deslocada para cima. Confirmar que o contador só desaparece ao ver o fim da conversa fora da pesquisa. O teste automático [ConversationReadMarkerTests](HistoryTests/ConversationReadMarkerTests.swift) cobre o marcador, as direções, a reabertura e o isolamento.
 
-Como na abertura do ChatView da 0.0.1 (revisão b69f3e3b), ao entrar com mensagens por ler o histórico inclui a primeira recebida por ler, mesmo antes da última página. A posição de leitura manual tem precedência enquanto a conversa estiver desbloqueada. É apenas o identificador local da primeira mensagem visível e a respetiva direção. Perde-se ao trancar. O marcador de leitura no Keychain continua independente. A paginação da vista usa as linhas disponíveis na memória do motor e mantém o limite atual do histórico.
+Como na abertura do ChatView da 0.0.1 (revisão b69f3e3b), ao entrar com mensagens por ler o histórico inclui a primeira recebida por ler, mesmo antes da última página. A posição de leitura manual tem precedência enquanto a conversa estiver desbloqueada. Guarda apenas o identificador e o tipo da primeira linha visível, incluindo a direção se for uma mensagem. Perde-se ao trancar. O marcador de leitura no Keychain continua independente. A paginação da vista usa as linhas disponíveis na memória do motor e mantém o limite atual do histórico.
 
 Ensaiar com mais de 48 mensagens sintéticas. Tocar num resultado de pesquisa da primeira página, voltar à lista e reabrir a conversa. Confirmar que se vê o contexto da mensagem escolhida. Cancelar uma nova pesquisa sem escolher um resultado deve conservar a posição. Receber mais mensagens sem saltar para o fim, verificar o contador no botão de descida e tocar nesse botão. Confirmar que o fim visível limpa o contador. Os [testes da posição de leitura](HistoryTests/ConversationBookmarkTests.swift) cobrem páginas, direções, alterações ao histórico, geometria e bloqueio. Não simulam os gestos de um iPhone.
+
+## Enviar e ler mensagens temporárias
+
+Escrever uma mensagem de texto numa conversa direta. Manter **Enviar** premido e escolher **Mensagem temporária**. Com VoiceOver, usar a ação com o mesmo nome. Escolher **30 segundos**, **1 minuto**, **5 minutos** ou **Horário personalizado**. As rodas permitem escolher segundos, minutos, horas, dias, semanas e meses de 30 dias. A app conserva só a última duração personalizada em segundos nas preferências do dispositivo. Pode sugerir a duração anunciada pelo contacto se ainda não existir uma escolha local.
+
+A opção requer que o contacto tenha anunciado suporte. A 0.0.1 (370) permite mensagens temporárias por omissão. Um contacto antigo com suporte por confirmar precisa de enviar uma atualização do perfil. Uma recusa, uma resposta com citação ou uma edição impedem o envio com duração. Cancelar mantém o rascunho. Confirmar volta a verificar a conversa, a autorização e o texto antes de enfileirar o comando `timed`. A app nunca repete esse pedido como mensagem normal. Um toque normal em **Enviar** mantém o comportamento habitual e não ativa uma duração para a conversa.
+
+No dispositivo de envio, o prazo começa quando o motor aceita a mensagem localmente. A cópia recebida inicia o seu prazo na primeira leitura. A app pede `open_timed` depois de o balão estar pelo menos 600 ms na conversa visível, autorizada, em primeiro plano e fora da pesquisa. Para mensagens curtas tem de estar visível pelo menos metade do balão. Para as que excedem o ecrã, pelo menos metade da área da conversa. A receção, a lista e o marcador no Keychain não iniciam a contagem. Cada temporária recebida por abrir conta como uma não lida, mesmo quando se chega ao fim do histórico. O marcador das mensagens normais continua ancorado a uma linha sem prazo.
+
+O balão inclui o temporizador e a duração. Tocar nesse rodapé abre **Informação**, com o prazo de expiração quando conhecido, e **Apagar** quando for possível eliminar localmente. A prévia usa «Mensagem temporária». A lista, a ficha e o menu não recebem o corpo. Também não é possível pesquisar, editar, citar, copiar, partilhar, reagir ou marcar esse texto como eliminado para todos.
+
+O balão descarta o texto ao sair da área visível, abrir outra apresentação, trancar, mudar de perfil, passar a app para segundo plano ou atingir o prazo. O motor guarda o prazo absoluto. A sessão pede um novo histórico no primeiro vencimento, mesmo sem ligação ou com o contacto bloqueado. Se o sistema suspender a app, o motor aplica a expiração no acesso seguinte. Estas regras não impedem que o destinatário mantenha uma cópia externa.
+
+Para validar em dois dispositivos com texto de ensaio, confirmar os dois sentidos com a 370 e o Next.
+
+1. Deixar o destinatário na lista por mais de 30 segundos. Confirmar que a prévia continua oculta e a mensagem por ler. Abrir a conversa e confirmar que o texto desaparece no prazo contado a partir da leitura.
+2. Repetir com a mensagem fora do ecrã, pesquisa aberta, conversa arquivada e conversa trancada. Sair rapidamente antes dos 600 ms. Confirmar que o prazo só arranca depois de a mensagem estar à vista e a conversa autorizada.
+3. Após ler, sair e voltar a abrir antes do vencimento. Verificar que o prazo não reinicia. Bloquear o contacto e verificar a remoção sem rede. Confirmar que reabrir após o vencimento não recupera o conteúdo.
+4. Cancelar a escolha de duração, editar uma mensagem normal e responder a outra. Confirmar que o texto anterior e a fotografia continuam disponíveis. Ensaiar o seletor com VoiceOver, texto grande e teclado físico.
+
+Os [testes do modelo](HistoryTests/ConversationTimedTests.swift), [do marcador de leitura](HistoryTests/ConversationReadMarkerTests.swift) e [da interface compacta](HistoryTests/ConversationComposerTests.swift) cobrem a política de envio, o tratamento dos dados filtrados, a visibilidade, a perda de acesso e a disposição dos controlos.
 
 ## Editar mensagens de texto
 
@@ -96,9 +141,70 @@ Repetir sem rede com uma mensagem enviada elegível e confirmar o estado pendent
 1. Com uma conversa ativa, ler um segundo convite privado. Verificar os dois contactos em Conversas e Contactos. A pesquisa por nome deve abrir a conversa escolhida.
 2. Enviar textos diferentes para cada contacto. Deixar ambos responder com a outra conversa aberta e conferir mensagens e recibos em cada histórico.
 3. Criar e cancelar um convite pendente. Trancar a app, desbloquear e confirmar que os dois históricos continuam separados. Repetir depois de reiniciar o processo. Não utilizar conteúdo sensível.
-4. Preencher os oito lugares com contactos ou convites. Confirmar que adicionar outro não substitui qualquer contacto e que cancelar um convite liberta um lugar.
+4. Preencher os oito lugares com contactos ou convites. Confirmar que adicionar outro não substitui qualquer contacto e que um cancelamento confirmado pelo servidor liberta um lugar.
 
 O teste de integração em lab/interop/next_smp.py verifica duas sessões simultâneas atrás do mesmo proxy SOCKS de ensaio. Fecha e reabre uma enquanto a outra recebe mensagens. Os testes de iOS verificam as oito entradas de Keychain e a separação por perfil. A validação num iPhone com mudanças físicas de rede continua necessária.
+
+## Nome local do contacto
+
+Na ficha de uma conversa direta, tocar em **Definir nome do contacto…**, por baixo do nome anunciado pelo contacto. Escrever um nome e tocar em **Concluído** ou sair do campo. Para voltar a usar o nome do perfil, apagar o texto e confirmar. O cabeçalho da ficha mantém sempre o nome do perfil recebido.
+
+Como na 0.0.1 (370), **Conversas** e **Contactos** pesquisam pelo nome apresentado. Se estiver definido um nome local, é esse o nome usado na lista, na ordenação dos contactos, no título da conversa, nas opções, na lista de reações e no arquivo autorizado. A pesquisa de mensagens e a proteção das pré-visualizações continuam independentes.
+
+A app aceita até 1 024 bytes em UTF-8 depois de retirar os espaços Unicode das extremidades. Recusa caracteres de controlo, os separadores de linha e parágrafo e os controlos de escrita bidirecional indicados no [contrato do motor](../crates/api/DIRECT.md). Um nome composto apenas por espaços remove a escolha local.
+
+A operação `local_alias` compara o nome anterior byte a byte e grava a alteração no registo cifrado do contacto. Funciona sem rede e em conversas bloqueadas. O nome não entra no perfil partilhado, nos rascunhos das mensagens nem na fila de envio. Limpar o histórico ou apagar só a conversa preserva o nome. Apagar o contacto remove-o. Uma troca de sessão, o arquivo ou a perda de acesso invalidam uma alteração ainda em fila.
+
+Para validar as issues #13 e #18, usar contactos de ensaio.
+
+1. Sem rede, dar nomes locais diferentes a dois contactos com o mesmo nome de perfil. Confirmar a pesquisa nos dois separadores, o título, a reação e a ficha. Reiniciar e confirmar os nomes.
+2. Alterar a fotografia no outro dispositivo. Confirmar a atualização na ficha e a manutenção do nome local. Alterar depois o nome do perfil remoto e confirmar que o cabeçalho da ficha acompanha o novo nome. O título da conversa deve manter o nome local. Conferir que o interlocutor não recebe a alteração local.
+3. Repetir com uma conversa trancada e uma bloqueada. Confirmar que as prévias protegidas continuam ocultas. Verificar a listagem do arquivo apenas com autorização. Testar a remoção do nome e da conversa em separado.
+4. Alterar o nome e fechar a ficha por gesto antes de tocar em **Concluído**. Confirmar a gravação ao voltar à conversa. Repetir com um nome demasiado longo. A conversa original deve mostrar o aviso sem reproduzir o texto introduzido. Ao trancar ou sair da conversa, o aviso e a edição em memória devem desaparecer.
+
+Os [testes do nome local](HistoryTests/ContactAliasTests.swift) cobrem o contrato, a pesquisa, a validação de Unicode, alterações concorrentes e a privacidade da lista. Os [testes do campo](HistoryTests/ContactAliasFieldTests.swift) verificam a apresentação em ecrãs compactos e com texto grande.
+
+## Mudanças de nome do contacto
+
+Quando o contacto muda o nome do perfil, surge um aviso discreto na conversa, por exemplo «contacto Ana alterado para Eva». O aviso usa os nomes anunciados pelo contacto e inclui a hora quando disponível. Alterar só a fotografia ou o nome local não gera aviso. Remover o nome local volta a mostrar o nome de perfil mais recente.
+
+O [motor](../crates/api/DIRECT.md) fornece até 64 avisos em `name_changes`. A app intercala os avisos com as mensagens pela posição `after_rows` e pela ordem de receção. A paginação conta os dois tipos de linha. Só as mensagens entram na pesquisa, nas prévias, nas ações de mensagem e na contagem de não lidas. A marca de leitura exige que o fim da última mensagem fique visível. Ver uma página só com avisos não basta.
+
+Para validar com perfis de ensaio na 0.0.1 (370) e na 2.0, seguir estes passos.
+
+1. Na 370, mudar o nome antes da primeira mensagem, duas vezes entre mensagens e depois da última. Na 2.0, conferir a ordem e a hora. Pesquisar uma mensagem, saltar para o resultado e confirmar o contexto. Os avisos não devem ter menu de mensagem nem aparecer nos resultados.
+2. Com nome local definido, confirmar o aviso e a atualização da ficha. Retirar o nome local e confirmar o nome novo nas listas e na conversa. Trancar e reabrir com o PIN. Os nomes antigos só devem aparecer no histórico autorizado.
+3. Apagar só a conversa na 2.0 e mudar o nome na 370. Confirmar que a conversa continua fora de **Conversas**. Abrir por **Contactos** e confirmar que há apenas o novo aviso. Em **Limpar conversa**, confirmar com o PIN e reabrir. A conversa deve estar vazia e continuar fora da lista até haver uma nova mensagem.
+4. Repetir a limpeza com um contacto bloqueado. Se entretanto tiver chegado outro aviso numa conversa ativa, a confirmação antiga deve falhar sem apagar o histórico novo.
+
+Os [testes do histórico misto](HistoryTests/ContactNameChangeTests.swift) cobrem a ordem, a paginação, a pesquisa, a leitura, a proteção, os nomes Unicode e a limpeza. O [teste de apresentação](HistoryTests/ContactNameChangeViewTests.swift) cobre nomes compridos em ecrãs compactos e tamanhos de texto de acessibilidade.
+
+## Editar e publicar o nome da conta
+
+Em **Definições**, abrir o perfil e escrever o nome no primeiro campo. **Repor** recupera o nome e a fotografia guardados. **Guardar** mostra o nome a publicar e a escolha de fotografia. Confirmar com **Guardar e avisar contactos**. Ao fechar uma edição é possível guardar, descartar ou continuar a editar. Os nomes locais definidos nas fichas dos contactos mantêm-se só neste dispositivo.
+
+Como na 0.0.1 (370), o campo retira os espaços das extremidades. Os nomes novos seguem `valid_direct_update`. Aceitam até 50 valores escalares Unicode ou 128 bytes em UTF-8. O limite absoluto é de 200 bytes. Os caracteres de controlo, os separadores de linha e parágrafo e as marcas de direção excluídas pelo motor impedem a gravação. Se um nome antigo tiver uma dessas marcas, a app mostra um aviso e pede a correção antes de alterar a fotografia ou adicionar um contacto. Só o pedido de correção usa os bytes exatos do nome antigo em `expected`.
+
+A confirmação fica associada ao perfil desbloqueado, à versão editada e ao conjunto de identidades diretas já apresentadas. Mudar de conta, trancar ou substituir um contacto invalida a confirmação aberta. Enquanto alguma conversa estiver a abrir, indisponível ou por recuperar, a app adia a gravação e preserva as decisões anteriores. Volta a verificar o conjunto ao confirmar. As ligações incógnitas, os pedidos ainda por aceitar, os contactos bloqueados e os contactos apagados ficam excluídos. O arquivo, o PIN da conversa e apagar apenas a conversa preservam a ligação normal ao contacto. A edição não abre o histórico.
+
+A primeira edição confirmada substitui o antigo ficheiro de fotografia por um registo cifrado da decisão, da imagem e dos destinos pendentes. A gravação é atómica e antecede qualquer envio. Perfis antigos continuam a abrir com o nome inicial protegido pelo PIN e com a imagem anterior, se existir. Uma falha ao abrir o ficheiro permite recuperar a conta com o nome inicial, suspende os envios da app e exige uma escolha explícita para substituir ou remover a imagem. As versões anteriores que só sabem ler o JPEG não interpretam o novo formato.
+
+O [contrato de publicação](../crates/api/DIRECT.md) distingue a confirmação inicial de um nome antigo da mudança efetiva. Uma ligação antiga com `name_confirmation_required` não inicia envios ao desbloquear. Depois de o titular guardar uma fotografia, a app confirma primeiro o nome da ligação antiga sem imagem e volta a ler o estado. Se nome e fotografia mudarem em conjunto, o contacto pode receber primeiro a alteração da fotografia com o nome anterior. Se o nome antigo precisar de correção, o motor exige primeiro o novo nome com a fotografia já partilhada. Se faltar a imagem exigida, a app pede revisão em Definições e conserva a pendência.
+
+A fila de saída termina os envios anteriores e aguarda a confirmação da ligação. Uma interrupção entre a aceitação pelo motor e a gravação local pode deixar duas versões possíveis do nome. Depois de desbloquear, a app verifica qual foi confirmada, sem criar um segundo anúncio. Uma nova gravação substitui as decisões locais por enviar. Os pacotes já entregues ao motor seguem a ordem da fila. Cada confirmação só se aplica às identidades autorizadas no momento da gravação.
+
+Se o ficheiro ficar ilegível, o nome inicial da conta pode diferir do último nome partilhado. Ao confirmar uma substituição ou remoção, cada ligação já inicializada verifica localmente o nome escolhido antes de alterar a fotografia. Se a verificação falhar, o editor pede o **Nome anteriormente partilhado**. O titular pode confirmá-lo para as ligações pendentes. Uma resposta errada mantém a alteração suspensa. A app não mostra os nomes dos contactos nesta recuperação nem usa uma alcunha para adivinhar o nome anterior. As ligações antigas sem nome registado continuam a exigir a confirmação do nome visível e nova leitura do estado.
+
+Para validar P01 com contas de ensaio nas duas versões, seguir estes passos.
+
+1. Abrir um perfil da 373 com fotografia. Confirmar que o nome se mantém e que reabrir sem editar não gera qualquer atualização. Editar o nome, tocar em **Repor**, fechar e confirmar que nada mudou no outro dispositivo.
+2. Alterar apenas o nome. Confirmar o novo nome no diálogo de saída, trancar, voltar a abrir com o PIN e verificar o nome na ficha do outro dispositivo. A fotografia deve manter-se e a alcunha local continuar a ter prioridade na lista.
+3. Alterar nome e fotografia sem rede. Guardar uma segunda edição antes da ligação. Reabrir e confirmar o último nome e a última imagem. Repetir com remoção e com um contacto ainda em fase de confirmação.
+4. Verificar que uma identidade incógnita não recebe o nome ou a imagem. Bloquear ou apagar um contacto durante uma pendência. Uma ligação nova que reutilize a mesma posição não deve herdar a edição antiga.
+5. Deixar uma edição por enviar e simular uma ligação indisponível. Tentar guardar outra edição antes e depois de abrir o diálogo de confirmação. A gravação deve aguardar a recuperação da ligação. Ao reabrir, a edição mais recente deve usar o nome que o contacto ainda conhece.
+6. Nos testes de recuperação, usar um perfil de ensaio criado como «Ana» que tenha partilhado «Eva» e uma fotografia. Após uma falha de leitura, confirmar «Eva» e remover a imagem. Repetir com outro nome novo. Verificar que um nome anterior errado não remove a fotografia e que indicar «Eva» permite concluir a operação.
+
+Os [testes da decisão e da fila](HistoryTests/ProfileDeliveryTests.swift) cobrem validação, destinos, consentimento e interrupções. Os [testes da edição](HistoryTests/ProfileEditingTests.swift) e do [armazenamento de fotografia](HistoryTests/ProfilePhotoTests.swift) cobrem o ecrã, o PIN, o ficheiro cifrado, a atualização do formato anterior e a retoma.
 
 ## Fotografia do contacto
 
@@ -110,9 +216,17 @@ O perfil local mantém a fotografia fora do item de Keychain, num ficheiro com p
 
 Antes de adicionar ou aceitar um contacto, o aviso descreve os campos da apresentação que vai ser enviada. Só inclui a fotografia se a conta e a identidade corresponderem e a imagem estiver disponível. Se o perfil mudar entre a apresentação do aviso e o envio, a aplicação exige uma nova escolha.
 
-O pedido e a confirmação incluem a imagem no perfil cifrado. O QR permanece inalterado. Uma conversa ativa compara a fotografia com a última alteração guardada para esse contacto ao reabrir e depois de Guardar. O motor persiste um evento de perfil na mesma transação que o pacote pendente. Um reinício recupera o mesmo envio e a tarefa de rede segue o percurso habitual por Tor. Guardar indica sucesso local. A receção pode demorar se a app estiver bloqueada ou sem ligação.
+O pedido e a confirmação incluem a imagem no perfil cifrado. O QR permanece inalterado. Uma conversa ativa retoma apenas as edições confirmadas para essa ligação. O motor persiste um evento de perfil na mesma transação que o pacote pendente. Um reinício recupera o mesmo envio e a tarefa de rede segue o percurso habitual por Tor. Guardar indica sucesso local. A receção pode demorar se a app estiver bloqueada ou sem ligação.
 
 Para validar P01 com dois dispositivos, escolher apenas imagens de teste. Experimentar convites nos dois sentidos com a 0.0.1, substituir a fotografia sem enviar texto, bloquear antes da entrega e reabrir. Verificar a alteração no outro dispositivo, repetir com remoção e confirmar que cancelar o recorte ou repor o rascunho conserva a imagem anterior. Os [testes do perfil](HistoryTests/ProfilePhotoTests.swift) cobrem o formato, o ficheiro, o isolamento e a remoção. A autorização da câmara e a proteção de dados em aparelho físico exigem validação própria.
+
+### Bloquear um contacto
+
+Em Conversas, abrir a ficha e confirmar **Bloquear contacto**. A ação interrompe o envio e a receção desta ligação. A conversa passa a só de leitura, sai de Contactos e continua disponível em Conversas. Permite pesquisar, consultar versões, revelar uma mensagem marcada, apagar localmente e arquivar. O compositor e o rascunho deixam de estar disponíveis. Um convite diferente pode criar outra ligação.
+
+A app tenta remover a nossa fila ao receber uma rota Tor após o bloqueio e em cada reabertura com remoção pendente. Se a tentativa falhar, o rodapé permite repetir. Não libertar a identidade da conversa como se fosse um convite cancelado. Mesmo após confirmação, a fase continua a ser `blocked` e as mensagens locais ficam disponíveis.
+
+Para verificar P03 e P05, bloquear sem rede após um envio de resultado incerto. Trancar e reabrir, procurar uma mensagem antiga, apagar a tentativa localmente e voltar a ligar o Tor. Verificar que só desaparece a indicação de remoção pendente, sem voltar a enviar mensagens ou fotografias. Repetir com outra conversa ativa e verificar que essa continua a receber. Não registar identificadores, mensagens ou dados de rede. Ver [testes do modelo](HistoryTests/ContactBlockTests.swift).
 
 ### Apresentar a fotografia recebida
 

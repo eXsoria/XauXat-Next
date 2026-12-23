@@ -65,7 +65,7 @@ pub unsafe extern "C" fn xau_v3_new(
                 scope,
                 ops,
                 gate: Default::default(),
-                io: Mutex::new(()),
+                io: Mutex::default(),
                 send: Mutex::new(()),
                 polling: Mutex::new(()),
                 inbox: Mutex::default(),
@@ -115,10 +115,75 @@ enum ReactionAction {
     Remove,
 }
 
-// Queue identity comes only from the encrypted invitation for this handle.
+// Queue identity comes only from the encrypted record for this handle.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct LocalInvitation {}
+struct LocalQueue {}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct HistoryRequest {
+    expected: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Verification {
+    code: String,
+}
+
+impl Drop for Verification {
+    fn drop(&mut self) {
+        use zeroize::Zeroize;
+        self.code.zeroize();
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AliasRequest {
+    expected: String,
+    alias: String,
+}
+
+// Keep disappearing messages a distinct operation, including on earlier
+// engines. Never accept a duration as an ignored field on a normal send.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Enqueue {
+    text: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Reply {
+    id: String,
+    direction: Direction,
+    expected: String,
+    text: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Edit {
+    id: String,
+    expected: String,
+    text: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Timed {
+    text: String,
+    ttl: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OpenTimed {
+    id: String,
+    direction: Direction,
+}
 
 #[derive(Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
@@ -137,6 +202,14 @@ struct Profile {
     sharing: Sharing,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PublishName {
+    expected: String,
+    name: String,
+    image: Option<String>,
+}
+
 impl Profile {
     fn photo(&self) -> Result<SharedPhoto<'_>> {
         match (&self.sharing, self.image.as_deref()) {
@@ -152,8 +225,21 @@ impl Profile {
 #[serde(tag = "op", rename_all = "lowercase")]
 enum Operation {
     Invite,
-    Cancel(LocalInvitation),
-    Revoke(LocalInvitation),
+    #[serde(rename = "security_code")]
+    SecurityCode(LocalQueue),
+    Verify(Verification),
+    Unverify(Verification),
+    Cancel(LocalQueue),
+    Block(LocalQueue),
+    Revoke(LocalQueue),
+    #[serde(rename = "clear_history")]
+    ClearHistory(HistoryRequest),
+    #[serde(rename = "delete_chat")]
+    DeleteChat(HistoryRequest),
+    #[serde(rename = "delete_contact")]
+    DeleteContact(HistoryRequest),
+    #[serde(rename = "forget_contact")]
+    ForgetContact(LocalQueue),
     Join {
         link: String,
         #[serde(flatten)]
@@ -161,20 +247,16 @@ enum Operation {
     },
     Confirm(Profile),
     Profile(Profile),
-    Enqueue {
-        text: String,
-    },
-    Reply {
-        id: String,
-        direction: Direction,
-        expected: String,
-        text: String,
-    },
-    Edit {
-        id: String,
-        expected: String,
-        text: String,
-    },
+    #[serde(rename = "publish_name")]
+    PublishName(PublishName),
+    #[serde(rename = "local_alias")]
+    LocalAlias(AliasRequest),
+    Enqueue(Enqueue),
+    Timed(Timed),
+    #[serde(rename = "open_timed")]
+    OpenTimed(OpenTimed),
+    Reply(Reply),
+    Edit(Edit),
     Erase {
         id: String,
         direction: Direction,
@@ -224,6 +306,12 @@ pub unsafe extern "C" fn xau_v3_call(
         c.live()?;
         match op {
             Operation::Invite => c.create(None)?,
+            Operation::Verify(request) => {
+                c.db(|t| t.set_verified(&request.code, true).map_err(store))?
+            }
+            Operation::Unverify(request) => {
+                c.db(|t| t.set_verified(&request.code, false).map_err(store))?
+            }
             Operation::Join { link, profile } => {
                 c.create(Some((&link, &profile.name, profile.photo()?)))?
             }
@@ -238,13 +326,37 @@ pub unsafe extern "C" fn xau_v3_call(
                         .map_err(store)
                 })?;
             }
-            Operation::Enqueue { text } => c.db(|t| t.enqueue(&text).map(|_| ()).map_err(store))?,
-            Operation::Reply {
+            Operation::PublishName(request) => {
+                let photo = match request.image.as_deref() {
+                    Some(image) => SharedPhoto::jpeg(image).map_err(|_| INVALID)?,
+                    None => SharedPhoto::default(),
+                };
+                c.db(|t| {
+                    t.publish_name(&request.expected, &request.name, photo)
+                        .map(|_| ())
+                        .map_err(store)
+                })?;
+            }
+            Operation::LocalAlias(request) => c.db(|t| {
+                t.set_local_alias(&request.expected, &request.alias)
+                    .map_err(store)
+            })?,
+            Operation::Enqueue(Enqueue { text }) => {
+                c.db(|t| t.enqueue(&text).map(|_| ()).map_err(store))?
+            }
+            Operation::Timed(Timed { text, ttl }) => {
+                if ttl.starts_with('0') || !ttl.bytes().all(|b| b.is_ascii_digit()) {
+                    return Err(INVALID);
+                }
+                let seconds = ttl.parse::<u32>().map_err(|_| INVALID)?;
+                c.db(|t| t.timed(&text, seconds).map(|_| ()).map_err(store))?;
+            }
+            Operation::Reply(Reply {
                 id,
                 direction,
                 expected,
                 text,
-            } => {
+            }) => {
                 let id = target_id(id)?;
                 let outgoing = matches!(direction, Direction::Sent);
                 c.db(|t| {
@@ -253,8 +365,19 @@ pub unsafe extern "C" fn xau_v3_call(
                         .map_err(store)
                 })?;
             }
-            Operation::Cancel(_) => c.cancel()?,
+            Operation::Cancel(_) => c.disconnect(Disconnect::CancelInvitation)?,
+            Operation::Block(_) => c.disconnect(Disconnect::BlockContact)?,
             Operation::Revoke(_) => c.revoke()?,
+            Operation::ForgetContact(_) => c.forget_contact()?,
+            Operation::ClearHistory(request) => {
+                c.change_history(HistoryAction::Clear, &request.expected)?
+            }
+            Operation::DeleteChat(request) => {
+                c.change_history(HistoryAction::Delete, &request.expected)?
+            }
+            Operation::DeleteContact(request) => c.disconnect(Disconnect::DeleteContact(
+                confirmation_token(&request.expected)?,
+            ))?,
             Operation::React {
                 id,
                 direction,
@@ -267,7 +390,7 @@ pub unsafe extern "C" fn xau_v3_call(
                 let add = matches!(action, ReactionAction::Add);
                 c.db(|t| t.react(id, outgoing, &expected, &emoji, add).map_err(store))?;
             }
-            Operation::Edit { id, expected, text } => {
+            Operation::Edit(Edit { id, expected, text }) => {
                 let id = target_id(id)?;
                 c.db(|t| t.edit(id, &expected, &text).map_err(store))?;
             }
@@ -289,9 +412,40 @@ pub unsafe extern "C" fn xau_v3_call(
                 let outgoing = matches!(direction, Direction::Sent);
                 c.db(|t| t.erase_marked(id, outgoing).map_err(store))?;
             }
-            read @ (Operation::Snapshot | Operation::SnapshotSized | Operation::Reveal { .. }) => {
+            read @ (Operation::Snapshot
+            | Operation::SnapshotSized
+            | Operation::SecurityCode(_)
+            | Operation::Reveal { .. }
+            | Operation::OpenTimed(_)) => {
                 let sized = matches!(read, Operation::SnapshotSized);
-                let bytes = if let Operation::Reveal { id, direction } = read {
+                let fits = |n| {
+                    !output.is_null() && capacity >= n && output.addr().checked_add(n).is_some()
+                };
+                let bytes = if let Operation::OpenTimed(OpenTimed { id, direction }) = read {
+                    #[derive(serde::Serialize)]
+                    struct View<'a> {
+                        text: &'a str,
+                        expires_at: u64,
+                    }
+                    let id = target_id(id)?;
+                    let sent = matches!(direction, Direction::Sent);
+                    c.db(|t| {
+                        t.prepare_open_timed(id, sent, |opened| {
+                            let result = View {
+                                text: &opened.text,
+                                expires_at: opened.expires_at,
+                            };
+                            let bytes = Zeroizing::new(
+                                serde_json::to_vec(&result).map_err(|_| Failure::Invalid)?,
+                            );
+                            fits(bytes.len()).then_some(bytes).ok_or(Failure::Invalid)
+                        })
+                        .map_err(store)
+                    })?
+                } else if matches!(read, Operation::SecurityCode(_)) {
+                    let code = c.db(|t| t.security_code().map_err(store))?;
+                    Zeroizing::new(code.as_bytes().to_vec())
+                } else if let Operation::Reveal { id, direction } = read {
                     let id = target_id(id)?;
                     let outgoing = matches!(direction, Direction::Sent);
                     let body = c.db(|t| t.reveal(id, outgoing).map_err(store))?;
@@ -305,10 +459,7 @@ pub unsafe extern "C" fn xau_v3_call(
                     c.live()?;
                     return Ok(bytes.len() as i64);
                 }
-                if output.is_null()
-                    || capacity < bytes.len()
-                    || output.addr().checked_add(bytes.len()).is_none()
-                {
+                if !fits(bytes.len()) {
                     return Err(INVALID);
                 }
                 c.live()?;

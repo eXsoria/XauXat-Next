@@ -13,6 +13,12 @@ protocol InviteCameraSource: AnyObject {
 // Configuration, metadata callbacks and shutdown share the capture queue.
 // Keep the delegate independent of the main-actor SwiftUI coordinator.
 private final class MetadataCamera: NSObject, InviteCameraSource, AVCaptureMetadataOutputObjectsDelegate {
+    private let purpose: XauInviteQR.Purpose
+    init(purpose: XauInviteQR.Purpose = .invitation) {
+        self.purpose = purpose
+        super.init()
+    }
+
     let session = AVCaptureSession()
     private var output: AVCaptureMetadataOutput?
     private var report: (@Sendable (InviteCameraResult) -> Void)?
@@ -44,7 +50,7 @@ private final class MetadataCamera: NSObject, InviteCameraSource, AVCaptureMetad
         let strings = objects.compactMap { ($0 as? AVMetadataMachineReadableCodeObject)?.stringValue }
         guard !strings.isEmpty else { return }
         self.report = nil
-        do { report(.success(try XauInviteQR.single(strings))) }
+        do { report(.success(try XauInviteQR.single(strings, for: purpose))) }
         catch { report(.failure(error as? XauInviteQR.Failure ?? .invalid)) }
     }
 
@@ -57,6 +63,7 @@ private final class MetadataCamera: NSObject, InviteCameraSource, AVCaptureMetad
 }
 
 struct XauInviteCamera: UIViewRepresentable {
+    var purpose: XauInviteQR.Purpose = .invitation
     let receive: (InviteCameraResult) -> Void
 
     final class Preview: UIView {
@@ -110,7 +117,7 @@ struct XauInviteCamera: UIViewRepresentable {
         }
     }
 
-    func makeCoordinator() -> Coordinator { Coordinator(receive) }
+    func makeCoordinator() -> Coordinator { Coordinator(receive, source: MetadataCamera(purpose: purpose)) }
 
     func makeUIView(context: Context) -> Preview {
         let view = Preview()

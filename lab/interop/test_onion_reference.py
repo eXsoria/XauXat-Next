@@ -91,10 +91,10 @@ class Reference(unittest.TestCase):
             self.assertEqual(len(attempt.call_args_list), 2)
             first, second = attempt.call_args_list
             self.assertEqual(first.args, (root, "library", callback))
-            self.assertEqual(first.kwargs, {"relay_count": 8})
+            self.assertEqual(first.kwargs, {"group": None, "relay_count": 8})
             self.assertEqual(second.args[0].parent, root)
             self.assertEqual(second.args[1:], first.args[1:])
-            self.assertEqual(second.kwargs, {"relay_count": 12})
+            self.assertEqual(second.kwargs, {"group": None, "relay_count": 12})
             self.assertEqual([x.args[0].name for x in link.call_args_list], ["tor-bin", "relay", "old"])
             attempt.reset_mock()
             attempt.side_effect = next_onion.InitialCircuits

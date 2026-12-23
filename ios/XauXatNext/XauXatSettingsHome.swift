@@ -32,7 +32,7 @@ struct XauXatSettingsHome: View {
         .buttonStyle(.plain)
         .xauUnavailable($unavailable)
         .sheet(isPresented: $showProfile) {
-            XauSettingsProfile(name: name, account: account)
+            XauSettingsProfile(name: name, account: account, directory: directory)
         }
     }
 

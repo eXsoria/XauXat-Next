@@ -20,7 +20,12 @@ def diagnostic(log):
                "failed to parse", "failed to validate", "invalid", "not a regular file",
                "fingerprint", "unable to write", "key generation", "ignoring",
                "testingtornetwork", "unrecognized", "authority certificate", "clock skew",
-               "no consensus", "not enough", "reachability", "unable to resolve")
+               "no consensus", "not enough", "reachability", "unable to resolve",
+               "not yet live", "not yet valid", "no usable", "too few", "not enough directory",
+               "no available", "not enough exit", "no running", "not enough guard",
+               "no circuits", "unable to choose", "circuit failed", "failed to build",
+               "not ready", "firewall", "not enough bandwidth", "failed to find",
+               "no exit", "unexpectedly", "overloaded", "no suitable", "could not build")
     return [s for s in markers if s in log.lower()]
 
 
@@ -178,6 +183,49 @@ def reachable(client, host):
         return False
 
 
+def exercise_group(root, executable):
+    # Read only fixed progress markers. Never echo executable output or
+    # exception messages that could include runtime data.
+    steps = (
+        (b"connected", "six SMP queues and three group sessions"),
+        (b"suspended", "revocation of both subscriptions and blocked send"),
+        (b"queued", "per-member restart, offline post and edit"),
+        (b"recovered", "offline reception before sending"),
+        (b"restored", "role suspension and delivery after restoration"),
+        (b"verified", "exact group histories and drained outboxes after restart"),
+        (b"subscribed", "two fresh subscriptions in a separate disposable group"),
+        (b"retired", "local owner removals and offline queue deletion pending"),
+        (b"deleted", "both DEL acknowledgements and exact ERR AUTH replies after restart"),
+    )
+    run = subprocess.run([executable], cwd=root, stdin=subprocess.DEVNULL,
+                         stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=330)
+    lines = run.stdout.splitlines()
+    for i, (marker, description) in enumerate(steps):
+        if lines[i:i + 1] != [marker]:
+            print("FAIL group", description)
+            raise RuntimeError
+        print("OK group", description)
+    if run.returncode or len(lines) != len(steps):
+        raise RuntimeError
+
+
+def wait_for_bootstrap(nodes, participants, deadline):
+    while True:
+        for node in nodes:
+            node.check()
+        progress = [client.progress() for client in participants]
+        if min(progress) == 100:
+            return
+        if time.monotonic() > deadline:
+            print("Tor bootstrap percentages", progress)
+            for n in (nodes[0], nodes[7], participants[-1]):
+                print(n.directory.name, diagnostic(n.log.read_text(errors="replace")))
+            if progress == [95, 95, 95, 95]:
+                raise InitialCircuits
+            raise TimeoutError
+        time.sleep(2)
+
+
 class InitialCircuits(TimeoutError):
     """All four disposable clients stalled before any SMP process started."""
 
@@ -187,11 +235,13 @@ def require_isolated():
         raise RuntimeError
 
 
-def main(root, library, *, run_reference=None):
+def main(root, library, group=None, *, run_reference=None):
     require_isolated()
+    if group and run_reference:
+        raise ValueError("use one scenario per isolated network")
     sys.path[:0] = [str(Path(__file__).resolve().parent), str(Path(__file__).resolve().parents[1] / "mobile")]
     try:
-        network(root, library, run_reference, relay_count=8)
+        network(root, library, run_reference, group=group, relay_count=8)
     except InitialCircuits:
         # All first-attempt Tor processes are already stopped by ExitStack.
         # Never retry a failed readiness probe, SMP operation or assertion.
@@ -200,10 +250,10 @@ def main(root, library, *, run_reference=None):
             fresh = Path(folder)
             for name in ("tor-bin", "relay", "old") if run_reference else ("tor-bin", "relay"):
                 (fresh / name).symlink_to(root / name)
-            network(fresh, library, run_reference, relay_count=12)
+            network(fresh, library, run_reference, group=group, relay_count=12)
 
 
-def network(root, library, run_reference, *, relay_count):
+def network(root, library, run_reference, *, group, relay_count):
     require_isolated()
     from next_smp import Relay, cancel_invitation, exercise
     from test_direct import Device, load
@@ -222,25 +272,14 @@ def network(root, library, run_reference, *, relay_count):
         clients = [Client(stack, root, authorities, i + 2) for i in range(2)]
         nodes = relays + services + clients
         # Onion descriptor publication can span multiple directory votes.
-        # Keep 90 seconds of the outer timeout for the actual exchange.
-        while True:
-            for node in nodes:
-                node.check()
-            progress = [client.progress() for client in services + clients]
-            if min(progress) == 100:
-                break
-            if time.monotonic() > deadline:
-                print("Tor bootstrap percentages", progress)
-                print("Tor relay progress", [relay.progress() for relay in relays])
-                print("Tor directory counts (usable, stable)",
-                      [directory_counts(relay.directory) for relay in relays[:3]])
-                for n in (relays[0], relays[-1], clients[0]):
-                    print(n.directory.name, diagnostic(n.log.read_text(errors="replace")))
-                if progress == [95, 95, 95, 95]:
-                    raise InitialCircuits
-                raise TimeoutError
-            time.sleep(2)
-
+        wait_for_bootstrap(nodes, services + clients, deadline)
+        if group:
+            # Keep the original network startup. Join the additional client
+            # only once the initial consensus is usable by all four nodes.
+            print("OK initial Tor circuits")
+            clients.append(Client(stack, root, authorities, 4))
+            nodes.append(clients[-1])
+            wait_for_bootstrap(nodes, services + clients, deadline)
         print("OK isolated Tor bootstrap")
         hosts = [(service.directory / "service/hostname").read_text().strip() for service in services]
         assert len(set(hosts)) == 2 and all(re.fullmatch(r"[a-z2-7]{56}\.onion", h) for h in hosts)
@@ -249,7 +288,7 @@ def network(root, library, run_reference, *, relay_count):
         # Wait for descriptor publication before allocating a queue. Never
         # replay a NEW command or a message as a readiness probe.
         for i, host in enumerate(hosts):
-            sources = clients if run_reference else [clients[i]]
+            sources = clients if group or run_reference else [clients[i]]
             for source in (*sources, services[1 - i]):
                 while not reachable(source, host):
                     for node in nodes:
@@ -268,13 +307,18 @@ def network(root, library, run_reference, *, relay_count):
             return
         dll = load(library)
         devices = []
-        for i, client in enumerate(clients):
+        for i, client in enumerate(clients[:2]):
             client.operators = operators
             device = Device(dll, client, root / f"device{i}", bool(i))
             stack.callback(device.close)
             devices.append(device)
         exercise(*devices)
-        cancel_invitation(root, dll, *clients)
+        cancel_invitation(root, dll, *clients[:2])
+        if group:
+            for device in devices:
+                device.close()
+            assert [c.server_address for c in clients] == [("127.0.0.1", p) for p in (19052, 19053, 19054)]
+            exercise_group(root, group)
         for node in nodes:
             node.check()
         print("OK isolated Next / Tor / SMP exchange")
@@ -282,7 +326,7 @@ def network(root, library, run_reference, *, relay_count):
 
 if __name__ == "__main__":
     try:
-        main(Path(sys.argv[1]), sys.argv[2])
+        main(Path(sys.argv[1]), sys.argv[2], *sys.argv[3:4])
     except Exception as exc:
         frames = traceback.extract_tb(exc.__traceback__)
         print("FAIL", type(exc).__name__, [(Path(x.filename).name, x.lineno) for x in frames])

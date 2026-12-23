@@ -1,5 +1,39 @@
 # Laboratório de interoperabilidade · P01–P03, P05–P07
 
+## P06 · Três clientes Next com Tor e SMP em loopback
+
+O [workflow Next com Tor e SMP](../../.github/workflows/next-onion.yml) mantém a prova de conversa direta e executa depois o [exemplo de grupos](../../crates/api/examples/group_onion/main.rs). O laboratório cria três clientes Tor, dois serviços onion descartáveis e dois servidores SMP 7.1.0 numa rede Linux sem interfaces externas. Os perfis usam ficheiros cifrados separados, chaves efémeras e um cliente Tor por perfil. Os endereços e impressões digitais vêm dos ficheiros gerados pelo laboratório. Os registos só identificam as etapas do ensaio.
+
+1. Abrir seis filas SMP e negociar duas ligações ao anfitrião e uma apresentação entre membros. As confirmações e todos os eventos passam por um intermediário diferente do destino.
+2. Só o segundo cliente tem uma adesão identificada com publicação de perfil ativa. Enviar uma [seleção de nome e fotografia](../../crates/api/examples/group_onion/publication.rs) com o primeiro texto. Confirmar que os outros dois clientes recebem o perfil do autor antes desse texto. A imagem é um PNG sintético de um píxel.
+3. Suspender o Tor do terceiro cliente e verificar a revogação das duas subscrições. Guardar uma resposta local, exigir a recusa de envio e fechar o cliente.
+4. No segundo cliente, enfileirar dois textos com a mesma escolha explícita de remover a fotografia. Só deve existir uma atualização partilhada. Entregar a remoção ao anfitrião, reabrir o remetente, retirar o primeiro texto e voltar a abrir. A atualização deve estar aceite para o anfitrião e em espera para o terceiro cliente. O texto retirado tem de estar cancelado para ambos.
+5. Entregar o texto restante ao anfitrião. Após outro reinício do remetente, enviar a remoção e o texto para o cliente desligado. Enviar uma edição a ambos. Ao reabrir o terceiro cliente, confirmar primeiro a fotografia guardada, depois a sua remoção, o texto e a edição, antes de transmitir a resposta.
+6. O anfitrião muda o autor da resposta para observador. Exigir a recusa específica de publicação para os dois destinatários. Restaurar o papel de membro e conferir a resposta recebida por ambos.
+7. Reabrir todos os perfis. Conferir os nomes e a ausência da fotografia, as três mensagens visíveis, a ausência do texto retirado, as versões, a autoria e a aceitação SMP dos dois eventos de perfil e das mensagens. As filas de envio devem estar vazias.
+
+### Eliminação de filas num grupo separado
+
+O [ensaio de remoção](../../crates/api/examples/group_onion/cleanup.rs) usa outros identificadores, ficheiros, chaves e filas. Dois membros negociam uma ligação num grupo com um proprietário externo. O laboratório guarda em memória uma cópia temporária da credencial de cada fila de receção. Antes da remoção, cada `SUB` tem de obter uma única resposta `SOK 0` ou `OK` associada à sessão, à fila e ao pedido exatos. Uma mensagem antecipada deixa o pedido em espera na receção normal e não satisfaz esta prova.
+
+O cenário local fornece os eventos autenticados `x.grp.mem.del` do proprietário. O primeiro membro recebe a sua remoção. O segundo recebe essa decisão e depois a sua própria remoção. Apenas as filas encerradas passam a aguardar eliminação. Com o Tor suspenso a tentativa tem de falhar e manter a tarefa pendente.
+
+Após reabrir cada perfil, o transporte envia `DEL` ao respetivo servidor através do Tor e exige a resposta correspondente. Outra reabertura tem de mostrar a lista vazia e a ausência da ligação encerrada. Uma nova subscrição com cada credencial anterior tem de obter uma única resposta `ERR AUTH` associada ao pedido. Qualquer outra recusa, desconexão ou tempo limite impede a validação.
+
+A dependência de desenvolvimento ativa `onion-lab` nos ensaios. A compilação normal da app com `direct` mantém o tratamento genérico das recusas. O verificador não guarda nem apresenta o texto enviado pelo servidor.
+
+### Execução
+
+Para repetir no Ubuntu 24.04 com as dependências do workflow, executar na raiz do repositório, como utilizador comum com acesso a `sudo`.
+
+```sh
+cargo +1.100.1 fetch --locked
+cargo +1.100.1 build --locked --offline -p xauxat-api --features direct --lib --example group_onion
+bash lab/interop/next_smp.sh target/debug/libxauxat_api.so --onion target/debug/examples/group_onion
+```
+
+O argumento final é opcional. Se for omitido, o comando executa apenas as provas diretas, incluindo o cancelamento de convites. A execução de grupos recebe uma lista sintética de membros já admitidos e passa os convites opacos entre perfis em memória. A negociação entre 370 e Next, o transporte dos próprios convites e das decisões de remoção e a app iOS ficam fora deste ensaio. A saída encerra os processos e remove o diretório efémero. Nenhum operador público participa.
+
 ## Clientes 7.0.2 e 7.1.10 com Next e retoma offline
 
 O [ensaio misto](../../.github/workflows/mixed.yml) testa convites curtos e completos criados pelas duas CLI SimpleX e convites completos criados pelo Next. Usa a biblioteca Rust do Next e dois servidores SMP 7.1.0 com proxy obrigatório em ambos os sentidos. Cada combinação usa perfis novos num ambiente isolado. O [programa](mixed.py) corre apenas em loopback, com dados sintéticos e SOCKS limitado às rotas locais. Cobre parte de [#14](https://github.com/eXsoria/XauXat-Next/issues/14) e [#15](https://github.com/eXsoria/XauXat-Next/issues/15).
@@ -35,6 +69,20 @@ Para repetir o caso com fotografia e porta omitida, executar `bash lab/interop/n
 No [workflow de convites](../../.github/workflows/mixed.yml), ativar `original_370` ao iniciar manualmente o ensaio. A CLI de Linux é compilada a partir da [revisão da 370](https://github.com/eXsoria/XauXat/tree/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf) com GHC 9.6.3, Cabal 3.10.2.0 e o índice fixado no projeto. A [preparação](original_370.py) verifica as árvores, aplica as quatro alterações de `simplexmq` e a de SQLCipher indicadas em `flake.nix` e ativa os comandos de filas adicionais. As dependências originais ficam em `target/`, separadas da aplicação e do grafo Cargo.
 
 O caso `short-avatar` exercita um convite curto criado pela 0.0.1. Os três casos da tabela usam convites completos do Next. Cada um verifica a ligação e a troca de mensagens com perfis novos num espaço de rede local isolado. O ensaio cobre parte de [#8](https://github.com/eXsoria/XauXat-Next/issues/8) e [#15](https://github.com/eXsoria/XauXat-Next/issues/15). A CLI usa JSON de Linux e OpenSSL. A confirmação no iPhone, incluindo a leitura do QR e a interface Swift, continua a exigir um ensaio no dispositivo.
+
+### Mensagens temporárias com a 370
+
+Os quatro casos de `original_370` acrescentam uma troca de texto com prazo individual de seis segundos no fim do percurso anterior. A 370 envia com `/_send` e recebe a mensagem do Next pela API WebSocket, que permite adiar a leitura. O ensaio espera que as cópias enviadas desapareçam dos dois históricos enquanto as recebidas continuam por ler. Confirma então a leitura explícita com `/_read chat items` e `open_timed`, a preservação do prazo após reabrir o Next e a expiração das duas cópias recebidas. Verifica as prévias filtradas e a conservação das linhas anteriores do Next.
+
+O caso seguinte verifica que o Next recusa enviar com duração zero e consegue consumir um envio real da 370 com essa duração. Compara a identidade do ficheiro de estado antes e depois da gravação atómica, sem ler o seu conteúdo. Exige que não surja uma linha ou um recibo de entrega e que a comunicação habitual funcione nos dois sentidos depois de reabrir a conversa.
+
+Para repetir no ambiente Linux preparado pelo workflow, usar `bash lab/interop/next_smp.sh target/debug/libxauxat_api.so --original-370 short-avatar "$RUNNER_TEMP/cli-370"`. Os outros convites são `next-invite`, `next-invite-avatar` e `next-explicit-avatar`. Estes passos descrevem o ensaio e não acrescentam resultados ao registo de execuções.
+
+### Nome confirmado e fotografia de contactos anteriores
+
+Nos casos com fotografia, o laboratório lê o perfil pelo identificador do contacto na CLI. Altera o nome de apresentação duas vezes, reabre o motor e repete cada decisão. Exige um único pacote por mudança, a mesma fotografia no outro extremo e o histórico de texto intacto. Seguem-se a substituição e a remoção da fotografia.
+
+O caso `upgrade-avatar` cria primeiro a ligação com a 373. Depois da atualização, uma fotografia local diferente deve ficar por publicar, inclusive depois de reabrir. A confirmação explícita do nome anterior guarda a decisão sem emitir uma mensagem. Só depois se ensaiam a edição do nome e da fotografia.
 
 ## Next com dois servidores SMP oficiais
 

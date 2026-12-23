@@ -102,6 +102,34 @@ fn erase_received_purges_versions_reactions_and_quote_preview_and_survives_fresh
 }
 
 #[test]
+#[cfg(feature = "direct")]
+fn an_uncertain_body_is_removable_only_after_its_session_is_gone() {
+    let folder = Folder::new();
+    let (mut db, _) = pair(&folder, None);
+    let id = db.enqueue("sem confirmação").unwrap();
+    let frame = db.next_packet().unwrap().unwrap();
+    drop(db);
+    let mut db = folder.reopen();
+    assert_eq!(db.erase(id, true, "sem confirmação"), Err(Failure::Stale));
+    assert_eq!(db.next_packet().unwrap().unwrap(), frame);
+    db.block_contact(b"delete").unwrap();
+    drop(db);
+    let mut db = folder.reopen();
+    assert_eq!(db.history().unwrap()[0].state, Some(State::Uncertain));
+    assert_eq!(db.erase(id, false, "sem confirmação"), Err(Failure::Stale));
+    assert_eq!(db.erase(id, true, "outra"), Err(Failure::Stale));
+    db.erase(id, true, "sem confirmação").unwrap();
+    drop(db);
+    let mut db = folder.reopen();
+    assert!(db.history().unwrap().is_empty());
+    db.transaction(false, |_, ledger| {
+        assert_eq!(ledger.state(id)?, Some(State::Uncertain));
+        Ok(())
+    })
+    .unwrap();
+}
+
+#[test]
 fn erase_sent_keeps_pending_packets_safe_and_allows_late_receipts_without_an_echo() {
     let folder = Folder::new();
     let (mut db, mut peer) = pair(&folder, None);
