@@ -123,6 +123,16 @@ impl Route {
     }
 }
 impl Transfer {
+    pub(crate) fn finish_group_lookup(
+        self,
+        session: &Session,
+        response: &Response<'_>,
+        lookup: crate::smp::queue::link::Lookup<'_>,
+    ) -> Result<crate::smp::queue::link::ResolvedGroup> {
+        self.0
+            .finish_with(session, response, open, |event| lookup.accept_group(event))
+    }
+
     pub(crate) fn finish_lookup(
         self,
         session: &Session,

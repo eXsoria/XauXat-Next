@@ -387,6 +387,7 @@ impl<T: Eq> Confirmation<T> {
 // invalidates all of them, including when a write has an uncertain outcome.
 #[derive(Default)]
 struct HistoryTokens {
+    group_link: Option<Confirmation<[u8; 32]>>,
     recovery: Option<Confirmation<recovery::Selection>>,
     switch: Option<Confirmation<switching::Selection>>,
     groups: std::collections::BTreeMap<[u8; 16], groups::GroupTokens>,

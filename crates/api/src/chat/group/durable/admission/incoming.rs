@@ -172,6 +172,27 @@ pub(crate) struct Description {
     pub(crate) expires_at: Option<u64>,
 }
 
+fn check_admission(profile: &RawValue) -> Result<()> {
+    let policy: Policy = read(profile)?;
+    if let Some(policy) = policy.member_admission {
+        let p: Admission = read(&policy)?;
+        if p.review.is_some() || p.invite_role.as_deref() == Some("") {
+            return Err(Error::Unsupported.into());
+        }
+    }
+    Ok(())
+}
+
+#[cfg(feature = "direct")]
+pub(crate) fn link_name(raw: &RawValue) -> Result<String> {
+    check_admission(raw)?;
+    let (rules, profile, _) = wire::group_profile(raw)?;
+    if rules.shared_vault {
+        return Err(Error::Unsupported.into());
+    }
+    Ok(profile.ok_or(Failure::Invalid)?.display_name().to_owned())
+}
+
 // A retired operator can make the route unavailable, but the original
 // authenticated profile still determines where a refusal may be shown.
 pub(crate) fn invitation_vault(body: &[u8]) -> Result<bool> {
@@ -218,13 +239,7 @@ pub(crate) fn describe(
     if host == local {
         return Err(Error::Denied(Denied::WrongAuthor).into());
     }
-    let policy: Policy = read(&invitation.group_profile)?;
-    if let Some(policy) = policy.member_admission {
-        let p: Admission = read(&policy)?;
-        if p.review.is_some() || p.invite_role.as_deref() == Some("") {
-            return Err(Error::Unsupported.into());
-        }
-    }
+    check_admission(&invitation.group_profile)?;
     let (rules, profile, stamp) = wire::group_profile(&invitation.group_profile)?;
     if rules.shared_vault && invitation.xauxat_expires_at.is_some() {
         return Err(Error::Unsupported.into());

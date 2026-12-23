@@ -37,7 +37,7 @@ pub(super) fn canonical_address(
     public_link(&address.queue, &address.agent_version.to_string(), known)
 }
 
-fn public_link(
+pub(super) fn public_link(
     queue: &invitation::Queue,
     version: &str,
     known: &[KnownRouter<'_>],
