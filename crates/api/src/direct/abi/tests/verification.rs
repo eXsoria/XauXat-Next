@@ -1,4 +1,5 @@
 use super::*;
+mod switching;
 
 fn read_code(h: i64) -> String {
     let mut buffer = [0; 93];
@@ -23,6 +24,7 @@ fn connection_info_identifies_only_approved_servers_and_separates_local_status()
     q.router.fingerprint = [2; 32];
     q.router.onion = "b".repeat(56) + ".onion";
     let mut credentials = Credentials {
+        changes: Default::default(),
         local: [1; 32],
         quota: None,
         recipient,

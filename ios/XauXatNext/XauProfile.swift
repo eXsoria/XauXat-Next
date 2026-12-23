@@ -679,7 +679,18 @@ private extension ProfileStore {
 
     func transferCode() throws -> UUID {
         guard account == "primary", try accounts() == nil else { throw XauBackupIssue.occupied }
+        guard try !transferPending() else { throw XauBackupIssue.interrupted }
+        let disk = try XauBackupDisk()
+        try checkDestination(disk)
+        try disk.space(0)
         return try TransferKeys.enroll()
+    }
+
+    private func checkDestination(_ disk: XauBackupDisk) throws {
+        try disk.checkEmptyDestination()
+        for service in XauBackupPackage.Service.allCases {
+            guard try TransferKeys.metadata(service).isEmpty else { throw XauBackupIssue.occupied }
+        }
     }
 
     func export(_ verified: Session, code: UUID, permit: ProfilePermit) throws -> XauBackupReceipt {
@@ -759,11 +770,7 @@ private extension ProfileStore {
         try verify(profile, owners: package.owners, pin: pin, receiver: target)
         target.throttle = nil
         try XauBackupInventory.validate(package)
-        if !resume {
-            for service in XauBackupPackage.Service.allCases {
-                guard try TransferKeys.metadata(service).isEmpty else { throw XauBackupIssue.occupied }
-            }
-        }
+        if !resume { try checkDestination(disk) }
         let missing = try disk.restore(package.files, resume: resume, write: false, permit: permit)
         try TransferKeys.restore(package.credentials, resume: resume, write: false, permit: permit)
         try disk.space(missing + (resume ? 0 : data.count))

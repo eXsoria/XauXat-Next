@@ -5,7 +5,8 @@ use crate::{
         KnownRouter, Router, SharedPhoto,
         durable::{
             ContactSelection, DeleteSelection, Failure, HistorySelection, JoinRequest, Phase,
-            RetentionChoice, RetentionSelection, Thread, invitation_expired,
+            RetentionChoice, RetentionSelection, RouteCommit, RouteKind, Thread,
+            invitation_expired,
         },
     },
     delivery::{State, files::Scope},
@@ -37,6 +38,7 @@ mod connection;
 mod groups;
 mod journal;
 mod notifications;
+mod switching;
 const INVALID: i64 = -1;
 const CLOSED: i64 = -2;
 const FULL: i64 = -3;
@@ -64,7 +66,7 @@ enum Approval<'a> {
 
 enum Packet {
     Confirmation(Vec<u8>),
-    Message(Vec<u8>),
+    Message(Vec<u8>, Option<RouteKind>),
     Contact(Zeroizing<String>, Secret),
 }
 
@@ -241,6 +243,7 @@ fn canonical(f: &invitation::Full) -> Result<Zeroizing<String>> {
 }
 
 struct Credentials {
+    changes: switching::Changes,
     local: [u8; 32],
     quota: Option<[u8; 24]>,
     recipient: Secret,
@@ -258,21 +261,9 @@ fn take<const N: usize>(data: &mut &[u8]) -> Result<[u8; N]> {
         .map_err(|_| INVALID)
 }
 impl Credentials {
-    /// Derive DEL exclusively from the authenticated local recipient.
-    fn deletion(t: &mut Thread) -> Result<Secret> {
-        let creds = Self::load(t)?;
-        let deletion = Recipient::restore(&creds.recipient)
-            .and_then(Recipient::into_deletion)
-            .map_err(|_| INVALID)?;
-        if deletion.fingerprint() != creds.local {
-            return Err(INVALID);
-        }
-        deletion.export().map_err(|_| INVALID)
-    }
-
     fn encode(&self) -> Result<Secret> {
         let mut v = Zeroizing::new(Vec::with_capacity(2048));
-        v.extend(b"XQC2");
+        self.changes.write_header(&mut v)?;
         v.push(self.quota.is_some() as u8);
         if let Some(id) = self.quota {
             v.extend(id);
@@ -289,15 +280,19 @@ impl Credentials {
     }
     fn load(t: &mut Thread) -> Result<Self> {
         let bytes = t.credentials().map_err(store)?;
-        let (mut d, quota) = if let Some(mut d) = bytes.strip_prefix(b"XQC2") {
-            let last = match take(&mut d)? {
+        Self::decode(&bytes)
+    }
+
+    fn decode(bytes: &[u8]) -> Result<Self> {
+        let (changes, mut d) = switching::Changes::read_header(bytes)?;
+        let quota = if !bytes.starts_with(b"XQC1") {
+            match take(&mut d)? {
                 [0] => None,
                 [1] => Some(take(&mut d)?),
                 _ => return Err(INVALID),
-            };
-            (d, last)
+            }
         } else {
-            (bytes.strip_prefix(b"XQC1").ok_or(INVALID)?, None)
+            None
         };
         let local = take(&mut d)?;
         let n = u16::from_be_bytes(take(&mut d)?) as usize;
@@ -318,6 +313,7 @@ impl Credentials {
             })
         };
         Ok(Self {
+            changes,
             quota,
             local,
             recipient,
@@ -329,6 +325,9 @@ impl Credentials {
 struct Subscription {
     cancelled: bool,
     cached: Option<Inbox>,
+    replacement: Option<Inbox>,
+    prefer_old: bool,
+    testing: bool,
     address: Option<address::Subscription>,
 }
 
@@ -387,6 +386,7 @@ impl<T: Eq> Confirmation<T> {
 // invalidates all of them, including when a write has an uncertain outcome.
 #[derive(Default)]
 struct HistoryTokens {
+    switch: Option<Confirmation<switching::Selection>>,
     groups: std::collections::BTreeMap<[u8; 16], groups::GroupTokens>,
     invitations: Vec<Confirmation<[u8; 32]>>,
     vault_invitations: Vec<Confirmation<[u8; 32]>>,
@@ -657,6 +657,7 @@ impl Client {
             .invitation(&local.r.onion, local.r.port)
             .map_err(|_| INVALID)?;
         let cred = Credentials {
+            changes: Default::default(),
             quota: None,
             local: local.r.fingerprint,
             recipient: recipient.export().map_err(|_| INVALID)?,
@@ -722,6 +723,7 @@ impl Client {
 
     fn transmit(&self, confirm: Option<Approval<'_>>) -> Result<i64> {
         let _send = self.send.lock().map_err(|_| REOPEN)?;
+        let mut resume = None;
         let stage = self.with_selection(|t, tokens| {
             let (phase, _, _, _, expires_at) = t.snapshot_profile().map_err(store)?;
             if matches!(phase, Phase::Cancelled { .. } | Phase::Blocked { .. }) {
@@ -777,12 +779,18 @@ impl Client {
             if !matches!(phase, Phase::Active { .. }) {
                 return Ok(None);
             }
-            Ok(t.next_packet()
-                .map_err(store)?
-                .map(|p| (cred, Some(Packet::Message(p)), None)))
+            let Some(p) = t.next_packet().map_err(store)? else {
+                resume = Some(cred.changes);
+                return Ok(None);
+            };
+            let kind = t.queued_route(&p).map_err(store)?;
+            if matches!(kind, Some(RouteKind::Test)) {
+                cred.promote_sender()?;
+            }
+            Ok(Some((cred, Some(Packet::Message(p, kind)), None)))
         })?;
         let Some((mut cred, packet, expires_at)) = stage else {
-            return Ok(0);
+            return resume.map_or(Ok(0), |changes| self.resume_change(changes));
         };
         if let Some(Packet::Contact(link, p)) = &packet {
             self.check_send_deadline(expires_at)?;
@@ -845,18 +853,22 @@ impl Client {
             })?;
             return Ok(0);
         }
-        let (p, confirmation) = match packet {
-            Some(Packet::Confirmation(p)) => (p, true),
-            Some(Packet::Message(p)) => (p, false),
+        let (p, confirmation, kind) = match packet {
+            Some(Packet::Confirmation(p)) => (p, true, None),
+            Some(Packet::Message(p, kind)) => (p, false, kind),
             _ => return Err(INVALID),
         };
         if confirmation {
             route.confirmation(&dest.keys, &p)
         } else {
-            route.message(&dest.keys, &p, true)
+            route.message(&dest.keys, &p, kind.is_none())
         }
         .map_err(network)?;
         self.db(|t| {
+            if kind == Some(RouteKind::Test) {
+                self.accepted_test(t, &p)?;
+                return Ok(1);
+            }
             let res = if confirmation {
                 t.confirmation_accepted(&p)
             } else {
@@ -940,7 +952,7 @@ impl Client {
                     Phase::Active { .. } => Some(Credentials::deletion(t)?),
                     Phase::Blocked { pending, .. } => {
                         if pending {
-                            Deletion::restore(&t.credentials().map_err(store)?)
+                            Credentials::deletions(&t.credentials().map_err(store)?)
                                 .map_err(|_| INVALID)?;
                         }
                         None
@@ -958,6 +970,7 @@ impl Client {
             slot.cancelled = true;
             self.subscribed.store(false, Ordering::Release);
             slot.cached = None;
+            slot.replacement = None;
         }
         result.map_err(store)
     }
@@ -981,46 +994,22 @@ impl Client {
             _ => Err(REJECTED),
         })?;
         let Some(token) = token else { return Ok(()) };
-        let deletion = Deletion::restore(&token).map_err(|_| INVALID)?;
-        let local = self.operator(deletion.fingerprint())?;
-        self.worker()
-            .delete_queue(&local.r, deletion)
-            .map_err(network)?;
-        // If this last write fails, the server may already have deleted
-        // the queue. Do not equate a future AUTH with an acknowledged DEL.
-        self.db(|t| t.finish_revocation(&token).map_err(store))
+        self.revoke_routes(token)
     }
 
     fn poll(&self) -> Result<()> {
         let _poll = self.polling.try_lock().map_err(|_| FULL)?;
-        let cached = {
-            let mut slot = self.inbox.lock().map_err(|_| REOPEN)?;
-            if slot.cancelled {
-                return Err(REJECTED);
-            }
-            slot.cached.take()
-        };
-        let mut inbox = if let Some(i) = cached.filter(|i| !i.route_revoked()) {
-            i
-        } else {
-            self.subscribed.store(false, Ordering::Release);
-            let data = self.db(|t| {
-                let (phase, _, _, _, expires_at) = t.snapshot_profile().map_err(store)?;
-                if invitation_expired(expires_at)
-                    || matches!(phase, Phase::Cancelled { .. } | Phase::Blocked { .. })
-                {
-                    return Err(REJECTED);
-                }
-                Credentials::load(t)
-            })?;
-            let r = Recipient::restore(&data.recipient).map_err(|_| INVALID)?;
-            self.worker()
-                .subscribe(&self.operator(data.local)?.r, r)
-                .map_err(network)?
-        };
+        let (mut inbox, alternate, switching) = self.poll_inbox()?;
         let mut failure = None;
-        let result = inbox.receive(|queue, msg| {
+        let mut promoted = false;
+        let timeout = if switching {
+            std::time::Duration::from_millis(300)
+        } else {
+            std::time::Duration::from_secs(30)
+        };
+        let result = inbox.receive_for(timeout, |queue, msg| {
             let saved = self.db(|t| match msg.body {
+                Body::Confirmation(_) if alternate => Err(REJECTED),
                 Body::Confirmation(packet) => {
                     let mut creds = Credentials::load(t)?;
                     creds.recipient = queue.export().map_err(|_| INVALID)?;
@@ -1029,17 +1018,17 @@ impl Client {
                     Ok(())
                 }
                 Body::Message(packet) => {
-                    t.receive_routed(
+                    promoted |= self.receive_agent(
+                        t,
+                        queue,
                         &packet,
                         u64::try_from(msg.seconds).unwrap_or_default(),
-                        Some(&self.known()),
-                    )
-                    .map_err(store)?;
-                    self.cache_dirty.store(true, Ordering::Release);
+                    )?;
                     Ok(())
                 }
                 // This notification belongs to the broker, not the agent
                 // chain. Persist its ID before ACK, including after restart.
+                Body::Quota if alternate && !promoted => Err(REJECTED),
                 Body::Quota => {
                     let mut creds = Credentials::load(t)?;
                     if creds.quota != Some(msg.id) {
@@ -1052,7 +1041,7 @@ impl Client {
             failure = saved.err();
             failure.is_none()
         });
-        {
+        if !alternate || promoted {
             // Serialize publication with route replacement. A late reply on
             // an old socket cannot mark a new Tor listener subscribed.
             let _gate = self.gate.lock().map_err(|_| OFFLINE)?;
@@ -1065,11 +1054,21 @@ impl Client {
         if slot.cancelled {
             return Err(REJECTED);
         }
+        if promoted {
+            slot.cached = None;
+            slot.replacement = None;
+            slot.testing = false;
+            slot.prefer_old = false;
+        }
         if let Some(err) = failure {
             return Err(err);
         }
         result.map_err(network)?;
-        slot.cached = Some(inbox);
+        if alternate && !promoted {
+            slot.replacement = Some(inbox)
+        } else {
+            slot.cached = Some(inbox)
+        }
         Ok(())
     }
     fn snapshot(&self) -> Result<Vec<u8>> {

@@ -49,16 +49,20 @@ struct XauVoiceSettings: View {
                         }
                         .accessibilityIdentifier("voice.note.preset")
                         Menu {
-                            Button("Desligado") { background = "off" }
-                            Button("Chuva") { unavailable = true }
-                            Button("Exterior") { unavailable = true }
+                            ForEach(XauVoiceAmbience.allCases, id: \.rawValue) { option in
+                                Button { background = option.rawValue } label: {
+                                    if background == option.rawValue { Label(option.title, systemImage: "checkmark") }
+                                    else { Text(verbatim: option.title) }
+                                }
+                            }
                         } label: {
-                            row("Som de fundo", background == "off" ? "Desligado" : "Indisponível")
+                            row("Som de fundo", XauVoiceAmbience(rawValue: background)?.title ?? "Indisponível")
                         }
+                        .accessibilityIdentifier("voice.note.ambience")
                     }
                 } footer: {
                     if effect == .unavailable {
-                        Text("Escolhe um filtro disponível e desliga o som de fundo para continuar.")
+                        Text("Escolhe um filtro e um som de fundo disponíveis para continuar.")
                     }
                 }
                 .disabled(sample.gesture.active)

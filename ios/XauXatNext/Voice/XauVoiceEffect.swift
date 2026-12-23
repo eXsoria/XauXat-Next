@@ -2,8 +2,31 @@
 // AudioRecPlay.swift (Evgeny, Copyright © 2022 SimpleX Chat). See ios/NOTICE.md.
 import Foundation
 
-enum XauVoiceEffect: String, Sendable {
-    case natural, veil, alloy, hollow, wisp, unavailable
+struct XauVoiceEffect: Equatable, Sendable {
+    private enum Preset: String, Sendable {
+        case natural, veil, alloy, hollow, wisp, unavailable
+    }
+
+    private let preset: Preset
+    let ambience: XauVoiceAmbience
+
+    private init(_ preset: Preset, ambience: XauVoiceAmbience = .off) {
+        self.preset = preset
+        self.ambience = ambience
+    }
+
+    init?(rawValue: String) {
+        guard let preset = Preset(rawValue: rawValue) else { return nil }
+        self.init(preset)
+    }
+
+    var rawValue: String { preset.rawValue }
+    static let natural = Self(.natural)
+    static let veil = Self(.veil)
+    static let alloy = Self(.alloy)
+    static let hollow = Self(.hollow)
+    static let wisp = Self(.wisp)
+    static let unavailable = Self(.unavailable)
 
     static let enabledKey = "xauxatVoiceNoteMaskEnabled"
     static let presetKey = "xauxat.voiceMask.defaultPreset"
@@ -17,13 +40,13 @@ enum XauVoiceEffect: String, Sendable {
     /// In particular a setting inherited from the 370 may require a missing model.
     static func selection(enabled: Bool, preset: String, background: String, plus: Bool) -> Self {
         guard enabled else { return .natural }
-        guard background == "off", let effect = Self(rawValue: preset),
+        guard let ambience = XauVoiceAmbience(rawValue: background), let effect = Self(rawValue: preset),
               filters(plus: plus).contains(effect) else { return .unavailable }
-        return effect
+        return Self(effect.preset, ambience: ambience)
     }
 
     var name: String {
-        switch self {
+        switch preset {
         case .natural: return "Original"
         case .veil: return "Veil"
         case .alloy: return "Alloy"
@@ -34,7 +57,7 @@ enum XauVoiceEffect: String, Sendable {
     }
 
     var pitch: Float? {
-        switch self {
+        switch preset {
         case .veil: return -420
         case .alloy: return 320
         case .hollow: return -700
