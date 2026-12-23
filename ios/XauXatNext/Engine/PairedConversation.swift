@@ -572,6 +572,93 @@ final class PairedConversation: NSObject, ObservableObject {
         catch { if self.engine === engine { fail(.uncertain) } }
     }
 
+    func codeFileOwner(for route: UUID, in session: ConversationBookmark) -> UUID? {
+        guard let account, account == profileSource?.slotID, bookmark === session,
+              messages(for: route)?.phase == .active else { return nil }
+        return account
+    }
+
+    func codeFileInfo(_ id: XauHistory.Message.RowID, for route: UUID,
+                      in session: ConversationBookmark) -> ConversationCodeFile? {
+        guard codeFileOwner(for: route, in: session) != nil,
+              let row = messages(for: route)?.rows.first(where: { $0.rowID == id }) else { return nil }
+        return ConversationCodeFile(row)
+    }
+
+    func uploadCodeFile(_ envelope: XauCodeEnvelope, for route: UUID, in session: ConversationBookmark,
+                        owner: UUID, permit: ProfilePermit) async throws {
+        try permit.check()
+        guard !Task.isCancelled, envelope.kind != .text, let engine, canAttach, replySession == nil,
+              codeFileOwner(for: route, in: session) == owner else { throw PairedFailure.closed }
+        guard connected else { throw PairedFailure.network }
+        busy = true
+        notice = nil
+        defer { if self.engine === engine { busy = false } }
+        do {
+            try await transfers.run(engine: engine, lane: files, upload: true) { id in
+                try engine.uploadCodeFile(envelope, transfer: id, permit: permit)
+            }
+        } catch {
+            if self.engine === engine, (error as? PairedFailure) == .uncertain { fail(.uncertain) }
+            throw error
+        }
+        guard self.engine === engine, foreground else { return }
+        requestFlush = true
+        do { try await refresh(engine) }
+        catch { if self.engine === engine { fail(.uncertain) } }
+    }
+
+    func readCodeFile(_ source: ConversationCodeFile, for route: UUID, in session: ConversationBookmark,
+                      owner: UUID, permit: ProfilePermit) async throws -> XauCodeEnvelope {
+        try permit.check()
+        guard !Task.isCancelled, !busy, erasing == nil, let engine, source.available,
+              codeFileOwner(for: route, in: session) == owner,
+              let file = codeFileInfo(source.id, for: route, in: session), source.matches(file) else {
+            throw PairedFailure.closed
+        }
+        busy = true
+        defer { if self.engine === engine { busy = false } }
+        let value = try await transfers.run(engine: engine, lane: files, upload: false) { id in
+            try engine.codeFile(file, transfer: id, permit: permit)
+        }
+        if self.engine === engine, foreground { try await refresh(engine) }
+        try permit.check()
+        guard !Task.isCancelled, self.engine === engine, codeFileOwner(for: route, in: session) == owner,
+              let latest = codeFileInfo(source.id, for: route, in: session), source.matches(latest),
+              !source.viewOnce || latest.file.prepared == true else { throw PairedFailure.closed }
+        return value
+    }
+
+    // Called after the local code check, before the first image is rendered.
+    // A lost confirmation must never reveal an image a second time.
+    func consumeCodeFile(_ source: ConversationCodeFile, for route: UUID, in session: ConversationBookmark,
+                         owner: UUID, permit: ProfilePermit) async throws {
+        try permit.check()
+        guard !Task.isCancelled, !busy, erasing == nil, let engine, source.viewOnce,
+              codeFileOwner(for: route, in: session) == owner,
+              let file = codeFileInfo(source.id, for: route, in: session), source.matches(file) else {
+            throw PairedFailure.closed
+        }
+        let request = try file.consume()
+        busy = true
+        defer { if self.engine === engine { busy = false } }
+        do {
+            try await files.run {
+                try permit.check()
+                guard try engine.perform(request) == 0 else { throw PairedFailure.uncertain }
+            }
+        } catch {
+            if self.engine === engine, foreground { _ = try? await refresh(engine) }
+            throw error
+        }
+        if self.engine === engine, foreground { try await refresh(engine) }
+        try permit.check()
+        guard !Task.isCancelled, self.engine === engine, codeFileOwner(for: route, in: session) == owner,
+              let latest = codeFileInfo(source.id, for: route, in: session), source.consumed(latest) else {
+            throw PairedFailure.closed
+        }
+    }
+
     func fileInfo(_ id: XauHistory.Message.RowID, for route: UUID,
                   in session: ConversationBookmark) -> ConversationAttachment? {
         guard bookmark === session, let view = messages(for: route),
