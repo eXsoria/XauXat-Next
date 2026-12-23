@@ -11,6 +11,11 @@ crate-type = ["rlib", "staticlib", "cdylib"]
 [features]
 direct = ["xauxat-transport/smp-tls"]
 
+[[example]]
+name = "group_onion"
+required-features = ["direct"]
+test = true
+
 [dependencies]
 x448 = { version = "=0.14.0-pre.12", default-features = false, features = ["static_secrets"] }
 sntrup = "=0.4.0"
