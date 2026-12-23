@@ -108,7 +108,7 @@ impl State {
             "params":{"groupInvitation":{
                 "fromMember":{"memberId":encoded(host)?,"memberRole":wire::role_name(host_role)?},
                 "invitedMember":{"memberId":encoded(guest)?,"memberRole":wire::role_name(role)?},
-                "connRequest":link.as_str(),"groupProfile":profile,"groupSize":1
+                "connRequest":link.as_str(),"groupProfile":profile,"groupSize":group.members().len()-1
             }}
         });
         let bytes = Zeroizing::new(serde_json::to_vec(&event).map_err(|_| Failure::Invalid)?);
@@ -187,10 +187,7 @@ impl Thread {
                 return Err(Failure::ProfileDisabled);
             }
             let guest = MemberId(fresh_id().map_err(Error::from)?.0);
-            s.session
-                .roster
-                .invite_first(guest, role)
-                .map_err(Error::Denied)?;
+            s.reserve_guest(guest, role, direct.conversation)?;
             let binding = Binding {
                 contact: direct.conversation,
                 message: fresh_id().map_err(Error::from)?,

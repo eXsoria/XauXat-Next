@@ -12,6 +12,24 @@ fn announce(group: &mut Group, source: Source, id: MemberId, role: Role) {
 }
 
 #[test]
+fn a_second_invitation_cannot_activate_a_guest_or_reinstate_a_former_member() {
+    let rules = Rules::default();
+    let mut group = Group::create(OWNER, rules);
+    group.invite_first(A, Role::Member).unwrap();
+    assert!(group.invite_next(B, Role::Member).is_err());
+    group.connected_peer(A).unwrap();
+    assert!(group.invite_next(A, Role::Member).is_err());
+    group.invite_next(B, Role::Member).unwrap();
+    let mut group = Group::restore(OWNER, group.members().clone(), rules, false).unwrap();
+    assert!(group.post(Source::Peer(A)) == Ok(A));
+    assert!(group.post(Source::Peer(B)).is_err());
+    group.apply(Source::Peer(A), Change::Leave).unwrap();
+    group.connected_peer(B).unwrap();
+    assert!(group.post(Source::Peer(B)) == Ok(B));
+    assert!(group.member(A).is_some_and(|m| m.status == Status::Left));
+}
+
+#[test]
 fn a_pending_identity_cannot_post_forward_or_manage_a_group_before_confirmation() {
     let rules = Rules::default();
     let mut group = Group::create(OWNER, rules);

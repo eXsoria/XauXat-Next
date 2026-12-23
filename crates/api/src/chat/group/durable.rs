@@ -3,6 +3,7 @@
 pub mod admission;
 mod changes;
 mod format;
+mod introductions;
 mod outbox;
 mod peers;
 mod storage;
@@ -233,6 +234,7 @@ struct State {
     rows: Vec<Record>,
     outbox: Outbox,
     publication: Option<Publication>,
+    introductions: introductions::Introductions,
     peers: Peers,
     terminal: BTreeSet<[u8; 32]>,
     deferred: Vec<Deferred>,
@@ -246,6 +248,7 @@ impl State {
             rows: Vec::new(),
             outbox: Outbox::default(),
             publication: None,
+            introductions: introductions::Introductions::default(),
             peers: Peers::default(),
             terminal: BTreeSet::new(),
             deferred: Vec::new(),
@@ -344,6 +347,9 @@ impl State {
             _ => None,
         };
         self.outbox.reconcile(&self.session.roster, changed);
+        if matches!(received, Received::MemberProfile(_)) {
+            self.introduce_if_ready()?;
+        }
         Ok(history_effect.map_or(Committed::Accepted(received), Committed::History))
     }
 }

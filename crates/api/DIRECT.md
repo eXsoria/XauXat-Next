@@ -91,7 +91,7 @@ Cada cópia recebe um identificador novo. O evento `x.msg.new` inclui apenas o c
 
 ## Convites de grupo no motor Rust
 
-O cliente usa o diretório de operadores do perfil na receção de `x.grp.inv`. Um [convite de grupo](GROUPS.md#primeiro-convite-de-grupo-pela-conversa-direta) pode ter recibo na fila da conversa direta antes de haver uma decisão sobre a adesão. O estado dessa decisão permanece no ficheiro cifrado do contacto até à recusa, limpeza ou criação da sessão de grupo. A ABI móvel ainda não expõe os pedidos nem as ações de adesão. O campo `link` da captura continua reservado ao emparelhamento direto.
+O cliente usa o diretório de operadores do perfil na receção de `x.grp.inv`. Um [convite de grupo](GROUPS.md#primeiro-convite-de-grupo-pela-conversa-direta) pode ter recibo na fila da conversa direta antes de haver uma decisão sobre a adesão. O estado dessa decisão permanece no ficheiro cifrado do contacto até à recusa, limpeza ou criação da sessão de grupo. A [ABI de grupos](GROUPS.md#catálogo-de-grupos-na-abi-v3) expõe a decisão no contacto e a adesão no catálogo da conta. O campo `link` da captura continua reservado ao emparelhamento direto.
 
 ## Mensagem marcada
 

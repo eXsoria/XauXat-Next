@@ -104,6 +104,8 @@ pub(super) enum Kind {
     },
     /// A named member update preceding this particular post.
     Profile(MessageId),
+    /// Ordered, one-recipient admission or introduction event.
+    Introduction(Option<MemberId>),
     Edit(MessageId),
     Delete(MessageId),
     Role {
@@ -115,6 +117,20 @@ pub(super) enum Kind {
 
 impl Kind {
     pub(super) fn valid_grant(&self, group: &Group) -> bool {
+        if let Self::Introduction(Some(about)) = self {
+            let local = group.local_id();
+            let host = group
+                .member(local)
+                .and_then(|m| m.invited_by)
+                .unwrap_or(local);
+            return current(group, *about)
+                && group.member(*about).and_then(|m| m.invited_by) == Some(host)
+                && group.member(host).is_some_and(|m| {
+                    m.status == Status::Connected
+                        && m.role >= Role::Admin
+                        && (host != local || m.role == Role::Owner)
+                });
+        }
         let Self::Role {
             target,
             previous,
@@ -139,8 +155,10 @@ impl Kind {
                     .check_delete(group.local_id(), group.local_id())
                     .map_err(Error::Denied)?;
             }
-            Self::Role { .. } if !self.valid_grant(group) => return Err(Failure::Stale),
-            Self::Role { .. } => {}
+            Self::Role { .. } | Self::Introduction(_) if !self.valid_grant(group) => {
+                return Err(Failure::Stale);
+            }
+            Self::Role { .. } | Self::Introduction(_) => {}
         }
         Ok(())
     }
@@ -195,7 +213,7 @@ impl Outbox {
         self.projected_size(1, slots, body.len()).map(|_| ())
     }
 
-    fn append(
+    pub(super) fn append(
         &mut self,
         peers: BTreeMap<MemberId, Slot>,
         kind: Kind,
@@ -254,8 +272,7 @@ impl Outbox {
             if event.body.is_empty() {
                 continue;
             }
-            let superseded =
-                matches!(event.kind, Kind::Role {target,..} if changed == Some(target));
+            let superseded = matches!(event.kind, Kind::Role {target,..} | Kind::Introduction(Some(target)) if changed == Some(target));
             let stale = superseded || !event.kind.valid_grant(group);
             for (to, slot) in &mut event.peers {
                 if stale || !current(group, *to) {
@@ -408,10 +425,7 @@ impl Thread {
 
     // Inspect the checkpoint once per snapshot, never once per row.
     #[cfg(feature = "direct")]
-    pub(crate) fn post_deliveries(
-        &mut self,
-        peer: MemberId,
-    ) -> Result<BTreeMap<[u8; 16], Delivery>> {
+    pub(crate) fn post_deliveries(&mut self) -> Result<BTreeMap<[u8; 16], Delivery>> {
         self.read(|s, _| {
             Ok(s.outbox
                 .0
@@ -420,7 +434,16 @@ impl Thread {
                     if !matches!(e.kind, Kind::Post { .. }) {
                         return None;
                     }
-                    Some((e.id.0, e.peers.get(&peer)?.status()))
+                    // Report accepted only when every original recipient accepted.
+                    // A later admission never changes an old post's audience.
+                    let state = e.peers.values().map(Slot::status).max_by_key(|s| match s {
+                        Delivery::Accepted => 0,
+                        Delivery::Queued => 1,
+                        Delivery::InFlight => 2,
+                        Delivery::Cancelled => 3,
+                        Delivery::Uncertain => 4,
+                    })?;
+                    Some((e.id.0, state))
                 })
                 .collect())
         })

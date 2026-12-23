@@ -1,13 +1,44 @@
-//! First managed pair in an ordinary group. The UI never picks a member
+//! Managed peers in an ordinary group. The UI never picks a member
 //! address or an SMP destination. It can only address a local catalogue ID.
 use super::*;
 use durable::{
     Delivery, MemberProfileUpdate,
     network::{MemberInbox, NetworkFailure, Relay},
 };
-use std::{collections::BTreeMap, time::UNIX_EPOCH};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    time::UNIX_EPOCH,
+};
 
-pub(in crate::direct) type Inboxes = BTreeMap<Id, Option<(MemberId, MemberInbox)>>;
+#[derive(Default)]
+pub(in crate::direct) struct Inboxes {
+    cache: BTreeMap<(Id, MemberId), MemberInbox>,
+    running: BTreeSet<Id>,
+    last_read: BTreeMap<Id, MemberId>,
+    last_write: BTreeMap<Id, MemberId>,
+}
+
+fn rotate(group: &mut Group, previous: Option<&MemberId>) -> Result<Vec<MemberId>> {
+    let rows = group.managed_peers().map_err(failure)?;
+    let mut peers: Vec<_> = rows
+        .iter()
+        .filter_map(|(id, phase)| {
+            (!matches!(
+                phase,
+                MemberPhase::Rejected | MemberPhase::RequiresRecovery | MemberPhase::Closed
+            ))
+            .then_some(*id)
+        })
+        .collect();
+    if peers.is_empty() && !rows.is_empty() {
+        return Err(REJECTED);
+    }
+    if let Some(last) = previous {
+        let start = peers.partition_point(|id| id <= last);
+        peers.rotate_left(start);
+    }
+    Ok(peers)
+}
 
 fn transport(e: NetworkFailure) -> i64 {
     match e {
@@ -30,10 +61,7 @@ pub(super) fn snapshot(group: &mut Group, id: &str) -> Result<Secret> {
     let mut value = summary(group, id)?;
     let profiles = group.profiles().map_err(failure)?;
     let local = group.roster().map_err(failure)?.local_id();
-    let deliveries = match group.managed_peer().map_err(failure)? {
-        Some((peer, _)) => group.post_deliveries(peer).map_err(failure)?,
-        None => BTreeMap::new(),
-    };
+    let deliveries = group.post_deliveries().map_err(failure)?;
     let mut rows = Vec::new();
     for row in group.history().map_err(failure)? {
         let outgoing = local == row.author;
@@ -67,12 +95,7 @@ pub(super) fn snapshot(group: &mut Group, id: &str) -> Result<Secret> {
 pub(super) fn post(group: &mut Group, text: &str, name: &str, image: Option<&str>) -> Result<()> {
     // Additional members require their own authenticated introductions.
     // Avoid claiming delivery to an announced but unreachable recipient.
-    if group.roster().map_err(failure)?.members().len() != 2
-        || !matches!(
-            group.managed_peer().map_err(failure)?,
-            Some((_, MemberPhase::Connected))
-        )
-    {
+    if !group.can_publish().map_err(failure)? {
         return Err(REJECTED);
     }
     let ms = u64::try_from(UNIX_EPOCH.elapsed().map_err(|_| STORAGE)?.as_millis())
@@ -89,10 +112,23 @@ pub(super) fn post(group: &mut Group, text: &str, name: &str, image: Option<&str
 }
 
 impl Client {
-    pub(super) fn group_flush(&self, group: &mut Group) -> Result<i64> {
-        let Some((peer, _)) = group.managed_peer().map_err(failure)? else {
-            return Ok(0);
-        };
+    pub(super) fn group_flush(
+        &self,
+        id: Id,
+        group: &mut Group,
+        queue: impl FnOnce() -> Result<LocalQueue>,
+    ) -> Result<i64> {
+        if group.needs_queue().map_err(failure)? {
+            group.provision(queue()?, &self.known()).map_err(failure)?;
+        }
+        let previous = self
+            .group_inboxes
+            .lock()
+            .map_err(|_| REOPEN)?
+            .last_write
+            .get(&id)
+            .copied();
+        let peers = rotate(group, previous.as_ref())?;
         let relays = self
             .ops
             .iter()
@@ -101,10 +137,20 @@ impl Client {
                 password: o.auth(),
             })
             .collect::<Vec<_>>();
-        group
-            .transmit_member(peer, &self.worker(), &self.known(), &relays)
-            .map(i64::from)
-            .map_err(transport)
+        for peer in peers {
+            self.group_inboxes
+                .lock()
+                .map_err(|_| REOPEN)?
+                .last_write
+                .insert(id, peer);
+            if group
+                .transmit_member(peer, &self.worker(), &self.known(), &relays)
+                .map_err(transport)?
+            {
+                return Ok(1);
+            }
+        }
+        Ok(0)
     }
 
     fn with_group<T>(&self, id: Id, use_group: impl FnOnce(&mut Group) -> Result<T>) -> Result<T> {
@@ -117,44 +163,35 @@ impl Client {
     pub(super) fn group_poll(&self, id: Id) -> Result<()> {
         let known = self.known();
         let subscription = self.with_group(id, |group| {
-            let Some((peer, phase)) = group.managed_peer().map_err(failure)? else {
-                return Ok(None);
-            };
-            if matches!(
-                phase,
-                MemberPhase::Rejected | MemberPhase::RequiresRecovery | MemberPhase::Closed
-            ) {
-                return Err(REJECTED);
-            }
-            Ok(Some((
-                peer,
-                group.subscription(peer, &known).map_err(failure)?,
-            )))
-        })?;
-        let Some((peer, subscription)) = subscription else {
-            return Ok(());
-        };
-        let cached = {
             let mut slots = self.group_inboxes.lock().map_err(|_| REOPEN)?;
-            // A present, empty slot means another poll already owns the
-            // subscription. Other groups can wait for messages concurrently.
-            if matches!(slots.get(&id), Some(None)) {
+            if slots.running.contains(&id) {
                 return Err(FULL);
             }
-            slots
-                .insert(id, None)
-                .flatten()
-                .filter(|(who, i)| *who == peer && !i.route_revoked())
+            let peers = rotate(group, slots.last_read.get(&id))?;
+            let Some(&peer) = peers.first() else {
+                return Ok(None);
+            };
+            slots.last_read.insert(id, peer);
+            let subscription = group.subscription(peer, &known).map_err(failure)?;
+            slots.running.insert(id);
+            slots.cache.retain(|(group, who), inbox| {
+                (*group != id || peers.contains(who)) && !inbox.route_revoked()
+            });
+            let cached = slots.cache.remove(&(id, peer));
+            Ok(Some((peer, subscription, peers.len() > 1, cached)))
+        })?;
+        let Some((peer, subscription, multiplex, cached)) = subscription else {
+            return Ok(());
         };
         let outcome = (|| {
             let mut inbox = match cached {
-                Some((_, i)) => i,
+                Some(i) => i,
                 None => subscription.connect(&self.worker()).map_err(transport)?,
             };
             // Do not hold the catalogue, group writer or app mutex across
             // the idle read. Only an authenticated durable result permits ACK.
             let mut failed = None;
-            let block = inbox.receive_with(&known, |packet| {
+            let block = inbox.receive_with(&known, multiplex, |packet| {
                 self.with_group(id, |thread| packet.commit(thread).map_err(failure))
                     .map_err(|e| {
                         failed = Some(e);
@@ -169,9 +206,9 @@ impl Client {
             Ok(inbox)
         })();
         let mut slots = self.group_inboxes.lock().map_err(|_| REOPEN)?;
-        slots.remove(&id);
+        slots.running.remove(&id);
         let inbox = outcome?;
-        slots.insert(id, Some((peer, inbox)));
+        slots.cache.insert((id, peer), inbox);
         Ok(())
     }
 }

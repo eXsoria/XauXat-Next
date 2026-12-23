@@ -378,7 +378,7 @@ impl Link {
         }
     }
 
-    fn phase(&self) -> MemberPhase {
+    pub(super) fn phase(&self) -> MemberPhase {
         match self.stage {
             Stage::Offering { .. } => MemberPhase::Offering,
             Stage::Joining { .. } => MemberPhase::Joining,

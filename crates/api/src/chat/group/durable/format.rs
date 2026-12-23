@@ -1,5 +1,6 @@
 //! Versioned local format, decoded only after file authentication.
 mod directory;
+mod mesh;
 mod outgoing;
 mod publication;
 mod sessions;
@@ -17,6 +18,7 @@ const MAGIC: &[u8] = b"XGR5";
 const ROUTED: &[u8] = b"XGR6";
 const PROFILED: &[u8] = b"XGR7";
 const PUBLISHING: &[u8] = b"XGR8";
+const INTRODUCING: &[u8] = b"XGR9";
 pub(super) const PROFILE_BYTES: usize = directory::LIMIT + publication::LIMIT + 1;
 const NO_DIRECT: u8 = 255;
 const ROLE_BYTES: usize = 512;
@@ -293,8 +295,9 @@ impl State {
         ));
         let routed = self.peers.links.values().any(|link| link.route.is_some());
         let profiled = !self.session.profiles.is_empty();
+        let introducing = self.has_introductions();
         if self.publication.is_some() {
-            out.extend(PUBLISHING);
+            out.extend(if introducing { INTRODUCING } else { PUBLISHING });
             out.push(u8::from(routed));
             out.push(u8::from(profiled));
         } else if profiled {
@@ -370,6 +373,9 @@ impl State {
         }
         self.outbox.put(&mut out)?;
         self.peers.put(&mut out, routed)?;
+        if introducing {
+            self.introductions.put(&mut out)?;
+        }
         let flags = if self.publication.is_some() {
             2
         } else {
@@ -391,9 +397,11 @@ impl State {
         if bytes.len() > STATE_BYTES - 4 {
             return Err(Failure::Invalid);
         }
-        let publishing = bytes.starts_with(PUBLISHING);
+        let introducing = bytes.starts_with(INTRODUCING);
+        let publishing = introducing || bytes.starts_with(PUBLISHING);
         let (legacy, mut data) = if let Some(d) = bytes
             .strip_prefix(PUBLISHING)
+            .or_else(|| bytes.strip_prefix(INTRODUCING))
             .or_else(|| bytes.strip_prefix(PROFILED))
         {
             (false, Reader(d))
@@ -556,6 +564,12 @@ impl State {
         if publishing || profiled || routed || bytes.starts_with(MAGIC) {
             state.peers = data.peers(roster, &state.outbox, routed)?;
         }
+        if introducing {
+            state.introductions = data.introductions(roster)?;
+        }
+        if state.has_introductions() != introducing {
+            return Err(Failure::Invalid);
+        }
         let flags = if publishing { 2 } else { usize::from(profiled) };
         if bytes.len() - data.0.len() + 4 > CORE_BYTES + flags {
             return Err(Failure::Invalid);
@@ -573,8 +587,19 @@ impl State {
             .members()
             .values()
             .any(|m| m.status == Status::Invited)
+            && !(introducing
+                && roster.members().len() == 3
+                && state.introductions.guests.len() == 2
+                && state.peers.links.len() == 2
+                && matches!(state.introductions.plan, introductions::Plan::Idle)
+                && state
+                    .peers
+                    .links
+                    .contains_key(&state.introductions.guests[1].0)
+                && roster.pending_invitation(state.introductions.guests[1].0))
             && (!publishing
                 || !routed
+                || roster.members().len() != 2
                 || state.peers.links.len() != 1
                 || !state.rows.is_empty()
                 || !state.outbox.0.is_empty()

@@ -93,6 +93,7 @@ impl Link {
                 };
                 s.session.connected_peer(peer)?;
                 verified.apply(s, peer, self.route.is_some());
+                s.share_join_name(peer)?;
                 self.stage = Stage::Active {
                     session,
                     sent,
@@ -123,6 +124,12 @@ impl Link {
                 }
                 *received = reference;
                 match kind {
+                    b'M' if self.route.is_some()
+                        && s.publication.is_some()
+                        && s.introduction(peer, self, body, known)? =>
+                    {
+                        Ok(PacketResult::Control)
+                    }
                     b'M' => Ok(PacketResult::Event(s.receive(
                         ledger,
                         Source::Peer(peer),

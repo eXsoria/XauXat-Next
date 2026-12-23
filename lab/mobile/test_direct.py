@@ -1683,6 +1683,150 @@ def exercise_group_abi(a, b, network):
             device.close()
 
 
+def exercise_three_members(a, b, network):
+    """Fresh catalogues, two independent direct admissions, then a three-way mesh."""
+    folder = pathlib.Path(a.args[0].decode()).parent
+    with ExitStack() as stack:
+        def make(label, reverse):
+            device = Device(a.dll, network, folder / label, reverse)
+            stack.callback(device.close)
+            return device
+
+        def attach(device, owner, root=False):
+            device.close()
+            cfg = json.loads(device.args[-1])
+            cfg.update(group_root=root, local_owner=owner)
+            device.args = (*device.args[:3], json.dumps(cfg).encode())
+            device.open()
+            if root:
+                device.call("group_init", expect=0)
+
+        def random_id():
+            return base64.b64encode(secrets.token_bytes(16)).decode()
+
+        def reopen(device):
+            device.close()
+            device.open()
+
+        def state(root):
+            return root.call("group_snapshot", id=ids[root])
+
+        def send(root, count=1):
+            for _ in range(count):
+                root.call("group_flush", id=ids[root], expect=1)
+            root.call("group_flush", id=ids[root], expect=0)
+
+        def receive(root, count=1):
+            for _ in range(count):
+                for _ in range(2):
+                    # SUB on a quiet sibling must yield to the other queue.
+                    # Revoke the route because this broker closes after ACK.
+                    network.renewing = threading.Event()
+                    network.renewing.set()
+                    root.call("group_poll", id=ids[root], expect=0)
+                    assert root.dll.xau_v3_route(root.handle, 0, 0) == 0
+                    assert root.dll.xau_v3_route(root.handle, 1, network.server_address[1]) == 0
+                    if network.renewing is not None:
+                        network.renewing = None
+                        network.acked.get(timeout=5)
+                        break
+                else:
+                    raise AssertionError("a managed route did not make progress")
+
+        def invite(from_contact, to_contact, guest, name):
+            owner.call("group_invite", contact=from_contact.handle, id=ids[owner], role="member", expect=0)
+            if guest is second:
+                # The outstanding guest has no access to the first pair's history.
+                assert state(owner)["can_post"] and state(first)["can_post"]
+                assert not state(owner)["can_invite"]
+                assert state(owner)["rows"][0]["state"] == "accepted"
+            from_contact.call("flush", expect=1)
+            to_contact.receive()
+            to_contact.call("flush", expect=1)
+            from_contact.receive()
+            offer, = to_contact.call("group_invitations")["invitations"]
+            selection = dict(contact=to_contact.handle, token=offer["token"])
+            if guest is second:
+                guest.call("group_join", **selection, expect=-10)
+            guest.call("group_join", **selection, name=name, expect=0)
+            ids[guest] = guest.call("group_list")["groups"][0]["id"]
+            send(guest)
+            receive(owner)
+            send(owner)
+            receive(guest)
+            send(guest)  # Only the name approved for this membership.
+            receive(owner)
+
+        ac, c = make("ac", False), make("c", True)
+        pair_for_removal(a, b)
+        pair_for_removal(ac, c)
+        owner, first, second = make("A-root", False), make("B-root", True), make("C-root", True)
+        for root, contacts in ((owner, (a, ac)), (first, (b,)), (second, (c,))):
+            principal = random_id()
+            attach(root, principal, True)
+            for direct in contacts:
+                attach(direct, principal)
+        ids = {owner: random_id()}
+        owner.call("group_create", name="Três", id=ids[owner], expect=0)
+        invite(a, b, first, "Bruno")
+        assert state(owner)["can_invite"] and not state(first)["can_invite"]
+        owner.call("group_invite", contact=a.handle, id=ids[owner], role="member", expect=-10)
+        owner.call("group_post", id=ids[owner], name="Ana", text="antes", expect=0)
+        send(owner, 2)
+        receive(first, 2)
+        reopen(owner)
+        invite(ac, c, second, "Carla")
+        assert not state(second)["can_post"] and not state(owner)["can_invite"]
+        for direct in (a, b, ac, c):
+            assert direct.rows() == []
+            direct.close()
+        send(owner, 2)  # new to B and intro to C
+        receive(first)
+        receive(second)
+        assert not state(first)["can_post"]
+        reopen(second)
+        assert second.dll.xau_v3_route(second.handle, 0, 0) == 0
+        second.call("group_flush", id=ids[second], expect=-9)
+        reopen(second)
+        send(second)  # inv to A
+        receive(owner)
+        send(owner)  # fwd to B
+        receive(first)
+        reopen(first)
+        send(first)  # B joins C via their own member queues
+        receive(second)
+        send(second)
+        receive(first)
+        for root in ids:
+            reopen(root)
+            snapshot = state(root)
+            assert snapshot["member_count"] == 3 and snapshot["can_post"] and not snapshot["can_invite"]
+            assert [r["text"] for r in snapshot["rows"]] == ([] if root is second else ["antes"])
+        owner.close()
+        for sender, receiver, name in ((first, second, "Bruno"), (second, first, "Carla")):
+            sender.call("group_post", id=ids[sender], name=name, text=name + " aqui", expect=0)
+            sender.call("group_flush", id=ids[sender], expect=1)
+            assert state(sender)["rows"][-1]["state"] != "accepted"
+            reopen(sender)
+            send(sender, 3)
+            receive(receiver, 2)
+            assert state(receiver)["rows"][-1]["name"] == name
+        owner.open()
+        receive(owner, 4)
+        owner.call("group_post", id=ids[owner], name="Ana", text="Ana aqui", expect=0)
+        send(owner, 3)  # Only the new guest needs the profile announcement.
+        receive(first)
+        receive(second, 2)
+        for root in ids:
+            reopen(root)
+            rows = [r for r in state(root)["rows"] if r["text"] != "antes"]
+            assert len(rows) == len({row["author"] for row in rows}) == 3
+            assert {row["name"] for row in rows} == {"Ana", "Bruno", "Carla"}
+            assert all(row["text"] == row["name"] + " aqui" for row in rows)
+            assert [row["state"] for row in rows if row["outgoing"]] == ["accepted"]
+        print("OK ABI three-member mesh, cold introductions, original audience and direct guest exchange with host offline")
+
+
 def main():
     if not __debug__:
         raise RuntimeError("Run without -O so test assertions are enabled")
@@ -1696,6 +1840,7 @@ def main():
     else:
         dll = load(args.library)
     run_scenario(dll, exercise_group_abi)
+    run_scenario(dll, exercise_three_members)
     for scenario in (exercise, exercise_unicode_profiles, exercise_local_alias, exercise_peer_rename, exercise_publish_name, exercise_legacy_name_update, exercise_clear, exercise_delete_chat, exercise_delete_contact,
                      exercise_contact_races, exercise_cancellation, cancel_during_poll):
         run_scenario(dll, scenario)
