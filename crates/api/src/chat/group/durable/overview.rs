@@ -10,6 +10,8 @@ pub(crate) struct Overview {
     pub links: BTreeMap<MemberId, MemberPhase>,
     pub can_post: bool,
     pub can_invite: bool,
+    pub departure: Option<DepartureSelection>,
+    pub departing: Option<Departure>,
     pub unread_count: usize,
     pub last: Option<Preview>,
 }
@@ -60,6 +62,8 @@ impl Thread {
                 links,
                 can_post: s.can_publish(),
                 can_invite: s.can_add(None),
+                departure: s.departure_selection(),
+                departing: s.departing(),
                 roster: s.session.roster,
                 profiles: s.session.profiles,
             })

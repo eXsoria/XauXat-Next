@@ -89,15 +89,24 @@ Continuar o envio e a receção no catálogo enquanto o perfil estiver desbloque
 
 | Pedido de exemplo no catálogo | Resultado |
 |---|---|
-| `{"op":"group_flush","id":"G"}` | 1 se enviou um pacote confirmado pelo servidor do destinatário. 0 se não havia nada a fazer. O primeiro perfil e o texto são eventos distintos. |
+| `{"op":"group_flush","id":"G"}` | 1 após o servidor confirmar o envio de um pacote ou a eliminação de uma fila de receção. 0 se não havia nada a fazer. O primeiro perfil e o texto são eventos distintos. |
 | `{"op":"group_poll","id":"G"}` | 0 após um bloco, incluindo uma resposta sem novas mensagens. Uma segunda espera no mesmo grupo devolve -3. |
 | `{"op":"group_post","id":"G","text":"Olá","name":"Ana"}` | 0 após guardar o texto e a escolha do perfil localmente. O campo opcional `image` recebe a imagem explicitamente selecionada para esta adesão. Omitir ou passar nulo para publicar sem fotografia. |
 | `{"op":"group_snapshot","id":"G"}` | Os campos de um registo de `group_list`, `members` e `rows`. Exemplo de uma linha em fila, `{"id":"L","author":"A","outgoing":true,"text":"Olá","name":"Ana","state":"queued","created_ms":1000,"broker_ms":null,"edited":false,"deleted":false}`. |
 | `{"op":"group_mark_read","id":"G","through":"L"}` | 0 após marcar como lidas as mensagens recebidas até à linha visível `L` deste grupo. Uma linha desconhecida devolve -10. |
+| `{"op":"group_leave","id":"G","action":"leave","expected":"T"}` | 0 após guardar a decisão de sair. Para encerrar como criador, usar `"action":"close"`. |
 
 O nome pode estar ausente. As referências de autor e linha são opacas e locais ao grupo. Uma linha marcada devolve o texto vazio. O campo `state` de uma mensagem própria pode ser `queued`, `sending`, `accepted`, `uncertain` ou `cancelled`. A aceitação pelo servidor não comprova leitura. Nas mensagens recebidas é nulo. Os tempos locais e do servidor estão em milissegundos desde a época Unix.
 
 A [ponte](src/direct/groups/messaging.rs) permite enviar em grupos de 2 a 64 participantes com ligações híbridas verificadas. A receção revê a identidade e grava o pacote antes do ACK, sem manter o ficheiro aberto durante a espera. O [cenário `exercise_group_abi`](../../lab/mobile/test_direct.py) usa duas sessões da ABI pública com SOCKS e operadores SMP simulados em loopback. Verifica a adesão com os contactos já fechados, envio durante SUB, perda de rota, reabertura, nova entrega após perda de ACK e os nomes e textos nos dois sentidos. A prova de rede Tor com o protocolo de grupos e a integração iOS são verificações separadas.
+
+### Sair ou encerrar o grupo
+
+O `group_snapshot` devolve `"leave_action":"leave","leave_token":"T"` a um participante, incluindo um observador. O criador com papel de proprietário recebe `"leave_action":"close"`. Os dois campos ficam nulos durante convites, apresentações, alterações de papel ou envios pendentes. Pedir confirmação explícita da ação indicada e enviar o token em `expected`. O token serve uma vez para o mesmo grupo e sessão local. A [decisão](src/chat/group/durable/departure.rs) é revalidada perante a composição do grupo, os papéis e os nomes apresentados. Nunca se envia o token a outro membro.
+
+O catálogo e a vista passam a `leaving` ou `closing` enquanto falta entregar o evento `x.grp.leave` ou `x.grp.del` aos servidores dos membros ativos. Parar novos pedidos de leitura, convites e publicações. Retomar `group_flush` após reabrir e atualizar o catálogo após cada operação. A última confirmação encerra as sessões na mesma gravação. Um grupo sem outros membros encerra localmente. Os estados finais são `left` e `deleted`. O histórico, os autores e o marcador de leitura continuam disponíveis. `member_count` exclui membros que saíram ou foram removidos.
+
+Enquanto `cleanup_pending` for verdadeiro, manter `group_flush` mesmo num grupo que ainda tem outros participantes. O motor espera pelo fim da leitura em curso antes de eliminar a fila local no operador original via Tor. Uma resposta incerta mantém a limpeza pendente. Se um destinatário perder a fila antes de aceitar o evento de saída, o envio permanece pendente. Os [testes locais](src/chat/group/durable/peers/network/tests/invitations.rs) simulam o servidor e verificam a reabertura e a preservação da conversa.
 
 ### Informação do grupo e não lidas
 

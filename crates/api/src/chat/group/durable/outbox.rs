@@ -106,6 +106,7 @@ pub(super) enum Kind {
     Profile(MessageId),
     /// Ordered, one-recipient admission or introduction event.
     Introduction(Option<MemberId>),
+    Departure(Departure),
     Edit(MessageId),
     Delete(MessageId),
     Role {
@@ -117,6 +118,9 @@ pub(super) enum Kind {
 
 impl Kind {
     pub(super) fn valid_grant(&self, group: &Group) -> bool {
+        if let Self::Departure(action) = self {
+            return action.allowed(group);
+        }
         if let Self::Introduction(Some(about)) = self {
             let local = group.local_id();
             let host = group
@@ -155,10 +159,12 @@ impl Kind {
                     .check_delete(group.local_id(), group.local_id())
                     .map_err(Error::Denied)?;
             }
-            Self::Role { .. } | Self::Introduction(_) if !self.valid_grant(group) => {
+            Self::Role { .. } | Self::Introduction(_) | Self::Departure(_)
+                if !self.valid_grant(group) =>
+            {
                 return Err(Failure::Stale);
             }
-            Self::Role { .. } | Self::Introduction(_) => {}
+            Self::Role { .. } | Self::Introduction(_) | Self::Departure(_) => {}
         }
         Ok(())
     }
@@ -190,7 +196,7 @@ pub(super) fn current(group: &Group, to: MemberId) -> bool {
             .is_some_and(|m| matches!(m.status, Status::Connected | Status::Announced))
 }
 
-fn audience(group: &Group) -> BTreeMap<MemberId, Slot> {
+pub(super) fn audience(group: &Group) -> BTreeMap<MemberId, Slot> {
     group
         .members()
         .keys()
@@ -219,6 +225,13 @@ impl Outbox {
         kind: Kind,
         body: Secret,
     ) -> Result<MessageId> {
+        if self
+            .0
+            .last()
+            .is_some_and(|e| matches!(e.kind, Kind::Departure(_)))
+        {
+            return Err(Failure::Stale);
+        }
         if peers.is_empty() {
             return Err(Failure::NoRecipients);
         }

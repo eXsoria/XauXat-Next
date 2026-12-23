@@ -297,6 +297,7 @@ impl Thread {
             Update::Unchanged(value) => return Ok(value),
             Update::Commit(value) => value,
         };
+        state.finish_departure()?;
         state.peers.reconcile(&state.session.roster, &state.outbox);
         if let Some(publication) = &mut state.publication {
             publication.reconcile(&state.session.roster, &state.outbox);

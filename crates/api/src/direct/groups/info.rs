@@ -80,16 +80,25 @@ pub(super) fn members(view: &Overview, id: &str) -> Value {
 pub(super) fn summary(view: &Overview, id: &str) -> Result<Value> {
     let roster = &view.roster;
     let local = roster.local_id();
-    let role = roster.member(local).ok_or(STORAGE)?.role;
+    let me = roster.member(local).ok_or(STORAGE)?;
+    let role = me.role;
     let name = view.profiles.group().ok_or(STORAGE)?.display_name();
     let connection = match view
         .links
         .values()
         .copied()
         .find(|p| *p == MemberPhase::Connected)
-        .or_else(|| view.links.values().next().copied())
-    {
-        None if roster.members().len() == 1 => "ready",
+        .or_else(|| {
+            view.links
+                .values()
+                .copied()
+                .find(|p| *p != MemberPhase::Closed)
+        }) {
+        _ if roster.deleted() => "deleted",
+        _ if matches!(me.status, Status::Left | Status::Removed) => "left",
+        _ if view.departing == Some(durable::Departure::Leave) => "leaving",
+        _ if view.departing == Some(durable::Departure::Close) => "closing",
+        None if roster.members().len() == 1 || view.departure.is_some() => "ready",
         Some(status) => phase(status),
         None => "closed",
     };
@@ -106,8 +115,10 @@ pub(super) fn summary(view: &Overview, id: &str) -> Result<Value> {
     let last = view.last.as_ref();
     Ok(json!({
         "id":id, "name":name, "role":role_name(role).unwrap_or("unknown"), "phase":connection,
-        "member_count":roster.members().len(), "pending_count":pending,
+        "member_count":roster.members().values().filter(|m| !matches!(m.status,Status::Left | Status::Removed)).count(),
+        "pending_count":pending,
         "can_post":view.can_post, "can_invite":view.can_invite,
+        "cleanup_pending":view.links.values().any(|v| *v == MemberPhase::Closed),
         "unread_count":view.unread_count,
         "last_text":last.map(|row|&row.text),
         "last_ms":last.and_then(|row|row.time_ms),

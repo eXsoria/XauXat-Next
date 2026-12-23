@@ -64,6 +64,7 @@ impl State {
         let roster = &self.session.roster;
         let local = roster.local_id();
         if self.publication.is_none()
+            || self.departing().is_some()
             || roster.author(Source::Local).is_err()
             || !roster
                 .member(local)
@@ -277,6 +278,9 @@ impl State {
 
     #[cfg(feature = "direct")]
     pub(super) fn can_publish(&self) -> bool {
+        if self.departing().is_some() {
+            return false;
+        }
         let group = &self.session.roster;
         // Never compose a message for a partial audience. A pending
         // direct invitation is not a member until its own confirmation.

@@ -74,6 +74,12 @@ enum Request {
     },
     #[serde(rename = "group_snapshot")]
     Snapshot { id: String },
+    #[serde(rename = "group_leave")]
+    Leave {
+        id: String,
+        action: durable::Departure,
+        expected: String,
+    },
     #[serde(rename = "group_mark_read")]
     MarkRead { id: String, through: String },
     #[serde(rename = "group_post")]
@@ -209,7 +215,7 @@ impl Client {
         }
         // Fixed order: catalogue, then at most one direct contact. No direct
         // writer or client registry lock is held during Tor provisioning.
-        let _lock = self.io.lock().map_err(|_| REOPEN)?;
+        let mut lock = self.io.lock().map_err(|_| REOPEN)?;
         self.live()?;
         let mut index = Catalogue::load(self, matches!(op, Request::Init {}))?;
         match op {
@@ -256,8 +262,29 @@ impl Client {
                 self.group_join(&contact, &mut index, &token, name.as_deref(), queue)?;
             }
             Request::Snapshot { id } => {
-                let mut thread = index.get(identifier(&id)?)?.open(self)?;
-                return Ok((0, Some(messaging::snapshot(&mut thread, &id)?)));
+                let key = identifier(&id)?;
+                let mut thread = index.get(key)?.open(self)?;
+                let confirmation = lock.departures.entry(key).or_default();
+                return Ok((
+                    0,
+                    Some(messaging::snapshot(&mut thread, &id, confirmation)?),
+                ));
+            }
+            Request::Leave {
+                id,
+                action,
+                expected,
+            } => {
+                let key = identifier(&id)?;
+                let mut thread = index.get(key)?.open(self)?;
+                let selection = Confirmation::consume(
+                    lock.departures.get_mut(&key).ok_or(INVALID)?,
+                    confirmation_token(&expected)?,
+                )?;
+                if action != selection.action {
+                    return Err(REJECTED);
+                }
+                thread.request_departure(selection).map_err(failure)?;
             }
             Request::MarkRead { id, through } => {
                 let mut thread = index.get(identifier(&id)?)?.open(self)?;
