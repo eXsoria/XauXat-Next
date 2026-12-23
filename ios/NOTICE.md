@@ -178,7 +178,7 @@ O seletor de reencaminhamento para grupos de 23 de dezembro de 2026 prolonga a a
 
 ## Recursos gráficos e marcas
 
-Os ícones claro e escuro, a máscara e os dois fundos em [Assets.xcassets](XauXatNext/Assets.xcassets/) provêm do [catálogo do XauXat](https://github.com/eXsoria/XauXat/tree/141caa446145ad76b45135fc78409b5c1901362a/apps/ios/Shared/Assets.xcassets). A revisão de integração também inclui as variantes `DarkAppIcon` e `LightAppIcon` desse catálogo.
+Os ícones claro e escuro, a máscara e os dois fundos em [Assets.xcassets](XauXatNext/Assets.xcassets/) provêm do [catálogo do XauXat](https://github.com/eXsoria/XauXat/tree/141caa446145ad76b45135fc78409b5c1901362a/apps/ios/Shared/Assets.xcassets). As variantes `DarkAppIcon` e `LightAppIcon` usam os PNG de 1024 px do [catálogo da 370](https://github.com/eXsoria/XauXat/tree/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/apps/ios/Shared/Assets.xcassets) sem alterações. Em 23 de dezembro de 2026 o seletor foi adaptado de [XauXatHomeView.applyIcon](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/apps/ios/Shared/Views/XauXatHomeView.swift#L3616-L3647), código sob [AGPLv3](LICENSE.reference). A marca e os recursos gráficos continuam a pertencer aos titulares do XauXat.
 
 A licença do código não concede direitos sobre marcas, logótipos ou recursos gráficos. Confirmar os direitos de utilização e distribuição de cada recurso. Os [termos dos recursos SimpleX](https://github.com/simplex-chat/simplex-chat/blob/4df04bdb3ff94059734ad2da7d2766de6dba2cc7/assets/ASSETS_LICENSE.md) são separados da licença do código. O XauXat Next é um cliente independente para a rede SimpleX.
 

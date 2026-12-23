@@ -1,6 +1,7 @@
 // Adaptado do XauXat 141caa446 (build 368), apps/ios/Shared/Views/XauXatHomeView.swift.
 // 2026-12-22 · Perfil local, proteção e ligação do Next. Ver ios/NOTICE.md e LICENSE.reference.
 import SwiftUI
+import UIKit
 
 @MainActor
 struct XauXatSettingsHome: View {
@@ -177,10 +178,26 @@ enum XauXatThemeMode: String, CaseIterable, Identifiable {
     }
 }
 
+// XauXat 370, XauXatHomeView.applyIcon. The system holds the selection
+// for the app, independently of themes, profiles and protected identities.
+private extension XauXatThemeMode {
+    var alternateIconName: String? {
+        switch self {
+        case .dark: return "DarkAppIcon"
+        case .light: return "LightAppIcon"
+        case .system: return nil
+        }
+    }
+}
+
+@MainActor
 struct XauXatAppearanceView: View {
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.scenePhase) private var scene
     @Binding var selection: XauXatThemeMode
-    @State private var unavailable = false
+    @State private var iconName: String?
+    @State private var updatingIcon = false
+    @State private var failed = false
 
     private var palette: XauXatPalette { XauXatPalette(colorScheme) }
 
@@ -204,19 +221,42 @@ struct XauXatAppearanceView: View {
             XauXatSectionTitle("ÍCONE DA APLICAÇÃO", palette: palette).padding(.top, 34)
             HStack(spacing: 8) {
                 ForEach(XauXatThemeMode.allCases) { mode in
-                    Button { unavailable = true } label: { iconCard(mode) }
+                    Button { changeIcon(to: mode) } label: { iconCard(mode) }
                         .accessibilityLabel("Ícone \(mode.label)")
                         .accessibilityIdentifier("account.icon.\(mode.rawValue)")
+                        .accessibilityAddTraits(iconName == mode.alternateIconName ? .isSelected : [])
+                        .disabled(updatingIcon || scene != .active)
                 }
             }
             XauXatSettingsFooter {
                 Text("Ícones escuro, claro e automático, conforme o aspeto do sistema.")
             }
         }
-        .xauUnavailable($unavailable)
+        .onAppear { iconName = UIApplication.shared.alternateIconName }
+        .onChange(of: scene) { if $0 == .active { iconName = UIApplication.shared.alternateIconName } }
+        .alert("Não foi possível alterar o ícone.", isPresented: $failed) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text("O ícone anterior foi mantido. Volta a tentar com a aplicação aberta.")
+        }
         .navigationBarHidden(false)
         .navigationTitle("Aspeto")
         .buttonStyle(.plain)
+    }
+
+    private func changeIcon(to mode: XauXatThemeMode) {
+        let application = UIApplication.shared
+        guard scene == .active, !updatingIcon, application.alternateIconName != mode.alternateIconName else { return }
+        guard application.supportsAlternateIcons else { failed = true; return }
+        updatingIcon = true
+        application.setAlternateIconName(mode.alternateIconName) { error in
+            let unsuccessful = error != nil
+            DispatchQueue.main.async {
+                iconName = UIApplication.shared.alternateIconName
+                updatingIcon = false
+                failed = unsuccessful
+            }
+        }
     }
 
     private func themeCard(_ mode: XauXatThemeMode) -> some View {
@@ -286,7 +326,8 @@ struct XauXatAppearanceView: View {
         .background(palette.surface)
         .overlay {
             RoundedRectangle(cornerRadius: 15, style: .continuous)
-                .stroke(palette.line, lineWidth: 1)
+                .stroke(iconName == mode.alternateIconName ? palette.ivory : palette.line,
+                        lineWidth: iconName == mode.alternateIconName ? 2 : 1)
         }
         .clipShape(RoundedRectangle(cornerRadius: 15, style: .continuous))
     }
