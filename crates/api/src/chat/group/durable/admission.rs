@@ -2,8 +2,10 @@
 //! active, non-incognito direct contact. The direct agent owns authorization,
 //! ordering and delivery. A group never accepts a direct event via its queues.
 mod incoming;
+mod validity;
 pub(crate) use incoming::describe;
 pub use incoming::{IncomingInvitation, Ticket};
+pub(crate) use validity::{deadline, expired, valid_deadline};
 
 use super::*;
 use crate::{
@@ -23,6 +25,7 @@ pub(super) const DECLINED: &[u8] = b"XGD1";
 pub(super) struct Binding {
     pub contact: [u8; 16],
     pub message: MessageId,
+    pub expires_at: Option<u64>,
 }
 
 /// An immutable direct chat event, not group traffic or an SMP frame.
@@ -45,7 +48,13 @@ impl DirectInvitation {
     pub fn message_id(&self) -> MessageId {
         self.binding.message
     }
+    pub fn expires_at(&self) -> Option<u64> {
+        self.binding.expires_at
+    }
     pub fn body_for(&self, direct: &Scope) -> Result<&[u8]> {
+        if expired(self.expires_at()) {
+            return Err(Failure::Stale);
+        }
         if self.environment != direct.environment
             || self.profile != direct.profile
             || self.binding.contact != direct.conversation
@@ -86,7 +95,10 @@ impl State {
         else {
             return Err(Failure::Stale);
         };
-        if !group.pending_invitation(guest) || self.publication.is_none() {
+        if !group.pending_invitation(guest)
+            || self.publication.is_none()
+            || expired(binding.expires_at)
+        {
             return Err(Failure::Stale);
         }
         let host = group.local_id();
@@ -99,7 +111,7 @@ impl State {
         // this frozen also makes a retry after a restart byte-identical.
         // XGR8's first reservation did not yet record the guest list.
         let size = self.introductions.guests.len().max(1);
-        let event = json!({
+        let mut event = json!({
             "v":"1-8","event":"x.grp.inv",
             "msgId":encode_id(binding.message).map_err(Error::from)?,
             "params":{"groupInvitation":{
@@ -108,6 +120,11 @@ impl State {
                 "connRequest":link.as_str(),"groupProfile":profile,"groupSize":size
             }}
         });
+        if let Some(end) = binding.expires_at {
+            // Advisory only. A 370 reader can ignore this extension. The
+            // owner checks its own durable reservation at admission.
+            event["params"]["groupInvitation"]["xauxatExpiresAt"] = end.into();
+        }
         let bytes = Zeroizing::new(serde_json::to_vec(&event).map_err(|_| Failure::Invalid)?);
         if bytes.len() > MAX_BODY {
             return Err(Failure::Full);
@@ -187,7 +204,22 @@ impl Thread {
         queue: LocalQueue,
         known: &[KnownRouter<'_>],
     ) -> Result<DirectInvitation> {
+        self.issue_until(direct, role, queue, known, None)
+    }
+
+    pub(crate) fn issue_until(
+        &mut self,
+        direct: &Scope,
+        role: Role,
+        queue: LocalQueue,
+        known: &[KnownRouter<'_>],
+        expires_at: Option<u64>,
+    ) -> Result<DirectInvitation> {
         self.check_contact(direct)?;
+        valid_deadline(expires_at)?;
+        if expired(expires_at) {
+            return Err(Failure::Stale);
+        }
         queue.require_managed()?;
         self.write(|s, _| {
             if s.publication.is_none() {
@@ -198,6 +230,7 @@ impl Thread {
             let binding = Binding {
                 contact: direct.conversation,
                 message: fresh_id().map_err(Error::from)?,
+                expires_at,
             };
             s.offer_member(guest, queue, known, None, Some(binding))?;
             s.direct_invitation(direct)

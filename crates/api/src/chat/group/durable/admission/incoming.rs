@@ -27,6 +27,8 @@ struct Offer {
     business: Option<Box<RawValue>>,
     group_link_id: Option<Box<RawValue>>,
     group_size: Option<u32>,
+    #[serde(default, deserialize_with = "deadline")]
+    xauxat_expires_at: Option<u64>,
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -148,6 +150,7 @@ pub(crate) struct Description {
     stamp: profiles::Comparison,
     request: Zeroizing<String>,
     pub(crate) group_size: Option<u32>,
+    pub(crate) expires_at: Option<u64>,
 }
 
 pub(crate) fn describe(
@@ -227,6 +230,7 @@ pub(crate) fn describe(
         stamp,
         request,
         group_size: invitation.group_size,
+        expires_at: invitation.xauxat_expires_at,
     })
 }
 
@@ -348,6 +352,9 @@ impl IncomingInvitation {
 
 impl Description {
     fn join(self, queue: LocalQueue, known: &[KnownRouter<'_>]) -> Result<State> {
+        if expired(self.expires_at) {
+            return Err(Failure::Stale);
+        }
         queue.require_managed()?;
         let d = self;
         let roster = Group::joining(d.ticket.local, d.role, d.host, d.host_role, d.rules)

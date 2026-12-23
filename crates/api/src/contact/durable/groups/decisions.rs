@@ -18,6 +18,7 @@ pub struct GroupInvitation {
 }
 
 struct Preview {
+    expires_at: Option<u64>,
     #[cfg(feature = "direct")]
     group_size: Option<u32>,
     group: Profile,
@@ -28,6 +29,14 @@ struct Preview {
 }
 
 impl GroupInvitation {
+    pub fn expires_at(&self) -> Option<u64> {
+        self.preview.as_ref().and_then(|p| p.expires_at)
+    }
+
+    pub fn expired(&self) -> bool {
+        admission::expired(self.expires_at())
+    }
+
     #[cfg(feature = "direct")]
     pub(crate) fn supports_named_join(&self, named: bool) -> bool {
         self.preview.as_ref().is_some_and(|p| match p.group_size {
@@ -102,6 +111,7 @@ impl Inbox {
             return None;
         }
         Some(Preview {
+            expires_at: d.expires_at,
             #[cfg(feature = "direct")]
             group_size: d.group_size,
             group: d.profile,
@@ -155,13 +165,16 @@ impl Thread {
     /// Erase the request locally. A receipt is neither acceptance nor a
     /// notification of refusal. No group or network queue is created.
     pub fn decline_group_invitation(&mut self, invitation: &GroupInvitation) -> Result<()> {
+        if invitation.approved && !invitation.expired() {
+            return Err(Failure::Stale);
+        }
         let scope = self.identity();
         self.transaction(true, |stored, _| {
-            let item =
-                stored
-                    .group_contact()?
-                    .groups
-                    .selected(&scope, invitation.selection, false)?;
+            let item = stored.group_contact()?.groups.selected(
+                &scope,
+                invitation.selection,
+                invitation.approved,
+            )?;
             item.waiting = None;
             Ok(())
         })
@@ -181,7 +194,11 @@ impl Thread {
                 .group_contact()?
                 .groups
                 .selected(&scope, selection, false)?;
-            let ticket = item.preview(&scope, known).ok_or(Failure::Rejected)?.ticket;
+            let preview = item.preview(&scope, known).ok_or(Failure::Rejected)?;
+            if admission::expired(preview.expires_at) {
+                return Err(Failure::Stale);
+            }
+            let ticket = preview.ticket;
             if invitation.preview.as_ref().map(|p| p.ticket) != Some(ticket) {
                 return Err(Failure::Stale);
             }

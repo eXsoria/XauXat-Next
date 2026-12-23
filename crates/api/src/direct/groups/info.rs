@@ -83,6 +83,8 @@ pub(super) fn members(view: &Overview, id: &str, tokens: &mut GroupTokens) -> Re
             "is_creator":member.invited_by.is_none(),
             "assignable_roles":roles,
             "can_remove":choice.is_some(),
+            "can_revoke":view.reservation.is_some_and(|(guest,_)| guest==who),
+            "invite_expires_at":view.reservation.filter(|(guest,_)| *guest==who).and_then(|(_,end)| end),
             "removing":view.removing == Some(who),
             "action_token":confirmation
         }));
