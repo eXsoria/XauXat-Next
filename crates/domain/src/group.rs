@@ -1,7 +1,10 @@
 //! Authorization in an ordinary peer-to-peer group. A connection identifies
 //! one member of this group. Never look up an author by display name or by
 //! an ID from another group, and never trust a role carried by a message.
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+
+/// Includes former members. An identifier is never reused in a group.
+pub const MAX_MEMBERS: usize = 4096;
 
 /// Opaque to the UI. The session layer supplies authenticated member IDs.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -175,6 +178,57 @@ impl Group {
         self.members.get(&id).copied()
     }
 
+    pub fn local_id(&self) -> MemberId {
+        self.local
+    }
+
+    pub fn deleted(&self) -> bool {
+        self.deleted
+    }
+
+    pub fn members(&self) -> &BTreeMap<MemberId, Member> {
+        &self.members
+    }
+
+    /// Only for an authenticated checkpoint. Every member, even one who
+    /// left, has a path to the original host. Never infer old invitations
+    /// from current roles, which may have changed since admission.
+    pub fn restore(
+        local: MemberId,
+        members: BTreeMap<MemberId, Member>,
+        rules: Rules,
+        deleted: bool,
+    ) -> Option<Self> {
+        let me = members.get(&local)?;
+        let host = me.invited_by.unwrap_or(local);
+        let root = members.get(&host)?;
+        if members.len() > MAX_MEMBERS
+            || me.status == Status::Announced
+            || root.status == Status::Announced
+            || root.invited_by.is_some()
+        {
+            return None;
+        }
+        let mut rooted = BTreeSet::from([host]);
+        for &id in members.keys() {
+            let mut path = BTreeSet::new();
+            let mut next = id;
+            while !rooted.contains(&next) {
+                if !path.insert(next) {
+                    return None;
+                }
+                next = members.get(&next)?.invited_by?;
+            }
+            rooted.extend(path);
+        }
+        Some(Self {
+            local,
+            members,
+            rules,
+            deleted,
+        })
+    }
+
     fn current(&self, id: MemberId) -> Result<Member, Denied> {
         self.member(id)
             .filter(|m| matches!(m.status, Status::Announced | Status::Connected))
@@ -297,6 +351,31 @@ impl Group {
         Self::require(self.connected(from)?.role, minimum.max(Role::Author))
     }
 
+    /// Validate a local intent without granting the proposed role. The caller
+    /// retains the effective role until the same command can be committed.
+    pub fn check_local_role(&self, id: MemberId, role: Role) -> Result<Role, Denied> {
+        self.check_role(self.author(Source::Local)?, id, role)
+    }
+
+    fn check_role(&self, author: MemberId, id: MemberId, role: Role) -> Result<Role, Denied> {
+        if id == author {
+            return Err(Denied::WrongAuthor);
+        }
+        let previous = self.current(id)?.role;
+        // Build 370 requires admin in the command path, but accepts a
+        // moderator updating lower roles in an incoming event.
+        let floor = if author != self.local && previous <= Role::Member && role <= Role::Member {
+            Role::Moderator
+        } else {
+            Role::Admin
+        };
+        if author == self.local && role == Role::Unknown {
+            return Err(Denied::UnknownRole);
+        }
+        Self::require(self.current(author)?.role, floor.max(previous).max(role))?;
+        Ok(previous)
+    }
+
     /// All permission checks use the pre-change roster. No mutation is made
     /// on failure. Event replay suppression belongs to the group transaction.
     pub fn apply(&mut self, source: Source, change: Change) -> Result<(), Denied> {
@@ -316,7 +395,7 @@ impl Group {
                 if self.members.contains_key(&id) {
                     return Err(Denied::AlreadyKnown);
                 }
-                if self.members.len() >= 4096 {
+                if self.members.len() >= MAX_MEMBERS {
                     return Err(Denied::Full);
                 }
                 self.members.insert(
@@ -329,24 +408,7 @@ impl Group {
                 );
             }
             Change::SetRole { id, role } => {
-                if id == author {
-                    return Err(Denied::WrongAuthor);
-                }
-                let previous = self.current(id)?.role;
-                // Build 370 requires admin in the command path, but accepts a
-                // moderator updating lower roles in an incoming event.
-                let floor = if !matches!(source, Source::Local)
-                    && previous <= Role::Member
-                    && role <= Role::Member
-                {
-                    Role::Moderator
-                } else {
-                    Role::Admin
-                };
-                if matches!(source, Source::Local) && role == Role::Unknown {
-                    return Err(Denied::UnknownRole);
-                }
-                Self::require(actor, floor.max(previous).max(role))?;
+                self.check_role(author, id, role)?;
                 self.members.get_mut(&id).ok_or(Denied::Inactive)?.role = role;
             }
             Change::Remove(id) => {

@@ -6,6 +6,9 @@ use base64::{
 use serde_json::{Value, json};
 use xauxat_api::chat::group::*;
 
+#[path = "group/checkpoint.rs"]
+mod checkpoint;
+
 fn encoded(n: u8) -> String {
     URL_SAFE.encode(STANDARD.encode([n; 12]))
 }
