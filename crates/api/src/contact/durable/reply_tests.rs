@@ -105,6 +105,24 @@ fn unverified_copies_do_not_create_rows_or_attribute_text_to_another_author() {
     let verified = rows[5].quote.as_ref().unwrap();
     assert_eq!(verified.version, Some(0));
     assert!(!verified.outgoing && verified.id == rows[0].id);
+
+    let mut db = folder.reopen();
+    db.receive(&packet(
+        &mut peer,
+        10,
+        Some(URL_SAFE.encode([1; 12])),
+        "alterada",
+    ))
+    .unwrap();
+    // An old version that actually existed when quoted remains verifiable.
+    db.receive(&make(&mut peer, 11, 1, true, "autêntica"))
+        .unwrap();
+    drop(db);
+    let rows = folder.reopen().history().unwrap();
+    assert_eq!(rows[0].text, "alterada");
+    assert_eq!(rows[1].quote.as_ref().unwrap().version, None);
+    assert_eq!(rows[5].quote.as_ref().unwrap().version, Some(1));
+    assert_eq!(rows[7].quote.as_ref().unwrap().version, Some(1));
 }
 
 #[test]

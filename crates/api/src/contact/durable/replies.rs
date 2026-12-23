@@ -22,7 +22,9 @@ pub struct Quote {
 
 struct Target {
     key: Key,
-    digest: [u8; 32],
+    // Missing means no local match at receipt. Never promote it on a later
+    // edit, even if the new body happens to match the supplied copy.
+    digest: Option<[u8; 32]>,
 }
 
 #[derive(Default)]
@@ -46,20 +48,20 @@ fn write_key(out: &mut Vec<u8>, key: Key) {
 }
 
 impl References {
-    fn link(&mut self, source: Key, quoted: &chat::QuotedText) {
+    fn link(&mut self, source: Key, quoted: &chat::QuotedText, verified: bool) {
         self.links.insert(
             source,
             Target {
                 key: (quoted.outgoing, quoted.id.0),
-                digest: Sha256::digest(quoted.text.as_bytes()).into(),
+                digest: verified.then(|| Sha256::digest(quoted.text.as_bytes()).into()),
             },
         );
     }
 
-    pub(super) fn received(&mut self, text: &chat::DirectText) {
+    pub(super) fn received(&mut self, text: &chat::DirectText, verified: bool) {
         self.arrival.insert(text.id().0, changes::now());
         if let Some(quoted) = &text.quote {
-            self.link((false, text.id().0), quoted);
+            self.link((false, text.id().0), quoted, verified);
         }
     }
 
@@ -74,7 +76,9 @@ impl References {
                 row.quote = Some(Quote {
                     id: MessageId(target.key.1),
                     outgoing: target.key.0,
-                    version: versions.get(&(target.key, target.digest)).copied(),
+                    version: target
+                        .digest
+                        .and_then(|digest| versions.get(&(target.key, digest)).copied()),
                 });
             }
             // Index after looking up this row so a reply cannot refer to
@@ -110,9 +114,10 @@ impl References {
         }
         out.extend((self.links.len() as u16).to_be_bytes());
         for (key, target) in &self.links {
-            write_key(out, *key);
+            out.push(u8::from(key.0) | (u8::from(target.digest.is_none()) << 1));
+            out.extend(key.1);
             write_key(out, target.key);
-            out.extend(target.digest);
+            out.extend(target.digest.unwrap_or_default());
         }
         Ok(())
     }
@@ -131,10 +136,19 @@ impl References {
             }
         }
         for _ in 0..count(input, SLOTS)? {
-            let key = read_key(input)?;
+            let [flags] = take(input)?;
+            if flags > 2 {
+                return Err(Failure::Invalid);
+            }
+            let key = (flags == 1, take(input)?);
+            let target_key = read_key(input)?;
+            let digest = take(input)?;
+            if flags == 2 && digest != [0; 32] {
+                return Err(Failure::Invalid);
+            }
             let target = Target {
-                key: read_key(input)?,
-                digest: take(input)?,
+                key: target_key,
+                digest: (flags != 2).then_some(digest),
             };
             if refs.links.insert(key, target).is_some() {
                 return Err(Failure::Invalid);
@@ -224,7 +238,7 @@ impl Thread {
             let id = msg.id();
             l.enqueue_text(id, text)?;
             s.changes.created(id);
-            s.replies.link((true, id.0), &quote);
+            s.replies.link((true, id.0), &quote, true);
             s.stage_text(
                 id,
                 chat::Dispatch {

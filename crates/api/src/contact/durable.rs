@@ -495,7 +495,17 @@ impl Thread {
                             return Err(Failure::Rejected);
                         }
                     } else if l.receive_text(t.id(), t.text())? {
-                        s.replies.received(&t);
+                        let verified = if let Some(q) = &t.quote {
+                            (q.outgoing || q.id != t.id())
+                                && l.history()?.any(|m| {
+                                    m.id == q.id
+                                        && m.state.is_some() == q.outgoing
+                                        && (m.text == q.text || s.changes.contains_previous(q))
+                                })
+                        } else {
+                            false
+                        };
+                        s.replies.received(&t, verified);
                     }
                     let bytes = s
                         .peer

@@ -46,6 +46,12 @@ impl Versions {
 pub(super) struct Changes(BTreeMap<(bool, [u8; 16]), Versions>);
 
 impl Changes {
+    pub(super) fn contains_previous(&self, quote: &chat::QuotedText) -> bool {
+        self.0
+            .get(&(quote.outgoing, quote.id.0))
+            .is_some_and(|versions| versions.previous.contains(&quote.text))
+    }
+
     pub(super) fn created(&mut self, id: MessageId) {
         self.0.entry((true, id.0)).or_default().created = now();
     }
