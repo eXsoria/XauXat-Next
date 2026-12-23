@@ -94,6 +94,13 @@ O [trabalho de integração ecf631b](https://github.com/eXsoria/XauXat-Next/tree
 - O editor local de avatar deriva de `Shared/Views/Helpers/XauXatAvatarEditor.swift`. Os [controlos de gravação](https://github.com/eXsoria/XauXat-Next/blob/ecf631b33a845dc096e02b3702c7c918b10a4ea4/ios/Media.md) adaptam `VoiceRecordingControls.swift` e `VoiceRecordingInteraction.swift` de `Shared/Views/Chat/ComposeMessage` sem o motor de origem.
 - Os [catálogos em 18 idiomas](https://github.com/eXsoria/XauXat-Next/blob/ecf631b33a845dc096e02b3702c7c918b10a4ea4/ios/Localization.md) adaptam os ficheiros `*.lproj/Localizable.strings` da build 368, com chaves em português e ajustes de contexto. Mantêm-se os direitos dos tradutores do SimpleX Chat e do XauXat e a [AGPLv3 de origem](LICENSE.reference).
 
+- A [biblioteca de autocolantes e sons](XauXatNext/Expressions/) adapta os ficheiros
+  `XauXatExpressionLibrary.swift` e `XauXatExpressionsView.swift` de
+  [eXsoria/XauXat, build 370](https://github.com/eXsoria/XauXat/tree/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/apps/ios/Shared/Views/Chat/ComposeMessage).
+  Mantêm-se os direitos dos autores originais e a [AGPLv3 de origem](LICENSE.reference).
+  A coleção inicial usa emoji renderizados pelo iOS e tons sintetizados no dispositivo.
+  A distribuição não inclui ficheiros gráficos ou sonoros dessa coleção.
+
 ## Recursos gráficos e marcas
 
 Os ícones claro e escuro, a máscara e os dois fundos em [Assets.xcassets](XauXatNext/Assets.xcassets/) provêm do [catálogo do XauXat](https://github.com/eXsoria/XauXat/tree/141caa446145ad76b45135fc78409b5c1901362a/apps/ios/Shared/Assets.xcassets). A revisão de integração também inclui as variantes `DarkAppIcon` e `LightAppIcon` desse catálogo.

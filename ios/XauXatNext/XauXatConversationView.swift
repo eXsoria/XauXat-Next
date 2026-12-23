@@ -447,7 +447,7 @@ struct XauXatConversationView: View {
         let session = chat.messageEdit?.session
         let reply = chat.replySession
         let bookmark = chat.bookmark
-        let voice: ((XauPickedAttachment) async throws -> Void)? = chat.access?.fileTransfersEnabled == true ? { file in
+        let upload: ((XauPickedAttachment) async throws -> Void)? = chat.access?.fileTransfersEnabled == true ? { file in
             guard presented, live?.phase == .active, chat.bookmark === bookmark, fileSheet == nil,
                   !details, !searching else { throw PairedFailure.closed }
             guard chat.canAttach else { throw PairedFailure.full }
@@ -475,7 +475,8 @@ struct XauXatConversationView: View {
                                        reply: chat.replyPreview,
                                        cancelReply: { if let reply { chat.cancelReply(session: reply) } },
                                        timed: chat.canSendTimed ? selectTimed : nil,
-                                       covering: { attaching = $0 }, pickAttachment: pick, sendVoice: voice)
+                                       expressions: chat.expressions(for: route), sendExpression: upload,
+                                       covering: { attaching = $0 }, pickAttachment: pick, sendVoice: upload)
             // Replace the editor as well as its binding. Undo and marked
             // text must not cross from an edit to the restored draft.
             .id(session)

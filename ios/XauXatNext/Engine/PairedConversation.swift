@@ -44,6 +44,12 @@ final class PairedConversation: NSObject, ObservableObject {
     private var lockScope: ConversationLock.Scope?
     var isConversationLocked: Bool { protection.locked }
 
+    func expressions(for route: UUID) -> XauExpressionScope? {
+        guard let scope = profileSource?.expressions, scope.owner == account,
+              scope.owner == profileSource?.slotID, messages(for: route)?.phase == .active else { return nil }
+        return scope
+    }
+
     func groupContact(for owner: UUID) -> PairedEngine? {
         guard account == owner, profileSource?.slotID == owner, foreground, stage == .ready,
               !isConversationLocked, !isArchived, !busy, snapshot?.phase == .active,
