@@ -177,6 +177,11 @@ impl State {
         if !matches!(bytes.len(), PACKET_BYTES | JOIN_BYTES | CONFIRM_BYTES) {
             return Err(Failure::RejectedPacket);
         }
+        // A subscription can have begun before expiry. Decide under the
+        // same writer as admission, before consuming the one-use offer.
+        if self.expire_reservation(Some(peer))? {
+            return Ok(Update::Commit(PacketResult::Rejected));
+        }
         let hash = marker(peer, bytes);
         let s = self;
         if s.peers.seen.contains(&hash) {

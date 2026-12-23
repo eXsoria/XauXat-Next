@@ -20,6 +20,16 @@ struct InvitationInbox {
         guard text.utf8.count <= 16_384, text.hasPrefix("simplex:/"),
               !text.hasPrefix("simplex://"), text.utf8.allSatisfy({ (33...126).contains($0) })
         else { return }
+        enqueue(text, owner: owner, now: now)
+    }
+
+    mutating func receiveFromChat(_ text: String, owner: UUID,
+                                  now: TimeInterval = ProcessInfo.processInfo.systemUptime) {
+        guard case .invitation = MessageLinks.target(text) else { return }
+        enqueue(text, owner: owner, now: now)
+    }
+
+    private mutating func enqueue(_ text: String, owner: UUID?, now: TimeInterval) {
         if let pending, now >= pending.time, now - pending.time < 300,
            pending.owner == nil || pending.owner == owner { return }
         if let last, last.owner == owner, now >= last.time, now - last.time < 5,

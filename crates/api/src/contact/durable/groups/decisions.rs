@@ -18,6 +18,7 @@ pub struct GroupInvitation {
 }
 
 struct Preview {
+    expires_at: Option<u64>,
     vault: bool,
     #[cfg(feature = "direct")]
     group_size: Option<u32>,
@@ -29,6 +30,14 @@ struct Preview {
 }
 
 impl GroupInvitation {
+    pub fn expires_at(&self) -> Option<u64> {
+        self.preview.as_ref().and_then(|p| p.expires_at)
+    }
+
+    pub fn expired(&self) -> bool {
+        admission::expired(self.expires_at())
+    }
+
     #[cfg(feature = "direct")]
     pub(crate) fn supports_named_join(&self, named: bool) -> bool {
         self.preview.as_ref().is_some_and(|p| match p.group_size {
@@ -105,6 +114,7 @@ impl Inbox {
             return None;
         }
         Some(Preview {
+            expires_at: d.expires_at,
             vault: d.rules.shared_vault,
             #[cfg(feature = "direct")]
             group_size: d.group_size,
@@ -176,13 +186,16 @@ impl Thread {
     /// Erase the request locally. A receipt is neither acceptance nor a
     /// notification of refusal. No group or network queue is created.
     pub fn decline_group_invitation(&mut self, invitation: &GroupInvitation) -> Result<()> {
+        if invitation.approved && !invitation.expired() {
+            return Err(Failure::Stale);
+        }
         let scope = self.identity();
         self.transaction(true, |stored, _| {
-            let item =
-                stored
-                    .group_contact()?
-                    .groups
-                    .selected(&scope, invitation.selection, false)?;
+            let item = stored.group_contact()?.groups.selected(
+                &scope,
+                invitation.selection,
+                invitation.approved,
+            )?;
             item.waiting = None;
             Ok(())
         })
@@ -203,6 +216,9 @@ impl Thread {
                 .groups
                 .selected(&scope, selection, false)?;
             let preview = item.preview(&scope, known).ok_or(Failure::Rejected)?;
+            if admission::expired(preview.expires_at) {
+                return Err(Failure::Stale);
+            }
             let (ticket, vault) = (preview.ticket, preview.vault);
             if invitation.preview.as_ref().map(|p| (p.ticket, p.vault)) != Some((ticket, vault)) {
                 return Err(Failure::Stale);

@@ -81,9 +81,12 @@ impl Peers {
                     response,
                 } => {
                     if let Some(binding) = direct {
-                        out.push(5);
+                        out.push(if binding.expires_at.is_some() { 6 } else { 5 });
                         out.extend(binding.contact);
                         out.extend(binding.message.0);
+                        if let Some(end) = binding.expires_at {
+                            out.extend(end.to_be_bytes());
+                        }
                     } else {
                         out.push(0);
                     }
@@ -177,12 +180,20 @@ impl Reader<'_> {
     }
     fn stage(&mut self) -> Result<Stage> {
         Ok(match self.byte()? {
-            tag @ (0 | 5) => Stage::Offering {
-                direct: if tag == 5 {
+            tag @ (0 | 5 | 6) => Stage::Offering {
+                direct: if tag != 0 {
                     let contact = self.take()?;
                     let message = MessageId(self.take()?);
                     encode_id(message).map_err(|_| Failure::Invalid)?;
-                    Some(admission::Binding { contact, message })
+                    let expires_at = (tag == 6)
+                        .then(|| self.take().map(u64::from_be_bytes))
+                        .transpose()?;
+                    admission::valid_deadline(expires_at)?;
+                    Some(admission::Binding {
+                        contact,
+                        message,
+                        expires_at,
+                    })
                 } else {
                     None
                 },
