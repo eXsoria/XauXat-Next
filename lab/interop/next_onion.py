@@ -19,7 +19,12 @@ def diagnostic(log):
                "failed to parse", "failed to validate", "invalid", "not a regular file",
                "fingerprint", "unable to write", "key generation", "ignoring",
                "testingtornetwork", "unrecognized", "authority certificate", "clock skew",
-               "no consensus", "not enough", "reachability", "unable to resolve")
+               "no consensus", "not enough", "reachability", "unable to resolve",
+               "not yet live", "not yet valid", "no usable", "too few", "not enough directory",
+               "no available", "not enough exit", "no running", "not enough guard",
+               "no circuits", "unable to choose", "circuit failed", "failed to build",
+               "not ready", "firewall", "not enough bandwidth", "failed to find",
+               "no exit", "unexpectedly", "overloaded", "no suitable", "could not build")
     return [s for s in markers if s in log.lower()]
 
 
@@ -157,6 +162,21 @@ def exercise_group(root, executable):
         raise RuntimeError
 
 
+def wait_for_bootstrap(nodes, participants, deadline):
+    while True:
+        for node in nodes:
+            node.check()
+        progress = [client.progress() for client in participants]
+        if min(progress) == 100:
+            return
+        if time.monotonic() > deadline:
+            print("Tor bootstrap percentages", progress)
+            for n in (nodes[0], nodes[7], participants[-1]):
+                print(n.directory.name, diagnostic(n.log.read_text(errors="replace")))
+            raise TimeoutError
+        time.sleep(2)
+
+
 def main(root, library, group=None):
     if not __debug__ or os.getuid() == 0 or {n for _, n in socket.if_nameindex()} != {"lo"}:
         raise RuntimeError
@@ -174,24 +194,19 @@ def main(root, library, group=None):
             relays.append(Node(stack, root, authorities, f"r{i}", settings + (AUTH if i < 3 else "")))
         ports = (15223, 25223)
         services = [Client(stack, root, authorities, i, p) for i, p in enumerate(ports)]
-        clients = [Client(stack, root, authorities, i + 2) for i in range(3 if group else 2)]
+        clients = [Client(stack, root, authorities, i + 2) for i in range(2)]
         nodes = relays + services + clients
         # Onion descriptor publication can span multiple directory votes.
         # Leave time for the direct exchange and the optional group run.
         deadline = time.monotonic() + 330
-        while True:
-            for node in nodes:
-                node.check()
-            progress = [client.progress() for client in services + clients]
-            if min(progress) == 100:
-                break
-            if time.monotonic() > deadline:
-                print("Tor bootstrap percentages", progress)
-                for n in (relays[0], relays[-1], clients[0]):
-                    print(n.directory.name, diagnostic(n.log.read_text(errors="replace")))
-                raise TimeoutError
-            time.sleep(2)
-
+        wait_for_bootstrap(nodes, services + clients, deadline)
+        if group:
+            # Keep the original network startup. Join the additional client
+            # only once the initial consensus is usable by all four nodes.
+            print("OK initial Tor circuits")
+            clients.append(Client(stack, root, authorities, 4))
+            nodes.append(clients[-1])
+            wait_for_bootstrap(nodes, services + clients, deadline)
         print("OK isolated Tor bootstrap")
         hosts = [(service.directory / "service/hostname").read_text().strip() for service in services]
         assert len(set(hosts)) == 2 and all(re.fullmatch(r"[a-z2-7]{56}\.onion", h) for h in hosts)
