@@ -92,7 +92,7 @@ final class XauConversations: ObservableObject {
     /// keep their negotiated sharing policy independent of list visibility.
     func profileRecipients(for profile: XauProfile) -> Set<DirectIdentity>? {
         guard !restoring, activeProfile == profile.slotID, ready(profile) else { return nil }
-        return Set(members.compactMap { $0.profileRecipient(of: profile) })
+        return ProfileDestination.resolve(members.map { $0.profileDestination(of: profile) })
     }
 
     func activate(_ profile: XauProfile) async {
@@ -122,14 +122,14 @@ final class XauConversations: ObservableObject {
         epoch = current
         restoring = true
         // Serial opening avoids simultaneous large history buffers at unlock.
-        if access != nil {
-            for (position, session) in members.enumerated() {
-                guard current == epoch, ready(profile) else { return }
-                if session.stage == .permission {
-                    await session.restore(required: position == 0)
-                } else if session.stage == .locked {
-                    await session.reopen()
-                }
+        for (position, session) in members.enumerated() {
+            guard current == epoch, ready(profile) else { return }
+            if session.stage == .permission {
+                // Without operator access this checks only the local slot
+                // index. An occupied but unopened slot remains unresolved.
+                await session.restore(required: position == 0)
+            } else if access != nil, session.stage == .locked {
+                await session.reopen()
             }
         }
         guard current == epoch, ready(profile) else { return }
@@ -137,8 +137,7 @@ final class XauConversations: ObservableObject {
         // A previous process may have retired a slot between committing a
         // contact removal and pruning the local publication. An unreadable
         // session is not evidence that the contact has been removed.
-        if access != nil, members.allSatisfy({ $0.stage == .ready || $0.stage == .permission }),
-           let publication = profile.publication, let revision = publication.revision,
+        if access != nil, let publication = profile.publication, let revision = publication.revision,
            let eligible = profileRecipients(for: profile) {
             await profile.discardProfile(publication.destinations.subtracting(eligible), revision: revision)
         }

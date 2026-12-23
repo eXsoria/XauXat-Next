@@ -5,6 +5,43 @@ import XCTest
 @testable import XauXatNext
 
 final class ProfilePhotoTests: XCTestCase {
+    func testCorruptProfileDoesNotAuthorizeBlindRemovalAndPersistsAnExplicitComparison() throws {
+        let account = UUID(), key = SymmetricKey(size: .bits256), salt = Data(repeating: 12, count: 16)
+        let peer = DirectIdentity(environment: UUID(), profile: UUID(), conversation: UUID())
+        let file = ProfilePhotoFile(account: account, key: key, salt: salt)
+        let url = try file.location()
+        defer { try? FileManager.default.removeItem(at: url) }
+        try Data(repeating: 1, count: 65).write(to: url)
+        XCTAssertThrowsError(try file.read(name: "Ana"))
+        let removal = ProfileEdit(session: UUID(), account: account, previousName: "Ana", current: nil,
+                                  name: "Zoe", photo: nil, recipients: [peer],
+                                  removeUnreadable: true, confirmPhotoAgain: false)
+        _ = try file.save(removal, permit: ProfilePermit())
+        let waiting = try file.advance(revision: removal.id, identity: peer, legacy: false) { command in
+            XCTAssertEqual(command, ["op": "publish_name", "name": "Zoe", "expected": "Zoe"])
+            throw PairedFailure.invalid
+        }
+        XCTAssertEqual(waiting, .previousName)
+        let reopened = ProfilePhotoFile(account: account, key: key, salt: salt)
+        let undecided = try reopened.read(name: "Ana")
+        XCTAssertEqual(undecided.name, "Zoe")
+        XCTAssertEqual(undecided.awaitingPreviousName, [peer])
+        let old = "Eva de ensaio"
+        let correction = ProfileEdit(session: UUID(), account: account, previousName: "Zoe", current: undecided,
+                                     name: "Zoe", photo: nil, recipients: [peer], removeUnreadable: false,
+                                     confirmPhotoAgain: false, previousSharedName: old)
+        _ = try reopened.save(correction, permit: ProfilePermit())
+        XCTAssertNil(try Data(contentsOf: url).range(of: Data(old.utf8)))
+        var commands: [[String: String]] = []
+        for _ in 0..<3 {
+            _ = try file.advance(revision: correction.id, identity: peer, legacy: false) { commands.append($0) }
+        }
+        XCTAssertEqual(commands, [["op": "publish_name", "expected": old, "name": old],
+                                  ["op": "profile", "name": old],
+                                  ["op": "publish_name", "expected": old, "name": "Zoe"]])
+        XCTAssertTrue(try reopened.read(name: "Ana").destinations.isEmpty)
+    }
+
     @MainActor
     private func image() -> UIImage {
         let format = UIGraphicsImageRendererFormat()

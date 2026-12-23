@@ -54,6 +54,7 @@ struct ProfilePublication: Sendable, Equatable {
     let photo: ProfilePhoto?
     var revision: UUID?
     var destinations: Set<DirectIdentity> = []
+    var awaitingPreviousName: Set<DirectIdentity> = []
 
     func command(for id: UUID) -> [String: String]? {
         guard account == id else { return nil }

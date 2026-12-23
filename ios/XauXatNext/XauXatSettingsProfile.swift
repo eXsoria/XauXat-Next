@@ -14,6 +14,7 @@ struct XauSettingsProfile: View {
     @State private var unavailable = false
     @State private var draft: ProfilePhoto?
     @State private var draftName: String
+    @State private var previousDraft = ""
     @FocusState private var naming: Bool
     private struct Confirmation {
         let edit: ProfileEdit?
@@ -25,14 +26,22 @@ struct XauSettingsProfile: View {
     private var previous: String { account.name ?? "" }
     private var name: String { ProfileName.editing(draftName) }
     private var changedName: Bool { !ProfileName.same(name, ProfileName.singleLine(previous)) }
-    private var changed: Bool { changedName || ProfilePublication.canSave(draft, current: account.publication) }
-    private var invalid: Bool {
-        !ProfileName.valid(name) || (!ProfileName.valid(previous) && !changedName)
+    private var previousSharedName: String? {
+        account.needsPreviousName ? ProfileName.editing(previousDraft) : nil
     }
+    private var changed: Bool {
+        changedName || ProfilePublication.canSave(draft, current: account.publication) ||
+            (account.needsPreviousName && !previousDraft.isEmpty)
+    }
+    private var invalid: Bool {
+        invalidName || previousSharedName.map { !ProfileName.valid($0) } == true
+    }
+    private var invalidName: Bool { !ProfileName.valid(name) || (!ProfileName.valid(previous) && !changedName) }
     private var canSave: Bool {
-        (changed || account.profileNeedsAttention) && !invalid && !directory.restoring &&
+        (changed || account.profileNeedsAttention) && !invalid && resolved &&
             (account.publication != nil || draft != nil)
     }
+    private var resolved: Bool { directory.profileRecipients(for: account) != nil }
 
     init(name: String, account: XauProfile, directory: XauConversations) {
         self.account = account
@@ -54,7 +63,12 @@ struct XauSettingsProfile: View {
                         Button("Remover fotografia", role: .destructive) { confirm(removeUnreadable: true) }
                             .padding(.vertical, 12)
                             .accessibilityIdentifier("account.removeUnreadablePhoto")
-                            .disabled(invalid || directory.restoring)
+                            .disabled(invalid || !resolved)
+                    }
+                    if !resolved {
+                        Text("Aguarda pela abertura das conversas. Se alguma estiver indisponível, volta a abri-la antes de guardar o perfil.")
+                            .font(.footnote).foregroundStyle(palette.danger)
+                            .padding(.bottom, 8)
                     }
                     if !ProfileName.valid(previous) {
                         Text("O nome antigo contém caracteres que já não são aceites. Corrige o nome antes de guardares a fotografia.")
@@ -67,7 +81,11 @@ struct XauSettingsProfile: View {
                             .padding(.bottom, 8)
                     }
                     XauXatSettingsCard(palette: palette) {
-                        XauProfileNameField(name: $draftName, focus: $naming, invalid: invalid, palette: palette)
+                        XauProfileNameField(name: $draftName, focus: $naming, invalid: invalidName, palette: palette)
+                        if account.needsPreviousName {
+                            divider
+                            recoveryField
+                        }
                         divider
                         field(Text("Bio").foregroundColor(palette.muted))
                         divider
@@ -125,10 +143,15 @@ struct XauSettingsProfile: View {
             Button("OK", role: .cancel) {}
         }
         .onChange(of: scene) { if $0 != .active { confirmation = nil } }
+        .onChange(of: account.needsPreviousName) { _ in
+            previousDraft = ""
+            confirmation = nil
+        }
         .onChange(of: account.slotID) { _ in
             confirmation = nil
             draft = nil
             draftName = ""
+            previousDraft = ""
             dismiss()
         }
         .overlay { if scene != .active { palette.background.ignoresSafeArea() } }
@@ -138,6 +161,7 @@ struct XauSettingsProfile: View {
     private func reset() {
         draft = account.publication?.photo
         draftName = ProfileName.singleLine(previous)
+        previousDraft = ""
         naming = false
     }
 
@@ -145,7 +169,8 @@ struct XauSettingsProfile: View {
         guard scene == .active, !account.busy else { return }
         naming = false
         let edit = invalid ? nil : account.prepareProfile(name: name, photo: draft,
-            recipients: directory.profileRecipients(for: account), removeUnreadable: removeUnreadable)
+            recipients: directory.profileRecipients(for: account), removeUnreadable: removeUnreadable,
+            previousSharedName: previousSharedName)
         if edit != nil || close { confirmation = Confirmation(edit: edit, closing: close) }
         else { saveFailed = true }
     }
@@ -153,7 +178,8 @@ struct XauSettingsProfile: View {
     private func save(_ edit: ProfileEdit, close: Bool) {
         Task {
             guard scene == .active, account.slotID == edit.account,
-                  ProfileName.same(name, edit.name), draft == edit.photo else { return }
+                  ProfileName.same(name, edit.name), draft == edit.photo,
+                  ProfileName.same(previousSharedName ?? "", edit.previousSharedName ?? "") else { return }
             let recipients = directory.profileRecipients(for: account)
             if await account.saveProfile(edit, recipients: recipients) {
                 reset()
@@ -162,6 +188,26 @@ struct XauSettingsProfile: View {
                 saveFailed = true
             }
         }
+    }
+
+    private var recoveryField: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("Para concluir a alteração da fotografia, indica o nome que partilhavas com os contactos pendentes. A verificação é feita neste dispositivo.")
+                .font(.footnote).foregroundStyle(palette.muted)
+            TextField("Nome anteriormente partilhado", text: $previousDraft)
+                .disableAutocorrection(true)
+                .submitLabel(.done)
+                .privacySensitive()
+                .foregroundStyle(palette.ink)
+                .frame(minHeight: 44)
+                .accessibilityIdentifier("account.previousName")
+            if !previousDraft.isEmpty && !ProfileName.valid(ProfileName.editing(previousDraft)) {
+                Text("Verifica se o nome anterior está completo e numa só linha.")
+                    .font(.footnote).foregroundStyle(palette.danger)
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
     }
 
     private func action(_ label: LocalizedStringKey, enabled: Bool, perform: @escaping () -> Void) -> some View {

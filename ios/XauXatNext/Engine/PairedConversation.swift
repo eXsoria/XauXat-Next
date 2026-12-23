@@ -22,7 +22,19 @@ struct InvitationCheck {
 
 @MainActor
 final class PairedConversation: NSObject, ObservableObject {
-    enum Stage: Equatable { case permission, opening, ready, locked, uncertain, unavailable, missing }
+    enum Stage: Equatable {
+        case permission, opening, ready, locked, uncertain, unavailable, missing
+
+        func profileDestination(verifiedEmpty: Bool, identity: DirectIdentity?, accepts: Bool) -> ProfileDestination {
+            switch self {
+            case .permission: return verifiedEmpty ? .excluded : .unresolved
+            case .ready:
+                guard let identity else { return .unresolved }
+                return accepts ? .contact(identity) : .excluded
+            case .locked, .opening, .unavailable, .uncertain, .missing: return .unresolved
+            }
+        }
+    }
 
     @Published private(set) var stage: Stage = .permission
     @Published private(set) var snapshot: PairedSnapshot?
@@ -155,6 +167,7 @@ final class PairedConversation: NSObject, ObservableObject {
     private weak var profileSource: XauProfile?
     private var account: UUID?
     private var profileNeedsSync = true
+    private var verifiedEmptySlot = false
 
     func bind(to id: UUID, position: Int, source: XauProfile? = nil) {
         precondition(slot == nil)
@@ -186,10 +199,17 @@ final class PairedConversation: NSObject, ObservableObject {
     }
 
     func profileRecipient(of profile: XauProfile) -> DirectIdentity? {
-        guard stage == .ready, foreground, let account, account == profile.slotID,
-              profileSource === profile, let currentIdentity, engine?.identity == currentIdentity,
-              snapshot?.acceptsAccountProfile == true else { return nil }
-        return currentIdentity
+        guard case .contact(let identity) = profileDestination(of: profile) else { return nil }
+        return identity
+    }
+
+    func profileDestination(of profile: XauProfile) -> ProfileDestination {
+        guard foreground, let account, account == profile.slotID, profileSource === profile else {
+            return .unresolved
+        }
+        let bound = currentIdentity == engine?.identity ? currentIdentity : nil
+        return stage.profileDestination(verifiedEmpty: verifiedEmptySlot, identity: bound,
+                                        accepts: snapshot?.acceptsAccountProfile == true)
     }
 
     func pairingProfile(named name: String) -> [String: String] {
@@ -197,17 +217,21 @@ final class PairedConversation: NSObject, ObservableObject {
     }
 
     func restore(required: Bool) async {
-        guard stage == .permission, access != nil, let slot, foreground else { return }
+        guard stage == .permission, let slot, foreground else { return }
         let current = token
-        if !required {
+        verifiedEmptySlot = false
+        if !required || access == nil {
             do {
-                guard try await slot.hasStoredIdentity() else { return }
+                let occupied = try await slot.hasStoredIdentity()
+                guard current == token, foreground, !Task.isCancelled, stage == .permission else { return }
+                verifiedEmptySlot = !occupied
+                guard occupied else { return }
             } catch {
                 if token == current { fail(.unavailable) }
                 return
             }
         }
-        guard current == token, foreground, !Task.isCancelled, stage == .permission else { return }
+        guard access != nil, current == token, foreground, !Task.isCancelled, stage == .permission else { return }
         ageConfirmed = true
         await agree()
     }
@@ -684,6 +708,7 @@ final class PairedConversation: NSObject, ObservableObject {
         stopWorkers()
         attemptedRevocation = false
         profileNeedsSync = true
+        verifiedEmptySlot = false
         if let engine = engine {
             engine.close()
             self.engine = nil

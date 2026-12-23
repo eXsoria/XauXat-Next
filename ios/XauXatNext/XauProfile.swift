@@ -11,6 +11,7 @@ final class XauProfile: ObservableObject {
     @Published private(set) var name: String?
     @Published private(set) var publication: ProfilePublication?
     @Published private(set) var profileNeedsAttention = false
+    var needsPreviousName: Bool { publication?.awaitingPreviousName.isEmpty == false }
     @Published private(set) var busy = false
     @Published private(set) var pinStatus: PINStatus = .ready
     @Published var warning: String?
@@ -145,11 +146,12 @@ final class XauProfile: ObservableObject {
     }
 
     func prepareProfile(name updated: String, photo: ProfilePhoto?, recipients: Set<DirectIdentity>?,
-                        removeUnreadable: Bool = false) -> ProfileEdit? {
+                        removeUnreadable: Bool = false, previousSharedName: String? = nil) -> ProfileEdit? {
         guard !busy, let name, let slotID, let recipients, photoFile?.account == slotID else { return nil }
         let edit = ProfileEdit(session: generation, account: slotID, previousName: name, current: publication,
                                name: updated, photo: photo, recipients: recipients, removeUnreadable: removeUnreadable,
-                               confirmPhotoAgain: profileNeedsAttention && publication != nil)
+                               confirmPhotoAgain: profileNeedsAttention && publication != nil,
+                               previousSharedName: previousSharedName)
         return edit.valid ? edit : nil
     }
 
@@ -182,6 +184,10 @@ final class XauProfile: ObservableObject {
             return .complete
         }
         if result == .attention { profileNeedsAttention = true }
+        if result == .previousName, var latest = self.publication {
+            latest.awaitingPreviousName.insert(engine.identity)
+            self.publication = latest
+        }
         if result == .complete { finished([engine.identity], revision: revision) }
         return result
     }
@@ -189,6 +195,7 @@ final class XauProfile: ObservableObject {
     private func finished(_ identities: Set<DirectIdentity>, revision: UUID) {
         guard var current = publication, current.revision == revision else { return }
         current.destinations.subtract(identities)
+        current.awaitingPreviousName.subtract(identities)
         if current.destinations.isEmpty { profileNeedsAttention = false }
         publication = current
     }

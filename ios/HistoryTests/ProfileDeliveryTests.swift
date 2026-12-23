@@ -230,4 +230,129 @@ final class ProfileDeliveryTests: XCTestCase {
                               checkpoint: { _ in XCTFail("Unnecessary write") })
         XCTAssertEqual(try state.publication(for: owner).destinations, [second])
     }
+
+    func testUnavailableSlotCannotReplacePendingConsentEvenAfterPreparingAnEdit() throws {
+        let pending = try reopen(ProfileDelivery(edit(), replacing: nil))
+        let current = try pending.publication(for: owner)
+        let interrupted = ProfileDestination.resolve([.excluded, .unresolved])
+        XCTAssertNil(interrupted)
+        let proposed = edit(from: "Eva", to: "Zoe", publication: current)
+        XCTAssertFalse(proposed.authorized(session: session, owner: owner, previous: "Eva",
+                                           publication: current, destinations: interrupted))
+        let resolved = ProfileDestination.resolve([.contact(first), .excluded])
+        XCTAssertTrue(proposed.authorized(session: session, owner: owner, previous: "Eva",
+                                          publication: current, destinations: resolved))
+        XCTAssertEqual(ProfileDestination.resolve([.excluded]), [])
+        XCTAssertNil(ProfileDestination.resolve([.contact(first), .unresolved]))
+        let restored = try reopen(pending)
+        let latest = edit(from: "Eva", to: "Alice", publication: try restored.publication(for: owner))
+        var state = try ProfileDelivery(latest, replacing: restored)
+        var requests: [Command] = []
+        _ = try state.advance(identity: first, legacy: false, perform: { requests.append($0) },
+                              checkpoint: { _ in })
+        XCTAssertEqual(requests, [["op": "publish_name", "expected": "Ana", "name": "Alice"]])
+    }
+
+    private func recovered(name: String, recipients: Set<DirectIdentity>? = nil) throws -> ProfileDelivery {
+        let decision = ProfileEdit(session: session, account: owner, previousName: "Ana", current: nil,
+                                   name: name, photo: nil, recipients: recipients ?? [first],
+                                   removeUnreadable: true, confirmPhotoAgain: false)
+        return try ProfileDelivery(decision, replacing: nil)
+    }
+
+    func testUnreadableProfileUsesLocallyVerifiedNameForPhotoRemovalAfterRestart() throws {
+        var state = try recovered(name: "Eva")
+        var requests: [Command] = []
+        func step() throws -> ProfileDelivery.Outcome {
+            try state.advance(identity: first, legacy: false, perform: { command in
+                requests.append(command)
+                guard command["name"] == "Eva" else { throw PairedFailure.invalid }
+            }, checkpoint: { _ in })
+        }
+        XCTAssertEqual(try step(), .more)
+        XCTAssertEqual(requests, [["op": "publish_name", "name": "Eva", "expected": "Eva"]])
+        state = try reopen(state)
+        XCTAssertEqual(try step(), .complete)
+        XCTAssertEqual(requests.last, ["op": "profile", "name": "Eva"])
+        state = try reopen(state)
+        XCTAssertEqual(try step(), .complete)
+        XCTAssertEqual(requests.count, 2)
+        XCTAssertTrue(state.destinations.isEmpty)
+    }
+
+    func testOlderPendingRecoveryCanRepairAStaleExpectedNameWithoutRepeatingRefusals() throws {
+        var state = try ProfileDelivery(edit(confirmPhoto: true), replacing: nil)
+        var requests: [Command] = []
+        for _ in 0..<4 {
+            _ = try state.advance(identity: first, legacy: false, perform: { command in
+                requests.append(command)
+                guard command["name"] == "Eva" else { throw PairedFailure.invalid }
+            }, checkpoint: { _ in })
+            state = try reopen(state)
+        }
+        XCTAssertEqual(requests, [["op": "profile", "name": "Ana"],
+                                  ["op": "publish_name", "expected": "Eva", "name": "Eva"],
+                                  ["op": "profile", "name": "Eva"]])
+        XCTAssertTrue(state.destinations.isEmpty)
+    }
+
+    func testUnknownSharedNameRequiresExplicitPreviousNameOnlyForAffectedDestinations() throws {
+        var state = try recovered(name: "Zoe", recipients: [first, second])
+        var calls: [Command] = []
+        let refused = try state.advance(identity: first, legacy: false, perform: { command in
+            calls.append(command)
+            throw PairedFailure.invalid
+        }, checkpoint: { _ in })
+        XCTAssertEqual(refused, .previousName)
+        XCTAssertEqual(calls, [["op": "publish_name", "name": "Zoe", "expected": "Zoe"]])
+        state = try reopen(state)
+        let waiting = try state.advance(identity: first, legacy: false,
+                                        perform: { _ in XCTFail("No consent to retry") },
+                                        checkpoint: { _ in XCTFail("No state change") })
+        XCTAssertEqual(waiting, .previousName)
+        for _ in 0..<2 {
+            _ = try state.advance(identity: second, legacy: false, perform: { command in
+                XCTAssertEqual(command["name"], "Zoe")
+            }, checkpoint: { _ in })
+        }
+        let loaded = try state.publication(for: owner)
+        XCTAssertEqual(loaded.awaitingPreviousName, [first])
+        var explicit = edit(from: "Zoe", to: "Zoe", recipients: [first, second], publication: loaded)
+        XCTAssertFalse(explicit.valid)
+        explicit.previousSharedName = "Eva\u{2028}"
+        XCTAssertFalse(explicit.valid)
+        explicit.previousSharedName = "Eva"
+        XCTAssertTrue(explicit.valid)
+        XCTAssertTrue(explicit.disclosure.contains("Eva"))
+        var different = loaded
+        different.awaitingPreviousName.remove(first)
+        XCTAssertFalse(explicit.matches(different))
+        state = try ProfileDelivery(explicit, replacing: state)
+        _ = try state.advance(identity: second, legacy: false, perform: { _ in XCTFail("Wrong contact") },
+                              checkpoint: { _ in })
+        calls.removeAll()
+        for _ in 0..<3 {
+            state = try reopen(state)
+            _ = try state.advance(identity: first, legacy: false, perform: { calls.append($0) },
+                                  checkpoint: { _ in })
+        }
+        XCTAssertEqual(calls, [["op": "publish_name", "expected": "Eva", "name": "Eva"],
+                               ["op": "profile", "name": "Eva"],
+                               ["op": "publish_name", "expected": "Eva", "name": "Zoe"]])
+        XCTAssertTrue(state.destinations.isEmpty)
+    }
+
+    func testLegacyRecoveryRegistersOnlyTheAuthorizedVisibleNameAndRequiresRefresh() throws {
+        var state = try recovered(name: "Eva")
+        var commands: [Command] = []
+        let firstStep = try state.advance(identity: first, legacy: true, perform: { commands.append($0) },
+                                          checkpoint: { _ in })
+        XCTAssertEqual(firstStep, .refresh)
+        XCTAssertEqual(commands, [["op": "publish_name", "expected": "Eva", "name": "Eva"]])
+        state = try reopen(state)
+        let next = try state.advance(identity: first, legacy: false, perform: { commands.append($0) },
+                                     checkpoint: { _ in })
+        XCTAssertEqual(next, .complete)
+        XCTAssertEqual(commands.last, ["op": "profile", "name": "Eva"])
+    }
 }
