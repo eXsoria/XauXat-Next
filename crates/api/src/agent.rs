@@ -70,6 +70,7 @@ pub enum Content {
         name: String,
         image: Option<crate::chat::ContactPhoto>,
         reactions: crate::chat::FeatureAllowed,
+        features: crate::chat::ContactFeatures,
         timed: crate::chat::TimedPreference,
     },
     Text(DirectText),
@@ -268,12 +269,14 @@ pub(crate) fn decode_for_contact(bytes: &[u8], last: Option<Reference>) -> Resul
                     name,
                     image,
                     reactions,
+                    features,
                     timed,
                 }) => Content::Profile {
                     event,
                     name,
                     image,
                     reactions,
+                    features,
                     timed,
                 },
                 None if crate::chat::xftp::is_attachment(&json) => {

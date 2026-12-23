@@ -543,6 +543,7 @@ pub(super) fn put_profile(
         FeatureAllowed::Always => out.extend(b"N2"),
         FeatureAllowed::Yes => (),
     }
+    super::preferences::save_features(profile.features, out);
     let image = profile.image.as_ref();
     if image.is_none() && events.is_empty() {
         return Ok(());
@@ -570,6 +571,7 @@ pub(super) fn read_profile(
         name,
         image: None,
         reactions: FeatureAllowed::Yes,
+        features: Default::default(),
         timed: TimedPreference::Unknown,
     };
     if let Some(after) = input.strip_prefix(b"T1") {
@@ -588,6 +590,7 @@ pub(super) fn read_profile(
         *input = after;
         profile.reactions = FeatureAllowed::Always;
     }
+    profile.features = super::preferences::read_features(input)?;
     if input.is_empty() {
         return Ok((profile, vec![]));
     }

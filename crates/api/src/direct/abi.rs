@@ -294,9 +294,19 @@ struct Edit {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct LiveCancel {
+struct Retract {
     id: String,
     expected: String,
+    #[serde(default, deserialize_with = "delete_mode")]
+    full_delete: bool,
+}
+
+fn delete_mode<'de, D: serde::Deserializer<'de>>(input: D) -> std::result::Result<bool, D::Error> {
+    match String::deserialize(input)?.as_str() {
+        "yes" => Ok(true),
+        "no" => Ok(false),
+        _ => Err(serde::de::Error::custom("invalid deletion policy")),
+    }
 }
 
 #[derive(Deserialize)]
@@ -466,7 +476,7 @@ enum Operation {
     #[serde(rename = "live_finish")]
     LiveFinish(Edit),
     #[serde(rename = "live_cancel")]
-    LiveCancel(LiveCancel),
+    LiveCancel(Retract),
     #[serde(rename = "transfer_begin")]
     TransferBegin(TransferControl),
     #[serde(rename = "transfer_progress")]
@@ -496,10 +506,7 @@ enum Operation {
         direction: Direction,
         expected: String,
     },
-    Retract {
-        id: String,
-        expected: String,
-    },
+    Retract(Retract),
     Reveal {
         id: String,
         direction: Direction,
@@ -652,9 +659,13 @@ pub unsafe extern "C" fn xau_v3_call(
                 let id = target_id(id)?;
                 c.db(|t| t.live_update(id, &expected, &text, true).map_err(store))?
             }
-            Operation::LiveCancel(LiveCancel { id, expected }) => {
+            Operation::LiveCancel(Retract {
+                id,
+                expected,
+                full_delete,
+            }) => {
                 let id = target_id(id)?;
-                c.db(|t| t.live_cancel(id, &expected).map_err(store))?
+                c.db(|t| t.live_cancel_as(id, &expected, full_delete).map_err(store))?
             }
             Operation::TransferBegin(request) => c.transfers.begin(request.transfer)?,
             Operation::TransferProgress(request) => {
@@ -741,9 +752,13 @@ pub unsafe extern "C" fn xau_v3_call(
                     Ok(())
                 })?;
             }
-            Operation::Retract { id, expected } => {
+            Operation::Retract(Retract {
+                id,
+                expected,
+                full_delete,
+            }) => {
                 let id = target_id(id)?;
-                c.db(|t| t.retract(id, &expected).map_err(store))?;
+                c.db(|t| t.retract_as(id, &expected, full_delete).map_err(store))?;
             }
             Operation::EraseMarked { id, direction } => {
                 let id = target_id(id)?;

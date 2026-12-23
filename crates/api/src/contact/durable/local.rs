@@ -84,21 +84,16 @@ impl<P: HistoryPeer> LocalHistory for StateData<P> {
             + self.groups.size()
             + self.attachments.size()
             + self.preferences.size()
+            + super::preferences::PEER_BYTES
+                * usize::from(
+                    self.peer.profile().features != crate::chat::ContactFeatures::default(),
+                )
             + 2 * usize::from(self.peer.profile().reactions != crate::chat::FeatureAllowed::Yes)
             + 6 * usize::from(self.peer.profile().timed != crate::chat::TimedPreference::Unknown)
     }
 
     fn expire(&mut self, ledger: &mut Ledger<Scratch>, now: u64) -> Result<bool> {
-        let keys = self.timers.due(now);
-        if keys.is_empty() {
-            return Ok(false);
-        }
-        self.names.before_erasing(ledger, &keys)?;
-        ledger.expire_texts(&keys)?;
-        for (outgoing, id) in keys {
-            self.forget(outgoing, id);
-        }
-        Ok(true)
+        self.expire_rows(ledger, self.timers.due(now))
     }
 
     fn open_timed(
@@ -220,6 +215,24 @@ impl<P: HistoryPeer> LocalHistory for StateData<P> {
 }
 
 impl<P: HistoryPeer> StateData<P> {
+    // Drop bodies, versions, quotes, reactions and file keys together. Keep
+    // the replay slots and sealed packets needed to complete pending sends.
+    pub(super) fn expire_rows(
+        &mut self,
+        ledger: &mut Ledger<Scratch>,
+        keys: Vec<(bool, MessageId)>,
+    ) -> Result<bool> {
+        if keys.is_empty() {
+            return Ok(false);
+        }
+        self.names.before_erasing(ledger, &keys)?;
+        ledger.expire_texts(&keys)?;
+        for (outgoing, id) in keys {
+            self.forget(outgoing, id);
+        }
+        Ok(true)
+    }
+
     fn forget(&mut self, outgoing: bool, id: MessageId) {
         self.attachments.erase(outgoing, id);
         self.changes.erase(outgoing, id);
