@@ -178,7 +178,11 @@ fn reopen_paired_abi_and_enqueue_offline_without_touching_local_history() {
     assert_eq!(xau_v3_close(h), 0);
 }
 
-fn pair() -> (Folder, Folder, i64, i64) {
+// Multiple two-client fixtures can exhaust the process-wide eight-handle
+// registry on parallel test hosts. Keep the production capacity unchanged.
+fn pair() -> (std::sync::MutexGuard<'static, ()>, Folder, Folder, i64, i64) {
+    static PAIRS: Mutex<()> = Mutex::new(());
+    let handles = PAIRS.lock().unwrap();
     let a = Folder::new();
     let b = Folder::new();
     let h = a.open(1, &config());
@@ -197,12 +201,12 @@ fn pair() -> (Folder, Folder, i64, i64) {
     let recipient = joining.finish(&confirmation).unwrap();
     Thread::create(&a.0, ca.scope(), ca.cipher(), &mut Some(sender)).unwrap();
     Thread::create(&b.0, cb.scope(), cb.cipher(), &mut Some(recipient)).unwrap();
-    (a, b, h, k)
+    (handles, a, b, h, k)
 }
 
 #[test]
 fn erase_is_local_and_atomic_even_with_a_failed_write_or_a_stale_request() {
-    let (a, _b, h, k) = pair();
+    let (_handles, a, _b, h, k) = pair();
     assert_eq!(
         call(h, json!({"op":"enqueue", "text":"apenas local"}), &mut []),
         0
@@ -242,7 +246,7 @@ fn erase_is_local_and_atomic_even_with_a_failed_write_or_a_stale_request() {
 
 #[test]
 fn direct_reactions_commit_once_with_packets_and_recover_after_failed_writes() {
-    let (a, b, h, k) = pair();
+    let (_handles, a, b, h, k) = pair();
     let next = |h| {
         client(h)
             .unwrap()
@@ -371,7 +375,7 @@ fn direct_reactions_commit_once_with_packets_and_recover_after_failed_writes() {
 
 #[test]
 fn direct_edit_reopens_and_original_receipt_never_confirms_the_edit() {
-    let (a, _b, h, k) = pair();
+    let (_handles, a, _b, h, k) = pair();
     let ca = client(h).unwrap();
     let cb = client(k).unwrap();
     assert_eq!(call(h, json!({"op":"enqueue","text":"antes"}), &mut []), 0);
