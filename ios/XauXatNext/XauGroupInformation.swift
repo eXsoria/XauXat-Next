@@ -28,7 +28,13 @@ struct XauGroupInformation: View {
             if scene == .active, groups.selected == id, let owner = profile.slotID,
                owner == groups.owner, let room = groups.room(id) {
                 header(room)
-                if let target = groups.policy, target.account == owner, target.room == id, !room.departing {
+                if room.textOnly {
+                    Section {
+                        Label("Cifragem clássica", systemImage: "lock.shield")
+                    } footer: {
+                        Text("Este grupo da versão 0.0.1 usa cifragem clássica, sem proteção pós-quântica. Podes ler mensagens e abrir ficheiros recebidos. O envio está limitado a texto e depende da tua função. As conversas privadas mantêm a sua proteção.")
+                    }
+                } else if let target = groups.policy, target.account == owner, target.room == id, !room.departing {
                     Section {
                         if !target.original.welcome.isEmpty || room.role == "owner" {
                             NavigationLink {
@@ -106,7 +112,7 @@ struct XauGroupInformation: View {
                 if !target.original.shortDescription.isEmpty {
                     Text(verbatim: target.original.shortDescription).multilineTextAlignment(.center)
                 }
-                if room.role == "owner" && !room.departing {
+                if !room.textOnly && room.role == "owner" && !room.departing {
                     NavigationLink {
                         XauGroupPolicyView(.profile, target: target, groups: groups, profile: profile)
                     } label: {

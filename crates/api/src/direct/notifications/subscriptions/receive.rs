@@ -85,7 +85,12 @@ impl Journal {
             }
             // Silencing, blocking or closing can race a late push. Even if
             // the service still knows the notifier, do not wake that chat.
-            if !contact.db(|t| Ok(matches!(t.phase().map_err(store)?, Phase::Active { .. })))? {
+            if !contact.db(|t| {
+                if !matches!(t.phase().map_err(store)?, Phase::Active { .. }) {
+                    return Ok(false);
+                }
+                queue.current(&contact, &Credentials::load(t)?)
+            })? {
                 continue;
             }
             matches.push(handle);
@@ -127,6 +132,7 @@ fn notification_enrollment_routes_each_authenticated_hint_once() {
     let mut q = Queue {
         key: [2; 32],
         pin: [3; 32],
+        removing_queue: None,
         keys: vec![1; 124],
         notifier: [b"XNN1".as_slice(), &[24], &[6; 24], &[9; 32]].concat(),
         subscription: vec![7; 24],

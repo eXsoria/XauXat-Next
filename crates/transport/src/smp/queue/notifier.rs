@@ -6,6 +6,18 @@ use crate::smp::{check_queue, put_short};
 
 const METADATA: usize = 128;
 
+// Local, sealed lookup only. NDEL can be deferred past key erasure and
+// multiple queue replacements, including a return to the same operator.
+fn notification_binding(pin: &[u8; 32], recipient: &[u8; 24]) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    Sha256::new()
+        .chain_update(b"notification/queue/v1/")
+        .chain_update(pin)
+        .chain_update(recipient)
+        .finalize()
+        .into()
+}
+
 /// Generate once per enrollment. Commit this sealed record before NKEY. A
 /// new NKEY replaces any old notifier even when it uses the same keys.
 pub struct NotifierKeys {
@@ -16,6 +28,11 @@ pub struct NotifierKeys {
 }
 
 impl NotifierKeys {
+    /// Opaque identifier of the original receiving queue for deferred NDEL.
+    pub fn notification_binding(&self) -> [u8; 32] {
+        notification_binding(&self.fingerprint, &self.recipient)
+    }
+
     pub fn new(queue: &Recipient) -> Result<Self> {
         Ok(Self {
             fingerprint: queue.fingerprint,
@@ -70,7 +87,7 @@ impl NotifierKeys {
         })
     }
 
-    pub(crate) fn matches(&self, router: &Router, queue: &Recipient) -> bool {
+    pub fn matches(&self, router: &Router, queue: &Recipient) -> bool {
         router.fingerprint == self.fingerprint
             && queue.fingerprint == self.fingerprint
             && queue.recipient == self.recipient
@@ -200,6 +217,10 @@ fn disable(
 }
 
 impl Recipient {
+    pub fn notification_binding(&self) -> [u8; 32] {
+        notification_binding(&self.fingerprint, &self.recipient)
+    }
+
     pub(crate) fn notifier_fingerprint(&self) -> [u8; 32] {
         self.fingerprint
     }
@@ -217,6 +238,10 @@ impl Recipient {
 }
 
 impl Deletion {
+    pub fn notification_binding(&self) -> [u8; 32] {
+        notification_binding(&self.fingerprint, &self.recipient)
+    }
+
     pub(crate) fn disable_notifier(&self, session: &Session) -> Result<Request> {
         disable(session, self.fingerprint, &self.recipient, &self.sign)
     }

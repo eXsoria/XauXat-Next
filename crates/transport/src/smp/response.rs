@@ -77,7 +77,11 @@ impl<'a> Response<'a> {
                     | (Event::Notifier { .. }, Kind::NotificationKey)
                     | (
                         Event::Ok,
-                        Kind::Subscribe | Kind::Acknowledge | Kind::Delete | Kind::DeleteNotifier
+                        Kind::Subscribe
+                            | Kind::Acknowledge
+                            | Kind::Delete
+                            | Kind::DeleteNotifier
+                            | Kind::RecipientKey
                     )
                     | (Event::Message { .. }, Kind::Subscribe | Kind::Acknowledge)
                     | (Event::Rejected, _)

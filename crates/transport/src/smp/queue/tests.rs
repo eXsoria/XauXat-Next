@@ -152,11 +152,17 @@ fn transmit(tx: &Sender, envelope: &Envelope) -> Vec<u8> {
         })
         .is_err()
     );
+    transmit_ready(tx, envelope, &auth)
+}
+
+fn transmit_ready(tx: &Sender, envelope: &Envelope, auth: &[u8]) -> Vec<u8> {
+    let s = session([9; 32]);
+    let relay = relay(&s, PIN);
     let mut result = Vec::new();
     assert!(
         tx.send::<()>(&relay, &s, envelope, true, |_, _, data| {
             result.extend_from_slice(
-                verify(data, &[8; 32], &SND, &auth)
+                verify(data, &[8; 32], &SND, auth)
                     .strip_prefix(b"SEND T ")
                     .unwrap(),
             );
@@ -236,6 +242,49 @@ fn process(
     commit: impl FnOnce(&Recipient, Delivery) -> bool,
 ) -> Result<Update> {
     r.process(s, &s.responses(data).unwrap()[0], commit)
+}
+
+#[test]
+fn owner_key_binds_a_restored_replacement_before_the_first_message() {
+    let active = create(&session(PIN));
+    let saved = active.export().unwrap();
+    let restore = || Recipient::restore(&saved).unwrap();
+    let q = active.invitation(&onion(), 5223).unwrap();
+    let tx = Sender::new(&q).unwrap();
+    let (peer, sign) = tx.switch_keys().unwrap();
+    assert!(tx.matches_address(&q.router, &active.sender_id()));
+    let s = session(PIN);
+    assert!(active.prepare_switch(&s, peer, &sign).is_err());
+    assert!(
+        restore()
+            .prepare_switch(&session([1; 32]), peer, &sign)
+            .is_err()
+    );
+    assert!(restore().prepare_switch(&s, peer, &peer).is_err());
+    let (r, key) = restore().prepare_switch(&s, peer, &sign).unwrap();
+    let block = key.inner_block().unwrap();
+    assert!(
+        verify(&block, &s.binding, &RCV, &public(&r.sign).unwrap()).strip_prefix(b"KEY \x2c")
+            == Some(&sign[..])
+    );
+    let ok = reply(Some(&key), &RCV, b"OK");
+    assert!(s.responses(&ok).unwrap()[0].matches(&key));
+    assert!(!session(PIN).responses(&ok).unwrap()[0].matches(&key));
+    let mut restored = Recipient::restore(&r.export().unwrap()).unwrap();
+    assert!(r.prepare_switch(&s, peer, &sign).is_err());
+    let sub = session(PIN);
+    restored.subscribe(&sub).unwrap();
+    let msg = transmit_ready(&tx, &tx.seal_message(b"payload").unwrap(), &sign);
+    let next = deliver(&restored, [9; 24], &msg);
+    assert_eq!(
+        process(
+            &mut restored,
+            &sub,
+            &next,
+            |_, m| matches!(m.body,Body::Message(v) if v==b"payload")
+        ),
+        Ok(Update::AckPending)
+    );
 }
 
 #[test]

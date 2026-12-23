@@ -2,6 +2,36 @@ import XCTest
 @testable import XauXatNext
 
 final class ProfileAccountsTests: XCTestCase {
+    func testTransferredReceiptSurvivesPrimaryAndAlternatePINReservations() throws {
+        let clock = PINClock(wall: Date(timeIntervalSince1970: 1_000), elapsed: 200)
+        func account(_ n: UInt8) -> ProfilePINStorage {
+            let lock = ProfilePINRecord(salt: Data(repeating: n, count: 16), sealed: Data([n]))
+            return ProfilePINStorage(lock: lock, rotated: true, identities: true)
+        }
+        let main = account(1), other = account(2)
+        var stored = ProfileAccounts(primary: main, alternate: other)
+        let receipt = XauBackupReceipt(id: UUID(), digest: Data(repeating: 3, count: 32))
+        stored.transfer = receipt
+        let encoder = JSONEncoder(), decoder = JSONDecoder()
+        var bytes = try encoder.encode(stored)
+        XCTAssertThrowsError(try decoder.decode(ProfilePINStorage.self, from: bytes))
+        for scope in [ProfileAccounts.Scope.alternate, .primary] {
+            var before = try decoder.decode(ProfileAccounts.self, from: bytes)
+            XCTAssertEqual(before.candidates(for: nil), [.primary, .alternate])
+            var pending = before
+            XCTAssertEqual(pending.reserve(at: clock, for: nil), .retry(2))
+            XCTAssertEqual(try decoder.decode(ProfileAccounts.self, from: encoder.encode(pending)).transfer, receipt)
+            before.succeeded(scope)
+            bytes = try encoder.encode(before)
+            XCTAssertEqual(try decoder.decode(ProfileAccounts.self, from: bytes), stored)
+        }
+        stored.paused = true
+        XCTAssertThrowsError(try decoder.decode(ProfileAccounts.self, from: encoder.encode(stored)))
+        stored.paused = false
+        stored.transfer = XauBackupReceipt(id: receipt.id, digest: Data())
+        XCTAssertThrowsError(try decoder.decode(ProfileAccounts.self, from: encoder.encode(stored)))
+    }
+
     func testPausedProfileNeedsExplicitOwnerManagement() throws {
         let clock = PINClock(wall: Date(timeIntervalSince1970: 1_000), elapsed: 200)
         func account(_ n: UInt8) -> ProfilePINStorage {

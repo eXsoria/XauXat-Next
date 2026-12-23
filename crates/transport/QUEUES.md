@@ -15,6 +15,12 @@ Gerar `Sender::new` com a fila do convite validado e guardar o estado antes de u
 
 Os formatos locais XQR1 e XQS1 incluem segredos. Só podem circular em memória e dentro de armazenamento cifrado, autenticado e associado à conversa. Não guardam permissões de rede nem ACK pendentes. O módulo não implementa o armazenamento, o ciclo de rede ou a integração na aplicação.
 
+## Mudar a fila de receção
+
+Na [rotação da referência 370](https://github.com/simplex-chat/simplexmq/blob/efaad8e73436d60f5052f07dda6b71151ad5039b/src/Simplex/Messaging/Agent.hs#L3561-L3598) a autorização é feita pelo recetor. A nova fila usada em QADD fica reservada à ligação existente. O remetente gera um `Sender` para esse destino e inclui `switch_keys()` em QKEY dentro da sessão autenticada. O recetor valida a proposta antes de usar `Worker::secure_replacement`, que envia KEY com as credenciais do titular da nova fila numa ligação Tor e TLS independente. A fila tem de ser restaurada e ainda não associada a um par.
+
+Apenas um OK para o pedido assinado na sessão e na fila corretas devolve a fila vinculada ao par. Guardar a associação e QUSE antes de consumir mensagens nessa fila. Não enviar um novo convite, SKEY ou confirmação de contacto ao efetuar a mudança. O teste local `owner_key_binds_a_restored_replacement_before_the_first_message` confirma a autorização e a receção de uma primeira mensagem sem nova apresentação.
+
 ## Notificações de uma fila já existente
 
 O [registo SMP](src/smp/queue/notifier.rs) usa os comandos [NKEY e NDEL do cliente de referência](https://github.com/simplex-chat/simplexmq/blob/efaad8e73436d60f5052f07dda6b71151ad5039b/src/Simplex/Messaging/Client.hs) e o [formato NID e NMsgMeta](https://github.com/simplex-chat/simplexmq/blob/efaad8e73436d60f5052f07dda6b71151ad5039b/src/Simplex/Messaging/Protocol.hs). Cada comando usa uma ligação Tor e TLS independente, sem SUB, GET ou ACK. A aplicação deve serializar as alterações por fila, mesmo quando retoma depois de uma falha.

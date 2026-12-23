@@ -6,7 +6,7 @@ import Foundation
 /// Decoding a symbol never grants permission to contact its destination.
 /// The caller verifies the signed envelope, invitation and server directory.
 enum XauInviteQR {
-    enum Purpose: Sendable { case invitation, verification }
+    enum Purpose: Sendable { case invitation, verification, transfer }
 
     enum Failure: Error, Equatable {
         case noCode, multipleCodes, invalid, camera
@@ -16,6 +16,13 @@ enum XauInviteQR {
         let codes = Set(strings.filter { !$0.isEmpty })
         guard let value = codes.first else { throw Failure.noCode }
         guard codes.count == 1 else { throw Failure.multipleCodes }
+        if purpose == .transfer {
+            let prefix = "XAU-NEXT-V1/"
+            guard value.hasPrefix(prefix), value.utf8.count == prefix.utf8.count + 40,
+                  value.dropFirst(prefix.count).allSatisfy({ $0.isASCII && $0.isHexDigit })
+            else { throw Failure.invalid }
+            return String(value.dropFirst(prefix.count))
+        }
         if purpose == .verification {
             // A code shared by the original iOS client can span several
             // lines. Accept ASCII decimal groups only, never a chat link.

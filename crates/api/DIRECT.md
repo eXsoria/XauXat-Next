@@ -233,8 +233,54 @@ verificação ficam fora da resposta.
 indica a comparação explícita pelo utilizador. `tor_ready` indica a autorização
 local da rota. `subscribed` requer uma subscrição SMP confirmada nessa rota,
 é reposto quando a rota muda ou a app reabre e não indica se o contacto está
-online. A consulta inicial devolve `switch_state="idle"` e deixa `can_switch`
-e `can_abort` a falso.
+online.
+
+### Mudar o endereço de receção · #56
+
+O utilizador confirma uma das ações permitidas por `connection_info`. Quando
+`can_switch` ou `can_abort` é verdadeiro, `switch_token` identifica a escolha
+local da fila e a fase apresentada no ecrã. O valor tem 44 caracteres em
+Base64 padrão. A utilização consome a autorização e fechar a conversa
+invalida-a. A mudança mantém a sessão, o código de verificação, o perfil e
+o histórico.
+
+| `switch_state` | Próximo passo |
+|---|---|
+| `idle` | Com autorização de Tor e outro operador, `switch_address` com `expected` igual ao token faz NEW e grava a nova fila com QADD. |
+| `waiting_key` | Aguardar QKEY pela sessão existente. |
+| `securing` | O recetor envia KEY por Tor. Um OK autenticado permite guardar a associação e QUSE juntos. |
+| `waiting_test` | Alternar as duas subscrições. Só aceitar QTEST na nova fila, na ordem autenticada do agente. |
+| `cleanup` | Retomar DEL da fila antiga após a troca, ou da candidata após cancelamento. |
+
+`abort_switch` com `expected` igual ao token só pode cancelar a proposta
+durante `waiting_key` ou `securing`. Depois de guardar QUSE, retirar a nova
+fila podia interromper a entrega. O cancelamento é local e conserva as
+mensagens de controlo já seladas para não criar lacunas. Uma resposta tardia
+não volta a ativar a proposta. O bloqueio do contacto conserva apenas as
+autorizações de DEL das filas a revogar.
+
+Após sucesso local (0), continuar a executar `poll` e `flush`, incluindo
+depois de reabrir sem mensagens de texto pendentes. Os controlos não
+produzem linhas de conversa, recibos nem avisos de mensagem. A direção
+oposta responde automaticamente a QADD válido de um operador autorizado.
+Só o QTEST sai pela nova fila antes do primeiro OK. O remetente continua
+a usar o proxy SMP por Tor. O registo de notificações verifica a fila
+efetiva e retira a subscrição anterior na próxima reconciliação.
+
+A [referência 370](https://github.com/simplex-chat/simplexmq/blob/efaad8e73436d60f5052f07dda6b71151ad5039b/src/Simplex/Messaging/Agent.hs#L3530-L3603)
+define a ordem dos controlos. A implementação suporta um destino SMP v4
+por proposta, com a autorização Ed25519 usada pela referência. O teste
+`switch_contact_queues_recovers_cancels_and_preserves_delivery` usa dois
+clientes Next com sessões reais em disco e substitui localmente o serviço
+SMP. `legacy_qadd_preserves_the_authorized_server_spelling_in_qkey` testa
+o formato v1–4 com duas autoridades e serviço implícito. A prova de rede
+com uma instalação 0.0.1 ainda está em aberto.
+
+Uma resposta perdida a DEL mantém a limpeza pendente. Um AUTH posterior
+não confirma a eliminação. A conversa em uso continua a enviar e a receber
+mensagens. Se o processo for interrompido depois de NEW e antes da primeira
+gravação, a nova fila não foi comunicada ao contacto e pode ficar sem
+possibilidade de remoção pelo dispositivo.
 
 ### Confirmações e entrega
 

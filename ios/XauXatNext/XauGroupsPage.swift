@@ -122,7 +122,14 @@ struct XauGroupsPage: View {
             set: { if !$0 { prompt = nil } }
         ), titleVisibility: .visible, presenting: prompt) { item in
             if item.offer.mayJoin && item.profileName != nil {
-                Button(item.offer.approved ? "Retomar adesão" : "Entrar no grupo") { decide(item, join: true) }
+                if item.offer.classic == true {
+                    Button(item.offer.approved ? "Retomar com cifragem clássica" : "Entrar com cifragem clássica") {
+                        decide(item, join: true, acceptingClassic: true)
+                    }
+                    .accessibilityIdentifier("group.join.classic")
+                } else {
+                    Button(item.offer.approved ? "Retomar adesão" : "Entrar no grupo") { decide(item, join: true) }
+                }
             }
             if item.offer.mayDecline {
                 Button(item.offer.hasExpired() ? "Descartar convite" : "Recusar convite", role: .destructive) {
@@ -133,8 +140,12 @@ struct XauGroupsPage: View {
         } message: { item in
             if item.offer.hasExpired() {
                 Text("Este convite expirou. Pede um novo convite para entrar no grupo.")
+            } else if !item.offer.available {
+                Text("Este convite ainda não é compatível com esta versão.")
             } else if let name = item.profileName {
-                if item.offer.role == "observer" {
+                if item.offer.classic == true {
+                    Text("Este grupo usa a cifragem clássica da versão 0.0.1, sem proteção pós-quântica. A conversa privada mantém a sua proteção. Os membros de «\(item.offer.name ?? "este grupo")» vão ver o teu nome «\(name)». \(item.offer.role == "observer" ? "Podes ler as mensagens e abrir ficheiros recebidos." : "Podes trocar mensagens de texto e abrir ficheiros recebidos.")\(item.validity)")
+                } else if item.offer.role == "observer" {
                     Text("Vais entrar em \(item.offer.name ?? "este grupo") como observador. Podes ler as mensagens. Os membros vão ver o teu nome «\(name)».\(item.validity)")
                 } else {
                     Text("Ao entrares em \(item.offer.name ?? "este grupo"), os membros vão ver o teu nome «\(name)».\(item.validity)")
@@ -268,8 +279,11 @@ struct XauGroupsPage: View {
         }) { self.prompt = nil }
     }
 
-    private func decide(_ row: GroupRequestRow, join: Bool) {
-        guard let chat = source(row), let owner = profile.slotID else { return }
+    private func decide(_ row: GroupRequestRow, join: Bool, acceptingClassic: Bool = false) {
+        guard let chat = source(row), let owner = profile.slotID,
+              requests.contains(where: {
+                  $0.contact == row.contact && $0.identity == row.identity && $0.offer == row.offer
+              }) else { return }
         guard join ? row.offer.mayJoin : row.offer.mayDecline else {
             issue = row.offer.hasExpired() ? "Este convite expirou." : "O convite mudou. Abre-o novamente."
             return
@@ -282,7 +296,7 @@ struct XauGroupsPage: View {
         Task {
             do {
                 try await groups.decide(row.offer, from: chat, identity: row.identity, join: join,
-                                        confirmedName: row.profileName, as: owner)
+                                        acceptingClassic: acceptingClassic, confirmedName: row.profileName, as: owner)
             }
             catch { if owner == profile.slotID { issue = groupFailure(error) } }
             await readInvites()
@@ -630,6 +644,7 @@ private struct XauGroupConversation: View {
     @State private var replacement = ""
     @State private var deleting: Target?
     @State private var moderating: Target?
+    @State private var reportSheet: XauGroupReportSheet?
     @State private var information: Target?
     @State private var forwarding: Target?
     @State private var codeText: XauGroupCodeText?
@@ -657,7 +672,7 @@ private struct XauGroupConversation: View {
     private var canRetry: Bool { groups.pendingInvite(in: id) != nil }
     private var readTarget: GroupResponse.ReadTarget? {
         guard scene == .active, confirmation == nil, !showingInfo, !inviting, !unavailable, !covered,
-              protection == nil, forwarding == nil, fileSheet == nil,
+              protection == nil, forwarding == nil, fileSheet == nil, reportSheet == nil,
               deleting == nil, moderating == nil, information == nil, sharing == nil, codeText == nil,
               let owner = profile.slotID, owner == groups.owner, let session, let visibleID,
               groups.selected == id, let room, room.unread > 0 else { return nil }
@@ -748,13 +763,22 @@ private struct XauGroupConversation: View {
             }
             ToolbarItem(placement: .navigationBarTrailing) {
                 Menu {
-                    if room?.departing == false {
+                    if room?.departing == false && room?.textOnly == false {
                         Button(room?.hasBatch == true ? "Convites em espera" : canRetry ? "Retomar convite" : "Adicionar membros") {
                             if room?.mayInvite == true || room?.hasBatch == true || canRetry { inviting = true }
                             else { unavailable = true }
                         }
                     }
                     Button("Informação do grupo") { showingInfo = true }
+                    if let scope = groups.reportScope, scope.session == session, scope.account == profile.slotID,
+                       scope.room == id {
+                        Button {
+                            guard scene == .active, groups.reportScope == scope, room != nil else { return }
+                            composing = false
+                            reportSheet = .init(scope: scope, kind: .inbox)
+                        } label: { Label(scope.title, systemImage: "flag") }
+                        .accessibilityIdentifier("group.reports")
+                    }
                     if route.grant == nil {
                         Button(route.lock == nil ? "Trancar conversa" : "Destrancar conversa") {
                             composing = false
@@ -878,6 +902,8 @@ private struct XauGroupConversation: View {
         .sheet(item: $information) { target in
             XauGroupMessageInfo(groups: groups, profile: profile, target: target)
         }
+        .modifier(XauGroupReportPresenter(groups: groups, directory: directory, profile: profile,
+                                          sheet: $reportSheet))
         .sheet(item: $forwarding) { target in
             XauForwardPicker(groups: groups, source: .group(target))
                 .environmentObject(profile).environmentObject(directory)
@@ -928,7 +954,7 @@ private struct XauGroupConversation: View {
 
     private func replyAction(_ row: GroupResponse.Row) -> (() -> Void)? {
         guard let account = profile.slotID, let session, !groups.busy, !submitting, editing == nil,
-              row.replyable, room?.writable == true else { return nil }
+              row.replyable, room?.textOnly == false, room?.writable == true else { return nil }
         let target = Target(account: account, room: id, session: session, row: row)
         return { perform(.reply, on: target) }
     }
@@ -969,14 +995,15 @@ private struct XauGroupConversation: View {
                                 reply: replyContext, cancelReply: cancelReply,
                                 protectText: { [session] in showCodeText(ticket: session) },
                                 covering: { covered = $0 },
-                                pickAttachment: picker, sendVoice: sendVoice, supportsListenOnce: false)
+                                pickAttachment: picker, sendVoice: sendVoice, supportsListenOnce: false,
+                                textOnly: room?.textOnly == true)
             .id(session)
             .disabled((editing != nil || replying != nil) && submitting)
             .background(.regularMaterial)
     }
 
     private var allowsFiles: Bool {
-        groups.filesEnabled && !groups.failed && groups.selected == id && groups.owner == profile.slotID &&
+        room?.textOnly == false && groups.filesEnabled && !groups.failed && groups.selected == id && groups.owner == profile.slotID &&
         room?.writable == true && editing == nil && replying == nil && !interruptedReply && !submitting
     }
 
@@ -1124,7 +1151,8 @@ private struct XauGroupConversation: View {
                     XauGroupMessageMenu(row: row, revealed: revealing?.id == row.id,
                                         canEdit: editing == nil && replying == nil && !interruptedReply && room?.writable == true,
                                         canReply: replyAction(row) != nil,
-                                        mayModerate: room?.mayModerateMessages == true) { action in
+                                        mayModerate: room?.mayModerateMessages == true,
+                                        mayReport: groups.reportDestination(target) != nil) { action in
                         perform(action, on: target)
                     }
                 }
@@ -1173,6 +1201,10 @@ private struct XauGroupConversation: View {
             guard row.moderatable, room?.mayModerateMessages == true else { return }
             composing = false
             moderating = target
+        case .report:
+            guard let scope = groups.reportScope, let destination = groups.reportDestination(target) else { return }
+            composing = false
+            reportSheet = .init(scope: scope, kind: destination == .support ? .support(target) : .reason(target))
         case .hide: hide()
         case .reveal:
             guard row.revealable else { return }
@@ -1221,6 +1253,8 @@ private struct XauGroupConversation: View {
         hide()
         deleting = nil
         moderating = nil
+        reportSheet?.permit.revoke()
+        reportSheet = nil
         information = nil
     }
 
