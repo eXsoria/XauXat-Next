@@ -407,7 +407,7 @@ fn timed_abi_keeps_previews_private_and_only_a_successful_open_consumes_the_read
     fn after_reopen(k: i64, old: &serde_json::Value) {
         let fresh = snapshot(k);
         let mut expected = old.clone();
-        for token in ["clear_token", "delete_token"] {
+        for token in ["clear_token", "delete_token", "contact_token"] {
             if old.get(token).is_some() {
                 assert!(fresh[token].is_string());
                 assert_ne!(fresh[token], old[token]);
