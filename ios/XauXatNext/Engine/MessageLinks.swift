@@ -52,6 +52,7 @@ enum MessageLinks {
         let hasPolicy = raw.contains("?xau_invite=")
         if (host == "simplex.chat" && ["invitation", "contact"].contains(path)) ||
             (host == "xauxat.app" && path == "group-access") ||
+            (path == "a" && address.fragment != nil) ||
             (["i", "c"].contains(path) && (address.fragment != nil || hasPolicy)) {
             guard scheme == "https" else { return nil }
             return .invitation(raw)
@@ -59,7 +60,7 @@ enum MessageLinks {
         var check = raw.lowercased()
         for depth in 0...3 {
             if ["xau_invite", "xau_group", "simplex:/", "smp://", "simplex.chat/invitation",
-                "simplex.chat/contact", "/i#", "/c#", "xauxat.app/group-access"].contains(where: { check.contains($0) }) {
+                "simplex.chat/contact", "/i#", "/c#", "/a#", "xauxat.app/group-access"].contains(where: { check.contains($0) }) {
                 return nil
             }
             guard let decoded = check.removingPercentEncoding else { return nil }

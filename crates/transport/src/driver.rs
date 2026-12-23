@@ -371,6 +371,15 @@ impl Outbox {
         let envelope = sender.seal_confirmation(agent)?;
         self.transmit(|route, s| route.send(s, sender, &envelope, true))
     }
+    /// One public contact request via this authenticated destination's
+    /// proxy. Public addresses do not permit SKEY.
+    pub fn request_contact(
+        &mut self,
+        target: &xauxat_domain::invitation::ContactAddress,
+        agent: &[u8],
+    ) -> Result<()> {
+        self.transmit(|route, s| route.contact(s, target, agent))
+    }
     /// Success means destination acceptance, not delivery to the peer.
     pub fn message(&mut self, sender: &Sender, agent: &[u8], notify: bool) -> Result<()> {
         let envelope = sender.seal_message(agent)?;

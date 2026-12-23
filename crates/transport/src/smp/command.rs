@@ -142,11 +142,11 @@ impl Session {
 fn authorization(
     signed: &[u8],
     offset: usize,
-    ping: bool,
+    unsigned: bool,
     authorize: impl FnOnce(&[u8]) -> Option<Authorization>,
 ) -> Result<Vec<u8>> {
     let mut encoded = Vec::new();
-    if ping {
+    if unsigned {
         encoded.push(0);
     } else {
         match authorize(signed).ok_or(Error::Authentication)? {
@@ -186,15 +186,7 @@ pub fn proxy_payload(
     command: SenderCommand<'_>,
     authorize: impl FnOnce(&[u8]) -> Option<Authorization>,
 ) -> Result<Vec<u8>> {
-    check_queue(queue)?;
-    if destination_session.is_empty() {
-        return Err(Error::BindingMismatch);
-    }
-    let mut signed = Vec::new();
-    put_short(&mut signed, destination_session)?;
-    let offset = signed.len();
-    put_short(&mut signed, &correlation)?;
-    put_short(&mut signed, queue)?;
+    let (mut signed, offset) = proxy_prefix(destination_session, correlation, queue)?;
     match command {
         SenderCommand::SecureSender(key) => {
             signed.extend(b"SKEY ");
@@ -216,4 +208,40 @@ pub fn proxy_payload(
         }
     }
     single(&authorization(&signed, offset, false, authorize)?, 16226)
+}
+
+fn proxy_prefix(
+    destination_session: &[u8],
+    correlation: Correlation,
+    queue: &[u8],
+) -> Result<(Vec<u8>, usize)> {
+    check_queue(queue)?;
+    if destination_session.is_empty() {
+        return Err(Error::BindingMismatch);
+    }
+    let mut signed = Vec::new();
+    put_short(&mut signed, destination_session)?;
+    let offset = signed.len();
+    put_short(&mut signed, &correlation)?;
+    put_short(&mut signed, queue)?;
+    Ok((signed, offset))
+}
+
+/// Only public contact queues accept a request without a sender key.
+/// The ordinary message path above always requires authorization.
+#[cfg(feature = "smp-tls")]
+pub(super) fn contact_payload(
+    destination_session: &[u8],
+    correlation: Correlation,
+    target: &xauxat_domain::invitation::ContactAddress,
+    encrypted: &[u8],
+) -> Result<Vec<u8>> {
+    if encrypted.is_empty() || encrypted.len() > 16048 {
+        return Err(Error::InvalidCommand);
+    }
+    let (mut body, offset) =
+        proxy_prefix(destination_session, correlation, &target.queue().sender_id)?;
+    body.extend(b"SEND T ");
+    body.extend(encrypted);
+    single(&authorization(&body, offset, true, |_| None)?, 16226)
 }

@@ -51,6 +51,9 @@ impl Params {
     pub fn optional(&self, key: &str) -> Option<&str> {
         self.0.get(key).map(String::as_str)
     }
+    pub fn only(&self, names: &[&str]) -> bool {
+        self.0.keys().all(|k| names.contains(&k.as_str()))
+    }
     pub fn required(&self, key: &str) -> Result<&str, Error> {
         self.optional(key)
             .filter(|v| !v.is_empty())

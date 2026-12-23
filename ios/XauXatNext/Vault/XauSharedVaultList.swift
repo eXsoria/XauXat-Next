@@ -20,6 +20,7 @@ struct XauSharedVaultList: View {
     @ObservedObject var directory: XauConversations
     @ObservedObject var groups: XauGroups
     @ObservedObject var vaults: XauSharedVaults
+    @ObservedObject var plus = XauXatPlusEntitlements.shared
     let palette: XauXatPalette
     @Environment(\.scenePhase) private var scene
     @State private var creating = false
@@ -57,7 +58,7 @@ struct XauSharedVaultList: View {
             }
             .accessibilityIdentifier("xauxat.vault.createShared")
             .disabled(!active || opening || groups.opening || vaults.busy)
-            if PersonalVault.Plan.current != .plus {
+            if !plus.isAuthorized(for: .sharedVaults) {
                 Text("Os cofres partilhados requerem XauXat Plus.").font(.footnote)
             } else if (groups.failed || vaults.failed) && groups.owner == owner {
                 Button("Não foi possível ler os cofres. Tentar novamente") { Task { await groups.retry() } }

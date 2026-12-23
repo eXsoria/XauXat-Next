@@ -25,9 +25,13 @@ struct XauXatNextApp: App {
             .onOpenURL { url in
                 invitations.receive(url.absoluteString, owner: profile.slotID)
             }
-            .onAppear { notifications.coordinator = directory.notifications }
+            .onAppear {
+                notifications.coordinator = directory.notifications
+                XauXatPlusEntitlements.shared.start()
+            }
             .overlay { if phase != .active { Color(uiColor: .systemBackground).ignoresSafeArea() } }
             .onChange(of: phase) { phase in
+                if phase == .active { XauXatPlusEntitlements.shared.becameActive() }
                 if phase == .inactive { directory.groups.endProtectedAccess() }
                 if phase == .background { invitations = InvitationInbox(); directory.lock(); profile.lock() }
             }
