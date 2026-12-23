@@ -2,7 +2,7 @@
 //! untrusted. No invitations, keys or endpoint details in Debug/errors.
 mod address;
 mod encoding;
-pub use address::{ContactAddress, parse_contact};
+pub use address::{ContactAddress, ShortContact, parse_contact, parse_short_contact};
 use encoding::{Params, binary};
 
 #[derive(Debug, PartialEq, Eq)]

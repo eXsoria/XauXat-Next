@@ -296,6 +296,7 @@ final class PairedConversation: NSObject, ObservableObject {
     func useIncognito(_ enabled: Bool) async {
         guard stage == .ready, !busy, foreground, let current = engine,
               let owner = account, profileSource?.slotID == owner, let displayName = profileSource?.name,
+              snapshot?.contactRequest != true,
               snapshot == nil || snapshot?.phase == .inviting || snapshot?.phase == .consent else { return }
         busy = true
         let value = enabled ? ContactIncognito.generate(excluding: displayName, previous: incognito?.name) : nil
@@ -1885,7 +1886,8 @@ final class PairedConversation: NSObject, ObservableObject {
                 if waitingForTor { subscribeToTor() }
                 return
             }
-            if snapshot == nil || snapshot?.phase == .inviting || snapshot?.phase == .consent {
+            if snapshot == nil || snapshot?.phase == .inviting ||
+                (snapshot?.phase == .consent && snapshot?.contactRequest != true) {
                 let choice = try await local.run { try ContactIncognitoStore(identity).load() }
                 guard engine === opened, foreground else { return }
                 incognito = choice
@@ -1973,7 +1975,9 @@ final class PairedConversation: NSObject, ObservableObject {
         }
         var command = pairingProfile(named: name)
         guard ProfilePublication.authorized(command, approved: approved) else { return }
-        command["op"] = "join"
+        let operation = PersonalAddress.operation(for: link)
+        guard operation != "request_contact" || approved != nil else { return }
+        command["op"] = operation
         command["link"] = link
         if let expiresAt {
             guard Double(expiresAt) > Date().timeIntervalSince1970 else {
@@ -1986,7 +1990,8 @@ final class PairedConversation: NSObject, ObservableObject {
     }
 
     func confirm(approved: [String: String]? = nil) async {
-        guard snapshot?.phase == .consent, connected, validName, !busy, !incognitoIssue else { return }
+        guard snapshot?.phase == .consent, snapshot?.contactRequest == false,
+              connected, validName, !busy, !incognitoIssue else { return }
         if let end = snapshot?.inviteExpiresAt, end <= Date() {
             notice = "O convite expirou."
             if let engine { await refreshTimers(engine) }
@@ -1996,6 +2001,16 @@ final class PairedConversation: NSObject, ObservableObject {
         guard ProfilePublication.authorized(command, approved: approved) else { return }
         command["op"] = "confirm"
         await mutate(command)
+    }
+
+    func acceptAddressReply(_ reply: PairedSnapshot, for owner: UUID, session: ConversationBookmark) async {
+        guard session === bookmark, owner == account, profileSource?.slotID == owner, connected, !busy,
+              let current = snapshot, current.phase == .consent, current.contactRequest,
+              reply.phase == .consent, reply.contactRequest, reply.profilePrivate == current.profilePrivate,
+              reply.name.utf8.elementsEqual(current.name.utf8) else { return }
+        // The engine reuses the originally approved identity, including
+        // incognito. Neither the latest profile nor its image may replace it.
+        await mutate(["op": "confirm_contact"])
     }
 
     func liveOffer(for route: UUID) -> ConversationLive.Offer? {
@@ -2190,6 +2205,8 @@ final class PairedConversation: NSObject, ObservableObject {
                 case "retract": notice = "Confirma novamente a mensagem e a permissão de eliminação."
                 case "enqueue": notice = "Verifica o tamanho da mensagem."
                 case "timed": notice = "Não foi possível enviar a mensagem temporária. Verifica o tamanho e a duração."
+                case "request_contact": notice = "Este endereço não é compatível. Pede um convite privado de utilização única."
+                case "confirm_contact": notice = "A resposta já não está disponível. Confirma o estado da ligação."
                 default: notice = "Confirma o nome e o convite."
                 }
             case .full:

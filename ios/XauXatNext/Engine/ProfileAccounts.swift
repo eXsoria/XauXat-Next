@@ -7,11 +7,12 @@ struct ProfileAccounts: Codable, Equatable, Sendable {
 
     var primary: ProfilePINStorage
     var alternate: ProfilePINStorage?
+    var paused = false
     var paired: Bool { alternate != nil }
 
     var valid: Bool {
         guard primary.lock.valid else { return false }
-        guard let alternate else { return true }
+        guard let alternate else { return !paused }
         return alternate.lock.valid && primary.lock.salt != alternate.lock.salt
             && primary.lock.biometric == nil && alternate.lock.biometric == nil
     }
@@ -20,7 +21,9 @@ struct ProfileAccounts: Codable, Equatable, Sendable {
         let primary: ProfilePINStorage
         let alternate: ProfilePINStorage
     }
-    private enum CodingKeys: String, CodingKey { case profilesV3, profileV2, salt, sealed }
+    // Older builds must refuse a paused pair instead of ignoring the pause
+    // and opening the alternate account on the ordinary PIN screen.
+    private enum CodingKeys: String, CodingKey { case pausedProfilesV4, profilesV3, profileV2, salt, sealed }
 
     init(primary: ProfilePINStorage, alternate: ProfilePINStorage? = nil) {
         self.primary = primary
@@ -29,12 +32,14 @@ struct ProfileAccounts: Codable, Equatable, Sendable {
 
     init(from decoder: Decoder) throws {
         let fields = try decoder.container(keyedBy: CodingKeys.self)
-        if fields.contains(.profilesV3) {
-            guard !fields.contains(.profileV2), !fields.contains(.salt), !fields.contains(.sealed) else {
+        paused = fields.contains(.pausedProfilesV4)
+        if paused || fields.contains(.profilesV3) {
+            guard !(paused && fields.contains(.profilesV3)), !fields.contains(.profileV2),
+                  !fields.contains(.salt), !fields.contains(.sealed) else {
                 throw DecodingError.dataCorruptedError(forKey: .profilesV3, in: fields,
                                                        debugDescription: "Ambiguous account format")
             }
-            let pair = try fields.decode(Pair.self, forKey: .profilesV3)
+            let pair = try fields.decode(Pair.self, forKey: paused ? .pausedProfilesV4 : .profilesV3)
             primary = pair.primary
             alternate = pair.alternate
         } else {
@@ -50,7 +55,8 @@ struct ProfileAccounts: Codable, Equatable, Sendable {
     func encode(to encoder: Encoder) throws {
         if let alternate {
             var fields = encoder.container(keyedBy: CodingKeys.self)
-            try fields.encode(Pair(primary: primary, alternate: alternate), forKey: .profilesV3)
+            try fields.encode(Pair(primary: primary, alternate: alternate),
+                              forKey: paused ? .pausedProfilesV4 : .profilesV3)
         } else {
             try primary.encode(to: encoder)
         }
@@ -60,11 +66,19 @@ struct ProfileAccounts: Codable, Equatable, Sendable {
         scope == .primary ? primary : alternate
     }
 
+    // nil means ordinary login. An explicit alternate request while paused
+    // is reserved for the owner's authenticated management session.
+    func candidates(for target: Scope?) -> [Scope] {
+        if let target { return record(for: target) != nil ? [target] : [] }
+        return paired && !paused ? [.primary, .alternate] : [.primary]
+    }
+
     /// App unlock has a single challenge. An in-app owner check tries only
     /// the authenticated environment. A known PIN must never refill attempts
     /// for the other environment, including across relaunch.
     mutating func status(at now: PINClock, for target: Scope?) -> (PINStatus, ProfilePINRecord.Delay?) {
         let main = primary.lock.status(at: now)
+        guard candidates(for: target).contains(.alternate) else { return (main, primary.lock.delay) }
         let other = alternate?.lock.status(at: now)
         if let other, target == .alternate ||
             (target == nil && (alternate?.lock.attempts ?? 0) > primary.lock.attempts) {
@@ -78,8 +92,12 @@ struct ProfileAccounts: Codable, Equatable, Sendable {
 
     mutating func reserve(at now: PINClock, for target: Scope?) -> PINStatus? {
         guard !status(at: now, for: target).0.blocked, target != .alternate || paired else { return nil }
-        if target != .alternate { _ = primary.lock.reserve(at: now) }
-        if target != .primary { _ = alternate?.lock.reserve(at: now) }
+        for candidate in candidates(for: target) {
+            switch candidate {
+            case .primary: _ = primary.lock.reserve(at: now)
+            case .alternate: _ = alternate?.lock.reserve(at: now)
+            }
+        }
         return status(at: now, for: target).0
     }
 

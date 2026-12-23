@@ -15,6 +15,12 @@ Para este destino, `Outbox::request_contact` segue o formato de [sendInvitation 
 
 O teste local `contact_request_is_one_unsigned_send_inside_the_authenticated_proxy` verifica o destino, o corpo recebido por uma fila sintética, o formato de autorização e a resposta protegida. A prova não utiliza endereços de pessoas nem de serviços reais.
 
+## Consulta de endereço curto
+
+Para a variante pessoal `/a#`, `Outbox::lookup_contact` envia `LGET` ao destino aprovado pelo mesmo proxy. A consulta inclui apenas o identificador do link. A chave do fragmento e o perfil local ficam no cliente. Depois da resposta correlacionada `LNK`, o motor valida os dois blocos, as assinaturas da chave raiz, a ligação ao fragmento, o operador e o identificador da fila. Só aceita uma fila pessoal direta sem delegações, relays ou dados de grupo. A consulta de um contacto não reserva a fila nem usa a credencial `LKEY` dos convites de utilização única.
+
+O formato segue a [resolução de endereços no agente](https://github.com/simplex-chat/simplexmq/blob/efaad8e73436d60f5052f07dda6b71151ad5039b/src/Simplex/Messaging/Agent.hs#L1145-L1186) e a [leitura dos dados assinados](https://github.com/simplex-chat/simplexmq/blob/efaad8e73436d60f5052f07dda6b71151ad5039b/src/Simplex/Messaging/Crypto/ShortLink.hs). A prova sintética `personal_lget_checks_the_public_queue_and_both_signatures` cobre uma consulta pelo proxy, assinatura incompatível, identificador de fila incorreto e recusa de ligações sem entrega direta.
+
 ## Evidência e limites
 
 Formato verificado contra [Client.hs](https://github.com/simplex-chat/simplexmq/blob/30d3edf0e272c2da0af64f83dce9b7d53a5f1eb2/src/Simplex/Messaging/Client.hs#L1130-L1154) e [Server.hs](https://github.com/simplex-chat/simplexmq/blob/30d3edf0e272c2da0af64f83dce9b7d53a5f1eb2/src/Simplex/Messaging/Server.hs#L2185-L2208).

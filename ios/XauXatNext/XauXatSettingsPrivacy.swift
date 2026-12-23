@@ -53,8 +53,7 @@ struct XauSettingsPrivacy: View {
 private struct XauSettingsLock: View {
     @State private var unavailable = false
     @State private var modeChange: XauBiometricChange.Mode?
-    @State private var changingPIN = false
-    @State private var creatingAlternate = false
+    @State private var changingPIN: XauChangePIN.Mode?
     @EnvironmentObject private var profile: XauProfile
     @Environment(\.colorScheme) private var scheme
     private var palette: XauXatPalette { XauXatPalette(scheme) }
@@ -77,13 +76,19 @@ private struct XauSettingsLock: View {
             if !profile.isAlternate {
                 XauXatSettingsSection {
                     if profile.hasAlternate {
-                        Label("PIN de disfarce configurado", systemImage: "checkmark")
-                            .xauXatSettingsField()
-                    } else {
-                        Button("Configurar PIN de disfarce") {
-                            creatingAlternate = true
-                            changingPIN = true
+                        Button("Alterar PIN de disfarce") { changingPIN = .changeAlternate }
+                            .buttonStyle(XauXatSettingsActionStyle())
+                            .disabled(profile.busy || profile.slotID == nil)
+                            .accessibilityIdentifier("appLock.alternate.change")
+                        XauXatSettingsDivider()
+                        Button(profile.alternatePaused ? "Reativar perfil de disfarce" : "Pausar perfil de disfarce") {
+                            changingPIN = profile.alternatePaused ? .resumeAlternate : .pauseAlternate
                         }
+                        .buttonStyle(XauXatSettingsActionStyle())
+                        .disabled(profile.busy || profile.slotID == nil)
+                        .accessibilityIdentifier("appLock.alternate.pause")
+                    } else {
+                        Button("Configurar PIN de disfarce") { changingPIN = .createAlternate }
                         .buttonStyle(XauXatSettingsActionStyle())
                         .disabled(profile.busy || !profile.canCreateAlternate)
                         .accessibilityIdentifier("appLock.alternate.setup")
@@ -91,6 +96,8 @@ private struct XauSettingsLock: View {
                 } header: { Text("Ambiente alternativo") } footer: {
                     if profile.biometricsEnabled {
                         Text("Escolhe o modo PIN antes de criares o perfil de disfarce.")
+                    } else if profile.alternatePaused {
+                        Text("O perfil de disfarce está em pausa. Os dados mantêm-se guardados. Só o PIN da aplicação permite entrar.")
                     } else if !profile.hasAlternate && PersonalVault.Plan.current != .plus {
                         Text("O ambiente alternativo faz parte do XauXat Plus.")
                     } else {
@@ -107,9 +114,9 @@ private struct XauSettingsLock: View {
         .sheet(item: $modeChange) { mode in
             XauBiometricChange(profile: profile, mode: mode)
         }
-        .sheet(isPresented: $changingPIN) {
-            if let owner = profile.slotID {
-                XauChangePIN(profile: profile, owner: owner, alternate: creatingAlternate)
+        .sheet(item: $changingPIN) { mode in
+            if let owner = profile.slotID, !profile.isAlternate {
+                XauChangePIN(profile: profile, owner: owner, mode: mode).id(owner)
             }
         }
         .xauUnavailable($unavailable)
@@ -148,10 +155,7 @@ private struct XauSettingsLock: View {
             lockChoice("Bloquear após", value: "Imediatamente")
             if !profile.isAlternate {
                 XauXatSettingsDivider()
-                Button("Alterar PIN") {
-                    creatingAlternate = false
-                    changingPIN = true
-                }
+                Button("Alterar PIN") { changingPIN = .app }
                 .buttonStyle(XauXatSettingsActionStyle())
                 .disabled(profile.busy || profile.slotID == nil)
                 .accessibilityIdentifier("xauxat.settings.changeAppPIN")

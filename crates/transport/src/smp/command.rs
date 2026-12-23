@@ -227,6 +227,19 @@ fn proxy_prefix(
     Ok((signed, offset))
 }
 
+/// Read a personal queue's signed public link data. The identifier is
+/// derived locally. No credentials, profile or link key go on the wire.
+#[cfg(feature = "smp-tls")]
+pub(super) fn contact_lookup(
+    destination_session: &[u8],
+    correlation: Correlation,
+    id: &[u8; 24],
+) -> Result<Vec<u8>> {
+    let (mut body, offset) = proxy_prefix(destination_session, correlation, id)?;
+    body.extend(b"LGET");
+    single(&authorization(&body, offset, true, |_| None)?, 16226)
+}
+
 /// Only public contact queues accept a request without a sender key.
 /// The ordinary message path above always requires authorization.
 #[cfg(feature = "smp-tls")]

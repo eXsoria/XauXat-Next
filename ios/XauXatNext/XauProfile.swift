@@ -17,6 +17,8 @@ final class XauProfile: ObservableObject {
     @Published private(set) var pinStatus: PINStatus = .ready
     @Published private var biometricID: UUID?
     @Published private(set) var hasAlternate = false
+    @Published private(set) var alternatePaused = false
+    @Published private(set) var alternateStatus: PINStatus = .ready
     var isAlternate: Bool { settingsSession?.scope == .alternate }
     var canCreateAlternate: Bool {
         settingsSession?.scope == .primary && !hasAlternate && !biometricsEnabled
@@ -46,7 +48,7 @@ final class XauProfile: ObservableObject {
     private(set) var expressions: XauExpressionScope?
     private var profilePermit = ProfilePermit()
     private var credentialPermit = ProfilePermit()
-    private var pinChange: (id: UUID, verified: Session)?
+    private var pinChange: (id: UUID, verified: Session, other: Session?)?
     private let store: ProfileStore
 
     init() { store = ProfileStore() }
@@ -78,6 +80,8 @@ final class XauProfile: ObservableObject {
         pending = nil
         settingsSession = nil
         hasAlternate = false
+        alternatePaused = false
+        alternateStatus = .ready
         photoFile = nil
         expressions = nil
         publication = nil
@@ -108,25 +112,34 @@ final class XauProfile: ObservableObject {
 
     // The visible challenge owns this task. Refresh the Keychain on entry,
     // return from suspension and expiry. Only the countdown ticks in memory.
-    func watchPIN() async {
+    func watchPIN(alternateGrant: UUID? = nil) async {
         let current = generation
-        while !Task.isCancelled, current == generation, !busy {
+        let scope = alternateGrant == nil ? settingsSession?.scope : .alternate
+        func valid() -> Bool {
+            !Task.isCancelled && current == generation && !busy
+                && (alternateGrant == nil || pinChange?.id == alternateGrant)
+        }
+        func update(_ status: PINStatus) {
+            if alternateGrant == nil { pinStatus = status }
+            else { alternateStatus = status }
+        }
+        while valid() {
             do {
-                guard let state = try await store.pinStatus(for: settingsSession?.scope) else {
+                guard let state = try await store.pinStatus(for: scope) else {
                     throw ProfileIssue.storage
                 }
-                guard !Task.isCancelled, current == generation, !busy else { return }
-                pinStatus = state.status
-                biometricID = state.biometricID
+                guard valid() else { return }
+                update(state.status)
+                if alternateGrant == nil { biometricID = state.biometricID }
                 guard let delay = state.delay else { return }
-                while !Task.isCancelled, current == generation, !busy {
+                while valid() {
                     let remaining = delay.remaining(at: .now)
                     if remaining <= 0 { break }
-                    pinStatus = .waiting(Int(ceil(remaining)))
+                    update(.waiting(Int(ceil(remaining))))
                     try await Task.sleep(nanoseconds: 1_000_000_000)
                 }
             } catch {
-                guard !Task.isCancelled, current == generation, !busy else { return }
+                guard valid() else { return }
                 if name == nil { stage = .unavailable }
                 return
             }
@@ -200,6 +213,7 @@ final class XauProfile: ObservableObject {
             approval = session.user.approval
             settingsSession = session
             hasAlternate = session.paired
+            alternatePaused = session.paused
             archive = session.user.archive ?? ConversationArchive()
             slotID = session.user.slotID
             photoFile = file
@@ -342,12 +356,16 @@ extension XauProfile {
         guard !Task.isCancelled, foreground(), session.user.slotID == slotID, session.biometric?.id == biometricID,
               session.login.salt == settingsSession?.login.salt else { throw ConversationLock.Issue.unavailable }
         let id = UUID()
-        pinChange = (id, session)
+        alternateStatus = .ready
+        pinChange = (id, session, nil)
         return id
     }
 
     func cancelPINChange(_ id: UUID) {
-        if pinChange?.id == id { pinChange = nil }
+        if pinChange?.id == id {
+            pinChange = nil
+            alternateStatus = .ready
+        }
     }
 
     func createAlternate(name displayName: String, pin: String, grant: UUID) async -> String? {
@@ -369,6 +387,60 @@ extension XauProfile {
             return "Escolhe um PIN diferente do PIN da aplicação."
         } catch {
             return "Não foi possível criar o perfil. Tenta novamente."
+        }
+    }
+
+    enum AlternateChange: Sendable { case pause, resume, pin(String) }
+
+    /// Management is always initiated by the authenticated primary owner.
+    /// The second proof never switches the visible account or starts a queue.
+    func confirmAlternatePIN(_ pin: String, grant: UUID) async throws {
+        guard let change = pinChange, change.id == grant, change.other == nil,
+              change.verified.user.slotID == slotID, change.verified.scope == .primary,
+              hasAlternate, !isAlternate, name != nil, !busy, foreground(), !Task.isCancelled else {
+            throw ConversationLock.Issue.unavailable
+        }
+        let current = generation
+        busy = true
+        defer { finishRequest() }
+        do {
+            let other = try await store.confirmAlternate(pin, owner: change.verified, permit: credentialPermit)
+            guard current == generation, !Task.isCancelled, foreground(), pinChange?.id == grant,
+                  slotID == change.verified.user.slotID, other.user.slotID != slotID else {
+                throw ConversationLock.Issue.unavailable
+            }
+            pinChange?.other = other
+            alternateStatus = .ready
+        } catch {
+            if current == generation, pinChange?.id == grant, case let ProfileIssue.denied(status) = error {
+                alternateStatus = status
+                throw ConversationLock.Issue.denied(status)
+            }
+            throw ConversationLock.Issue.unavailable
+        }
+    }
+
+    func manageAlternate(_ action: AlternateChange, grant: UUID) async -> String? {
+        guard let change = pinChange, change.id == grant, change.verified.user.slotID == slotID,
+              hasAlternate, !isAlternate, name != nil, !busy, foreground(), !Task.isCancelled else {
+            return ProfileIssue.storage.message
+        }
+        pinChange = nil
+        alternateStatus = .ready
+        let current = generation
+        busy = true
+        defer { finishRequest() }
+        do {
+            let paused = try await store.manageAlternate(action, owner: change.verified,
+                                                         other: change.other, permit: credentialPermit)
+            guard current == generation else { return nil }
+            settingsSession?.paused = paused
+            alternatePaused = paused
+            return nil
+        } catch ProfileIssue.samePIN {
+            return "Escolhe um novo PIN diferente dos dois códigos atuais."
+        } catch {
+            return "Não foi possível atualizar o perfil de disfarce. Tenta novamente."
         }
     }
 
@@ -498,6 +570,7 @@ private struct Session: Sendable {
     var changedLogin: Login?
     var scope: ProfileAccounts.Scope = .primary
     var paired = false
+    var paused = false
     var login: Login { changedLogin ?? Login(key: key, salt: salt) }
 }
 
@@ -651,7 +724,7 @@ private actor ProfileStore {
     }
 
     private func open(_ stored: Record, key: SymmetricKey, scope: ProfileAccounts.Scope,
-                      paired: Bool, denied: PINStatus? = nil) throws -> Session {
+                      paired: Bool, paused: Bool = false, denied: PINStatus? = nil) throws -> Session {
         let lock = stored.lock
         let box = try AES.GCM.SealedBox(combined: lock.sealed)
         guard var bytes = try? AES.GCM.open(box, using: key,
@@ -674,6 +747,7 @@ private actor ProfileStore {
         guard session.user.archive?.valid != false else { throw ProfileIssue.storage }
         session.scope = scope
         session.paired = paired
+        session.paused = paused
         return session
     }
 
@@ -715,8 +789,8 @@ private actor ProfileStore {
         try saveAccounts(stored)
     }
 
-    func unlock(_ pin: String, for target: ProfileAccounts.Scope? = nil) throws -> Session {
-        guard let original = try accounts(), target != .alternate || original.paired else {
+    func unlock(_ pin: String, for target: ProfileAccounts.Scope? = nil, managing: Bool = false) throws -> Session {
+        guard let original = try accounts(), target != .alternate || (original.paired && (!original.paused || managing)) else {
             throw ProfileIssue.storage
         }
         let now = PINClock.now
@@ -729,11 +803,12 @@ private actor ProfileStore {
         }
         try saveAccounts(stored)
         var match: Session?
-        for scope in [ProfileAccounts.Scope.primary, .alternate] where target == nil || target == scope {
+        for scope in stored.candidates(for: target) {
             guard let item = stored.record(for: scope) else { continue }
             let key = try Self.derive(pin, salt: item.lock.salt)
             do {
-                let session = try open(item, key: key, scope: scope, paired: stored.paired, denied: failure)
+                let session = try open(item, key: key, scope: scope, paired: stored.paired,
+                                       paused: stored.paused, denied: failure)
                 guard match == nil else { throw ProfileIssue.storage }
                 match = session
             } catch ProfileIssue.denied { continue }
@@ -758,6 +833,50 @@ private actor ProfileStore {
         return verified
     }
 
+    private func managementState(_ owner: Session, permit: ProfilePermit) throws -> ProfileAccounts {
+        try permit.check()
+        try Task.checkCancellation()
+        guard owner.scope == .primary, owner.paired, let stored = try accounts(),
+              stored.paired, stored.paused == owner.paused else { throw ProfileIssue.storage }
+        _ = try latest(owner)
+        return stored
+    }
+
+    func confirmAlternate(_ pin: String, owner: Session, permit: ProfilePermit) throws -> Session {
+        _ = try managementState(owner, permit: permit)
+        let other = try unlock(pin, for: .alternate, managing: true)
+        try permit.check()
+        try Task.checkCancellation()
+        return other
+    }
+
+    func manageAlternate(_ action: XauProfile.AlternateChange, owner: Session,
+                         other: Session?, permit: ProfilePermit) throws -> Bool {
+        var stored = try managementState(owner, permit: permit)
+        switch action {
+        case .pause:
+            guard !stored.paused else { throw ProfileIssue.storage }
+            stored.paused = true
+        case .resume, .pin:
+            guard let other, other.scope == .alternate, other.user.slotID != owner.user.slotID,
+                  other.paused == stored.paused else { throw ProfileIssue.storage }
+            if case let .pin(value) = action {
+                guard try Self.derive(value, salt: owner.login.salt) != owner.login.key else {
+                    throw ProfileIssue.samePIN
+                }
+                _ = try rotate(other, to: value, using: nil, permit: permit, current: stored)
+                return stored.paused
+            }
+            guard stored.paused else { throw ProfileIssue.storage }
+            _ = try latest(other, managing: true)
+            stored.paused = false
+        }
+        try permit.check()
+        try Task.checkCancellation()
+        try saveAccounts(stored)
+        return stored.paused
+    }
+
     func changePIN(_ verified: Session, to pin: String, using prompt: (any AppBiometricRequest)?,
                    permit: ProfilePermit) throws -> Session {
         try permit.check()
@@ -765,9 +884,6 @@ private actor ProfileStore {
               current.primary.lock.biometric == verified.biometric else {
             throw ProfileIssue.storage
         }
-        var next = try latest(verified)
-        let previous = verified.login
-        guard try Self.derive(pin, salt: previous.salt) != previous.key else { throw ProfileIssue.samePIN }
         if let other = current.alternate {
             let candidate = try Self.derive(pin, salt: other.lock.salt)
             do {
@@ -777,6 +893,14 @@ private actor ProfileStore {
                 // This new PIN is distinct from the existing alternate login.
             }
         }
+        return try rotate(verified, to: pin, using: prompt, permit: permit, current: current)
+    }
+
+    private func rotate(_ verified: Session, to pin: String, using prompt: (any AppBiometricRequest)?,
+                        permit: ProfilePermit, current: ProfileAccounts) throws -> Session {
+        var next = try latest(verified, managing: true)
+        let previous = verified.login
+        guard try Self.derive(pin, salt: previous.salt) != previous.key else { throw ProfileIssue.samePIN }
         var random = [UInt8](repeating: 0, count: 16)
         guard SecRandomCopyBytes(kSecRandomDefault, random.count, &random) == errSecSuccess else {
             throw ProfileIssue.storage
@@ -792,7 +916,7 @@ private actor ProfileStore {
         }
         next.changedLogin = .init(key: key, salt: salt)
         let item = try record(next)
-        let check = try open(item, key: key, scope: .primary, paired: current.paired)
+        let check = try open(item, key: key, scope: verified.scope, paired: current.paired, paused: current.paused)
         guard check.user.slotID == verified.user.slotID, check.key == verified.key,
               check.salt == verified.salt, try accounts() == current else { throw ProfileIssue.storage }
         try permit.check()
@@ -800,7 +924,7 @@ private actor ProfileStore {
         guard prompt?.cancelled != true else { throw AppBiometricError.cancelled }
         // A single SecItemUpdate publishes both ways to unlock the account.
         // Until then the previous PIN and biometric grant remain valid.
-        try save(item, for: .primary)
+        try save(item, for: verified.scope)
         return next
     }
 
@@ -836,13 +960,15 @@ private actor ProfileStore {
 
     // Both updates must preserve the latest sealed values and must never
     // clear a failure recorded after this authentication.
-    private func latest(_ authenticated: Session) throws -> Session {
+    private func latest(_ authenticated: Session, managing: Bool = false) throws -> Session {
         guard let all = try accounts(), let current = all.record(for: authenticated.scope),
+              managing || authenticated.scope != .alternate || !all.paused,
               current.lock.salt == authenticated.login.salt,
               current.lock.attempts == 0 else {
             throw ProfileIssue.storage
         }
-        let session = try open(current, key: authenticated.login.key, scope: authenticated.scope, paired: all.paired)
+        let session = try open(current, key: authenticated.login.key, scope: authenticated.scope,
+                               paired: all.paired, paused: all.paused)
         guard session.user.slotID == authenticated.user.slotID,
               session.salt == authenticated.salt, session.key == authenticated.key else {
             throw ProfileIssue.storage
