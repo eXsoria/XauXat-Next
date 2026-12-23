@@ -28,10 +28,13 @@ enum GroupInvitation {
         let role: GroupResponse.InviteRole
         let pending: GroupResponse.Member?
         let expiresAt: Int64?
+        var classic = false
 
         func command(owner: UUID?, ticket: UUID, current: GroupResponse.Room?,
                      members: [GroupResponse.Member], now: Date = Date()) throws -> GroupCommand {
             guard account == owner, session == ticket, let current, room == current.id,
+                  current.textOnly == classic, !current.departing,
+                  !classic || (current.role == "owner" && (role == .member || role == .observer) && expiresAt == nil),
                   title.utf8.elementsEqual(current.title.utf8),
                   GroupInvitation.valid(expiresAt, now: now),
                   current.pendingMember(in: members, now: now) == pending else { throw PairedFailure.refused }
@@ -88,7 +91,7 @@ extension GroupResponse.Member {
 
 extension GroupResponse.Room {
     func pendingMember(in members: [GroupResponse.Member], now: Date = Date()) -> GroupResponse.Member? {
-        guard !textOnly, !departing, role == "owner",
+        guard !departing, role == "owner",
               members.contains(where: { $0.isMe && $0.isCreator }) else { return nil }
         return members.first {
             $0.phase == "offering" && !$0.isMe && !$0.id.isEmpty && $0.canRevoke != false &&

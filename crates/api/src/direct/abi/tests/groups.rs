@@ -7,6 +7,7 @@ use serde_json::Value;
 mod addresses;
 mod attachments;
 mod batch;
+mod classic;
 
 struct Root(Folder);
 

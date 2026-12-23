@@ -12,12 +12,16 @@ use zeroize::{Zeroize, Zeroizing};
 
 // SMP 7.1.0 Crypto.xSalsa20 uses the NaCl crypto_box precomputation
 // for both chain keys and raw X25519 results, before XSalsa20-Poly1305.
-pub(crate) fn smp_box(key: &[u8; 32]) -> XSalsa20Poly1305 {
+pub(crate) fn smp_key(key: &[u8; 32]) -> Zeroizing<[u8; 32]> {
     let mut prepared =
         salsa20::hsalsa::<salsa20::cipher::consts::U10>(key.into(), &Default::default());
-    let cipher = XSalsa20Poly1305::new(&prepared);
+    let result = Zeroizing::new(prepared.into());
     prepared.as_mut_slice().zeroize();
-    cipher
+    result
+}
+
+pub(crate) fn smp_box(key: &[u8; 32]) -> XSalsa20Poly1305 {
+    XSalsa20Poly1305::new((&*smp_key(key)).into())
 }
 
 /// Dedicated to one regular client connection. Never clone or persist this state.

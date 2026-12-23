@@ -29,6 +29,7 @@ pub enum Error {
     Rejected,
     Integrity,
     Crypto,
+    File,
     Transport,
     Timeout,
 }

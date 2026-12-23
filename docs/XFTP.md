@@ -20,6 +20,30 @@ O módulo `xauxat_transport::xftp` usa o protocolo [FileTransfer.Protocol da rev
 
 A receção por `FGET` verifica o identificador, a autenticação de transporte e o SHA-256 do bloco cifrado. O chamador ainda tem de verificar o ficheiro completo e guardar o resultado antes de `FACK`. Só as credenciais de envio permitem preparar `FDEL`. O teste local `cargo test --frozen -p xauxat-transport --features smp-tls --lib xftp` cobre este ciclo com respostas sintéticas e verificação de assinaturas.
 
+### Processamento por blocos
+
+O módulo [file::stream](../crates/transport/src/xftp/file/stream.rs)
+aceita documentos até 64 MiB com blocos de até 4 MiB. `Upload` lê o
+número declarado de bytes e entrega cada bloco já cifrado. A descrição
+do destinatário só fica disponível depois de ler o fim do ficheiro.
+O formato de [autenticação integral da referência](https://github.com/simplex-chat/simplexmq/blob/efaad8e73436d60f5052f07dda6b71151ad5039b/src/Simplex/Messaging/Crypto/Lazy.hs#L202-L230)
+usa as interfaces incrementais de `salsa20` 0.10.2 e `poly1305` 0.8.0
+do RustCrypto. Ambos já constavam do grafo fixado para `crypto_secretbox`.
+O transporte habilita a limpeza das chaves com `zeroize`.
+
+Na receção, guardar temporariamente só os blocos cifrados. Passar os
+blocos a `Download` pela ordem da descrição. A autenticação do conjunto
+e o SHA-512 precedem a primeira leitura dos dados. Na segunda passagem,
+`Verified` verifica de novo cada bloco contra o resumo da primeira
+passagem antes de o abrir. Manter a saída privada e provisória até
+`next_chunk` devolver `Ok(None)`. Assim um erro de nome, tamanho,
+enchimento ou leitura descarta todo o resultado.
+
+O [ensaio local](../crates/transport/src/xftp/file/stream/tests.rs)
+compara os dois caminhos nos dois sentidos e cobre um ficheiro acima
+de 8 MiB, alteração de blocos entre passagens e autenticação inválida.
+Executar `cargo test --frozen -p xauxat-transport --features smp-tls --lib streamed_files_use_the_existing_format`.
+
 ## Ligação ao operador
 
 Executar `Client::connect` num worker dedicado com a política local de operadores XFTP e o mesmo `TorGate` da aplicação. O cliente rejeita destinos ausentes ou ambíguos. O adaptador HTTP/2 só recebe o socket que o SOCKS5 já ligou à onion. A revogação da rota fecha o socket ativo. Cada sessão exige TLS 1.3, a impressão digital do emissor, ALPN `xftp/1` e a [negociação nativa da referência](https://github.com/simplex-chat/simplexmq/blob/efaad8e73436d60f5052f07dda6b71151ad5039b/src/Simplex/FileTransfer/Client.hs#L136-L196), incluindo a verificação de identidade e da ligação à sessão TLS.
