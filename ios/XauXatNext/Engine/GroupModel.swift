@@ -257,6 +257,8 @@ enum GroupResponse {
         let marked: Bool?
         let moderated: Bool?
         let canModerate: Bool?
+        let canReply: Bool?
+        let quote: Quote?
         var date: Date? {
             (createdMs ?? brokerMs).map { Date(timeIntervalSince1970: Double($0) / 1000) }
         }
