@@ -929,6 +929,9 @@ impl Client {
                     if let Some(timed) = r.timed {
                         row["timed"] = serde_json::json!(timed);
                     }
+                    if let Some(file) = r.attachment {
+                        row["attachment"] = serde_json::json!(file);
+                    }
                     rows.push(row);
                 }
             }

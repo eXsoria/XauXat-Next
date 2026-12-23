@@ -63,6 +63,7 @@ impl<P: HistoryPeer> LocalHistory for StateData<P> {
             + self.timers.size()
             + self.names.size()
             + self.groups.size()
+            + self.attachments.size()
             + 2 * usize::from(!self.peer.profile().allow_reactions)
             + 6 * usize::from(self.peer.profile().timed != crate::chat::TimedPreference::Unknown)
     }
@@ -135,6 +136,7 @@ impl<P: HistoryPeer> LocalHistory for StateData<P> {
         self.reactions.clear_history();
         self.timers = Default::default();
         self.groups.clear_history();
+        self.attachments = Default::default();
         Ok(())
     }
 
@@ -158,6 +160,7 @@ impl<P: HistoryPeer> LocalHistory for StateData<P> {
         expected: Option<&str>,
     ) -> Result<()> {
         if self.marked(outgoing, id) != expected.is_none()
+            || (outgoing && self.pending.iter().any(|p| p.kind == Pending::FilePart(id)))
             || (outgoing && (self.edit_pending(id) || self.delete_pending(id)))
             || self.reaction_pending(outgoing, id)
         {
@@ -196,6 +199,7 @@ impl<P: HistoryPeer> LocalHistory for StateData<P> {
 
 impl<P: HistoryPeer> StateData<P> {
     fn forget(&mut self, outgoing: bool, id: MessageId) {
+        self.attachments.erase(outgoing, id);
         self.changes.erase(outgoing, id);
         self.replies.erase(outgoing, id);
         self.reactions.erase(outgoing, id);

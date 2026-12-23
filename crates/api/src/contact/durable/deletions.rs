@@ -45,6 +45,7 @@ impl<P: super::HistoryPeer> StateData<P> {
     ) -> Row {
         let outgoing = m.state.is_some();
         Row {
+            attachment: None,
             id: m.id,
             state: m.state,
             marked_deleted: timed.is_none(),
@@ -115,6 +116,7 @@ impl StateData {
                 .any(|m| m.state.is_none() && m.id == target)
         {
             self.seen.push(flag(false, target));
+            self.attachments.erase(false, target);
         }
         Ok(())
     }
@@ -126,6 +128,7 @@ impl Thread {
     pub fn retract(&mut self, id: MessageId, expected: &str) -> Result<()> {
         self.run(true, |s, ledger| {
             if s.marked(true, id)
+                || s.attachments.contains(true, id)
                 || s.timers.get(true, id).is_some()
                 || s.edit_pending(id)
                 || s.reaction_pending(true, id)

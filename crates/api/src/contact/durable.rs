@@ -1,6 +1,8 @@
 //! Single-writer contact checkpoints. Every change reloads the committed
 //! image into a disposable stage. No network bytes escape a failed change.
+mod attachments;
 mod changes;
+pub use attachments::Attachment;
 mod clear;
 #[cfg(feature = "direct")]
 pub(crate) use clear::ContactSelection;
@@ -83,6 +85,7 @@ const ROW_METADATA: usize = changes::MAX_BYTES
     + names::MAX_BYTES
     + timed::MAX_BYTES
     + groups::MAX_BYTES
+    + attachments::MAX_BYTES
     + 2
     + 6;
 pub(crate) const CONTACT_METADATA: usize = RESERVED + ROW_METADATA;
@@ -106,6 +109,7 @@ impl From<delivery::Error> for Failure {
     }
 }
 pub struct Row {
+    pub attachment: Option<Attachment>,
     pub id: MessageId,
     pub marked_deleted: bool,
     pub delete_pending: bool,
@@ -128,6 +132,7 @@ pub struct Row {
 enum Pending {
     Control,
     Invitation(MessageId),
+    FilePart(MessageId),
     Delete(MessageId),
     Text(MessageId),
     Edit(MessageId),
@@ -146,6 +151,7 @@ struct StateData<P = Contact> {
     seen: Vec<[u8; 32]>,
     profiles: Vec<MessageId>,
     groups: groups::Journal,
+    attachments: attachments::Table,
     names: names::Changes,
     changes: changes::Changes,
     replies: replies::References,
@@ -247,6 +253,13 @@ impl StateData {
             }
             match p.kind {
                 Pending::Control => out.push(0),
+                Pending::FilePart(id) => {
+                    if !self.attachments.contains(true, id) {
+                        return Err(Failure::Invalid);
+                    }
+                    out.push(7);
+                    out.extend(id.0);
+                }
                 Pending::Invitation(id) => {
                     out.push(6);
                     out.extend(id.0);
@@ -277,6 +290,7 @@ impl StateData {
         self.timers.save(&mut out)?;
         self.names.save(&mut out)?;
         self.groups.save(&mut out, &self.pending)?;
+        self.attachments.save(&mut out)?;
         pairing::put_profile(&mut out, &self.peer.profile, &self.profiles)?;
         Ok(out)
     }
@@ -315,6 +329,7 @@ impl StateData {
                 [4] => Pending::Reaction(true, MessageId(take(&mut d)?)),
                 [5] => Pending::Delete(MessageId(take(&mut d)?)),
                 [6] => Pending::Invitation(MessageId(take(&mut d)?)),
+                [7] => Pending::FilePart(MessageId(take(&mut d)?)),
                 _ => return Err(Failure::Invalid),
             };
             let bytes = d.split_off(..SIZE).ok_or(Failure::Invalid)?.to_vec();
@@ -327,6 +342,13 @@ impl StateData {
         let timers = timed::Timers::read(&mut d)?;
         let names = names::Changes::read(&mut d, &name)?;
         let groups = groups::Journal::read(&mut d, &pending, sent_reference)?;
+        let attachments = attachments::Table::read(&mut d)?;
+        if pending
+            .iter()
+            .any(|p| matches!(p.kind,Pending::FilePart(id) if !attachments.contains(true,id)))
+        {
+            return Err(Failure::Invalid);
+        }
         let (profile, profiles) = pairing::read_profile(&mut d, seen.len(), name)?;
         if !d.is_empty() || !names.recorded_in(&profiles) {
             return Err(Failure::Invalid);
@@ -343,6 +365,7 @@ impl StateData {
             seen,
             profiles,
             groups,
+            attachments,
             names,
             pending,
             changes,
@@ -460,6 +483,7 @@ impl Thread {
             seen: vec![],
             profiles: vec![],
             groups: Default::default(),
+            attachments: Default::default(),
             names: Default::default(),
             changes: changes::Changes::default(),
             replies: replies::References::default(),
@@ -677,6 +701,9 @@ impl Thread {
             let incoming = s.peer.receive(packet).map_err(|_| Failure::Rejected)?;
             let is_reaction = matches!(incoming.content, agent::Content::Reaction(_));
             match incoming.content {
+                agent::Content::Attachment(body) => {
+                    s.receive_attachment(l, body.0, incoming.reference, broker_time)?;
+                }
                 agent::Content::GroupInvitation(body) => {
                     if named {
                         s.receive_invitation(
@@ -704,6 +731,7 @@ impl Thread {
                 }
                 agent::Content::Text(t)
                     if s.groups.claimed(t.id())
+                        || s.attachments.contains(false, t.id())
                         || s.seen.contains(&unsupported_duration(t.id())) => {}
                 agent::Content::Text(t) => {
                     let erased = s.cleared.received(t.id())
@@ -729,6 +757,7 @@ impl Thread {
                             t.ttl().is_none()
                                 && s.timers.get(q.outgoing, q.id).is_none()
                                 && !s.marked(q.outgoing, q.id)
+                                && !s.attachments.contains(q.outgoing, q.id)
                                 && (q.outgoing || q.id != t.id())
                                 && l.history()?.any(|m| {
                                     m.id == q.id
@@ -771,6 +800,7 @@ impl Thread {
                         // reset one. Never copy timed bodies into versions.
                         let previous = l.history()?.find(|r| r.state.is_none() && r.id == target);
                         if !s.marked(false, target)
+                            && !s.attachments.contains(false, target)
                             && (replacement.ttl().is_none() || timed)
                             && let Some(row) = previous
                             && row.text != replacement.text()

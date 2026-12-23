@@ -205,6 +205,7 @@ impl<P: super::HistoryPeer> StateData<P> {
         let previous_truncated = legacy_edit || versions.is_some_and(|v| v.truncated);
         Row {
             id: m.id,
+            attachment: self.attachments.metadata(outgoing, m.id),
             marked_deleted: false,
             delete_pending: false,
             state: m.state,
@@ -218,7 +219,7 @@ impl<P: super::HistoryPeer> StateData<P> {
             edited: !previous.is_empty() || previous_truncated,
             previous_truncated,
             edit_pending: outgoing && self.edit_pending(m.id),
-            editable_until: if outgoing && P::ACTIVE {
+            editable_until: if outgoing && P::ACTIVE && !self.attachments.contains(true, m.id) {
                 self.changes.deadline(m.id)
             } else {
                 None
@@ -235,6 +236,7 @@ impl Thread {
         self.run(true, |s, l| {
             let deadline = s.changes.deadline(id).ok_or(Failure::Stale)?;
             if !(deadline - DAY..deadline).contains(&now())
+                || s.attachments.contains(true, id)
                 || s.marked(true, id)
                 || s.timers.get(true, id).is_some()
                 || s.edit_pending(id)

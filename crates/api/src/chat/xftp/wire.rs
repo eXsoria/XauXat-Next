@@ -165,6 +165,30 @@ impl Offer {
 
 type Raw = Box<RawValue>;
 
+// Recognize the event before decoding text. Unsupported file content must
+// never appear as an ordinary text message or break the next agent frame.
+pub(crate) fn is_attachment(json: &[u8]) -> bool {
+    #[derive(Deserialize)]
+    struct AttachmentTag {
+        file: Option<serde::de::IgnoredAny>,
+    }
+    let Ok(env) = object::<Envelope<Raw>>(json) else {
+        return false;
+    };
+    if version(env.v.as_deref().unwrap_or("1")).is_err() || decode_id(&env.id).is_err() {
+        return false;
+    }
+    match env.event.as_str() {
+        "x.msg.file.descr" | "x.file.cancel" | "x.file" => true,
+        // Consume unsupported extensions (e.g. timed attachments) without
+        // retaining their body or stalling the next direct message.
+        "x.msg.new" => {
+            object::<AttachmentTag>(env.params.get().as_bytes()).is_ok_and(|tag| tag.file.is_some())
+        }
+        _ => false,
+    }
+}
+
 fn read(body: &[u8]) -> Result<(MessageId, String, Raw)> {
     let decoded = Body::Message.decode(body)?;
     let env: Envelope<Raw> = object(&decoded)?;

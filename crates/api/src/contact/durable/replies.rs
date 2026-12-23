@@ -76,6 +76,10 @@ impl References {
         }
     }
 
+    pub(super) fn received_attachment(&mut self, id: MessageId, broker_time: u64) {
+        self.arrival.insert(id.0, broker_time);
+    }
+
     pub(super) fn resolve(&self, rows: &mut [Row]) {
         if self.links.is_empty() {
             return;
@@ -236,6 +240,7 @@ impl Thread {
     ) -> Result<MessageId> {
         self.run(true, |s, l| {
             if protected(expected)
+                || s.attachments.contains(outgoing, target)
                 || s.marked(outgoing, target)
                 || s.timers.get(outgoing, target).is_some()
                 || (outgoing && s.edit_pending(target))

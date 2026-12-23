@@ -13,6 +13,13 @@ use zeroize::Zeroizing;
 
 pub use description::{Chunk, Description, Plan, Redirect, Replica};
 pub use wire::Packet;
+pub(crate) use wire::is_attachment;
+
+pub(crate) fn update_target(body: &[u8]) -> Option<(MessageId, bool)> {
+    wire::update(body)
+        .ok()
+        .map(|(_, target, part)| (target, part.is_none()))
+}
 
 const MAX_FILE: u64 = 5 * 1024 * 1024 * 1024;
 const MAX_DESCRIPTION: usize = 1024 * 1024;
@@ -122,6 +129,41 @@ pub enum State {
 /// The caller commits both the message and the replay record before ACK.
 pub struct Incoming {
     scope: Scope,
+    transfer: Transfer,
+}
+
+impl Incoming {
+    pub fn open_authenticated(scope: Scope, body: &[u8]) -> Result<Self> {
+        Ok(Self {
+            scope,
+            transfer: Transfer::open(body)?,
+        })
+    }
+
+    pub fn offer(&self) -> &Offer {
+        self.transfer.offer()
+    }
+    pub fn state(&self) -> State {
+        self.transfer.state()
+    }
+
+    pub fn apply_authenticated(&mut self, scope: &Scope, body: &[u8]) -> Result<State> {
+        if self.scope.environment != scope.environment
+            || self.scope.profile != scope.profile
+            || self.scope.conversation != scope.conversation
+        {
+            return Err(Error::WrongTransfer);
+        }
+        self.transfer.apply(body)
+    }
+
+    pub fn plan(&self, directory: &[KnownRouter<'_>]) -> Result<Plan> {
+        self.transfer.plan(directory)
+    }
+}
+
+/// Stored only within a single contact's authenticated checkpoint.
+pub(crate) struct Transfer {
     offer: Offer,
     events: BTreeSet<[u8; 16]>,
     state: State,
@@ -129,14 +171,13 @@ pub struct Incoming {
     last: u16,
 }
 
-impl Incoming {
-    pub fn open_authenticated(scope: Scope, body: &[u8]) -> Result<Self> {
+impl Transfer {
+    pub(crate) fn open(body: &[u8]) -> Result<Self> {
         let (offer, first) = wire::open(body)?;
         if first.number != 0 {
             return Err(Error::OutOfOrder);
         }
         let mut incoming = Self {
-            scope,
             offer,
             events: BTreeSet::new(),
             state: State::Waiting,
@@ -151,17 +192,19 @@ impl Incoming {
         &self.offer
     }
 
+    pub(crate) fn expanded_size(&self) -> usize {
+        self.offer.preview().map_or(0, str::len)
+            + self.offer.caption.len()
+            + self.offer.name.len()
+            + self.text.len()
+            + self.events.len() * 16
+    }
+
     pub fn state(&self) -> State {
         self.state
     }
 
-    pub fn apply_authenticated(&mut self, scope: &Scope, body: &[u8]) -> Result<State> {
-        if self.scope.environment != scope.environment
-            || self.scope.profile != scope.profile
-            || self.scope.conversation != scope.conversation
-        {
-            return Err(Error::WrongTransfer);
-        }
+    pub(crate) fn apply(&mut self, body: &[u8]) -> Result<State> {
         if self.state == State::Cancelled {
             return Err(Error::Cancelled);
         }
