@@ -1,6 +1,6 @@
 # Filas individuais SMP
 
-#11, #55 · P02, P03, P05. O módulo `smp::queue` usa a opção `smp-tls` e trabalha com as respostas autenticadas de `SmpConnection<ClientCipher>`. Perfil de mensagens v4 com SKEY, IDs de 24 bytes, filas sem credenciais de notificações e sem ligação curta.
+#11, #24, #55 · P02, P03, P05. O módulo `smp::queue` usa a opção `smp-tls` e trabalha com as respostas autenticadas de `SmpConnection<ClientCipher>`. Perfil de mensagens v4 com SKEY, IDs de 24 bytes e filas criadas sem notificações nem ligação curta. As notificações são opcionais e ativadas separadamente.
 
 ## Receção
 
@@ -14,6 +14,17 @@
 Gerar `Sender::new` com a fila do convite validado e guardar o estado antes de usar SKEY. Usar `secure` e aguardar `Forward::finish` com sucesso antes de enviar a primeira confirmação. `seal_confirmation` e `seal_message` recebem envelopes já cifrados pelo agente. `send` e `secure` só geram operações via um `Relay` autenticado para a identidade prevista do destino. Ambas exigem um fornecedor da cifra de encaminhamento. O OK confirma o comando do router. A entrega depende do recibo de agente.
 
 Os formatos locais XQR1 e XQS1 incluem segredos. Só podem circular em memória e dentro de armazenamento cifrado, autenticado e associado à conversa. Não guardam permissões de rede nem ACK pendentes. O módulo não implementa o armazenamento, o ciclo de rede ou a integração na aplicação.
+
+## Notificações de uma fila já existente
+
+O [registo SMP](src/smp/queue/notifier.rs) usa os comandos [NKEY e NDEL do cliente de referência](https://github.com/simplex-chat/simplexmq/blob/efaad8e73436d60f5052f07dda6b71151ad5039b/src/Simplex/Messaging/Client.hs) e o [formato NID e NMsgMeta](https://github.com/simplex-chat/simplexmq/blob/efaad8e73436d60f5052f07dda6b71151ad5039b/src/Simplex/Messaging/Protocol.hs). Cada comando usa uma ligação Tor e TLS independente, sem SUB, GET ou ACK. A aplicação deve serializar as alterações por fila, mesmo quando retoma depois de uma falha.
+
+1. Criar `NotifierKeys::new(&recipient)` e guardar `export()` no registo cifrado e autenticado da fila. XNK1 ocupa 124 bytes. As chaves Ed25519 de autenticação do notificador e X25519 de metadados são independentes das chaves do recetor.
+2. Executar `worker.enable_notifications(&router, &recipient, &keys)` e guardar `notifier.export()` antes de contactar o serviço NTF. XNN1 ocupa entre 53 e 61 bytes. Cada NKEY [substitui o registo anterior no servidor](https://github.com/simplex-chat/simplexmq/blob/efaad8e73436d60f5052f07dda6b71151ad5039b/src/Simplex/Messaging/Server.hs), mesmo que se usem as mesmas chaves. Após uma resposta perdida, repetir só se faltar o registo confirmado e a autorização continuar ativa.
+3. Retomar com `NotifierKeys::restore` e `Notifier::restore`. Para SNEW fornecer a referência do servidor, `notifier.id()` e `keys.notifier_der()?`. Manter localmente a credencial do recetor e o segredo dos metadados. Depois de autenticar a notificação e identificar a fila, `notifier.open_metadata(nonce, encrypted)` devolve o ID SMP e a hora em segundos. A entrega e o ACK continuam a depender da receção e gravação da mensagem.
+4. Revogar o registo com `worker.disable_notifications(&router, &recipient)` ou `worker.disable_notifications_for_deletion(&router, &deletion)` após um bloqueio. NDEL retira o notificador atual e deixa intactas as mensagens e a fila. Aguardar OK antes de dar a revogação por concluída. A remoção no serviço NTF é separada.
+
+O [teste local](src/smp/queue/tests/notifications.rs) verifica as assinaturas, a correspondência da resposta, a persistência, os metadados, a recusa sem Tor e a receção da mensagem seguinte com um ACK anterior pendente. Usa sessões sintéticas.
 
 ## Verificação
 

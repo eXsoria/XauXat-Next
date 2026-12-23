@@ -1,6 +1,7 @@
 use super::*;
 use crate::smp::{INNER, padded, put_short, relay::Relay};
 use openssl::sign::Verifier;
+mod notifications;
 
 // Synthetic, already authenticated SMP sessions. No network, secrets or
 // endpoints are loaded by this fixture.
