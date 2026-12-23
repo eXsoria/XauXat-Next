@@ -75,8 +75,9 @@ struct XauXatSettingsHome: View {
     @ViewBuilder private var application: some View {
         XauXatSectionTitle("APLICAÇÃO", palette: palette).padding(.top, 26)
         XauXatSettingsCard(palette: palette) {
-            NavigationLink { XauSettingsIdentities(name: name, photo: account.publication?.photo) } label: {
-                XauXatSettingsRow(palette: palette, symbol: "person.2", title: "Identidades", value: "1")
+            NavigationLink { XauSettingsIdentities() } label: {
+                XauXatSettingsRow(palette: palette, symbol: "person.2", title: "Identidades",
+                                  value: plus.isAuthorized(for: .multipleIdentities) ? "\(account.identityCount)" : "Existentes")
             }
             .accessibilityIdentifier("account.identities")
             NavigationLink { XauSettingsPrivacy(name: name, photo: account.publication?.photo) } label: {
@@ -105,6 +106,10 @@ struct XauXatSettingsHome: View {
     @ViewBuilder private var connection: some View {
         XauXatSectionTitle("LIGAÇÃO", palette: palette).padding(.top, 26)
         XauXatSettingsCard(palette: palette) {
+            NavigationLink { XauMyAddress(inbox: directory.groups.address) } label: {
+                XauXatSettingsRow(palette: palette, symbol: "at", title: "O meu endereço")
+            }
+            .accessibilityIdentifier("settings.address")
             NavigationLink { XauSettingsConnection(directory: directory) } label: {
                 XauXatSettingsRow(palette: palette, symbol: "network", title: "Ligação privada",
                                   value: directory.connected ? "Tor ativo" : "Sem ligação", showSeparator: false)

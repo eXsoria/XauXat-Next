@@ -23,7 +23,7 @@ struct ProfileAccounts: Codable, Equatable, Sendable {
     }
     // Older builds must refuse a paused pair instead of ignoring the pause
     // and opening the alternate account on the ordinary PIN screen.
-    private enum CodingKeys: String, CodingKey { case pausedProfilesV4, profilesV3, profileV2, salt, sealed }
+    private enum CodingKeys: String, CodingKey { case pausedProfilesV4, profilesV3, identitiesV5, profileV2, salt, sealed }
 
     init(primary: ProfilePINStorage, alternate: ProfilePINStorage? = nil) {
         self.primary = primary
@@ -34,7 +34,7 @@ struct ProfileAccounts: Codable, Equatable, Sendable {
         let fields = try decoder.container(keyedBy: CodingKeys.self)
         paused = fields.contains(.pausedProfilesV4)
         if paused || fields.contains(.profilesV3) {
-            guard !(paused && fields.contains(.profilesV3)), !fields.contains(.profileV2),
+            guard !(paused && fields.contains(.profilesV3)), !fields.contains(.profileV2), !fields.contains(.identitiesV5),
                   !fields.contains(.salt), !fields.contains(.sealed) else {
                 throw DecodingError.dataCorruptedError(forKey: .profilesV3, in: fields,
                                                        debugDescription: "Ambiguous account format")

@@ -17,11 +17,13 @@ struct XauXatNextApp: App {
                 if let name = profile.name {
                     XauXatHomeView(name: name, profile: profile, directory: directory, shares: directory.shares,
                                    invitations: $invitations, theme: $theme)
+                        .id(profile.identityGeneration)
                 } else {
                     XauXatWelcomeView(profile: profile, access: directory.access)
                 }
             }
             .preferredColorScheme(theme.scheme)
+            .onChange(of: profile.identityGeneration) { _ in invitations = InvitationInbox() }
             .onOpenURL { url in
                 invitations.receive(url.absoluteString, owner: profile.slotID)
             }
@@ -232,6 +234,10 @@ private struct XauThreadList: View {
             }
             if searching {
                 searchBar.transition(.move(edge: .top).combined(with: .opacity))
+            }
+            if !searching, selection == nil, !directory.restoring, page == .contacts || page == .chats {
+                XauAddressShortcut(inbox: directory.groups.address, onlyRequests: page == .chats)
+                    .padding(.horizontal, 22)
             }
             if visible.isEmpty && term.isEmpty {
                 if directory.restoring && page != .groups {

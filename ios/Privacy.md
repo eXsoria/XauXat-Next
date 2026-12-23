@@ -20,6 +20,16 @@ Durante o mesmo arranque do iPhone conta o [intervalo monotónico da plataforma]
 
 Os [testes da política](HistoryTests/ProfilePINTests.swift) usam instantes sintéticos e perfis sem dados reais. Os [testes do arquivo](HistoryTests/ConversationArchiveTests.swift) verificam as tentativas e a preservação de permissões e conversas com contas isoladas do Keychain. O teste de interface verifica a mensagem após um erro, a tentativa seguinte com sucesso e o novo arranque. Em iPhone de ensaio falta confirmar a contagem com o ecrã desligado, mudança da hora civil, reinício do aparelho e regresso à app.
 
+## Identidades
+
+Em Definições → Identidades, escolher **Adicionar perfil**, escrever o nome e confirmar o PIN da aplicação. A identidade nova começa vazia e pede aceitação dos termos antes de ligar aos operadores. Para mudar de identidade, tocar na respetiva linha. A app fecha a sessão anterior, incluindo as chamadas, os cofres, as filas de mensagens e as permissões de leitura. As preferências de aspeto do dispositivo continuam comuns.
+
+Com Plus, **Ocultar** pede uma palavra-passe e o PIN do ambiente. Tem de ficar pelo menos uma identidade visível. Antes de ocultar uma identidade com notificações ou partilha de outras apps ativas, desativá-las nessa identidade. A extensão de partilha recebe para uma única identidade de cada vez. A desativação das notificações de uma identidade mantém o registo iOS se outra ainda o usa.
+
+Em **Perfis protegidos**, introduzir a palavra-passe no campo seguro e escolher **Mostrar perfis**. Tocar num resultado para o abrir apenas nesta sessão. Para repor a visibilidade permanente, escolher **Tornar visível** e confirmar com o PIN. Ao trancar a app, perde-se a autorização de abertura temporária. O próximo desbloqueio com PIN ou biometria abre a última identidade visível. As identidades existentes continuam acessíveis se o Plus expirar.
+
+A primeira identidade adicional ativa o formato V5 no Porta‑chaves para esse ambiente. Versões anteriores deixam de conseguir ler o registo. O catálogo guarda as identidades protegidas em invólucros cifrados separadamente. A presença de vários perfis pode ser detetável no armazenamento. As palavras-passe de acesso não são guardadas e não há recuperação. Os testes de seleção e de plano usam dados sintéticos em [XauIdentityChoiceTests](HistoryTests/XauIdentityChoiceTests.swift). O teste de iOS [AppBiometricTests](HistoryTests/AppBiometricTests.swift) cobre a troca, a separação por PIN e a preservação da chave do cofre.
+
 ## Perfil de disfarce
 
 Na conta principal, em Definições → Privacidade e segurança → Bloqueio da aplicação, escolher o modo PIN e depois **Configurar PIN de disfarce**. A versão de ensaio inclui esta opção do Plus. Confirmar o PIN da aplicação, escolher o nome do novo perfil e confirmar um novo PIN de seis dígitos. Trancar a app e usar o código pretendido no ecrã de entrada habitual.
