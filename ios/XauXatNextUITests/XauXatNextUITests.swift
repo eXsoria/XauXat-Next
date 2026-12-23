@@ -6,9 +6,38 @@ final class XauXatNextUITests: XCTestCase {
         continueAfterFailure = false
         let app = XCUIApplication()
         let pin = "826471"
-        func tap(_ id: String) {
+        func capture(_ name: String) {
+            let shot = XCTAttachment(screenshot: app.screenshot())
+            shot.name = name
+            shot.lifetime = .keepAlways
+            add(shot)
+        }
+        func assertTransition(_ succeeded: Bool, _ step: String, line: UInt = #line) {
+            if !succeeded { capture(step) }
+            XCTAssertTrue(succeeded, step, line: line)
+        }
+        func waitForDismissal(_ element: XCUIElement, _ step: String, timeout: TimeInterval) {
+            if #available(iOS 18.0, *) {
+                assertTransition(element.waitForNonExistence(timeout: timeout), step)
+            } else {
+                let closed = XCTNSPredicateExpectation(
+                    predicate: NSPredicate(format: "exists == false"), object: element
+                )
+                assertTransition(XCTWaiter.wait(for: [closed], timeout: timeout) == .completed, step)
+            }
+        }
+        func waitForInteraction(_ item: XCUIElement, _ id: String) {
+            if item.exists && item.isHittable && item.isEnabled { return }
+            let ready = XCTNSPredicateExpectation(
+                predicate: NSPredicate(format: "exists == true AND enabled == true AND hittable == true"),
+                object: item
+            )
+            assertTransition(XCTWaiter.wait(for: [ready], timeout: 12) == .completed, "Interagir com \(id)")
+        }
+        func tap(_ id: String, requireHittable: Bool = false) {
             let item = app.buttons[id].firstMatch
-            XCTAssertTrue(item.waitForExistence(timeout: 12), id)
+            assertTransition(item.waitForExistence(timeout: 12), "Encontrar \(id)")
+            if requireHittable { waitForInteraction(item, id) }
             item.tap()
         }
         func tab(_ id: String, _ label: String, destination: XCUIElement) {
@@ -29,17 +58,16 @@ final class XauXatNextUITests: XCTestCase {
             enterPIN("profile.pin")
             tap("profile.unlock")
         }
-        func capture(_ name: String) {
-            let shot = XCTAttachment(screenshot: app.screenshot())
-            shot.name = name
-            shot.lifetime = .keepAlways
-            add(shot)
-        }
         func checkUnavailable(_ id: String) {
-            tap(id)
+            tap(id, requireHittable: true)
             let alert = app.alerts["not implemented"]
-            XCTAssertTrue(alert.waitForExistence(timeout: 10), id)
-            alert.buttons["OK"].tap()
+            assertTransition(alert.waitForExistence(timeout: 10), "Abrir alerta de \(id)")
+            let ok = alert.buttons["OK"]
+            waitForInteraction(ok, "OK de \(id)")
+            ok.tap()
+            // Adjacent actions present the same alert. Finish this dismissal
+            // before resolving the next button or checking for a fresh alert.
+            waitForDismissal(alert, "Fechar alerta de \(id)", timeout: 10)
         }
         app.launch()
         if app.buttons["onboarding.start"].waitForExistence(timeout: 6) {
@@ -98,14 +126,7 @@ final class XauXatNextUITests: XCTestCase {
             cancel.tap()
             // The picker is a remote view. Wait for it to leave the
             // accessibility hierarchy before querying the presenting sheet.
-            if #available(iOS 18.0, *) {
-                XCTAssertTrue(cancel.waitForNonExistence(timeout: 35))
-            } else {
-                let closed = XCTNSPredicateExpectation(
-                    predicate: NSPredicate(format: "exists == false"), object: cancel
-                )
-                wait(for: [closed], timeout: 35)
-            }
+            waitForDismissal(cancel, "Fechar seletor de fotografias", timeout: 35)
             let reader = app.buttons["invite.photo"].firstMatch
             XCTAssertTrue(reader.waitForExistence(timeout: 35))
             XCTAssertTrue(reader.isEnabled)
@@ -125,7 +146,7 @@ final class XauXatNextUITests: XCTestCase {
         checkUnavailable("xauxat.vault.primary")
         checkUnavailable("xauxat.vault.add")
         checkUnavailable("xauxat.vault.createShared")
-        tap("xauxat.vault.options")
+        tap("xauxat.vault.options", requireHittable: true)
         checkUnavailable("Editar cofre")
         tab("settings", "Definições", destination: app.buttons["account.profile"])
         capture("Definições")
