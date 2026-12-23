@@ -10,9 +10,11 @@ struct GroupCommand: Encodable, Sendable {
     var text: String?
     var ownerName: String?
     var through: String?
+    var action: String?
+    var expected: String?
 
     private enum CodingKeys: String, CodingKey {
-        case op, id, name, contact, role, token, text, through
+        case op, id, name, contact, role, token, text, through, action, expected
         case ownerName = "owner_name"
     }
 
@@ -35,6 +37,28 @@ enum GroupResponse {
         let id: String
         let rows: [Row]
         let members: [Member]?
+        let leaveAction: String?
+        let leaveToken: String?
+
+        func departure(account: UUID, session: UUID) -> Departure? {
+            guard let leaveAction, let action = Departure.Action(rawValue: leaveAction),
+                  let token = leaveToken, !token.isEmpty, let me = members?.first(where: \.isMe),
+                  me.isCreator == (action == .close) else { return nil }
+            return Departure(account: account, room: id, session: session, action: action, expected: token)
+        }
+    }
+
+    struct Departure: Equatable, Sendable {
+        enum Action: String, Sendable { case leave, close }
+        let account: UUID
+        let room: String
+        let session: UUID
+        let action: Action
+        let expected: String
+        var title: String { action == .leave ? "Sair do grupo" : "Encerrar grupo" }
+        var command: GroupCommand {
+            GroupCommand(op: "group_leave", id: room, action: action.rawValue, expected: expected)
+        }
     }
 
     enum InviteRole: String, CaseIterable, Identifiable, Sendable {
@@ -108,6 +132,7 @@ enum GroupResponse {
     struct Room: Decodable, Identifiable, Equatable, Sendable {
         enum Phase: String, Decodable, Sendable {
             case ready, offering, joining, confirming, connected, rejected, recovery, closed, unavailable
+            case leaving, closing, left, deleted
         }
         let id: String
         let phase: Phase
@@ -122,10 +147,11 @@ enum GroupResponse {
         let lastOutgoing: Bool?
         let canPost: Bool
         let canInvite: Bool
+        let cleanupPending: Bool?
         var unread: Int { phase == .unavailable ? 0 : max(0, unreadCount ?? 0) }
         var lastDate: Date? { lastMs.map { Date(timeIntervalSince1970: Double($0) / 1000) } }
         var preview: String {
-            guard phase != .unavailable, let lastText, !lastText.isEmpty else { return detail }
+            guard !departing, phase != .unavailable, let lastText, !lastText.isEmpty else { return detail }
             // The engine truncates the preview before the protected payload marker.
             let body = lastText.hasPrefix("🔒 XauXat protected content.") ? "🔒 Conteúdo protegido" : lastText
             if lastOutgoing == true { return "Tu: \(body)" }
@@ -135,12 +161,17 @@ enum GroupResponse {
         var writable: Bool { phase == .connected && canPost }
         var mayInvite: Bool { canInvite && (phase == .ready || phase == .connected) }
         func pendingInvitation(in members: [Member]) -> InviteRole? {
-            guard role == "owner", members.contains(where: { $0.isMe && $0.isCreator }),
+            guard !departing, role == "owner", members.contains(where: { $0.isMe && $0.isCreator }),
                   let offering = members.first(where: { $0.phase == "offering" && !$0.isMe }) else { return nil }
             return InviteRole(rawValue: offering.role)
         }
         var connectingMembers: Bool { phase == .connected && !canPost && role != "observer" }
-        var needsNetwork: Bool {
+        var departing: Bool {
+            phase == .leaving || phase == .closing || phase == .left || phase == .deleted || phase == .closed
+        }
+        var needsCleanup: Bool { cleanupPending == true || phase == .leaving || phase == .closing }
+        var needsNetwork: Bool { needsCleanup || receivesMessages }
+        var receivesMessages: Bool {
             switch phase {
             case .offering, .joining, .confirming, .connected: return true
             default: return false
@@ -157,7 +188,10 @@ enum GroupResponse {
                 if role == "observer" { return "Só leitura" }
                 return memberCount.map { "\($0) membros" } ?? "Ligação estabelecida"
             case .rejected: return "Convite recusado"
-            case .closed: return "Grupo encerrado"
+            case .leaving: return "A sair do grupo…"
+            case .closing: return "A encerrar o grupo…"
+            case .left: return "Saíste do grupo"
+            case .deleted, .closed: return "Grupo encerrado"
             case .recovery, .unavailable: return "Não foi possível abrir o grupo."
             }
         }

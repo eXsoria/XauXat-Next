@@ -412,6 +412,7 @@ private struct XauGroupConversation: View {
     @State private var issue: String?
     @State private var inviting = false
     @State private var showingInfo = false
+    @State private var confirmation: GroupResponse.Departure?
     @State private var covered = false
     @State private var visibleID: String?
     @Namespace private var viewport
@@ -423,7 +424,7 @@ private struct XauGroupConversation: View {
     private var room: GroupResponse.Room? { groups.room(id) }
     private var canRetry: Bool { groups.pendingInvite(in: id) != nil }
     private var readTarget: GroupResponse.ReadTarget? {
-        guard scene == .active, !showingInfo, !inviting, !unavailable, !covered,
+        guard scene == .active, confirmation == nil, !showingInfo, !inviting, !unavailable, !covered,
               let owner = profile.slotID, owner == groups.owner, let session, let visibleID,
               groups.selected == id, let room, room.unread > 0 else { return nil }
         return .init(account: owner, room: id, session: session, through: visibleID)
@@ -442,6 +443,7 @@ private struct XauGroupConversation: View {
                     Spacer()
                     XauXatPrimaryButton(label: "Adicionar membros", enabled: !groups.busy) { inviting = true }
                         .padding(.horizontal, 22).padding(.bottom, 12)
+                    if let issue { Text(verbatim: issue).foregroundStyle(.red).font(.footnote) }
                 } else {
                     if room.phase != .connected || room.connectingMembers {
                         HStack(spacing: 9) {
@@ -493,18 +495,43 @@ private struct XauGroupConversation: View {
             }
             ToolbarItem(placement: .navigationBarTrailing) {
                 Menu {
-                    Button(canRetry ? "Retomar convite" : "Adicionar membros") {
-                        if room?.mayInvite == true || canRetry { inviting = true }
-                        else { unavailable = true }
+                    if room?.departing == false {
+                        Button(canRetry ? "Retomar convite" : "Adicionar membros") {
+                            if room?.mayInvite == true || canRetry { inviting = true }
+                            else { unavailable = true }
+                        }
                     }
                     Button("Informação do grupo") { showingInfo = true }
-                    Button("Sair do grupo", role: .destructive) { unavailable = true }
+                    if room?.departing == false {
+                        Button(groups.departure?.title ?? "Sair do grupo", role: .destructive) {
+                            guard let target = groups.departure, target.room == id, target.session == session else {
+                                issue = "Aguarda a conclusão das ligações e dos convites em curso."
+                                return
+                            }
+                            composing = false
+                            confirmation = target
+                        }.disabled(groups.busy || submitting)
+                    }
                 } label: { Image(systemName: "ellipsis.circle") }
                     .accessibilityLabel("Opções do grupo")
             }
         }
         .privacySensitive()
         .xauUnavailable($unavailable)
+        .confirmationDialog(confirmation?.title ?? "Sair do grupo", isPresented: Binding(
+            get: { confirmation != nil && scene == .active },
+            set: { if !$0 { confirmation = nil } }
+        ), titleVisibility: .visible, presenting: confirmation) { target in
+            Button(target.title, role: .destructive) { confirmDeparture(target) }
+            Button("Cancelar", role: .cancel) {}
+        } message: { target in
+            if target.action == .close {
+                Text("Encerrar «\(room?.title ?? "este grupo")» para todos os membros? O histórico vai continuar disponível neste dispositivo.")
+            } else {
+                Text("Deixar de participar em «\(room?.title ?? "este grupo")»? O histórico vai continuar disponível neste dispositivo.")
+            }
+        }
+        .onChange(of: scene) { if $0 != .active { confirmation = nil } }
         .sheet(isPresented: $showingInfo) {
             NavigationView {
                 XauGroupInformation(id: id, groups: groups, directory: directory, profile: profile) {
@@ -526,7 +553,22 @@ private struct XauGroupConversation: View {
         .onDisappear {
             if let session { groups.deselect(session) }
             session = nil
+            confirmation = nil
             visibleID = nil
+        }
+    }
+
+    private func confirmDeparture(_ target: GroupResponse.Departure) {
+        guard scene == .active, session == target.session, target.room == id,
+              target.account == profile.slotID else { return }
+        issue = nil
+        Task {
+            do {
+                try await groups.leave(target)
+                if session == target.session { draft = "" }
+            } catch {
+                if session == target.session { issue = groupFailure(error) }
+            }
         }
     }
 

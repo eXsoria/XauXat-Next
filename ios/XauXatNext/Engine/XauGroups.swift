@@ -11,6 +11,7 @@ final class XauGroups: ObservableObject {
     @Published private(set) var rooms: [Room] = []
     @Published private(set) var history: [GroupResponse.Row] = []
     @Published private(set) var members: [GroupResponse.Member] = []
+    @Published private(set) var departure: GroupResponse.Departure?
     @Published private(set) var connected = false
     @Published private(set) var opening = false
     @Published private(set) var busy = false
@@ -149,6 +150,7 @@ final class XauGroups: ObservableObject {
         selected = nil
         history = []
         members = []
+        departure = nil
     }
 
     private func loadHistory(_ engine: PairedEngine) async {
@@ -165,9 +167,23 @@ final class XauGroups: ObservableObject {
             if history != response.rows { history = response.rows }
             let roster = response.members ?? []
             if members != roster { members = roster }
+            let next = owner.flatMap { response.departure(account: $0, session: ticket) }
+            if departure != next { departure = next }
         } catch {
-            if ticket == selectionTicket && revision == reading { failed = true }
+            if ticket == selectionTicket && revision == reading {
+                departure = nil
+                failed = true
+            }
         }
+    }
+
+    func leave(_ target: GroupResponse.Departure) async throws {
+        guard target == departure, target.account == owner, target.room == selected,
+              target.session == selectionTicket, room(target.room)?.departing == false else {
+            throw PairedFailure.refused
+        }
+        try await change(target.command, as: target.account)
+        if target == departure { departure = nil }
     }
 
     func markVisible(_ target: GroupResponse.ReadTarget) async {
@@ -284,12 +300,16 @@ final class XauGroups: ObservableObject {
 
     private func startWorkers() {
         guard connected, foreground, let engine = catalogue else { return }
-        let active = Set(rooms.filter(\.needsNetwork).map(\.id))
+        let active = Set(rooms.filter(\.receivesMessages).map(\.id))
+        let draining = Set(rooms.filter(\.needsCleanup).map(\.id))
         for id in Array(readers.keys) where !active.contains(id) {
             readers.removeValue(forKey: id)?.cancel()
+        }
+        for id in Array(senders.keys) where !active.contains(id) && !draining.contains(id) {
             senders.removeValue(forKey: id)?.cancel()
             requested.remove(id)
         }
+        for id in draining { flush(id) }
         for id in active where readers[id] == nil {
             flush(id)
             let lane = PairedLane("group.incoming")
