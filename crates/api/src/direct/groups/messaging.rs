@@ -92,6 +92,8 @@ pub(super) fn snapshot(group: &mut Group, id: &str, tokens: &mut GroupTokens) ->
             "edited":row.edited,"deleted":row.deletion.is_some(),
             "can_edit":own && view.can_post,
             "can_delete_everyone":own && may_delete,
+            "can_moderate":!outgoing && row.deletion.is_none() && view.ready_audience
+                && view.roster.check_delete(local, row.author).is_ok(),
             "marked":matches!(row.deletion,Some(durable::Deletion::Marked{..})),
             "moderated":matches!(row.deletion,Some(durable::Deletion::Moderated{..}))
         }));

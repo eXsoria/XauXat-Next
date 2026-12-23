@@ -1,5 +1,5 @@
-//! Only our own unsigned, plain group posts. The local UI window in build
-//! 370 is narrower than the tolerance on a remote broker timestamp.
+//! Mutations of ordinary group posts. Only the author's own edits and
+//! withdrawals use the local 24-hour window from build 370.
 use super::*;
 use crate::chat::{delete_body, group::Item};
 
@@ -59,6 +59,50 @@ impl State {
 }
 
 impl Thread {
+    /// XMsgDel with an explicit original member is independent of permission
+    /// to post and of the 24-hour limit for withdrawing our own messages.
+    #[cfg(feature = "direct")]
+    pub(crate) fn moderate(
+        &mut self,
+        author: MemberId,
+        id: MessageId,
+        expected: &str,
+    ) -> Result<MessageId> {
+        self.write(|s, ledger| {
+            let group = &s.session.roster;
+            let actor = group.local_id();
+            if actor == author || !s.ready_audience() || s.publication.is_none() {
+                return Err(Failure::Stale);
+            }
+            group.check_delete(actor, author).map_err(Error::Denied)?;
+            let index = s.index((author, id)).ok_or(Failure::Stale)?;
+            if s.rows[index].local.is_some()
+                || s.rows[index].deletion.is_some()
+                || changes::body(ledger, (author, id))? != expected
+            {
+                return Err(Failure::Stale);
+            }
+            let erase = group.full_delete(actor);
+            let mode = if erase {
+                Deletion::Moderated { by: actor }
+            } else {
+                Deletion::Marked { by: Some(actor) }
+            };
+            let recipients = audience(group);
+            let body = wire::moderation(author, id)?;
+            s.delete(ledger, index, mode)?;
+            s.outbox.append(
+                recipients,
+                Kind::Moderate {
+                    author,
+                    post: id,
+                    erase,
+                },
+                body,
+            )
+        })
+    }
+
     /// Update the selected local post and queue an independent x.msg.update
     /// atomically. An unchanged text does not produce a new event.
     pub fn edit_at(

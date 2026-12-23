@@ -135,9 +135,12 @@ Enquanto `cleanup_pending` for verdadeiro, manter `group_flush` mesmo num grupo 
 
 - `edit` recebe o novo `text`. `delete_everyone` retira o texto para os destinatários originais que o podem ter recebido. Ambos guardam a alteração e o envio pendente na mesma transação.
 - `delete_local` apaga apenas a cópia local. Numa linha já marcada, usar uma cadeia vazia em `expected`.
+- `moderate` atua sobre uma publicação intacta de outro membro. Usa `id`, `row` e `expected`, sem `text`. A linha indica `can_moderate` quando as ligações estão prontas e o utilizador tem pelo menos o papel de moderador e hierarquia igual ou superior à do autor. O motor volta a verificar estas condições ao confirmar. A moderação é independente da autorização para escrever e do prazo para retirar uma publicação própria.
 - `versions` devolve a versão visível e o histórico conservado de uma linha editada. `reveal` mostra apenas a última versão de uma linha marcada, mediante ação explícita. As duas leituras devolvem `text`, `previous`, `truncated` e `marked`. A leitura habitual não expõe o histórico anterior nem o conteúdo apagado.
 
-O cenário `exercise_group_abi` de `lab/mobile/test_direct.py` altera uma publicação num grupo de duas contas, reabre o catálogo, recusa a edição pelo destinatário e verifica a diferença entre apagar uma cópia e retirar a publicação.
+A moderação publica `x.msg.del` com `msgId` e `memberId` do original. A alteração e as entregas pendentes aos membros atuais ficam na mesma transação. Após reabrir, `group_flush` retoma as entregas por destinatário. Perder o direito de moderar ou alterar a autorização de eliminação integral invalida os envios ainda pendentes. Se `fullDelete` estiver autorizado para o moderador, `moderated` indica um aviso sem texto recuperável no novo ficheiro. Nos restantes casos, `marked` permite a leitura explícita. Não há garantia de apagar cópias externas.
+
+O cenário `exercise_group_abi` de `lab/mobile/test_direct.py` altera uma publicação num grupo de duas contas, reabre o catálogo, recusa a edição pelo destinatário e verifica a moderação, a revelação explícita e a eliminação de uma só cópia.
 
 ### Informação do grupo e não lidas
 

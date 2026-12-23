@@ -1695,6 +1695,9 @@ def exercise_group_abi(a, b, network):
         one, two = left.call("group_snapshot", id=x)["rows"]
         remote, _ = right.call("group_snapshot", id=y)["rows"]
         assert one["can_edit"] and one["can_delete_everyone"] and not remote["can_edit"]
+        assert two["can_moderate"] and not one["can_moderate"] and not remote["can_moderate"]
+        change(right, y, remote, "moderate", expect=-10)
+        change(left, x, one, "moderate", expect=-10)
         change(right, y, remote, "edit", text="forjada", expect=-10)
         change(right, y, remote, "delete_everyone", expect=-10)
         change(left, x, remote, "edit", text="outra conversa", expect=-10)
@@ -1724,11 +1727,21 @@ def exercise_group_abi(a, b, network):
                 assert change(device, room, marker, "reveal") == {
                     "text": "corrigida", "previous": [], "truncated": False, "marked": True}
                 change(device, room, marker, "delete_local", expect=0)
-        change(left, x, two, "delete_local", expect=0)
+        change(left, x, two, "moderate", expect=0)
+        reopen(left)
+        left.call("group_flush", id=x, expect=1)
+        poll(right, y)
+        for device, room in ((left, x), (right, y)):
+            marked, = device.call("group_snapshot", id=room)["rows"]
+            assert marked["marked"] and not marked["moderated"] and not marked["can_moderate"]
+            assert marked["text"] == "" and change(device, room, marked, "reveal")["text"] == "dois"
+        marker, = left.call("group_snapshot", id=x)["rows"]
+        change(left, x, marker, "delete_local", expect=0)
         reopen(left)
         assert not left.call("group_snapshot", id=x)["rows"]
-        assert right.call("group_snapshot", id=y)["rows"][0]["text"] == "dois"
-        print("OK group row binding, editing, explicit history and local vs shared deletion")
+        marker, = right.call("group_snapshot", id=y)["rows"]
+        assert change(right, y, marker, "reveal")["text"] == "dois"
+        print("OK group row binding, editing, explicit history, moderation and local vs shared deletion")
     finally:
         for device in roots:
             device.close()

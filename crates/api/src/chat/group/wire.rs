@@ -337,6 +337,21 @@ pub(super) fn text(env: &Packet, json: &[u8]) -> Result<super::TextEvent, Error>
     }
 }
 
+#[cfg(feature = "direct")]
+pub(super) fn moderation(author: MemberId, target: MessageId) -> Result<Zeroizing<Vec<u8>>, Error> {
+    let id = fresh_id()?;
+    if id == target {
+        return Err(Error::Invalid);
+    }
+    let event = serde_json::json!({
+        "v":"1", "event":"x.msg.del", "msgId":encode_id(id)?,
+        "params":{"memberId":encode_id(MessageId(author.0))?, "msgId":encode_id(target)?}
+    });
+    Ok(Zeroizing::new(
+        serde_json::to_vec(&event).map_err(|_| Error::Invalid)?,
+    ))
+}
+
 pub(super) fn deletion(env: &Packet) -> Result<(MessageId, Option<MemberId>), Error> {
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields, rename_all = "camelCase")]

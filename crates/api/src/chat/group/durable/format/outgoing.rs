@@ -26,7 +26,12 @@ impl Outbox {
         {
             return Err(Failure::Full);
         }
-        Ok(2 + events * 40 + slots * 33 + bytes)
+        let moderation = self
+            .0
+            .iter()
+            .filter(|e| matches!(e.kind, Kind::Moderate { .. }))
+            .count();
+        Ok(2 + events * 40 + moderation * 16 + slots * 33 + bytes)
     }
 
     pub(super) fn put(&self, out: &mut Vec<u8>) -> Result<()> {
@@ -35,6 +40,16 @@ impl Outbox {
             out.extend(event.id.0);
             match event.kind {
                 Kind::Post { selected } => out.push(if selected { 5 } else { 0 }),
+                Kind::Moderate {
+                    author,
+                    post,
+                    erase,
+                } => {
+                    out.push(12);
+                    out.extend(author.0);
+                    out.extend(post.0);
+                    out.push(u8::from(erase));
+                }
                 Kind::Introduction(None) => out.push(6),
                 Kind::Departure(Departure::Leave) => out.push(8),
                 Kind::Departure(Departure::Close) => out.push(9),
@@ -122,6 +137,11 @@ impl Reader<'_> {
                         .is_some_and(|e| matches!(e.kind, Kind::Profile(post) if post == id)),
                 },
                 5 if publishing => Kind::Post { selected: true },
+                12 if publishing => Kind::Moderate {
+                    author: MemberId(self.take()?),
+                    post: MessageId(self.take()?),
+                    erase: self.flag()?,
+                },
                 6 if publishing => Kind::Introduction(None),
                 7 if publishing => Kind::Introduction(Some(MemberId(self.take()?))),
                 8 if publishing => Kind::Departure(Departure::Leave),
@@ -204,6 +224,21 @@ impl Reader<'_> {
             if event.kind.final_control() {
                 departure::validate_event(group, &event, &events)?;
             }
+            if let Kind::Moderate { author, post, .. } = event.kind {
+                if author == group.local_id() || post == id || group.member(author).is_none() {
+                    return Err(Failure::Invalid);
+                }
+                if !event.body.is_empty() {
+                    let packet = wire::envelope(&event.body).map_err(|_| Failure::Invalid)?;
+                    if !event.kind.valid_grant(group)
+                        || packet.event != "x.msg.del"
+                        || packet.id.as_deref().and_then(|v| decode_id(v).ok()) != Some(id)
+                        || wire::deletion(&packet) != Ok((post, Some(author)))
+                    {
+                        return Err(Failure::Invalid);
+                    }
+                }
+            }
             if matches!(event.kind, Kind::Policy) && !event.body.is_empty() {
                 let packet = wire::envelope(&event.body).map_err(|_| Failure::Invalid)?;
                 if !event.kind.valid_grant(group)
@@ -231,7 +266,7 @@ impl Reader<'_> {
             }
             events.push(event);
         }
-        check_posts(&events, rows)?;
+        check_posts(&events, rows, group.local_id())?;
         Ok(Outbox(events))
     }
 }
@@ -243,9 +278,10 @@ struct Versions<'a> {
     deleted: bool,
 }
 
-fn check_posts(events: &[Event], rows: &[Record]) -> Result<()> {
+fn check_posts(events: &[Event], rows: &[Record], actor: MemberId) -> Result<()> {
     let mut local = rows.iter().filter(|r| r.local.is_some());
     let mut posts = BTreeMap::new();
+    let mut moderate = BTreeMap::new();
     for event in events {
         match event.kind {
             Kind::Post { .. } => {
@@ -291,6 +327,15 @@ fn check_posts(events: &[Event], rows: &[Record]) -> Result<()> {
                     item.deleted = true;
                 }
             }
+            Kind::Moderate {
+                author,
+                post,
+                erase,
+            } => {
+                if moderate.insert((author, post.0), erase).is_some() {
+                    return Err(Failure::Invalid);
+                }
+            }
             Kind::Role { .. }
             | Kind::Policy
             | Kind::Profile(_)
@@ -299,7 +344,21 @@ fn check_posts(events: &[Event], rows: &[Record]) -> Result<()> {
             | Kind::Removal(_) => {}
         }
     }
-    if local.next().is_some() {
+    for row in rows {
+        let recorded = moderate.remove(&(row.author, row.id.0));
+        // A subsequent local erasure or an authenticated moderation by
+        // another member can replace the original public notice.
+        let expected = match row.deletion {
+            Some(Deletion::Moderated { by }) if by == actor => Some(true),
+            Some(Deletion::Marked { by: Some(by) }) if by == actor => Some(false),
+            None if recorded.is_some() => return Err(Failure::Invalid),
+            _ => None,
+        };
+        if expected.is_some() && recorded != expected {
+            return Err(Failure::Invalid);
+        }
+    }
+    if local.next().is_some() || !moderate.is_empty() {
         return Err(Failure::Invalid);
     }
     for versions in posts.into_values() {

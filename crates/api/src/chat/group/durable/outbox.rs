@@ -114,6 +114,11 @@ pub(super) enum Kind {
     Removal(MemberId),
     Edit(MessageId),
     Delete(MessageId),
+    Moderate {
+        author: MemberId,
+        post: MessageId,
+        erase: bool,
+    },
     Role {
         target: MemberId,
         previous: Role,
@@ -127,6 +132,12 @@ impl Kind {
     }
 
     pub(super) fn valid_grant(&self, group: &Group) -> bool {
+        if let Self::Moderate { author, erase, .. } = *self {
+            let actor = group.local_id();
+            return actor != author
+                && group.check_delete(actor, author).is_ok()
+                && group.full_delete(actor) == erase;
+        }
         if let Self::Policy = self {
             return group.author(Source::Local).is_ok()
                 && group
@@ -183,6 +194,7 @@ impl Kind {
             | Self::Introduction(_)
             | Self::Departure(_)
             | Self::Removal(_)
+            | Self::Moderate { .. }
                 if !self.valid_grant(group) =>
             {
                 return Err(Failure::Stale);
@@ -191,7 +203,8 @@ impl Kind {
             | Self::Role { .. }
             | Self::Introduction(_)
             | Self::Departure(_)
-            | Self::Removal(_) => {}
+            | Self::Removal(_)
+            | Self::Moderate { .. } => {}
         }
         Ok(())
     }
