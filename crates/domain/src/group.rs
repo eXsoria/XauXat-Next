@@ -7,7 +7,9 @@ use std::collections::{BTreeMap, BTreeSet};
 pub const MAX_MEMBERS: usize = 4096;
 /// Total live participants, including the owner, in the ordinary full mesh.
 /// The wider historical roster bound is independent of queue provisioning.
-pub const MAX_MESH_MEMBERS: usize = 64;
+pub const MAX_MESH_MEMBERS: usize = 100;
+/// Limits new local invitations, never incoming membership or old history.
+pub const FREE_MESH_MEMBERS: usize = 20;
 
 /// Opaque to the UI. The session layer supplies authenticated member IDs.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]

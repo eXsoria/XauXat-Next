@@ -3,7 +3,7 @@ use crate::chat::call::{Ice, Session as RtcSession, Signal};
 use std::{collections::BTreeMap, panic::catch_unwind};
 static CLIENTS: Mutex<BTreeMap<i64, Arc<Client>>> = Mutex::new(BTreeMap::new());
 static NEXT: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(1 << 48);
-const MAX_DIRECT: usize = 64;
+pub(super) const MAX_DIRECT: usize = xauxat_domain::group::MAX_MESH_MEMBERS;
 const MAX_CATALOGUES: usize = 8;
 
 fn guard(f: impl FnOnce() -> Result<i64> + std::panic::UnwindSafe) -> i64 {
@@ -513,6 +513,13 @@ enum Operation {
         #[serde(flatten)]
         profile: Profile,
     },
+    #[serde(rename = "address_accept")]
+    AddressAccept {
+        source: String,
+        id: String,
+        #[serde(flatten)]
+        profile: Profile,
+    },
     #[serde(rename = "confirm_contact")]
     ConfirmContact(LocalQueue),
     Confirm(Profile),
@@ -662,6 +669,8 @@ pub unsafe extern "C" fn xau_v3_call(
                     return Err(INVALID);
                 }
                 c.call_ntf(bytes, capacity)?
+            } else if tag.op.starts_with("address_") {
+                c.call_address(bytes)?
             } else {
                 c.call_group(bytes)?
             };
@@ -695,6 +704,18 @@ pub unsafe extern "C" fn xau_v3_call(
             } => c.create(
                 Creation::Contact(&link, &profile.name, profile.photo()?),
                 expires_at,
+            )?,
+            Operation::AddressAccept {
+                source,
+                id,
+                profile,
+            } => c.accept_address(
+                handle,
+                &source,
+                &id,
+                &profile.name,
+                profile.photo()?,
+                |op| c.allocate(op),
             )?,
             Operation::ConfirmContact(_) => return c.transmit(Some(Approval::Contact)),
             Operation::Confirm(profile) => {

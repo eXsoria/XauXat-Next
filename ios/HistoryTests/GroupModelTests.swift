@@ -7,7 +7,7 @@ final class GroupModelTests: XCTestCase {
         let decoder = JSONDecoder()
         decoder.keyDecodingStrategy = .convertFromSnakeCase
         let raw = """
-        {"remaining":3,"queued_count":2,"batch":"B","role":"observer","expires_at":3000,
+        {"member_limit":20,"occupied":15,"remaining":3,"queued_count":2,"batch":"B","role":"observer","expires_at":3000,
          "states":["member","ready","retry"],"members":["P",null,"R"]}
         """
         let view = try decoder.decode(GroupInvitePlan.self, from: Data(raw.utf8)).validated(count: 3)
@@ -35,7 +35,7 @@ final class GroupModelTests: XCTestCase {
                                                    role: .member, pending: nil, expiresAt: nil)
         XCTAssertThrowsError(try view.authorize(selected, indexes: [1]))
         let fresh = try decoder.decode(GroupInvitePlan.self, from: Data("""
-        {"remaining":2,"queued_count":0,"states":["eligible","eligible","member"],"members":[null,null,"P"]}
+        {"member_limit":100,"occupied":98,"remaining":2,"queued_count":0,"states":["eligible","eligible","member"],"members":[null,null,"P"]}
         """.utf8))
         XCTAssertEqual(try fresh.authorize(selected, indexes: [1, 0]).op, "group_invite_batch")
         XCTAssertThrowsError(try fresh.authorize(selected, indexes: [1, 1]))

@@ -21,7 +21,7 @@ O observador da aplicação consulta os [direitos atuais](https://developer.appl
 | Cofres partilhados | Fecha a vista, revoga a autorização local e suspende as filas desses cofres. A subscrição recuperada volta a permitir consultar a lista. A abertura exige nova autenticação. |
 | Voz | Os filtros disponíveis usam a autorização atual. As preferências guardadas permanecem no dispositivo. |
 | Identidades | Criar outra identidade ou proteger uma visível exige Plus. Mudar entre as existentes, abrir uma protegida e torná-la visível continuam disponíveis. A contagem exclui as protegidas e cada ambiente mantém pelo menos uma visível. |
-| Grupos | A política conhece os limites de 20 e 100 lugares da 370. A reserva concorrente de lugares pelo motor e a ligação das restantes funcionalidades pagas à política continuam pendentes de validação em #63. |
+| Grupos | O [motor de convites](../crates/api/GROUPS.md#vários-convites-pessoais-no-mesmo-grupo) conta o criador, os participantes e os convites em curso. O limite é de 20 pessoas no Free e 100 no Plus. Ao atingir o limite, o grupo mantém os membros e as conversas. Os novos envios do lote aguardam vagas e podem ser cancelados. |
 
 ## Verificação
 

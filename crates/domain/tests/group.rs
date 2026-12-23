@@ -23,9 +23,9 @@ fn ordinary_group_capacity_includes_the_creator() {
         assert!(group.pending_invitation(peer));
         group.connected_peer(peer).unwrap();
     }
-    assert_eq!(group.members().len(), 64);
+    assert_eq!(group.members().len(), 100);
     assert_eq!(
-        group.invite_next(MemberId([65; 16]), Role::Member),
+        group.invite_next(MemberId([101; 16]), Role::Member),
         Err(Denied::Full)
     );
 }

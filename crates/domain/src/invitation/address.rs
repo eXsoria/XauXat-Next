@@ -1,6 +1,53 @@
-//! Long personal addresses only. The caller must choose this operation
+//! Personal addresses only. The caller must choose this operation
 //! explicitly. A contact request cannot claim a one-use messaging queue.
-use super::{Error, KnownRouter, Params, Queue, components, queue, version};
+use super::{
+    Error, KnownRouter, Params, Queue, Router, binary, components, queue, router, version,
+};
+
+/// Short personal link. Resolve only on the matching approved operator.
+/// The fragment is private and is never part of a broker request.
+pub struct ShortContact {
+    pub router: Router,
+    pub link_key: [u8; 32],
+}
+
+pub fn parse_short_contact(
+    link: &str,
+    directory: &[KnownRouter<'_>],
+) -> Result<ShortContact, Error> {
+    let (authority, path, fragment) = components(link)?;
+    if path != "a" {
+        return Err(Error::InvalidLink);
+    }
+    let (key, query) = fragment.split_once('?').unwrap_or((fragment, ""));
+    let params = Params::parse(query)?;
+    if key.len() != 43 || !params.only(&["h", "p", "c"]) {
+        return Err(Error::InvalidLink);
+    }
+    let hosts = authority
+        .into_iter()
+        .chain(params.optional("h").into_iter().flat_map(|h| h.split(',')));
+    let destination = router(
+        hosts.clone(),
+        params.optional("p"),
+        params.optional("c"),
+        directory,
+    )?;
+    if !directory.iter().any(|entry| {
+        entry.fingerprint == destination.fingerprint
+            && entry.port == destination.port
+            && entry.onion == destination.onion
+            && hosts
+                .clone()
+                .all(|h| entry.host.eq_ignore_ascii_case(h) || entry.onion.eq_ignore_ascii_case(h))
+    }) {
+        return Err(Error::RouterMismatch);
+    }
+    Ok(ShortContact {
+        router: destination,
+        link_key: binary(key)?,
+    })
+}
 
 pub struct ContactAddress {
     agent_version: u16,

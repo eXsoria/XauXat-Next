@@ -5,7 +5,8 @@ import UIKit
 // One Rust client per direct history. A free position has no Swift session,
 // identity, receiver or Tor subscription until "+" or QR is tapped.
 enum XauContactSlots {
-    static let count = 64
+    // Even after a downgrade, keep every existing conversation accessible.
+    static let count = XauPlusAccess.plusGroupMembers
 
     // Probe only this profile's existing addresses, including holes left
     // by older releases. A failed read requires recovery, never reuse.
@@ -93,7 +94,8 @@ final class XauConversations: ObservableObject {
     }
 
     func owns(_ link: String) -> Bool {
-        XauContactSlots.owns(link, pending: sessions.compactMap {
+        if let own = groups.address.status?.link, XauContactSlots.owns(link, pending: [own]) { return true }
+        return XauContactSlots.owns(link, pending: sessions.compactMap {
             guard let item = $0.snapshot, item.phase == .inviting else { return nil }
             return item.link
         })

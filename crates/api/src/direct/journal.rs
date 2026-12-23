@@ -1,5 +1,5 @@
 //! Single writer for one local account, independent of chat and catalogue I/O.
-//! The NTF state never enters the direct transcript or a group invitation.
+//! Each store has a separate authenticated context, path and length bound.
 use super::*;
 use crate::delivery::{
     Checkpoint, WriteFailure,
@@ -7,20 +7,31 @@ use crate::delivery::{
 };
 use std::{cell::RefCell, fs, io, rc::Rc};
 
-struct Protected {
+use zeroize::Zeroize;
+
+pub(super) trait AccountStore:
+    Default + serde::Serialize + serde::de::DeserializeOwned
+{
+    const FOLDER: &'static str;
+    const MAX_BYTES: usize;
+    fn valid(&self) -> bool;
+}
+
+struct Protected<T> {
+    kind: std::marker::PhantomData<T>,
     owner: [u8; 16],
     cipher: HistoryCipher,
     raw: Rc<RefCell<Secret>>,
 }
 
-impl Protected {
+impl<T: AccountStore> Protected<T> {
     fn context(&self, scope: &[u8]) -> Vec<u8> {
-        [b"notifications/v1/".as_slice(), &self.owner, scope].concat()
+        [T::FOLDER.as_bytes(), b"/v1/", &self.owner, scope].concat()
     }
 }
 
-impl Protection for Protected {
-    const MAX_CHECKPOINT: usize = 262_144;
+impl<T: AccountStore> Protection for Protected<T> {
+    const MAX_CHECKPOINT: usize = T::MAX_BYTES;
     fn seal(
         &mut self,
         scope: &[u8],
@@ -49,17 +60,17 @@ impl Protection for Protected {
     }
 }
 
-pub(super) struct Journal {
-    file: FileCheckpoint<Protected>,
+pub(super) struct Journal<T> {
+    file: FileCheckpoint<Protected<T>>,
     ledger: Vec<u8>,
     raw: Rc<RefCell<Secret>>,
-    pub(super) saved: Account,
+    pub(super) saved: T,
 }
 
-impl Journal {
+impl<T: AccountStore> Journal<T> {
     pub(super) fn open(root: &Client, create: bool) -> Result<Option<Self>> {
         let owner = root.local_owner.ok_or(REJECTED)?;
-        let path = root.folder.join("notifications");
+        let path = root.folder.join(T::FOLDER);
         match fs::symlink_metadata(&path) {
             Ok(meta) if meta.is_dir() => (),
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
@@ -89,9 +100,10 @@ impl Journal {
             return Ok(None);
         }
         let raw = Rc::new(RefCell::new(Zeroizing::new(
-            serde_json::to_vec(&Account::default()).map_err(|_| STORAGE)?,
+            serde_json::to_vec(&T::default()).map_err(|_| STORAGE)?,
         )));
-        let protection = Protected {
+        let protection = Protected::<T> {
+            kind: std::marker::PhantomData,
             owner,
             cipher: root.cipher(),
             raw: raw.clone(),
@@ -107,7 +119,7 @@ impl Journal {
             FileError::Unavailable => STORAGE,
         })?;
         let ledger = file.load().map_err(|_| STORAGE)?.ok_or(STORAGE)?;
-        let saved: Account = serde_json::from_slice(&raw.borrow()).map_err(|_| STORAGE)?;
+        let saved: T = serde_json::from_slice(&raw.borrow()).map_err(|_| STORAGE)?;
         raw.borrow_mut().zeroize();
         if !saved.valid() {
             return Err(STORAGE);

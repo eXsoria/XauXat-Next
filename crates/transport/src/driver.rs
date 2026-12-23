@@ -1,12 +1,16 @@
 //! Blocking SMP worker API. An external lifecycle owner revokes the Tor
 //! gate without acquiring a worker lock. No public socket or plain SEND.
+pub use crate::smp::queue::link::ResolvedContact;
 pub use crate::smp::relay::provider::SenderClaim;
 use crate::{
     Dial, TorGate,
     block_cipher::ClientCipher,
     smp::{
         self, Request, Response,
-        queue::{Creation, Deletion, Delivery, Notifier, NotifierKeys, Recipient, Sender, Update},
+        queue::{
+            ContactCreation, ContactRecipient, Creation, Deletion, Delivery, Notifier,
+            NotifierKeys, Recipient, Sender, Update,
+        },
         relay::provider::{Pending, Route, Transfer},
     },
     tls::SmpConnection,
@@ -89,6 +93,26 @@ impl Worker {
         let creation = Creation::new(c.session(), password)?;
         let bytes = exchange(&mut c, creation.request())?;
         Ok(creation.accept(c.session(), &one(&c, &bytes)?)?)
+    }
+
+    /// One NEW for a reusable address, separate from the reply queues.
+    pub fn create_contact_queue(
+        &self,
+        router: &Router,
+        password: Option<&[u8]>,
+    ) -> Result<ContactRecipient> {
+        let mut c = self.dial(router)?;
+        let creation = ContactCreation::new(c.session(), password)?;
+        let bytes = exchange(&mut c, creation.request())?;
+        Ok(creation.accept(c.session(), &one(&c, &bytes)?)?)
+    }
+
+    pub fn subscribe_contact(
+        &self,
+        router: &Router,
+        queue: ContactRecipient,
+    ) -> Result<ContactInbox> {
+        self.subscribe(router, queue.0).map(ContactInbox)
     }
 
     /// NKEY runs on a separate Tor connection. Never issue SUB here or
@@ -291,6 +315,20 @@ impl Inbox {
         max_idle: Duration,
         mut commit: impl FnMut(&Recipient, Delivery) -> bool,
     ) -> Result<usize> {
+        self.collect(max_idle, |queue, session, response| {
+            queue.process(session, response, &mut commit)
+        })
+    }
+
+    fn collect(
+        &mut self,
+        max_idle: Duration,
+        mut process: impl FnMut(
+            &mut Recipient,
+            &smp::Session,
+            &Response<'_>,
+        ) -> std::result::Result<Update, smp::Error>,
+    ) -> Result<usize> {
         let mut c = self.connection.take().ok_or(Failure::Disconnected)?;
         if self.queue.pending().is_none()
             && !c
@@ -303,7 +341,7 @@ impl Inbox {
         let block = c.receive(TIME).map_err(|_| Failure::Disconnected)?;
         let mut saved = 0;
         for response in c.session().responses(&block)? {
-            match self.queue.process(c.session(), &response, &mut commit)? {
+            match process(&mut self.queue, c.session(), &response)? {
                 Update::Ready | Update::AwaitingReply => (),
                 Update::AckPending => {
                     write_pending(&mut c, &self.queue)?;
@@ -318,11 +356,47 @@ impl Inbox {
         Ok(saved)
     }
 }
+/// Dedicated subscription for an unlocked account's personal address. There
+/// is no public operation to turn this subscription into a direct chat.
+pub struct ContactInbox(Inbox);
+
+impl ContactInbox {
+    pub fn route_revoked(&self) -> bool {
+        self.0.route_revoked()
+    }
+
+    /// Store the validated invitation durably before returning true. Reject
+    /// unsupported agent packets locally. A storage failure withholds the ACK.
+    pub fn receive_for(
+        &mut self,
+        max_idle: Duration,
+        mut commit: impl FnMut(&[u8]) -> bool,
+    ) -> Result<usize> {
+        self.0.collect(max_idle, |queue, session, response| {
+            ContactRecipient::process(queue, session, response, &mut commit)
+        })
+    }
+}
+
 pub struct Outbox {
     connection: Option<Connection>,
     route: Route,
 }
 impl Outbox {
+    /// Fetch signed public data without reserving the queue or sharing
+    /// a profile. No alternative route to the destination is available.
+    pub fn lookup_contact(
+        mut self,
+        link: &xauxat_domain::invitation::ShortContact,
+        host: &str,
+    ) -> Result<ResolvedContact> {
+        let mut c = self.connection.take().ok_or(Failure::Disconnected)?;
+        let lookup = smp::queue::link::Lookup::new(link, host)?;
+        let transfer = self.route.lookup(c.session(), &lookup)?;
+        let bytes = exchange(&mut c, transfer.request())?;
+        Ok(transfer.finish_lookup(c.session(), &one(&c, &bytes)?, lookup)?)
+    }
+
     /// LKEY is a stateful sender claim. Never retry under a different sender key.
     /// Consume the route so no queued send can precede local persistence.
     pub fn claim_link(

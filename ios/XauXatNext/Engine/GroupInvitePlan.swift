@@ -24,6 +24,8 @@ struct GroupInvitePlan: Decodable, Equatable, Sendable {
         var cancellable: Bool { self == .queued || self == .ready }
     }
 
+    let memberLimit: Int
+    let occupied: Int
     let remaining: Int
     let queuedCount: Int
     let batch: String?
@@ -33,8 +35,12 @@ struct GroupInvitePlan: Decodable, Equatable, Sendable {
     let members: [String?]
 
     func validated(count: Int) throws -> Self {
-        guard (0...64).contains(count), count == states.count, members.count == count,
-              (0...64).contains(remaining), (0...63).contains(queuedCount),
+        let maximum = XauPlusAccess.plusGroupMembers
+        guard (0...maximum).contains(count), count == states.count, members.count == count,
+              memberLimit == XauPlusAccess.freeGroupMembers || memberLimit == maximum,
+              (1...maximum).contains(occupied), (0..<maximum).contains(queuedCount),
+              occupied + queuedCount <= maximum,
+              (0...max(0, memberLimit - occupied - queuedCount)).contains(remaining),
               queuedCount == 0 || (batch?.isEmpty == false && role.flatMap(GroupResponse.InviteRole.init(rawValue:)) != nil),
               expiresAt == nil || GroupInvitation.date(expiresAt) != nil
         else { throw PairedFailure.invalid }
@@ -48,7 +54,7 @@ struct GroupInvitePlan: Decodable, Equatable, Sendable {
         guard room.hasBatch, states.indices.contains(index), members.indices.contains(index) else { return nil }
         switch states[index] {
         case .ready:
-            guard let batch, !batch.isEmpty, queuedCount > 0, let role,
+            guard occupied < memberLimit, let batch, !batch.isEmpty, queuedCount > 0, let role,
                   GroupResponse.InviteRole(rawValue: role) != nil, GroupInvitation.valid(expiresAt, now: now)
             else { return nil }
             return GroupCommand(op: "group_invite", id: room.id, role: role, expiresAt: expiresAt, batch: batch)

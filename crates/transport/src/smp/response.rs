@@ -18,6 +18,11 @@ pub enum Event<'a> {
         sender: &'a [u8],
         router_dh: &'a PublicKeyDer,
     },
+    ContactCreated {
+        recipient: &'a [u8],
+        sender: &'a [u8],
+        router_dh: &'a PublicKeyDer,
+    },
     Subscribed,
     Notifier {
         id: &'a [u8],
@@ -67,6 +72,7 @@ impl<'a> Response<'a> {
                     | (Event::ProxyKey(_), Kind::Proxy)
                     | (Event::ProxyResponse(_), Kind::Forward)
                     | (Event::Created { .. }, Kind::New)
+                    | (Event::ContactCreated { .. }, Kind::NewContact)
                     | (Event::Subscribed, Kind::Subscribe)
                     | (Event::Notifier { .. }, Kind::NotificationKey)
                     | (
@@ -178,15 +184,23 @@ fn event<'a>(raw: &'a [u8], queue: &[u8], correlated: bool) -> Result<Event<'a>>
             let router_dh = short(&mut ids)?
                 .try_into()
                 .map_err(|_| Error::InvalidBlock)?;
-            // Messaging only. No link, service or notification credentials.
-            if recipient == sender || ids != b"1M000" {
+            // No link, service or notification credentials in either mode.
+            if recipient == sender {
                 return Err(Error::InvalidBlock);
             }
-            return Ok(Event::Created {
-                recipient,
-                sender,
-                router_dh,
-            });
+            return match ids {
+                b"1M000" => Ok(Event::Created {
+                    recipient,
+                    sender,
+                    router_dh,
+                }),
+                b"1C000" => Ok(Event::ContactCreated {
+                    recipient,
+                    sender,
+                    router_dh,
+                }),
+                _ => Err(Error::InvalidBlock),
+            };
         }
     }
     if queue.is_empty() {

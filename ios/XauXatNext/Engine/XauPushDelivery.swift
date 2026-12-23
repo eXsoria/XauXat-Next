@@ -69,7 +69,7 @@ struct XauNoticeRequest: Encodable, Sendable {
     let contacts: [Int64]
 
     init?(_ notice: XauPushEnvelope, contacts: [Int64]) {
-        guard (1...64).contains(contacts.count), Set(contacts).count == contacts.count,
+        guard (1...XauContactSlots.count).contains(contacts.count), Set(contacts).count == contacts.count,
               contacts.allSatisfy({ $0 > 0 }) else { return nil }
         self.nonce = notice.nonce
         self.message = notice.message
