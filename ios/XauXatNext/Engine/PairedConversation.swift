@@ -1565,7 +1565,22 @@ final class PairedConversation: NSObject, ObservableObject {
         reading &+= 1
         let sequence = reading
         let photo = snapshot?.photo
-        let result = try await local.run { try engine.snapshot(reusing: photo) }
+        let result: PairedSnapshot
+        var delay: UInt64 = 80_000_000
+        while true {
+            do {
+                result = try await local.run { try engine.snapshot(reusing: photo) }
+                break
+            } catch PairedFailure.full {
+                // A SEND that started before the deadline can still receive
+                // its OK. Yield the local lane and retry only the snapshot.
+                guard self.engine === engine, foreground, reading == sequence else { return nil }
+                guard let end = snapshot?.inviteExpiresAt, end <= Date() else { throw PairedFailure.full }
+                do { try await Task.sleep(nanoseconds: delay) } catch { return nil }
+                guard self.engine === engine, foreground, reading == sequence else { return nil }
+                delay = min(delay * 2, 1_000_000_000)
+            }
+        }
         guard self.engine === engine, foreground, reading == sequence else { return nil }
         if result.phase.hasHistory, readMarker == nil, let identity = currentIdentity {
             let marker = await ConversationReadMarker.load(identity)
