@@ -3,6 +3,46 @@ import XCTest
 @testable import XauXatNext
 
 final class GroupModelTests: XCTestCase {
+    func testChangesUseExactVisibleRevisionAndMarkedMessagesNeedExplicitReveal() throws {
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        let payload = """
+        {"id":"R","author":"A","text":"Olá","outgoing":true,"edited":true,"deleted":false,
+         "can_edit":true,"can_delete_everyone":true}
+        """
+        func row(_ value: String) throws -> GroupResponse.Row {
+            try decoder.decode(GroupResponse.Row.self, from: Data(value.utf8))
+        }
+        let original = try row(payload)
+        let account = UUID(), session = UUID()
+        let target = GroupResponse.MessageTarget(account: account, room: "G", session: session, row: original)
+        let edit = try target.command(.edit, live: original, text: "Olá!")
+        let fields = try JSONSerialization.jsonObject(with: JSONEncoder().encode(edit)) as? [String: String]
+        XCTAssertEqual(fields, ["op":"group_message", "id":"G", "row":"R", "action":"edit",
+                                "expected":"Olá", "text":"Olá!"])
+        XCTAssertEqual(try target.command(.deleteEveryone, live: original).action, "delete_everyone")
+        XCTAssertNil(try target.command(.versions, live: original).text)
+        XCTAssertThrowsError(try target.command(.reveal, live: original))
+        XCTAssertThrowsError(try target.command(.edit, live: original, text: "Olá"))
+        XCTAssertNil(target.current(account: UUID(), room: "G", session: session, rows: [original]))
+        XCTAssertNil(target.current(account: account, room: "G", session: UUID(), rows: [original]))
+        let changed = try row(payload.replacingOccurrences(of: "Olá", with: "Ola\u{301}"))
+        XCTAssertNil(target.current(account: account, room: "G", session: session, rows: [changed]))
+        let revoked = try row(payload.replacingOccurrences(of: "can_edit\":true", with: "can_edit\":false"))
+        XCTAssertThrowsError(try target.command(.edit, live: revoked, text: "Olá!"))
+
+        let hidden = try row("""
+        {"id":"R","author":"A","text":"","outgoing":true,"edited":true,"deleted":true,"marked":true}
+        """)
+        let marked = GroupResponse.MessageTarget(account: account, room: "G", session: session, row: hidden)
+        XCTAssertNil(hidden.normalText)
+        XCTAssertEqual(try marked.command(.reveal, live: hidden).expected, "")
+        XCTAssertEqual(try marked.command(.deleteLocal, live: hidden).expected, "")
+        XCTAssertThrowsError(try marked.command(.versions, live: hidden))
+        XCTAssertThrowsError(try marked.command(.deleteEveryone, live: hidden))
+        XCTAssertFalse(marked.accepts(.init(text: "Olá", previous: [], truncated: false, marked: false), for: .reveal))
+    }
+
     func testMemberActionsAreBoundToOneRosterAndSession() throws {
         let decoder = JSONDecoder()
         decoder.keyDecodingStrategy = .convertFromSnakeCase

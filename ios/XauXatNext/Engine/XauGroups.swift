@@ -25,6 +25,7 @@ final class XauGroups: ObservableObject {
     private var generation = UUID()
     private var openTicket = UUID()
     private var selectionTicket = UUID()
+    private var messagePermit = ProfilePermit()
     private var readers: [String: Task<Void, Never>] = [:]
     private var senders: [String: Task<Void, Never>] = [:]
     private var requested = Set<String>()
@@ -155,6 +156,8 @@ final class XauGroups: ObservableObject {
 
     func deselect(_ ticket: UUID? = nil) {
         if let ticket, ticket != selectionTicket { return }
+        messagePermit.revoke()
+        messagePermit = ProfilePermit()
         selectionTicket = UUID()
         selected = nil
         history = []
@@ -173,7 +176,9 @@ final class XauGroups: ObservableObject {
             }
             guard ticket == selectionTicket, revision == reading, foreground, engine === catalogue,
                   response.id == id else { return }
-            if history != response.rows { history = response.rows }
+            if history != response.rows || !zip(history, response.rows).allSatisfy({ $0.0.sameRevision(as: $0.1) }) {
+                history = response.rows
+            }
             let roster = response.members ?? []
             if members != roster { members = roster }
             let next = owner.flatMap { response.departure(account: $0, session: ticket) }
@@ -211,6 +216,53 @@ final class XauGroups: ObservableObject {
     func updateMember(_ choice: GroupResponse.MemberChange) async throws {
         guard accepts(choice) else { throw PairedFailure.refused }
         try await change(choice.command, as: choice.account, confirmation: choice)
+    }
+
+    func message(_ target: GroupResponse.MessageTarget) -> GroupResponse.Row? {
+        guard foreground, !failed, room(target.room) != nil else { return nil }
+        return target.current(account: owner, room: selected, session: selectionTicket, rows: history)
+    }
+
+    func messageDetail(_ target: GroupResponse.MessageTarget,
+                       action: GroupResponse.MessageTarget.Action) async throws -> GroupResponse.MessageDetail {
+        guard action == .versions || action == .reveal, let live = message(target),
+              let engine = catalogue else { throw PairedFailure.refused }
+        let request = try target.command(action, live: live)
+        let permit = messagePermit
+        let detail = try await local.run {
+            try permit.check()
+            return try engine.groupRead(request, as: GroupResponse.MessageDetail.self)
+        }
+        guard !Task.isCancelled, engine === catalogue, message(target) != nil,
+              target.accepts(detail, for: action) else { throw PairedFailure.refused }
+        return detail
+    }
+
+    func changeMessage(_ target: GroupResponse.MessageTarget,
+                       action: GroupResponse.MessageTarget.Action, text: String? = nil) async throws {
+        guard !busy, !Task.isCancelled, action != .versions, action != .reveal,
+              let live = message(target), let engine = catalogue, let room = room(target.room),
+              action != .edit || room.writable,
+              action != .deleteEveryone || !room.departing else { throw PairedFailure.refused }
+        let request = try target.command(action, live: live, text: text)
+        let permit = messagePermit
+        let revision = generation
+        busy = true
+        defer { if generation == revision { busy = false } }
+        do {
+            try await local.run {
+                try permit.check()
+                guard try engine.groupWrite(request) == 0 else { throw PairedFailure.uncertain }
+            }
+        } catch {
+            try? await update(engine)
+            throw error
+        }
+        // A subsequent snapshot failure cannot undo the committed change.
+        guard engine === catalogue, foreground else { return }
+        if room.needsNetwork { flush(target.room) }
+        do { try await update(engine) }
+        catch { if catalogue === engine { failed = true } }
     }
 
     func markVisible(_ target: GroupResponse.ReadTarget) async {
