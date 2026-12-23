@@ -58,7 +58,8 @@ async def exercise_photos(peer, device, target, original, upgrade):
         # Older builds did not persist creation times or earlier versions.
         # The upgrade must not manufacture a new editing window for old text.
         before["rows"] = [dict(edited=False, edit_pending=False, editable_until=None, created_at=None, quote=None,
-                               previous_truncated=False, previous=[], **row)
+                               previous_truncated=False, previous=[], reactions=[], can_react=True,
+                               reaction_pending=False, **row)
                           for row in before["rows"]]
     device.open()
 
@@ -86,8 +87,15 @@ async def exercise_photos(peer, device, target, original, upgrade):
         cmd = f"/_set prefs @{target} "
         reply = await peer.command(cmd + '{"reactions":{"allow":"no"}}')
         assert reply["type"] == "contactPrefsUpdated"
+        for row in before["rows"]:
+            row["can_react"] = False
         receive_photo(original)
+        row = next(r for r in before["rows"] if r["state"] == 0)
+        device.call("react", direction="received", id=row["id"], expected=row["text"],
+                    emoji="👍", action="add", expect=-1)
         assert (await peer.command(cmd + "{}"))["type"] == "contactPrefsUpdated"
+        for row in before["rows"]:
+            row["can_react"] = True
         print("373 history reopened, existing contact photo restored by direct profile refresh")
     replacement = large_image(61)
     assert replacement != original
@@ -183,15 +191,69 @@ async def exercise_outgoing_edit(peer, device, target):
     assert device.call("edit", id=row["id"], expected=original, text=edited) == 0
     device.close()
     device.open()
-    expected = rows[:-1] + [dict(row, text=edited, previous=[original], edited=True, edit_pending=True)]
+    expected = rows[:-1] + [dict(row, text=edited, previous=[original], edited=True,
+                                 edit_pending=True, can_react=False)]
     assert device.call("snapshot")["rows"] == expected
     assert device.call("flush") == 1
     assert device.call("flush") == 0
     expected[-1]["edit_pending"] = False
+    expected[-1]["can_react"] = True
     assert device.call("snapshot")["rows"] == expected
     after = await reference_status(peer, target, edited, "directRcv", {"rcvNew", "rcvRead"})
     assert after["itemId"] == before["itemId"] and after["itemEdited"]
     print("Next edit updated the same reference item after restart")
+
+
+async def exercise_reactions(peer, device, target):
+    """Two independent authors, including an edited item and the single-scalar heart."""
+    for original, direction, emoji in (("Lima-04", "received", "❤️"),
+                                        ("Porto-10 corrigida 📝", "sent", "👍")):
+        rows = device.call("snapshot")["rows"]
+        index, = [i for i, row in enumerate(rows) if row["text"] == original]
+        row = rows[index]
+        assert row["can_react"] and not row["reactions"] and not row["reaction_pending"]
+        wire = emoji.removesuffix("\ufe0f")
+        reaction = {"type": "emoji", "emoji": wire}
+
+        async def reference_item():
+            response = await peer.command(f"/_get chat @{target} count=40")
+            item, = [i for i in response["chat"]["chatItems"] if i["meta"]["itemText"] == original]
+            return item
+
+        item_id = (await reference_item())["meta"]["itemId"]
+        for mine, theirs, sender in [(True, False, "next"), (True, True, "reference"),
+                                     (False, True, "next"), (False, False, "reference")]:
+            states = [dict(emoji=emoji, mine=mine, peer=theirs)] if mine or theirs else []
+            if sender == "next":
+                assert device.call("react", direction=direction, id=row["id"], expected=original, emoji=emoji,
+                                   action="add" if mine else "remove") == 0
+                device.close()
+                device.open()
+                pending = device.call("snapshot")["rows"][index]
+                assert pending == dict(row, reactions=states, reaction_pending=True, can_react=False)
+                assert device.call("flush") == 1
+            else:
+                cmd = f"/_reaction @{target} {item_id} {'on' if theirs else 'off'} "
+                result = await peer.command(cmd + json.dumps(reaction, ensure_ascii=False))
+                assert result["type"] == "chatItemReaction" and result["added"] == theirs
+                for _ in range(6):
+                    device.call("poll")
+                    if device.call("snapshot")["rows"][index]["reactions"] == states:
+                        break
+            device.close()
+            device.open()
+            rows[index] = dict(row, reactions=states)
+            assert device.call("snapshot")["rows"] == rows
+            assert device.call("flush") == 0
+            expected = [dict(reaction=reaction, userReacted=theirs, totalReacted=int(mine) + int(theirs))] if states else []
+            for _ in range(60):
+                item = await reference_item()
+                assert item["meta"]["itemId"] == item_id
+                if item["reactions"] == expected:
+                    break
+                await asyncio.sleep(.15)
+            assert item["reactions"] == expected
+    print("Both clients added and removed direct reactions on both authors' messages after restart")
 
 
 async def exercise_next_quote(peer, device, target):
@@ -479,6 +541,7 @@ async def run(root, library, invitation, reference, previous):
                 await exercise_photos(a, b, target, image, library if previous else None)
             await exercise_edit(a, b, target, reply["chatItems"][0]["chatItem"]["meta"]["itemId"])
             await exercise_outgoing_edit(a, b, target)
+            await exercise_reactions(a, b, target)
             await exercise_next_quote(a, b, target)
             if image:
                 await exercise_compressed_text(a, b, target)

@@ -154,10 +154,15 @@ fn extended_contact_checkpoint_does_not_increase_standalone_history_limit() {
     assert!(extended.seal(b"scope", &too_big).is_err());
 }
 
-fn pair_with_reply_queue(
+fn pair_with_reply_queue(folder: &Folder, image: Option<&str>, data: Vec<u8>) -> (Thread, Contact) {
+    pair_with_profile(folder, image, data, profile(image))
+}
+
+fn pair_with_profile(
     folder: &Folder,
     image: Option<&str>,
     mut data: Vec<u8>,
+    profile: Vec<u8>,
 ) -> (Thread, Contact) {
     let q = queue(1);
     let known = &known(&q);
@@ -170,7 +175,7 @@ fn pair_with_reply_queue(
         panic!()
     };
     let (params, mut session) = Proposal::from_invitation(&full).unwrap().join().unwrap();
-    data.extend(profile(image));
+    data.extend(profile);
     let mut packet = contact::JOIN.to_vec();
     packet.extend(params);
     packet.extend(session.seal(Body::Confirmation, &data).unwrap());
@@ -192,6 +197,28 @@ fn pair_with_reply_queue(
     let mut db = folder.reopen();
     assert_eq!(photo_of(&mut db).as_deref(), image);
     (db, peer.finish(&reply).unwrap())
+}
+#[test]
+fn opt_out_survives_consent_activation_and_reopen_alongside_photo() {
+    let folder = Folder::new();
+    let mut data = contact::duplex(&queue(2), "Ana").unwrap();
+    data.truncate(data.len() - contact::profile("Ana").unwrap().len());
+    let profile = json!({"v":"1-19","event":"x.info","params":{"profile":{
+        "displayName":"Ana","image":PNG,"preferences":{"reactions":{"allow":"no"}}
+    }}});
+    let (mut db, mut peer) = pair_with_profile(
+        &folder,
+        Some(PNG),
+        data,
+        compressed_json(profile.to_string().as_bytes()),
+    );
+    db.receive(&packet(&mut peer, 1, None, "primeira")).unwrap();
+    let row = db.history().unwrap().remove(0);
+    assert!(!row.can_react);
+    assert_eq!(
+        db.react(row.id, false, &row.text, "👍", true),
+        Err(Failure::Stale)
+    );
 }
 fn photo_of(db: &mut Thread) -> Option<String> {
     let (phase, _, image) = db.snapshot_state().unwrap();

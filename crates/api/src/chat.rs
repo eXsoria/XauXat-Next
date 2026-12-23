@@ -10,8 +10,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 pub mod group;
 pub(crate) mod profile;
+pub(crate) mod reaction;
 mod reply;
 pub use profile::ContactPhoto;
+pub use reaction::Reaction;
 pub(crate) use reply::{QuotedText, reply_body};
 
 /// Conservative limit for one uncompressed body, including JSON escaping.
@@ -204,9 +206,11 @@ fn validate(text: &str) -> Result<(), TextError> {
 
 pub(crate) enum Control {
     Other,
+    Reaction(Reaction),
     Profile {
         event: MessageId,
         image: Option<ContactPhoto>,
+        allow_reactions: bool,
     },
 }
 
@@ -219,29 +223,16 @@ pub(crate) fn control(bytes: &[u8]) -> Option<Control> {
     }
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
-    struct Reaction {
-        #[serde(rename = "msgId")]
-        id: String,
-        reaction: Box<RawValue>,
-        #[serde(rename = "add")]
-        _add: bool,
-    }
-    #[derive(Deserialize)]
-    #[serde(deny_unknown_fields)]
-    struct Emoji {
-        #[serde(rename = "type")]
-        kind: String,
-        emoji: String,
-    }
-    #[derive(Deserialize)]
-    #[serde(deny_unknown_fields)]
     struct Info {
         profile: Box<RawValue>,
     }
     if bytes.len() > crate::compressed::MAX_MESSAGE {
         return None;
     }
-    let env = object::<Envelope<Box<RawValue>>>(bytes).ok()?;
+    let env = match object::<Envelope<Box<RawValue>>>(bytes) {
+        Ok(env) => env,
+        Err(_) => return reaction::extended_envelope(bytes),
+    };
     let event = decode_id(&env.id).ok()?;
     version(env.v.as_deref().unwrap_or("1")).ok()?;
     let params = env.params.get().as_bytes();
@@ -251,11 +242,7 @@ pub(crate) fn control(bytes: &[u8]) -> Option<Control> {
                 .decode(p.probe)
                 .is_ok_and(|v| matches!(v.len(), 32 | 44))
         }),
-        "x.msg.react" => object::<Reaction>(params).is_ok_and(|r| {
-            decode_id(&r.id).is_ok()
-                && object::<Emoji>(r.reaction.get().as_bytes())
-                    .is_ok_and(|e| e.kind == "emoji" && !e.emoji.is_empty() && e.emoji.len() <= 64)
-        }),
+        "x.msg.react" => return reaction::read(event, params),
         "x.info" => {
             let info = object::<Info>(params).ok()?;
             let p = profile::PeerProfile::read(&info.profile).ok()?;
@@ -263,6 +250,7 @@ pub(crate) fn control(bytes: &[u8]) -> Option<Control> {
                 Control::Profile {
                     event,
                     image: p.image,
+                    allow_reactions: p.allow_reactions,
                 },
             );
         }

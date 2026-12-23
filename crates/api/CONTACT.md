@@ -41,6 +41,18 @@ O bloco Q1 guarda horas de chegada, identificadores, direções e resumos locais
 
 Os testes `contact::durable::reply_tests` verificam enfileiramento, reinício, edição posterior, proteção, ausência de uma versão, autoria e repetição. O laboratório misto compara os dois sentidos com os identificadores persistidos pela CLI.
 
+## Reações em conversas individuais · P04 e P05
+
+A [#19](https://github.com/eXsoria/XauXat-Next/issues/19) usa uma implementação própria de `x.msg.react`. As referências de comportamento foram `Protocol.hs`, `Types/Preferences.hs`, `Library/Commands.hs` e `Library/Subscriber.hs` da revisão `b69f3e3b` do XauXat. Cada pessoa pode escolher até três símbolos diferentes por mensagem entre 👍 👎 😀 😂 😢 ❤️ 🚀 ✅. O coração é enviado como U+2764 e exibido com U+FE0F. A opção local predefinida é `yes`. O contacto pode desativar novas alterações através de `preferences.reactions.allow` no perfil inicial ou em `x.info`. A ausência desta preferência equivale a `yes`, incluindo nas sessões antigas que descartavam o perfil.
+
+Cada ação tem um identificador de evento e indica o identificador da mensagem alvo. O motor recusa alterações locais em alvos ambíguos, conteúdo protegido, mensagens próprias ainda sem aceitação, edições pendentes ou reações por enviar na mesma linha. A fila de oito pacotes, o estado da sessão e as escolhas dos dois autores são gravados juntos. Após reabertura, `next_packet` recupera o mesmo pacote. A receção de uma reação dispensa recibo e preserva o texto, a direção e a ordem das mensagens. Um pacote fora de sequência exige nova tentativa depois de receber o anterior.
+
+O bloco cifrado opcional `R1` reserva até 210 696 bytes. Guarda as escolhas nas duas direções, até 256 alvos de reações recebidas antes do texto e os últimos 4096 pares de resumo de pacote e identificador de evento. Um alvo antecipado só pode ser associado a texto recebido. Quando a lista de antecipados está cheia, outros alvos desconhecidos são ignorados. A deteção de eventos repetidos em novos envelopes limita-se à janela de 4096 pacotes de reação. O marcador `N1` acrescenta dois bytes quando as reações estão desativadas. A leitura de sessões antigas mantém-se. Para reabrir ficheiros com estes campos ou pacotes de reação pendentes, usar uma versão compatível.
+
+Como na 370, `reaction` exige um objeto com `type` textual. Uma modalidade desconhecida ou um valor de emoji que a referência classifica como `MRUnknown` avança a sessão e fica registado para detetar repetições, sem alterar as escolhas dos autores. As propriedades adicionais de `x.msg.react` são ignoradas. Os identificadores de evento e alvo e o booleano `add` continuam obrigatórios.
+
+Os testes `contact::durable::reaction_tests` e `direct_reactions_commit_once_with_packets_and_recover_after_failed_writes` usam contactos sintéticos. Cobrem falhas de escrita, recuperação, limites, preferências e repetição. O [laboratório misto](../../lab/interop/README.md) verifica os estados na CLI e no Next.
+
 ## Edições de texto · P04 e P05
 
 A operação `edit` usa o identificador original, o texto que estava à vista no início da edição e o novo texto. Só admite mensagens próprias aceites pelo servidor, dentro das primeiras 24 horas desde a criação registada pelo motor. As linhas de versões anteriores à gravação da data continuam legíveis sem receber uma janela artificial de edição. Um `x.msg.update` enviado guarda a alteração e o pacote pendente numa única operação. Uma correção recebida afeta apenas a direção recebida. Os recibos tardios do original preservam a correção.

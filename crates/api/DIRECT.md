@@ -17,6 +17,7 @@ A opção Cargo `direct` liga a ABI v3 ao ficheiro de conversa, às filas SMP v4
 | enqueue | text | Guarda o texto localmente no estado ativo |
 | reply | id, direction, expected, text | Responde ao alvo local na direção `sent` ou `received`, após confirmar o texto selecionado |
 | edit | id, expected, text | Substitui o texto enviado apenas se a versão local ainda corresponder a `expected` |
+| react | id, direction, expected, emoji, action | Aplica `add` ou `remove` à reação própria na linha `sent` ou `received` se o texto ainda corresponder ao observado em `expected` |
 | poll | | Espera um bloco numa tarefa independente, confirma apenas após gravação |
 | flush | | Envia uma confirmação ou pacote pendente. Retorna 1 se transmitiu, 0 sem trabalho |
 | snapshot | | Devolve o comprimento do JSON de estado. Falha com -1 se o espaço for insuficiente |
@@ -27,6 +28,8 @@ Cada leitura reflete o estado atual, que pode mudar entre pedidos. Usar apenas o
 As operações restantes devolvem zero em caso de sucesso. A captura contém `phase` (inviting, joining, consent, active ou invalidated), `link` (só durante o convite), `name` (nome declarado pelo contacto) e `rows`. Cada linha contém `text`, `id` em base64 e `state` com os valores da ABI v2. A direção faz parte do identificador.
 
 O campo `created_at` é o instante local de criação ou primeira receção, em segundos Unix. Pode faltar ou valer `null` nas conversas antigas. Uma resposta tem um objeto `quote` com o `id` da mensagem citada, `outgoing` relativo a este cliente e `version` relativo à mesma captura. O valor zero seleciona o corpo atual do alvo. Um valor positivo seleciona `previous[version - 1]` do alvo. Com `null`, alvo ausente ou índice inválido, mostrar a mensagem citada como indisponível e impedir o salto. Um objeto `quote` ausente ou `null` corresponde a uma mensagem simples. A prévia respeita a proteção do conteúdo local.
+
+Cada linha inclui `reactions`, uma lista de objetos com `emoji`, `mine` e `peer`. As duas marcas booleanas são independentes. Para retirar uma reação própria, usar `remove` apenas se `mine` for verdadeiro. O campo `can_react` exige uma mensagem disponível e permissão do contacto. Com `reaction_pending` verdadeiro, aguardar o envio antes de editar ou reagir novamente. Após `react`, atualizar a vista e chamar `flush` até escoar a fila. A aceitação da reação é independente do recibo da mensagem.
 
 Uma linha pode incluir `edited`, `edit_pending`, `editable_until` (segundos Unix ou `null`), `previous` (versões anteriores disponíveis por ordem cronológica) e `previous_truncated`. O último campo indica que faltam versões, mesmo quando a lista está vazia. Atualizar a vista e escoar a fila após `edit`. A aceitação da edição é distinta do recibo do texto original. As versões anteriores são conteúdo privado, sujeito ao mesmo isolamento e bloqueio. Ver os [limites de conservação](CONTACT.md).
 
