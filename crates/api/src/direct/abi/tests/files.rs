@@ -19,6 +19,100 @@ fn cache(folder: &Folder) -> Option<PathBuf> {
         .map(|f| f.path())
 }
 
+#[test]
+fn voice_and_video_use_build_370_fields_and_never_expose_protected_variants() {
+    use crate::chat::xftp::Incoming;
+    let (_handles, a, b, h, k) = pair();
+    assert_eq!(xau_v3_close(h), 0);
+    assert_eq!(xau_v3_close(k), 0);
+    let mut profile: serde_json::Value = serde_json::from_slice(&config()).unwrap();
+    let mut op = entry('c', 3);
+    op["port"] = json!(443);
+    profile["xftp"] = json!([op]);
+    let config = serde_json::to_vec(&profile).unwrap();
+    let h = a.open(1, &config);
+    let k = b.open(2, &config);
+    let sender = client(h).unwrap();
+    let receiver = client(k).unwrap();
+    let mut net = Broker {
+        chunks: Default::default(),
+        recipient: &b,
+        corrupt: false,
+        fail_put: false,
+    };
+    let thumbnail = "data:image/jpg;base64,/9j/4P/Z";
+    let payload = b"\x00\x00\x00\x10ftypM4A \0\0\0\0";
+    let base = json!({"op":"attach","name":"nota.m4a","kind":"voice","caption":"voz",
+        "duration":300,"data":STANDARD.encode(payload)});
+    for (field, value) in [
+        ("duration", json!(0)),
+        ("duration", json!(301)),
+        ("duration", json!("30")),
+        ("name", json!("xauxat-voice-once-demo.m4a")),
+        ("preview", json!(thumbnail)),
+        ("kind", json!("video")),
+        ("caption", json!("xauxat-code-lock-file:v1:audio")),
+    ] {
+        let mut bad = base.clone();
+        bad[field] = value;
+        assert_eq!(call(h, bad, &mut []), INVALID);
+    }
+    // Independent 370-shaped envelopes. Neither a listen-once recording
+    // nor a locked video can become a regular downloadable item.
+    let mut legacy = json!({"v":"9-22","event":"x.msg.new","msgId":URL_SAFE.encode([1;12]),
+        "params":{"content":{"type":"voice","text":"voz","duration":12},
+        "file":{"fileName":"nota.m4a","fileSize":16,"fileDescr":{"fileDescrText":"",
+            "fileDescrPartNo":0,"fileDescrComplete":false}}}});
+    let open = |msg: &serde_json::Value| {
+        Incoming::open_authenticated(receiver.scope(), &serde_json::to_vec(msg).unwrap())
+    };
+    assert_eq!(open(&legacy).unwrap().offer().duration(), Some(12));
+    legacy["params"]["file"]["fileName"] = json!("xauxat-voice-once-demo.m4a");
+    assert!(open(&legacy).is_err());
+    legacy["params"]["file"]["fileName"] = json!("clip.mp4");
+    legacy["params"]["content"] = json!({"type":"video","text":"xauxat-code-lock-file:v1:video",
+        "duration":0,"image":thumbnail});
+    assert!(open(&legacy).is_err());
+    legacy["params"]["content"]["text"] = json!("clip");
+    assert_eq!(open(&legacy).unwrap().offer().kind(), "video");
+    legacy["params"]["ttl"] = json!(5);
+    assert!(open(&legacy).is_err());
+
+    let clip = b"\x00\x00\x00\x10ftypmp42\0\0\0\0";
+    let video = json!({"op":"attach","name":"clip.mp4","kind":"video","caption":"clip",
+        "duration":0,"preview":thumbnail,"data":STANDARD.encode(clip)});
+    for (request, data) in [(base, payload), (video, clip)] {
+        let Operation::Attach(offer) = serde_json::from_value(request.clone()).unwrap() else {
+            unreachable!()
+        };
+        sender.upload(offer, &mut net).unwrap();
+        for _ in 0..2 {
+            let packet = sender
+                .db(|t| t.next_packet().map_err(store))
+                .unwrap()
+                .unwrap();
+            receiver.db(|t| t.receive(&packet).map_err(store)).unwrap();
+            sender.db(|t| t.accepted(&packet).map_err(store)).unwrap();
+        }
+        let view = snapshot(k);
+        let row = &view["rows"][0];
+        assert_eq!(row["text"], request["caption"]);
+        for field in ["kind", "name", "duration", "preview"] {
+            assert_eq!(row["attachment"][field], request[field]);
+        }
+        let id = target_id(row["id"].as_str().unwrap().to_owned()).unwrap();
+        let fetched = receiver.download(false, id, |_| true, &mut net).unwrap();
+        assert!(fetched.as_slice() == data);
+        for (handle, direction) in [(h, "sent"), (k, "received")] {
+            let erase =
+                json!({"op":"erase","direction":direction,"id":row["id"],"expected":row["text"]});
+            assert_eq!(call(handle, erase, &mut []), 0);
+        }
+    }
+    assert_eq!(xau_v3_close(h), 0);
+    assert_eq!(xau_v3_close(k), 0);
+}
+
 impl attachment::Transfer for Broker<'_> {
     fn reserve(&mut self, op: &Operator, spec: Spec) -> Result<Reservation> {
         assert!(op.r.fingerprint == [3; 32]);

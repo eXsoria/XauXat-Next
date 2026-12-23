@@ -1,4 +1,4 @@
-//! Direct files and photos. SMP carries only the authenticated offer and
+//! Direct attachments. SMP carries only the authenticated offer and
 //! recipient description. File bytes move over the independent XFTP channel.
 mod cache;
 mod network;
@@ -33,6 +33,8 @@ pub(super) const REQUEST_LIMIT: usize = 131_072 + ENCODED_LIMIT;
 enum Kind {
     File,
     Image,
+    Voice,
+    Video,
 }
 
 #[derive(Deserialize)]
@@ -43,6 +45,7 @@ pub(super) struct Attach {
     caption: String,
     data: String,
     preview: Option<String>,
+    duration: Option<u32>,
 }
 
 impl Drop for Attach {
@@ -67,17 +70,30 @@ impl Attach {
             return Err(INVALID);
         }
         let size = bytes.len() as u64;
-        let offer = match (&self.kind, self.preview.as_deref()) {
-            (Kind::File, None) => Offer::compose(&self.name, size, &self.caption),
-            (Kind::Image, Some(preview)) => {
-                let image = ContactPhoto::parse(preview).ok_or(INVALID)?;
-                if image.parts().1.len() > 6 * 1024
-                    || !(bytes.starts_with(b"\xff\xd8\xff")
-                        || bytes.starts_with(b"\x89PNG\r\n\x1a\n"))
-                {
-                    return Err(INVALID);
-                }
+        if let Some(preview) = &self.preview {
+            let image = ContactPhoto::parse(preview).ok_or(INVALID)?;
+            if image.parts().1.len() > 6 * 1024 {
+                return Err(INVALID);
+            }
+        }
+        // Native iOS recordings use M4A. The picker supplies MP4 or MOV.
+        // Playback still requires the platform decoder to verify the tracks.
+        if self.duration.is_some() && (bytes.len() < 16 || &bytes[4..8] != b"ftyp") {
+            return Err(INVALID);
+        }
+        let offer = match (&self.kind, self.preview.as_deref(), self.duration) {
+            (Kind::File, None, None) => Offer::compose(&self.name, size, &self.caption),
+            (Kind::Image, Some(preview), None)
+                if bytes.starts_with(b"\xff\xd8\xff")
+                    || bytes.starts_with(b"\x89PNG\r\n\x1a\n") =>
+            {
                 Offer::image(&self.name, size, &self.caption, preview)
+            }
+            (Kind::Voice, None, Some(seconds)) => {
+                Offer::voice(&self.name, size, &self.caption, seconds)
+            }
+            (Kind::Video, Some(preview), Some(seconds)) => {
+                Offer::video(&self.name, size, &self.caption, preview, seconds)
             }
             _ => return Err(INVALID),
         }
