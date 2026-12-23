@@ -583,6 +583,12 @@ impl Client {
                         "state": state,
                         "id": STANDARD.encode(r.id.0),
                         "text": r.text,
+                        "created_at": r.created_at,
+                        "quote": r.quote.map(|q| serde_json::json!({
+                            "id": STANDARD.encode(q.id.0),
+                            "outgoing": q.outgoing,
+                            "version": q.version,
+                        })),
                         "edited": r.edited,
                         "edit_pending": r.edit_pending,
                         "previous_truncated": r.previous_truncated,

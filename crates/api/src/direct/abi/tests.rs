@@ -299,13 +299,42 @@ fn direct_edit_reopens_and_original_receipt_never_confirms_the_edit() {
                 .is_none()
         );
     }
+    let reply = |dir: &str| {
+        call(
+            k,
+            json!({
+                "op":"reply", "direction":dir, "id":initial["id"], "expected":"nova", "text":"resposta"
+            }),
+            &mut [],
+        )
+    };
+    assert_eq!(reply("other"), INVALID);
+    assert_eq!(reply("sent"), INVALID);
+    assert_eq!(reply("received"), 0);
+    let response = next(&cb);
+    accept(&cb, &response);
+    assert!(receive(&ca, &response));
+    assert!(!receive(&ca, &response));
+    for (handle, outgoing) in [(h, true), (k, false)] {
+        let snap = snapshot(handle);
+        assert_eq!(
+            snap["rows"][1]["quote"],
+            json!({
+                "id":initial["id"], "outgoing":outgoing, "version":0
+            })
+        );
+        assert!(snap["rows"][1]["created_at"].as_u64().is_some());
+    }
+    let receipt = next(&ca);
+    assert!(receive(&cb, &receipt));
+    accept(&ca, &receipt);
     assert_eq!(
         call(h, json!({"op":"enqueue","text":"seguinte"}), &mut []),
         0
     );
     let packet = next(&ca);
     assert!(receive(&cb, &packet));
-    assert_eq!(snapshot(k)["rows"][1]["text"], "seguinte");
+    assert_eq!(snapshot(k)["rows"][2]["text"], "seguinte");
     assert_eq!(xau_v3_close(h), 0);
     assert_eq!(xau_v3_close(k), 0);
 }
