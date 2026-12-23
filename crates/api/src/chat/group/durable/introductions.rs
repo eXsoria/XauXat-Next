@@ -97,7 +97,7 @@ impl State {
             && current.all(|(peer, used)| {
                 contact != Some(*used)
                     && roster.author(Source::Peer(*peer)).is_ok()
-                    && self.session.profiles.member(*peer).is_some()
+                    && self.announcement_name(*peer).is_some()
                     && self
                         .publication
                         .as_ref()
@@ -163,12 +163,29 @@ impl State {
         Ok(())
     }
 
+    // A 370 invitee confirms the group member ID but may not send x.info
+    // until their profile changes. Never consult a direct contact or store
+    // the neutral announcement as this person's own profile.
+    fn announcement_name(&self, id: MemberId) -> Option<&str> {
+        if let Some(profile) = self.session.profiles.member(id) {
+            return Some(profile.display_name());
+        }
+        let group = &self.session.roster;
+        (self.peers.classic()
+            && self.share_owner_name
+            && !group.rules().shared_vault
+            && group.member(id)?.invited_by == Some(group.local_id())
+            && group.author(Source::Peer(id)).is_ok()
+            && self.publication.as_ref()?.0.contains_key(&id))
+        .then_some("Membro")
+    }
+
     fn info(&self, id: MemberId) -> Result<Value> {
         let role = self.session.roster.member(id).ok_or(Failure::Invalid)?.role;
-        let profile = self.session.profiles.member(id).ok_or(Failure::Stale)?;
+        let name = self.announcement_name(id).ok_or(Failure::Stale)?;
         Ok(json!({
             "memberId":identifier(id)?,"memberRole":wire::role_name(role)?,"v":"1-8",
-            "profile":{"displayName":profile.display_name(),"fullName":""}
+            "profile":{"displayName":name,"fullName":""}
         }))
     }
 
@@ -207,6 +224,9 @@ impl State {
             let params = json!({"profile":{"displayName":profile.display_name(),"fullName":""}});
             self.announce(peer, None, "x.info", params)?;
         }
+        if hosting && self.peers.classic() {
+            self.introduce_if_ready()?;
+        }
         Ok(())
     }
 
@@ -222,8 +242,7 @@ impl State {
             || !matches!(self.introductions.plan, Plan::Idle)
             || !group.member(me).is_some_and(|m| m.role == Role::Owner)
             || !self.introductions.guests.iter().all(|(id, _)| {
-                group.author(Source::Peer(*id)).is_ok()
-                    && self.session.profiles.member(*id).is_some()
+                group.author(Source::Peer(*id)).is_ok() && self.announcement_name(*id).is_some()
             })
         {
             return Ok(());
