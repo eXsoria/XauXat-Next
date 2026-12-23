@@ -6,14 +6,27 @@ import Foundation
 /// Decoding a symbol never grants permission to contact its destination.
 /// The caller verifies the signed envelope, invitation and server directory.
 enum XauInviteQR {
+    enum Purpose: Sendable { case invitation, verification }
+
     enum Failure: Error, Equatable {
         case noCode, multipleCodes, invalid, camera
     }
 
-    static func single(_ strings: [String]) throws -> String {
+    static func single(_ strings: [String], for purpose: Purpose = .invitation) throws -> String {
         let codes = Set(strings.filter { !$0.isEmpty })
         guard let value = codes.first else { throw Failure.noCode }
         guard codes.count == 1 else { throw Failure.multipleCodes }
+        if purpose == .verification {
+            // A code shared by the original iOS client can span several
+            // lines. Accept ASCII decimal groups only, never a chat link.
+            guard value.utf8.count <= 128,
+                  value.utf8.allSatisfy({ (48...57).contains($0) || $0 == 32 || $0 == 10 || $0 == 13 })
+            else { throw Failure.invalid }
+            let digits = value.utf8.filter { (48...57).contains($0) }
+            guard (1...78).contains(digits.count), digits.count == 1 || digits.first != 48
+            else { throw Failure.invalid }
+            return String(decoding: digits, as: UTF8.self)
+        }
         // Keep all signed bytes intact. Accept outer paste whitespace only.
         let text = value.trimmingCharacters(in: .whitespacesAndNewlines)
         guard text.utf8.count <= 16_384, text.utf8.allSatisfy({ (33...126).contains($0) }),
@@ -46,7 +59,7 @@ extension XauInviteQR {
         return CIContext().createCGImage(framed, from: bounds)
     }
 
-    static func readImage(at file: URL) throws -> String {
+    static func readImage(at file: URL, for purpose: Purpose = .invitation) throws -> String {
         // PHPicker gives the app access to this one temporary file only.
         guard let source = CGImageSourceCreateWithURL(file as CFURL, nil),
               let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
@@ -54,10 +67,10 @@ extension XauInviteQR {
                 kCGImageSourceCreateThumbnailWithTransform: true,
                 kCGImageSourceThumbnailMaxPixelSize: 4096
               ] as CFDictionary) else { throw Failure.noCode }
-        return try read(image)
+        return try read(image, for: purpose)
     }
 
-    static func read(_ image: CGImage) throws -> String {
+    static func read(_ image: CGImage, for purpose: Purpose = .invitation) throws -> String {
         guard let detector = CIDetector(ofType: CIDetectorTypeQRCode, context: nil,
                                         options: [CIDetectorAccuracy: CIDetectorAccuracyHigh]) else {
             throw Failure.noCode
@@ -65,7 +78,7 @@ extension XauInviteQR {
         let symbols = detector.features(in: CIImage(cgImage: image)).compactMap {
             ($0 as? CIQRCodeFeature)?.messageString
         }
-        return try single(symbols)
+        return try single(symbols, for: purpose)
     }
 }
 #endif

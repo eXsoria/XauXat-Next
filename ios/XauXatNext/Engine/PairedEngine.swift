@@ -95,6 +95,7 @@ struct PairedSnapshot: Sendable {
     let revocationPending: Bool?
     let name: String
     let localAlias: String?
+    private(set) var verified: Bool
     let photo: ContactPhoto?
     let link: String
     private(set) var rows: [XauHistory.Message]
@@ -116,6 +117,7 @@ struct PairedSnapshot: Sendable {
         var result = self
         result.rows = []
         result.nameChanges = []
+        result.verified = false
         result.clearToken = nil
         result.deleteToken = nil
         result.contactToken = nil
@@ -165,6 +167,7 @@ struct PairedSnapshot: Sendable {
         let contact_deleted: Bool?
         let name: String
         let local_alias: String?
+        let verified: Bool?
         let name_changes: [ContactNameChange.Wire]?
         let image: ContactPhoto.Field?
         let link: String
@@ -211,6 +214,8 @@ struct PairedSnapshot: Sendable {
         revocationPending = raw.revocation_pending
         name = raw.name
         localAlias = try ContactAlias.decode(raw.local_alias, phase: raw.phase)
+        guard raw.verified == nil || raw.phase == .active else { throw PairedFailure.invalid }
+        verified = raw.verified == true
         self.photo = raw.phase.hasHistory ? ContactPhoto(raw.image, reusing: photo) : nil
         link = raw.link
         var earlier: [XauHistory.Message.RowID: XauHistory.Message] = [:]
@@ -396,6 +401,13 @@ final class PairedEngine: Sendable {
         let size = try call(ConversationReveal.request(id), output: &bytes)
         guard let value = ConversationReveal.decode(bytes, size: size) else { throw PairedFailure.refused }
         return value
+    }
+
+    func verificationCode() throws -> ContactVerification {
+        var buffer = Data(count: ContactVerification.capacity)
+        defer { buffer.resetBytes(in: 0..<buffer.count) }
+        let size = try call(["op": "security_code"], output: &buffer)
+        return try ContactVerification(buffer: buffer, size: size)
     }
 
     func snapshot(reusing photo: ContactPhoto? = nil) throws -> PairedSnapshot {

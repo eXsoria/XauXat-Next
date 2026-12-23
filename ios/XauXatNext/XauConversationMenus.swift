@@ -79,6 +79,7 @@ struct XauConversationDetails: View {
     @State private var removal: DeleteChatPrompt?
     @State private var lockRequest: ConversationLock.Request?
     @FocusState private var aliasFocused: Bool
+    @State private var showingCode = false
     private var palette: XauXatPalette { XauXatPalette(scheme) }
 
     private var live: PairedSnapshot? {
@@ -93,6 +94,10 @@ struct XauConversationDetails: View {
                 details(name: snapshot.name, image: snapshot.photo?.thumbnail)
                     .privacySensitive()
                     .interactiveDismissDisabled(alias.saving)
+                    .sheet(isPresented: $showingCode) {
+                        XauVerifyCode(chat: chat, bookmark: bookmark)
+                            .id(ObjectIdentifier(bookmark))
+                    }
                     .xauArchiveCover(chat: chat, target: $archiveTarget)
                     .xauLockCover(chat: chat, request: $lockRequest)
                     .modifier(DeleteChatCover(chat: chat, prompt: $removal))
@@ -139,9 +144,16 @@ struct XauConversationDetails: View {
     private func header(_ name: String, image: CGImage?) -> some View {
         VStack(spacing: 8) {
             XauXatAvatar(placement: .details, image: image).padding(.vertical, 12)
-            Text(verbatim: name)
-                .font(.largeTitle).multilineTextAlignment(.center).lineLimit(2)
-                .padding(.bottom, 2)
+            HStack(spacing: 8) {
+                if live?.verified == true {
+                    Image(systemName: "checkmark.shield").font(.title2)
+                        .foregroundColor(palette.muted)
+                        .accessibilityLabel("Contacto verificado")
+                }
+                Text(verbatim: name)
+                    .font(.largeTitle).multilineTextAlignment(.center).lineLimit(2)
+            }
+            .padding(.bottom, 2)
             XauContactNumber(number: chat.localNumber)
         }
         .frame(maxWidth: .infinity)
@@ -177,7 +189,18 @@ struct XauConversationDetails: View {
 
     @ViewBuilder private var settings: some View {
         Section {
-            row("Verificar código de segurança", "shield")
+            if let snapshot = chat.verificationView(in: bookmark) {
+                Button {
+                    aliasFocused = false
+                    showingCode = true
+                } label: {
+                    Label(snapshot.verified ? "Ver código de segurança" : "Verificar código de segurança",
+                          systemImage: snapshot.verified ? "checkmark.shield" : "shield")
+                        .foregroundColor(palette.ink)
+                }
+                .disabled(alias.saving || chat.busy)
+                .accessibilityIdentifier("people.verify")
+            }
             row("Preferências de contacto", "switch.2")
             row("Enviar confirmações", "checkmark.message")
             row("Tema da conversa", "photo")
