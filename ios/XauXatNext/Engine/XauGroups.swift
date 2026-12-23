@@ -580,14 +580,14 @@ final class XauGroups: ObservableObject {
     }
 
     func decide(_ offer: GroupResponse.Offer, from chat: PairedConversation, identity: DirectIdentity,
-                join: Bool, confirmedName: String?, as account: UUID) async throws {
+                join: Bool, acceptingClassic: Bool, confirmedName: String?, as account: UUID) async throws {
         guard owner == account, !busy, foreground,
               let contact = chat.groupContact(for: account), contact.identity == identity else {
             throw PairedFailure.closed
         }
         if join {
-            guard offer.mayJoin else { throw PairedFailure.refused }
-            try await change(GroupCommand.join(token: offer.token, as: confirmedName), as: account,
+            let request = try offer.join(as: confirmedName, acceptingClassic: acceptingClassic)
+            try await change(request, as: account,
                              chat: chat, contact: contact)
         } else {
             guard offer.mayDecline else { throw PairedFailure.refused }
@@ -645,12 +645,13 @@ final class XauGroups: ObservableObject {
     func forwardRoom(_ id: String, owner account: UUID) -> ForwardRoom? {
         guard account == owner, foreground, !failed, let privacy, privacy.owner == account,
               !privacy.hidden.contains(id), privacy.locks[id] == nil,
-              let room = room(id), room.writable else { return nil }
+              let room = room(id), !room.textOnly, room.writable else { return nil }
         return ForwardRoom(id: id, title: room.title, owner: account, session: privacy.session)
     }
 
     func forwardSource(_ target: GroupResponse.MessageTarget) -> GroupResponse.Row? {
-        guard let privacy, !privacy.hidden.contains(target.room), privacy.locks[target.room] == nil,
+        guard room(target.room)?.textOnly == false, let privacy,
+              !privacy.hidden.contains(target.room), privacy.locks[target.room] == nil,
               target.row.forwardable, let row = message(target), row.forwardable else { return nil }
         return row
     }
@@ -726,7 +727,8 @@ final class XauGroups: ObservableObject {
 
     func acceptsCodeText(_ request: XauGroupCodeText) -> Bool {
         guard foreground, !failed, request.owner == owner, request.destination == selected,
-              request.ticket == selectionTicket, let current = room(request.destination) else { return false }
+              request.ticket == selectionTicket, let current = room(request.destination), !current.textOnly
+        else { return false }
         if let row = request.source {
             return request.matches(row, text: history.first { $0.id == row }?.codeText)
         }
@@ -746,7 +748,7 @@ final class XauGroups: ObservableObject {
 
     func acceptsFiles(_ route: GroupPrivacy.Route, session: UUID) -> Bool {
         foreground && !failed && filesEnabled && selectionTicket == session && selected == route.room &&
-        authorized(route) && room(route.room)?.phase.canReadFiles == true
+        authorized(route) && room(route.room)?.textOnly == false && room(route.room)?.phase.canReadFiles == true
     }
 
     func upload(_ file: XauPickedAttachment, caption: String, to route: GroupPrivacy.Route,
@@ -791,7 +793,8 @@ final class XauGroups: ObservableObject {
         guard let account = profile.slotID, let name = profile.name, selected == id, room(id)?.writable == true,
               !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw PairedFailure.invalid }
         if let reply {
-            guard reply.room == id, reply.account == account, let live = message(reply) else { throw PairedFailure.refused }
+            guard room(id)?.textOnly == false, reply.room == id, reply.account == account,
+                  let live = message(reply) else { throw PairedFailure.refused }
             try await change(reply.reply(text, as: name, live: live), as: account, replyingTo: reply)
         } else {
             try await change(GroupCommand(op: "group_post", id: id, name: name, text: text), as: account)
@@ -944,7 +947,8 @@ final class XauGroups: ObservableObject {
 extension XauGroups {
     var reportScope: GroupResponse.ReportScope? {
         guard foreground, !failed, let owner, let destination, authorized(destination),
-              let selected, destination.room == selected, let current = room(selected) else { return nil }
+              let selected, destination.room == selected, let current = room(selected), !current.textOnly
+        else { return nil }
         return .init(account: owner, room: current, session: selectionTicket, members: members)
     }
 
