@@ -46,7 +46,10 @@ struct PairedAccess: Sendable {
 
     init?(config: Data, policy: Data, version: String, build: String) {
         let decoder = JSONDecoder()
-        guard !version.isEmpty, !build.isEmpty, config.count <= 65_536, policy.count <= 4096,
+        // Reserve space for the runtime fields inside the 64 KiB ABI limit.
+        guard !version.isEmpty, !build.isEmpty, config.count <= 65_536 - 64, policy.count <= 4096,
+              let fields = try? JSONSerialization.jsonObject(with: config) as? [String: Any],
+              fields["local_owner"] == nil, fields["group_root"] == nil,
               let access = try? decoder.decode(Access.self, from: policy),
               access.version == version, access.build == build,
               access.terms == "https://simplex.chat/privacy/", let terms = URL(string: access.terms),
@@ -76,6 +79,21 @@ struct PairedAccess: Sendable {
         let digest = SHA256.hash(data: config).map { String(format: "%02x", $0) }.joined()
         self.operatorName = [Self.simplexPreset, "dfa43d9f8819d15d14bba8d1dc1210fa8eb272349ac1cb9b2ec8a9e1ec0a5e8b"].contains(digest) ? "SimpleX Chat Ltd" : nil
         self.destinations = parsed.routers.map { "\($0.onion):\($0.port)" }
+    }
+
+    /// Only the unlocked local profile can bind multiple contact slots.
+    /// Keep the exact bundle bytes for preset recognition, consent and audit.
+    func sessionConfig(owner: UUID) throws -> Data {
+        let id = withUnsafeBytes(of: owner.uuid) { Data($0) }
+        guard id.contains(where: { $0 != 0 }),
+              let start = config.firstIndex(where: { ![9, 10, 13, 32].contains($0) }),
+              config[start] == 0x7b else { throw PairedFailure.invalid }
+        // Insert into the already validated UTF-8 object. No round trip that
+        // could alter operator strings or collapse duplicate router fields.
+        var result = Data("{\"local_owner\":\"\(id.base64EncodedString())\",".utf8)
+        result.append(contentsOf: config[config.index(after: start)...])
+        guard result.count <= 65_536 else { throw PairedFailure.invalid }
+        return result
     }
 }
 
@@ -380,7 +398,9 @@ final class PairedEngine: Sendable {
     private let scope: HistoryScope
     private let directory: URL
 
-    init(identity: DirectIdentity, access: PairedAccess) throws {
+    init(identity: DirectIdentity, owner: UUID, access: PairedAccess) throws {
+        var config = try access.sessionConfig(owner: owner)
+        defer { config.resetBytes(in: 0..<config.count) }
         self.identity = identity
         let scope = HistoryScope(environment: identity.environment, profile: identity.profile,
                                  conversation: identity.conversation, paired: true)
@@ -395,10 +415,12 @@ final class PairedEngine: Sendable {
         defer { key.resetBytes(in: 0..<key.count) }
         let directory = try scope.prepareDirectory(creating: !exists)
         let path = Array(directory.path.utf8)
-        let config = Array(access.config)
         let token = key.withUnsafeBytes { (bytes: UnsafeRawBufferPointer) in
-            xau_v3_new(path, path.count, bytes.bindMemory(to: UInt8.self).baseAddress, bytes.count,
-                       scope.bytes, scope.bytes.count, config, config.count)
+            config.withUnsafeBytes { (settings: UnsafeRawBufferPointer) in
+                xau_v3_new(path, path.count, bytes.bindMemory(to: UInt8.self).baseAddress, bytes.count,
+                           scope.bytes, scope.bytes.count, settings.bindMemory(to: UInt8.self).baseAddress,
+                           settings.count)
+            }
         }
         guard token > 0 else { throw PairedFailure(token) }
         self.handle = token

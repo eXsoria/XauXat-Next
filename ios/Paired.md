@@ -1,5 +1,11 @@
 # XauXat 2.0 para duas pessoas
 
+## Conta das sessões
+
+Cada conversa continua a ter os seus próprios identificadores, diretório e chave. Ao abrir uma sessão direta, o iOS acrescenta os 16 bytes do UUID da conta local desbloqueada à configuração em memória. Este campo permite ao motor comparar a conta de duas sessões abertas sem associar as conversas na rede. A lista de operadores da build conserva os bytes usados para o consentimento. O ficheiro de distribuição não pode definir a conta nem o tipo de sessão e reserva 64 bytes para os campos locais dentro do limite da ABI.
+
+Os testes de configuração em Swift e Python rejeitam campos reservados, incluindo valores nulos. O teste da ponte com o motor real tenta reabrir a mesma pasta com o mesmo titular e com um titular diferente, ainda sem autorizar uma rota de rede.
+
 ## Comparar o código de segurança
 
 Abrir uma conversa ativa, tocar no nome e em **Verificar código de segurança**. O código decimal e o QR são lidos localmente. Comparar os números em pessoa ou por outro canal de confiança antes de escolher **Marcar como verificado**. Em alternativa, tocar em **Ler código** e usar a câmara, uma imagem selecionada ou o texto que o outro dispositivo partilhou. Um QR de convite nunca serve para verificar uma ligação. A verificação só altera a marca neste dispositivo.

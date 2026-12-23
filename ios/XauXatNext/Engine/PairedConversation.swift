@@ -1164,7 +1164,7 @@ final class PairedConversation: NSObject, ObservableObject {
             let missing = try await slot.missingDirectory(for: identity)
             guard token == generation, foreground else { return }
             guard !missing else { stage = .missing; return }
-            let opened = try await local.run { try PairedEngine(identity: identity, access: access) }
+            let opened = try await local.run { try PairedEngine(identity: identity, owner: account, access: access) }
             guard token == generation, foreground else { opened.close(); return }
             engine = opened
             if opened.existing { try await refresh(opened) }

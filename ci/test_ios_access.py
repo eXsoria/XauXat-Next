@@ -33,7 +33,18 @@ class Access(unittest.TestCase):
                 ops.write_text(json.dumps(dict(enabled=True, routers=[entry(1), bad])))
                 with self.assertRaises(ValueError):
                     check(app, commit)
-            ops.write_text(json.dumps(dict(enabled=True, routers=[entry(1), entry(2)])))
+            valid = dict(enabled=True, routers=[entry(1), entry(2)])
+            for name in ("local_owner", "group_root"):
+                for value in (None, True, "AAECAwQFBgcICQoLDA0ODw=="):
+                    ops.write_text(json.dumps(valid | {name: value}))
+                    with self.assertRaises(ValueError):
+                        check(app, commit)
+            ops.write_text(json.dumps(valid).ljust(65536 - 63))
+            with self.assertRaises(ValueError):
+                check(app, commit)
+            ops.write_text(json.dumps(valid).ljust(65536 - 64))
+            check(app, commit)
+            ops.write_text(json.dumps(valid))
             check(app, commit)
             for file, field, alternate in [
                 (access, "source", "https://example.org/other"),
