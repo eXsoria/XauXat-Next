@@ -14,6 +14,7 @@ pub use reactions::ReactionState;
 pub use replies::Quote;
 #[cfg(test)]
 mod profile_tests;
+mod publishing;
 use super::{Contact, Reference, agent, checked_name};
 use crate::{
     chat,

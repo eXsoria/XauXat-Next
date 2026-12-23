@@ -5,6 +5,7 @@ import SwiftUI
 @MainActor
 struct XauXatSettingsHome: View {
     let name: String
+    @ObservedObject var account: XauProfile
     @ObservedObject var directory: XauConversations
     @Binding var theme: XauXatThemeMode
     let lock: () -> Void
@@ -31,16 +32,14 @@ struct XauXatSettingsHome: View {
         .buttonStyle(.plain)
         .xauUnavailable($unavailable)
         .sheet(isPresented: $showProfile) {
-            XauSettingsProfile(name: name)
+            XauSettingsProfile(name: name, account: account)
         }
     }
 
     private var profile: some View {
         Button { showProfile = true } label: {
             HStack(spacing: 14) {
-                Image(systemName: "person.crop.circle.fill")
-                    .resizable().scaledToFit().frame(width: 64, height: 64)
-                    .foregroundStyle(palette.raised)
+                XauAccountImage(photo: account.publication?.photo, size: 64)
                 VStack(alignment: .leading, spacing: 5) {
                     Text(verbatim: name)
                         .font(.system(size: 18, weight: .bold))
@@ -77,11 +76,11 @@ struct XauXatSettingsHome: View {
     @ViewBuilder private var application: some View {
         XauXatSectionTitle("APLICAÇÃO", palette: palette).padding(.top, 26)
         XauXatSettingsCard(palette: palette) {
-            NavigationLink { XauSettingsIdentities(name: name) } label: {
+            NavigationLink { XauSettingsIdentities(name: name, photo: account.publication?.photo) } label: {
                 XauXatSettingsRow(palette: palette, symbol: "person.2", title: "Identidades", value: "1")
             }
             .accessibilityIdentifier("account.identities")
-            NavigationLink { XauSettingsPrivacy(name: name) } label: {
+            NavigationLink { XauSettingsPrivacy(name: name, photo: account.publication?.photo) } label: {
                 XauXatSettingsRow(palette: palette, symbol: "lock", title: "Privacidade e segurança")
             }
             .accessibilityIdentifier("account.privacy")

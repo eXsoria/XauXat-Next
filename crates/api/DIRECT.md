@@ -12,8 +12,9 @@ A opção Cargo `direct` liga a ABI v3 ao ficheiro de conversa, às filas SMP v4
 | Operação | Outros campos | Resultado |
 | --- | --- | --- |
 | invite | | Cria a fila local e persiste o convite |
-| join | link, name | Cria a fila de resposta, guarda o remetente e a primeira confirmação |
-| confirm | name | Só após aceitação explícita, protege a fila de resposta e prepara a segunda confirmação |
+| join | link, name, image e sharing opcionais | Cria a fila de resposta, guarda o remetente e a primeira confirmação |
+| confirm | name, image e sharing opcionais | Só após aceitação explícita, protege a fila de resposta e prepara a segunda confirmação |
+| profile | name e image opcional | Guarda uma alteração de fotografia local para envio por flush. Omitir image para remover a fotografia |
 | enqueue | text | Guarda o texto localmente no estado ativo |
 | reply | id, direction, expected, text | Responde ao alvo local na direção `sent` ou `received`, após confirmar o texto selecionado |
 | edit | id, expected, text | Substitui o texto enviado apenas se a versão local ainda corresponder a `expected` |
@@ -34,6 +35,8 @@ Cada linha inclui `reactions`, uma lista de objetos com `emoji`, `mine` e `peer`
 Uma linha pode incluir `edited`, `edit_pending`, `editable_until` (segundos Unix ou `null`), `previous` (versões anteriores disponíveis por ordem cronológica) e `previous_truncated`. O último campo indica que faltam versões, mesmo quando a lista está vazia. Atualizar a vista e escoar a fila após `edit`. A aceitação da edição é distinta do recibo do texto original. As versões anteriores são conteúdo privado, sujeito ao mesmo isolamento e bloqueio. Ver os [limites de conservação](CONTACT.md).
 
 O campo opcional `image` contém a fotografia do contacto em `consent` ou `active`. As versões anteriores omitem o campo. Uma fotografia indisponível produz `null`. O limite de 12 500 bytes inclui o prefixo `data:image/png;base64,`, `data:image/jpg;base64,` ou `data:image/jpeg;base64,`. Verificar formato e dimensões antes de apresentar a imagem. Em caso de erro usar o avatar habitual. Nunca fazer pedidos de rede a partir do valor, partilhá-lo com outro contacto ou registá-lo nos logs.
+
+Para publicar a fotografia própria, `join`, `confirm` e `profile` aceitam um JPEG recortado e sem metadados, limitado a 10 400 caracteres com o prefixo `data:image/jpg;base64,`. A imagem é opcional. O modo `sharing` predefinido é `standard`. Para uma identidade que não deva partilhar o perfil principal, usar `private` em `join` ou `confirm` sem imagem. A opção fica guardada e impede futuras publicações para esse contacto. Só executar `profile` num contacto ativo depois de confirmar as filas, com a conta correspondente desbloqueada. Repetir depois de reabrir para retomar uma alteração interrompida. Uma imagem igual à anterior não cria outro pacote.
 
 O campo booleano `confirmation_pending` indica se ainda existe uma confirmação local por enviar ou repetir. Em `joining`, passa a falso quando o servidor de destino aceita o envio. A aceitação da outra pessoa só é conhecida quando chega a resposta e a fase muda para `active`. Do lado de quem criou o convite, a fase já pode ser `active` enquanto a resposta ainda aguarda envio. Estes estados sobrevivem à reabertura. Nunca repetir `join` para recuperar uma ligação pendente.
 

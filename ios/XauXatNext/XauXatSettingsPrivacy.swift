@@ -5,6 +5,7 @@ import SwiftUI
 
 struct XauSettingsPrivacy: View {
     let name: String
+    var photo: ProfilePhoto?
     @Environment(\.colorScheme) private var scheme
     @State private var unavailable = false
     private var palette: XauXatPalette { XauXatPalette(scheme) }
@@ -25,7 +26,7 @@ struct XauSettingsPrivacy: View {
                     XauXatSettingsRow(palette: palette, symbol: "number", title: "PIN dos grupos arquivados")
                 }
                 .accessibilityIdentifier("xauxat.settings.archivePIN")
-                NavigationLink { XauSettingsIdentities(name: name, protectedOnly: true) } label: {
+                NavigationLink { XauSettingsIdentities(name: name, photo: photo, protectedOnly: true) } label: {
                     XauXatSettingsRow(palette: palette, symbol: "person.crop.circle.badge.checkmark",
                                       title: "Perfis protegidos", showSeparator: false)
                 }
