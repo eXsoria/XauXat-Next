@@ -109,6 +109,14 @@ O formato E1 reserva até 303 616 bytes adicionais por conversa para datas, indi
 
 O teste `long_edits_still_allow_a_following_message_after_restart` reproduz 73 edições de uma linha de 12 000 bytes. Verifica a última versão, a reabertura, a repetição do pacote inicial e a mensagem seguinte com recibo. A matriz mista compara o identificador antes e depois de uma correção na CLI. O motor antigo não interpreta o novo bloco E1. Para recuperação, preservar os dados e usar uma versão com suporte a esse bloco.
 
+## Nome do contacto direto · P01 e P04
+
+A [370, em `mkValidName`](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/src/Simplex/Chat/Library/Commands.hs#L6108-L6131), filtra os caracteres antes de conservar até 50 valores escalares Unicode. Um nome com 45 ideogramas de três bytes ocupa 135 bytes. O máximo de 50 escalares pode ocupar 200 bytes. O Next aceita esse comprimento e mantém o limite anterior de 128 bytes como alternativa para os perfis existentes. Preserva a sequência recebida, sem cortar ou normalizar o nome.
+
+As confirmações e a reabertura das fases de consentimento, contacto ativo e contacto bloqueado validam o mesmo nome. Um nome incompatível numa atualização `x.info` posterior, com envelope e perfil bem formados e autenticados, deixa o perfil intacto e permite avançar para a mensagem seguinte. Os comprimentos no ficheiro continuam codificados em dois bytes. Versões anteriores do motor com limite de 128 bytes não conseguem ler contactos que ultrapassem esse valor.
+
+Falta a paridade da mudança de nome. A [receção na 370](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/src/Simplex/Chat/Library/Subscriber.hs#L2715-L2733) comunica alterações de perfil e a [gravação](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/src/Simplex/Chat/Store/Direct.hs#L564-L590) resolve o novo nome local preservando o alias. O Next mantém o nome da apresentação inicial até suportar essa distinção e a indicação da alteração ao utilizador. O `x.info` válido continua a atualizar a fotografia e a permissão de reações.
+
 ## Fotografia recebida · P01 e P04
 
 O motor lê a fotografia da apresentação inicial nos dois sentidos e de cada novo perfil completo `x.info` autenticado, incluindo a forma comprimida. A falta de imagem, um valor nulo ou um formato inválido mostram o avatar padrão. O nome inicial mantém-se. Uma atualização de perfil avança a sequência sem criar linhas de conversa nem recibos de texto.

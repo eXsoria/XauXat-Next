@@ -660,7 +660,10 @@ final class PairedConversation: NSObject, ObservableObject {
     }
 
     nonisolated static func validName(_ value: String) -> Bool {
-        !value.isEmpty && value.utf8.count <= 128 &&
+        // 0.0.1 counts Unicode scalars, not grapheme clusters. Retain names
+        // accepted by earlier Next builds under the old byte limit as well.
+        !value.isEmpty && value.utf8.count <= 200 &&
+        (value.utf8.count <= 128 || value.unicodeScalars.count <= 50) &&
         value == value.trimmingCharacters(in: .whitespacesAndNewlines) &&
         value.rangeOfCharacter(from: .controlCharacters) == nil
     }

@@ -326,14 +326,17 @@ pub(crate) fn control(bytes: &[u8]) -> Option<Control> {
         "x.info" => {
             let info = object::<Info>(params).ok()?;
             let p = profile::PeerProfile::read(&info.profile).ok()?;
-            return (!p.name.trim().is_empty() && p.name.len() <= 128).then_some(
-                Control::Profile {
-                    event,
-                    image: p.image,
-                    allow_reactions: p.allow_reactions,
-                    timed: p.timed,
-                },
-            );
+            // An undisplayable name in a later authenticated update must
+            // neither change the profile nor strand the following message.
+            if !profile::valid_direct_name(&p.name) {
+                return Some(Control::Other);
+            }
+            return Some(Control::Profile {
+                event,
+                image: p.image,
+                allow_reactions: p.allow_reactions,
+                timed: p.timed,
+            });
         }
         _ => false,
     };

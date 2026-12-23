@@ -5,7 +5,7 @@ use super::{
     StateData, Thread, count, put_ref, reference, take,
 };
 use crate::{
-    chat::profile::{ContactPhoto, MAX_BYTES, PeerProfile, TimedPreference},
+    chat::profile::{ContactPhoto, DIRECT_NAME_BYTES, MAX_BYTES, PeerProfile, TimedPreference},
     contact::{
         Accepted, Invite, Joining, KnownRouter, Queue, Router, SharedPhoto, check_shape,
         checked_name, publishing::Publication,
@@ -718,7 +718,7 @@ impl Stored {
                 let session = Session::restore(&mut d).map_err(|_| Failure::Invalid)?;
                 let received = reference(&mut d)?;
                 let queue = read_queue(&mut d)?;
-                let name = string(&mut d, 128)?;
+                let name = string(&mut d, DIRECT_NAME_BYTES)?;
                 checked_name(&name).map_err(|_| Failure::Invalid)?;
                 let (profile, _) = read_profile(&mut d, 0, name)?;
                 Stage::Consent(Box::new(Accepted {
@@ -739,7 +739,7 @@ impl Stored {
                 Stage::Active(Box::new(data))
             }
             [b'B'] if packet.is_empty() && received.is_none() => {
-                let name = string(&mut d, 128)?;
+                let name = string(&mut d, DIRECT_NAME_BYTES)?;
                 checked_name(&name).map_err(|_| Failure::Invalid)?;
                 let mut seen = Vec::new();
                 for _ in 0..count(&mut d, super::MAX_SEEN)? {
