@@ -25,7 +25,7 @@ A opção Cargo `direct` liga a ABI v3 ao ficheiro de conversa, às filas SMP v4
 | delete_contact | expected | Apaga localmente o contacto ativo ou bloqueado e as mensagens sem avisar a outra pessoa |
 | forget_contact | | Após decisão explícita de desistir da remoção remota, descarta a credencial pendente de um contacto já apagado |
 | enqueue | text | Guarda o texto localmente no estado ativo |
-| attach | name, kind, caption, data e preview para imagem | Carrega um anexo e guarda os eventos para flush |
+| attach | name, kind, caption, data, preview e duration conforme o tipo | Carrega um anexo e guarda os eventos para flush |
 | attachment | id, direction | Devolve os bytes do ficheiro após autenticação |
 | reply | id, direction, expected, text | Responde ao alvo local na direção `sent` ou `received`, após confirmar o texto selecionado |
 | forward | source, id, direction, expected | Guarda uma cópia do texto escolhido na sessão de destino da mesma conta |
@@ -89,8 +89,15 @@ Se houver desconexão ou recusa durante a abertura da rota, o motor pode tentar 
 
 A aplicação pode incluir `xftp` na configuração de `xau_v3_new`. A ausência ou uma lista vazia desativa transferências. Fornecer até 64 operadores XFTP autorizados com `onion`, `port`, `pin` em base64url com preenchimento, `host` opcional para comparar descrições e `password` opcional para reservar blocos. O motor escolhe um operador para carregar cada ficheiro. Ambos os sentidos usam exclusivamente o Tor. Reabrir o handle ao mudar a política.
 
-- Executar ambos os pedidos num worker. O limite habitual de 128 KiB para JSON aumenta apenas em `attach`, pelo tamanho em Base64 de 8 MiB. Codificar sem escapar as barras. `name` é o nome visível, até 255 bytes UTF-8. `caption` pode ser vazia. `data` contém entre 1 byte e 8 MiB em Base64 padrão com preenchimento. Usar `kind=file` para um ficheiro ou `kind=image` para JPEG ou PNG com `preview` em data URI de até 6 KiB de imagem. A legenda, o nome, a pré-visualização e o restante envelope têm de caber em 13 380 bytes. Após o retorno 0, atualizar a conversa e executar `flush` até escoar a fila.
-- O campo opcional `row.attachment` inclui `name`, `size`, `kind`, `ready`, `cancelled` e, para a imagem, `preview`. Validar dimensões antes de apresentar a miniatura. `ready` indica que a descrição chegou por inteiro. O motor só usa a rede por pedido explícito. Para abrir, indicar `id` e `direction` (`sent` ou `received`) da mesma linha e reservar `size` bytes de saída. O retorno positivo indica a quantidade de bytes binários copiados. Verificar o tipo do ficheiro antes de o apresentar e gerar um caminho seguro para exportar.
+| `kind` | Conteúdo enviado | `preview` | `duration` em segundos inteiros JSON |
+| --- | --- | --- | --- |
+| `file` | Ficheiro | Omitir | Omitir |
+| `image` | JPEG ou PNG | Obrigatória | Omitir |
+| `voice` | Gravação M4A | Omitir | De 1 a 300 |
+| `video` | MP4 ou MOV | Obrigatória | Zero ou mais, incluindo clips curtos da 370 |
+
+- Executar ambos os pedidos num worker. O limite habitual de 128 KiB para JSON aumenta apenas em `attach`, pelo tamanho em Base64 de 8 MiB. Codificar sem escapar as barras. `name` é o nome visível, até 255 bytes UTF-8. `caption` pode ser vazia. `data` contém entre 1 byte e 8 MiB em Base64 padrão com preenchimento. Enviar a miniatura como data URI de até 6 KiB de imagem. A legenda, o nome, a pré-visualização e o restante envelope têm de caber em 13 380 bytes. Após o retorno 0, atualizar a conversa e executar `flush` até escoar a fila.
+- O campo opcional `row.attachment` inclui `name`, `size`, `kind`, `ready`, `cancelled` e os campos de miniatura e duração conforme a tabela. Validar dimensões antes de apresentar a miniatura. `ready` indica que a descrição chegou por inteiro. O motor só usa a rede por pedido explícito. Para abrir, indicar `id` e `direction` (`sent` ou `received`) da mesma linha e reservar `size` bytes de saída. O retorno positivo indica a quantidade de bytes binários copiados. O envio de voz e vídeo verifica a marca inicial `ftyp`. Cabe ao leitor da plataforma validar as faixas e a duração efetiva antes de reproduzir. Gerar um caminho seguro para exportar.
 - As cópias locais cifradas continuam acessíveis mesmo após bloqueio do contacto ou desativação do XFTP. A abertura de uma cópia em falta requer o contacto ativo e a política atual. Ao apagar a linha, o motor remove a chave da cópia local e limpa o ficheiro cifrado. Ver [XFTP](../../docs/XFTP.md) para os limites do protótipo.
 
 ## Reencaminhar texto direto

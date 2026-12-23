@@ -22,6 +22,8 @@ pub struct Attachment {
     pub cancelled: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub preview: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub duration: Option<u32>,
 }
 
 struct Entry {
@@ -86,14 +88,14 @@ impl Table {
         let record = self.0.get(&(sent, id.0))?;
         let t = &record.transfer;
         let offer = t.offer();
+        if offer.protected() {
+            return None;
+        }
         Some(Attachment {
             name: offer.name.clone(),
             size: offer.size,
-            kind: if offer.preview().is_some() {
-                "image"
-            } else {
-                "file"
-            },
+            kind: offer.kind(),
+            duration: offer.duration(),
             ready: t.state() == State::Assembled,
             cancelled: t.state() == State::Cancelled,
             preview: offer.preview().map(str::to_owned),
@@ -151,7 +153,7 @@ impl Table {
             let key = Zeroizing::new(take(&mut d)?);
             let n = count(&mut d, MAX_FRAMES)?;
             let body = frame(&mut d)?;
-            let transfer = Transfer::open(&body).map_err(|_| Failure::Invalid)?;
+            let transfer = Transfer::restore(&body).map_err(|_| Failure::Invalid)?;
             let id = transfer.offer().id;
             if n == 0 || transfer.offer().size > FILE_LIMIT || *key == [0; 32] {
                 return Err(Failure::Invalid);
@@ -325,7 +327,9 @@ impl Thread {
                 .attachments()
                 .0
                 .get(&(sent, id.0))
-                .filter(|e| e.transfer.state() == State::Assembled)
+                .filter(|e| {
+                    e.transfer.state() == State::Assembled && !e.transfer.offer().protected()
+                })
                 .ok_or(Failure::Stale)?;
             let offer = entry.transfer.offer();
             Ok(LocalFile {

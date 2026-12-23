@@ -73,6 +73,8 @@ struct Content {
     text: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     image: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    duration: Option<u32>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -90,14 +92,10 @@ impl Offer {
             "x.msg.new",
             New {
                 content: Content {
-                    kind: if self.preview.is_some() {
-                        "image"
-                    } else {
-                        "file"
-                    }
-                    .to_owned(),
+                    kind: self.kind().to_owned(),
                     text: self.caption.clone(),
                     image: self.preview().map(str::to_owned),
+                    duration: self.duration(),
                 },
                 file: File {
                     file_name: self.name.clone(),
@@ -204,19 +202,25 @@ pub(super) fn open(body: &[u8]) -> Result<(Offer, Part)> {
     }
     let (id, event, raw) = read(body)?;
     let params = raw.get().as_bytes();
-    let (caption, preview, file) = match event.as_str() {
+    let (kind, caption, preview, duration, file) = match event.as_str() {
         "x.msg.new" => {
             let p: New<Raw, Raw> = object(params)?;
             let content: Content = object(p.content.get().as_bytes())?;
-            if !matches!(
-                (content.kind.as_str(), content.image.is_some()),
-                ("file", false) | ("image", true)
-            ) {
-                return Err(Error::Unsupported);
-            }
-            (content.text, content.image.map(Zeroizing::new), p.file)
+            (
+                content.kind,
+                content.text,
+                content.image.map(Zeroizing::new),
+                content.duration,
+                p.file,
+            )
         }
-        "x.file" => (String::new(), None, object::<Legacy>(params)?.file),
+        "x.file" => (
+            "file".to_owned(),
+            String::new(),
+            None,
+            None,
+            object::<Legacy>(params)?.file,
+        ),
         _ => return Err(Error::Unsupported),
     };
     let file: File<Raw> = object(file.get().as_bytes())?;
@@ -226,8 +230,12 @@ pub(super) fn open(body: &[u8]) -> Result<(Offer, Part)> {
         size: file.file_size,
         caption,
         preview,
+        duration,
     };
-    offer.validate()?;
+    if kind != offer.kind() {
+        return Err(Error::Unsupported);
+    }
+    offer.validate_shape()?;
     Ok((offer, object(file.file_descr.get().as_bytes())?))
 }
 

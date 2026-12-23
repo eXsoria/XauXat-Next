@@ -61,20 +61,43 @@ pub struct Offer {
     pub size: u64,
     pub caption: String,
     preview: Option<Zeroizing<String>>,
+    duration: Option<u32>,
 }
 
 impl Offer {
     pub fn compose(name: &str, size: u64, caption: &str) -> Result<Self> {
-        Self::new(name, size, caption, None)
+        Self::new(name, size, caption, None, None)
     }
 
     pub fn image(name: &str, size: u64, caption: &str, preview: &str) -> Result<Self> {
-        Self::new(
-            name,
-            size,
-            caption,
-            Some(Zeroizing::new(preview.to_owned())),
-        )
+        Self::new(name, size, caption, Some(preview), None)
+    }
+
+    pub fn voice(name: &str, size: u64, caption: &str, seconds: u32) -> Result<Self> {
+        Self::new(name, size, caption, None, Some(seconds))
+    }
+
+    pub fn video(
+        name: &str,
+        size: u64,
+        caption: &str,
+        preview: &str,
+        seconds: u32,
+    ) -> Result<Self> {
+        Self::new(name, size, caption, Some(preview), Some(seconds))
+    }
+
+    pub fn duration(&self) -> Option<u32> {
+        self.duration
+    }
+
+    pub fn kind(&self) -> &'static str {
+        match (self.preview.is_some(), self.duration.is_some()) {
+            (false, false) => "file",
+            (true, false) => "image",
+            (false, true) => "voice",
+            (true, true) => "video",
+        }
     }
 
     pub fn preview(&self) -> Option<&str> {
@@ -85,20 +108,43 @@ impl Offer {
         name: &str,
         size: u64,
         caption: &str,
-        preview: Option<Zeroizing<String>>,
+        preview: Option<&str>,
+        duration: Option<u32>,
     ) -> Result<Self> {
         let offer = Self {
             id: fresh_id()?,
             name: name.to_owned(),
             size,
             caption: caption.to_owned(),
-            preview,
+            preview: preview.map(|s| Zeroizing::new(s.to_owned())),
+            duration,
         };
         offer.invitation()?;
         Ok(offer)
     }
 
     fn validate(&self) -> Result<()> {
+        if self.protected() {
+            return Err(Error::Unsupported);
+        }
+        self.validate_shape()
+    }
+
+    // Build 370 signals listen-once on the file name. Code locks use the
+    // caption, including when a protected audio/video has duration zero.
+    // Never downgrade either variant to an ordinary downloadable file.
+    pub(crate) fn protected(&self) -> bool {
+        self.name.starts_with("xauxat-voice-once-")
+            || self.caption.contains("xauxat-code-lock-file:v1:")
+            || self.caption.contains("xauxat-code-lock:v1:")
+    }
+
+    fn validate_shape(&self) -> Result<()> {
+        // The 370 video picker truncates fractional seconds. Zero is a
+        // valid duration for a sub-second clip, never for a voice note.
+        if self.preview.is_none() && self.duration.is_some_and(|s| !(1..=300).contains(&s)) {
+            return Err(Error::Invalid);
+        }
         if self
             .preview()
             .is_some_and(|s| !super::profile::valid_attachment_preview(s))
@@ -175,6 +221,16 @@ pub(crate) struct Transfer {
 
 impl Transfer {
     pub(crate) fn open(body: &[u8]) -> Result<Self> {
+        let transfer = Self::restore(body)?;
+        if transfer.offer.protected() {
+            return Err(Error::Unsupported);
+        }
+        Ok(transfer)
+    }
+
+    // A previous checkpoint may already contain an opaque protected file.
+    // Keep the conversation readable without exposing that file.
+    pub(crate) fn restore(body: &[u8]) -> Result<Self> {
         let (offer, first) = wire::open(body)?;
         if first.number != 0 {
             return Err(Error::OutOfOrder);
@@ -255,6 +311,9 @@ impl Transfer {
 
     /// The directory is local, enabled for XFTP and never taken from a message.
     pub fn plan(&self, directory: &[KnownRouter<'_>]) -> Result<Plan> {
+        if self.offer.protected() {
+            return Err(Error::Unsupported);
+        }
         match self.state {
             State::Waiting => Err(Error::Incomplete),
             State::Cancelled => Err(Error::Cancelled),
