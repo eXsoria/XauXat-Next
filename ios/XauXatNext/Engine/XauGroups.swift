@@ -34,6 +34,8 @@ final class XauGroups: ObservableObject {
     private var selectionTicket = UUID()
     private var inviteExpiry: Date?
     private var inviteTimer: Task<Void, Never>?
+    private weak var directory: XauConversations?
+    private var batchWorker: Task<Void, Never>?
     private var messagePermit = ProfilePermit()
     private var forwardingPermit: PairedConversation.ForwardPermit?
     private(set) lazy var vaults = XauSharedVaults(groups: self)
@@ -63,6 +65,7 @@ final class XauGroups: ObservableObject {
         EmbeddedTor.shared.unsubscribe(subscription)
         catalogue?.close()
         catalogue = nil
+        directory = nil
         access = nil
         owner = nil
         privacyPermit.revoke()
@@ -76,14 +79,16 @@ final class XauGroups: ObservableObject {
         failed = false
     }
 
-    func activate(_ id: UUID, access: PairedAccess) async {
+    func activate(_ id: UUID, access: PairedAccess, directory: XauConversations? = nil) async {
         guard foreground else { return }
         if owner != id {
             lock()
             owner = id
             self.access = access
         }
+        if let directory { self.directory = directory }
         if catalogue == nil && !opening { try? await open(create: false) }
+        startBatchWorker()
     }
 
     /// Use the account handle even on a fresh install with no contacts.
@@ -794,6 +799,8 @@ final class XauGroups: ObservableObject {
     }
 
     private func stopWorkers() {
+        batchWorker?.cancel()
+        batchWorker = nil
         for task in readers.values { task.cancel() }
         for task in senders.values { task.cancel() }
         readers.removeAll()
@@ -803,6 +810,7 @@ final class XauGroups: ObservableObject {
 
     private func startWorkers() {
         guard connected, foreground, let engine = catalogue else { return }
+        startBatchWorker()
         var active = Set(catalogueRooms.filter(\.receivesMessages).map { XauCatalogueQueue.group($0.id) })
         var draining = Set(catalogueRooms.filter(\.needsCleanup).map { XauCatalogueQueue.group($0.id) })
         active.formUnion(vaults.rooms.filter(\.receiving).map { .vault($0.id) })
@@ -879,6 +887,143 @@ final class XauGroups: ObservableObject {
                 }
             }
             if !Task.isCancelled { self?.senders[id] = nil }
+        }
+    }
+}
+
+extension XauGroups {
+    struct Recipient: Identifiable, Equatable {
+        let id: UUID
+        let number: Int
+        let identity: DirectIdentity
+        let name: String
+    }
+
+    func recipients(for account: UUID) -> [Recipient] {
+        guard owner == account, foreground, let directory else { return [] }
+        return directory.sessions.compactMap { chat in
+            guard let contact = chat.groupContact(for: account), let view = chat.snapshot else { return nil }
+            return Recipient(id: chat.subscriptionID, number: chat.localNumber,
+                             identity: contact.identity, name: view.contactName)
+        }
+    }
+
+    private func resolve(_ recipient: Recipient, for account: UUID) -> (PairedConversation, PairedEngine)? {
+        guard owner == account, foreground, let directory,
+              let chat = directory.sessions.first(where: { $0.subscriptionID == recipient.id }),
+              chat.localNumber == recipient.number, let name = chat.snapshot?.contactName,
+              name.utf8.elementsEqual(recipient.name.utf8),
+              let contact = chat.groupContact(for: account), contact.identity == recipient.identity
+        else { return nil }
+        return (chat, contact)
+    }
+
+    func invitePlan(_ id: String, for recipients: [Recipient], account: UUID) async throws -> GroupInvitePlan {
+        guard owner == account, let catalogue, !failed, room(id)?.departing == false, foreground,
+              !Task.isCancelled, Set(recipients.map(\.identity)).count == recipients.count else {
+            throw PairedFailure.closed
+        }
+        let contacts = try recipients.map { person -> PairedEngine in
+            guard let (_, contact) = resolve(person, for: account) else { throw PairedFailure.refused }
+            return contact
+        }
+        let plan = try await local.run { try catalogue.groupInvitePlan(id, contacts: contacts) }
+        guard !Task.isCancelled, catalogue === self.catalogue, foreground, owner == account,
+              room(id)?.departing == false else { throw PairedFailure.closed }
+        return plan
+    }
+
+    func inviteMany(_ people: [Recipient], selection: GroupInvitation.Selection) async throws {
+        _ = try invitationCommand(selection)
+        let plan = try await invitePlan(selection.room, for: people, account: selection.account)
+        _ = try invitationCommand(selection)
+        guard !busy, let engine = catalogue else { throw PairedFailure.closed }
+        let command = try plan.authorize(selection, indexes: Array(people.indices))
+        let contacts = try people.map { person -> PairedEngine in
+            guard let (_, contact) = resolve(person, for: selection.account) else { throw PairedFailure.refused }
+            return contact
+        }
+        let permit = messagePermit
+        let privacy = privacyPermit
+        busy = true
+        defer { if catalogue === engine { busy = false } }
+        do {
+            try await local.run {
+                try permit.check()
+                try privacy.check()
+                try engine.groupInviteBatch(command, contacts: contacts)
+            }
+        } catch {
+            if catalogue === engine { try? await update(engine) }
+            throw error
+        }
+        if catalogue === engine { try await update(engine) }
+    }
+
+    func cancelBatch(_ id: String, batch: String, person: Recipient?, account: UUID) async throws {
+        guard !busy, !failed, !Task.isCancelled, !batch.isEmpty, foreground,
+              owner == account, room(id)?.hasBatch == true, let engine = catalogue else {
+            throw PairedFailure.closed
+        }
+        let contact = person.flatMap { resolve($0, for: account)?.1 }
+        guard person == nil || contact != nil else { throw PairedFailure.refused }
+        let command = GroupCommand(op: person == nil ? "group_cancel_batch" : "group_cancel_invite",
+                                   id: id, batch: batch)
+        let permit = messagePermit
+        let privacy = privacyPermit
+        busy = true
+        defer { if catalogue === engine { busy = false } }
+        try await local.run {
+            try permit.check()
+            try privacy.check()
+            _ = try engine.groupWrite(command, with: contact)
+        }
+        if catalogue === engine { try await update(engine) }
+    }
+
+    // Queue authority lives in the encrypted group. Resolve every recipient
+    // again after unlock and after a network change. Do not retain a handle
+    // while waiting for the previous guest to finish joining.
+    private func startBatchWorker() {
+        guard batchWorker == nil, directory != nil, connected, foreground, catalogue != nil,
+              catalogueRooms.contains(where: \.hasBatch) else { return }
+        batchWorker = Task { [weak self] in
+            while !Task.isCancelled, let rooms = self?.catalogueRooms.filter(\.hasBatch), !rooms.isEmpty {
+                for room in rooms where !Task.isCancelled {
+                    await self?.dispatchNext(in: room.id)
+                }
+                do { try await Task.sleep(nanoseconds: 4_000_000_000) } catch { return }
+            }
+            if !Task.isCancelled { self?.batchWorker = nil }
+        }
+    }
+
+    private func dispatchNext(in id: String) async {
+        guard let owner, let engine = catalogue, !busy, connected, !failed, foreground,
+              room(id)?.hasBatch == true else { return }
+        let people = recipients(for: owner)
+        guard let plan = try? await invitePlan(id, for: people, account: owner) else { return }
+        var offers: [GroupResponse.Member] = []
+        if plan.states.contains(.retry) {
+            guard let snapshot = try? await local.run({
+                try engine.groupRead(GroupCommand(op: "group_snapshot", id: id), as: GroupResponse.History.self)
+            }), snapshot.id == id else { return }
+            offers = snapshot.members ?? []
+        }
+        for index in people.indices {
+            guard engine === catalogue, connected, !busy, !failed, !Task.isCancelled,
+                  let current = room(id), current.hasBatch else { return }
+            let reserved = offers.first { $0.id == plan.members[index] }
+            guard let request = plan.dispatch(room: current, index: index, reserved: reserved),
+                  let (chat, contact) = resolve(people[index], for: owner) else { continue }
+            do {
+                try await change(request, as: owner, chat: chat, contact: contact)
+                return
+            } catch {
+                // Only try another authorization when the first contact is
+                // known to be unavailable. A write may already be durable.
+                if (error as? PairedFailure) != .refused { return }
+            }
         }
     }
 }

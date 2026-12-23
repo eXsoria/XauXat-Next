@@ -472,6 +472,16 @@ struct XauInviteGroupMember: View {
         XauXatSettingsList {
             Section {
                 Button { unavailable = true } label: { Label("Criar ligação de grupo", systemImage: "link.badge.plus") }
+                if let owner, let room = groups.room(id), room.hasBatch || room.mayInvite {
+                    NavigationLink {
+                        XauGroupInviteBatch(groups: groups, directory: directory, account: owner, id: id,
+                                            role: role, lifetime: lifetime, custom: custom)
+                    } label: {
+                        Label(room.hasBatch ? "Convites em espera" : "Selecionar vários contactos",
+                              systemImage: "person.2.badge.plus")
+                    }
+                    .accessibilityIdentifier("group.invite.batch")
+                }
             }
             Section {
                 if let pending {
@@ -722,8 +732,8 @@ private struct XauGroupConversation: View {
             ToolbarItem(placement: .navigationBarTrailing) {
                 Menu {
                     if room?.departing == false {
-                        Button(canRetry ? "Retomar convite" : "Adicionar membros") {
-                            if room?.mayInvite == true || canRetry { inviting = true }
+                        Button(room?.hasBatch == true ? "Convites em espera" : canRetry ? "Retomar convite" : "Adicionar membros") {
+                            if room?.mayInvite == true || room?.hasBatch == true || canRetry { inviting = true }
                             else { unavailable = true }
                         }
                     }

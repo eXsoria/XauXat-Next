@@ -134,6 +134,8 @@ O tratamento de hiperligações nas conversas e nos grupos de 23 de dezembro de 
 
 ## Outras revisões da interface
 
+A seleção de vários contactos e do papel comum adapta [AddGroupMembersView da 370](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/apps/ios/Shared/Views/Chat/Group/AddGroupMembersView.swift) em 23 de dezembro de 2026. Direitos dos autores do XauXat e do SimpleX Chat, [AGPLv3](LICENSE.reference). A fila de autorizações individuais e a retoma são do Next.
+
 O [trabalho de integração ecf631b](https://github.com/eXsoria/XauXat-Next/tree/ecf631b33a845dc096e02b3702c7c918b10a4ea4/ios) inclui outras adaptações de 21 de dezembro de 2026. Confirmar quais entram na revisão de cada build.
 
 - O editor local de avatar deriva de `Shared/Views/Helpers/XauXatAvatarEditor.swift`. Os [controlos de gravação](https://github.com/eXsoria/XauXat-Next/blob/ecf631b33a845dc096e02b3702c7c918b10a4ea4/ios/Media.md) adaptam `VoiceRecordingControls.swift` e `VoiceRecordingInteraction.swift` de `Shared/Views/Chat/ComposeMessage` sem o motor de origem.

@@ -570,6 +570,17 @@ final class PairedEngine: Sendable {
         return value
     }
 
+    func groupInvitePlan(_ id: String, contacts: [PairedEngine]) throws -> GroupInvitePlan {
+        let request = GroupCommand(op: "group_invite_plan", id: id, contacts: contacts.map(\.handle))
+        return try groupRead(request, as: GroupInvitePlan.self).validated(count: contacts.count)
+    }
+
+    func groupInviteBatch(_ request: GroupCommand, contacts: [PairedEngine]) throws {
+        var operation = request
+        operation.contacts = contacts.map(\.handle)
+        guard try groupWrite(operation) == 0 else { throw PairedFailure.uncertain }
+    }
+
     func pushStatus() throws -> XauPushStatus {
         var output = Data(count: 1024)
         let size = try invoke(XauPushCommand(op: "ntf_status"), output: &output, memoryOnly: true)
