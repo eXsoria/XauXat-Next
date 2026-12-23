@@ -394,14 +394,19 @@ class Device:
 
 
 def exercise(a, b, network):
+    # Synthetic payloads with JPEG signature and end marker. The app tests
+    # exercise ImageIO separately. Never use an actual user's photograph.
+    photo1, photo2 = "data:image/jpg;base64,/9j/ANn/2Q==", "data:image/jpg;base64,/9j/AQH/2Q=="
     a.call("invite")
     invite = a.call("snapshot")
     assert invite["phase"] == "inviting"
     assert invite["confirmation_pending"] is False
     a.close()
     b.call("join", link=invite["link"], name="Bruno\u202e", expect=-1)
+    b.call("join", link=invite["link"], name="Bruno", image="file:///not-an-image", expect=-1)
+    b.call("join", link=invite["link"], name="Bruno", image=photo1, sharing="private", expect=-1)
     assert sum(len(op.queues) for op in network.operators.values()) == 2
-    b.call("join", link=invite["link"], name="Bruno")
+    b.call("join", link=invite["link"], name="Bruno", image=photo1)
     assert b.call("snapshot")["confirmation_pending"] is True
     network.replace_route = b
     b.call("flush", expect=-9)
@@ -427,7 +432,8 @@ def exercise(a, b, network):
     a.open()
     a.receive()
     assert a.call("snapshot")["phase"] == "consent"
-    a.call("confirm", name="Ana")
+    assert a.call("snapshot")["image"] == photo1
+    a.call("confirm", name="Ana", image=photo2)
     assert a.call("snapshot")["confirmation_pending"] is True
     assert a.call("flush") == 1
     b.receive()
@@ -437,6 +443,23 @@ def exercise(a, b, network):
         assert snapshot["phase"] == "active" and snapshot["name"] == name
         assert snapshot["confirmation_pending"] is False
     print("OK duplex invitation, consent and paired restart")
+    assert b.call("snapshot")["image"] == photo2
+    b.call("profile", name="Bruno", image=photo1)
+    assert b.call("flush") == 0
+    b.call("profile", name="Bruno", image=photo2)
+    b.close()
+    b.open()
+    b.call("profile", name="Bruno", image=photo2)
+    assert b.call("flush") == 1
+    assert b.call("flush") == 0
+    a.receive()
+    assert a.call("snapshot")["image"] == photo2
+    b.call("profile", name="Bruno")
+    assert b.call("flush") == 1
+    a.receive()
+    assert a.call("snapshot")["image"] is None
+    assert not a.rows() and not b.rows()
+    print("OK photo in both confirmations, update across restart and removal")
     # An authenticated QUOTA notification must not permanently block SUB.
     for op in network.storage:
         mailbox = next(iter(op.queues.values()))

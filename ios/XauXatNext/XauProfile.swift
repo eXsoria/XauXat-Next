@@ -9,17 +9,21 @@ final class XauProfile: ObservableObject {
     enum Stage { case checking, create, unlock, approve, unavailable }
     @Published private(set) var stage: Stage = .checking
     @Published private(set) var name: String?
+    @Published private(set) var publication: ProfilePublication?
     @Published private(set) var busy = false
     @Published var warning: String?
     private(set) var slotID: UUID?
     private var generation = UUID()
     private var approval: Approval?
     private var pending: Session?
+    private var photoFile: ProfilePhotoFile?
     private let store = ProfileStore()
 
     func lock() {
         generation = UUID()
         pending = nil
+        photoFile = nil
+        publication = nil
         approval = nil
         slotID = nil
         if name != nil || stage == .approve { stage = .unlock }
@@ -66,14 +70,37 @@ final class XauProfile: ObservableObject {
                 stage = .approve
                 return
             }
+            let file = ProfilePhotoFile(account: session.user.slotID, key: session.key, salt: session.salt)
+            // A damaged optional file must not lock the account or silently
+            // propagate a photo removal to all existing contacts.
+            let loaded = try? await store.readPhoto(file, name: session.user.name)
+            guard generation == current, !Task.isCancelled else {
+                stage = .unlock
+                return
+            }
             pending = nil
             approval = session.user.approval
             slotID = session.user.slotID
+            photoFile = file
+            publication = loaded
             name = session.user.name
         } catch {
             guard generation == current else { return }
             warning = (error as? ProfileIssue)?.message ?? ProfileIssue.storage.message
         }
+    }
+
+    func savePhoto(_ photo: ProfilePhoto?) async -> Bool {
+        guard !busy, let name, let photoFile, slotID == photoFile.account, !Task.isCancelled else { return false }
+        busy = true
+        defer { busy = false }
+        let current = generation
+        do {
+            try await store.writePhoto(photo, to: photoFile)
+            guard generation == current else { return false }
+            publication = ProfilePublication(account: photoFile.account, name: name, photo: photo)
+            return true
+        } catch { return false }
     }
 }
 
@@ -118,6 +145,14 @@ private struct Session: Sendable {
 
 // Serialize access and keep Keychain I/O and passcode derivation off the main actor.
 private actor ProfileStore {
+    func readPhoto(_ file: ProfilePhotoFile, name: String) throws -> ProfilePublication {
+        try file.read(name: name)
+    }
+
+    func writePhoto(_ photo: ProfilePhoto?, to file: ProfilePhotoFile) throws {
+        try file.write(photo)
+    }
+
     struct Record: Codable {
         let salt: Data
         let sealed: Data

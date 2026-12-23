@@ -6,7 +6,10 @@ use super::{
 };
 use crate::{
     chat::profile::{ContactPhoto, MAX_BYTES, PeerProfile},
-    contact::{Accepted, Invite, Joining, KnownRouter, Queue, Router, check_shape, checked_name},
+    contact::{
+        Accepted, Invite, Joining, KnownRouter, Queue, Router, SharedPhoto, check_shape,
+        checked_name, publishing::Publication,
+    },
     private_session::Offer,
 };
 use sha2::{Digest, Sha256};
@@ -44,6 +47,7 @@ pub(super) struct Stored {
     stage: Stage,
     credentials: Secret,
     received: Option<[u8; 32]>,
+    pub(super) publication: Publication,
     pub(super) confirmation: Option<Vec<u8>>,
 }
 
@@ -62,6 +66,7 @@ impl Thread {
             stage: Stage::Inviting(Box::new(invite), link),
             credentials: secret(credentials)?,
             received: None,
+            publication: Publication::NoPhoto,
             confirmation: None,
         };
         Self::initialize(path, scope, cipher, stored.save()?)
@@ -75,13 +80,37 @@ impl Thread {
         request: JoinRequest<'_>,
         credentials: &[u8],
     ) -> Result<Self> {
-        let (joining, target, packet) =
-            Joining::start(request.link, request.reply, request.name, request.known)
-                .map_err(|_| Failure::Rejected)?;
+        Self::join_with_photo(
+            path,
+            scope,
+            cipher,
+            request,
+            credentials,
+            SharedPhoto::default(),
+        )
+    }
+
+    pub fn join_with_photo(
+        path: &Path,
+        scope: Scope,
+        cipher: HistoryCipher,
+        request: JoinRequest<'_>,
+        credentials: &[u8],
+        photo: SharedPhoto<'_>,
+    ) -> Result<Self> {
+        let (joining, target, packet) = Joining::start_with_photo(
+            request.link,
+            request.reply,
+            request.name,
+            photo,
+            request.known,
+        )
+        .map_err(|_| Failure::Rejected)?;
         let stored = Stored {
             stage: Stage::Joining(Box::new(joining), target),
             credentials: secret(credentials)?,
             received: None,
+            publication: photo.publication(),
             confirmation: Some(packet),
         };
         Self::initialize(path, scope, cipher, stored.save()?)
@@ -167,12 +196,24 @@ impl Thread {
 
     /// Only after explicit user consent, set_credentials and a successful SKEY.
     pub fn confirm(&mut self, name: &str, credentials: &[u8]) -> Result<()> {
+        self.confirm_with_photo(name, credentials, SharedPhoto::default())
+    }
+
+    pub fn confirm_with_photo(
+        &mut self,
+        name: &str,
+        credentials: &[u8],
+        photo: SharedPhoto<'_>,
+    ) -> Result<()> {
         self.transaction(true, |s, _| {
             let Stage::Consent(peer) = &mut s.stage else {
                 return Err(Failure::Stale);
             };
-            let (contact, reply) = peer.confirm(name).map_err(|_| Failure::Rejected)?;
+            let (contact, reply) = peer
+                .confirm_with_photo(name, photo)
+                .map_err(|_| Failure::Rejected)?;
             s.stage = active(contact);
+            s.publication = photo.publication();
             s.confirmation = Some(reply);
             s.credentials = secret(credentials)?;
             Ok(())
@@ -336,6 +377,17 @@ impl Stored {
         } else {
             out.push(0)
         }
+        // Optional prefix before the stage tag, outside the legacy active
+        // payload. No image bytes are persisted twice. Name-only accounts
+        // retain the original encoding.
+        match self.publication {
+            Publication::NoPhoto => {}
+            Publication::Private => out.extend(b"U0"),
+            Publication::Photo(digest) => {
+                out.extend(b"U1");
+                out.extend(digest);
+            }
+        }
         match &self.stage {
             Stage::Inviting(invite, link) => {
                 out.push(b'I');
@@ -389,6 +441,7 @@ impl Stored {
                 stage: Stage::Active(Box::new(StateData::read(bytes)?)),
                 credentials: Zeroizing::default(),
                 received: None,
+                publication: Publication::NoPhoto,
                 confirmation: None,
             });
         }
@@ -399,6 +452,15 @@ impl Stored {
             [1] => Some(take(&mut d)?),
             [0] => None,
             _ => return Err(Failure::Invalid),
+        };
+        let publication = if let Some(rest) = d.strip_prefix(b"U0") {
+            d = rest;
+            Publication::Private
+        } else if let Some(rest) = d.strip_prefix(b"U1") {
+            d = rest;
+            Publication::Photo(take(&mut d)?)
+        } else {
+            Publication::NoPhoto
         };
         let stage = match take::<1>(&mut d)? {
             [b'I'] if packet.is_empty() && received.is_none() => {
@@ -456,7 +518,10 @@ impl Stored {
             [b'X'] if packet.is_empty() && received.is_some() => Stage::Invalidated,
             _ => return Err(Failure::Invalid),
         };
-        if !d.is_empty() {
+        if !d.is_empty()
+            || (publication != Publication::NoPhoto
+                && !matches!(stage, Stage::Joining(..) | Stage::Active(_)))
+        {
             return Err(Failure::Invalid);
         }
         let confirmation = (!packet.is_empty()).then(|| packet.to_vec());
@@ -464,6 +529,7 @@ impl Stored {
             stage,
             credentials,
             received,
+            publication,
             confirmation,
         })
     }

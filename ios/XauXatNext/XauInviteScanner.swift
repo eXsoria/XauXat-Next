@@ -146,7 +146,7 @@ struct XauInviteReader: View {
             photo.dismissed()
             readSelectedImage()
         }) { ticket in
-            XauQRPhotoPicker { provider in
+            XauSinglePhotoPicker { provider in
                 photo.pick(provider, for: ticket.id)
             }
         }
@@ -299,7 +299,7 @@ private extension XauInviteQR.Failure {
     }
 }
 
-private struct XauQRPhotoPicker: UIViewControllerRepresentable {
+struct XauSinglePhotoPicker: UIViewControllerRepresentable {
     let pick: (NSItemProvider?) -> Void
 
     final class Coordinator: NSObject, PHPickerViewControllerDelegate {

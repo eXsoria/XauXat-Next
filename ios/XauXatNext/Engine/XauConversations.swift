@@ -89,7 +89,10 @@ final class XauConversations: ObservableObject {
             activeProfile = id
             sessions = (0..<XauContactSlots.count).map { index in
                 let session = PairedConversation(access: access)
-                session.bind(to: id, position: index)
+                session.bind(to: id, position: index, source: profile)
+                profile.$publication.dropFirst().sink { [weak session] _ in
+                    session?.profileChanged()
+                }.store(in: &observations)
                 observe(session)
                 return session
             }

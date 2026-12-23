@@ -94,7 +94,7 @@ private struct XauXatHomeView: View {
     @ViewBuilder private func content(_ page: XauXatTab) -> some View {
         switch page {
         case .settings:
-            XauXatSettingsHome(name: name, directory: directory, theme: $theme) {
+            XauXatSettingsHome(name: name, account: profile, directory: directory, theme: $theme) {
                 directory.lock()
                 profile.lock()
             }

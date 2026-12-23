@@ -115,10 +115,25 @@ final class PairedConversation: NSObject, ObservableObject {
     let subscriptionID = UUID()
     private(set) var localNumber = 1
 
-    func bind(to id: UUID, position: Int) {
+    private weak var profileSource: XauProfile?
+    private var account: UUID?
+    private var profileNeedsSync = true
+
+    func bind(to id: UUID, position: Int, source: XauProfile? = nil) {
         precondition(slot == nil)
+        account = id
+        profileSource = source
         localNumber = position + 1
         slot = XauContactSlots.slot(profile: id, position: position)
+    }
+
+    func profileChanged() {
+        profileNeedsSync = true
+        requestFlush = true
+    }
+
+    private var pairingProfile: [String: String] {
+        ProfilePublication.pairing(name: name, account: account, profile: profileSource?.publication)
     }
 
     func restore(required: Bool) async {
@@ -184,6 +199,7 @@ final class PairedConversation: NSObject, ObservableObject {
         outboxTask?.cancel()
         inboxTask = nil
         outboxTask = nil
+        profileNeedsSync = true
         if let engine = engine {
             engine.close()
             self.engine = nil
@@ -331,12 +347,17 @@ final class PairedConversation: NSObject, ObservableObject {
             notice = "Confirma o link de convite."
             return
         }
-        await mutate(["op": "join", "name": name, "link": link])
+        var command = pairingProfile
+        command["op"] = "join"
+        command["link"] = link
+        await mutate(command)
     }
 
     func confirm() async {
         guard snapshot?.phase == .consent, connected, validName else { return }
-        await mutate(["op": "confirm", "name": name])
+        var command = pairingProfile
+        command["op"] = "confirm"
+        await mutate(command)
     }
 
     func enqueue() {
@@ -463,6 +484,16 @@ final class PairedConversation: NSObject, ObservableObject {
         do {
             let code = try await lane.run { try current.perform(["op": receive ? "poll" : "flush"]) }
             guard engine === current, foreground else { return idle }
+            // Drain the committed outbox first. Never overtake a pending
+            // confirmation or let a full control queue prevent text retries.
+            if !receive, code == 0, profileNeedsSync, snapshot?.phase == .active,
+               snapshot?.confirmationPending == false, let account,
+               let profile = profileSource?.publication, let command = profile.command(for: account) {
+                _ = try await outbox.run { try current.perform(command) }
+                guard engine === current, foreground else { return idle }
+                profileNeedsSync = profileSource?.publication != profile
+                requestFlush = true
+            }
             if receive { receivingIssue = false } else { sendingIssue = false }
             failures = 0
             if receive || code > 0 {

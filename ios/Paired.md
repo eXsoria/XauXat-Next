@@ -44,6 +44,18 @@ O teste de integração em lab/interop/next_smp.py verifica duas sessões simult
 
 ## Fotografia do contacto
 
+### Publicar a fotografia do perfil
+
+Em Definições, abrir o perfil, escolher a câmara, a fototeca ou uma imagem copiada e confirmar o recorte. O botão de remoção e a ação Repor só alteram o rascunho até Guardar. Tal como no arranque da 0.0.1, o primeiro perfil começa apenas com o nome. O JPEG é criado num novo contexto, sem transportar os metadados originais. A aplicação limita a imagem enviada a 10 400 caracteres com o prefixo de dados, abaixo do máximo de 12 500 da referência. Assim a primeira confirmação híbrida também inclui a fila de resposta e o nome completo sem precisar de compressão.
+
+O perfil local mantém a fotografia fora do item de Keychain, num ficheiro com proteção completa e excluído de cópias de segurança. Uma subchave do perfil aberta após o PIN protege este ficheiro. Se a leitura falhar, a aplicação permite recuperar a conta sem transmitir remoções aos contactos. Uma identidade diferente usa um convite privado, que não recebe esta fotografia nem as suas atualizações.
+
+O pedido e a confirmação incluem a imagem no perfil cifrado. O QR permanece inalterado. Uma conversa ativa compara a fotografia com a última alteração guardada para esse contacto ao reabrir e depois de Guardar. O motor persiste um evento de perfil na mesma transação que o pacote pendente. Um reinício recupera o mesmo envio e a tarefa de rede segue o percurso habitual por Tor. Guardar indica sucesso local. A receção pode demorar se a app estiver bloqueada ou sem ligação.
+
+Para validar P01 com dois dispositivos, escolher apenas imagens de teste. Experimentar convites nos dois sentidos com a 0.0.1, substituir a fotografia sem enviar texto, bloquear antes da entrega e reabrir. Verificar a alteração no outro dispositivo, repetir com remoção e confirmar que cancelar o recorte ou repor o rascunho conserva a imagem anterior. Os [testes do perfil](HistoryTests/ProfilePhotoTests.swift) cobrem o formato, o ficheiro, o isolamento e a remoção. A autorização da câmara e a proteção de dados em aparelho físico exigem validação própria.
+
+### Apresentar a fotografia recebida
+
 Uma conversa ativa pode incluir `image` no snapshot do motor. A aplicação aceita PNG e JPEG em base64 até 12 500 bytes com o prefixo, com uma única imagem e dimensões até 2048 × 2048. O iOS gera uma miniatura de até 576 píxeis na fila local da conversa. A vista conserva apenas a miniatura e uma impressão digital no snapshot para evitar leituras repetidas. O bloqueio limpa o snapshot. Não há pedidos de rede para obter a imagem, ficheiros auxiliares ou cache partilhada entre perfis.
 
 Um perfil antigo, ausente, removido ou com imagem inválida mantém o ícone habitual até o motor receber uma fotografia válida. Para verificar P01, mudar a fotografia na 0.0.1 sem mudar o nome nem enviar mensagens. Conferir a atualização em Conversas, Contactos, no título, em Mais e na ficha aberta. Remover a fotografia e testar novamente depois de bloquear e desbloquear. Confirmar que um segundo contacto com o mesmo nome conserva a sua própria imagem. Os [testes do componente](HistoryTests/ContactPhotoTests.swift) usam apenas imagens sintéticas.
