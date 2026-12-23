@@ -414,7 +414,11 @@ impl Versions<'_> {
                 }
             }
             let text = match (event.kind, parsed) {
-                (Kind::Post { .. }, TextEvent::New(post)) if post.id() == event.id => post.text,
+                (Kind::Post { .. }, TextEvent::New(post))
+                    if post.id() == event.id && post.forwarded() == row.forwarded =>
+                {
+                    post.text
+                }
                 (
                     Kind::Edit(target),
                     TextEvent::Edit {

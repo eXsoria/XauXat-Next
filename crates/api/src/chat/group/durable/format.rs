@@ -202,10 +202,11 @@ impl<'a> Reader<'a> {
         // Existing records use just bit 0. No row bytes or group member IDs
         // are copied into a link, which always points backwards in this log.
         let flags = self.byte()?;
-        if flags > 15 || (flags > 1 && row.deletion.is_some()) {
+        if flags > 31 || (flags > 1 && row.deletion.is_some()) {
             return Err(Failure::Invalid);
         }
         row.truncated = flags & 1 != 0;
+        row.forwarded = flags & 16 != 0;
         if flags & 8 != 0 {
             row.audience = Some(self.take()?);
         }
@@ -226,8 +227,9 @@ impl<'a> Reader<'a> {
             }
             row.previous.push(text.to_string());
         }
-        if !row.has_body()
-            && (row.last_edit_ms.is_some() || !row.previous.is_empty() || row.truncated)
+        if (row.forwarded && row.quote.is_some())
+            || (!row.has_body() || row.forwarded)
+                && (row.last_edit_ms.is_some() || !row.previous.is_empty() || row.truncated)
         {
             return Err(Failure::Invalid);
         }
@@ -292,7 +294,12 @@ fn put_record(out: &mut Vec<u8>, row: &Record) -> Result<()> {
         Some(replies::Link::Unavailable) => 2,
         Some(replies::Link::Bound { .. }) => 4,
     };
-    out.push(u8::from(row.truncated) | quote | (u8::from(row.audience.is_some()) << 3));
+    out.push(
+        u8::from(row.truncated)
+            | quote
+            | (u8::from(row.audience.is_some()) << 3)
+            | (u8::from(row.forwarded) << 4),
+    );
     if let Some(audience) = row.audience {
         out.extend(audience);
     }

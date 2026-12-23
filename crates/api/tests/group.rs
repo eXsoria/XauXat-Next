@@ -345,18 +345,16 @@ fn idless_announcement_retains_the_original_decision_per_author() {
 }
 
 #[test]
-fn direct_forward_marker_is_not_a_group_relay_or_an_editable_post() {
+fn forward_marker_keeps_the_authenticated_group_author_and_cannot_replay() {
     let (_, mut reader, _) = setup();
     let params = json!({"content":{"type":"text","text":"copy"},"forward":true});
     let body = event(2, "x.msg.new", params);
-    assert_eq!(
-        reader.receive_authenticated(peer(3), &body, &[]).err(),
-        Some(Error::Unsupported)
-    );
-    assert!(
-        matches!(reader.receive_authenticated(peer(3), &post(2, "next"), &[]),
-                 Ok(Received::Post { text, .. }) if text == "next")
-    );
+    assert!(matches!(reader.receive_authenticated(peer(3), &body, &[]),
+                 Ok(Received::Post { item, text }) if item.forwarded() && item.key().0 == member(3) && text == "copy"));
+    assert!(matches!(
+        reader.receive_authenticated(peer(3), &post(2, "next"), &[]),
+        Ok(Received::Repeated)
+    ));
 }
 
 #[test]
