@@ -501,6 +501,33 @@ fn queue_metadata_and_client_envelope_both_require_authentication() {
 }
 
 #[test]
+fn restored_queue_credentials_stay_bound_to_one_queue_and_recipient_key() {
+    let s = session(PIN);
+    let mut r = create(&s);
+    let mut q = r.invitation(&onion(), 5223).unwrap();
+    let tx = Sender::new(&q).unwrap();
+    assert!(!r.peer_bound());
+    let body = transmit(&tx, &tx.seal_confirmation(b"packet").unwrap());
+    let bytes = deliver(&r, [1; 24], &body);
+    assert_eq!(
+        process(&mut r, &s, &bytes, |_, _| true),
+        Ok(Update::AckPending)
+    );
+    let r = Recipient::restore(&r.export().unwrap()).unwrap();
+    let tx = Sender::restore(&tx.export().unwrap()).unwrap();
+    assert!(r.peer_bound());
+    assert!(r.matches_queue(&q) && tx.matches_queue(&q));
+    q.sender_id[2] ^= 1;
+    assert!(!r.matches_queue(&q) && !tx.matches_queue(&q));
+    q.sender_id[2] ^= 1;
+    q.router.fingerprint[4] ^= 1;
+    assert!(!r.matches_queue(&q) && !tx.matches_queue(&q));
+    q.router.fingerprint[4] ^= 1;
+    q.recipient_spki[12] ^= 1;
+    assert!(!r.matches_queue(&q) && !tx.matches_queue(&q));
+}
+
+#[test]
 fn quota_is_delivered_explicitly_and_respects_storage_failure() {
     let s = session(PIN);
     let mut r = create(&s);

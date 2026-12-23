@@ -8,6 +8,7 @@ use base64::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
+pub mod group;
 pub(crate) mod profile;
 pub(crate) mod reaction;
 mod reply;

@@ -34,6 +34,11 @@ impl HistoryCipher {
         self
     }
 
+    pub(crate) fn for_group(mut self) -> Self {
+        self.max_bytes = MAX_SNAPSHOT_BYTES + crate::chat::group::durable::STATE_BYTES;
+        self
+    }
+
     fn cipher(&self) -> Result<Aes256Gcm, ProtectionFailure> {
         Aes256Gcm::new_from_slice(self.key.as_ref()).map_err(|_| ProtectionFailure)
     }
