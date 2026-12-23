@@ -1,7 +1,7 @@
 //! Single-use media belongs to one incoming row in one conversation.
 //! Replace all key material and description frames with a small receipt
 //! in the same commit that authorizes the first and only disclosure.
-use super::{Attachment, FILE_LIMIT, Failure, Mode, Result, take};
+use super::{Attachment, CodeKind, FILE_LIMIT, Failure, Mode, Result, take};
 #[cfg(feature = "direct")]
 use super::{Entry, LocalFile, MessageId, Secret, State, Thread};
 
@@ -11,6 +11,7 @@ pub(super) struct Opened {
     duration: u16,
     mode: Mode,
     allow_save: bool,
+    locked: bool,
 }
 
 impl Opened {
@@ -20,6 +21,7 @@ impl Opened {
             name: self.name.clone(),
             size: u64::from(self.size),
             kind: if voice { "voice" } else { "image" },
+            code_lock: self.locked.then_some(CodeKind::Image),
             duration: voice.then_some(u32::from(self.duration)),
             mode: Some(self.mode),
             allow_save: Some(self.allow_save),
@@ -39,6 +41,7 @@ impl Opened {
         out.push(3);
         out.extend(id);
         out.push(match self.mode {
+            Mode::ViewOnce if self.locked => 4,
             Mode::ViewOnce => u8::from(self.allow_save),
             Mode::PressToView => 2,
             Mode::ListenOnce => 3,
@@ -50,11 +53,12 @@ impl Opened {
     }
 
     pub(super) fn read(input: &mut &[u8]) -> Result<Self> {
-        let (mode, allow_save) = match take(input)? {
-            [0] => (Mode::ViewOnce, false),
-            [1] => (Mode::ViewOnce, true),
-            [2] => (Mode::PressToView, false),
-            [3] => (Mode::ListenOnce, false),
+        let [tag] = take(input)?;
+        let (mode, allow_save) = match tag {
+            0 | 4 => (Mode::ViewOnce, false),
+            1 => (Mode::ViewOnce, true),
+            2 => (Mode::PressToView, false),
+            3 => (Mode::ListenOnce, false),
             _ => return Err(Failure::Invalid),
         };
         let size = u32::from_be_bytes(take(input)?);
@@ -78,25 +82,24 @@ impl Opened {
             duration,
             mode,
             allow_save,
+            locked: tag == 4,
         })
     }
 }
 
 #[cfg(feature = "direct")]
 impl Entry {
-    fn single_file(&self, mode: Mode) -> Result<LocalFile> {
+    fn single_file(&self, mode: Mode, lock: Option<CodeKind>) -> Result<LocalFile> {
         let offer = self.transfer.offer();
         let single = offer.single().ok_or(Failure::Rejected)?;
-        if self.transfer.state() != State::Assembled || single.mode != mode || offer.unsupported() {
+        if self.transfer.state() != State::Assembled
+            || single.mode != mode
+            || offer.unsupported()
+            || offer.code_lock() != lock
+        {
             return Err(Failure::Rejected);
         }
-        Ok(LocalFile {
-            key: self.key.clone(),
-            name: offer.name.clone(),
-            size: offer.display_size() as usize,
-            wire_size: offer.size as usize,
-            photo: single.photo.clone(),
-        })
+        Ok(self.file())
     }
 }
 
@@ -110,7 +113,7 @@ impl Thread {
                 .live
                 .get(&(false, id.0))
                 .ok_or(Failure::Rejected)?;
-            Ok((entry.single_file(mode)?, entry.prepared))
+            Ok((entry.single_file(mode, None)?, entry.prepared))
         })
     }
 
@@ -118,6 +121,7 @@ impl Thread {
         &mut self,
         id: MessageId,
         mode: Mode,
+        lock: Option<CodeKind>,
         file: &LocalFile,
         cache: impl FnOnce() -> Result<()>,
     ) -> Result<()> {
@@ -127,7 +131,7 @@ impl Thread {
                 .live
                 .get_mut(&(false, id.0))
                 .ok_or(Failure::Rejected)?;
-            if entry.single_file(mode)?.key != file.key {
+            if entry.single_file(mode, lock)?.key != file.key {
                 return Err(Failure::Stale);
             }
             cache()?;
@@ -142,18 +146,42 @@ impl Thread {
         mode: Mode,
         read: impl FnOnce(&LocalFile) -> Result<Secret>,
     ) -> Result<Secret> {
+        self.consume(id, mode, None, |file| {
+            let data = read(file)?;
+            if data.len() != file.size {
+                return Err(Failure::Invalid);
+            }
+            Ok(data)
+        })
+    }
+
+    // Code validation and attempt limits belong to the app. A failed
+    // attempt never requests this irreversible, local-only transition.
+    pub(crate) fn consume_code_photo(&mut self, id: MessageId) -> Result<()> {
+        self.consume(id, Mode::ViewOnce, Some(CodeKind::Image), |_| Ok(()))
+    }
+
+    fn consume<T>(
+        &mut self,
+        id: MessageId,
+        mode: Mode,
+        lock: Option<CodeKind>,
+        read: impl FnOnce(&LocalFile) -> Result<T>,
+    ) -> Result<T> {
         self.transaction(true, |stored, _| {
+            if lock.is_some()
+                && (stored.confirmation.is_some() || stored.active()?.marked(false, id))
+            {
+                return Err(Failure::Rejected);
+            }
             let table = stored.local()?.attachments_mut();
             let entry = table
                 .live
                 .remove(&(false, id.0))
                 .filter(|e| e.prepared)
                 .ok_or(Failure::Rejected)?;
-            let file = entry.single_file(mode)?;
+            let file = entry.single_file(mode, lock)?;
             let data = read(&file)?;
-            if data.len() != file.size {
-                return Err(Failure::Invalid);
-            }
             let offer = entry.transfer.offer();
             table.opened.insert(
                 id.0,
@@ -162,7 +190,8 @@ impl Thread {
                     size: file.size as u32,
                     mode,
                     duration: offer.duration().unwrap_or_default() as u16,
-                    allow_save: offer.single().is_some_and(|s| s.allow_save),
+                    allow_save: lock.is_none() && offer.single().is_some_and(|s| s.allow_save),
+                    locked: lock.is_some(),
                 },
             );
             Ok(data)

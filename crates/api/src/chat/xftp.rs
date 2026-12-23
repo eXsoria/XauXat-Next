@@ -2,6 +2,7 @@
 //! conversation and author. These are plaintext chat bodies, never SMP commands.
 //! A complete description is not authority to fetch anything. Obtain a fresh
 //! plan under the current local XFTP policy before each transfer or resume.
+mod code;
 mod description;
 mod privacy;
 mod wire;
@@ -12,6 +13,7 @@ use std::collections::BTreeSet;
 pub use xauxat_domain::invitation::{KnownRouter, Router};
 use zeroize::Zeroizing;
 
+pub use code::CodeKind;
 #[cfg(feature = "direct")]
 pub(crate) use description::check_directory;
 pub use description::{Chunk, Description, Plan, Redirect, Replica};
@@ -68,6 +70,7 @@ pub struct Offer {
     preview: Option<Zeroizing<String>>,
     duration: Option<u32>,
     single: Option<Single>,
+    code_lock: Option<CodeKind>,
     forwarded: bool,
 }
 
@@ -99,6 +102,9 @@ impl Offer {
     }
 
     pub fn kind(&self) -> &'static str {
+        if let Some(lock) = self.code_lock {
+            return lock.media();
+        }
         if let Some(single) = &self.single {
             return if single.mode == Mode::ListenOnce {
                 "voice"
@@ -115,7 +121,7 @@ impl Offer {
     }
 
     pub fn preview(&self) -> Option<&str> {
-        if self.single.is_some() {
+        if self.single.is_some() || self.code_lock.is_some() {
             return None;
         }
         self.preview.as_ref().map(|s| s.as_str())
@@ -130,7 +136,7 @@ impl Offer {
     #[cfg(feature = "direct")]
     pub(crate) fn forward_copy(&self) -> Result<Self> {
         self.validate()?;
-        if self.single.is_some() {
+        if self.single.is_some() || self.code_lock.is_some() {
             return Err(Error::Unsupported);
         }
         let mut copy = Self::new(
@@ -164,6 +170,7 @@ impl Offer {
             preview: preview.map(|s| Zeroizing::new(s.to_owned())),
             duration,
             single: None,
+            code_lock: None,
             forwarded: false,
         };
         offer.invitation()?;
@@ -177,12 +184,13 @@ impl Offer {
         self.validate_shape()
     }
 
-    // Code locks and mislabelled single-use files cannot be opened through
-    // either the ordinary or the single-use path.
+    // Unknown or mismatched markers must never degrade to ordinary media.
     pub(crate) fn unsupported(&self) -> bool {
         (self.reserved() && self.single.is_none())
-            || self.caption.contains("xauxat-code-lock-file:v1:")
-            || self.caption.contains("xauxat-code-lock:v1:")
+            || (self.code_lock.is_none()
+                && (self.caption.contains("xauxat-code-lock")
+                    || (self.single.is_none()
+                        && self.name.to_ascii_lowercase().ends_with(".xauxat"))))
     }
 
     fn validate_shape(&self) -> Result<()> {
@@ -196,7 +204,9 @@ impl Offer {
         }
         // The 370 video picker truncates fractional seconds. Zero is a
         // valid duration for a sub-second clip, never for a voice note.
-        if self.preview.is_none() && self.duration.is_some_and(|s| !(1..=300).contains(&s)) {
+        if let Some(lock) = self.code_lock {
+            lock.validate(self)?;
+        } else if self.preview.is_none() && self.duration.is_some_and(|s| !(1..=300).contains(&s)) {
             return Err(Error::Invalid);
         }
         if self
@@ -239,7 +249,7 @@ impl Incoming {
         let transfer = Transfer::open(body)?;
         // The standalone codec has no durable access counter. Only the
         // authenticated contact journal can admit a single-use transfer.
-        if transfer.offer.single().is_some() {
+        if transfer.offer.single().is_some() || transfer.offer.code_lock.is_some() {
             return Err(Error::Unsupported);
         }
         Ok(Self { scope, transfer })

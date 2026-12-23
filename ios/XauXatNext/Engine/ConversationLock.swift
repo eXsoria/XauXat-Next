@@ -8,12 +8,28 @@ enum ConversationLock {
     struct Scope: Equatable, Sendable {
         let owner: UUID
         let account: String
+        let archive: Bool
 
         init(owner: UUID, identity: DirectIdentity) {
             self.owner = owner
+            archive = false
             let history = HistoryScope(environment: identity.environment, profile: identity.profile,
                                        conversation: identity.conversation, paired: true)
             let bytes = Data(owner.uuidString.utf8) + Data(history.bytes)
+            account = Data(SHA256.hash(data: bytes)).base64EncodedString()
+        }
+
+        init(owner: UUID, group: String) {
+            self.owner = owner
+            archive = false
+            let bytes = Data("xauxat.next.group-lock.v1/\(owner)/\(group)".utf8)
+            account = Data(SHA256.hash(data: bytes)).base64EncodedString()
+        }
+
+        init(owner: UUID, archivePIN: UUID) {
+            self.owner = owner
+            archive = true
+            let bytes = Data("xauxat.next.group-archive-pin.v1/\(owner)/\(archivePIN)".utf8)
             account = Data(SHA256.hash(data: bytes)).base64EncodedString()
         }
     }
@@ -102,6 +118,15 @@ actor ConversationLockStore {
     }
 
     func discardForDeletedContact(_ scope: ConversationLock.Scope) throws {
+        try discard(scope)
+    }
+
+    func discardRetiredArchivePIN(_ scope: ConversationLock.Scope) throws {
+        guard scope.archive else { throw Issue.unavailable }
+        try discard(scope)
+    }
+
+    private func discard(_ scope: ConversationLock.Scope) throws {
         let status = SecItemDelete(query(scope) as CFDictionary)
         guard status == errSecSuccess || status == errSecItemNotFound else { throw Issue.unavailable }
     }

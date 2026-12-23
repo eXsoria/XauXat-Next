@@ -16,6 +16,9 @@ struct XauConversationComposer: View {
     var replySession: UUID?
     var cancelReply: () -> Void = {}
     var timed: (() -> Void)?
+    var startLive: (() -> Void)?
+    var protectText: (() -> Void)?
+    var writingLive = false
     var expressions: XauExpressionScope?
     var transfers: XauFileTransfers?
     var sendExpression: ((XauPickedAttachment) async throws -> Void)? = nil
@@ -198,7 +201,7 @@ struct XauConversationComposer: View {
     }
 
     private var canRecord: Bool {
-        draft.isEmpty && original == nil && (reply == nil || (replySession != nil && canPick)) &&
+        !writingLive && draft.isEmpty && original == nil && (reply == nil || (replySession != nil && canPick)) &&
         sendVoice != nil && selection == nil && !attaching &&
         collection == nil && chosenSound == nil
     }
@@ -269,7 +272,7 @@ struct XauConversationComposer: View {
 
     private var controls: some View {
         HStack(alignment: .bottom) {
-            if original == nil {
+            if original == nil && !writingLive {
                 Button { attaching = true } label: {
                     Image(systemName: "plus").font(.title2.weight(.medium))
                         .frame(width: 32, height: 44)
@@ -279,7 +282,13 @@ struct XauConversationComposer: View {
                 .accessibilityLabel("Adicionar anexo")
                 .accessibilityIdentifier("composer.attach")
                 .confirmationDialog("Anexar", isPresented: $attaching, titleVisibility: .visible) {
-                    Button("Proteger conteúdo com código", action: unavailable)
+                    Button("Proteger conteúdo com código") {
+                        guard original == nil, !writingLive, reply == nil, replySession == nil,
+                              let protectText else { return }
+                        focus.wrappedValue = false
+                        protectText()
+                    }
+                    .disabled(protectText == nil || reply != nil || replySession != nil)
                     Button("Autocolantes e sons") { showExpressions(.sticker) }
                     Button("Tirar fotografia") { choose(.camera) }
                     Button("Escolher da fototeca") { choose(.library) }
@@ -290,12 +299,12 @@ struct XauConversationComposer: View {
                 }
             }
 
-            if draft.isEmpty && original == nil {
+            if draft.isEmpty && original == nil && !writingLive {
                 effectsButton
             }
             HStack(alignment: .bottom, spacing: 4) {
                 editor
-                if draft.isEmpty && original == nil {
+                if draft.isEmpty && original == nil && !writingLive {
                     idleControls
                 } else {
                     send
@@ -312,7 +321,7 @@ struct XauConversationComposer: View {
         let outline = RoundedRectangle(cornerRadius: 21)
         return HStack(alignment: .bottom, spacing: 0) {
             messageInput
-            if original == nil {
+            if original == nil && !writingLive {
                 Button { showExpressions(.sound) } label: {
                     Image(systemName: "waveform").font(.body).frame(width: 36, height: 44)
                         .contentShape(Rectangle())
@@ -396,6 +405,14 @@ struct XauConversationComposer: View {
     }
 
     @ViewBuilder private var idleControls: some View {
+        if let startLive, reply == nil {
+            Button(action: startLive) {
+                Image(systemName: "bolt.fill").font(.body).frame(width: 32, height: 44)
+                    .contentShape(Rectangle())
+            }
+            .accessibilityLabel("Enviar mensagem em direto")
+            .accessibilityIdentifier("composer.live")
+        }
         Button { choose(.camera) } label: {
             Image(systemName: "camera").font(.title3).frame(width: 40, height: 44)
                 .contentShape(Rectangle())
@@ -435,19 +452,20 @@ struct XauConversationComposer: View {
 
     private var sendControl: some View {
         Button(action: submit) {
-            Image(systemName: original == nil ? "arrow.up.circle.fill" : "checkmark.circle.fill")
+            Image(systemName: original == nil && !writingLive ? "arrow.up.circle.fill" : "checkmark.circle.fill")
                 .resizable().frame(width: 29, height: 29)
                 .frame(width: 44, height: 44)
                 .contentShape(Rectangle())
         }
         .disabled(!canSend)
-        .accessibilityLabel(original == nil ? "Enviar mensagem" : "Guardar edição")
+        .accessibilityLabel(writingLive ? "Concluir mensagem em direto" : (original == nil ? "Enviar mensagem" : "Guardar edição"))
         .accessibilityIdentifier("composer.send")
         .contextMenu {
-            if original == nil {
-                Button(action: unavailable) {
+            if original == nil && !writingLive {
+                Button(action: startLive ?? unavailable) {
                     Label("Enviar mensagem em direto", systemImage: "bolt.fill")
                 }
+                .accessibilityIdentifier("composer.live.menu")
                 if reply == nil, let timed {
                     Button(action: timed) {
                         Label("Mensagem temporária", systemImage: "stopwatch")

@@ -12,8 +12,24 @@ extension View {
 }
 
 @MainActor
-struct XauConversationLock: View {
-    @ObservedObject var chat: PairedConversation
+protocol XauLockAuthority: ObservableObject {
+    var lockUnavailable: Bool { get }
+    func current(_ request: ConversationLock.Request) -> Bool
+    func applyLock(_ request: ConversationLock.Request, with credential: ConversationLock.Credential) async throws
+    func staysOpen(after request: ConversationLock.Request) -> Bool
+}
+
+extension PairedConversation: XauLockAuthority {
+    var lockUnavailable: Bool { stage != .ready }
+    func staysOpen(after request: ConversationLock.Request) -> Bool {
+        if case .open = request.action { return true }
+        return false
+    }
+}
+
+@MainActor
+struct XauConversationLock<Authority: XauLockAuthority>: View {
+    @ObservedObject var chat: Authority
     let request: ConversationLock.Request
     @EnvironmentObject private var profile: XauProfile
     @Environment(\.dismiss) private var dismiss
@@ -31,7 +47,7 @@ struct XauConversationLock: View {
     @State private var unavailable = false
     @FocusState private var focused: Bool
 
-    init(chat: PairedConversation, request: ConversationLock.Request) {
+    init(chat: Authority, request: ConversationLock.Request) {
         self.chat = chat
         self.request = request
         let initial: Step = request.action == .setup ? .choose :
@@ -51,6 +67,15 @@ struct XauConversationLock: View {
     }
     private var canSubmit: Bool { active && pin.count == 6 && !waiting && !pinStatus.blocked }
     private var title: LocalizedStringKey {
+        if request.scope.archive {
+            switch step {
+            case .choose: return "PIN dos grupos arquivados"
+            case .app, .authorizeNew: return "Introduz o PIN da aplicação"
+            case .create: return "Novo PIN dos grupos arquivados"
+            case .confirm: return "Confirma o PIN dos grupos arquivados"
+            case .separate: return "Introduz o PIN dos grupos arquivados"
+            }
+        }
         switch step {
         case .choose: return "Trancar conversa"
         case .app, .authorizeNew: return "Introduz o PIN da aplicação"
@@ -65,7 +90,7 @@ struct XauConversationLock: View {
             palette.background.ignoresSafeArea()
             if active {
                 VStack(spacing: 0) {
-                    if case .open = request.action {
+                    if chat.staysOpen(after: request) {
                         EmptyView() // The navigation back button cancels opening.
                     } else {
                         HStack {
@@ -94,14 +119,18 @@ struct XauConversationLock: View {
         .privacySensitive()
         .xauUnavailable($unavailable)
         .onChange(of: scene) { if $0 != .active { interrupt() } }
-        .onChange(of: chat.stage) { if $0 != .ready { interrupt() } }
+        .onChange(of: chat.lockUnavailable) { if $0 { interrupt() } }
         .onDisappear(perform: clear)
     }
 
     private var choices: some View {
         VStack(spacing: 12) {
-            Text("Como queres destrancar esta conversa?")
+            Text(request.scope.archive ? "Como queres abrir os grupos arquivados?" : "Como queres destrancar esta conversa?")
                 .font(.subheadline).foregroundStyle(palette.muted)
+            if request.scope.archive {
+                Text("Este PIN protege todos os grupos arquivados neste perfil. Para os consultar, usa o botão de arquivo em Grupos.")
+                    .font(.footnote).foregroundStyle(palette.muted)
+            }
             XauXatSettingsCard(palette: palette) {
                 Button { step = .app } label: {
                     XauXatSettingsRow(palette: palette, symbol: "lock",
@@ -125,6 +154,8 @@ struct XauConversationLock: View {
         VStack(spacing: 20) {
             if step == .create || step == .confirm {
                 Text("Escolhe um PIN próprio de 6 dígitos. Se o esqueceres, não o podes recuperar.")
+            } else if request.scope.archive {
+                Text("Autentica-te para aceder aos grupos arquivados.")
             } else if request.action == .remove {
                 Text("Confirma o PIN para remover a proteção desta conversa.")
             } else if request.action == .setup {
@@ -229,7 +260,7 @@ struct XauConversationLock: View {
                     credential = .separate(candidate)
                 }
                 try await chat.applyLock(request, with: credential)
-                if case .open = request.action { return }
+                if chat.staysOpen(after: request) { return }
                 dismiss()
             } catch ConversationLock.Issue.samePIN {
                 step = .create
@@ -245,7 +276,7 @@ struct XauConversationLock: View {
 
     private func interrupt() {
         clear()
-        if case .open = request.action { return }
+        if chat.staysOpen(after: request) { return }
         dismiss()
     }
 
