@@ -6,6 +6,7 @@ private struct GroupRequestRow: Identifiable {
     let offer: GroupResponse.Offer
     let contact: UUID
     let identity: DirectIdentity
+    let profileName: String?
     var id: String { offer.id }
 }
 
@@ -98,7 +99,7 @@ struct XauGroupsPage: View {
             get: { prompt != nil && prompt.flatMap { source($0) } != nil },
             set: { if !$0 { prompt = nil } }
         ), titleVisibility: .visible, presenting: prompt) { item in
-            if item.offer.available {
+            if item.offer.available && item.profileName != nil {
                 Button(item.offer.approved ? "Retomar adesão" : "Entrar no grupo") { decide(item, join: true) }
             }
             if !item.offer.approved {
@@ -106,7 +107,11 @@ struct XauGroupsPage: View {
             }
             Button("Cancelar", role: .cancel) {}
         } message: { item in
-            Text("Ao entrares em \(item.offer.name ?? "este grupo"), o teu nome ficará visível aos membros quando enviares uma mensagem.")
+            if let name = item.profileName {
+                Text("Ao entrares em \(item.offer.name ?? "este grupo"), os membros vão ver o teu nome «\(name)».")
+            } else {
+                Text("Para entrares no grupo, define um nome de perfil válido com até 50 caracteres.")
+            }
         }
         .onChange(of: scene) { if $0 != .active { prompt = nil; requests = []; issue = nil; query = "" } }
         .task(id: scene) {
@@ -124,7 +129,8 @@ struct XauGroupsPage: View {
             guard !Task.isCancelled else { return }
             guard let identity = chat.groupContact(for: owner)?.identity else { continue }
             for invite in await groups.invites(from: chat) {
-                next.append(GroupRequestRow(offer: invite, contact: chat.subscriptionID, identity: identity))
+                next.append(GroupRequestRow(offer: invite, contact: chat.subscriptionID, identity: identity,
+                                            profileName: profile.name.flatMap(GroupResponse.cleanName)))
             }
         }
         guard owner == profile.slotID, owner == groups.owner, scene == .active, !Task.isCancelled else { return }
@@ -133,9 +139,16 @@ struct XauGroupsPage: View {
 
     private func decide(_ row: GroupRequestRow, join: Bool) {
         guard let chat = source(row), let owner = profile.slotID else { return }
+        guard !join || row.profileName == profile.name.flatMap(GroupResponse.cleanName) else {
+            issue = "O teu nome mudou. Abre o convite novamente."
+            return
+        }
         issue = nil
         Task {
-            do { try await groups.decide(row.offer, from: chat, identity: row.identity, join: join, as: owner) }
+            do {
+                try await groups.decide(row.offer, from: chat, identity: row.identity, join: join,
+                                        confirmedName: row.profileName, as: owner)
+            }
             catch { if owner == profile.slotID { issue = groupFailure(error) } }
             await readInvites()
         }
@@ -329,7 +342,7 @@ private struct XauGroupConversation: View {
                     XauXatPrimaryButton(label: "Adicionar membros", enabled: !groups.busy) { inviting = true }
                         .padding(.horizontal, 22).padding(.bottom, 12)
                 } else {
-                    if room.phase != .connected {
+                    if room.phase != .connected || room.connectingMembers {
                         HStack(spacing: 9) {
                             if room.needsNetwork { ProgressView() }
                             Text(verbatim: room.detail)
@@ -365,12 +378,17 @@ private struct XauGroupConversation: View {
             ToolbarItem(placement: .principal) {
                 VStack {
                     Text(verbatim: room?.title ?? "Grupo").font(.headline).lineLimit(1)
-                    if let room, room.phase == .connected { Text(verbatim: room.detail).font(.caption) }
+                    if let room, room.phase == .connected && !room.connectingMembers {
+                        Text(verbatim: room.detail).font(.caption)
+                    }
                 }
             }
             ToolbarItem(placement: .navigationBarTrailing) {
                 Menu {
-                    Button("Adicionar membros") { if room?.mayInvite == true { inviting = true } else { unavailable = true } }
+                    Button("Adicionar membros") {
+                        if room?.mayInvite == true || room?.mayRetryInvite == true { inviting = true }
+                        else { unavailable = true }
+                    }
                     Button("Informação do grupo") { unavailable = true }
                     Button("Sair do grupo", role: .destructive) { unavailable = true }
                 } label: { Image(systemName: "ellipsis.circle") }
