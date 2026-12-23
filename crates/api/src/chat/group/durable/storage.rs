@@ -25,7 +25,7 @@ struct Combined {
 
 impl Combined {
     fn context(&self, scope: &[u8]) -> Vec<u8> {
-        [b"group/v1/".as_slice(), scope, &self.local.0].concat()
+        [b"group/v2/".as_slice(), scope, &self.local.0].concat()
     }
 }
 

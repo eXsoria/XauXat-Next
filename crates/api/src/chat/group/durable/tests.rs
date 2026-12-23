@@ -160,6 +160,37 @@ fn checkpoint_validates_structure_membership_and_replay_keys() {
 }
 
 #[test]
+fn old_or_inconsistent_role_intents_are_never_restored() {
+    let mut group = Group::joined(LOCAL, Role::Owner, HOST, Role::Owner, Rules::default()).unwrap();
+    let target = MemberId([b'C'; 16]);
+    group
+        .apply(
+            Source::Peer(HOST),
+            Change::Announce {
+                id: target,
+                role: Role::Observer,
+            },
+        )
+        .unwrap();
+    let mut state = State::new(group);
+    state.pending_role = Some(PendingRole {
+        target,
+        previous: Role::Observer,
+        assigned: Role::Admin,
+        body: wire::role_change(target, Role::Admin).unwrap(),
+    });
+    let mut bytes = state.save().unwrap();
+    State::read(&bytes, LOCAL).unwrap();
+    bytes[..4].copy_from_slice(b"XGR1");
+    assert!(matches!(State::read(&bytes, LOCAL), Err(Failure::Invalid)));
+    state.pending_role.as_mut().unwrap().previous = Role::Member;
+    assert!(matches!(
+        State::read(&state.save().unwrap(), LOCAL),
+        Err(Failure::Invalid)
+    ));
+}
+
+#[test]
 fn inviter_references_must_reach_the_same_root_even_after_departure() {
     let roster = joined();
     let mut members = roster.members().clone();

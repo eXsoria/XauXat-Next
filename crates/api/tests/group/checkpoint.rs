@@ -118,9 +118,14 @@ fn three_group_files_recover_policy_role_intent_denials_and_per_author_history()
     assert!(change == event);
     assert_eq!(
         owner.roster().unwrap().member(member(3)).unwrap().role,
-        Role::Admin
+        Role::Moderator
     );
     assert_eq!(owner.role_staged(b"other"), Err(Failure::Stale));
+    owner.role_staged(&change).unwrap();
+    assert_eq!(
+        owner.roster().unwrap().member(member(3)).unwrap().role,
+        Role::Admin
+    );
     let mut a = left.open(2);
     let mut b = right.open(3);
     for participant in [&mut a, &mut b] {
@@ -134,7 +139,6 @@ fn three_group_files_recover_policy_role_intent_denials_and_per_author_history()
             .receive_authenticated(peer(1), &change, &[])
             .unwrap();
     }
-    owner.role_staged(&change).unwrap();
     drop((owner, a, b));
     assert!(own.open(1).pending_role().unwrap().is_none());
     right.open(3).roster().unwrap().post(Source::Local).unwrap();
@@ -190,8 +194,11 @@ fn losing_the_required_role_discards_the_queued_command_even_after_a_new_grant()
     drop(group);
     let mut group = folder.open(2);
     assert!(group.pending_role().unwrap().is_some());
-    // Removing an owner's privileges required Owner, even though the
-    // target now only has the Member role.
+    // The target stays Owner until the pending demotion is committed.
+    assert_eq!(
+        group.roster().unwrap().member(member(3)).unwrap().role,
+        Role::Owner
+    );
     group
         .receive_authenticated(peer(1), &role(1, 2, "admin"), &[])
         .unwrap();
@@ -202,6 +209,140 @@ fn losing_the_required_role_discards_the_queued_command_even_after_a_new_grant()
     let mut group = folder.open(2);
     assert!(group.pending_role().unwrap().is_none());
     assert_eq!(group.role_staged(&change), Err(Failure::Stale));
+    assert_eq!(
+        group.roster().unwrap().member(member(3)).unwrap().role,
+        Role::Owner
+    );
+}
+
+#[test]
+fn cancelled_owner_grant_cannot_delete_the_group() {
+    let dir = Directory::new();
+    let mut group = dir.joined(2, Role::Owner, 3, "observer");
+    let pending = group.set_role(member(3), Role::Owner).unwrap();
+    drop(group);
+    let mut group = dir.open(2);
+    assert!(group.pending_role().unwrap().unwrap() == pending);
+    group
+        .receive_authenticated(peer(1), &role(41, 2, "member"), &[])
+        .unwrap();
+    drop(group);
+    let mut group = dir.open(2);
+    assert!(group.pending_role().unwrap().is_none());
+    assert_eq!(group.role_staged(&pending), Err(Failure::Stale));
+    let delete = event(42, "x.grp.del", json!({}));
+    assert!(matches!(
+        group.receive_authenticated(peer(3), &delete, &[]),
+        Ok(Committed::Refused(Denied::Requires(Role::Owner)))
+    ));
+    assert!(!group.roster().unwrap().deleted());
+    assert_eq!(
+        group.roster().unwrap().member(member(3)).unwrap().role,
+        Role::Observer
+    );
+}
+
+#[test]
+fn cancelled_admin_grant_cannot_remove_the_local_member() {
+    let dir = Directory::new();
+    let mut group = dir.joined(2, Role::Admin, 3, "observer");
+    let pending = group.set_role(member(3), Role::Admin).unwrap();
+    group
+        .receive_authenticated(peer(1), &role(43, 2, "member"), &[])
+        .unwrap();
+    drop(group);
+    let mut group = dir.open(2);
+    assert!(group.pending_role().unwrap().is_none());
+    assert_eq!(group.role_staged(&pending), Err(Failure::Stale));
+    let remove = event(44, "x.grp.mem.del", json!({"memberId": encoded(2)}));
+    assert!(matches!(
+        group.receive_authenticated(peer(3), &remove, &[]),
+        Ok(Committed::Refused(Denied::Requires(Role::Admin)))
+    ));
+    assert_eq!(
+        group.roster().unwrap().member(member(2)).unwrap().status,
+        Status::Connected
+    );
+    assert_eq!(
+        group.roster().unwrap().member(member(3)).unwrap().role,
+        Role::Observer
+    );
+}
+
+#[test]
+fn a_new_assignment_supersedes_the_intent_without_restoring_over_it() {
+    for (wire, expected) in [
+        ("moderator", Role::Moderator),
+        ("admin", Role::Admin),
+        ("observer", Role::Observer),
+    ] {
+        let dir = Directory::new();
+        let mut group = dir.joined(2, Role::Admin, 3, "observer");
+        let pending = group.set_role(member(3), Role::Admin).unwrap();
+        group
+            .receive_authenticated(peer(1), &role(45, 3, wire), &[])
+            .unwrap();
+        assert!(group.pending_role().unwrap().is_none());
+        group
+            .receive_authenticated(peer(1), &role(46, 2, "member"), &[])
+            .unwrap();
+        drop(group);
+        let mut group = dir.open(2);
+        assert_eq!(group.role_staged(&pending), Err(Failure::Stale));
+        assert_eq!(
+            group.roster().unwrap().member(member(3)).unwrap().role,
+            expected
+        );
+    }
+}
+
+#[test]
+fn failed_role_commit_never_confers_authority_or_revives_a_refused_removal() {
+    let dir = Directory::new();
+    let mut group = dir.joined(2, Role::Admin, 3, "observer");
+    let pending = group.set_role(member(3), Role::Admin).unwrap();
+    let remove = |id| event(id, "x.grp.mem.del", json!({"memberId": encoded(2)}));
+    assert!(matches!(
+        group.receive_authenticated(peer(3), &remove(47), &[]),
+        Ok(Committed::Refused(Denied::Requires(Role::Admin)))
+    ));
+    let barrier = dir.0.join("pending");
+    fs::create_dir(&barrier).unwrap();
+    assert_eq!(group.role_staged(&pending), Err(Failure::Unavailable));
+    fs::remove_dir(&barrier).unwrap();
+    drop(group);
+    let mut group = dir.open(2);
+    assert!(group.pending_role().unwrap().unwrap() == pending);
+    assert_eq!(
+        group.roster().unwrap().member(member(3)).unwrap().role,
+        Role::Observer
+    );
+    assert!(matches!(
+        group.receive_authenticated(forwarded(3), &remove(48), &[]),
+        Ok(Committed::Refused(Denied::Requires(Role::Admin)))
+    ));
+    group.role_staged(&pending).unwrap();
+    drop(group);
+    let mut group = dir.open(2);
+    assert!(group.pending_role().unwrap().is_none());
+    assert_eq!(
+        group.roster().unwrap().member(member(3)).unwrap().role,
+        Role::Admin
+    );
+    for (source, id) in [(forwarded(3), 47), (peer(3), 48)] {
+        assert!(matches!(
+            group.receive_authenticated(source, &remove(id), &[]),
+            Ok(Committed::Accepted(Received::Repeated))
+        ));
+    }
+    assert_eq!(
+        group.roster().unwrap().member(member(2)).unwrap().status,
+        Status::Connected
+    );
+    assert!(matches!(
+        group.receive_authenticated(peer(3), &remove(49), &[]),
+        Ok(Committed::Accepted(Received::Removed { .. }))
+    ));
 }
 
 #[test]

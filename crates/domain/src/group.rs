@@ -351,6 +351,31 @@ impl Group {
         Self::require(self.connected(from)?.role, minimum.max(Role::Author))
     }
 
+    /// Validate a local intent without granting the proposed role. The caller
+    /// retains the effective role until the same command can be committed.
+    pub fn check_local_role(&self, id: MemberId, role: Role) -> Result<Role, Denied> {
+        self.check_role(self.author(Source::Local)?, id, role)
+    }
+
+    fn check_role(&self, author: MemberId, id: MemberId, role: Role) -> Result<Role, Denied> {
+        if id == author {
+            return Err(Denied::WrongAuthor);
+        }
+        let previous = self.current(id)?.role;
+        // Build 370 requires admin in the command path, but accepts a
+        // moderator updating lower roles in an incoming event.
+        let floor = if author != self.local && previous <= Role::Member && role <= Role::Member {
+            Role::Moderator
+        } else {
+            Role::Admin
+        };
+        if author == self.local && role == Role::Unknown {
+            return Err(Denied::UnknownRole);
+        }
+        Self::require(self.current(author)?.role, floor.max(previous).max(role))?;
+        Ok(previous)
+    }
+
     /// All permission checks use the pre-change roster. No mutation is made
     /// on failure. Event replay suppression belongs to the group transaction.
     pub fn apply(&mut self, source: Source, change: Change) -> Result<(), Denied> {
@@ -383,24 +408,7 @@ impl Group {
                 );
             }
             Change::SetRole { id, role } => {
-                if id == author {
-                    return Err(Denied::WrongAuthor);
-                }
-                let previous = self.current(id)?.role;
-                // Build 370 requires admin in the command path, but accepts a
-                // moderator updating lower roles in an incoming event.
-                let floor = if !matches!(source, Source::Local)
-                    && previous <= Role::Member
-                    && role <= Role::Member
-                {
-                    Role::Moderator
-                } else {
-                    Role::Admin
-                };
-                if matches!(source, Source::Local) && role == Role::Unknown {
-                    return Err(Denied::UnknownRole);
-                }
-                Self::require(actor, floor.max(previous).max(role))?;
+                self.check_role(author, id, role)?;
                 self.members.get_mut(&id).ok_or(Denied::Inactive)?.role = role;
             }
             Change::Remove(id) => {

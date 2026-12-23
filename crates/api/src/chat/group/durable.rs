@@ -147,21 +147,12 @@ struct PendingRole {
     body: Secret,
     target: MemberId,
     assigned: Role,
-    required: Role,
+    previous: Role,
 }
 
 impl PendingRole {
     fn current(&self, group: &Group) -> bool {
-        let local = group.local_id();
-        self.target != local
-            && group.author(Source::Local).is_ok()
-            && group.member(local).is_some_and(|m| m.role >= self.required)
-            && group.member(self.target).is_some_and(|m| {
-                matches!(
-                    m.status,
-                    super::Status::Announced | super::Status::Connected
-                ) && m.role == self.assigned
-            })
+        group.check_local_role(self.target, self.assigned) == Ok(self.previous)
     }
 }
 
@@ -238,13 +229,12 @@ impl State {
         ) {
             self.terminal.insert(terminal_marker(source, bytes));
         }
-        // A superseded or revoked command must not be sent after recovery,
-        // even if the actor later regains the required role.
-        if self
-            .pending_role
-            .as_ref()
-            .is_some_and(|p| !p.current(&self.session.roster))
-        {
+        // A new assignment supersedes the intent even if it confirms the
+        // previous role. Discarding an intent never writes to the roster.
+        if self.pending_role.as_ref().is_some_and(|p| {
+            matches!(&received, Received::Change(Change::SetRole {id, ..}) if *id == p.target)
+                || !p.current(&self.session.roster)
+        }) {
             self.pending_role = None;
         }
         Ok(Committed::Accepted(received))
@@ -286,8 +276,8 @@ impl Thread {
         self.write(|s, ledger| s.receive(ledger, source, bytes, directory))
     }
 
-    /// One local role change at a time until the per-peer queues have durably
-    /// staged it. This is the original inner event, never an SMP packet.
+    /// Persist one intent and its original inner event. The previous role
+    /// stays effective until role_staged commits the new one.
     pub fn set_role(&mut self, id: MemberId, role: Role) -> Result<Secret> {
         self.write(|s, _| {
             if s.pending_role.is_some() {
@@ -296,15 +286,14 @@ impl Thread {
             let previous = s
                 .session
                 .roster
-                .member(id)
-                .ok_or(Error::Denied(Denied::Inactive))?
-                .role;
-            let bytes = s.session.set_role(id, role)?;
+                .check_local_role(id, role)
+                .map_err(Error::Denied)?;
+            let bytes = wire::role_change(id, role)?;
             s.pending_role = Some(PendingRole {
                 body: bytes.clone(),
                 target: id,
                 assigned: role,
-                required: Role::Admin.max(previous).max(role),
+                previous,
             });
             Ok(bytes)
         })
@@ -316,15 +305,20 @@ impl Thread {
         self.read(|s, _| Ok(s.pending_role.map(|p| p.body)))
     }
 
+    /// Only after every required queue has durably staged this exact body.
+    /// Recheck authority before committing the role and clearing the intent
+    /// in one replacement. No queue may publish an unstaged grant.
     pub fn role_staged(&mut self, original: &[u8]) -> Result<()> {
         self.write(|s, _| {
-            if !s
+            let pending = s
                 .pending_role
                 .as_ref()
-                .is_some_and(|pending| pending.body.as_slice() == original)
-            {
-                return Err(Failure::Stale);
-            }
+                .filter(|p| p.body.as_slice() == original && p.current(&s.session.roster))
+                .ok_or(Failure::Stale)?;
+            s.session.local_change(Change::SetRole {
+                id: pending.target,
+                role: pending.assigned,
+            })?;
             s.pending_role = None;
             Ok(())
         })

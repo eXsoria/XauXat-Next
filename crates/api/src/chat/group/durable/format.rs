@@ -4,7 +4,9 @@ use crate::chat::encode_id;
 use std::collections::BTreeMap;
 use xauxat_domain::group::{Member, Permissions, Rules, Status};
 
-const MAGIC: &[u8] = b"XGR1";
+// Experimental XGR1 already applied pending grants and did not store their
+// previous role. That authority cannot be reconstructed safely.
+const MAGIC: &[u8] = b"XGR2";
 const NO_DIRECT: u8 = 255;
 const ROLE_BYTES: usize = 512;
 
@@ -201,7 +203,7 @@ impl State {
         if let Some(pending) = &self.pending_role {
             put_count(&mut out, pending.body.len(), ROLE_BYTES)?;
             out.extend_from_slice(&pending.body);
-            out.push(role_code(pending.required));
+            out.push(role_code(pending.previous));
         } else {
             out.extend(0u16.to_be_bytes());
         }
@@ -272,12 +274,9 @@ impl State {
                 body: Zeroizing::new(body.to_vec()),
                 target: id,
                 assigned: role,
-                required: read_role(data.byte()?)?,
+                previous: read_role(data.byte()?)?,
             };
-            if role == Role::Unknown
-                || pending.required < Role::Admin.max(role)
-                || !pending.current(roster)
-            {
+            if !pending.current(roster) {
                 return Err(Failure::Invalid);
             }
             state.pending_role = Some(pending);
