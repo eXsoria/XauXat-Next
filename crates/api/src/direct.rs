@@ -66,6 +66,27 @@ fn network(e: xauxat_transport::driver::Failure) -> i64 {
 struct Directory {
     enabled: bool,
     routers: Vec<Entry>,
+    #[serde(default, deserialize_with = "read_owner")]
+    local_owner: Option<[u8; 16]>,
+}
+// Only absence selects the legacy scope. Never silently treat null, an empty
+// string or a malformed binding as permission to use a different identity.
+fn read_owner<'de, D: serde::Deserializer<'de>>(
+    input: D,
+) -> std::result::Result<Option<[u8; 16]>, D::Error> {
+    let value = Zeroizing::new(String::deserialize(input)?);
+    let owner = STANDARD
+        .decode(value.as_bytes())
+        .ok()
+        .and_then(|b| <[u8; 16]>::try_from(b).ok())
+        .filter(|id| *id != [0; 16])
+        .ok_or_else(|| serde::de::Error::custom("invalid local owner"))?;
+    Ok(Some(owner))
+}
+
+struct Configuration {
+    ops: Vec<Operator>,
+    local_owner: Option<[u8; 16]>,
 }
 #[derive(Deserialize)]
 struct Entry {
@@ -83,7 +104,7 @@ impl Operator {
         self.password.as_ref().map(|p| p.as_bytes())
     }
 }
-fn operators(config: &[u8]) -> Result<Vec<Operator>> {
+fn operators(config: &[u8]) -> Result<Configuration> {
     let d: Directory = serde_json::from_slice(config).map_err(|_| INVALID)?;
     if !d.enabled || !(2..=64).contains(&d.routers.len()) {
         return Err(INVALID);
@@ -118,7 +139,10 @@ fn operators(config: &[u8]) -> Result<Vec<Operator>> {
             password: e.password.map(Zeroizing::new),
         });
     }
-    Ok(list)
+    Ok(Configuration {
+        ops: list,
+        local_owner: d.local_owner,
+    })
 }
 
 // Short links can omit a preset's onion and fingerprint. The alias is
@@ -334,6 +358,7 @@ struct Client {
     folder: PathBuf,
     key: Zeroizing<[u8; 32]>,
     scope: [u8; 48],
+    local_owner: Option<[u8; 16]>,
     ops: Vec<Operator>,
     gate: Arc<Mutex<TorGate>>,
     closed: AtomicBool,
@@ -343,6 +368,16 @@ struct Client {
     inbox: Mutex<Subscription>,
 }
 impl Client {
+    // Paired iOS slots have independent random storage scopes. Only the
+    // trusted caller knows which slots belong to a single local profile.
+    fn same_owner(&self, other: &Self) -> bool {
+        match (self.local_owner, other.local_owner) {
+            (Some(a), Some(b)) => a == b,
+            (None, None) => self.scope[..32] == other.scope[..32],
+            _ => false,
+        }
+    }
+
     fn live(&self) -> Result<()> {
         if self.closed.load(Ordering::Acquire) {
             Err(CLOSED)
@@ -969,7 +1004,8 @@ fn legacy_short_alias_requires_the_reviewed_onion_pin_and_port() {
         folder: PathBuf::new(),
         key: Zeroizing::new([1; 32]),
         scope: [2; 48],
-        ops: operators(config.as_bytes()).unwrap(),
+        local_owner: None,
+        ops: operators(config.as_bytes()).unwrap().ops,
         gate: Default::default(),
         io: Mutex::default(),
         send: Mutex::new(()),

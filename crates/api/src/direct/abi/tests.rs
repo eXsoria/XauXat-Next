@@ -14,6 +14,9 @@ impl Folder {
         Self(path)
     }
     fn open(&self, key: u8, config: &[u8]) -> i64 {
+        self.open_as(key, [7; 48], config)
+    }
+    fn open_as(&self, key: u8, scope: [u8; 48], config: &[u8]) -> i64 {
         let p = self.0.to_str().unwrap();
         unsafe {
             xau_v3_new(
@@ -21,7 +24,7 @@ impl Folder {
                 p.len(),
                 [key; 32].as_ptr(),
                 32,
-                [7; 48].as_ptr(),
+                scope.as_ptr(),
                 48,
                 config.as_ptr(),
                 config.len(),
@@ -47,6 +50,54 @@ fn entry(letter: char, pin: u8) -> serde_json::Value {
 fn config() -> Vec<u8> {
     serde_json::to_vec(&json!({"enabled":true,"routers":[entry('a',1),entry('b',2)]})).unwrap()
 }
+#[test]
+fn owner_binding_is_local_strict_and_specific_to_the_active_account() {
+    let f = Folder::new();
+    let config_for = |owner: serde_json::Value| {
+        let mut d: serde_json::Value = serde_json::from_slice(&config()).unwrap();
+        d["local_owner"] = owner;
+        serde_json::to_vec(&d).unwrap()
+    };
+    for bad in [
+        json!(null),
+        json!(true),
+        json!(""),
+        json!("invalid"),
+        json!(STANDARD.encode([1; 15])),
+        json!(STANDARD.encode([2; 17])),
+        json!(STANDARD.encode([0; 16])),
+        json!(URL_SAFE.encode([255; 16])),
+    ] {
+        assert_eq!(f.open(1, &config_for(bad)), INVALID);
+    }
+    let one = config_for(json!(STANDARD.encode([255; 16])));
+    let two = config_for(json!(STANDARD.encode([2; 16])));
+    let h = f.open(1, &one);
+    assert!(h > 0);
+    let original = client(h).unwrap();
+    assert_eq!(f.open(1, &one), FULL);
+    assert_eq!(f.open(1, &two), REJECTED);
+    assert_eq!(f.open(1, &config()), REJECTED);
+    assert_eq!(xau_v3_close(h), 0);
+    let identity = |scope, cfg: &[u8]| {
+        let h = f.open_as(1, scope, cfg);
+        let c = client(h).unwrap();
+        assert_eq!(xau_v3_close(h), 0);
+        c
+    };
+    assert!(original.same_owner(&identity([3; 48], &one)));
+    assert!(!original.same_owner(&identity([7; 48], &two)));
+    let legacy = identity([7; 48], &config());
+    assert!(!legacy.same_owner(&original));
+    assert!(!original.same_owner(&legacy));
+    for (index, same) in [(0, false), (31, false), (32, true)] {
+        let mut scope = [7; 48];
+        scope[index] += 1;
+        assert_eq!(legacy.same_owner(&identity(scope, &config())), same);
+    }
+    assert!(!f.0.join("current").exists());
+}
+
 #[test]
 fn explicit_directory_tor_revocation_and_closed_handles() {
     let f = Folder::new();
