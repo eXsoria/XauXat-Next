@@ -76,6 +76,8 @@ Em 23 de dezembro de 2026, a ação «Bloquear contacto» e a confirmação em X
 
 Em 23 de dezembro de 2026, [XauXatAvatarEditor.swift](XauXatNext/XauXatAvatarEditor.swift) e [XauAvatarPicker.swift](XauXatNext/XauAvatarPicker.swift) adaptam o [editor do XauXat 0.0.1, build 370](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/apps/ios/Shared/Views/Helpers/XauXatAvatarEditor.swift) e os controlos de [UserProfile.swift](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/apps/ios/Shared/Views/UserSettings/UserProfile.swift) à fotografia do perfil desbloqueado. Direitos dos autores do XauXat e do SimpleX Chat, [AGPLv3](LICENSE.reference). Aviso de UserProfile.swift «Created by Evgeny Poberezkin on 31/01/2022. Copyright © 2022 SimpleX Chat. All rights reserved.» O seletor usa SwiftUI, UIKit, PhotosUI, AVFoundation, ImageIO e UniformTypeIdentifiers do iOS. O recorte recebe uma imagem já orientada e limitada, com textos em português, sem importar o motor de origem.
 
+Em 23 de dezembro de 2026, a fotografia opcional na criação de identidades adicionais segue [CreateProfile.swift da 370](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/apps/ios/Shared/Views/Onboarding/CreateProfile.swift), de Evgeny, copyright © 2022 SimpleX Chat. All rights reserved. [AGPLv3](LICENSE.reference). O enquadramento proporcional ao ecrã, as ações VoiceOver e o armazenamento independente na nova identidade são do Next.
+
 O [arquivo de conversas diretas](Archive.md) usa as vistas de gestão de [XauXatHomeView](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/apps/ios/Shared/Views/XauXatHomeView.swift#L3151) e as regras de [ConversationAccess](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/apps/ios/Shared/Views/LocalAuth/ConversationAccess.swift) da 0.0.1 (370) como referência. O Next usa o PIN, o perfil cifrado e as sessões próprios. Mantêm-se os direitos dos autores do XauXat e a licença de origem indicada acima.
 
 A [política de PIN](Privacy.md#tentativas-de-pin-da-aplicação) foi implementada no Next com base no comportamento de [XauXatPINAttemptPolicy](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/apps/ios/Shared/Model/XauXatPINAttemptPolicy.swift) e [LocalAuthView](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/apps/ios/Shared/Views/LocalAuth/LocalAuthView.swift) da mesma revisão. A lógica de tentativas, o contador e os testes são próprios. Sem novas dependências ou incorporação do código de autenticação antigo.
@@ -175,6 +177,9 @@ O [trabalho de integração ecf631b](https://github.com/eXsoria/XauXat-Next/tree
   Mantêm-se os direitos dos autores originais e a [AGPLv3 de origem](LICENSE.reference).
   A coleção inicial usa emoji renderizados pelo iOS e tons sintetizados no dispositivo.
   A distribuição não inclui ficheiros gráficos ou sonoros dessa coleção.
+  Em 23 de dezembro de 2026, o painel de [ComposeView da 370](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/apps/ios/Shared/Views/Chat/ComposeMessage/ComposeView.swift#L1730-L1836)
+  passou a servir também os grupos do Next com envio de anexos autorizado.
+  As conversas diretas respeitam a permissão de voz na escolha de sons.
 
 As reações de grupo de 23 de dezembro de 2026 reutilizam a seleção das conversas privadas e adaptam os totais de [ChatView da 0.0.1](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/apps/ios/Shared/Views/Chat/ChatView.swift). Direitos dos autores do XauXat e do SimpleX Chat, [AGPLv3](LICENSE.reference). No Next a autorização de reagir é independente da de publicar.
 

@@ -725,6 +725,7 @@ struct XauXatConversationView: View {
                                        protectText: { showCodeText(in: bookmark) },
                                        expressions: chat.expressions(for: route), transfers: chat.transfers,
                                        sendExpression: upload,
+                                       allowSounds: live?.preferences?.voice?.forUser != false,
                                        covering: { attaching = $0 }, pickAttachment: pick,
                                        sendVoice: live?.preferences?.voice?.forUser == false ? nil : upload,
                                        protectVoice: { clip in

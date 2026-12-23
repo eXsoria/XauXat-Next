@@ -1034,6 +1034,8 @@ private struct XauGroupConversation: View {
                                 original: editing?.row.normalText, cancelEdit: cancelEdit,
                                 reply: replyContext, cancelReply: cancelReply,
                                 protectText: { [session] in showCodeText(ticket: session) },
+                                expressions: expressionScope, transfers: groups.files.transfers,
+                                sendExpression: sendExpression,
                                 covering: { covered = $0 },
                                 pickAttachment: picker, sendVoice: sendVoice, supportsListenOnce: false,
                                 textOnly: room?.textOnly == true)
@@ -1045,6 +1047,29 @@ private struct XauGroupConversation: View {
     private var allowsFiles: Bool {
         room?.textOnly == false && groups.filesEnabled && !groups.failed && groups.selected == id && groups.owner == profile.slotID &&
         room?.writable == true && editing == nil && replying == nil && !interruptedReply && !submitting
+    }
+
+    private var expressionScope: XauExpressionScope? {
+        guard room?.textOnly == false, room?.writable == true, groups.selected == id,
+              groups.owner == route.owner, let scope = profile.expressions, scope.owner == route.owner
+        else { return nil }
+        return scope
+    }
+
+    private var expressionTarget: XauGroupExpressionTarget? {
+        guard allowsFiles, let session, let scope = expressionScope,
+              groups.acceptsFiles(route, session: session) else { return nil }
+        return .init(owner: route.owner, room: id, session: session, collection: scope.session)
+    }
+
+    private var sendExpression: ((XauPickedAttachment) async throws -> Void)? {
+        guard let target = expressionTarget else { return nil }
+        return { file in
+            guard !Task.isCancelled, scene == .active, fileSheet == nil, codeText == nil,
+                  !inviting, !showingInfo, protection == nil, forwarding == nil, reportSheet == nil,
+                  target.accepts(file.kind, current: expressionTarget) else { throw PairedFailure.closed }
+            try await groups.upload(file, caption: "", to: route, session: target.session, profile: profile)
+        }
     }
 
     private var picker: (([XauPickedAttachment]) -> Void)? {

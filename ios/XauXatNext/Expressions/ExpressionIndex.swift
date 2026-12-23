@@ -5,6 +5,19 @@ enum XauXatExpressionKind: String, Codable, CaseIterable {
     case sticker, sound
 }
 
+/// A library can be shared by conversations of the same identity. A pending
+/// selection, including a sound that is still in preview, cannot.
+struct XauGroupExpressionTarget: Equatable {
+    let owner: UUID
+    let room: String
+    let session: UUID
+    let collection: UUID
+
+    func accepts(_ file: String, current: Self?) -> Bool {
+        self == current && (file == "image" || file == "voice")
+    }
+}
+
 struct XauXatExpression: Identifiable, Codable, Equatable {
     let id: UUID
     let kind: XauXatExpressionKind
