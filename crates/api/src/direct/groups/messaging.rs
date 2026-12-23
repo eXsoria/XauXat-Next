@@ -44,7 +44,7 @@ fn transport(e: NetworkFailure) -> i64 {
     }
 }
 
-fn status(delivery: &Delivery) -> &'static str {
+pub(super) fn status(delivery: &Delivery) -> &'static str {
     match delivery {
         Delivery::Queued => "queued",
         Delivery::InFlight => "sending",
@@ -79,6 +79,8 @@ pub(super) fn snapshot(group: &mut Group, id: &str, tokens: &mut GroupTokens) ->
         };
         let member = info::member_key(id, row.author);
         let key = info::row_key(member, row.id.0);
+        let (can_report, report_to_support) =
+            durable::report_options(&view.roster, &row, view.ready_audience);
         let quote = row.quote.map(|quote| match quote {
             durable::Quote::Visible {
                 author,
@@ -105,6 +107,7 @@ pub(super) fn snapshot(group: &mut Group, id: &str, tokens: &mut GroupTokens) ->
             "can_edit":own && view.can_post && row.attachment.is_none() && !row.forwarded && !view.roster.rules().shared_vault,
             "forwarded":row.forwarded,
             "can_forward":row.can_forward,
+            "can_report":can_report,"report_to_support":report_to_support,
             "can_reply":row.can_reply && view.can_post && !view.roster.rules().shared_vault,
             "can_react":row.can_react && view.ready_audience,
             "reaction_pending":row.reaction_pending,

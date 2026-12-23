@@ -75,6 +75,8 @@ impl Item {
 /// No Debug or Display for message text, IDs, connection links or profiles.
 pub enum Received {
     Repeated,
+    /// Committed only to the moderator inbox. Never a visible group post.
+    Report,
     Post {
         item: Item,
         text: String,
