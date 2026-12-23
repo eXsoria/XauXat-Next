@@ -44,10 +44,16 @@ struct XauSettingsIdentities: View {
         }
         .onAppear { if !protectedOnly { read() } }
         .onChange(of: scene) { phase in
+            // Camera and paste permissions can briefly make the scene inactive.
+            if phase == .inactive, case .create? = sheet { return }
             if phase != .active { clear() }
             else if !protectedOnly { read() }
         }
-        .onDisappear(perform: clear)
+        .onChange(of: profile.slotID) { _ in clear() }
+        .onDisappear {
+            if case .create? = sheet { return }
+            clear()
+        }
         .privacySensitive()
     }
 
@@ -236,6 +242,8 @@ private struct IdentityForm: View {
     @Environment(\.scenePhase) private var scene
     @Environment(\.colorScheme) private var scheme
     @State private var name = ""
+    @State private var photo: ProfilePhoto?
+    @State private var selectingPhoto = false
     @State private var secret = ""
     @State private var confirmation = ""
     @State private var pin = ""
@@ -258,7 +266,8 @@ private struct IdentityForm: View {
     }
 
     private var ready: Bool {
-        active && work == nil && !profile.busy && !profile.pinStatus.blocked && pin.count == 6 && choice != nil
+        active && !selectingPhoto && work == nil && !profile.busy && !profile.pinStatus.blocked &&
+        pin.count == 6 && choice != nil
     }
 
     var body: some View {
@@ -299,19 +308,31 @@ private struct IdentityForm: View {
         .task(id: profile.busy ? nil : profile.pinStatus.blocked) {
             if active && !profile.busy { await profile.watchPIN() }
         }
-        .onChange(of: scene) { if $0 != .active { clear(); dismiss() } }
-        .onDisappear(perform: clear)
+        .onChange(of: scene) { phase in
+            if phase == .inactive, case .create = purpose, work == nil { pin = ""; return }
+            if phase != .active { clear(); dismiss() }
+        }
+        .onDisappear {
+            // A full-screen crop or camera must preserve the draft, never the PIN.
+            if case .create = purpose, work == nil { pin = ""; return }
+            clear()
+        }
     }
 
     @ViewBuilder private var fields: some View {
         switch purpose {
         case .create:
+            XauAvatarPicker(photo: $photo, size: 128) { selectingPhoto = $0 }
             TextField("Nome do perfil", text: $name)
                 .disableAutocorrection(true)
                 .frame(minHeight: 44)
                 .accessibilityIdentifier("account.identities.name")
             Text("A nova identidade começa com as suas próprias conversas, grupos e cofres.")
                 .foregroundStyle(palette.muted)
+            if photo != nil {
+                Text("A fotografia será usada apenas neste perfil e partilhada com os seus novos contactos.")
+                    .font(.footnote).foregroundStyle(palette.muted)
+            }
         case let .activate(row), let .unprotect(row), let .protect(row):
             XauAccountImage(photo: row.photo, size: 72)
             Text(verbatim: row.name).font(.headline)
@@ -341,12 +362,13 @@ private struct IdentityForm: View {
             return
         }
         let credential = pin
+        let selected = photo
         pin = ""
         error = nil
         work = Task {
             defer { work = nil }
             do {
-                try await profile.chooseIdentity(choice, owner: owner, pin: credential,
+                try await profile.chooseIdentity(choice, owner: owner, pin: credential, initialPhoto: selected,
                                                  access: directory.access, disconnect: directory.lock)
                 if active && !Task.isCancelled { dismiss() }
             } catch ConversationLock.Issue.denied(_) {
@@ -362,6 +384,8 @@ private struct IdentityForm: View {
         work?.cancel()
         work = nil
         name = ""
+        photo = nil
+        selectingPhoto = false
         secret = ""
         confirmation = ""
         pin = ""

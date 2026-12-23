@@ -3,6 +3,24 @@ import XCTest
 @testable import XauXatNext
 
 final class ExpressionIndexTests: XCTestCase {
+    func testPendingExpressionRequiresTheSameGroupProfileAndUnlockedCollection() {
+        let owner = UUID(), session = UUID(), collection = UUID()
+        func target(_ id: String = "G", _ profile: UUID? = nil, reopening: Bool = false,
+                    switchedLibrary: Bool = false) -> XauGroupExpressionTarget {
+            .init(owner: profile ?? owner, room: id, session: reopening ? UUID() : session,
+                  collection: switchedLibrary ? UUID() : collection)
+        }
+        let chosen = target()
+        XCTAssertTrue(chosen.accepts("image", current: target()))
+        XCTAssertTrue(chosen.accepts("voice", current: target()))
+        XCTAssertFalse(chosen.accepts("video", current: target()))
+        XCTAssertFalse(chosen.accepts("image", current: target("G2")))
+        XCTAssertFalse(chosen.accepts("voice", current: target("G", UUID())))
+        XCTAssertFalse(chosen.accepts("voice", current: target(reopening: true)))
+        XCTAssertFalse(chosen.accepts("image", current: target(switchedLibrary: true)))
+        XCTAssertFalse(chosen.accepts("voice", current: nil))
+    }
+
     func testPacksSearchAndRecentsStayWithinKindAfterReopening() throws {
         let tone = XauXatExpression(id: UUID(), kind: .sound, title: "Pop", builtin: true, duration: 1,
                                     lastUsed: Date(timeIntervalSince1970: 17))

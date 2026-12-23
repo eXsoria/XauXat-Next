@@ -22,6 +22,7 @@ struct XauConversationComposer: View {
     var expressions: XauExpressionScope?
     var transfers: XauFileTransfers?
     var sendExpression: ((XauPickedAttachment) async throws -> Void)? = nil
+    var allowSounds = true
     var covering: (Bool) -> Void = { _ in }
     var pickAttachment: (([XauPickedAttachment]) -> Void)? = nil
     var sendVoice: ((XauPickedAttachment) async throws -> Void)? = nil
@@ -50,6 +51,7 @@ struct XauConversationComposer: View {
 
     private func showExpressions(_ kind: XauXatExpressionKind) {
         guard let expressions else { unavailable(); return }
+        guard kind != .sound || allowSounds else { return }
         guard scene == .active, !voice.visible, !voiceSettings, selection == nil, chosenSound == nil else { return }
         focus.wrappedValue = false
         expressionKind = kind
@@ -63,10 +65,11 @@ struct XauConversationComposer: View {
 
     @ViewBuilder private var expressionTray: some View {
         if let library = collection {
-            XauXatExpressionsView(library: library, kind: $expressionKind, send: canPick ? sendExpression : nil,
+            XauXatExpressionsView(library: library, kind: $expressionKind, allowSounds: allowSounds,
+                                  send: canPick ? sendExpression : nil,
                                   close: { if collection === library { collection = nil } },
                                   choose: { sound in
-                                      guard collection === library, scene == .active, canPick else { return }
+                                      guard collection === library, scene == .active, canPick, allowSounds else { return }
                                       chosenSound = sound
                                       collection = nil
                                   })
@@ -111,7 +114,7 @@ struct XauConversationComposer: View {
             }
             ZStack(alignment: .trailing) {
                 if let chosenSound {
-                    XauExpressionSoundComposer(sound: chosenSound, send: canPick ? sendExpression : nil,
+                    XauExpressionSoundComposer(sound: chosenSound, send: canPick && allowSounds ? sendExpression : nil,
                                                close: { self.chosenSound = nil })
                         .foregroundColor(champagne)
                 } else {
@@ -160,6 +163,12 @@ struct XauConversationComposer: View {
             Button("OK") {}
         }
         .onChange(of: expressions?.session) { _ in collection = nil; chosenSound = nil }
+        .onChange(of: allowSounds) { allowed in
+            if !allowed {
+                if expressionKind == .sound { collection = nil }
+                chosenSound = nil
+            }
+        }
         .onChange(of: replySession) { _ in
             selection = nil
             attaching = false
@@ -303,7 +312,7 @@ struct XauConversationComposer: View {
                         protectText()
                     }
                     .disabled(protectText == nil || reply != nil || replySession != nil)
-                    Button("Autocolantes e sons") { showExpressions(.sticker) }
+                    Button(allowSounds ? "Autocolantes e sons" : "Autocolantes") { showExpressions(.sticker) }
                     Button("Tirar fotografia") { choose(.camera) }
                     Button("Escolher da fototeca") { choose(.library) }
                     Button("Escolher vídeo") { choose(.video) }
@@ -336,12 +345,14 @@ struct XauConversationComposer: View {
         return HStack(alignment: .bottom, spacing: 0) {
             messageInput
             if !textOnly && original == nil && !writingLive {
-                Button { showExpressions(.sound) } label: {
-                    Image(systemName: "waveform").font(.body).frame(width: 36, height: 44)
-                        .contentShape(Rectangle())
+                if allowSounds {
+                    Button { showExpressions(.sound) } label: {
+                        Image(systemName: "waveform").font(.body).frame(width: 36, height: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .accessibilityLabel("Autocolantes de áudio")
+                    .accessibilityIdentifier("composer.sounds")
                 }
-                .accessibilityLabel("Autocolantes de áudio")
-                .accessibilityIdentifier("composer.sounds")
                 Button { showExpressions(.sticker) } label: {
                     Image(systemName: "face.smiling").font(.body).frame(width: 36, height: 44)
                         .contentShape(Rectangle())

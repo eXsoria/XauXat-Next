@@ -4,6 +4,7 @@
 use super::*;
 use crate::chat::group::member_id;
 use base64::{Engine as _, engine::general_purpose::URL_SAFE};
+use serde_json::value::RawValue;
 
 fn field<'a>(input: &mut &'a [u8]) -> Option<&'a [u8]> {
     let (&size, rest) = input.split_first()?;
@@ -78,6 +79,53 @@ impl<'a> Relayed<'a> {
 }
 
 impl State {
+    // Chat v5+ groups send introductions and pending events as JSON arrays.
+    // Preserve each element's exact bytes, the authenticated peer and the
+    // current role at that position. The whole batch shares a single ACK.
+    pub(super) fn classic_pending(
+        &mut self,
+        ledger: &mut Ledger<Scratch>,
+        peer: MemberId,
+        incoming: &Link,
+        body: &[u8],
+        known: &[KnownRouter<'_>],
+        broker_ms: u64,
+    ) -> Result<()> {
+        if body.len() > crate::compressed::MAX_MESSAGE
+            || !incoming.classic
+            || !self.peers.classic()
+            || self.session.roster.rules().shared_vault
+        {
+            return Err(Failure::RejectedPacket);
+        }
+        let packets: Vec<&RawValue> =
+            serde_json::from_slice(body).map_err(|_| Failure::RejectedPacket)?;
+        if !(2..=255).contains(&packets.len()) {
+            return Err(Failure::RejectedPacket);
+        }
+        let mut intros = 0;
+        let source = Source::Peer(peer);
+        self.session.roster.author(source).map_err(Error::Denied)?;
+        for raw in packets {
+            let bytes = raw.get().as_bytes();
+            if wire::envelope(bytes)?.event == "x.grp.mem.intro" {
+                intros += 1;
+                if intros > MAX_MESH_MEMBERS - 2 {
+                    return Err(Failure::RejectedPacket);
+                }
+            }
+            if !self.introduction(peer, incoming, bytes, known)? {
+                self.receive(ledger, source, bytes, known, Some(broker_ms))?;
+            }
+            // A valid removal or departure is final, even when more
+            // messages were batched behind it by the same sender.
+            if self.session.roster.author(source).is_err() {
+                break;
+            }
+        }
+        Ok(())
+    }
+
     // The caller commits the original packet, sequence and all rows in
     // one transaction. Invalid framing or storage failure withholds the ACK.
     pub(super) fn classic_history(

@@ -2152,8 +2152,8 @@ final class PairedConversation: NSObject, ObservableObject {
         liveWriting = latest
     }
 
-    func enqueue(reply session: UUID? = nil) {
-        submit(reply: session, timed: nil)
+    func enqueue(reply session: UUID? = nil, preview: XauWebPreview? = nil) {
+        submit(reply: session, timed: nil, preview: preview)
     }
 
     func enqueueTimed(_ selection: ConversationTimed.Selection, seconds: Int) {
@@ -2163,7 +2163,7 @@ final class PairedConversation: NSObject, ObservableObject {
         submit(reply: nil, timed: (selection, seconds))
     }
 
-    private func submit(reply session: UUID?, timed: (ConversationTimed.Selection, Int)?) {
+    private func submit(reply session: UUID?, timed: (ConversationTimed.Selection, Int)?, preview: XauWebPreview? = nil) {
         guard messageEdit == nil, replySession == session, canSend, foreground else { return }
         guard input.submit() != nil else {
             notice = "Verifica o tamanho da mensagem."
@@ -2189,7 +2189,7 @@ final class PairedConversation: NSObject, ObservableObject {
                 input.complete(rejecting: submitted)
                 return
             }
-            let saved = await mutate(command)
+            let saved = await mutate(command, preview: preview)
             // A lock or uncertain write rotates the token and clears all text.
             guard token == generation else { return }
             if saved, let session { context.cancel(session) }
@@ -2201,7 +2201,8 @@ final class PairedConversation: NSObject, ObservableObject {
 
     @discardableResult
     private func mutate(_ command: [String: String], livePermit: ConversationLive.Permit? = nil,
-                        codePermit: ProfilePermit? = nil, address: AddressApproval? = nil) async -> Bool {
+                        codePermit: ProfilePermit? = nil, address: AddressApproval? = nil,
+                        preview: XauWebPreview? = nil) async -> Bool {
         guard let engine = engine, stage == .ready, !busy, foreground else { return false }
         busy = true
         defer { if self.engine === engine { busy = false } }
@@ -2217,7 +2218,7 @@ final class PairedConversation: NSObject, ObservableObject {
                 try livePermit?.begin()
                 try codePermit?.check()
                 if let address { return try engine.acceptAddress(command, approval: address) }
-                let result = try engine.perform(command)
+                let result = try engine.perform(command, preview: preview)
                 if support { SupportReceipt(engine.identity).remember() }
                 return result
             }

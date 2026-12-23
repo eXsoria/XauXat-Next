@@ -76,6 +76,7 @@ final class XauVoiceCall: ObservableObject, Identifiable {
     @Published private(set) var stage: Stage
     @Published private(set) var muted = false
     @Published private(set) var speaker = false
+    @Published private(set) var voice = XauCallVoice.original
     @Published private(set) var connectedAt: Date?
     private(set) var remoteID: String?
     private weak var center: XauVoiceCalls?
@@ -114,6 +115,10 @@ final class XauVoiceCall: ObservableObject, Identifiable {
     func confirm() {
         guard task == nil, !stopped, view != nil,
               stage == .confirming || stage == .incoming || stage == .missingRelays else { return }
+        guard voice.allowed(plus: XauPlusAccess.current.isAuthorized(for: .realTimeVoiceMasking)) else {
+            report("A máscara selecionada não está disponível. Escolhe outra antes de ligar.")
+            return
+        }
         stage = .preparing
         task = Task { @MainActor [weak self] in
             guard let self else { return }
@@ -121,6 +126,10 @@ final class XauVoiceCall: ObservableObject, Identifiable {
             do { try await self.start() }
             catch {
                 guard !Task.isCancelled, !self.stopped else { return }
+                if self.audio?.inputFailed == true {
+                    self.report("A chamada terminou porque não foi possível iniciar o áudio escolhido. Verifica a saída e a máscara de voz.")
+                    return
+                }
                 switch error as? XauCallError {
                 case .permission:
                     self.report("Permite o acesso ao microfone nas Definições do iPhone.")
@@ -138,6 +147,7 @@ final class XauVoiceCall: ObservableObject, Identifiable {
         try ensureCurrent()
         guard !relay.isEmpty else { stage = .missingRelays; return }
         let audio = XauCallAudio(relays: relay)
+        audio.setVoice(voice)
         self.audio = audio
         audio.onICE = { [weak self] value in
             guard let self, !self.stopped else { return }
@@ -234,6 +244,22 @@ final class XauVoiceCall: ObservableObject, Identifiable {
         case .ended, .failed: throw XauCallError.ended
         case .idle, .negotiating: break
         }
+    }
+
+    func chooseVoice(_ choice: XauCallVoice) {
+        guard !closing, !stopped, view != nil, voice != choice,
+              choice.allowed(plus: XauPlusAccess.current.isAuthorized(for: .realTimeVoiceMasking)),
+              stage == .confirming || stage == .incoming || stage == .connected || stage == .missingRelays
+        else { return }
+        audio?.setVoice(choice)
+        voice = choice
+    }
+
+    func confirmMasked() {
+        guard stage == .incoming || stage == .confirming else { return }
+        chooseVoice(.init(effect: .stealth, ambience: voice.ambience))
+        guard voice.effect == .stealth else { return }
+        confirm()
     }
 
     func toggleMute() {

@@ -34,6 +34,7 @@ final class XauHistory: NSObject {
         var disconnected = false
         var timed: ConversationTimed?
         var attachment: ConversationAttachment?
+        var webPreview: XauWebPreview?
     }
 
     enum Failure: Error, Equatable {

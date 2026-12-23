@@ -370,6 +370,7 @@ struct XauCreateGroup: View {
     let finish: () -> Void
     @Environment(\.colorScheme) private var scheme
     @State private var name = ""
+    @State private var classic = false
     @State private var room: String?
     @State private var unavailable = false
     @State private var issue: String?
@@ -407,6 +408,17 @@ struct XauCreateGroup: View {
                             if let issue { Text(verbatim: issue).foregroundStyle(.red) }
                         }
                     }
+                    Section {
+                        Toggle("Compatível com a 0.0.1", isOn: $classic)
+                            .accessibilityIdentifier("group.create.classic")
+                            .disabled(groups.busy)
+                    } footer: {
+                        if classic {
+                            Text("Este grupo usa cifragem clássica, sem proteção pós-quântica. Os convites são individuais e o envio está limitado a texto. As conversas privadas mantêm a sua proteção.")
+                        } else {
+                            Text("Por defeito, só os contactos da 2.0 podem entrar neste grupo. A escolha é definitiva.")
+                        }
+                    }
                 }
                 .navigationTitle("Criar grupo")
                 .navigationBarTitleDisplayMode(.inline)
@@ -423,10 +435,12 @@ struct XauCreateGroup: View {
                                             && groups.owner == profile.slotID && !groups.busy && !groups.opening) {
                         guard let owner = profile.slotID, let ownerName else { return }
                         let title = name
+                        let compatible = classic
                         issue = nil
                         Task {
-                            guard owner == profile.slotID, ownerName == profile.name.flatMap(GroupResponse.cleanName) else { return }
-                            do { room = try await groups.create(title, ownerName: ownerName, as: owner) }
+                            guard owner == profile.slotID, compatible == classic, title == name,
+                                  ownerName == profile.name.flatMap(GroupResponse.cleanName) else { return }
+                            do { room = try await groups.create(title, ownerName: ownerName, as: owner, classic: compatible) }
                             catch { if owner == profile.slotID { issue = groupFailure(error) } }
                         }
                     }
@@ -501,6 +515,7 @@ struct XauInviteGroupMember: View {
 
     var body: some View {
         let owner = profile.slotID
+        let classic = groups.room(id)?.textOnly == true
         let currentOffer = groups.pendingMember(in: id)
         let member = originalOffer ?? currentOffer
         let expiredOrReplaced = originalOffer != nil && originalOffer != currentOffer
@@ -513,7 +528,7 @@ struct XauInviteGroupMember: View {
         XauXatSettingsList {
             Section {
                 Button { unavailable = true } label: { Label("Criar ligação de grupo", systemImage: "link.badge.plus") }
-                if let owner, let room = groups.room(id), room.hasBatch || room.mayInvite {
+                if !classic, let owner, let room = groups.room(id), room.hasBatch || room.mayInvite {
                     NavigationLink {
                         XauGroupInviteBatch(groups: groups, directory: directory, account: owner, id: id,
                                             role: role, lifetime: lifetime, custom: custom)
@@ -523,13 +538,17 @@ struct XauInviteGroupMember: View {
                     }
                     .accessibilityIdentifier("group.invite.batch")
                 }
+            } footer: {
+                if classic {
+                    Text("Grupo compatível com a 0.0.1. Envia um convite de cada vez, sem prazo, com cifragem clássica.")
+                }
             }
             Section {
                 if let pending {
                     HStack { Text("Papel"); Spacer(); Text(verbatim: pending.title).foregroundStyle(.secondary) }
                 } else {
                     Picker("Papel", selection: $role) {
-                        ForEach(GroupResponse.InviteRole.allCases) { role in
+                        ForEach(GroupResponse.InviteRole.allCases.filter { !classic || $0 == .member || $0 == .observer }) { role in
                             Text(verbatim: role.title).tag(role)
                         }
                     }.disabled(groups.busy)
@@ -539,13 +558,13 @@ struct XauInviteGroupMember: View {
                 else if role == .observer { Text("Um observador pode ler as mensagens do grupo, mas não pode escrever.") }
                 else if role == .owner { Text("A pessoa será também proprietária do grupo.") }
             }
-            expiry(member)
+            if !classic { expiry(member) }
             Section {
                 if let owner {
                     ForEach(contacts, id: \.subscriptionID) { chat in
                         if let endpoint = chat.groupContact(for: owner), let snapshot = chat.snapshot {
                             Button {
-                                let deadline = member == nil ? lifetime.deadline(custom: custom) : member?.inviteExpiresAt
+                                let deadline = classic ? nil : (member == nil ? lifetime.deadline(custom: custom) : member?.inviteExpiresAt)
                                 guard GroupInvitation.valid(deadline) else {
                                     issue = "Escolhe uma data futura para o convite."
                                     return
@@ -597,7 +616,11 @@ struct XauInviteGroupMember: View {
             Button("Cancelar", role: .cancel) {}
         } message: { item in
             if let chat = contact(for: item), let name = chat.snapshot?.contactName {
-                Text("Convidar \(name) (#\(chat.localNumber)) para \(item.invitation.title) com o papel de \(item.invitation.role.title.lowercased())? \(GroupInvitation.detail(item.invitation.expiresAt)).")
+                if item.invitation.classic {
+                    Text("Convidar \(name) (#\(chat.localNumber)) para \(item.invitation.title) como \(item.invitation.role.title.lowercased())? Este grupo usa a cifragem clássica da 0.0.1, sem proteção pós-quântica.")
+                } else {
+                    Text("Convidar \(name) (#\(chat.localNumber)) para \(item.invitation.title) com o papel de \(item.invitation.role.title.lowercased())? \(GroupInvitation.detail(item.invitation.expiresAt)).")
+                }
             }
         }
         .onChange(of: scene) { if $0 != .active { confirmation = nil } }
@@ -780,7 +803,7 @@ private struct XauGroupConversation: View {
             }
             ToolbarItem(placement: .navigationBarTrailing) {
                 Menu {
-                    if room?.departing == false && room?.textOnly == false {
+                    if room?.departing == false && (room?.textOnly == false || room?.mayInvite == true || canRetry) {
                         Button(room?.hasBatch == true ? "Convites em espera" : canRetry ? "Retomar convite" : "Adicionar membros") {
                             if room?.mayInvite == true || room?.hasBatch == true || canRetry { inviting = true }
                             else { unavailable = true }
@@ -1011,6 +1034,8 @@ private struct XauGroupConversation: View {
                                 original: editing?.row.normalText, cancelEdit: cancelEdit,
                                 reply: replyContext, cancelReply: cancelReply,
                                 protectText: { [session] in showCodeText(ticket: session) },
+                                expressions: expressionScope, transfers: groups.files.transfers,
+                                sendExpression: sendExpression,
                                 covering: { covered = $0 },
                                 pickAttachment: picker, sendVoice: sendVoice, supportsListenOnce: false,
                                 textOnly: room?.textOnly == true)
@@ -1022,6 +1047,29 @@ private struct XauGroupConversation: View {
     private var allowsFiles: Bool {
         room?.textOnly == false && groups.filesEnabled && !groups.failed && groups.selected == id && groups.owner == profile.slotID &&
         room?.writable == true && editing == nil && replying == nil && !interruptedReply && !submitting
+    }
+
+    private var expressionScope: XauExpressionScope? {
+        guard room?.textOnly == false, room?.writable == true, groups.selected == id,
+              groups.owner == route.owner, let scope = profile.expressions, scope.owner == route.owner
+        else { return nil }
+        return scope
+    }
+
+    private var expressionTarget: XauGroupExpressionTarget? {
+        guard allowsFiles, let session, let scope = expressionScope,
+              groups.acceptsFiles(route, session: session) else { return nil }
+        return .init(owner: route.owner, room: id, session: session, collection: scope.session)
+    }
+
+    private var sendExpression: ((XauPickedAttachment) async throws -> Void)? {
+        guard let target = expressionTarget else { return nil }
+        return { file in
+            guard !Task.isCancelled, scene == .active, fileSheet == nil, codeText == nil,
+                  !inviting, !showingInfo, protection == nil, forwarding == nil, reportSheet == nil,
+                  target.accepts(file.kind, current: expressionTarget) else { throw PairedFailure.closed }
+            try await groups.upload(file, caption: "", to: route, session: target.session, profile: profile)
+        }
     }
 
     private var picker: (([XauPickedAttachment]) -> Void)? {

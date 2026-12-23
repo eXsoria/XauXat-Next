@@ -563,6 +563,7 @@ extension XauProfile {
     /// Revoke all pending grants and close its engines before publishing the
     /// new slot, including when a hidden identity becomes visible again.
     func chooseIdentity(_ choice: XauIdentityChoice, owner: UUID, pin: String = "",
+                        initialPhoto: ProfilePhoto? = nil,
                         access: PairedAccess?, disconnect: @MainActor () -> Void) async throws {
         guard !busy, foreground(), !Task.isCancelled, slotID == owner, name != nil,
               let session = settingsSession, session.user.slotID == owner else {
@@ -576,7 +577,7 @@ extension XauProfile {
         }
         busy = true
         defer { busy = false }
-        let next = try await store.choose(choice, from: verified, permit: credentialPermit)
+        let next = try await store.choose(choice, from: verified, permit: credentialPermit, initialPhoto: initialPhoto)
         let file = ProfilePhotoFile(account: next.user.slotID, key: next.key, salt: next.salt)
         let loaded = try? await store.readPhoto(file, name: next.user.name)
         guard current == generation, owner == slotID else { throw CancellationError() }
@@ -1462,7 +1463,8 @@ private actor ProfileStore {
         }
     }
 
-    func choose(_ choice: XauIdentityChoice, from authenticated: Session, permit: ProfilePermit) throws -> Session {
+    func choose(_ choice: XauIdentityChoice, from authenticated: Session, permit: ProfilePermit,
+                initialPhoto: ProfilePhoto? = nil) throws -> Session {
         try permit.check()
         try Task.checkCancellation()
         let current = try latest(authenticated)
@@ -1475,13 +1477,16 @@ private actor ProfileStore {
         }
         var grant = current.grant
         var persist = true
+        var created: UUID?
         switch choice {
         case let .create(name):
             guard PairedConversation.validName(name) else { throw XauIdentityIssue.unavailable }
             guard try !previews(current, password: nil, permit: permit).contains(where: {
                 $0.name.localizedCaseInsensitiveCompare(name) == .orderedSame
             }) else { throw XauIdentityIssue.duplicateName }
-            try profiles.add(UserProfile(slotID: UUID(), name: name, approval: nil))
+            let id = UUID()
+            try profiles.add(UserProfile(slotID: id, name: name, approval: nil))
+            created = id
             grant = nil
         case let .select(id):
             try profiles.select(id)
@@ -1499,6 +1504,7 @@ private actor ProfileStore {
         }
         guard profiles.valid else { throw XauIdentityIssue.unavailable }
         let entry = try profiles.item(grant)
+        guard initialPhoto == nil || created == entry.id else { throw XauIdentityIssue.unavailable }
         let next = Session(user: entry.user, key: entry.key, salt: entry.dataSalt, biometric: current.biometric,
                            changedLogin: current.login, scope: current.scope, paired: current.paired,
                            paused: current.paused, duressEnabled: current.duressEnabled, identities: profiles, grant: grant)
@@ -1508,9 +1514,29 @@ private actor ProfileStore {
                                     paired: current.paired, paused: current.paused, grant: grant)
             guard verified.user.slotID == entry.id, verified.key == next.key,
                   verified.salt == next.salt else { throw XauIdentityIssue.unavailable }
-            try permit.check()
-            try Task.checkCancellation()
-            try save(updated, for: current.scope)
+            // Only stage the new slot. No recipient or photo state is copied
+            // from the identity that authorised the creation.
+            var staged: URL?
+            if let initialPhoto {
+                let file = ProfilePhotoFile(account: entry.id, key: entry.key, salt: entry.dataSalt)
+                let url = try file.location()
+                guard !FileManager.default.fileExists(atPath: url.path) else { throw XauIdentityIssue.unavailable }
+                let name = next.user.name
+                let edit = ProfileEdit(session: UUID(), account: entry.id, previousName: name,
+                                       current: ProfilePublication(account: entry.id, name: name, photo: nil),
+                                       name: name, photo: initialPhoto, recipients: [],
+                                       removeUnreadable: false, confirmPhotoAgain: false)
+                _ = try file.save(edit, permit: permit)
+                staged = url
+            }
+            do {
+                try permit.check()
+                try Task.checkCancellation()
+                try save(updated, for: current.scope)
+            } catch {
+                if let staged { try? FileManager.default.removeItem(at: staged) }
+                throw error
+            }
         }
         return next
     }

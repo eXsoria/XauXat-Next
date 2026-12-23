@@ -16,7 +16,8 @@ struct XauAccountImage: View {
         Group {
             if let photo {
                 Image(decorative: photo.thumbnail, scale: 1)
-                    .renderingMode(.original).resizable().scaledToFill().clipShape(Circle())
+                    .renderingMode(.original).resizable().scaledToFill()
+                    .modifier(XauProfileImageFrame(size: size, fallback: 50))
             } else {
                 Image(systemName: "person.crop.circle.fill")
                     .resizable().scaledToFit().foregroundStyle(XauXatPalette(scheme).raised)
@@ -31,6 +32,8 @@ struct XauAccountImage: View {
 @MainActor
 struct XauAvatarPicker: View {
     @Binding var photo: ProfilePhoto?
+    var size: CGFloat = 160
+    var processing: (Bool) -> Void = { _ in }
     @Environment(\.colorScheme) private var scheme
     @Environment(\.scenePhase) private var scene
     @State private var menu = false
@@ -49,11 +52,15 @@ struct XauAvatarPicker: View {
         let image: UIImage
     }
     private var palette: XauXatPalette { XauXatPalette(scheme) }
+    private var selecting: Bool {
+        camera != nil || library != nil || selectedProvider != nil || pendingImage != nil ||
+        progress != nil || editor != nil
+    }
 
     var body: some View {
         ZStack {
             Button { menu = true } label: {
-                XauAccountImage(photo: photo, size: 160)
+                XauAccountImage(photo: photo, size: size)
                     .overlay(alignment: photo == nil ? .center : .bottomTrailing) {
                         Image(systemName: "camera")
                             .resizable().scaledToFit().frame(width: photo == nil ? 48 : 17)
@@ -69,7 +76,7 @@ struct XauAvatarPicker: View {
                 }
                 .accessibilityLabel("Remover fotografia")
                 .accessibilityIdentifier("account.removePhoto")
-                .frame(width: 160, height: 160, alignment: .topTrailing)
+                .frame(width: size, height: size, alignment: .topTrailing)
                 .offset(x: 12, y: -12)
                 .disabled(progress != nil)
             }
@@ -78,6 +85,7 @@ struct XauAvatarPicker: View {
             }
         }
         .buttonStyle(.plain)
+        .onChange(of: selecting, perform: processing)
         .confirmationDialog("Imagem de perfil", isPresented: $menu, titleVisibility: .visible) {
             Button("Tirar fotografia") { takePhoto() }
             Button("Escolher da fototeca") { library = Ticket() }

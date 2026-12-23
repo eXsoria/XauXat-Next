@@ -22,6 +22,9 @@ struct XauXatVaultView: View {
     @State private var headers: [PersonalVault.Header]?
     @State private var owner: UUID?
     @State private var failed = false
+    @State private var selected: Set<UUID>?
+    @State private var pending: PersonalVault.Selection?
+    @State private var batch: XauVaultSelection?
     private var palette: XauXatPalette { XauXatPalette(colorScheme) }
 
     var body: some View {
@@ -29,7 +32,25 @@ struct XauXatVaultView: View {
             LazyVStack(spacing: 4) {
                 if phase == .active, let headers, owner == profile.slotID {
                     if headers.isEmpty { row(nil, primary: true) }
-                    ForEach(headers) { header in row(header, primary: headers.first?.id == header.id) }
+                    if let selected { selectionBar(headers, selected: selected) }
+                    ForEach(headers) { header in
+                        let primary = headers.first?.id == header.id
+                        if let selected {
+                            let checked = selected.contains(header.id)
+                            HStack {
+                                Image(systemName: checked ? "checkmark.circle.fill" : "circle")
+                                row(header, primary: primary).allowsHitTesting(false)
+                            }
+                            .contentShape(Rectangle())
+                            .onTapGesture {
+                                if checked { self.selected?.remove(header.id) }
+                                else { self.selected?.insert(header.id) }
+                            }
+                            .accessibilityElement(children: .ignore)
+                            .accessibilityLabel(Text(verbatim: header.title))
+                            .accessibilityAddTraits(checked ? [.isButton, .isSelected] : [.isButton])
+                        } else { row(header, primary: primary) }
+                    }
                 } else if failed {
                     Text("Cofre indisponível").foregroundStyle(palette.muted)
                     Button("Tentar novamente") { Task { await reload() } }
@@ -49,7 +70,7 @@ struct XauXatVaultView: View {
                         .padding(.vertical, 16)
                 }
                 .accessibilityIdentifier("xauxat.vault.add")
-                .disabled(headers == nil)
+                .disabled(headers == nil || selected != nil)
 
                 Divider().padding(.vertical, 10)
                 Text("Cofres partilhados")
@@ -60,6 +81,7 @@ struct XauXatVaultView: View {
                     XauSharedVaultList(owner: account, profile: profile, directory: directory,
                                        groups: directory.groups, vaults: directory.groups.vaults, palette: palette)
                         .id(account)
+                        .disabled(selected != nil)
                 }
             }
             .buttonStyle(.plain)
@@ -71,17 +93,36 @@ struct XauXatVaultView: View {
             if value == .active { Task { await reload() } } else { lock() }
         }
         .onChange(of: profile.slotID) { _ in
-            request?.scope.view.revoke()
-            request = nil
+            lock()
         }
         .onDisappear { lock() }
         .sheet(item: $request, onDismiss: { Task { await reload() } }) { item in
             PersonalVaultView(request: item, profile: profile)
         }
+        .sheet(item: $batch, onDismiss: { Task { await reload() } }) { target in
+            XauVaultSelectionSheet(batch: target, profile: profile, current: { count in
+                phase == .active && batch?.id == target.id && owner == profile.slotID &&
+                    target.selection.current(owner: profile.slotID, headers: headers, selected: selected, completed: count)
+            }, completed: { id in
+                guard batch?.id == target.id else { return }
+                selected?.remove(id)
+                if selected?.isEmpty == true { selected = nil }
+            })
+        }
+        .alert(item: $pending) { selection in
+            Alert(title: Text("Limpar os cofres selecionados?"),
+                  message: Text(verbatim: selection.warning),
+                  primaryButton: .destructive(Text("Apagar conteúdo")) { confirm(selection) },
+                  secondaryButton: .cancel(Text("Cancelar")))
+        }
         .xauUnavailable($unavailable)
     }
 
     private func lock() {
+        batch?.scope.view.revoke()
+        batch = nil
+        pending = nil
+        selected = nil
         request?.scope.view.revoke()
         request = nil
         owner = nil
@@ -95,6 +136,7 @@ struct XauXatVaultView: View {
             let values = try await VaultStore.shared.headers(scope)
             try scope.check()
             guard phase == .active, id == profile.slotID else { return }
+            if owner != id || headers != values { selected = nil }
             headers = values
             owner = id
             failed = false
@@ -105,9 +147,36 @@ struct XauXatVaultView: View {
 
     @MainActor private func start(_ header: PersonalVault.Header?, _ action: VaultRequest.Action) {
         guard phase == .active, let owner, owner == profile.slotID,
+              selected == nil, batch == nil,
               let headers, let permit = try? profile.vaultPermit(for: owner) else { return }
         request = VaultRequest(scope: .init(owner: owner, account: permit), previous: headers,
                                header: header, action: action)
+    }
+
+    private func selectionBar(_ values: [PersonalVault.Header], selected: Set<UUID>) -> some View {
+        HStack {
+            Button("Cancelar") { self.selected = nil }
+            Spacer()
+            Button("Selecionar tudo") { self.selected = Set(values.map(\.id)) }
+            Spacer()
+            Button(role: .destructive) {
+                guard phase == .active, let owner, owner == profile.slotID else { return }
+                pending = PersonalVault.Selection(owner: owner, headers: values, selected: selected)
+            } label: {
+                Label("Apagar (\(selected.count))", systemImage: "trash")
+            }
+            .disabled(selected.isEmpty)
+            .accessibilityIdentifier("vault.selection.clear")
+        }
+        .font(.subheadline)
+        .frame(minHeight: 44)
+    }
+
+    @MainActor private func confirm(_ selection: PersonalVault.Selection) {
+        guard phase == .active, owner == profile.slotID, batch == nil, request == nil,
+              selection.current(owner: owner, headers: headers, selected: selected, completed: 0),
+              let permit = try? profile.vaultPermit(for: selection.owner) else { return }
+        batch = XauVaultSelection(selection: selection, account: permit)
     }
 
     private func row(_ header: PersonalVault.Header?, primary: Bool) -> some View {
@@ -138,30 +207,39 @@ struct XauXatVaultView: View {
             }
             .accessibilityIdentifier(primary ? "xauxat.vault.primary" : "xauxat.vault.additional")
             .contextMenu {
-                Button { unavailable = true } label: {
-                    Label("Selecionar mais", systemImage: "checkmark.circle")
+                if let header {
+                    Button { selected = [header.id] } label: {
+                        Label("Selecionar mais", systemImage: "checkmark.circle")
+                    }
+                    .accessibilityIdentifier("vault.selection.start")
                 }
             }
-            Menu {
-                Button { start(header, .edit) } label: {
-                    Label("Editar cofre", systemImage: "pencil")
-                }
-                if header?.method == .separate {
-                    Button { start(header, .protection(.renewPIN)) } label: {
-                        Label("Alterar PIN do cofre", systemImage: "key")
-                    }
-                }
-                if header != nil {
-                    Button(role: .destructive) { start(header, .clear) } label: {
-                        Label("Limpar cofre", systemImage: "trash")
-                    }
-                    .accessibilityIdentifier("vault.clear")
-                }
-            } label: {
-                Image(systemName: "ellipsis").frame(width: 44, height: 44)
+            if selected == nil {
+                options(header, primary: primary)
             }
-            .accessibilityLabel("Opções do cofre")
-            .accessibilityIdentifier(primary ? "xauxat.vault.options" : "xauxat.vault.additional.options")
         }
+    }
+
+    private func options(_ header: PersonalVault.Header?, primary: Bool) -> some View {
+        Menu {
+            Button { start(header, .edit) } label: {
+                Label("Editar cofre", systemImage: "pencil")
+            }
+            if header?.method == .separate {
+                Button { start(header, .protection(.renewPIN)) } label: {
+                    Label("Alterar PIN do cofre", systemImage: "key")
+                }
+            }
+            if header != nil {
+                Button(role: .destructive) { start(header, .clear) } label: {
+                    Label("Limpar cofre", systemImage: "trash")
+                }
+                .accessibilityIdentifier("vault.clear")
+            }
+        } label: {
+            Image(systemName: "ellipsis").frame(width: 44, height: 44)
+        }
+        .accessibilityLabel("Opções do cofre")
+        .accessibilityIdentifier(primary ? "xauxat.vault.options" : "xauxat.vault.additional.options")
     }
 }

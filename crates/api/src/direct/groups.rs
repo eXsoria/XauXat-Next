@@ -78,6 +78,8 @@ enum Request {
         id: String,
         name: String,
         owner_name: Option<String>,
+        #[serde(default)]
+        classic: bool,
     },
     #[serde(rename = "group_invite", alias = "vault_invite")]
     Invite(invites::One),
@@ -392,7 +394,8 @@ impl Client {
                 id,
                 name,
                 owner_name,
-            } => index.create(identifier(&id)?, &name, owner_name.as_deref())?,
+                classic,
+            } => index.create(identifier(&id)?, &name, owner_name.as_deref(), classic)?,
             Request::Invite(request) => self.group_invite(&index, request, queue)?,
             Request::InviteBatch {
                 id,

@@ -20,7 +20,9 @@ final class XauCallAudio: NSObject, ObservableObject {
     private static let factory: RTCPeerConnectionFactory? = {
         RTCSetMinDebugLogLevel(.none)
         guard RTCInitializeSSL() else { return nil }
-        return RTCPeerConnectionFactory()
+        return RTCPeerConnectionFactory(encoderFactory: RTCDefaultVideoEncoderFactory(),
+                                        decoderFactory: RTCDefaultVideoDecoderFactory(),
+                                        audioDevice: XauCallDevice.shared)
     }()
 
     private var relays: [XauCallRelay]
@@ -39,6 +41,8 @@ final class XauCallAudio: NSObject, ObservableObject {
     private var connected = false
     private var relayed = false
     private var pairCheck: UUID?
+    private var voice = XauCallVoice.original
+    private(set) var inputFailed = false
     private var peer: RTCPeerConnection? { route?.peer }
 
     override convenience init() { self.init(relays: XauCallRelay.bundled) }
@@ -145,8 +149,25 @@ final class XauCallAudio: NSObject, ObservableObject {
 
     func setMuted(_ value: Bool) {
         guard Self.owner === self else { return }
-        route?.track.isEnabled = !value && state == .connected
         muted = value
+        if state == .connected { applyVoice() }
+    }
+
+    func setVoice(_ choice: XauCallVoice) {
+        guard state != .ended && state != .failed else { return }
+        voice = choice
+        if state == .connected { applyVoice() }
+    }
+
+    private func applyVoice() {
+        guard Self.owner === self, let route, connected, relayed, remoteReady, sent else { return }
+        route.track.isEnabled = false
+        XauCallDevice.shared.activate(voice, muted: muted) { [weak self] in
+            guard let self, Self.owner === self else { return }
+            self.inputFailed = true
+            self.finish(.failed)
+        }
+        route.track.isEnabled = !muted
     }
 
     func setSpeaker(_ value: Bool) throws {
@@ -268,7 +289,7 @@ final class XauCallAudio: NSObject, ObservableObject {
         do {
             try checkActive()
             try route.activate(speaker: speaker)
-            route.track.isEnabled = !muted
+            applyVoice()
             timeout?.cancel()
             state = .connected
         } catch { finish(.failed) }
@@ -316,6 +337,7 @@ final class XauCallAudio: NSObject, ObservableObject {
         timeout = nil
         observations.removeAll()
         pairCheck = nil
+        if Self.owner === self { XauCallDevice.shared.suspend() }
         route?.close()
         route = nil
         onICE = nil
@@ -367,6 +389,7 @@ extension XauCallAudio: RTCPeerConnectionDelegate {
                 self.pairCheck = nil
                 if newState == .disconnected || self.state == .connected { self.relayed = false }
                 if self.state == .connected {
+                    XauCallDevice.shared.suspend()
                     self.route?.suspend()
                     self.state = .reconnecting
                     self.setTimeout()
