@@ -192,6 +192,20 @@ impl Relay {
         let payload = proxy_payload(&self.binding, correlation, queue, command, |bytes| {
             authorize(&self.key, bytes)
         })?;
+        self.forward_block(session, correlation, queue, payload, seal)
+    }
+
+    fn forward_block<T>(
+        &self,
+        session: &Session,
+        correlation: Correlation,
+        queue: &[u8],
+        payload: Vec<u8>,
+        seal: impl FnOnce(&PublicKeyDer, &Correlation, &[u8]) -> Option<Sealed<T>>,
+    ) -> Result<Forward<T>> {
+        if !Arc::ptr_eq(&self.session, &session.id) {
+            return Err(Error::BindingMismatch);
+        }
         let mut nonce = correlation;
         for (byte, version) in nonce.iter_mut().zip(VERSION.to_be_bytes()) {
             *byte ^= version;

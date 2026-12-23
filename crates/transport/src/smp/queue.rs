@@ -17,6 +17,7 @@ use openssl::{
     rand::rand_bytes,
     sign::Signer,
 };
+pub(crate) use sender::seal_contact;
 pub use sender::{Envelope, Sender};
 use std::sync::Arc;
 use xauxat_domain::invitation::{Queue, Router};
