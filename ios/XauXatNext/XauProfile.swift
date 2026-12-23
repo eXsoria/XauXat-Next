@@ -10,6 +10,8 @@ final class XauProfile: ObservableObject {
     @Published private(set) var stage: Stage = .checking
     @Published private(set) var name: String?
     @Published private(set) var publication: ProfilePublication?
+    @Published private(set) var profileNeedsAttention = false
+    var needsPreviousName: Bool { publication?.awaitingPreviousName.isEmpty == false }
     @Published private(set) var busy = false
     @Published private(set) var pinStatus: PINStatus = .ready
     @Published var warning: String?
@@ -20,6 +22,7 @@ final class XauProfile: ObservableObject {
     private var approval: Approval?
     private var pending: Session?
     private var photoFile: ProfilePhotoFile?
+    private var profilePermit = ProfilePermit()
     private let store: ProfileStore
 
     init() { store = ProfileStore() }
@@ -30,6 +33,9 @@ final class XauProfile: ObservableObject {
 
     func lock() {
         generation = UUID()
+        profilePermit.revoke()
+        profilePermit = ProfilePermit()
+        profileNeedsAttention = false
         archiveManager = nil
         pending = nil
         photoFile = nil
@@ -126,7 +132,9 @@ final class XauProfile: ObservableObject {
             slotID = session.user.slotID
             photoFile = file
             publication = loaded
-            name = session.user.name
+            // Legacy profiles have only the initial name in the PIN item.
+            // A confirmed edit and its delivery progress live in one seal.
+            name = loaded?.name ?? session.user.name
         } catch {
             guard generation == current else { return }
             if case let ProfileIssue.denied(status) = error {
@@ -137,19 +145,71 @@ final class XauProfile: ObservableObject {
         }
     }
 
-    func savePhoto(_ photo: ProfilePhoto?, removeUnreadable: Bool = false) async -> Bool {
-        guard !busy, let name, let photoFile, slotID == photoFile.account, !Task.isCancelled,
-              ProfilePublication.canSave(photo, current: publication, removeUnreadable: removeUnreadable)
-        else { return false }
+    func prepareProfile(name updated: String, photo: ProfilePhoto?, recipients: Set<DirectIdentity>?,
+                        removeUnreadable: Bool = false, previousSharedName: String? = nil) -> ProfileEdit? {
+        guard !busy, let name, let slotID, let recipients, photoFile?.account == slotID else { return nil }
+        let edit = ProfileEdit(session: generation, account: slotID, previousName: name, current: publication,
+                               name: updated, photo: photo, recipients: recipients, removeUnreadable: removeUnreadable,
+                               confirmPhotoAgain: profileNeedsAttention && publication != nil,
+                               previousSharedName: previousSharedName)
+        return edit.valid ? edit : nil
+    }
+
+    func saveProfile(_ edit: ProfileEdit, recipients: Set<DirectIdentity>?) async -> Bool {
+        guard !busy, let photoFile, photoFile.account == slotID, !Task.isCancelled,
+              edit.authorized(session: generation, owner: slotID, previous: name,
+                              publication: publication, destinations: recipients) else { return false }
         busy = true
         defer { busy = false }
-        let current = generation
         do {
-            try await store.writePhoto(photo, to: photoFile)
-            guard generation == current else { return false }
-            publication = ProfilePublication(account: photoFile.account, name: name, photo: photo)
+            let saved = try await store.saveProfile(edit, to: photoFile, permit: profilePermit)
+            guard generation == edit.session, slotID == edit.account else { return false }
+            profileNeedsAttention = false
+            publication = saved
+            name = saved.name
             return true
         } catch { return false }
+    }
+
+    func deliverProfile(to engine: PairedEngine, owner: UUID, revision: UUID,
+                        legacy: Bool) async throws -> ProfileDelivery.Outcome {
+        guard !busy else { return .retry }
+        guard slotID == owner, let photoFile, photoFile.account == owner, let publication,
+              publication.account == owner, publication.revision == revision,
+              publication.destinations.contains(engine.identity) else { return .complete }
+        let start = generation
+        let result = try await store.deliverProfile(to: engine, revision: revision, legacy: legacy,
+                                                    file: photoFile, permit: profilePermit)
+        guard start == generation, slotID == owner, self.publication?.revision == revision else {
+            return .complete
+        }
+        if result == .attention { profileNeedsAttention = true }
+        if result == .previousName, var latest = self.publication {
+            latest.awaitingPreviousName.insert(engine.identity)
+            self.publication = latest
+        }
+        if result == .complete { finished([engine.identity], revision: revision) }
+        return result
+    }
+
+    private func finished(_ identities: Set<DirectIdentity>, revision: UUID) {
+        guard var current = publication, current.revision == revision else { return }
+        current.destinations.subtract(identities)
+        current.awaitingPreviousName.subtract(identities)
+        if current.destinations.isEmpty { profileNeedsAttention = false }
+        publication = current
+    }
+
+    func discardProfile(_ retired: Set<DirectIdentity>, revision: UUID) async {
+        guard let photoFile, slotID == photoFile.account, let publication,
+              publication.revision == revision, !publication.destinations.isDisjoint(with: retired) else { return }
+        let start = generation
+        do {
+            try await store.discardProfile(retired, revision: revision, file: photoFile, permit: profilePermit)
+            if start == generation { finished(retired, revision: revision) }
+        } catch {
+            if start == generation, self.publication?.revision == revision { profileNeedsAttention = true }
+        }
     }
 }
 
@@ -204,8 +264,42 @@ private actor ProfileStore {
         try file.read(name: name)
     }
 
-    func writePhoto(_ photo: ProfilePhoto?, to file: ProfilePhotoFile) throws {
-        try file.write(photo)
+    func saveProfile(_ edit: ProfileEdit, to file: ProfilePhotoFile,
+                     permit: ProfilePermit) throws -> ProfilePublication {
+        try permit.check()
+        return try file.save(edit, permit: permit)
+    }
+
+    func discardProfile(_ retired: Set<DirectIdentity>, revision: UUID, file: ProfilePhotoFile,
+                        permit: ProfilePermit) throws {
+        try permit.check()
+        try file.discard(retired, revision: revision, permit: permit)
+    }
+
+    func deliverProfile(to engine: PairedEngine, revision: UUID, legacy: Bool, file: ProfilePhotoFile,
+                        permit: ProfilePermit) throws -> ProfileDelivery.Outcome {
+        try permit.check()
+        try Task.checkCancellation()
+        do {
+            // Only stage a local packet here. The conversation worker owns
+            // all network I/O and waits for this transaction before flushing.
+            return try file.advance(revision: revision, identity: engine.identity, legacy: legacy) { command in
+                try permit.check()
+                try Task.checkCancellation()
+                guard try engine.perform(command) == 0 else { throw PairedFailure.uncertain }
+            }
+        } catch PairedFailure.invalid, PairedFailure.refused {
+            // Never fix a rejected name by silently changing a shared image.
+            return .attention
+        } catch PairedFailure.unavailable {
+            return .retry
+        } catch let failure as PairedFailure {
+            throw failure
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            return .attention
+        }
     }
 
     private typealias Record = ProfilePINRecord

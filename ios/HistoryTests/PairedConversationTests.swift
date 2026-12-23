@@ -4,6 +4,21 @@ import UIKit
 @testable import XauXatNext
 
 final class PairedConversationTests: XCTestCase {
+    func testProfileSelectionRequiresPositiveEvidenceForEverySlot() {
+        let id = DirectIdentity(environment: UUID(), profile: UUID(), conversation: UUID())
+        for stage: PairedConversation.Stage in [.unavailable, .uncertain, .opening, .locked, .missing] {
+            XCTAssertEqual(stage.profileDestination(verifiedEmpty: true, identity: id, accepts: true), .unresolved)
+            XCTAssertEqual(stage.profileDestination(verifiedEmpty: false, identity: nil, accepts: false), .unresolved)
+        }
+        let unopened = PairedConversation.Stage.permission
+        XCTAssertEqual(unopened.profileDestination(verifiedEmpty: false, identity: nil, accepts: false), .unresolved)
+        XCTAssertEqual(unopened.profileDestination(verifiedEmpty: true, identity: nil, accepts: false), .excluded)
+        let ready = PairedConversation.Stage.ready
+        XCTAssertEqual(ready.profileDestination(verifiedEmpty: false, identity: nil, accepts: true), .unresolved)
+        XCTAssertEqual(ready.profileDestination(verifiedEmpty: false, identity: id, accepts: false), .excluded)
+        XCTAssertEqual(ready.profileDestination(verifiedEmpty: false, identity: id, accepts: true), .contact(id))
+    }
+
     private func access(enabled: Bool = true,
                         source: String = "https://github.com/eXsoria/XauXat-Next/tree/0123456789abcdef0123456789abcdef01234567",
                         duplicate: Bool = false, release: String = "2.0", build: String = "1") throws -> PairedAccess? {
@@ -92,7 +107,8 @@ final class PairedConversationTests: XCTestCase {
         XCTAssertTrue(PairedConversation.validName("João"))
         XCTAssertFalse(PairedConversation.validName(" "))
         XCTAssertFalse(PairedConversation.validName("Olá\nPessoa"))
-        XCTAssertFalse(PairedConversation.validName(String(repeating: "🇵🇹", count: 17)))
+        XCTAssertTrue(PairedConversation.validName(String(repeating: "🇵🇹", count: 17)))
+        XCTAssertFalse(PairedConversation.validName(String(repeating: "🇵🇹", count: 26)))
     }
 
     private func pendingSnapshot(_ phase: String, pending: Bool?) throws -> PairedSnapshot {
