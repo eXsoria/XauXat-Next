@@ -15,6 +15,8 @@ struct XauXatSettingsHome: View {
     private var palette: XauXatPalette { XauXatPalette(colorScheme) }
 
     @State private var showProfile = false
+    @ScaledMetric(relativeTo: .headline) var nameSize: CGFloat = 18
+    @Environment(\.dynamicTypeSize) private var textSize
 
     var body: some View {
         ScrollView {
@@ -42,15 +44,16 @@ struct XauXatSettingsHome: View {
                 XauAccountImage(photo: account.publication?.photo, size: 64)
                 VStack(alignment: .leading, spacing: 5) {
                     Text(verbatim: name)
-                        .font(.system(size: 18, weight: .bold))
+                        .font(.system(size: nameSize, weight: .bold))
                         .foregroundStyle(palette.ink)
-                        .lineLimit(1)
+                        .lineLimit(textSize.isAccessibilitySize ? nil : 1)
                     Text("A tua identidade privada")
-                        .font(.system(size: 13))
+                        .font(.footnote)
                         .foregroundStyle(palette.muted)
-                        .lineLimit(1)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
-                Spacer()
+                .multilineTextAlignment(.leading)
+                Spacer(minLength: 0)
                 Image(systemName: "arrow.right").foregroundStyle(palette.faint)
             }
             .padding(16)
@@ -208,13 +211,19 @@ struct XauXatAppearanceView: View {
     @State private var iconName: String?
     @State private var updatingIcon = false
     @State private var failed = false
+    @Environment(\.dynamicTypeSize) private var textSize
+    @ScaledMetric(relativeTo: .caption) var cardSize: CGFloat = 10
+
+    private var columns: [GridItem] {
+        Array(repeating: GridItem(.flexible(), spacing: 8), count: textSize >= .xxxLarge ? 1 : 3)
+    }
 
     private var palette: XauXatPalette { XauXatPalette(colorScheme) }
 
     var body: some View {
         XauXatSettingsPage(spacing: 0) {
             XauXatSectionTitle("TEMA", palette: palette)
-            HStack(spacing: 8) {
+            LazyVGrid(columns: columns, spacing: 8) {
                 ForEach(XauXatThemeMode.allCases) { mode in
                     Button { selection = mode } label: {
                         themeCard(mode)
@@ -229,10 +238,10 @@ struct XauXatAppearanceView: View {
                 Text("O XauXat mantém a mesma paleta discreta e de baixo contraste nos modos claro e escuro.")
             }
             XauXatSectionTitle("ÍCONE DA APLICAÇÃO", palette: palette).padding(.top, 34)
-            HStack(spacing: 8) {
+            LazyVGrid(columns: columns, spacing: 8) {
                 ForEach(XauXatThemeMode.allCases) { mode in
                     Button { changeIcon(to: mode) } label: { iconCard(mode) }
-                        .accessibilityLabel("Ícone \(mode.label)")
+                        .accessibilityLabel(mode == .system ? Text("Ícone automático") : Text("Ícone \(mode.label)"))
                         .accessibilityIdentifier("account.icon.\(mode.rawValue)")
                         .accessibilityAddTraits(iconName == mode.alternateIconName ? .isSelected : [])
                         .disabled(updatingIcon || scene != .active)
@@ -293,8 +302,9 @@ struct XauXatAppearanceView: View {
             .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
 
             Text(mode.label)
-                .font(.system(size: 10, weight: .regular))
+                .font(.system(size: cardSize))
                 .foregroundStyle(palette.ink)
+                .fixedSize(horizontal: false, vertical: true)
         }
         .padding(7)
         .background(palette.surface)
@@ -329,9 +339,10 @@ struct XauXatAppearanceView: View {
             }
             .frame(maxWidth: .infinity, minHeight: 90, maxHeight: 90)
 
-            Text(mode.label)
-                .font(.system(size: 10, weight: .regular))
+            Text(mode == .system ? "Automático" : mode.label)
+                .font(.system(size: cardSize))
                 .foregroundStyle(palette.ink)
+                .fixedSize(horizontal: false, vertical: true)
         }
         .padding(7)
         .background(palette.surface)
@@ -361,7 +372,7 @@ struct XauXatAppearanceView: View {
                     ? Color.black
                     : Color(red: 222 / 255, green: 206 / 255, blue: 175 / 255)
                 )
-                .frame(width: 46, height: 46)
+                .frame(maxWidth: 46, maxHeight: 46)
         }
     }
 
