@@ -266,6 +266,8 @@ async def next_invites(peer, device, image):
         request = device.call("snapshot")
         if request["phase"] != "inviting":
             break
+    if request["phase"] == "invalidated":
+        print("Next invalidated the invitation before consent")
     assert request["phase"] == "consent"
     assert request["name"] == "Lima" and request.get("image") == image
     assert not request["link"] and not request["rows"] and not request["confirmation_pending"]
@@ -334,6 +336,10 @@ async def reference_invites(a, b, image, server, invitation, reference):
 async def run(root, library, invitation, reference, previous):
     if not __debug__ or os.getuid() == 0 or {n for _, n in socket.if_nameindex()} != {"lo"}:
         raise RuntimeError
+    reverse = invitation in ("next-invite", "next-invite-avatar", "next-explicit-avatar")
+    assert reverse or invitation in ("short", "full", "short-avatar", "upgrade-avatar")
+    assert not reverse or reference == "7.1.10"
+    assert bool(previous) == (invitation == "upgrade-avatar")
     with ExitStack() as stack:
         routes = {onion(1): 15223, onion(2): 25223}
         forward = [Socks(stack, {h: p for h, p in routes.items() if h != local}) for local in routes]
@@ -341,10 +347,8 @@ async def run(root, library, invitation, reference, previous):
         client.operators = {h: Relay(stack, root, i + 1, p, forward[i])
                             for i, (h, p) in enumerate(routes.items())}
         server = client.operators[onion(1)]
-        reverse = invitation in ("next-invite", "next-invite-avatar")
-        # Exercise the default port for the return queue and keep the port
-        # explicit in the avatar case to isolate the large first profile.
-        port = "" if invitation == "next-invite" else ":5223"
+        # A separate explicit-port control uses the same large synthetic photo.
+        port = "" if invitation in ("next-invite", "next-invite-avatar") else ":5223"
         uri = "smp://" + server.pin + "@" + server.host + port
         print("Start reference peer with a private test directory")
         proc = subprocess.Popen([root/"old", "-d", str(root/"peer"), "--user-display-name", "Lima",
@@ -353,8 +357,6 @@ async def run(root, library, invitation, reference, previous):
                                 cwd=root, **QUIET)
         stack.callback(stop, proc)
         await wait_ready(proc, 8525)
-        assert reverse or invitation in ("short", "full", "short-avatar", "upgrade-avatar")
-        assert bool(previous) == (invitation == "upgrade-avatar")
         b = Device(load(previous or library), client, root / "B", True)
         stack.callback(b.close)
         async with websockets.connect("ws://127.0.0.1:8525", ping_interval=None) as ws:
