@@ -38,6 +38,8 @@ pub(super) struct Pending {
     pub(super) link: String,
     pub(super) name: String,
     pub(super) image: Option<String>,
+    #[serde(default, skip_serializing_if = "chat::ContactDetails::is_empty")]
+    pub(super) details: chat::ContactDetails,
 }
 
 impl Drop for Pending {
@@ -45,6 +47,8 @@ impl Drop for Pending {
         self.link.zeroize();
         self.name.zeroize();
         self.image.zeroize();
+        self.details.bio.zeroize();
+        self.details.description.zeroize();
     }
 }
 
@@ -91,6 +95,7 @@ impl Pending {
             link: std::mem::take(&mut *link),
             name: profile.name,
             image: profile.image.map(|image| image.data_url()),
+            details: profile.details,
         })
     }
 
@@ -99,6 +104,7 @@ impl Pending {
             && self.link.len() <= 4096
             && self.link.starts_with("simplex:/invitation#/?v=")
             && crate::contact::checked_name(&self.name).is_ok()
+            && self.details.valid()
             && self
                 .image
                 .as_deref()

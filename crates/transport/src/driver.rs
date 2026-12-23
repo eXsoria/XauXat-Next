@@ -1,6 +1,6 @@
 //! Blocking SMP worker API. An external lifecycle owner revokes the Tor
 //! gate without acquiring a worker lock. No public socket or plain SEND.
-pub use crate::smp::queue::link::ResolvedContact;
+pub use crate::smp::queue::link::{ResolvedContact, ResolvedGroup};
 pub use crate::smp::relay::provider::SenderClaim;
 use crate::{
     Dial, TorGate,
@@ -450,6 +450,20 @@ pub struct Outbox {
     route: Route,
 }
 impl Outbox {
+    /// Read-only signed direct group preview. This may never accept an
+    /// ordinary contact address, auxiliary relay or multi-owner link.
+    pub fn lookup_group(
+        mut self,
+        link: &xauxat_domain::invitation::ShortContact,
+        host: &str,
+    ) -> Result<ResolvedGroup> {
+        let mut c = self.connection.take().ok_or(Failure::Disconnected)?;
+        let lookup = smp::queue::link::Lookup::new(link, host)?;
+        let transfer = self.route.lookup(c.session(), &lookup)?;
+        let bytes = exchange(&mut c, transfer.request())?;
+        Ok(transfer.finish_group_lookup(c.session(), &one(&c, &bytes)?, lookup)?)
+    }
+
     /// Fetch signed public data without reserving the queue or sharing
     /// a profile. No alternative route to the destination is available.
     pub fn lookup_contact(

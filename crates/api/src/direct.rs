@@ -388,6 +388,7 @@ impl<T: Eq> Confirmation<T> {
 // invalidates all of them, including when a write has an uncertain outcome.
 #[derive(Default)]
 struct HistoryTokens {
+    group_link: Option<Confirmation<[u8; 32]>>,
     recovery: Option<Confirmation<recovery::Selection>>,
     switch: Option<Confirmation<switching::Selection>>,
     groups: std::collections::BTreeMap<[u8; 16], groups::GroupTokens>,
@@ -750,7 +751,7 @@ impl Client {
         let _send = self.send.lock().map_err(|_| REOPEN)?;
         let mut resume = None;
         let stage = self.with_selection(|t, tokens| {
-            let (phase, _, _, _, expires_at) = t.snapshot_profile().map_err(store)?;
+            let (phase, _, _, _, expires_at, _) = t.snapshot_profile().map_err(store)?;
             if matches!(phase, Phase::Cancelled { .. } | Phase::Blocked { .. }) {
                 return if confirm.is_none() {
                     Ok(None)
@@ -1128,7 +1129,7 @@ impl Client {
                     Err(std::sync::TryLockError::Poisoned(_)) => return Err(REOPEN),
                 }
             }
-            let (phase, confirmation_pending, image, profile_private, expires_at) = state;
+            let (phase, confirmation_pending, image, profile_private, expires_at, details) = state;
             let contact_deleted = matches!(
                 phase,
                 Phase::Cancelled {
@@ -1277,6 +1278,12 @@ impl Client {
             }
             if verified {
                 view["verified"] = true.into();
+            }
+            if !details.bio.is_empty() {
+                view["bio"] = details.bio.into();
+            }
+            if !details.description.is_empty() {
+                view["description"] = details.description.into();
             }
             if profile_private {
                 view["profile_private"] = true.into();

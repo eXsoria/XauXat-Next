@@ -3,6 +3,8 @@
 //! ordering and delivery. A group never accepts a direct event via its queues.
 mod incoming;
 mod validity;
+#[cfg(feature = "direct")]
+pub(crate) use incoming::link_name;
 pub use incoming::{IncomingInvitation, Ticket};
 pub(crate) use incoming::{describe, invitation_vault};
 pub(crate) use validity::{deadline, expired, valid_deadline};

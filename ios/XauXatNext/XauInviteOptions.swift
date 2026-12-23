@@ -30,9 +30,21 @@ enum XauInviteLifetime: CaseIterable, Hashable {
     }
 }
 
+@MainActor
 struct XauInviteOptions: View {
     let available: Bool
-    let create: (Int64?) -> Void
+    let create: (Int64?, XauInviteGuard.Draft?) -> Void
+    @EnvironmentObject private var profile: XauProfile
+    @Environment(\.scenePhase) private var scene
+    @ObservedObject private var plus = XauXatPlusEntitlements.shared
+    @State private var requireCode = false
+    @State private var draft: XauInviteGuard.Draft?
+    @State private var failed = false
+
+    init(available: Bool, create: @escaping (Int64?, XauInviteGuard.Draft?) -> Void) {
+        self.available = available
+        self.create = create
+    }
     @Environment(\.colorScheme) private var scheme
     @State private var unavailable = false
     @State private var lifetime = XauInviteLifetime.never
@@ -78,17 +90,28 @@ struct XauInviteOptions: View {
             card {
                 option("Mensagens", enabled: true)
                 Divider()
-                option("Chamadas de áudio", enabled: false)
+                option("Chamadas de áudio", enabled: true)
             }
-            note("Este convite permite trocar mensagens. As chamadas de áudio ainda não estão disponíveis.")
-            card { option("Exigir código de convite", enabled: false) }
-                .padding(.top, 17)
+            note("Este convite permite mensagens e chamadas de áudio. As chamadas dependem da compatibilidade do contacto e da configuração do servidor de chamadas.")
+            card {
+                Toggle("Exigir código de convite", isOn: $requireCode)
+                    .tint(Color(red: 222 / 255, green: 206 / 255, blue: 175 / 255))
+                    .frame(minHeight: 50)
+                    .disabled(!requireCode && !plus.isAuthorized(for: .advancedContactInvites))
+                    .accessibilityIdentifier("invite.code.require")
+            }
+            .padding(.top, 17)
+            if !plus.isAuthorized(for: .advancedContactInvites) {
+                note("A criação de convites com código requer XauXat Plus.")
+            } else if requireCode {
+                note("Vais receber um código de 12 caracteres. Partilha-o por outro canal.")
+            }
             heading("LIMITE DE USO")
             card {
                 Stepper("Máximo de utilizações: 1", onIncrement: { unavailable = true },
                         onDecrement: { unavailable = true })
             }
-            Button { create(lifetime.deadline(custom: custom)) } label: {
+            Button(action: prepare) {
                 Text("Criar convite")
                     .font(.system(size: 16, weight: .semibold))
                     .foregroundStyle(scheme == .dark ? palette.ivoryInk : Color.white)
@@ -97,7 +120,7 @@ struct XauInviteOptions: View {
                                 in: RoundedRectangle(cornerRadius: 18, style: .continuous))
             }
             .buttonStyle(.plain)
-            .disabled(!available)
+            .disabled(!available || (requireCode && !plus.isAuthorized(for: .advancedContactInvites)))
             .opacity(available ? 1 : 0.5)
             .padding(.top, 24)
             .accessibilityIdentifier("invite.create")
@@ -105,6 +128,32 @@ struct XauInviteOptions: View {
         .padding(.horizontal, 20)
         .foregroundStyle(primary)
         .xauUnavailable($unavailable)
+        .alert(item: $draft) { value in
+            Alert(title: Text("Código de convite"),
+                  message: Text(verbatim: value.code + "\n\nGuarda este código antes de criar o QR. Partilha-o em separado."),
+                  primaryButton: .default(Text("Guardei o código")) {
+                      guard scene == .active, available, requireCode,
+                            value.owner == profile.slotID, plus.isAuthorized(for: .advancedContactInvites) else { return }
+                      create(lifetime.deadline(custom: custom), value)
+                  }, secondaryButton: .cancel(Text("Cancelar")))
+        }
+        .alert("Não foi possível gerar o código.", isPresented: $failed) {
+            Button("OK", role: .cancel) {}
+        }
+        .onChange(of: scene) { if $0 != .active { draft = nil } }
+        .onChange(of: profile.slotID) { _ in draft = nil }
+        .onDisappear { draft = nil }
+    }
+
+    private func prepare() {
+        guard scene == .active, available, let owner = profile.slotID else { return }
+        if requireCode {
+            guard plus.isAuthorized(for: .advancedContactInvites) else { return }
+            do { draft = try XauInviteAccess.draft(owner: owner) }
+            catch { failed = true }
+        } else {
+            create(lifetime.deadline(custom: custom), nil)
+        }
     }
 
     private func option(_ title: LocalizedStringKey, enabled: Bool) -> some View {

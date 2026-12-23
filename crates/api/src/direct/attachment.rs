@@ -224,7 +224,7 @@ impl Client {
         job: &Progress,
         commit: impl FnOnce(&[Description]) -> Result<()>,
     ) -> Result<()> {
-        self.with_upload(net, job, |put| {
+        self.with_upload(net, job, 0, |put| {
             let mut descriptions = Vec::with_capacity(recipients);
             for index in 0..recipients {
                 job.check()?;
@@ -252,20 +252,47 @@ impl Client {
         &self,
         net: &mut (impl Transfer + ?Sized),
         job: &Progress,
+        mut network_retries: u8,
         work: impl FnOnce(&mut dyn FnMut(Spec, &[u8]) -> Result<Chunk>) -> Result<()>,
     ) -> Result<()> {
         job.check()?;
         let op = self.xftp.choose()?;
         let mut reserved = Vec::new();
+        let mut abandoned = Vec::new();
         let result = work(&mut |spec, data| {
-            job.check()?;
-            let slot = net.reserve(op, spec)?;
-            reserved.push(slot);
-            job.check()?;
-            let slot = reserved.last().ok_or(REJECTED)?;
-            net.put(&op.r, slot, data)?;
+            // Retry only the already sealed bytes for this block. A lost
+            // PUT response is ambiguous, so never reuse that reservation.
+            loop {
+                self.live()?;
+                job.check()?;
+                let outcome = match net.reserve(op, spec) {
+                    Ok(slot) => {
+                        reserved.push(slot);
+                        job.check()?;
+                        let slot = reserved.last().ok_or(REJECTED)?;
+                        let attempt = net.put(&op.r, slot, data);
+                        if attempt == Err(NETWORK) && network_retries != 0 {
+                            abandoned.push(reserved.pop().ok_or(REJECTED)?);
+                        }
+                        attempt
+                    }
+                    Err(error) => Err(error),
+                };
+                if outcome != Err(NETWORK) || network_retries == 0 {
+                    outcome?;
+                    break;
+                }
+                network_retries -= 1;
+                // The total budget belongs to this document, not each
+                // block. Keep cancellation responsive during reconnection.
+                for _ in 0..5 {
+                    self.live()?;
+                    job.check()?;
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                }
+            }
             job.completed()?;
-            let recipient = &slot.recipient;
+            let recipient = &reserved.last().ok_or(REJECTED)?.recipient;
             Ok(Chunk {
                 size: spec.size,
                 digest: spec.digest,
@@ -283,9 +310,12 @@ impl Client {
         // An uncertain checkpoint may already have published the offer. Never
         // invalidate its replicas until reopening has resolved the outcome.
         if result.is_err() && result != Err(REOPEN) {
-            for slot in reserved {
-                let _ = net.delete(&op.r, &slot.sender);
-            }
+            abandoned.extend(reserved);
+        }
+        // Abandoned slots never appear in a recipient description, even
+        // after a successful or uncertain commit of their replacements.
+        for slot in abandoned {
+            let _ = net.delete(&op.r, &slot.sender);
         }
         result
     }
@@ -377,7 +407,8 @@ impl Client {
     }
 }
 
-type Fetched<'a> = Vec<(&'a Router, Credential<Recipient>)>;
+type FetchedReplica<'a> = (&'a Router, Credential<Recipient>);
+type Fetched<'a> = Vec<FetchedReplica<'a>>;
 
 fn fetch<'a>(
     net: &mut (impl Transfer + ?Sized),
@@ -415,36 +446,44 @@ fn fetch_chunks<'a>(
     job.start(description.chunks.len())?;
     let mut fetched = Vec::new();
     for chunk in &description.chunks {
-        let spec = Spec {
-            size: chunk.size,
-            digest: chunk.digest,
-        };
-        let mut last_error = REJECTED;
-        let mut received = false;
-        for replica in &chunk.replicas {
-            job.check()?;
-            let r = &replica.destination;
-            let Ok(key) = Credential::restore(r.fingerprint, replica.id, &replica.key_der) else {
-                continue;
-            };
-            match net.get(r, &key, spec) {
-                Ok(data) => {
-                    if data.len() != chunk.size as usize {
-                        return Err(REJECTED);
-                    }
-                    write(&data)?;
-                    fetched.push((r, key));
-                    job.completed()?;
-                    received = true;
-                    break;
-                }
-                Err(error) => last_error = error,
-            }
-        }
-        if !received {
-            return Err(last_error);
-        }
+        let (_, data, replica) = fetch_chunk(net, chunk, job)?;
+        write(&data)?;
+        fetched.push(replica);
+        job.completed()?;
     }
     job.check()?;
     Ok(fetched)
+}
+
+fn receiver(replica: &Replica) -> Result<FetchedReplica<'_>> {
+    let r = &replica.destination;
+    let key =
+        Credential::restore(r.fingerprint, replica.id, &replica.key_der).map_err(|_| REJECTED)?;
+    Ok((r, key))
+}
+
+fn fetch_chunk<'a>(
+    net: &mut (impl Transfer + ?Sized),
+    chunk: &'a Chunk,
+    job: &Progress,
+) -> Result<(usize, Secret, FetchedReplica<'a>)> {
+    let spec = Spec {
+        size: chunk.size,
+        digest: chunk.digest,
+    };
+    let mut last_error = REJECTED;
+    for (index, replica) in chunk.replicas.iter().enumerate() {
+        job.check()?;
+        let Ok((r, key)) = receiver(replica) else {
+            continue;
+        };
+        match net.get(r, &key, spec) {
+            Ok(data) => {
+                spec.check(&data).map_err(|_| REJECTED)?;
+                return Ok((index, data, (r, key)));
+            }
+            Err(error) => last_error = error,
+        }
+    }
+    Err(last_error)
 }

@@ -8,7 +8,7 @@ use crate::smp::{
     short, word,
 };
 pub(crate) use address::Lookup;
-pub use address::ResolvedContact;
+pub use address::{ResolvedContact, ResolvedGroup};
 use hkdf::Hkdf;
 pub(crate) use issue::Issue;
 use openssl::{
@@ -162,8 +162,9 @@ fn queue_prefix(
     router: &Router,
     sender_id: &[u8; 24],
     messaging: bool,
+    max_agent: u16,
 ) -> Result<(u16, Queue)> {
-    let agent_version = versions(data, 7, 8)?;
+    let agent_version = versions(data, 7, max_agent)?;
     if byte(data)? != 1 {
         return Err(Error::Unsupported);
     }
@@ -211,7 +212,7 @@ fn invitation(mut data: &[u8], host: &str, router: &Router, sender_id: &[u8; 24]
     if byte(&mut data)? != b'I' {
         return Err(Error::Unsupported);
     }
-    let (agent_version, queue) = queue_prefix(&mut data, host, router, sender_id, true)?;
+    let (agent_version, queue) = queue_prefix(&mut data, host, router, sender_id, true, 8)?;
     if !matches!(byte(&mut data)?, b'M' | b'T') || byte(&mut data)? != b'0' {
         return Err(Error::Unsupported);
     }

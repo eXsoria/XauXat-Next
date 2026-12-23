@@ -5,6 +5,7 @@ mod catalogue;
 mod forward;
 pub(super) mod info;
 mod invites;
+mod link;
 mod messaging;
 mod posts;
 mod reports;
@@ -73,6 +74,8 @@ fn encode(value: Value) -> Result<Secret> {
 enum Request {
     #[serde(rename = "group_init")]
     Init {},
+    #[serde(rename = "group_link_preview")]
+    PreviewLink { link: String },
     #[serde(rename = "group_list", alias = "vault_list")]
     List {},
     #[serde(rename = "group_create", alias = "vault_create")]
@@ -390,6 +393,11 @@ impl Client {
             self.group_poll(identifier(id)?, vault)?;
             return Ok((0, None));
         }
+        if let Request::PreviewLink { link } = op {
+            return self
+                .preview_group_link(Zeroizing::new(link))
+                .map(|view| (0, Some(view)));
+        }
         // Fixed order: catalogue, then at most one direct contact. No direct
         // writer or client registry lock is held during Tor provisioning.
         let mut lock = self.io.lock().map_err(|_| REOPEN)?;
@@ -696,7 +704,7 @@ impl Client {
                     None,
                 ));
             }
-            Request::Poll { .. } => unreachable!(),
+            Request::Poll { .. } | Request::PreviewLink { .. } => unreachable!(),
         }
         Ok((0, None))
     }

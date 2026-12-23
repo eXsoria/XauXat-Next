@@ -97,6 +97,7 @@ impl<P: HistoryPeer> LocalHistory for StateData<P> {
             + self.retention.size()
             + self.receipts.size()
             + self.preferences.size()
+            + self.peer.profile().details.stored_size()
             + super::preferences::PEER_BYTES
                 * usize::from(
                     self.peer.profile().features != crate::chat::ContactFeatures::default(),

@@ -17,7 +17,7 @@ pub(crate) mod profile;
 pub(crate) mod reaction;
 mod reply;
 pub mod xftp;
-pub use profile::{ContactFeatures, ContactPhoto, FeatureAllowed, TimedPreference};
+pub use profile::{ContactDetails, ContactFeatures, ContactPhoto, FeatureAllowed, TimedPreference};
 pub use reaction::Reaction;
 pub(crate) use reply::{QuotedText, reply_body};
 
@@ -270,6 +270,7 @@ pub(crate) enum Control {
         event: MessageId,
         name: String,
         image: Option<ContactPhoto>,
+        details: ContactDetails,
         reactions: FeatureAllowed,
         features: ContactFeatures,
         timed: TimedPreference,
@@ -391,6 +392,7 @@ pub(crate) fn control(bytes: &[u8]) -> Option<Control> {
                 event,
                 name: p.name,
                 image: p.image,
+                details: p.details,
                 reactions: p.reactions,
                 features: p.features,
                 timed: p.timed,
