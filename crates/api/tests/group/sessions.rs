@@ -5,6 +5,106 @@ use durable::{Delivery, Effect, MemberPacket, MemberPhase, PacketResult};
 use xauxat_api::contact::{KnownRouter, Queue, Router};
 
 const ONION: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.onion";
+
+#[test]
+fn a_role_change_overtaken_by_departure_or_removal_cannot_stall_the_owners_queue() {
+    for status in [Status::Connected, Status::Left, Status::Removed] {
+        let (own, left) = (Directory::new(), Directory::new());
+        let mut a = own.owner();
+        let mut b = left.member();
+        b.receive_authenticated_at(peer(1), &announce(4, "admin"), &[], 1)
+            .unwrap();
+        b.connected_peer(member(4)).unwrap();
+        pair(&mut a, &mut b, 1, 2, 7);
+        let intent = a.set_role(member(3), Role::Member).unwrap();
+        a.role_staged(&intent).unwrap();
+        let grant = packet(&mut a, 2);
+        a.packet_accepted(&grant).unwrap();
+        if status == Status::Left {
+            b.receive_authenticated_at(peer(3), &event(22, "x.grp.leave", json!({})), &[], 2)
+                .unwrap();
+        } else if status == Status::Removed {
+            let removal = event(22, "x.grp.mem.del", json!({"memberId":encoded(3)}));
+            b.receive_authenticated_at(peer(4), &removal, &[], 2)
+                .unwrap();
+        }
+        let first = b
+            .receive_packet_at(member(1), grant.bytes(), &directory(), 3)
+            .unwrap();
+        if status == Status::Connected {
+            assert!(matches!(
+                first,
+                PacketResult::Event(Committed::Accepted(Received::Change(_)))
+            ));
+        } else {
+            assert!(matches!(
+                first,
+                PacketResult::Event(Committed::Refused(Denied::Inactive))
+            ));
+        }
+        drop(b);
+        let mut b = left.open(2);
+        assert!(matches!(
+            b.receive_packet_at(member(1), grant.bytes(), &directory(), 3),
+            Ok(PacketResult::Repeated)
+        ));
+        let target = b.roster().unwrap().member(member(3)).unwrap();
+        assert_eq!(target.status, status);
+        assert_eq!(
+            target.role,
+            if status == Status::Connected {
+                Role::Member
+            } else {
+                Role::Moderator
+            }
+        );
+        a.enqueue_at("nova mensagem", 4).unwrap();
+        let post = packet(&mut a, 2);
+        assert!(matches!(
+            b.receive_packet_at(member(1), post.bytes(), &directory(), 5),
+            Ok(PacketResult::Event(Committed::Accepted(
+                Received::Post { .. }
+            )))
+        ));
+        assert_eq!(b.history().unwrap().len(), 1);
+    }
+}
+
+#[test]
+fn a_missing_announcement_remains_retryable_and_a_second_removal_is_terminal() {
+    let dir = Directory::new();
+    let mut group = dir.member();
+    let grant = role(31, 4, "moderator");
+    assert!(matches!(
+        group.receive_authenticated_at(peer(1), &grant, &[], 1),
+        Err(Failure::Event(Error::Denied(Denied::Inactive)))
+    ));
+    group
+        .receive_authenticated_at(peer(1), &announce(4, "member"), &[], 2)
+        .unwrap();
+    group.connected_peer(member(4)).unwrap();
+    assert!(matches!(
+        group.receive_authenticated_at(peer(1), &grant, &[], 3),
+        Ok(Committed::Accepted(Received::Change(_)))
+    ));
+    group
+        .receive_authenticated_at(peer(4), &event(32, "x.grp.leave", json!({})), &[], 4)
+        .unwrap();
+    let removal = event(33, "x.grp.mem.del", json!({"memberId":encoded(4)}));
+    assert!(matches!(
+        group.receive_authenticated_at(peer(1), &removal, &[], 5),
+        Ok(Committed::Refused(Denied::Inactive))
+    ));
+    assert!(matches!(
+        group.receive_authenticated_at(peer(1), &removal, &[], 5),
+        Ok(Committed::Accepted(Received::Repeated))
+    ));
+    assert_eq!(
+        group.roster().unwrap().member(member(4)).unwrap().status,
+        Status::Left
+    );
+}
+
 fn directory() -> [KnownRouter<'static>; 1] {
     [KnownRouter {
         host: "lab.invalid",

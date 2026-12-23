@@ -25,6 +25,8 @@ Um perfil anterior à opção de escrita permite publicar a partir de `author` e
 
 ## Sessões cifradas por membro
 
+Uma alteração de papel ou remoção autenticada pode chegar após a saída do visado, pela ligação de um membro que continua ativo. Para um visado já marcado como `Left` ou `Removed`, a recusa fica gravada na mesma transação que a receção do pacote. Repetir o pacote após reinício não altera o papel nem impede receber o texto seguinte. Se faltar o anúncio de um membro ainda desconhecido, a decisão continua pendente.
+
 A [negociação](src/chat/group/durable/peers/handshake.rs) parte de uma lista de membros autenticada e de filas dedicadas. A camada que entrega o convite ou a apresentação tem de vincular a ligação ao membro certo, obter consentimento e manter as credenciais das filas. Usar sempre o diretório local de operadores de confiança.
 
 1. Quem oferece a ligação chama `offer_member`. A chave privada e o convite ficam no ficheiro cifrado antes da devolução. `member_offer` recupera o mesmo convite. Quem entra usa `join_member`. Numa ligação entre anfitrião e convidado, omitir o nome. O convidado envia `x.grp.acpt` com o seu identificador de membro. O anfitrião responde `x.ok`. Numa apresentação entre membros, fornecer só o nome autorizado para o grupo. Ambos trocam `x.grp.mem.info` com os identificadores esperados. As regras correspondem à [confirmação da 370](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/src/Simplex/Chat/Library/Subscriber.hs#L792-L805) e à [apresentação](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/src/Simplex/Chat/Library/Subscriber.hs#L848-L881). Um perfil direto, outro membro ou um cofre numa confirmação autenticada invalidam a oferta.
