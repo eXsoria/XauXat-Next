@@ -9,13 +9,15 @@ Percurso de P10 e [#29](https://github.com/eXsoria/XauXat-Next/issues/29). O pri
 3. Alterar o PIN de um cofre com proteção própria a partir do menu de opções. Confirmar o PIN antigo, o da aplicação e o novo. Verificar que a outra pasta continua a exigir a credencial inicial.
 4. Apagar notas selecionadas. Abrir a lista de aplicações recentes, voltar e confirmar que o cofre está fechado e não há prévias. Repetir depois de reiniciar.
 
+Em **Definições → Privacidade e segurança → Bloqueio da aplicação → Bloqueio do cofre**, escolher o cofre pessoal e confirmar a proteção atual. É possível ligar o cofre ao PIN da aplicação, passar para um PIN próprio ou alterar esse PIN. O primeiro cofre pode ser configurado aqui. Com dois ou mais cofres a gestão é sempre individual. A alteração substitui apenas a proteção da chave do cofre escolhido, sem abrir a cronologia nem reescrever as notas ou os anexos. Os cofres partilhados têm proteção própria no separador **Cofre**.
+
 ## Persistência e limites
 
 Cada perfil tem no porta-chaves do dispositivo os nomes, as cores e as chaves de cada cofre protegidas pelo PIN. As tentativas de PIN próprio usam o mesmo mecanismo de espera do Next, com contador separado por cofre. A opção de usar o PIN da aplicação partilha o contador de autenticação do perfil. Mudar o PIN próprio substitui a proteção da chave. O conteúdo das notas permanece cifrado.
 
 O documento de cada cofre fica em Application Support com proteção completa do iOS, excluído de cópias de segurança. A escrita substitui o documento de forma atómica depois de confirmar a versão, o perfil e a sessão. O protótipo aceita até 64 KiB de texto por nota e um documento cifrado de 16 MiB por cofre. Rascunhos só existem enquanto a vista estiver aberta.
 
-A [configuração da revisão 370](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/apps/ios/SimpleXChat/AppGroup.swift#L17) inclui Plus na aplicação. Nesta fase a política local também permite cofres adicionais. O modo Free está coberto nos testes do modelo e restringe a criação de cofres adicionais e a adição de ficheiros. Faltam o estado real da subscrição, bloqueio exclusivo por Face ID, seleção de cofres completos e alertas.
+A [configuração da revisão 370](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/apps/ios/SimpleXChat/AppGroup.swift#L17) inclui Plus na aplicação. A beta do Next também inclui o acesso Plus. O modo Free está coberto nos testes do modelo e restringe a criação de cofres adicionais e a adição de ficheiros. O bloqueio exclusivo por Face ID, a seleção de cofres completos e os alertas continuam indisponíveis.
 
 Os testes de modelo estão em [VaultNotesTests.swift](HistoryTests/VaultNotesTests.swift). O teste de persistência usa um perfil descartável no alvo iOS com porta-chaves e ficheiros reais. O ensaio de navegação cancela o pedido de proteção sem criar dados. Validar o bloqueio em equipamento físico.
 

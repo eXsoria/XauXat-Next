@@ -61,10 +61,7 @@ private struct XauSettingsLock: View {
     var body: some View {
         XauXatSettingsPage {
             appLock
-            XauXatSettingsSection {
-                Button("Bloqueio do cofre") { unavailable = true }
-                    .buttonStyle(XauXatSettingsActionStyle())
-            } header: { Text("Cofre") }
+            XauVaultLockSection()
             XauXatSettingsSection {
                 lockOption("Apagar todos os dados do XauXat neste dispositivo")
             } header: { Text("Após 3 PINs incorretos") } footer: {
