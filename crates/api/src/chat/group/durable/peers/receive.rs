@@ -126,15 +126,18 @@ impl Link {
                     b'M' if self.classic
                         && self.route.is_some()
                         && s.publication.is_some()
-                        && body.starts_with(b"=") =>
+                        && matches!(body.first(), Some(b'=' | b'[')) =>
                     {
-                        s.classic_history(ledger, peer, body, known, broker_ms)?;
+                        if body.starts_with(b"=") {
+                            s.classic_history(ledger, peer, body, known, broker_ms)?;
+                        } else {
+                            s.classic_pending(ledger, peer, self, body, known, broker_ms)?;
+                        }
                         Ok(PacketResult::Control)
                     }
                     b'M' if self.route.is_some()
                         && s.publication.is_some()
-                        && (s.classic_introductions(peer, self, body, known)?
-                            || s.introduction(peer, self, body, known)?) =>
+                        && s.introduction(peer, self, body, known)? =>
                     {
                         Ok(PacketResult::Control)
                     }

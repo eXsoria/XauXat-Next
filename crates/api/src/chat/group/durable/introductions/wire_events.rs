@@ -182,38 +182,6 @@ pub(in crate::chat::group::durable) fn validate_event(
 }
 
 impl State {
-    // Chat v5+ sends multiple introductions as one JSON array. The sender
-    // and sequence are authenticated once for the complete original bytes,
-    // and all queue reservations are committed together before the ACK.
-    pub(in crate::chat::group::durable) fn classic_introductions(
-        &mut self,
-        sender: MemberId,
-        incoming: &peers::Link,
-        body: &[u8],
-        known: &[KnownRouter<'_>],
-    ) -> Result<bool> {
-        if !incoming.classic || !body.starts_with(b"[") {
-            return Ok(false);
-        }
-        if body.len() > crate::compressed::MAX_MESSAGE {
-            return Err(Failure::RejectedPacket);
-        }
-        let packets: Vec<&RawValue> =
-            serde_json::from_slice(body).map_err(|_| Failure::RejectedPacket)?;
-        if !(2..=MAX_MESH_MEMBERS - 2).contains(&packets.len()) {
-            return Err(Failure::RejectedPacket);
-        }
-        for raw in packets {
-            let bytes = raw.get().as_bytes();
-            if wire::envelope(bytes)?.event != "x.grp.mem.intro"
-                || !self.introduction(sender, incoming, bytes, known)?
-            {
-                return Err(Failure::RejectedPacket);
-            }
-        }
-        Ok(true)
-    }
-
     // Called only inside the managed duplex receiver, after authenticating
     // the sender, the envelope and the ordered agent sequence.
     pub(in crate::chat::group::durable) fn introduction(
