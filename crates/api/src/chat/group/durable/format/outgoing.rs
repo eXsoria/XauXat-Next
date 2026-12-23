@@ -28,7 +28,11 @@ impl Outbox {
         for event in &self.0 {
             out.extend(event.id.0);
             match event.kind {
-                Kind::Post => out.push(0),
+                Kind::Post { selected } => out.push(if selected { 5 } else { 0 }),
+                Kind::Profile(post) => {
+                    out.push(4);
+                    out.extend(post.0);
+                }
                 Kind::Edit(target) | Kind::Delete(target) => {
                     out.push(if matches!(event.kind, Kind::Edit(_)) {
                         2
@@ -73,11 +77,16 @@ impl Outbox {
 }
 
 impl Reader<'_> {
-    pub(super) fn outbox(&mut self, group: &Group, rows: &[Record]) -> Result<Outbox> {
+    pub(super) fn outbox(
+        &mut self,
+        group: &Group,
+        rows: &[Record],
+        publishing: bool,
+    ) -> Result<Outbox> {
         let mut ids = BTreeSet::new();
         let mut in_flight = BTreeSet::new();
         let mut pending_text = BTreeSet::new();
-        let mut events = Vec::new();
+        let mut events: Vec<Event> = Vec::new();
         let mut slots = MAX_SLOTS;
         let mut bytes = delivery::MAX_DIRECTION_BYTES;
         for _ in 0..self.count(MAX_EVENTS)? {
@@ -86,7 +95,16 @@ impl Reader<'_> {
                 return Err(Failure::Invalid);
             }
             let kind = match self.byte()? {
-                0 => Kind::Post,
+                // Earlier XGR8 writers only marked the first explicit post
+                // by putting its id on the immediately preceding update.
+                // Never infer consent from later unmarked posts.
+                0 => Kind::Post {
+                    selected: events
+                        .last()
+                        .is_some_and(|e| matches!(e.kind, Kind::Profile(post) if post == id)),
+                },
+                5 if publishing => Kind::Post { selected: true },
+                4 if publishing => Kind::Profile(MessageId(self.take()?)),
                 2 => Kind::Edit(MessageId(self.take()?)),
                 3 => Kind::Delete(MessageId(self.take()?)),
                 1 => {
@@ -125,7 +143,7 @@ impl Reader<'_> {
                 if to == group.local_id() || group.member(to).is_none() {
                     return Err(Failure::Invalid);
                 }
-                let text = matches!(kind, Kind::Post | Kind::Edit(_));
+                let text = matches!(kind, Kind::Post { .. } | Kind::Edit(_) | Kind::Profile(_));
                 if (slot.live() && !current(group, to))
                     || (matches!(slot, Slot::InFlight(_))
                         && (!in_flight.insert(to) || (text && pending_text.contains(&to))))
@@ -180,7 +198,7 @@ fn check_posts(events: &[Event], rows: &[Record]) -> Result<()> {
     let mut posts = BTreeMap::new();
     for event in events {
         match event.kind {
-            Kind::Post => {
+            Kind::Post { .. } => {
                 let row = local
                     .next()
                     .filter(|r| r.id == event.id)
@@ -223,7 +241,7 @@ fn check_posts(events: &[Event], rows: &[Record]) -> Result<()> {
                     item.deleted = true;
                 }
             }
-            Kind::Role { .. } => {}
+            Kind::Role { .. } | Kind::Profile(_) => {}
         }
     }
     if local.next().is_some() {
@@ -261,7 +279,7 @@ impl Versions<'_> {
             let packet = wire::envelope(&event.body).map_err(|_| Failure::Invalid)?;
             let parsed = wire::text(&packet, &event.body).map_err(|_| Failure::Invalid)?;
             let text = match (event.kind, parsed) {
-                (Kind::Post, TextEvent::New(post)) if post.id() == event.id => post.text,
+                (Kind::Post { .. }, TextEvent::New(post)) if post.id() == event.id => post.text,
                 (
                     Kind::Edit(target),
                     TextEvent::Edit {

@@ -173,7 +173,7 @@ impl State {
             self.outbox
                 .0
                 .iter()
-                .any(|e| e.id == id && matches!(e.kind, outbox::Kind::Post))
+                .any(|e| e.id == id && matches!(e.kind, outbox::Kind::Post { .. }))
         });
         let result = Some(Transfer {
             sender,

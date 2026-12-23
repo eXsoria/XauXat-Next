@@ -42,7 +42,7 @@ impl Link {
                 let Ok((target, info)) = contact::read_duplex_info(&plain, known) else {
                     return Ok(PacketResult::Rejected);
                 };
-                let Ok(profile) = verify(mode(group, peer, true)?, false, peer, info) else {
+                let Ok(verified) = verify(mode(group, peer, true)?, false, peer, info) else {
                     return Ok(PacketResult::Rejected);
                 };
                 if same_queue(&target, &self.local) || s.peers.occupied(&target) {
@@ -67,7 +67,7 @@ impl Link {
                     kind: Kind::Confirm,
                     bytes: packet,
                 });
-                s.session.profiles.introduce(peer, profile);
+                verified.apply(s, peer, self.route.is_some());
                 Ok(PacketResult::Confirming)
             }
             Stage::Joining { .. } => {
@@ -84,7 +84,7 @@ impl Link {
                 );
                 self.pending = None;
                 let kind = mode(group, peer, false)?;
-                let Some(profile) = plain
+                let Some(verified) = plain
                     .strip_prefix(b"I")
                     .and_then(|p| verify(kind, true, peer, p).ok())
                 else {
@@ -92,7 +92,7 @@ impl Link {
                     return Ok(PacketResult::Rejected);
                 };
                 s.session.connected_peer(peer)?;
-                s.session.profiles.introduce(peer, profile);
+                verified.apply(s, peer, self.route.is_some());
                 self.stage = Stage::Active {
                     session,
                     sent,

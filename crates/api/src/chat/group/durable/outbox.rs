@@ -2,6 +2,7 @@
 //! inner event can be pending for one peer and accepted for another. Keep
 //! that distinction in the group checkpoint, including across restarts.
 mod mutations;
+pub(super) mod publication;
 use super::super::Status;
 use super::*;
 use changes::LocalText;
@@ -97,7 +98,12 @@ impl Dispatch {
 
 #[derive(Clone, Copy)]
 pub(super) enum Kind {
-    Post,
+    /// Only posts with an explicit choice keep a shared update alive.
+    Post {
+        selected: bool,
+    },
+    /// A named member update preceding this particular post.
+    Profile(MessageId),
     Edit(MessageId),
     Delete(MessageId),
     Role {
@@ -125,7 +131,7 @@ impl Kind {
 
     fn authorize(&self, group: &Group) -> Result<()> {
         match self {
-            Self::Post | Self::Edit(_) => {
+            Self::Post { .. } | Self::Edit(_) | Self::Profile(_) => {
                 group.post(Source::Local).map_err(Error::Denied)?;
             }
             Self::Delete(_) => {
@@ -233,6 +239,13 @@ impl Outbox {
                 }
                 event.release();
             }
+        }
+        for (index, to) in self.unneeded_updates() {
+            let event = &mut self.0[index];
+            if let Some(slot) = event.peers.get_mut(&to) {
+                slot.cancel();
+            }
+            event.release();
         }
     }
 
@@ -374,19 +387,7 @@ impl Outbox {
 impl Thread {
     /// Snapshot current members once. A later join never gains a queued post.
     pub fn enqueue_at(&mut self, text: &str, created_ms: u64) -> Result<MessageId> {
-        self.write(|s, _| {
-            let post = s.session.compose(text)?;
-            let (author, id) = post.item.key();
-            let peers = audience(&s.session.roster);
-            s.outbox.append(peers, Kind::Post, post.body)?;
-            let mut row = Record::new(author, id, None);
-            row.local = Some(LocalText {
-                created_ms,
-                current: Zeroizing::new(text.to_owned()),
-            });
-            s.rows.push(row);
-            Ok(id)
-        })
+        self.write(|s, _| Ok(s.submit(text, created_ms, None)?.post))
     }
 
     pub fn deliveries(&mut self, id: MessageId) -> Result<Vec<(MemberId, Delivery)>> {

@@ -18,6 +18,8 @@ use crate::{
 pub use changes::{Deletion, Effect};
 use changes::{Record, Request};
 use outbox::Outbox;
+use outbox::publication::Publication;
+pub use outbox::publication::{MemberProfileUpdate, Submitted};
 pub use outbox::{Delivery, Dispatch, HandoffResult};
 use peers::Peers;
 #[cfg(feature = "direct")]
@@ -38,7 +40,7 @@ const MAX_VERSIONS: usize = 16;
 const CORE_BYTES: usize =
     8 * 1024 * 1024 + VERSION_BYTES + 64 * 1024 + peers::MAX_RECORDS * peers::CLOSED_BYTES;
 // Space for every roster name, a bounded member image pool and one group
-// image. The extra byte records the old routing mode in profiled files.
+// image. The extra byte records the routing mode in profiled files.
 pub(crate) const STATE_BYTES: usize = CORE_BYTES + 1 + format::PROFILE_BYTES;
 const MAX_ACTIONS: usize = 8;
 type Secret = Zeroizing<Vec<u8>>;
@@ -54,6 +56,8 @@ pub enum Failure {
     Busy,
     Stale,
     NoRecipients,
+    /// The membership was not enrolled for ordinary, named group updates.
+    ProfileDisabled,
     RequiresSession,
     RequiresTransport,
     RequiresRecovery,
@@ -224,6 +228,7 @@ struct State {
     session: Session,
     rows: Vec<Record>,
     outbox: Outbox,
+    publication: Option<Publication>,
     peers: Peers,
     terminal: BTreeSet<[u8; 32]>,
     deferred: Vec<Deferred>,
@@ -236,6 +241,7 @@ impl State {
             session: Session::new(roster),
             rows: Vec::new(),
             outbox: Outbox::default(),
+            publication: None,
             peers: Peers::default(),
             terminal: BTreeSet::new(),
             deferred: Vec::new(),
