@@ -630,6 +630,7 @@ private struct XauGroupConversation: View {
     @State private var replacement = ""
     @State private var deleting: Target?
     @State private var moderating: Target?
+    @State private var reportSheet: XauGroupReportSheet?
     @State private var information: Target?
     @State private var forwarding: Target?
     @State private var codeText: XauGroupCodeText?
@@ -657,7 +658,7 @@ private struct XauGroupConversation: View {
     private var canRetry: Bool { groups.pendingInvite(in: id) != nil }
     private var readTarget: GroupResponse.ReadTarget? {
         guard scene == .active, confirmation == nil, !showingInfo, !inviting, !unavailable, !covered,
-              protection == nil, forwarding == nil, fileSheet == nil,
+              protection == nil, forwarding == nil, fileSheet == nil, reportSheet == nil,
               deleting == nil, moderating == nil, information == nil, sharing == nil, codeText == nil,
               let owner = profile.slotID, owner == groups.owner, let session, let visibleID,
               groups.selected == id, let room, room.unread > 0 else { return nil }
@@ -755,6 +756,15 @@ private struct XauGroupConversation: View {
                         }
                     }
                     Button("Informação do grupo") { showingInfo = true }
+                    if let scope = groups.reportScope, scope.session == session, scope.account == profile.slotID,
+                       scope.room == id {
+                        Button {
+                            guard scene == .active, groups.reportScope == scope, room != nil else { return }
+                            composing = false
+                            reportSheet = .init(scope: scope, kind: .inbox)
+                        } label: { Label(scope.title, systemImage: "flag") }
+                        .accessibilityIdentifier("group.reports")
+                    }
                     if route.grant == nil {
                         Button(route.lock == nil ? "Trancar conversa" : "Destrancar conversa") {
                             composing = false
@@ -878,6 +888,8 @@ private struct XauGroupConversation: View {
         .sheet(item: $information) { target in
             XauGroupMessageInfo(groups: groups, profile: profile, target: target)
         }
+        .modifier(XauGroupReportPresenter(groups: groups, directory: directory, profile: profile,
+                                          sheet: $reportSheet))
         .sheet(item: $forwarding) { target in
             XauForwardPicker(groups: groups, source: .group(target))
                 .environmentObject(profile).environmentObject(directory)
@@ -1124,7 +1136,8 @@ private struct XauGroupConversation: View {
                     XauGroupMessageMenu(row: row, revealed: revealing?.id == row.id,
                                         canEdit: editing == nil && replying == nil && !interruptedReply && room?.writable == true,
                                         canReply: replyAction(row) != nil,
-                                        mayModerate: room?.mayModerateMessages == true) { action in
+                                        mayModerate: room?.mayModerateMessages == true,
+                                        mayReport: groups.reportDestination(target) != nil) { action in
                         perform(action, on: target)
                     }
                 }
@@ -1173,6 +1186,10 @@ private struct XauGroupConversation: View {
             guard row.moderatable, room?.mayModerateMessages == true else { return }
             composing = false
             moderating = target
+        case .report:
+            guard let scope = groups.reportScope, let destination = groups.reportDestination(target) else { return }
+            composing = false
+            reportSheet = .init(scope: scope, kind: destination == .support ? .support(target) : .reason(target))
         case .hide: hide()
         case .reveal:
             guard row.revealable else { return }
@@ -1221,6 +1238,8 @@ private struct XauGroupConversation: View {
         hide()
         deleting = nil
         moderating = nil
+        reportSheet?.permit.revoke()
+        reportSheet = nil
         information = nil
     }
 

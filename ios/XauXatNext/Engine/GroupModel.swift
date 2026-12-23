@@ -25,10 +25,13 @@ struct GroupCommand: Encodable, Sendable {
     var contacts: [Int64]?
     var batch: String?
     var memberLimit: Int?
+    var reason: String?
+    var comment: String?
+    var report: String?
 
     private enum CodingKeys: String, CodingKey {
         case op, id, name, contact, role, token, text, through, action, expected, member, row, emoji
-        case contacts, batch
+        case contacts, batch, reason, comment, report
         case memberLimit = "member_limit"
         case ownerName = "owner_name"
         case shortDescription = "short_description"
@@ -279,6 +282,8 @@ enum GroupResponse {
         let canForward: Bool?
         let forwarded: Bool?
         var attachment: Attachment?
+        var canReport: Bool?
+        var reportToSupport: Bool?
         var date: Date? {
             (createdMs ?? brokerMs).map { Date(timeIntervalSince1970: Double($0) / 1000) }
         }
