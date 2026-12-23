@@ -7,13 +7,13 @@ struct XauXatSettingsHome: View {
     let name: String
     @ObservedObject var account: XauProfile
     @ObservedObject var directory: XauConversations
+    @ObservedObject var plus = XauXatPlusEntitlements.shared
     @Binding var theme: XauXatThemeMode
     let lock: () -> Void
     @Environment(\.colorScheme) private var colorScheme
     private var palette: XauXatPalette { XauXatPalette(colorScheme) }
 
     @State private var showProfile = false
-    @State private var unavailable = false
 
     var body: some View {
         ScrollView {
@@ -30,7 +30,6 @@ struct XauXatSettingsHome: View {
             .padding(.bottom, 32)
         }
         .buttonStyle(.plain)
-        .xauUnavailable($unavailable)
         .sheet(isPresented: $showProfile) {
             XauSettingsProfile(name: name, account: account, directory: directory)
         }
@@ -65,9 +64,9 @@ struct XauXatSettingsHome: View {
     @ViewBuilder private var plan: some View {
         XauXatSectionTitle("PLANO", palette: palette).padding(.top, 26)
         XauXatSettingsCard(palette: palette) {
-            Button { unavailable = true } label: {
+            NavigationLink { XauXatPlusView(plus: plus) } label: {
                 XauXatSettingsRow(palette: palette, symbol: "plus.circle",
-                                  title: "XauXat Plus", showSeparator: false)
+                                  title: "XauXat Plus", value: plus.access.planName, showSeparator: false)
             }
             .accessibilityIdentifier("account.plus")
         }

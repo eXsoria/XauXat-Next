@@ -150,24 +150,27 @@ struct XauSettingsHelp: View {
             }
             XauXatSectionTitle("FORMATAÇÃO DE MENSAGENS", palette: palette).padding(.top, 28)
             XauXatSettingsCard(palette: palette) {
-                Button { unavailable = true } label: {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("A formatação ainda não está disponível. Todas as mensagens ficam em texto simples, incluindo o texto entre sinais #.")
-                            .font(.subheadline.weight(.semibold))
-                            .fixedSize(horizontal: false, vertical: true)
-                            .padding(.bottom, 8)
-                        format("*negrito*", Text("negrito").bold())
-                        format("_itálico_", Text("itálico").italic())
-                        format("~rasurado~", Text("rasurado").strikethrough())
-                        format("`a + b`", Text("a + b").font(.body.monospaced()))
-                        format("!1 cor!", Text("cor").foregroundColor(.red))
-                        format("#segredo#", Text("segredo").foregroundColor(.clear).underline(color: palette.ink))
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Escreve os sinais como nos exemplos. Toca nos pontos para mostrar ou ocultar o texto.")
+                        .font(.subheadline.weight(.semibold))
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.bottom, 8)
+                    format("*negrito*", Text("negrito").bold())
+                    format("_itálico_", Text("itálico").italic())
+                    format("~rasurado~", Text("rasurado").strikethrough())
+                    format("`a + b`", Text("a + b").font(.body.monospaced()))
+                    format("!1 cor!", Text("cor").foregroundColor(.red))
+                    HStack {
+                        Text(verbatim: "#segredo#").font(.body.monospaced())
+                        Spacer()
+                        XauMessageLinks(text: "#segredo#", allowsLinks: false)
                     }
-                    .foregroundStyle(palette.ink)
-                    .padding(16)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .contentShape(Rectangle())
+                    Text("Ocultar texto só muda a apresentação. O texto original continua disponível ao copiar, editar ou reencaminhar. Para restringir o acesso, usa Proteger com código.")
+                        .font(.footnote).foregroundStyle(palette.muted)
                 }
+                .foregroundStyle(palette.ink)
+                .padding(16)
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
             XauXatSectionTitle("APOIO E SEGURANÇA", palette: palette).padding(.top, 28)
             XauXatSettingsCard(palette: palette) {

@@ -105,6 +105,65 @@ final class AppBiometricTests: XCTestCase {
     }
 
     @MainActor
+    func testAlternatePINOpensOnlyItsOwnProfileAndVaultAfterRelaunch() async throws {
+        let primary = await profile()
+        let owner = try XCTUnwrap(primary.slotID)
+        let alternate = String(Int.random(in: 900_000...949_999))
+        let next = String(Int.random(in: 950_000...999_999))
+        let identity = DirectIdentity(environment: UUID(), profile: UUID(), conversation: UUID())
+        let entry = ConversationArchive.Entry(number: 1, identity: identity)
+        guard case .archived = await primary.authenticateArchive(pin: pin, hiding: entry, current: { true }) else {
+            return XCTFail("Archive setup")
+        }
+        let vault = UUID(), salt = Data(repeating: 3, count: 16)
+        let proof = try await primary.vaultAuthority(pin, owner: owner, vault: vault)
+        let original = try proof.wrappingKey(owner: owner, vault: vault, salt: salt, separate: nil)
+
+        let duplicate = try await primary.beginPINChange(pin, owner: owner)
+        let rejected = await primary.createAlternate(name: "Outro", pin: pin, grant: duplicate)
+        XCTAssertNotNil(rejected)
+        XCTAssertFalse(primary.hasAlternate)
+        let grant = try await primary.beginPINChange(pin, owner: owner)
+        let created = await primary.createAlternate(name: "Outro", pin: alternate, grant: grant)
+        XCTAssertNil(created)
+        XCTAssertEqual(owner, primary.slotID)
+        let forbidden = await primary.changeBiometrics(enabled: true, pin: pin)
+        XCTAssertNotNil(forbidden)
+        XCTAssertEqual(fixture.prompts, 0)
+        let rotate = try await primary.beginPINChange(pin, owner: owner)
+        let changed = await primary.changePIN(next, grant: rotate)
+        XCTAssertNil(changed)
+        primary.lock()
+
+        let separate = await profile()
+        XCTAssertFalse(separate.canUseBiometrics)
+        await separate.submit(displayName: "", pin: alternate, access: nil, agreed: true)
+        let second = try XCTUnwrap(separate.slotID)
+        XCTAssertNotEqual(owner, second)
+        XCTAssertTrue(separate.isAlternate)
+        XCTAssertEqual(separate.name, "Outro")
+        XCTAssertFalse(separate.archive.hides(number: 1, identity: identity))
+        XCTAssertFalse(separate.sharingEnabled)
+        XCTAssertNil(separate.pushIntent)
+        do {
+            _ = try await separate.vaultAuthority(next, owner: second, vault: vault)
+            XCTFail("A different environment authorized this vault")
+        } catch { XCTAssertEqual(separate.pinStatus, .retry(2)) }
+        let secondProof = try await separate.vaultAuthority(alternate, owner: second, vault: vault)
+        XCTAssertThrowsError(try secondProof.wrappingKey(owner: owner, vault: vault, salt: salt, separate: nil))
+        XCTAssertNotEqual(try secondProof.wrappingKey(owner: second, vault: vault, salt: salt, separate: nil), original)
+        separate.lock()
+
+        let restored = await profile()
+        await restored.submit(displayName: "", pin: next, access: nil, agreed: true)
+        XCTAssertEqual(restored.slotID, owner)
+        XCTAssertFalse(restored.isAlternate)
+        XCTAssertTrue(restored.archive.hides(number: 1, identity: identity))
+        let final = try await restored.vaultAuthority(next, owner: owner, vault: vault)
+        XCTAssertEqual(try final.wrappingKey(owner: owner, vault: vault, salt: salt, separate: nil), original)
+    }
+
+    @MainActor
     func testPINChangeKeepsIdentityVaultKeyArchiveAndExistingBiometry() async throws {
         let account = await enrolled()
         let owner = try XCTUnwrap(account.slotID)
