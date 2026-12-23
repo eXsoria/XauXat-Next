@@ -158,7 +158,7 @@ fn field<'a>(input: &mut &'a [u8]) -> Result<&'a [u8]> {
     let n = input.split_off_first().ok_or(Error::Invalid)?;
     input.split_off(..*n as usize).ok_or(Error::Invalid)
 }
-fn reply_router(d: &mut &[u8], known: &[KnownRouter<'_>]) -> Result<Router> {
+pub(crate) fn reply_router(d: &mut &[u8], known: &[KnownRouter<'_>]) -> Result<Router> {
     // SMP v4 encodes a list of TransportHosts. The 0.0.1 presets send
     // both the DNS name and the onion, with an empty service for 5223.
     let (onion, alias) = match d.split_off_first() {

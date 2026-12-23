@@ -484,6 +484,10 @@ enum Operation {
     Invite(Invite),
     #[serde(rename = "connection_info")]
     ConnectionInfo(LocalQueue),
+    #[serde(rename = "switch_address")]
+    SwitchAddress(HistoryRequest),
+    #[serde(rename = "abort_switch")]
+    AbortSwitch(HistoryRequest),
     #[serde(rename = "security_code")]
     SecurityCode(LocalQueue),
     Verify(Verification),
@@ -682,6 +686,8 @@ pub unsafe extern "C" fn xau_v3_call(
         let op = serde_json::from_slice(bytes).map_err(|_| INVALID)?;
         match op {
             Operation::ConnectionInfo(_) => return view(c.connection_info()?),
+            Operation::SwitchAddress(request) => c.switch_address(&request.expected)?,
+            Operation::AbortSwitch(request) => c.abort_switch(&request.expected)?,
             Operation::GroupInvitations(_) => return view(c.group_invitations(false)?),
             Operation::GroupDecline(request) => c.decline_group(&request.token, false)?,
             Operation::VaultInvitations(_) => return view(c.group_invitations(true)?),

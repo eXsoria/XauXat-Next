@@ -27,6 +27,7 @@ pub(super) fn install(h: i64, local: u8) -> Secret {
         .export()
         .unwrap();
     let creds = Credentials {
+        changes: Default::default(),
         local: [local; 32],
         quota: Some([11; 24]),
         recipient,

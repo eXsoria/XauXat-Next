@@ -45,6 +45,10 @@ mod retention;
 #[cfg(feature = "direct")]
 pub(crate) use retention::{Choice as RetentionChoice, Selection as RetentionSelection};
 mod replies;
+#[cfg(feature = "direct")]
+mod switching;
+#[cfg(feature = "direct")]
+pub(crate) use switching::{RouteCommit, RouteKind};
 mod timed;
 pub use timed::{Opened, Timed};
 #[cfg(test)]
@@ -158,6 +162,8 @@ pub struct Row {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Pending {
     Control,
+    #[cfg(feature = "direct")]
+    Queue(RouteKind),
     Invitation(MessageId),
     FilePart(MessageId),
     Delete(MessageId),
@@ -284,6 +290,10 @@ impl StateData {
             }
             match p.kind {
                 Pending::Control => out.push(0),
+                #[cfg(feature = "direct")]
+                Pending::Queue(RouteKind::Existing) => out.push(8),
+                #[cfg(feature = "direct")]
+                Pending::Queue(RouteKind::Test) => out.push(9),
                 Pending::FilePart(id) => {
                     if !self.attachments.contains(true, id) {
                         return Err(Failure::Invalid);
@@ -367,6 +377,10 @@ impl StateData {
                 [5] => Pending::Delete(MessageId(take(&mut d)?)),
                 [6] => Pending::Invitation(MessageId(take(&mut d)?)),
                 [7] => Pending::FilePart(MessageId(take(&mut d)?)),
+                #[cfg(feature = "direct")]
+                [8] => Pending::Queue(RouteKind::Existing),
+                #[cfg(feature = "direct")]
+                [9] => Pending::Queue(RouteKind::Test),
                 _ => return Err(Failure::Invalid),
             };
             let bytes = d.split_off(..SIZE).ok_or(Failure::Invalid)?.to_vec();
@@ -736,17 +750,29 @@ impl Thread {
     }
     /// Call only after a correlated, authenticated destination OK via relay.
     pub fn accepted(&mut self, packet: &[u8]) -> Result<()> {
-        self.run(true, |s, l| {
+        self.accept_routed(packet, None)
+    }
+
+    pub(crate) fn accept_routed(&mut self, packet: &[u8], update: Option<&[u8]>) -> Result<()> {
+        self.transaction(true, |stored, l| {
+            let s = stored.active()?;
             let p = s
                 .pending
                 .first()
                 .filter(|p| p.bytes == packet)
                 .ok_or(Failure::Stale)?;
+            #[cfg(feature = "direct")]
+            if matches!(p.kind, Pending::Queue(RouteKind::Test)) != update.is_some() {
+                return Err(Failure::Stale);
+            }
             if let Pending::Text(id) = p.kind {
                 let attempt = l.pending_confirmation(id)?;
                 l.finish(&attempt, Outcome::Accepted)?;
             }
             s.pending.remove(0);
+            if let Some(update) = update {
+                stored.replace_route(update)?;
+            }
             Ok(())
         })
     }
@@ -773,6 +799,31 @@ impl Thread {
         broker_time: u64,
         known: Option<&[super::KnownRouter<'_>]>,
     ) -> Result<bool> {
+        self.receive_transport(
+            packet,
+            broker_time,
+            known,
+            #[cfg(feature = "direct")]
+            |_, control| {
+                if control.is_some() {
+                    Err(Failure::Rejected)
+                } else {
+                    Ok(None)
+                }
+            },
+        )
+    }
+
+    pub(crate) fn receive_transport(
+        &mut self,
+        packet: &[u8],
+        broker_time: u64,
+        known: Option<&[super::KnownRouter<'_>]>,
+        #[cfg(feature = "direct")] route: impl FnOnce(
+            &[u8],
+            Option<&[u8]>,
+        ) -> Result<Option<RouteCommit>>,
+    ) -> Result<bool> {
         if packet.len() != SIZE {
             return Err(Failure::Rejected);
         }
@@ -785,6 +836,16 @@ impl Thread {
                 return Ok(false);
             }
             let incoming = s.peer.receive(packet).map_err(|_| Failure::Rejected)?;
+            #[cfg(feature = "direct")]
+            let update = {
+                let command = match &incoming.content {
+                    agent::Content::Queue(command) => Some(command.0.as_slice()),
+                    _ => None,
+                };
+                route(stored.route_bytes(), command)?
+            };
+            #[cfg(feature = "direct")]
+            let s = stored.active()?;
             let is_reaction = matches!(incoming.content, agent::Content::Reaction(_));
             match incoming.content {
                 agent::Content::Call(packet) => {
@@ -972,10 +1033,16 @@ impl Thread {
                     }
                 }
                 agent::Content::Control => {}
+                #[cfg(feature = "direct")]
+                agent::Content::Queue(_) => {}
                 agent::Content::Hello => return Err(Failure::Rejected),
             }
             if !is_reaction {
                 s.seen.push(hash);
+            }
+            #[cfg(feature = "direct")]
+            if let Some(update) = update {
+                stored.commit_change(update)?;
             }
             // The first authenticated reply proves receipt of our confirmation,
             // even when a relay OK was lost or has yet to arrive.
