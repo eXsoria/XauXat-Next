@@ -134,7 +134,8 @@ struct XauXatChatRow: View {
                                 Text("Marcada como eliminada").italic()
                             } else {
                                 Text(verbatim: contactStyle ? "Sem biografia" :
-                                    snapshot.rows.last?.displayText ?? "Ainda sem mensagens")
+                                    snapshot.rows.last.map { MessageFormatting.preview($0.displayText, truncated: $0.live) }
+                                        ?? "Ainda sem mensagens")
                             }
                         }
                         .font(.system(size: 13.5))

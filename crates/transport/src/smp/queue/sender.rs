@@ -94,30 +94,11 @@ impl Sender {
         self.seal(agent, false)
     }
     fn seal(&self, agent: &[u8], confirmation: bool) -> Result<Envelope> {
-        let size = if confirmation { CONFIRM } else { MESSAGE };
-        if agent.is_empty() {
-            return Err(Error::InvalidCommand);
-        }
-        if agent.len() > size - 3 {
-            return Err(Error::TooLarge);
-        }
-        let mut body = vec![b'_'];
-        body.extend(agent);
-        let nonce = random()?;
-        let mut ciphertext = 4u16.to_be_bytes().to_vec();
-        if confirmation {
-            ciphertext.push(b'1');
-            put_short(&mut ciphertext, &public(&self.invitation)?)?;
-        } else {
-            ciphertext.push(b'0');
-        }
-        ciphertext.extend(nonce);
-        let plain = padded(&body, size)?;
-        ciphertext.extend(
-            crate::block_cipher::smp_box(&self.shared)
-                .encrypt(Nonce::from_slice(&nonce), plain.as_slice())
-                .map_err(|_| Error::Authentication)?,
-        );
+        let ciphertext = seal_body(
+            &self.shared,
+            confirmation.then_some(&self.invitation),
+            agent,
+        )?;
         Ok(Envelope {
             sender: public(&self.sign)?,
             ciphertext,
@@ -178,4 +159,55 @@ impl Sender {
             seal,
         )
     }
+}
+
+/// Same PHEmpty envelope as a messaging confirmation, with a fresh
+/// queue key per request. There is no durable sender or SKEY on this path.
+pub(crate) fn seal_contact(
+    target: &xauxat_domain::invitation::ContactAddress,
+    agent: &[u8],
+) -> Result<Vec<u8>> {
+    let queue = target.queue();
+    if queue.client_version != 4
+        || queue.sender_can_secure
+        || agent.get(..2) != Some(&target.agent_version().to_be_bytes())
+        || agent.get(2) != Some(&b'I')
+    {
+        return Err(Error::InvalidCommand);
+    }
+    let invitation = PKey::generate_x25519().map_err(|_| Error::Authentication)?;
+    let shared = dh(&invitation, &queue.recipient_spki)?;
+    seal_body(&shared, Some(&invitation), agent)
+}
+
+fn seal_body(shared: &Secret, invitation: Option<&Key>, agent: &[u8]) -> Result<Vec<u8>> {
+    let size = if invitation.is_some() {
+        CONFIRM
+    } else {
+        MESSAGE
+    };
+    if agent.is_empty() {
+        return Err(Error::InvalidCommand);
+    }
+    if agent.len() > size - 3 {
+        return Err(Error::TooLarge);
+    }
+    let mut body = Zeroizing::new(vec![b'_']);
+    body.extend(agent);
+    let nonce = random()?;
+    let mut ciphertext = 4u16.to_be_bytes().to_vec();
+    if let Some(invitation) = invitation {
+        ciphertext.push(b'1');
+        put_short(&mut ciphertext, &public(invitation)?)?;
+    } else {
+        ciphertext.push(b'0');
+    }
+    ciphertext.extend(nonce);
+    let plain = Zeroizing::new(padded(&body, size)?);
+    ciphertext.extend(
+        crate::block_cipher::smp_box(shared)
+            .encrypt(Nonce::from_slice(&nonce), plain.as_slice())
+            .map_err(|_| Error::Authentication)?,
+    );
+    Ok(ciphertext)
 }
