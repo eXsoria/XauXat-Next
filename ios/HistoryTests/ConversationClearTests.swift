@@ -24,8 +24,8 @@ final class ConversationClearTests: XCTestCase {
 
     private func select(_ snapshot: PairedSnapshot, session: UUID? = nil, owner: UUID? = nil,
                         view: NSObject? = nil, protection: ConversationProtection = .init(),
-                        purpose: ConversationClear.Purpose = .history) -> ConversationClear? {
-        ConversationClear(scope: .init(owner: owner ?? self.owner, identity: identity),
+                        purpose: ConversationClear.Purpose = .history, identity: DirectIdentity? = nil) -> ConversationClear? {
+        ConversationClear(scope: .init(owner: owner ?? self.owner, identity: identity ?? self.identity),
                           session: session ?? self.session, bookmark: ObjectIdentifier(view ?? self.view),
                           protection: protection, snapshot: snapshot, purpose: purpose)
     }
@@ -131,5 +131,97 @@ final class ConversationClearTests: XCTestCase {
         protection.open(UUID(), snapshot: full)
         XCTAssertNil(request.command(matching: select(full, protection: protection)))
         XCTAssertNil(request.command(matching: select(full)))
+    }
+
+    func testListDeletionIsBoundToOneOwnerOneActionAndDistinctUnlockedChats() throws {
+        let contact = Data(repeating: 3, count: 32).base64EncodedString()
+        let full = try snapshot(nil, delete: token, contact: contact)
+        let blocked = try snapshot(nil, blocked: true, contact: contact)
+        let chat = select(full, purpose: .chat)
+        let active = select(full, purpose: .contact)
+        let inactive = select(blocked, purpose: .contact)
+        let other = DirectIdentity(environment: UUID(), profile: UUID(), conversation: UUID())
+        let foreign = select(full, owner: UUID(), purpose: .chat, identity: other)
+        let id = UUID()
+        XCTAssertNotNil(ConversationDeletion(contacts: false, selected: [(id, chat)]))
+        XCTAssertNotNil(ConversationDeletion(contacts: false, selected: [(id, inactive)]))
+        XCTAssertNotNil(ConversationDeletion(contacts: true, selected: [(id, active)]))
+        XCTAssertNil(ConversationDeletion(contacts: true, selected: [(id, inactive)]))
+        XCTAssertNil(ConversationDeletion(contacts: true, selected: [(id, chat)]))
+        XCTAssertNil(ConversationDeletion(contacts: false, selected: [(id, active)]))
+        XCTAssertNil(ConversationDeletion(contacts: false, selected: []))
+        XCTAssertNil(ConversationDeletion(contacts: false, selected: [(id, chat), (UUID(), nil)]))
+        XCTAssertNil(ConversationDeletion(contacts: false, selected: [(id, chat), (UUID(), foreign)]))
+        XCTAssertNil(ConversationDeletion(contacts: false, selected: [(id, chat), (UUID(), chat)]))
+        let second = select(blocked, purpose: .contact, identity: other)
+        XCTAssertNil(ConversationDeletion(contacts: false, selected: [(id, chat), (id, second)]))
+        var protection = ConversationProtection(stamp: .init(id: UUID(), method: .appPIN))
+        protection.open(UUID(), snapshot: full)
+        let protected = try XCTUnwrap(select(full, protection: protection, purpose: .contact))
+        XCTAssertNil(ConversationDeletion(contacts: true, selected: [(id, protected)]))
+    }
+
+    private func list() throws -> (ConversationDeletion, [UUID], [UUID: ConversationClear]) {
+        let ids = [UUID(), UUID(), UUID()]
+        let rows: [(UUID, ConversationClear?)] = try ids.enumerated().map { index, id in
+            let identity = DirectIdentity(environment: UUID(), profile: UUID(), conversation: UUID())
+            let request = index == 1
+                ? select(try snapshot(nil, blocked: true, contact: token), purpose: .contact, identity: identity)
+                : select(try snapshot(nil, delete: token), purpose: .chat, identity: identity)
+            return (id, request)
+        }
+        let deletion = try XCTUnwrap(ConversationDeletion(contacts: false, selected: rows))
+        return (deletion, ids, Dictionary(uniqueKeysWithValues: rows).compactMapValues { $0 })
+    }
+
+    @MainActor
+    func testSelectionUsesOnePINAndFreezesWhichItemsCanBeRemoved() async throws {
+        let (deletion, ids, rows) = try list()
+        var checks = 0
+        var committed: [UUID] = []
+        var operations: [String] = []
+        let error = try await deletion.run(current: { rows[$0] }, verify: { checks += 1 }) { id, request in
+            committed.append(id)
+            operations.append(request.purpose.rawValue)
+            return nil
+        }
+        XCTAssertNil(error)
+        XCTAssertEqual(deletion.owner, owner)
+        XCTAssertEqual(checks, 1)
+        XCTAssertEqual(committed, ids)
+        XCTAssertEqual(operations, ["delete_chat", "delete_contact", "delete_chat"])
+    }
+
+    @MainActor
+    func testSelectionChangingBeforeOrDuringPINCommitsNothing() async throws {
+        let (deletion, ids, rows) = try list()
+        var state = rows
+        let error = try await deletion.run(current: { state[$0] }, verify: { state[ids[2]] = nil }) { _, _ in
+            XCTFail("No consent for the new selection")
+            return nil
+        }
+        XCTAssertEqual(error, ConversationDeletion.changed)
+        let stale = try await deletion.run(current: { state[$0] }, verify: { XCTFail("No reason to check a PIN") }) { _, _ in
+            XCTFail("Missing target")
+            return nil
+        }
+        XCTAssertEqual(stale, ConversationDeletion.changed)
+    }
+
+    @MainActor
+    func testPartialSelectionStopsAtTheFirstChangedItemOrWriteFailure() async throws {
+        let (deletion, ids, rows) = try list()
+        for unavailable in [false, true] {
+            var state = rows
+            var attempted: [UUID] = []
+            let failure = try await deletion.run(current: { state[$0] }, verify: {}) { id, _ in
+                attempted.append(id)
+                if unavailable { state[ids[1]] = nil }
+                return id == ids[1] ? "falha" : nil
+            }
+            XCTAssertEqual(attempted, unavailable ? [ids[0]] : Array(ids.prefix(2)))
+            XCTAssertTrue(failure?.contains("1 de 3") == true)
+            XCTAssertTrue(failure?.hasSuffix(unavailable ? ConversationDeletion.changed : "falha") == true)
+        }
     }
 }

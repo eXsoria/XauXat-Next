@@ -30,7 +30,12 @@ impl HistoryCipher {
     }
 
     pub(crate) fn for_contact(mut self) -> Self {
-        self.max_bytes = MAX_SNAPSHOT_BYTES + crate::contact::durable::EDIT_BYTES;
+        self.max_bytes = MAX_SNAPSHOT_BYTES + crate::contact::durable::CONTACT_METADATA;
+        self
+    }
+
+    pub(crate) fn for_group(mut self) -> Self {
+        self.max_bytes = MAX_SNAPSHOT_BYTES + crate::chat::group::durable::STATE_BYTES;
         self
     }
 

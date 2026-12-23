@@ -30,7 +30,7 @@ struct ConversationErasure {
     }
 
     private static func markDeadline(_ message: Row) -> Date? {
-        guard !message.disconnected, !message.markedDeleted, message.acceptedOriginal else { return nil }
+        guard message.timed == nil, !message.disconnected, !message.markedDeleted, message.acceptedOriginal else { return nil }
         return message.editableUntil ?? message.createdAt?.addingTimeInterval(86_400)
     }
 

@@ -22,7 +22,19 @@ struct InvitationCheck {
 
 @MainActor
 final class PairedConversation: NSObject, ObservableObject {
-    enum Stage: Equatable { case permission, opening, ready, locked, uncertain, unavailable, missing }
+    enum Stage: Equatable {
+        case permission, opening, ready, locked, uncertain, unavailable, missing
+
+        func profileDestination(verifiedEmpty: Bool, identity: DirectIdentity?, accepts: Bool) -> ProfileDestination {
+            switch self {
+            case .permission: return verifiedEmpty ? .excluded : .unresolved
+            case .ready:
+                guard let identity else { return .unresolved }
+                return accepts ? .contact(identity) : .excluded
+            case .locked, .opening, .unavailable, .uncertain, .missing: return .unresolved
+            }
+        }
+    }
 
     @Published private(set) var stage: Stage = .permission
     @Published private(set) var snapshot: PairedSnapshot?
@@ -61,7 +73,7 @@ final class PairedConversation: NSObject, ObservableObject {
     func markVisible(_ tail: ConversationReadMarker.Tail, in session: ConversationBookmark) {
         guard erasing == nil, let snapshot = messages(in: session),
               readMarker?.mark(tail, in: snapshot.rows) == true else { return }
-        unreadCount = 0
+        unreadCount = readMarker?.unread(in: snapshot.rows) ?? 0
     }
 
     @Published private(set) var connected = false
@@ -155,6 +167,7 @@ final class PairedConversation: NSObject, ObservableObject {
     private weak var profileSource: XauProfile?
     private var account: UUID?
     private var profileNeedsSync = true
+    private var verifiedEmptySlot = false
 
     func bind(to id: UUID, position: Int, source: XauProfile? = nil) {
         precondition(slot == nil)
@@ -164,11 +177,39 @@ final class PairedConversation: NSObject, ObservableObject {
         slot = XauContactSlots.slot(profile: id, position: position)
     }
 
-    func profileChanged() {
-        guard snapshot?.phase != .blocked else { return }
+    func profileChanged(_ publication: ProfilePublication?) {
+        guard let publication, publication.account == account else { return }
+        // A visible invitation also needs a fresh photo/name disclosure,
+        // even though it cannot receive a queued profile update yet.
         objectWillChange.send()
+        guard let currentIdentity,
+              publication.destinations.contains(currentIdentity), let snapshot else { return }
+        guard snapshot.acceptsAccountProfile else {
+            retireProfileUpdate(publication)
+            return
+        }
         profileNeedsSync = true
         requestFlush = true
+    }
+
+    private func retireProfileUpdate(_ publication: ProfilePublication) {
+        guard let source = profileSource, let currentIdentity, publication.account == account,
+              publication.destinations.contains(currentIdentity), let revision = publication.revision else { return }
+        Task { [weak source] in await source?.discardProfile([currentIdentity], revision: revision) }
+    }
+
+    func profileRecipient(of profile: XauProfile) -> DirectIdentity? {
+        guard case .contact(let identity) = profileDestination(of: profile) else { return nil }
+        return identity
+    }
+
+    func profileDestination(of profile: XauProfile) -> ProfileDestination {
+        guard foreground, let account, account == profile.slotID, profileSource === profile else {
+            return .unresolved
+        }
+        let bound = currentIdentity == engine?.identity ? currentIdentity : nil
+        return stage.profileDestination(verifiedEmpty: verifiedEmptySlot, identity: bound,
+                                        accepts: snapshot?.acceptsAccountProfile == true)
     }
 
     func pairingProfile(named name: String) -> [String: String] {
@@ -176,22 +217,28 @@ final class PairedConversation: NSObject, ObservableObject {
     }
 
     func restore(required: Bool) async {
-        guard stage == .permission, access != nil, let slot, foreground else { return }
+        guard stage == .permission, let slot, foreground else { return }
         let current = token
-        if !required {
+        verifiedEmptySlot = false
+        if !required || access == nil {
             do {
-                guard try await slot.hasStoredIdentity() else { return }
+                let occupied = try await slot.hasStoredIdentity()
+                guard current == token, foreground, !Task.isCancelled, stage == .permission else { return }
+                verifiedEmptySlot = !occupied
+                guard occupied else { return }
             } catch {
                 if token == current { fail(.unavailable) }
                 return
             }
         }
-        guard current == token, foreground, !Task.isCancelled, stage == .permission else { return }
+        guard access != nil, current == token, foreground, !Task.isCancelled, stage == .permission else { return }
         ageConfirmed = true
         await agree()
     }
 
     private var currentIdentity: DirectIdentity?
+    private var aliasPermit: ContactAlias.Permit?
+    private var verificationPermit: ContactAlias.Permit?
     private var archive = ConversationArchive()
 
     var isArchived: Bool {
@@ -205,8 +252,13 @@ final class PairedConversation: NSObject, ObservableObject {
 
     func applyArchive(_ value: ConversationArchive) {
         guard archive != value else { return }
+        if value.hides(number: localNumber, identity: currentIdentity) {
+            aliasPermit?.revoke()
+            verificationPermit?.revoke()
+        }
         objectWillChange.send()
         archive = value
+        if isArchived { cancelTimedReads() }
         if isArchived, let route = protection.route { closeMessages(for: route) }
     }
 
@@ -278,6 +330,7 @@ final class PairedConversation: NSObject, ObservableObject {
                 else { input = ConversationInput(); notice = nil; unsavedDraft = nil }
                 protection.open(route, snapshot: full)
                 snapshot = full.withoutMessages()
+                scheduleExpiry(full.nextExpiry, on: engine)
                 unreadCount = readMarker?.unread(in: full.rows) ?? 0
                 return
             }
@@ -288,7 +341,9 @@ final class PairedConversation: NSObject, ObservableObject {
     // Popping the destination must not leave the conversation unlocked in
     // another tab, sheet, shortcut or future navigation to the same contact.
     func closeMessages(for route: UUID) {
+        cancelTimedReads(for: route)
         guard protection.route == route else { return }
+        verificationPermit?.revoke()
         if busy && input.saving {
             // Hide this route immediately. The in-flight enqueue must still
             // be able to persist a definitive refusal in the same session.
@@ -304,6 +359,7 @@ final class PairedConversation: NSObject, ObservableObject {
     }
 
     private func concealDestination() {
+        cancelTimedReads()
         protection.close()
         bookmark = ConversationBookmark()
         context = ConversationContext()
@@ -359,6 +415,9 @@ final class PairedConversation: NSObject, ObservableObject {
     private var outboxTask: Task<Void, Never>?
     private var requestFlush = false
     private var reading: UInt64 = 0
+    private var expiryTask: Task<Void, Never>?
+    private var expiringAt: Date?
+    private var timedReads: [UUID: (route: UUID, permit: ConversationTimed.ReadPermit)] = [:]
     private let local = PairedLane("local")
     private let inbox = PairedLane("inbox")
     private let outbox = PairedLane("outbox")
@@ -370,6 +429,8 @@ final class PairedConversation: NSObject, ObservableObject {
                       UIApplication.protectedDataWillBecomeUnavailableNotification] {
             NotificationCenter.default.addObserver(self, selector: #selector(lock), name: event, object: nil)
         }
+        NotificationCenter.default.addObserver(self, selector: #selector(timeChanged),
+                                               name: UIApplication.significantTimeChangeNotification, object: nil)
     }
 
     private var foreground: Bool {
@@ -384,6 +445,18 @@ final class PairedConversation: NSObject, ObservableObject {
 
     var canSelectMessage: Bool {
         canEraseMessage && snapshot?.phase == .active
+    }
+
+    var canReadTimed: Bool { erasing == nil }
+
+    var canSendTimed: Bool {
+        messageEdit == nil && replySession == nil && canSend &&
+        content?.timedMessages?.enabled == true && !XauHistory.Message.protectedContent(input.text)
+    }
+
+    func selectTimed(for route: UUID) -> ConversationTimed.Selection? {
+        guard canSendTimed, messages(for: route)?.phase == .active else { return nil }
+        return .init(route: route, bookmark: bookmark, text: input.text)
     }
 
     var canEraseMessage: Bool {
@@ -412,6 +485,124 @@ final class PairedConversation: NSObject, ObservableObject {
         await mutate(command)
     }
 
+    /// A rename is local, even for an active contact. Keep this operation
+    /// off the profile publisher and do not wake the outbox or change drafts.
+    func setContactAlias(_ change: ContactAlias.Change) async -> ContactAlias.Issue? {
+        guard let engine, let scope = lockScope, scope.owner == profileSource?.slotID, account == scope.owner,
+              !Task.isCancelled, let view = messages(in: change.bookmark) else { return .closed }
+        guard !busy, erasing == nil, !input.saving, messageEdit?.saving != true else { return .unavailable }
+        guard let command = change.command(in: view, session: bookmark) else { return .changed }
+
+        let permit = ContactAlias.Permit()
+        aliasPermit = permit
+        busy = true
+        defer {
+            if self.engine === engine, aliasPermit === permit {
+                aliasPermit = nil
+                busy = false
+            }
+        }
+        var outcome: ContactAlias.Issue?
+        do {
+            try await withTaskCancellationHandler(operation: {
+                try await local.run {
+                    try permit.check()
+                    _ = try engine.perform(command)
+                }
+            }, onCancel: { permit.revoke() })
+        } catch is CancellationError {
+            return .closed
+        } catch {
+            guard self.engine === engine else { return .closed }
+            switch error as? PairedFailure {
+            case .invalid: outcome = .changed
+            case .full, .refused, .unavailable: return .unavailable
+            default:
+                fail(.uncertain)
+                return .closed
+            }
+        }
+        // Even a stale expected alias must reload the actual name before
+        // the next edit. Never publish a speculative value into the list.
+        guard self.engine === engine, foreground else { return .closed }
+        do { try await refresh(engine) }
+        catch {
+            if self.engine === engine { fail(.uncertain) }
+            return .closed
+        }
+        guard self.engine === engine, messages(in: change.bookmark) != nil else { return .closed }
+        return outcome
+    }
+
+    func verificationView(in session: ConversationBookmark) -> PairedSnapshot? {
+        guard let scope = lockScope, scope.owner == profileSource?.slotID, account == scope.owner,
+              !isArchived, let view = messages(in: session), view.phase == .active else { return nil }
+        return view
+    }
+
+    func readVerification(in session: ConversationBookmark) async throws -> ContactVerification {
+        guard !Task.isCancelled, let engine, verificationView(in: session) != nil else {
+            throw ContactVerification.Issue.closed
+        }
+        let value = try await local.run { try engine.verificationCode() }
+        guard !Task.isCancelled, self.engine === engine, verificationView(in: session) != nil else {
+            throw ContactVerification.Issue.closed
+        }
+        return value
+    }
+
+    func updateVerification(_ code: ContactVerification, action: ContactVerification.Action,
+                            in session: ConversationBookmark) async throws {
+        guard !Task.isCancelled, let engine else { throw ContactVerification.Issue.closed }
+        let command = try code.request(action, snapshot: verificationView(in: session))
+        guard !busy, erasing == nil, !input.saving, messageEdit?.saving != true else {
+            throw ContactVerification.Issue.unavailable
+        }
+        let permit = ContactAlias.Permit()
+        verificationPermit = permit
+        busy = true
+        defer {
+            if self.engine === engine, verificationPermit === permit {
+                verificationPermit = nil
+                busy = false
+            }
+        }
+        do {
+            try await withTaskCancellationHandler(operation: {
+                try await local.run {
+                    try permit.check()
+                    guard try engine.perform(command) == 0 else { throw PairedFailure.uncertain }
+                }
+            }, onCancel: { permit.revoke() })
+        } catch is CancellationError {
+            throw ContactVerification.Issue.closed
+        } catch {
+            guard self.engine === engine else { throw ContactVerification.Issue.closed }
+            switch error as? PairedFailure {
+            case .refused: throw ContactVerification.Issue.mismatch
+            case .invalid, .full, .unavailable: throw ContactVerification.Issue.unavailable
+            default:
+                fail(.uncertain)
+                throw ContactVerification.Issue.closed
+            }
+        }
+        // Never set the badge speculatively, including if the sheet closes
+        // after committing but before we can read the new checkpoint.
+        guard self.engine === engine, foreground else { throw ContactVerification.Issue.closed }
+        do {
+            try await ContactVerification.afterCommit(action, reload: {
+                try await self.refresh(engine)
+            }, current: {
+                self.engine === engine ? self.verificationView(in: session) : nil
+            })
+        } catch let issue as ContactVerification.Issue {
+            throw issue
+        } catch {
+            if self.engine === engine { fail(.uncertain) }
+            throw ContactVerification.Issue.closed
+        }
+    }
+
     func clearRequest(in session: ConversationBookmark,
                       purpose: ConversationClear.Purpose = .history) -> ConversationClear? {
         guard let scope = lockScope, scope.owner == profileSource?.slotID, account == scope.owner,
@@ -430,6 +621,37 @@ final class PairedConversation: NSObject, ObservableObject {
             return ConversationClear.changed
         }
         try await profile.verifyDeletionPIN(pin, owner: request.scope.owner)
+        return await commitDeletion(request, profile: profile)
+    }
+
+    func listRequest(contacts: Bool) -> ConversationClear? {
+        guard !isConversationLocked, let snapshot, snapshot.phase.hasHistory,
+              contacts ? snapshot.phase == .active : !snapshot.chatDeleted else { return nil }
+        return clearRequest(in: bookmark, purpose: contacts || snapshot.phase == .blocked ? .contact : .chat)
+    }
+
+    static func deleteSelection(_ deletion: ConversationDeletion, pin: String, profile: XauProfile,
+                                visible: (UUID) -> PairedConversation?) async throws -> String? {
+        func target(_ id: UUID) -> PairedConversation? {
+            guard profile.slotID == deletion.owner, let chat = visible(id), chat.subscriptionID == id,
+                  chat.profileSource === profile, !chat.isConversationLocked else { return nil }
+            return chat
+        }
+        return try await deletion.run(current: { id in
+            target(id)?.listRequest(contacts: deletion.contacts)
+        }, verify: {
+            try await profile.verifyDeletionPIN(pin, owner: deletion.owner)
+        }, apply: { id, request in
+            guard let chat = target(id) else { return ConversationDeletion.changed }
+            if let error = await chat.commitDeletion(request, profile: profile) { return error }
+            guard chat.foreground, chat.stage == .ready else {
+                return "Não foi possível confirmar a última eliminação. Verifica a lista antes de continuar."
+            }
+            return nil
+        })
+    }
+
+    private func commitDeletion(_ request: ConversationClear, profile: XauProfile) async -> String? {
         guard profileSource === profile, !Task.isCancelled,
               let command = request.command(matching: clearRequest(in: bookmark, purpose: request.purpose)),
               let current = engine else { return ConversationClear.changed }
@@ -514,6 +736,57 @@ final class PairedConversation: NSObject, ObservableObject {
         context.cancel(session)
     }
 
+    private func cancelTimedReads(for route: UUID? = nil) {
+        for pending in timedReads.values where route == nil || pending.route == route {
+            pending.permit.cancel()
+        }
+    }
+
+    /// Only a visible timeline row owns a permit. The data returned here
+    /// must never become part of a shared snapshot, selection or draft.
+    func openTimed(_ id: XauHistory.Message.RowID, for route: UUID, in session: ConversationBookmark,
+                   permit: ConversationTimed.ReadPermit) async -> ConversationTimed.Opened? {
+        guard let engine else { return nil }
+        func current() -> ConversationTimed? {
+            guard self.engine === engine, session === bookmark, !Task.isCancelled,
+                  erasing == nil, !permit.isCancelled,
+                  let row = messages(for: route)?.rows.first(where: { $0.rowID == id }),
+                  !row.markedDeleted, let timer = row.timed, timer.available(at: Date()) else { return nil }
+            return timer
+        }
+        guard let timer = current() else { return nil }
+        let key = UUID()
+        timedReads[key] = (route, permit)
+        defer { timedReads[key] = nil }
+        do {
+            let opened = try await withTaskCancellationHandler(operation: {
+                try await local.run { try engine.openTimed(id, timer: timer, permit: permit) }
+            }, onCancel: { permit.cancel() })
+            // Opening an unread row changes only the redacted snapshot.
+            // Even a cancelled view may have already committed the read.
+            if timer.expiresAt == nil, self.engine === engine, foreground {
+                try await refresh(engine)
+            }
+            guard let latest = current(), latest.ttl == timer.ttl,
+                  latest.expiresAt == nil || latest.expiresAt == opened.expiresAt,
+                  opened.expiresAt > Date() else { return nil }
+            return opened
+        } catch is CancellationError {
+            return nil
+        } catch {
+            guard self.engine === engine, foreground else { return nil }
+            switch error as? PairedFailure {
+            case .invalid, .refused:
+                // A short timer can expire between reading the row and
+                // opening it. Refresh even if the contact is blocked.
+                await refreshTimers(engine)
+            default:
+                fail(.uncertain)
+            }
+            return nil
+        }
+    }
+
     func beginEditing(_ id: XauHistory.Message.RowID) -> Bool {
         guard id.outgoing, foreground, canSelectMessage, let snapshot = content,
               let row = snapshot.rows.first(where: { $0.rowID == id }),
@@ -557,9 +830,7 @@ final class PairedConversation: NSObject, ObservableObject {
     }
 
     nonisolated static func validName(_ value: String) -> Bool {
-        !value.isEmpty && value.utf8.count <= 128 &&
-        value == value.trimmingCharacters(in: .whitespacesAndNewlines) &&
-        value.rangeOfCharacter(from: .controlCharacters) == nil
+        ProfileName.valid(value)
     }
 
     private func stopWorkers() {
@@ -576,11 +847,20 @@ final class PairedConversation: NSObject, ObservableObject {
     }
 
     @objc func lock() {
+        cancelTimedReads()
+        expiryTask?.cancel()
+        expiryTask = nil
+        expiringAt = nil
         let stay = stage == .permission || stage == .uncertain
         token = UUID()
+        aliasPermit?.revoke()
+        aliasPermit = nil
+        verificationPermit?.revoke()
+        verificationPermit = nil
         stopWorkers()
         attemptedRevocation = false
         profileNeedsSync = true
+        verifiedEmptySlot = false
         if let engine = engine {
             engine.close()
             self.engine = nil
@@ -960,7 +1240,7 @@ final class PairedConversation: NSObject, ObservableObject {
             return
         }
         var command = pairingProfile(named: name)
-        guard approved == command || (approved == nil && command["image"] == nil) else { return }
+        guard ProfilePublication.authorized(command, approved: approved) else { return }
         command["op"] = "join"
         command["link"] = link
         await mutate(command)
@@ -969,12 +1249,23 @@ final class PairedConversation: NSObject, ObservableObject {
     func confirm(approved: [String: String]? = nil) async {
         guard snapshot?.phase == .consent, connected, validName else { return }
         var command = pairingProfile(named: name)
-        guard approved == command || (approved == nil && command["image"] == nil) else { return }
+        guard ProfilePublication.authorized(command, approved: approved) else { return }
         command["op"] = "confirm"
         await mutate(command)
     }
 
     func enqueue(reply session: UUID? = nil) {
+        submit(reply: session, timed: nil)
+    }
+
+    func enqueueTimed(_ selection: ConversationTimed.Selection, seconds: Int) {
+        guard canSendTimed,
+              selection.command(seconds: seconds, text: input.text, snapshot: messages(for: selection.route),
+                                bookmark: bookmark) != nil else { return }
+        submit(reply: nil, timed: (selection, seconds))
+    }
+
+    private func submit(reply session: UUID?, timed: (ConversationTimed.Selection, Int)?) {
         guard messageEdit == nil, replySession == session, canSend, foreground else { return }
         guard input.submit() != nil else {
             notice = "Verifica o tamanho da mensagem."
@@ -983,7 +1274,14 @@ final class PairedConversation: NSObject, ObservableObject {
         let generation = token
         Task { @MainActor in
             guard token == generation, let submitted = input.takeSubmission() else { return }
-            guard let rows = content?.rows, let command = context.command(text: submitted, session: session, rows: rows) else {
+            let command: [String: String]?
+            if let (selection, seconds) = timed {
+                command = selection.command(seconds: seconds, text: submitted,
+                                            snapshot: messages(for: selection.route), bookmark: bookmark)
+            } else {
+                command = content.flatMap { context.command(text: submitted, session: session, rows: $0.rows) }
+            }
+            guard let command else {
                 input.complete(rejecting: submitted)
                 return
             }
@@ -1011,7 +1309,7 @@ final class PairedConversation: NSObject, ObservableObject {
         notice = nil
         let clearing = command["op"] == "clear_history" || command["op"] == "delete_chat"
         let onlyHere = clearing || command["op"] == "erase" || command["op"] == "erase_marked"
-        let localCommand = onlyHere || ["enqueue", "edit", "reply", "react", "retract"].contains(command["op"] ?? "")
+        let localCommand = onlyHere || ["enqueue", "timed", "edit", "reply", "react", "retract"].contains(command["op"] ?? "")
         let lane = localCommand ? local : outbox
         do {
             _ = try await lane.run { try engine.perform(command) }
@@ -1045,6 +1343,7 @@ final class PairedConversation: NSObject, ObservableObject {
                 case "clear_history", "delete_chat": notice = ConversationClear.changed
                 case "retract": notice = "Já não é possível marcar esta mensagem como eliminada."
                 case "enqueue": notice = "Verifica o tamanho da mensagem."
+                case "timed": notice = "Não foi possível enviar a mensagem temporária. Verifica o tamanho e a duração."
                 default: notice = "Confirma o nome e o convite."
                 }
             case .full:
@@ -1055,6 +1354,7 @@ final class PairedConversation: NSObject, ObservableObject {
                 switch command["op"] {
                 case "edit": notice = "Não foi possível guardar a edição."
                 case "reply": notice = "Não foi possível guardar a resposta."
+                case "timed": notice = "Não foi possível guardar a mensagem temporária."
                 case "react": notice = "Não foi possível guardar a reação."
                 case "erase", "erase_marked": notice = "Não foi possível eliminar a mensagem."
                 case "clear_history", "delete_chat": notice = ConversationClear.unavailable
@@ -1081,6 +1381,7 @@ final class PairedConversation: NSObject, ObservableObject {
             readMarker = marker
         }
         if result.phase == .blocked, snapshot?.phase != .blocked {
+            cancelTimedReads()
             unsavedDraft = nil
             draftTask?.cancel()
             draftTask = nil
@@ -1091,11 +1392,16 @@ final class PairedConversation: NSObject, ObservableObject {
             requestFlush = false
             profileNeedsSync = false
         } else if let previous = content, result.phase.hasHistory {
-            bookmark.reconcile(from: previous.rows, to: result.rows)
+            bookmark.reconcile(from: previous.rows, to: result.rows,
+                               oldChanges: previous.nameChanges, changes: result.nameChanges)
             context.reconcile(in: result.rows)
         }
         let justDeleted = result.contactDeleted && snapshot?.contactDeleted != true
         snapshot = protection.receive(result)
+        scheduleExpiry(result.nextExpiry, on: engine)
+        if !result.acceptsAccountProfile, let publication = profileSource?.publication {
+            retireProfileUpdate(publication)
+        }
         if justDeleted {
             try await finishLocalDeletion(engine)
             guard self.engine === engine, foreground, reading == sequence else { return nil }
@@ -1108,6 +1414,35 @@ final class PairedConversation: NSObject, ObservableObject {
             EmbeddedTor.shared.unsubscribe(subscriptionID)
         }
         return result
+    }
+
+    // This local timer is independent of Tor and inbox workers. It must
+    // keep removing expired rows from a blocked contact's history too.
+    private func scheduleExpiry(_ deadline: Date?, on current: PairedEngine) {
+        guard expiringAt != deadline else { return }
+        expiryTask?.cancel()
+        expiryTask = nil
+        expiringAt = deadline
+        guard let deadline else { return }
+        expiryTask = Task { @MainActor [weak self, weak current] in
+            do { try await ConversationTimed.wait(until: deadline) } catch { return }
+            guard let self, let current, self.engine === current, self.expiringAt == deadline else { return }
+            self.expiryTask = nil
+            self.expiringAt = nil
+            await self.refreshTimers(current)
+        }
+    }
+
+    @objc private func timeChanged() {
+        guard let engine, expiringAt != nil else { return }
+        scheduleExpiry(nil, on: engine)
+        Task { @MainActor [weak self] in await self?.refreshTimers(engine) }
+    }
+
+    private func refreshTimers(_ current: PairedEngine) async {
+        guard engine === current, foreground else { return }
+        do { try await refresh(current) }
+        catch { if engine === current { fail(.uncertain) } }
     }
 
     private func startWorkers(_ current: PairedEngine) {
@@ -1156,13 +1491,31 @@ final class PairedConversation: NSObject, ObservableObject {
             guard !Task.isCancelled, engine === current, foreground else { return idle }
             // Drain the committed outbox first. Never overtake a pending
             // confirmation or let a full control queue prevent text retries.
-            if !receive, code == 0, profileNeedsSync, snapshot?.phase == .active,
-               snapshot?.confirmationPending == false, let account,
-               let profile = profileSource?.publication, let command = profile.command(for: account) {
-                _ = try await outbox.run { try current.perform(command) }
-                guard !Task.isCancelled, engine === current, foreground else { return idle }
-                profileNeedsSync = profileSource?.publication != profile
+            if !receive, code == 0, profileNeedsSync, busy {
                 requestFlush = true
+                return idle
+            }
+            if !receive, code == 0, profileNeedsSync,
+               let snapshot, snapshot.readyForProfileUpdate, let account,
+               let source = profileSource, profileRecipient(of: source) == current.identity,
+               let publication = source.publication, let revision = publication.revision,
+               publication.destinations.contains(current.identity) {
+                let result = try await source.deliverProfile(to: current, owner: account, revision: revision,
+                                                             legacy: snapshot.nameConfirmationRequired)
+                guard !Task.isCancelled, engine === current, foreground,
+                      profileRecipient(of: source) == current.identity else { return idle }
+                requestFlush = true
+                if source.publication?.revision != revision { return idle }
+                if result == .retry { return 2_000_000_000 }
+                if result == .refresh || (snapshot.nameConfirmationRequired && result != .attention) {
+                    try await refresh(current)
+                    guard !Task.isCancelled, engine === current, foreground,
+                          source.publication?.revision == revision else { return idle }
+                    // Legacy photo reconciliation may only proceed after
+                    // the engine confirms a name is now recorded.
+                    if result == .refresh && self.snapshot?.nameConfirmationRequired == true { return idle }
+                }
+                profileNeedsSync = result == .more || result == .refresh
             }
             if receive { receivingIssue = false } else { sendingIssue = false }
             failures = 0

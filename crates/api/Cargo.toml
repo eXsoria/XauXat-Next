@@ -11,6 +11,11 @@ crate-type = ["rlib", "staticlib", "cdylib"]
 [features]
 direct = ["xauxat-transport/smp-tls"]
 
+[[example]]
+name = "group_onion"
+required-features = ["direct"]
+test = true
+
 [dependencies]
 x448 = { version = "=0.14.0-pre.12", default-features = false, features = ["static_secrets"] }
 sntrup = "=0.4.0"
@@ -27,3 +32,7 @@ xauxat-domain.workspace = true
 xauxat-storage.workspace = true
 xauxat-transport.workspace = true
 sha2 = { version = "0.11.3", default-features = false }
+
+[dev-dependencies]
+# Only the loopback example and test targets need exact SUB evidence.
+xauxat-transport = { workspace = true, features = ["onion-lab"] }

@@ -1,7 +1,7 @@
 name: Next com dois servidores SMP de referência
 on:
   pull_request:
-    paths: ['lab/interop/next_smp.*', '.github/workflows/next-smp.yml']
+    paths: ['lab/interop/next_smp.*', 'lab/mobile/invitation_race.py', '.github/workflows/next-smp.yml']
   workflow_dispatch:
 permissions:
   contents: read

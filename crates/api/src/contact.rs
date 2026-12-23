@@ -3,7 +3,10 @@
 //! module never fetches a host or discloses a profile to an unknown router.
 use crate::{
     agent::{self, Reference},
-    chat::{Dispatch, profile::PeerProfile},
+    chat::{
+        Dispatch,
+        profile::{PeerProfile, valid_direct_name},
+    },
     private_session::{Body, Offer, Proposal, Session},
 };
 use base64::{Engine, engine::general_purpose::URL_SAFE};
@@ -29,24 +32,24 @@ const CONFIRM: &[u8] = b"\0\x08C0";
 // Bind the outbound version to the invitation. Do not retry a rejected
 // packet with a different version. The 0.0.1 peer negotiates agent v7.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Wire {
+pub(crate) enum Wire {
     V7,
     V8,
 }
 impl Wire {
-    fn join(self) -> &'static [u8] {
+    pub(crate) fn join(self) -> &'static [u8] {
         match self {
             Self::V7 => b"\0\x07C1",
             Self::V8 => JOIN,
         }
     }
-    fn confirm(self) -> &'static [u8] {
+    pub(crate) fn confirm(self) -> &'static [u8] {
         match self {
             Self::V7 => b"\0\x07C0",
             Self::V8 => CONFIRM,
         }
     }
-    fn message(self) -> &'static [u8] {
+    pub(crate) fn message(self) -> &'static [u8] {
         match self {
             Self::V7 => b"\0\x07M",
             Self::V8 => b"\0\x08M",
@@ -55,7 +58,7 @@ impl Wire {
 }
 const DER: &[u8] = &[0x30, 0x2a, 0x30, 5, 6, 3, 0x2b, 0x65, 0x6e, 3, 0x21, 0];
 
-fn check_shape(q: &Queue) -> Result<()> {
+pub(crate) fn check_shape(q: &Queue) -> Result<()> {
     let r = &q.router;
     if q.client_version != 4
         || !q.sender_can_secure
@@ -75,7 +78,7 @@ fn check_shape(q: &Queue) -> Result<()> {
     }
     Ok(())
 }
-fn check(q: &Queue, known: &[KnownRouter<'_>]) -> Result<()> {
+pub(crate) fn check(q: &Queue, known: &[KnownRouter<'_>]) -> Result<()> {
     check_shape(q)?;
     let r = &q.router;
     if !known
@@ -99,16 +102,7 @@ fn quote(s: &str) -> String {
     out
 }
 pub(crate) fn checked_name(s: &str) -> Result<&str> {
-    if s.trim() != s
-        || s.is_empty()
-        || s.len() > 128
-        || s.chars()
-            .any(|c| c.is_control() || matches!(c,'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}'))
-    {
-        Err(Error::Invalid)
-    } else {
-        Ok(s)
-    }
+    valid_direct_name(s).then_some(s).ok_or(Error::Invalid)
 }
 fn read_profile(data: &[u8]) -> Result<PeerProfile> {
     #[derive(Deserialize)]
@@ -132,7 +126,7 @@ fn read_profile(data: &[u8]) -> Result<PeerProfile> {
     checked_name(&profile.name)?;
     Ok(profile)
 }
-fn first(data: &[u8]) -> Result<Reference> {
+pub(crate) fn first(data: &[u8]) -> Result<Reference> {
     Reference::from_stored(1, Sha256::digest(data).into()).map_err(|_| Error::Invalid)
 }
 fn short(out: &mut Vec<u8>, s: &[u8]) {
@@ -140,6 +134,9 @@ fn short(out: &mut Vec<u8>, s: &[u8]) {
     out.extend(s);
 }
 fn duplex(q: &Queue, name: &str, photo: SharedPhoto<'_>) -> Result<Vec<u8>> {
+    Ok(duplex_info(q, &photo.body(name, false)?))
+}
+fn duplex_info(q: &Queue, info: &[u8]) -> Vec<u8> {
     let mut out = b"D\x01\0\x04\x01".to_vec();
     short(&mut out, q.router.onion.as_bytes());
     short(&mut out, q.router.port.to_string().as_bytes());
@@ -147,8 +144,8 @@ fn duplex(q: &Queue, name: &str, photo: SharedPhoto<'_>) -> Result<Vec<u8>> {
     short(&mut out, &q.sender_id);
     short(&mut out, &q.recipient_spki);
     out.push(b'M');
-    out.extend(photo.body(name, false)?);
-    Ok(out)
+    out.extend(info);
+    out
 }
 fn field<'a>(input: &mut &'a [u8]) -> Result<&'a [u8]> {
     let n = input.split_off_first().ok_or(Error::Invalid)?;
@@ -200,6 +197,13 @@ fn reply_router(d: &mut &[u8], known: &[KnownRouter<'_>]) -> Result<Router> {
     })
 }
 fn read_duplex(data: &[u8], known: &[KnownRouter<'_>]) -> Result<(Queue, PeerProfile)> {
+    let (queue, profile) = read_duplex_info(data, known)?;
+    Ok((queue, read_profile(profile)?))
+}
+pub(crate) fn read_duplex_info<'a>(
+    data: &'a [u8],
+    known: &[KnownRouter<'_>],
+) -> Result<(Queue, &'a [u8])> {
     let mut d = data
         .strip_prefix(b"D\x01\0\x04")
         .ok_or(Error::Unsupported)?;
@@ -214,20 +218,17 @@ fn read_duplex(data: &[u8], known: &[KnownRouter<'_>]) -> Result<(Queue, PeerPro
         sender_can_secure: true,
     };
     check_shape(&q)?;
-    Ok((
-        q,
-        read_profile(d.strip_prefix(b"M").ok_or(Error::Unsupported)?)?,
-    ))
+    Ok((q, d.strip_prefix(b"M").ok_or(Error::Unsupported)?))
 }
 
 #[cfg(test)]
 mod reply_tests;
 
-pub struct Invite(Option<Offer>);
+pub struct Invite(pub(crate) Option<Offer>);
 pub struct Joining {
-    wire: Wire,
-    session: Option<Session>,
-    sent: Reference,
+    pub(crate) wire: Wire,
+    pub(crate) session: Option<Session>,
+    pub(crate) sent: Reference,
 }
 pub struct Accepted {
     session: Option<Session>,
@@ -304,6 +305,23 @@ impl Joining {
         photo: SharedPhoto<'_>,
         known: &[KnownRouter<'_>],
     ) -> Result<(Self, Queue, Vec<u8>)> {
+        Self::start_info(link, reply, known, |q| duplex(q, name, photo))
+    }
+
+    pub(crate) fn start_member(
+        link: &str,
+        reply: &Queue,
+        known: &[KnownRouter<'_>],
+        info: &[u8],
+    ) -> Result<(Self, Queue, Vec<u8>)> {
+        Self::start_info(link, reply, known, |q| Ok(duplex_info(q, info)))
+    }
+    fn start_info(
+        link: &str,
+        reply: &Queue,
+        known: &[KnownRouter<'_>],
+        info: impl FnOnce(&Queue) -> Result<Vec<u8>>,
+    ) -> Result<(Self, Queue, Vec<u8>)> {
         check(reply, known)?;
         let Invitation::Full(mut full) =
             invitation::parse(link, known).map_err(|_| Error::Invalid)?
@@ -325,7 +343,7 @@ impl Joining {
         {
             return Err(Error::Invalid);
         }
-        let info = duplex(reply, name, photo)?;
+        let info = info(reply)?;
         let (parameters, mut session) = Proposal::from_invitation(&full)
             .and_then(|p| p.join())
             .map_err(|_| Error::Encryption)?;
@@ -408,10 +426,47 @@ impl Accepted {
                 profile: PeerProfile {
                     name: self.profile.name.clone(),
                     image: self.profile.image.take(),
+                    allow_reactions: self.profile.allow_reactions,
+                    timed: self.profile.timed,
                 },
             },
             bytes,
         ))
+    }
+}
+
+#[test]
+fn direct_unicode_name_limits_apply_to_both_ends_of_confirmation() {
+    let profile = |name: &str| {
+        serde_json::json!({"v":"1-19","event":"x.info","params":{"profile":{"displayName":name}}})
+            .to_string()
+    };
+    for name in [
+        "a".repeat(128),
+        "ô".repeat(64),
+        "界".repeat(45),
+        "\u{20000}".repeat(50),
+        "漢\u{301}".repeat(25) + &"a".repeat(3), // 128 bytes, 53 scalars
+    ] {
+        assert_eq!(read_profile(profile(&name).as_bytes()).unwrap().name, name);
+        let body = SharedPhoto::default().body(&name, false).unwrap();
+        assert_eq!(read_profile(&body).unwrap().name, name);
+    }
+    let long = "漢".repeat(45);
+    for name in [
+        String::new(),
+        "a".repeat(129),
+        "界".repeat(51),
+        "\u{20000}".repeat(51),
+        "漢\u{301}".repeat(26), // 26 graphemes, 52 scalars, 130 bytes
+        format!(" {long}"),
+        format!("{long} "),
+        format!("{long}\u{7f}"),
+        format!("{long}\u{202e}X"),
+        format!("{long}\u{2066}X"),
+    ] {
+        assert!(read_profile(profile(&name).as_bytes()).is_err());
+        assert!(SharedPhoto::default().body(&name, false).is_err());
     }
 }
 
@@ -471,7 +526,7 @@ impl Contact {
             .open(Body::Message, sealed)
             .map_err(|_| Error::Encryption)?;
         let incoming =
-            agent::decode_authenticated(&plain, Some(self.received)).map_err(|_| Error::Invalid)?;
+            agent::decode_for_contact(&plain, Some(self.received)).map_err(|_| Error::Invalid)?;
         if incoming.order != agent::Order::Next || matches!(incoming.content, agent::Content::Hello)
         {
             return Err(Error::Sequence);

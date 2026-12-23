@@ -48,6 +48,63 @@ struct ConversationClear: Identifiable {
         return ["op": purpose.rawValue, "expected": expected]
     }
 
+    fileprivate func allowedInList(contacts: Bool) -> Bool {
+        guard protection == nil, route == nil else { return false }
+        if contacts { return phase == .active && purpose == .contact }
+        return phase == .blocked ? purpose == .contact : purpose == .chat
+    }
+
     static let changed = "A conversa mudou. Volta a verificar as mensagens antes de apagar."
     static let unavailable = "Não é possível limpar a conversa enquanto houver alterações por confirmar."
+}
+
+/// A selection contains neither message bodies nor a reusable PIN proof.
+/// The order is the one shown at confirmation, even if a refresh sorts the list.
+struct ConversationDeletion: Identifiable {
+    let id = UUID()
+    let owner: UUID
+    let contacts: Bool
+    private let targets: [(UUID, ConversationClear)]
+    var count: Int { targets.count }
+
+    init?(contacts: Bool, selected: [(UUID, ConversationClear?)]) {
+        guard let owner = selected.first?.1?.scope.owner else { return nil }
+        var ids = Set<UUID>()
+        var accounts = Set<String>()
+        var verified: [(UUID, ConversationClear)] = []
+        for (id, request) in selected {
+            guard let request, request.scope.owner == owner, request.allowedInList(contacts: contacts),
+                  ids.insert(id).inserted, accounts.insert(request.scope.account).inserted else { return nil }
+            verified.append((id, request))
+        }
+        self.owner = owner
+        self.contacts = contacts
+        targets = verified
+    }
+
+    /// Validate the whole set around the PIN prompt and again before each
+    /// independent checkpoint. Never retry a stale request on a new identity.
+    @MainActor
+    func run(current: (UUID) -> ConversationClear?,
+             verify: () async throws -> Void,
+             apply: (UUID, ConversationClear) async -> String?) async throws -> String? {
+        func valid() -> Bool {
+            !Task.isCancelled && targets.allSatisfy { $0.1.command(matching: current($0.0)) != nil }
+        }
+        guard valid() else { return Self.changed }
+        try await verify()
+        guard valid() else { return Self.changed }
+        for (index, target) in targets.enumerated() {
+            func stopped(_ reason: String) -> String {
+                index == 0 ? reason : "Eliminações concluídas: \(index) de \(count). \(reason)"
+            }
+            guard !Task.isCancelled, target.1.command(matching: current(target.0)) != nil else {
+                return stopped(Self.changed)
+            }
+            if let error = await apply(target.0, target.1) { return stopped(error) }
+        }
+        return nil
+    }
+
+    static let changed = "A seleção mudou. Verifica os itens antes de voltar a apagar."
 }

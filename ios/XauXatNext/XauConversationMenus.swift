@@ -68,6 +68,8 @@ struct XauConversationDetails: View {
     @ObservedObject var chat: PairedConversation
     let bookmark: ConversationBookmark
     let search: () -> Void
+    @Binding var alias: ContactAlias.Editor
+    let saveAlias: () -> Void
     @Environment(\.scenePhase) private var scene
     @Environment(\.colorScheme) private var scheme
     @Environment(\.dismiss) private var dismiss
@@ -76,13 +78,26 @@ struct XauConversationDetails: View {
     @State private var confirmation: ContactBlock?
     @State private var removal: DeleteChatPrompt?
     @State private var lockRequest: ConversationLock.Request?
+    @FocusState private var aliasFocused: Bool
+    @State private var showingCode = false
     private var palette: XauXatPalette { XauXatPalette(scheme) }
+
+    private var live: PairedSnapshot? {
+        scene == .active ? chat.messages(in: bookmark) : nil
+    }
 
     var body: some View {
         Group {
-            if scene == .active, let snapshot = chat.messages(in: bookmark) {
+            if let snapshot = live {
+                // The header always identifies the peer. The local name
+                // is editable separately, just below the published name.
                 details(name: snapshot.name, image: snapshot.photo?.thumbnail)
                     .privacySensitive()
+                    .interactiveDismissDisabled(alias.saving)
+                    .sheet(isPresented: $showingCode) {
+                        XauVerifyCode(chat: chat, bookmark: bookmark)
+                            .id(ObjectIdentifier(bookmark))
+                    }
                     .xauArchiveCover(chat: chat, target: $archiveTarget)
                     .xauLockCover(chat: chat, request: $lockRequest)
                     .modifier(DeleteChatCover(chat: chat, prompt: $removal))
@@ -91,11 +106,22 @@ struct XauConversationDetails: View {
                 palette.background.ignoresSafeArea()
             }
         }
+        .onChange(of: aliasFocused) { if !$0, alias.issue == nil { saveAlias() } }
+        .onChange(of: live != nil) { if !$0 { discardAlias() } }
+        .onChange(of: ObjectIdentifier(bookmark)) { _ in discardAlias() }
     }
 
     private func details(name: String, image: CGImage?) -> some View {
         XauXatSettingsList {
             header(name, image: image)
+                .contentShape(Rectangle())
+                .onTapGesture { aliasFocused = false }
+                .listRowBackground(Color.clear)
+                .listRowSeparator(.hidden)
+            XauContactAliasField(text: localName, focus: $aliasFocused, saving: alias.saving,
+                                 issue: alias.issue, submit: saveAlias, discard: discardAlias)
+                .id(ObjectIdentifier(bookmark))
+                .padding(.bottom, 18)
                 .listRowBackground(Color.clear)
                 .listRowSeparator(.hidden)
             HStack(spacing: 8) {
@@ -118,16 +144,34 @@ struct XauConversationDetails: View {
     private func header(_ name: String, image: CGImage?) -> some View {
         VStack(spacing: 8) {
             XauXatAvatar(placement: .details, image: image).padding(.vertical, 12)
-            Text(verbatim: name)
-                .font(.largeTitle).multilineTextAlignment(.center).lineLimit(2)
-                .padding(.bottom, 2)
+            HStack(spacing: 8) {
+                if live?.verified == true {
+                    Image(systemName: "checkmark.shield").font(.title2)
+                        .foregroundColor(palette.muted)
+                        .accessibilityLabel("Contacto verificado")
+                }
+                Text(verbatim: name)
+                    .font(.largeTitle).multilineTextAlignment(.center).lineLimit(2)
+            }
+            .padding(.bottom, 2)
             XauContactNumber(number: chat.localNumber)
-            Button("Definir nome do contacto…") { unavailable = true }
-                .foregroundColor(palette.muted)
-                .frame(minHeight: 44)
-                .padding(.bottom, 18)
         }
         .frame(maxWidth: .infinity)
+    }
+
+    private var localName: Binding<String> {
+        Binding(get: {
+            guard let snapshot = live else { return "" }
+            return alias.text(in: snapshot, bookmark: bookmark)
+        }, set: { value in
+            guard let snapshot = live else { return }
+            alias.type(value, in: snapshot, bookmark: bookmark)
+        })
+    }
+
+    private func discardAlias() {
+        alias = ContactAlias.Editor()
+        aliasFocused = false
     }
 
     private func quickAction(_ label: LocalizedStringKey, icon: String, action: @escaping () -> Void) -> some View {
@@ -145,7 +189,18 @@ struct XauConversationDetails: View {
 
     @ViewBuilder private var settings: some View {
         Section {
-            row("Verificar código de segurança", "shield")
+            if let snapshot = chat.verificationView(in: bookmark) {
+                Button {
+                    aliasFocused = false
+                    showingCode = true
+                } label: {
+                    Label(snapshot.verified ? "Ver código de segurança" : "Verificar código de segurança",
+                          systemImage: snapshot.verified ? "checkmark.shield" : "shield")
+                        .foregroundColor(palette.ink)
+                }
+                .disabled(alias.saving || chat.busy)
+                .accessibilityIdentifier("people.verify")
+            }
             row("Preferências de contacto", "switch.2")
             row("Enviar confirmações", "checkmark.message")
             row("Tema da conversa", "photo")
@@ -234,5 +289,47 @@ struct XauConversationDetails: View {
             Label(title, systemImage: symbol)
                 .foregroundColor(destructive ? palette.danger : palette.ink)
         }
+    }
+}
+
+// XauXat 370 ChatInfoView.localAliasTextEdit. See ios/NOTICE.md.
+struct XauContactAliasField: View {
+    @Binding var text: String
+    let focus: FocusState<Bool>.Binding
+    let saving: Bool
+    let issue: ContactAlias.Issue?
+    let submit: () -> Void
+    let discard: () -> Void
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        VStack(spacing: 6) {
+            TextField("Definir nome do contacto…", text: $text)
+                .autocorrectionDisabled()
+                .focused(focus)
+                .submitLabel(.done)
+                .onSubmit {
+                    submit()
+                    focus.wrappedValue = false
+                }
+                .multilineTextAlignment(.center)
+                .font(.body)
+                .foregroundColor(XauXatPalette(scheme).muted)
+                .frame(minHeight: 44)
+                .disabled(saving)
+                .accessibilityLabel("Nome local")
+                .accessibilityHint("Visível só neste dispositivo. Apaga o texto para voltar ao nome de perfil.")
+                .accessibilityIdentifier("people.alias")
+            if saving {
+                ProgressView().accessibilityLabel("A guardar o nome do contacto")
+            } else if let message = issue?.message {
+                Text(verbatim: message)
+                    .font(.footnote).foregroundColor(XauXatPalette(scheme).danger)
+                    .multilineTextAlignment(.center)
+                    .accessibilityIdentifier("people.alias.error")
+                Button("Cancelar edição", action: discard).buttonStyle(.borderless)
+            }
+        }
+        .privacySensitive()
     }
 }

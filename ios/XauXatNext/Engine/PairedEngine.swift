@@ -94,14 +94,21 @@ struct PairedSnapshot: Sendable {
     // false can release a cancelled invitation without further consent.
     let revocationPending: Bool?
     let name: String
+    let localAlias: String?
+    let profilePrivate: Bool
+    let nameConfirmationRequired: Bool
+    private(set) var verified: Bool
     let photo: ContactPhoto?
     let link: String
     private(set) var rows: [XauHistory.Message]
+    private(set) var nameChanges: [ContactNameChange]
+    var isHistoryEmpty: Bool { rows.isEmpty && nameChanges.isEmpty }
     private(set) var clearToken: String?
     private(set) var deleteToken: String?
     private(set) var contactToken: String?
     let chatDeleted: Bool
     let contactDeleted: Bool
+    let timedMessages: ConversationTimed.Policy?
 
     func listedInChats(locked: Bool) -> Bool {
         // A locked contact is absent from Contacts. Keep its only unlock
@@ -112,6 +119,8 @@ struct PairedSnapshot: Sendable {
     func withoutMessages() -> Self {
         var result = self
         result.rows = []
+        result.nameChanges = []
+        result.verified = false
         result.clearToken = nil
         result.deleteToken = nil
         result.contactToken = nil
@@ -125,6 +134,14 @@ struct PairedSnapshot: Sendable {
 
     var acceptsFlush: Bool {
         phase == .active || (phase == .joining && confirmationPending != false)
+    }
+
+    var acceptsAccountProfile: Bool {
+        !profilePrivate && !contactDeleted && (phase == .active || phase == .joining)
+    }
+
+    var readyForProfileUpdate: Bool {
+        acceptsAccountProfile && phase == .active && confirmationPending == false
     }
 
     var joiningTitle: String {
@@ -150,6 +167,7 @@ struct PairedSnapshot: Sendable {
             let reaction_pending: Bool?
             let marked_deleted: Bool?
             let delete_pending: Bool?
+            let timed: ConversationTimed?
         }
         let phase: Phase
         let confirmation_pending: Bool?
@@ -159,7 +177,13 @@ struct PairedSnapshot: Sendable {
         let chat_deleted: Bool?
         let contact_token: String?
         let contact_deleted: Bool?
+        let timed_messages: ConversationTimed.Policy?
         let name: String
+        let local_alias: String?
+        let profile_private: Bool?
+        let name_confirmation_required: Bool?
+        let verified: Bool?
+        let name_changes: [ContactNameChange.Wire]?
         let image: ContactPhoto.Field?
         let link: String
         let rows: [Row]
@@ -176,7 +200,18 @@ struct PairedSnapshot: Sendable {
         }
         chatDeleted = raw.chat_deleted == true
         contactDeleted = raw.contact_deleted == true
-        guard raw.clear_token == nil || (raw.phase.hasHistory && !raw.rows.isEmpty),
+        profilePrivate = raw.profile_private == true
+        nameConfirmationRequired = raw.name_confirmation_required == true
+        guard !profilePrivate || raw.phase == .joining || raw.phase == .active,
+              !nameConfirmationRequired || (raw.phase == .active && !profilePrivate) else {
+            throw PairedFailure.invalid
+        }
+        nameChanges = try ContactNameChange.decode(raw.name_changes, current: raw.name,
+                                                   phase: raw.phase, rows: raw.rows.count)
+        // A rename can be the entire clearable history. It cannot restore
+        // a deleted chat to the list or substitute for a new message.
+        let hasContent = !raw.rows.isEmpty || !nameChanges.isEmpty
+        guard raw.clear_token == nil || (raw.phase.hasHistory && hasContent),
               raw.delete_token == nil || (raw.phase == .active && !chatDeleted && raw.clear_token != raw.delete_token),
               raw.contact_token == nil || (raw.phase.hasHistory && raw.contact_token != raw.clear_token &&
                                              raw.contact_token != raw.delete_token),
@@ -188,17 +223,24 @@ struct PairedSnapshot: Sendable {
         clearToken = try validated(raw.clear_token)
         deleteToken = try validated(raw.delete_token)
         contactToken = try validated(raw.contact_token)
-        guard raw.rows.count <= 512,
+        guard raw.rows.count <= XauHistory.maximumRows,
               raw.revocation_pending == nil || (!raw.phase.runsWorkers && raw.confirmation_pending != true),
               raw.phase != .blocked || (raw.revocation_pending != nil && raw.confirmation_pending == false),
               raw.phase.hasHistory || raw.rows.isEmpty,
               raw.phase == .inviting ? raw.link.hasPrefix("simplex:/invitation#") : raw.link.isEmpty else {
             throw PairedFailure.invalid
         }
+        let received = raw.rows.lazy.filter { $0.state == XauHistory.State.received.rawValue }.count
+        guard received <= XauHistory.rowsPerDirection,
+              raw.rows.count - received <= XauHistory.rowsPerDirection else { throw PairedFailure.invalid }
         phase = raw.phase
+        timedMessages = raw.phase == .active ? raw.timed_messages : nil
         confirmationPending = raw.confirmation_pending
         revocationPending = raw.revocation_pending
         name = raw.name
+        localAlias = try ContactAlias.decode(raw.local_alias, phase: raw.phase)
+        guard raw.verified == nil || raw.phase == .active else { throw PairedFailure.invalid }
+        verified = raw.verified == true
         self.photo = raw.phase.hasHistory ? ContactPhoto(raw.image, reusing: photo) : nil
         link = raw.link
         var earlier: [XauHistory.Message.RowID: XauHistory.Message] = [:]
@@ -229,6 +271,18 @@ struct PairedSnapshot: Sendable {
                 return message
             }
             guard row.delete_pending != true else { throw PairedFailure.invalid }
+            if let timed = row.timed {
+                guard state == .received || timed.expiresAt != nil else { throw PairedFailure.invalid }
+                // Never trust displayable fields in a mixed-version snapshot.
+                let message = XauHistory.Message(
+                    id: row.id, text: ConversationTimed.placeholder, state: state,
+                    createdAt: XauHistory.Message.creationTime(row.created_at),
+                    disconnected: raw.phase == .blocked, timed: timed
+                )
+                guard earlier[message.rowID] == nil else { throw PairedFailure.invalid }
+                earlier[message.rowID] = message
+                return message
+            }
             var message = XauHistory.Message(
                 id: row.id, text: row.text, state: state,
                 edited: row.edited ?? false, editPending: row.edit_pending ?? false,
@@ -253,6 +307,29 @@ struct PairedSnapshot: Sendable {
             }
             earlier[message.rowID] = message
             return message
+        }
+    }
+}
+
+extension PairedSnapshot {
+    /// Decode exactly one complete response. A concurrent change can make
+    /// a previous size hint stale. Never append data across two reads.
+    static func read(reusing photo: ContactPhoto? = nil,
+                     fetch: (inout Data) throws -> Int64) throws -> PairedSnapshot {
+        let limit = 16 * 1024 * 1024
+        var capacity = 64 * 1024
+        while true {
+            var bytes = Data(count: capacity)
+            defer { bytes.resetBytes(in: 0..<bytes.count) }
+            let size = try fetch(&bytes)
+            guard size > 0 else { throw PairedFailure.invalid }
+            guard size <= Int64(limit) else { throw PairedFailure.full }
+            if size <= Int64(capacity) {
+                return try PairedSnapshot(data: bytes.prefix(Int(size)), reusing: photo)
+            }
+            // Double at minimum, so even repeated concurrent writes cannot
+            // cause an unbounded retry loop. Leave headroom for new rows.
+            capacity = min(limit, max(2 * capacity, Int(size) + Int(size) / 4))
         }
     }
 }
@@ -298,11 +375,13 @@ struct PairedLane: Sendable {
 /// Every operation owns distinct input and output buffers.
 final class PairedEngine: Sendable {
     let existing: Bool
+    let identity: DirectIdentity
     private let handle: Int64
     private let scope: HistoryScope
     private let directory: URL
 
     init(identity: DirectIdentity, access: PairedAccess) throws {
+        self.identity = identity
         let scope = HistoryScope(environment: identity.environment, profile: identity.profile,
                                  conversation: identity.conversation, paired: true)
         let current = try scope.directory().appendingPathComponent("current")
@@ -386,12 +465,26 @@ final class PairedEngine: Sendable {
         return value
     }
 
-    func snapshot(reusing photo: ContactPhoto? = nil) throws -> PairedSnapshot {
-        var bytes = Data(count: 8_388_608)
+    func verificationCode() throws -> ContactVerification {
+        var buffer = Data(count: ContactVerification.capacity)
+        defer { buffer.resetBytes(in: 0..<buffer.count) }
+        let size = try call(["op": "security_code"], output: &buffer)
+        return try ContactVerification(buffer: buffer, size: size)
+    }
+
+    func openTimed(_ id: XauHistory.Message.RowID, timer: ConversationTimed,
+                   permit: ConversationTimed.ReadPermit) throws -> ConversationTimed.Opened {
+        var bytes = Data(count: ConversationTimed.limit)
         defer { bytes.resetBytes(in: 0..<bytes.count) }
-        let size = try call(["op": "snapshot"], output: &bytes)
-        guard size > 0, size <= Int64(bytes.count) else { throw PairedFailure.invalid }
-        let snapshot = try PairedSnapshot(data: bytes.prefix(Int(size)), reusing: photo)
+        try permit.check()
+        let size = try call(ConversationTimed.request(id), output: &bytes)
+        return try timer.decode(bytes, size: size)
+    }
+
+    func snapshot(reusing photo: ContactPhoto? = nil) throws -> PairedSnapshot {
+        let snapshot = try PairedSnapshot.read(reusing: photo) { bytes in
+            try call(["op": "snapshot_sized"], output: &bytes)
+        }
         try scope.finishCreation()
         return snapshot
     }

@@ -81,7 +81,7 @@ struct XauXatChatRow: View {
                 XauXatAvatar(placement: .row, image: snapshot.photo?.thumbnail)
                 VStack(alignment: .leading, spacing: 6) {
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        Text(verbatim: snapshot.name)
+                        Text(verbatim: snapshot.contactName)
                             .font(.system(size: 16, weight: .semibold))
                             .foregroundStyle(palette.ink)
                             .lineLimit(1)

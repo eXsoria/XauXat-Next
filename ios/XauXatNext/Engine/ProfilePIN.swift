@@ -37,8 +37,15 @@ enum PINStatus: Equatable, Sendable {
     }
 }
 
-// Same Keychain envelope and sealed profile used by earlier builds. The only
-// new field is optional. Its absence on a locked profile means a legacy delay.
+// The wrapped profile key needs a separate biometric Keychain item. This
+// envelope alone cannot grant access. Older profiles have no such binding.
+struct ProfileBiometricBinding: Codable, Equatable, Sendable {
+    let id: UUID
+    let wrapped: Data
+}
+
+// Keep the Keychain envelope and sealed profile used by earlier builds.
+// The absence of a delay on a locked profile means a legacy delay.
 struct ProfilePINRecord: Codable, Equatable, Sendable {
     static let limit = 3
     static let duration: TimeInterval = 3600
@@ -54,6 +61,7 @@ struct ProfilePINRecord: Codable, Equatable, Sendable {
 
     let salt: Data
     let sealed: Data
+    var biometric: ProfileBiometricBinding?
     private(set) var attempts = 0
     private(set) var nextAttempt = Date.distantPast
     private(set) var delay: Delay?
@@ -85,9 +93,13 @@ struct ProfilePINRecord: Codable, Equatable, Sendable {
             if left > 0 { setDelay(left, at: now) }
         }
         if left > 0 { return .waiting(Int(ceil(left))) }
-        self = Self(salt: salt, sealed: sealed)
+        self = Self(salt: salt, sealed: sealed, biometric: biometric)
         return .ready
     }
+
+    // A successful biometric check must never replenish PIN attempts.
+    // Once a wrong PIN is entered, require the PIN until the counter resets.
+    var biometricAvailable: Bool { valid && attempts == 0 && biometric != nil }
 
     // A nil result forbids verification. A third *candidate* is still allowed
     // to succeed, but its failure state must reach the Keychain first.
