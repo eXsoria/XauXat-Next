@@ -97,7 +97,7 @@ final class XauIncomingShare: ObservableObject {
     }
 
     func activate(profile: XauProfile, directory: XauConversations) {
-        guard !profile.isAlternate, XauShareInbox.isConfigured, let owner = profile.slotID, let access = directory.access,
+        guard profile.allowsExternalInbox, XauShareInbox.isConfigured, let owner = profile.slotID, let access = directory.access,
               profile.isApproved(access) else { lock(); return }
         if self.owner != owner || self.profile !== profile || self.directory !== directory {
             lock()

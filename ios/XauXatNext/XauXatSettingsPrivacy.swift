@@ -27,7 +27,7 @@ struct XauSettingsPrivacy: View {
                 }
                 .accessibilityIdentifier("xauxat.settings.archive")
                 XauGroupArchiveSetting(groups: directory.groups)
-                if !profile.isAlternate, XauShareInbox.isConfigured, directory.access != nil {
+                if profile.allowsExternalInbox, XauShareInbox.isConfigured, directory.access != nil {
                     NavigationLink { XauShareSettings(shares: directory.shares) } label: {
                         XauXatSettingsRow(palette: palette, symbol: "square.and.arrow.down",
                                           title: "Partilha de outras apps")
