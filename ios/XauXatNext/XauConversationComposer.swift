@@ -17,6 +17,7 @@ struct XauConversationComposer: View {
     var cancelReply: () -> Void = {}
     var timed: (() -> Void)?
     var startLive: (() -> Void)?
+    var protectText: (() -> Void)?
     var writingLive = false
     var expressions: XauExpressionScope?
     var transfers: XauFileTransfers?
@@ -24,6 +25,7 @@ struct XauConversationComposer: View {
     var covering: (Bool) -> Void = { _ in }
     var pickAttachment: (([XauPickedAttachment]) -> Void)? = nil
     var sendVoice: ((XauPickedAttachment) async throws -> Void)? = nil
+    var protectVoice: ((XauPickedAttachment) -> Bool)? = nil
     @Environment(\.colorScheme) private var scheme
     @Environment(\.scenePhase) private var scene
     @StateObject private var voice = XauVoiceCapture()
@@ -242,6 +244,16 @@ struct XauConversationComposer: View {
                     }
                     .accessibilityLabel("Enviar mensagem de voz")
                     .accessibilityIdentifier("voice.send")
+                    .contextMenu {
+                        if let protectVoice, voiceReply == nil, !voice.listenOnce {
+                            Button {
+                                guard !voice.processing, voice.submission == nil, voiceReply == nil,
+                                      let clip = voice.clip, clip.single == nil else { return }
+                                if protectVoice(clip) { voice.discard() }
+                            } label: { Label("Proteger com código", systemImage: "lock.fill") }
+                            .accessibilityIdentifier("voice.protected")
+                        }
+                    }
                     .disabled(voice.processing)
                 }
             }
@@ -281,7 +293,13 @@ struct XauConversationComposer: View {
                 .accessibilityLabel("Adicionar anexo")
                 .accessibilityIdentifier("composer.attach")
                 .confirmationDialog("Anexar", isPresented: $attaching, titleVisibility: .visible) {
-                    Button("Proteger conteúdo com código", action: unavailable)
+                    Button("Proteger conteúdo com código") {
+                        guard original == nil, !writingLive, reply == nil, replySession == nil,
+                              let protectText else { return }
+                        focus.wrappedValue = false
+                        protectText()
+                    }
+                    .disabled(protectText == nil || reply != nil || replySession != nil)
                     Button("Autocolantes e sons") { showExpressions(.sticker) }
                     Button("Tirar fotografia") { choose(.camera) }
                     Button("Escolher da fototeca") { choose(.library) }

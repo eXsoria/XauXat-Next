@@ -528,6 +528,7 @@ private struct XauGroupConversation: View {
     @State private var deleting: Target?
     @State private var moderating: Target?
     @State private var information: Target?
+    @State private var codeText: XauGroupCodeText?
     @State private var sharing: MessageShare?
     @State private var revealing: Target?
     @State private var revealedText: String?
@@ -552,7 +553,7 @@ private struct XauGroupConversation: View {
     private var readTarget: GroupResponse.ReadTarget? {
         guard scene == .active, confirmation == nil, !showingInfo, !inviting, !unavailable, !covered,
               protection == nil,
-              deleting == nil, moderating == nil, information == nil, sharing == nil,
+              deleting == nil, moderating == nil, information == nil, sharing == nil, codeText == nil,
               let owner = profile.slotID, owner == groups.owner, let session, let visibleID,
               groups.selected == id, let room, room.unread > 0 else { return nil }
         return .init(account: owner, room: id, session: session, through: visibleID)
@@ -623,6 +624,7 @@ private struct XauGroupConversation: View {
                                                 unavailable: { unavailable = true },
                                                 original: editing?.row.normalText, cancelEdit: cancelEdit,
                                                 reply: replyContext, cancelReply: cancelReply,
+                                                protectText: { [session] in showCodeText(ticket: session) },
                                                 covering: { covered = $0 })
                             .disabled((editing != nil || replying != nil) && submitting)
                             .background(.regularMaterial)
@@ -779,6 +781,11 @@ private struct XauGroupConversation: View {
         .sheet(item: $information) { target in
             XauGroupMessageInfo(groups: groups, profile: profile, target: target)
         }
+        .sheet(item: $codeText) { item in
+            XauGroupCodeSheet(groups: groups, profile: profile, request: item) {
+                codeText?.id == item.id && session == item.ticket && id == item.destination
+            }
+        }
         .sheet(item: Binding(get: { sharing }, set: { if $0 == nil { cancelShare() } })) { request in
             MessageShareSheet(request: request).privacySensitive()
         }
@@ -849,6 +856,29 @@ private struct XauGroupConversation: View {
         }
     }
 
+    private func showCodeText(ticket: UUID?, row: GroupResponse.Row? = nil) {
+        guard let ticket, ticket == session, let owner = profile.slotID, owner == groups.owner,
+              scene == .active, groups.selected == id, !submitting, codeText == nil, !inviting,
+              !showingInfo, deleting == nil, moderating == nil, information == nil, sharing == nil else { return }
+        let selection = XauGroupCodeText(owner: owner, ticket: ticket, destination: id)
+        let request: XauGroupCodeText
+        if let row {
+            guard let opened = selection.opening(row.id, text: row.codeText) else {
+                issue = "Não foi possível abrir o conteúdo protegido."
+                return
+            }
+            request = opened
+        } else {
+            guard !groups.busy, editing == nil, replying == nil, !interruptedReply else { return }
+            request = selection
+        }
+        guard groups.acceptsCodeText(request) else { return }
+        hide()
+        composing = false
+        issue = nil
+        codeText = request
+    }
+
     private func bubble(_ row: GroupResponse.Row, reader: ScrollViewProxy) -> some View {
         let reactions = GroupResponse.ReactionList(row)
         return VStack(alignment: row.outgoing ? .trailing : .leading, spacing: 3) {
@@ -883,6 +913,9 @@ private struct XauGroupConversation: View {
                     else { Text(verbatim: revealedText) }
                 }
             } else if let text = row.normalText { Text(verbatim: text) }
+            else if row.codeText != nil {
+                XauCodeTextButton { [session] in showCodeText(ticket: session, row: row) }
+            }
             else { Text("Conteúdo protegido").italic() }
             HStack(spacing: 5) {
                 if row.edited { Text("Editada") }
@@ -979,6 +1012,7 @@ private struct XauGroupConversation: View {
     private func cancelReply() { replying = nil; interruptedReply = false }
     private func cancelShare() { sharing?.cancel(); sharing = nil }
     private func clearActions() {
+        codeText = nil
         cancelShare()
         cancelEdit()
         if replying != nil { interruptedReply = true; replying = nil }

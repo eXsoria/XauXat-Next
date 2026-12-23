@@ -54,6 +54,10 @@ impl Outbox {
                 Kind::Departure(Departure::Leave) => out.push(8),
                 Kind::Departure(Departure::Close) => out.push(9),
                 Kind::Policy => out.push(11),
+                Kind::Reaction(position) => {
+                    out.push(13);
+                    put_count(out, position, 2 * delivery::LIMIT)?;
+                }
                 Kind::Removal(target) => {
                     out.push(10);
                     out.extend(target.0);
@@ -148,6 +152,7 @@ impl Reader<'_> {
                 9 if publishing => Kind::Departure(Departure::Close),
                 10 if publishing => Kind::Removal(MemberId(self.take()?)),
                 11 if publishing => Kind::Policy,
+                13 if publishing => Kind::Reaction(self.count(rows.len())?),
                 4 if publishing => Kind::Profile(MessageId(self.take()?)),
                 2 => Kind::Edit(MessageId(self.take()?)),
                 3 => Kind::Delete(MessageId(self.take()?)),
@@ -337,6 +342,7 @@ fn check_posts(events: &[Event], rows: &[Record], actor: MemberId) -> Result<()>
                 }
             }
             Kind::Role { .. }
+            | Kind::Reaction(_)
             | Kind::Policy
             | Kind::Profile(_)
             | Kind::Introduction(_)
@@ -408,7 +414,11 @@ impl Versions<'_> {
                 }
             }
             let text = match (event.kind, parsed) {
-                (Kind::Post { .. }, TextEvent::New(post)) if post.id() == event.id => post.text,
+                (Kind::Post { .. }, TextEvent::New(post))
+                    if post.id() == event.id && post.forwarded() == row.forwarded =>
+                {
+                    post.text
+                }
                 (
                     Kind::Edit(target),
                     TextEvent::Edit {

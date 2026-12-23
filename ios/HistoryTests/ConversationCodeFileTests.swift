@@ -6,6 +6,23 @@ final class ConversationCodeFileTests: XCTestCase {
     typealias JSON = [String: Any]
     let identifier = Data(repeating: 3, count: 16).base64EncodedString()
 
+    func testProtectedConfirmationKeepsTheCaptionAndVoiceMetadataInsideThePayload() throws {
+        let body = Data([1, 2, 3])
+        var voice = XauPickedAttachment(name: "exemplo.m4a", kind: "voice", data: body, preview: nil, duration: 7)
+        let payload = try voice.protectedPayload(caption: "Uma legenda")
+        XCTAssertEqual(payload.kind, .audio)
+        XCTAssertEqual(payload.fileName, voice.name)
+        XCTAssertEqual(payload.body, body)
+        XCTAssertEqual(payload.duration, 7)
+        XCTAssertEqual(payload.caption, "Uma legenda")
+        voice.single = .listenOnce
+        XCTAssertThrowsError(try voice.protectedPayload(caption: ""))
+        var photo = XauPickedAttachment(name: "exemplo.jpg", kind: "image", data: body, preview: "descartar")
+        XCTAssertEqual(try photo.protectedPayload(caption: "").kind, .image)
+        photo.allowSave = true
+        XCTAssertThrowsError(try photo.protectedPayload(caption: ""))
+    }
+
     // Transport-only fixtures. No cleartext or authentication operation.
     private func blob(_ kind: XauCodeKind) throws -> Data {
         try JSONSerialization.data(withJSONObject: [

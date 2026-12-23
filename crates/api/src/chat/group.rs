@@ -58,11 +58,17 @@ pub struct Item {
     scope: Arc<()>,
     author: MemberId,
     id: MessageId,
+    forwarded: bool,
 }
 
 impl Item {
     pub fn key(&self) -> (MemberId, MessageId) {
         (self.author, self.id)
+    }
+
+    /// Marks a copy posted by this member, independent of the delivery route.
+    pub fn forwarded(&self) -> bool {
+        self.forwarded
     }
 }
 
@@ -76,6 +82,13 @@ pub enum Received {
     Edit {
         target: Item,
         replacement: String,
+    },
+    Reaction {
+        reactor: MemberId,
+        /// A disabled, scoped or unsupported reaction only advances replay state.
+        target: Option<Item>,
+        emoji: Option<&'static str>,
+        add: bool,
     },
     /// The history layer must still enforce the ordinary deletion window.
     Delete {
@@ -124,6 +137,7 @@ impl PendingText {
 
 enum Input {
     Post(DirectText),
+    Reaction(Option<MemberId>, super::Reaction),
     Edit(DirectText),
     Delete(MessageId, Option<MemberId>),
     PrivateInvitation(Box<Invitation>),
@@ -192,13 +206,20 @@ impl Session {
     }
 
     pub fn compose(&self, text: &str) -> Result<PendingText, Error> {
+        self.prepare_post(&DirectText::compose(text)?)
+    }
+
+    fn prepare_post(&self, post: &DirectText) -> Result<PendingText, Error> {
         let author = self.roster.post(Source::Local)?;
-        let post = DirectText::compose(text)?;
+        if post.live() || post.ttl().is_some() || post.quote.is_some() {
+            return Err(Error::Invalid);
+        }
         Ok(PendingText {
             item: Item {
                 scope: self.scope.clone(),
                 author,
                 id: post.id(),
+                forwarded: post.forwarded(),
             },
             body: Zeroizing::new(post.encode()?),
         })
@@ -206,7 +227,8 @@ impl Session {
 
     /// The store must resolve the original item and check its edit window.
     pub fn edit(&self, target: &Item, text: &str) -> Result<PendingText, Error> {
-        if !Arc::ptr_eq(&target.scope, &self.scope)
+        if target.forwarded
+            || !Arc::ptr_eq(&target.scope, &self.scope)
             || self.roster.post(Source::Local)? != target.author
         {
             return Err(Denied::WrongAuthor.into());
@@ -254,6 +276,10 @@ impl Session {
                 (TextEvent::Edit { replacement, .. }, _) => Input::Edit(replacement),
                 (TextEvent::UnsupportedDuration(_), _) => return Err(Error::Unsupported),
             },
+            "x.msg.react" => {
+                let (member, reaction) = wire::reaction(&env)?;
+                Input::Reaction(member, reaction)
+            }
             "x.msg.del" => {
                 let (id, member) = wire::deletion(&env)?;
                 if member.unwrap_or(author) == author
@@ -372,10 +398,24 @@ impl Session {
                         scope: self.scope.clone(),
                         author,
                         id: message.id(),
+                        forwarded: message.forwarded(),
                     },
                     text: message.text,
                 }
             }
+            Input::Reaction(member, reaction) => Received::Reaction {
+                reactor: author,
+                target: member
+                    .filter(|_| self.roster.can_react(source) && reaction.emoji.is_some())
+                    .map(|member| Item {
+                        scope: self.scope.clone(),
+                        author: member,
+                        id: reaction.target,
+                        forwarded: false,
+                    }),
+                emoji: reaction.emoji,
+                add: reaction.add,
+            },
             Input::Edit(replacement) => {
                 self.roster.post(source)?;
                 Received::Edit {
@@ -383,6 +423,7 @@ impl Session {
                         scope: self.scope.clone(),
                         author,
                         id: replacement.id(),
+                        forwarded: false,
                     },
                     replacement: replacement.text,
                 }
@@ -395,6 +436,7 @@ impl Session {
                         scope: self.scope.clone(),
                         author: target,
                         id,
+                        forwarded: false,
                     },
                     moderator: member.map(|_| author),
                 }

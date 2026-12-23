@@ -118,7 +118,7 @@ pub extern "C" fn xau_v3_close(handle: i64) -> i64 {
         Ok(0)
     })
 }
-fn target_id(id: String) -> Result<crate::delivery::MessageId> {
+pub(super) fn target_id(id: String) -> Result<crate::delivery::MessageId> {
     let bytes = STANDARD
         .decode(id)
         .map_err(|_| INVALID)?
@@ -129,7 +129,7 @@ fn target_id(id: String) -> Result<crate::delivery::MessageId> {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "lowercase")]
-enum Direction {
+pub(super) enum Direction {
     Sent,
     Received,
 }
@@ -351,6 +351,16 @@ struct AttachmentTarget {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct CodeTarget {
+    id: String,
+    direction: Direction,
+    code_lock: crate::chat::xftp::CodeKind,
+    #[serde(default, deserialize_with = "attachment::read_transfer")]
+    transfer: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct SingleTarget {
     id: String,
     direction: Direction,
@@ -457,6 +467,10 @@ enum Operation {
     TransferCancel(TransferControl),
     Attach(attachment::Attach),
     Attachment(AttachmentTarget),
+    #[serde(rename = "code_attachment")]
+    CodeAttachment(CodeTarget),
+    #[serde(rename = "consume_code_attachment")]
+    ConsumeCodeAttachment(CodeTarget),
     #[serde(rename = "prepare_attachment")]
     PrepareAttachment(SingleTarget),
     #[serde(rename = "open_attachment")]
@@ -621,6 +635,15 @@ pub unsafe extern "C" fn xau_v3_call(
             }
             Operation::TransferCancel(request) => return c.transfers.cancel(&request.transfer),
             Operation::Attach(request) => c.attach(request)?,
+            Operation::ConsumeCodeAttachment(target) => {
+                if target.transfer.is_some()
+                    || !matches!(target.direction, Direction::Received)
+                    || target.code_lock != crate::chat::xftp::CodeKind::Image
+                {
+                    return Err(REJECTED);
+                }
+                c.consume_code_attachment(target_id(target.id)?)?
+            }
             Operation::PrepareAttachment(mut target) => {
                 let transfer = target.transfer.take();
                 let (id, mode) = target.incoming()?;
@@ -704,6 +727,7 @@ pub unsafe extern "C" fn xau_v3_call(
             | Operation::SnapshotSized
             | Operation::SecurityCode(_)
             | Operation::Attachment(_)
+            | Operation::CodeAttachment(_)
             | Operation::OpenAttachment(_)
             | Operation::Reveal { .. }
             | Operation::OpenTimed(_)) => {
@@ -720,8 +744,17 @@ pub unsafe extern "C" fn xau_v3_call(
                     c.attachment(
                         matches!(direction, Direction::Sent),
                         target_id(id)?,
+                        None,
                         fits,
                         transfer,
+                    )?
+                } else if let Operation::CodeAttachment(target) = read {
+                    c.attachment(
+                        matches!(target.direction, Direction::Sent),
+                        target_id(target.id)?,
+                        Some(target.code_lock),
+                        fits,
+                        target.transfer,
                     )?
                 } else if let Operation::OpenAttachment(target) = read {
                     let (id, mode) = target.incoming()?;

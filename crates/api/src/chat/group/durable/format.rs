@@ -3,6 +3,7 @@ mod directory;
 mod mesh;
 mod outgoing;
 mod publication;
+mod reaction_store;
 mod sessions;
 use super::*;
 use crate::chat::encode_id;
@@ -100,7 +101,12 @@ impl<'a> Reader<'a> {
             return Err(Failure::Invalid);
         }
         let deleted = self.flag()?;
-        let members_can_send = self.flag()?;
+        // Old snapshots only used bit 0. Absence of the opt-out means
+        // reactions are enabled, as in the 370 default group profile.
+        let flags = self.byte()?;
+        if flags > 3 || (legacy && flags > 1) {
+            return Err(Failure::Invalid);
+        }
         let direct_messages = match self.byte()? {
             NO_DIRECT => None,
             code => Some(read_role(code)?),
@@ -115,7 +121,8 @@ impl<'a> Reader<'a> {
         };
         let rules = Rules {
             permissions: Permissions {
-                members_can_send,
+                members_can_send: flags & 1 != 0,
+                reactions: flags & 2 == 0,
                 direct_messages,
                 full_delete,
             },
@@ -195,10 +202,11 @@ impl<'a> Reader<'a> {
         // Existing records use just bit 0. No row bytes or group member IDs
         // are copied into a link, which always points backwards in this log.
         let flags = self.byte()?;
-        if flags > 15 || (flags > 1 && row.deletion.is_some()) {
+        if flags > 31 || (flags > 1 && row.deletion.is_some()) {
             return Err(Failure::Invalid);
         }
         row.truncated = flags & 1 != 0;
+        row.forwarded = flags & 16 != 0;
         if flags & 8 != 0 {
             row.audience = Some(self.take()?);
         }
@@ -219,8 +227,9 @@ impl<'a> Reader<'a> {
             }
             row.previous.push(text.to_string());
         }
-        if !row.has_body()
-            && (row.last_edit_ms.is_some() || !row.previous.is_empty() || row.truncated)
+        if (row.forwarded && row.quote.is_some())
+            || (!row.has_body() || row.forwarded)
+                && (row.last_edit_ms.is_some() || !row.previous.is_empty() || row.truncated)
         {
             return Err(Failure::Invalid);
         }
@@ -285,7 +294,12 @@ fn put_record(out: &mut Vec<u8>, row: &Record) -> Result<()> {
         Some(replies::Link::Unavailable) => 2,
         Some(replies::Link::Bound { .. }) => 4,
     };
-    out.push(u8::from(row.truncated) | quote | (u8::from(row.audience.is_some()) << 3));
+    out.push(
+        u8::from(row.truncated)
+            | quote
+            | (u8::from(row.audience.is_some()) << 3)
+            | (u8::from(row.forwarded) << 4),
+    );
     if let Some(audience) = row.audience {
         out.extend(audience);
     }
@@ -370,7 +384,10 @@ impl State {
         }
         out.extend(group.local_id().0);
         out.push(u8::from(group.deleted()));
-        out.push(u8::from(rules.permissions.members_can_send));
+        out.push(
+            u8::from(rules.permissions.members_can_send)
+                | (u8::from(!rules.permissions.reactions) << 1),
+        );
         out.push(
             rules
                 .permissions
@@ -454,6 +471,7 @@ impl State {
         if profiled {
             self.session.profiles.put(&mut out)?;
         }
+        self.reactions.put(&mut out)?;
         Ok(out)
     }
 
@@ -715,6 +733,7 @@ impl State {
         {
             return Err(Failure::Invalid);
         }
+        state.reactions = data.reactions(&state)?;
         if !data.0.is_empty() {
             return Err(Failure::Invalid);
         }
