@@ -148,7 +148,7 @@ fn the_optional_chat_marker_round_trips_alone_and_with_older_archives_and_profil
         for deleted in [false, true] {
             let mut stored = vec![];
             if deleted {
-                stored.extend(b"D1");
+                stored.extend(b"V1");
             }
             stored.extend(&archive);
             let bytes = [stored.as_slice(), b"N1"].concat();
@@ -162,9 +162,19 @@ fn the_optional_chat_marker_round_trips_alone_and_with_older_archives_and_profil
             assert_eq!(saved, stored);
         }
     }
-    let mut malformed = b"D1H1\0\0\0\0\0\0".as_slice();
+    let mut malformed = b"V1H1\0\0\0\0\0\0".as_slice();
     assert!(matches!(
         clear::Cleared::read(&mut malformed),
         Err(Failure::Invalid)
     ));
+}
+
+#[test]
+fn visibility_does_not_consume_the_following_timer_table() {
+    for (wire, hidden) in [(b"D1".as_slice(), false), (b"V1D1".as_slice(), true)] {
+        let mut input = wire;
+        let metadata = clear::Cleared::read(&mut input).unwrap();
+        assert_eq!(metadata.chat_deleted, hidden);
+        assert_eq!(input, b"D1");
+    }
 }

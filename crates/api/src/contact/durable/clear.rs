@@ -8,7 +8,8 @@ use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 
 const TAG: &[u8] = b"H1";
-const CHAT_DELETED: &[u8] = b"D1";
+// V1 controls visibility. D1 is reserved for disappearing messages.
+const CHAT_DELETED: &[u8] = b"V1";
 pub(super) const MAX_BYTES: usize = CHAT_DELETED.len() + 8 + MAX_SEEN * (16 + 16 + 40);
 
 /// Opaque comparison value for a committed contact and its entire ledger,
