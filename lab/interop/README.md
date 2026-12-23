@@ -10,6 +10,18 @@ O [workflow Next com Tor e SMP](../../.github/workflows/next-onion.yml) mantém 
 4. Reabrir o terceiro cliente, receber o texto e a edição antes de transmitir a resposta. O anfitrião muda o autor da resposta para observador. Exigir a recusa específica de publicação para os dois destinatários. Restaurar o papel de membro e conferir a resposta recebida por ambos.
 5. Reabrir todos os perfis e verificar as duas mensagens, as versões, os autores, os estados de aceitação SMP e a ausência de envios pendentes.
 
+### Eliminação de filas num grupo separado
+
+O [ensaio de remoção](../../crates/api/examples/group_onion/cleanup.rs) usa outros identificadores, ficheiros, chaves e filas. Dois membros negociam uma ligação num grupo com um proprietário externo. O laboratório guarda em memória uma cópia temporária da credencial de cada fila de receção. Antes da remoção, cada `SUB` tem de obter uma única resposta `SOK 0` ou `OK` associada à sessão, à fila e ao pedido exatos. Uma mensagem antecipada deixa o pedido em espera na receção normal e não satisfaz esta prova.
+
+O cenário local fornece os eventos autenticados `x.grp.mem.del` do proprietário. O primeiro membro recebe a sua remoção. O segundo recebe essa decisão e depois a sua própria remoção. Apenas as filas encerradas passam a aguardar eliminação. Com o Tor suspenso a tentativa tem de falhar e manter a tarefa pendente.
+
+Após reabrir cada perfil, o transporte envia `DEL` ao respetivo servidor através do Tor e exige a resposta correspondente. Outra reabertura tem de mostrar a lista vazia e a ausência da ligação encerrada. Uma nova subscrição com cada credencial anterior tem de obter uma única resposta `ERR AUTH` associada ao pedido. Qualquer outra recusa, desconexão ou tempo limite impede a validação.
+
+A dependência de desenvolvimento ativa `onion-lab` nos ensaios. A compilação normal da app com `direct` mantém o tratamento genérico das recusas. O verificador não guarda nem apresenta o texto enviado pelo servidor.
+
+### Execução
+
 Para repetir no Ubuntu 24.04 com as dependências do workflow, executar na raiz do repositório, como utilizador comum com acesso a `sudo`.
 
 ```sh
@@ -18,7 +30,7 @@ cargo +1.100.1 build --locked --offline -p xauxat-api --features direct --lib --
 bash lab/interop/next_smp.sh target/debug/libxauxat_api.so --onion target/debug/examples/group_onion
 ```
 
-O argumento final é opcional. Se for omitido, o comando executa apenas a prova direta. A execução de grupos recebe uma lista sintética de membros já admitidos e passa os convites opacos entre perfis em memória. A negociação entre 370 e Next, o transporte dos próprios convites, a app iOS e a eliminação explícita das filas pelo comando SMP `DEL` ficam fora deste ensaio. A saída encerra os processos e remove o diretório efémero. Nenhum operador público participa.
+O argumento final é opcional. Se for omitido, o comando executa apenas as provas diretas, incluindo o cancelamento de convites. A execução de grupos recebe uma lista sintética de membros já admitidos e passa os convites opacos entre perfis em memória. A negociação entre 370 e Next, o transporte dos próprios convites e das decisões de remoção e a app iOS ficam fora deste ensaio. A saída encerra os processos e remove o diretório efémero. Nenhum operador público participa.
 
 ## Clientes 7.0.2 e 7.1.10 com Next e retoma offline
 

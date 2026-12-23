@@ -32,3 +32,7 @@ xauxat-domain.workspace = true
 xauxat-storage.workspace = true
 xauxat-transport.workspace = true
 sha2 = { version = "0.11.3", default-features = false }
+
+[dev-dependencies]
+# Only the loopback example and test targets need exact SUB evidence.
+xauxat-transport = { workspace = true, features = ["onion-lab"] }

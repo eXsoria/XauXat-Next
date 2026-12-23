@@ -59,6 +59,7 @@ pub struct Profile {
     pub id: MemberId,
     pub relay: usize,
     pub socks: u16,
+    conversation: [u8; 16],
     dir: PathBuf,
     key: Zeroizing<[u8; 32]>,
 }
@@ -90,24 +91,28 @@ fn roster(id: MemberId) -> Group {
 
 impl Profile {
     pub fn create(root: &std::path::Path, i: usize) -> Self {
+        Self::create_for(root, i, roster([A, B, C][i]), [2; 16])
+    }
+
+    pub fn create_for(
+        root: &std::path::Path,
+        i: usize,
+        roster: Group,
+        conversation: [u8; 16],
+    ) -> Self {
         let dir = root.join(format!("group-{i}"));
         fs::create_dir(&dir).unwrap();
         let mut key = Zeroizing::new([0; 32]);
         getrandom::fill(key.as_mut()).unwrap();
         let profile = Profile {
-            id: [A, B, C][i],
+            id: roster.local_id(),
+            conversation,
             dir,
             key,
             relay: i % 2,
             socks: [19052, 19053, 19054][i],
         };
-        Thread::create(
-            &profile.dir,
-            profile.scope(),
-            profile.cipher(),
-            roster(profile.id),
-        )
-        .unwrap();
+        Thread::create(&profile.dir, profile.scope(), profile.cipher(), roster).unwrap();
         profile
     }
 
@@ -115,7 +120,7 @@ impl Profile {
         Scope {
             environment: [1; 16],
             profile: self.id.0,
-            conversation: [2; 16],
+            conversation: self.conversation,
         }
     }
 

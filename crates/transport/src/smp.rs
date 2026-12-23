@@ -11,6 +11,15 @@ use std::sync::Arc;
 pub use command::{Authorization, Command, Request, SenderCommand, proxy_payload};
 pub use response::{Event, Response};
 
+/// Evidence for the isolated queue-retirement example only. No raw
+/// server error text is retained or forwarded to the application.
+#[cfg(all(feature = "smp-tls", feature = "onion-lab"))]
+#[derive(Debug, PartialEq, Eq)]
+pub enum LabSubscription {
+    Subscribed,
+    AuthRejected,
+}
+
 pub const BLOCK: usize = 16384;
 /// Plaintext size *before* authenticated transport encryption.
 pub const INNER: usize = BLOCK - 16;
