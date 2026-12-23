@@ -12,6 +12,7 @@ const LEGACY: &[u8] = b"XGR2";
 const VERSION3: &[u8] = b"XGR3";
 const VERSION4: &[u8] = b"XGR4";
 const MAGIC: &[u8] = b"XGR5";
+const ROUTED: &[u8] = b"XGR6";
 const NO_DIRECT: u8 = 255;
 const ROLE_BYTES: usize = 512;
 
@@ -283,7 +284,8 @@ impl State {
                     .sum::<usize>()
                 + self.pending_role.as_ref().map_or(0, |p| p.body.len()),
         ));
-        out.extend(MAGIC);
+        let routed = self.peers.links.values().any(|link| link.route.is_some());
+        out.extend(if routed { ROUTED } else { MAGIC });
         out.extend(group.local_id().0);
         out.push(u8::from(group.deleted()));
         out.push(u8::from(rules.permissions.members_can_send));
@@ -349,7 +351,7 @@ impl State {
             out.extend(0u16.to_be_bytes());
         }
         self.outbox.put(&mut out)?;
-        self.peers.put(&mut out)?;
+        self.peers.put(&mut out, routed)?;
         if out.len() + 4 > STATE_BYTES {
             return Err(Failure::Full);
         }
@@ -365,6 +367,8 @@ impl State {
         } else if let Some(d) = bytes.strip_prefix(VERSION3) {
             (false, Reader(d))
         } else if let Some(d) = bytes.strip_prefix(VERSION4) {
+            (false, Reader(d))
+        } else if let Some(d) = bytes.strip_prefix(ROUTED) {
             (false, Reader(d))
         } else {
             (
@@ -399,7 +403,8 @@ impl State {
         }
         let mut used = BTreeSet::new();
         let mut version_bytes = 0;
-        let current = bytes.starts_with(MAGIC) || bytes.starts_with(VERSION4);
+        let routed = bytes.starts_with(ROUTED);
+        let current = routed || bytes.starts_with(MAGIC) || bytes.starts_with(VERSION4);
         let mut local_count = 0;
         let mut local_bytes = 0;
         let count = data.count(2 * delivery::LIMIT)?;
@@ -500,8 +505,8 @@ impl State {
         if current {
             state.outbox = data.outbox(roster, &state.rows)?;
         }
-        if bytes.starts_with(MAGIC) {
-            state.peers = data.peers(roster, &state.outbox)?;
+        if routed || bytes.starts_with(MAGIC) {
+            state.peers = data.peers(roster, &state.outbox, routed)?;
         }
         if !data.0.is_empty() {
             return Err(Failure::Invalid);

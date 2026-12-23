@@ -133,7 +133,7 @@ impl Link {
                     _ => Err(Failure::RejectedPacket),
                 }
             }
-            Stage::Rejected => Err(bad),
+            Stage::Rejected | Stage::Closed => Err(bad),
         }
     }
 }
@@ -148,23 +148,38 @@ impl Thread {
         known: &[KnownRouter<'_>],
         broker_ms: u64,
     ) -> Result<PacketResult> {
+        self.update(|s, ledger| {
+            s.peers.external_transport(peer)?;
+            s.receive_packet(ledger, peer, bytes, known, broker_ms)
+        })
+    }
+}
+
+impl State {
+    pub(super) fn receive_packet(
+        &mut self,
+        ledger: &mut Ledger<Scratch>,
+        peer: MemberId,
+        bytes: &[u8],
+        known: &[KnownRouter<'_>],
+        broker_ms: u64,
+    ) -> Result<Update<PacketResult>> {
         if !matches!(bytes.len(), PACKET_BYTES | JOIN_BYTES | CONFIRM_BYTES) {
             return Err(Failure::RejectedPacket);
         }
         let hash = marker(peer, bytes);
-        self.update(|s, ledger| {
-            if s.peers.seen.contains(&hash) {
-                return Ok(Update::Unchanged(PacketResult::Repeated));
-            }
-            if s.peers.seen.len() >= MAX_SEEN {
-                return Err(Failure::Full);
-            }
-            let mut link = s.peers.links.remove(&peer).ok_or(Failure::Stale)?;
-            contact::check(&link.local, known).map_err(|_| Failure::RejectedPacket)?;
-            let result = link.receive(s, ledger, peer, bytes, known, broker_ms)?;
-            s.peers.links.insert(peer, link);
-            s.peers.seen.insert(hash);
-            Ok(Update::Commit(result))
-        })
+        let s = self;
+        if s.peers.seen.contains(&hash) {
+            return Ok(Update::Unchanged(PacketResult::Repeated));
+        }
+        if s.peers.seen.len() >= MAX_SEEN {
+            return Err(Failure::Full);
+        }
+        let mut link = s.peers.links.remove(&peer).ok_or(Failure::Stale)?;
+        contact::check(&link.local, known).map_err(|_| Failure::RejectedPacket)?;
+        let result = link.receive(s, ledger, peer, bytes, known, broker_ms)?;
+        s.peers.links.insert(peer, link);
+        s.peers.seen.insert(hash);
+        Ok(Update::Commit(result))
     }
 }

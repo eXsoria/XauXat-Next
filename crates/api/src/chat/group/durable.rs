@@ -20,7 +20,9 @@ use changes::{Record, Request};
 use outbox::Outbox;
 pub use outbox::{Delivery, Dispatch};
 use peers::Peers;
-pub use peers::{MemberPacket, MemberPhase, PacketResult};
+#[cfg(feature = "direct")]
+pub use peers::network;
+pub use peers::{LocalQueue, MemberPacket, MemberPhase, PacketResult};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 use storage::Scratch;
@@ -49,6 +51,7 @@ pub enum Failure {
     Stale,
     NoRecipients,
     RequiresSession,
+    RequiresTransport,
     RequiresRecovery,
     RejectedPacket,
     MissingBrokerTime,
