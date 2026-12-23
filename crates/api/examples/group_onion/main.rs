@@ -1,6 +1,7 @@
 //! Run inside the unprivileged loopback namespace of next_smp.sh only.
 #![forbid(unsafe_code)]
 
+mod cleanup;
 mod lab;
 
 use lab::Profile;
@@ -22,6 +23,7 @@ use xauxat_api::{
 use xauxat_transport::{
     Path, TorGate,
     driver::{self, Worker},
+    smp::queue::Recipient,
 };
 
 const A: MemberId = MemberId([b'A'; 16]);
@@ -62,13 +64,10 @@ impl Device {
         }
     }
 
-    fn queue(&self, lab: &Lab) -> LocalQueue {
-        let i = self.relay;
-        let recipient = self
-            .worker
-            .create_queue(lab.relays[i].router, None)
-            .unwrap();
-        LocalQueue::from_recipient(recipient, &lab.known[i]).unwrap()
+    fn recipient(&self, lab: &Lab) -> Recipient {
+        self.worker
+            .create_queue(lab.relays[self.relay].router, None)
+            .unwrap()
     }
 
     fn send(&mut self, to: MemberId, lab: &Lab) -> Result<bool, NetworkFailure> {
@@ -112,25 +111,31 @@ impl Device {
 }
 
 fn connect(first: &mut Device, second: &mut Device, lab: &Lab) {
+    connect_with(first, second, lab, |device| {
+        LocalQueue::from_recipient(device.recipient(lab), &lab.known[device.relay]).unwrap()
+    });
+}
+
+fn connect_with(
+    first: &mut Device,
+    second: &mut Device,
+    lab: &Lab,
+    mut queue: impl FnMut(&Device) -> LocalQueue,
+) {
     let (a, b) = (first.id, second.id);
     let introduction = a != A;
     // The test fixture passes the opaque invitation between profiles in memory.
     // All confirmations and messages use the two real managed queues.
     let offer = first
         .thread
-        .offer_member(
-            b,
-            first.queue(lab),
-            &lab.known,
-            introduction.then_some("Lima"),
-        )
+        .offer_member(b, queue(first), &lab.known, introduction.then_some("Lima"))
         .unwrap();
     second
         .thread
         .join_member(
             a,
             &offer,
-            second.queue(lab),
+            queue(second),
             &lab.known,
             introduction.then_some("Porto"),
         )
@@ -277,4 +282,5 @@ fn main() {
     };
     let root = std::env::current_dir().unwrap();
     exercise(&lab, &std::array::from_fn(|i| Profile::create(&root, i)));
+    cleanup::exercise(&root, &lab);
 }

@@ -21,11 +21,15 @@ class OnionGroup(unittest.TestCase):
                 run.assert_not_called()
 
     def test_group_requires_ordered_complete_result_and_never_echoes_child_data(self):
-        expected = b"connected\nsuspended\nqueued\nrecovered\nrestored\nverified\n"
+        exchange = b"connected\nsuspended\nqueued\nrecovered\nrestored\nverified\n"
+        expected = exchange + b"subscribed\nretired\ndeleted\n"
         for code, output, passes in (
             (0, expected, True),
             (1, expected, False),
             (0, b"", False),
+            (0, exchange, False),
+            (0, expected.replace(b"subscribed\n", b""), False),
+            (0, expected.replace(b"deleted\n", b""), False),
             (0, expected.replace(b"verified\n", b""), False),
             (0, expected.replace(b"queued\n", b"private\n"), False),
             (0, expected.replace(b"queued\n", b"queued\nqueued\n"), False),
