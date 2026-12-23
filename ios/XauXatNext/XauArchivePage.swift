@@ -6,7 +6,9 @@ extension View {
     @MainActor
     func xauArchiveCover(chat: PairedConversation, target: Binding<ConversationArchive.Entry?>) -> some View {
         fullScreenCover(item: target) { entry in
-            XauArchivePage(hiding: (chat, entry))
+            XauProtectionSheet(action: .archive(hiding: true)) {
+                XauArchivePage(hiding: (chat, entry))
+            }
         }
     }
 }

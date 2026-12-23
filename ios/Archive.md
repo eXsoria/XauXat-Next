@@ -8,13 +8,21 @@ O Next usa a mesma verificação e espera entre tentativas da abertura da aplica
 
 ## Grupos
 
+Na beta o acesso Plus está incluído. A criação do PIN de arquivo, uma nova ocultação e um novo trinco exigem o respetivo acesso quando a ação é autorizada. Se o plano mudar, podes continuar a abrir, mostrar, destrancar e alterar o PIN de arquivo já configurado. Esta regra aplica-se também ao arquivo e aos trincos das conversas diretas.
+
 Em **Grupos**, deslizar para a esquerda, manter premida uma linha ou abrir o menu da conversa. **Arquivar** retira o grupo da lista, da pesquisa e dos contadores. A receção continua pelo Tor. Na primeira utilização, escolher entre o PIN da aplicação e um PIN próprio de seis dígitos para o arquivo deste perfil. **Definições → Privacidade e segurança → PIN dos grupos arquivados** permite alterar o método após confirmar o anterior.
 
-Para consultar o arquivo, tocar no botão de arquivo ao lado da pesquisa de grupos. Tanto o PIN da aplicação como o PIN próprio são introduzidos exclusivamente no formulário protegido. A pesquisa só filtra nomes. Três erros bloqueiam o acesso durante uma hora. Para devolver um grupo à lista, escolher **Mostrar** e autenticar novamente.
+Para consultar o arquivo, tocar no botão de arquivo ao lado da pesquisa de grupos. Tanto o PIN da aplicação como o PIN próprio são introduzidos exclusivamente no formulário protegido. A pesquisa só filtra nomes. Três erros bloqueiam o acesso durante uma hora. Sair pelo botão **Fechar**, sair da conversa protegida, trocar de separador ou interromper a aplicação invalida o acesso temporário. Para devolver um grupo à lista, escolher **Mostrar** e autenticar novamente.
 
 **Trancar** protege um grupo individual com o PIN da aplicação ou outro PIN próprio. O nome continua pesquisável e a linha mostra o indicador local de mensagens por ler. A prévia passa a **Conversa trancada** e o contador do separador exclui o grupo. Para abrir a conversa trancada ou remover a proteção é necessário o respetivo PIN. Um PIN próprio esquecido não é recuperável. Mostrar um grupo arquivado mantém o trinco. Sair da conversa ou interromper a aplicação encerra o acesso protegido.
 
 O Keychain local conserva o índice do arquivo por perfil, com identificadores derivados da conta e do grupo. Os trincos individuais e o PIN do arquivo têm âmbitos separados. Esta proteção é local à interface. As mensagens continuam na base de dados cifrada do motor. Evitar instalar versões anteriores que desconheçam o arquivo ou os trincos de grupo.
+
+## Seleção em Conversas e Contactos
+
+Em **Selecionar mais**, o menu **Mais ações** permite arquivar o conjunto ou limpar os históricos. O arquivo fica guardado numa só atualização do perfil. Limpar mantém os contactos e as conversas. O caixote do lixo mantém o efeito da 370. Em Conversas apaga as conversas mantendo os contactos ativos e remove os bloqueados. Em Contactos remove silenciosamente os contactos. Cada confirmação pede o PIN da aplicação.
+
+O lote só inclui os itens visíveis e destrancados da lista atual. Uma alteração da seleção durante o PIN invalida a autorização. Uma falha durante a limpeza ou eliminação interrompe o lote e indica quantas operações terminaram. Os sucessos saem da seleção. Para continuar, rever os itens que restam e voltar a confirmar. Os testes sintéticos em [ConversationArchiveTests](HistoryTests/ConversationArchiveTests.swift) e [ConversationClearTests](HistoryTests/ConversationClearTests.swift) cobrem colisões no arquivo, autorizações e repetição parcial.
 
 ## Persistência e alcance das conversas diretas
 

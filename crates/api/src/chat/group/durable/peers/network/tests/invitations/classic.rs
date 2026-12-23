@@ -4,6 +4,7 @@ use super::*;
 use crate::chat::xftp;
 use crate::contact::{durable::Thread as Direct, quote};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE};
+mod mesh;
 
 fn file_offer(directory: &[KnownRouter<'_>]) -> (xftp::Offer, xftp::Description) {
     let bytes = b"ficheiro de teste";
@@ -37,7 +38,11 @@ fn file_offer(directory: &[KnownRouter<'_>]) -> (xftp::Offer, xftp::Description)
 }
 
 fn event(dh: [[u8; 68]; 2]) -> (String, Value) {
-    let q = local(1).queue;
+    event_at(dh, 1)
+}
+
+fn event_at(dh: [[u8; 68]; 2], seed: u8) -> (String, Value) {
+    let q = local(seed).queue;
     let route = format!(
         "smp://{}@{}:{}/{}#/?v=4&dh={}&q=m",
         URL_SAFE.encode(PIN),
@@ -69,8 +74,8 @@ fn event(dh: [[u8; 68]; 2]) -> (String, Value) {
 #[test]
 fn classic_group_370_joins_only_with_consent_and_exchanges_text_after_restart() {
     let (contacts, groups) = (Folder::new(), Folder::new());
-    let (host, keys) = classic_group::TestHost::new();
-    let (link, offer) = event(keys);
+    let host = classic_group::Offer::new().unwrap();
+    let (link, offer) = event(host.keys());
     let event = offer.to_string();
     // An ordinary direct join, and even the low-level group API with no
     // consent mode, must refuse the group-only profile.
@@ -116,7 +121,9 @@ fn classic_group_370_joins_only_with_consent_and_exchanges_text_after_restart() 
     assert!(join.packet.bytes() == original.packet.bytes());
     let packet = join.packet.bytes();
     assert_eq!(packet.len(), 15_119);
-    let (mut host, hello) = host.accept(packet.strip_prefix(b"\0\x07C1").unwrap());
+    let (mut host, hello) = host
+        .accept(packet.strip_prefix(b"\0\x07C1").unwrap())
+        .unwrap();
     let (requested, info) = contact::read_duplex_info(&hello, &known()).unwrap();
     assert!(requested.sender_id == local(12).queue.sender_id);
     assert_eq!(

@@ -178,6 +178,23 @@ impl State {
         // from a profile previously selected for a post or a direct chat.
         let group = &self.session.roster;
         let joining = group.member(me).is_some_and(|m| m.invited_by == Some(peer));
+        // The 370 host records one connection notice from each introduced
+        // member. Only the original host sees it, after authenticated INFO.
+        if self.peers.classic()
+            && let Some(host) = group.member(me).and_then(|m| m.invited_by)
+            && host != peer
+            && self.is_host(host)
+            && group.member(peer).and_then(|m| m.invited_by) == Some(host)
+        {
+            return self.announce(
+                host,
+                Some(peer),
+                "x.grp.mem.con",
+                json!({
+                    "memberId":identifier(peer)?
+                }),
+            );
+        }
         let hosting =
             self.share_owner_name && group.member(peer).is_some_and(|m| m.invited_by == Some(me));
         if (joining || hosting)
@@ -260,12 +277,26 @@ impl State {
         }
         match task {
             Task::Offer => {
-                let request = self.offer_member(peer, queue, known, Some(&name), None)?;
+                let request = self.offer_approved(
+                    peer,
+                    queue,
+                    known,
+                    Some(&name),
+                    None,
+                    self.peers.classic(),
+                )?;
                 self.announce(host, Some(peer), "x.grp.mem.inv", json!({
                     "memberId":identifier(peer)?, "memberIntro":{"groupConnReq":request.as_str()}
                 }))?;
             }
-            Task::Join(request) => self.join_member(peer, &request, queue, known, Some(&name))?,
+            Task::Join(request) => self.join_approved(
+                peer,
+                &request,
+                queue,
+                known,
+                Some(&name),
+                self.peers.classic(),
+            )?,
         }
         Ok(())
     }
@@ -288,7 +319,7 @@ impl State {
         })
     }
 
-    fn is_host(&self, id: MemberId) -> bool {
+    pub(super) fn is_host(&self, id: MemberId) -> bool {
         let roster = &self.session.roster;
         roster.author(Source::Peer(id)).is_ok()
             && roster.member(roster.local_id()).and_then(|m| m.invited_by) == Some(id)

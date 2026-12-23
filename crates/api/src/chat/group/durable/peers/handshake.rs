@@ -169,6 +169,25 @@ impl Peers {
 }
 
 impl State {
+    fn classic_introduction(&self, to: MemberId, name: Option<&str>) -> bool {
+        let group = &self.session.roster;
+        let local = group.local_id();
+        let Some(host) = group.member(local).and_then(|m| m.invited_by) else {
+            return false;
+        };
+        self.peers.classic()
+            && self.is_host(host)
+            && !group.rules().shared_vault
+            && group.member(to).is_some_and(|m| {
+                m.invited_by == Some(host) && m.status == xauxat_domain::group::Status::Announced
+            })
+            && self
+                .session
+                .profiles
+                .member(local)
+                .is_some_and(|profile| Some(profile.display_name()) == name)
+    }
+
     pub(in crate::chat::group::durable) fn offer_member(
         &mut self,
         to: MemberId,
@@ -177,30 +196,47 @@ impl State {
         name: Option<&str>,
         direct: Option<admission::Binding>,
     ) -> Result<Zeroizing<String>> {
+        self.offer_approved(to, local, known, name, direct, false)
+    }
+
+    pub(in crate::chat::group::durable) fn offer_approved(
+        &mut self,
+        to: MemberId,
+        local: LocalQueue,
+        known: &[KnownRouter<'_>],
+        name: Option<&str>,
+        direct: Option<admission::Binding>,
+        classic: bool,
+    ) -> Result<Zeroizing<String>> {
         let LocalQueue {
             queue: local,
             route,
         } = local;
         self.available(to, &local)?;
-        if self.peers.classic() {
+        let roster = &self.session.roster;
+        let mode = mode(roster, to, true)?;
+        if self.peers.classic() != classic
+            || classic
+                && (mode != Mode::Introduction
+                    || route.is_none()
+                    || direct.is_some()
+                    || !self.classic_introduction(to, name))
+        {
             return Err(Failure::RejectedPacket);
         }
-        let roster = &self.session.roster;
-        let response = info(mode(roster, to, true)?, true, roster.local_id(), name)?;
-        let (mut invite, link) =
-            contact::Invite::create(&local, known).map_err(|_| Failure::RejectedPacket)?;
-        let link = Zeroizing::new(link);
+        let response = info(mode, true, roster.local_id(), name)?;
+        let (secret, link, wire) = OfferState::create(&local, known, classic)?;
         let stage = Stage::Offering {
             direct,
-            secret: Box::new(invite.0.take().ok_or(Failure::Invalid)?),
+            secret,
             link: link.clone(),
             response,
         };
         self.peers.links.insert(
             to,
             Link {
-                wire: Wire::V8,
-                classic: false,
+                wire,
+                classic,
                 local,
                 target: None,
                 stage,
@@ -238,13 +274,18 @@ impl State {
         let roster = &self.session.roster;
         let mode = mode(roster, to, false)?;
         let own = info(mode, false, roster.local_id(), name)?;
-        if self.peers.classic() {
+        if self.peers.classic() && !classic {
             return Err(Failure::RejectedPacket);
         }
         let (wire, session, sent, target, packet) = if classic {
             use xauxat_domain::invitation::{self, Invitation};
             let bad = || Failure::RejectedPacket;
-            if mode != Mode::Invite || route.is_none() || !self.peers.links.is_empty() {
+            let authorized = match mode {
+                Mode::Invite => !self.peers.classic() && self.peers.links.is_empty(),
+                Mode::Introduction => self.classic_introduction(to, name),
+                Mode::Vault => false,
+            };
+            if !authorized || route.is_none() {
                 return Err(bad());
             }
             let Ok(Invitation::Full(mut full)) = invitation::parse(invitation, known) else {

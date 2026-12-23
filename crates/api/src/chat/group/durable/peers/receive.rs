@@ -24,20 +24,14 @@ impl Link {
         let bad = Failure::RejectedPacket;
         match &mut self.stage {
             Stage::Offering { .. } => {
-                let Some((params, ciphertext)) = bytes
-                    .strip_prefix(self.wire.join())
-                    .and_then(|b| b.split_at_checked(2343))
-                else {
-                    return Err(bad);
-                };
+                let packet = bytes.strip_prefix(self.wire.join()).ok_or(bad)?;
                 let Stage::Offering {
                     secret, response, ..
                 } = std::mem::replace(&mut self.stage, Stage::Rejected)
                 else {
                     return Err(Failure::Invalid);
                 };
-                let (mut session, plain) = Offer::accept(&mut Some(*secret), params, ciphertext)
-                    .map_err(|_| Failure::RejectedPacket)?;
+                let (mut session, plain) = secret.accept(packet)?;
                 let plain = Zeroizing::new(plain);
                 let Ok((target, info)) = contact::read_duplex_info(&plain, known) else {
                     return Ok(PacketResult::Rejected);
@@ -57,7 +51,7 @@ impl Link {
                         .map_err(|_| Failure::RejectedPacket)?,
                 );
                 self.stage = Stage::Active {
-                    session: Ratchet::Hybrid(Box::new(session)),
+                    session,
                     sent: contact::first(&reply).map_err(|_| Failure::Invalid)?,
                     received: contact::first(&plain).map_err(|_| Failure::Invalid)?,
                     blocked: false,
@@ -111,8 +105,12 @@ impl Link {
                         .open(Frame::Message, ciphertext)
                         .map_err(|_| Failure::RejectedPacket)?,
                 );
-                let (reference, order, kind, body) =
-                    agent::frame(&plain, Some(*received)).map_err(|_| Failure::RejectedPacket)?;
+                let (reference, order, kind, body) = if self.classic {
+                    agent::classic_group_frame(&plain, *received)
+                } else {
+                    agent::frame(&plain, Some(*received))
+                }
+                .map_err(|_| Failure::RejectedPacket)?;
                 if order != agent::Order::Next {
                     return Err(Failure::RejectedPacket);
                 }
@@ -125,9 +123,18 @@ impl Link {
                 }
                 *received = reference;
                 match kind {
+                    b'M' if self.classic
+                        && self.route.is_some()
+                        && s.publication.is_some()
+                        && body.starts_with(b"=") =>
+                    {
+                        s.classic_history(ledger, peer, body, known, broker_ms)?;
+                        Ok(PacketResult::Control)
+                    }
                     b'M' if self.route.is_some()
                         && s.publication.is_some()
-                        && s.introduction(peer, self, body, known)? =>
+                        && (s.classic_introductions(peer, self, body, known)?
+                            || s.introduction(peer, self, body, known)?) =>
                     {
                         Ok(PacketResult::Control)
                     }
@@ -177,7 +184,10 @@ impl State {
         if !matches!(
             (self.peers.classic(), bytes.len()),
             (_, PACKET_BYTES)
-                | (true, classic_group::CONFIRM_BYTES)
+                | (
+                    true,
+                    classic_group::JOIN_BYTES | classic_group::CONFIRM_BYTES
+                )
                 | (false, JOIN_BYTES | CONFIRM_BYTES)
         ) {
             return Err(Failure::RejectedPacket);

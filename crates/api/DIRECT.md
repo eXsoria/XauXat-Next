@@ -235,6 +235,34 @@ local da rota. `subscribed` requer uma subscrição SMP confirmada nessa rota,
 é reposto quando a rota muda ou a app reabre e não indica se o contacto está
 online.
 
+### Recuperar a ligação existente · #56
+
+`connection_info` distingue um problema de subscrição de uma sessão que
+deixou de conseguir aceitar a sequência recebida. O diagnóstico fica no
+registo cifrado do contacto. A verificação, as mensagens e as chaves da
+sessão mantêm-se.
+
+| `recovery_state` | Próximo passo |
+|---|---|
+| `ok` | Sem incidente detetado. Verificar `tor_ready` e `subscribed` separadamente. |
+| `interrupted` | Se `can_recover` for verdadeiro, pedir confirmação e chamar `{"op":"recover_connection","expected":"T"}` com o `recovery_token` desta vista. |
+| `retrying` | Retomar `poll` e `flush` por Tor. Um SUB confirmado resolve uma quebra de subscrição. Um erro de sequência exige uma mensagem válida na ordem esperada. |
+| `new_invitation` | O servidor assinalou a eliminação da fila ou, após a tentativa autorizada, repetiu-se a recusa de autorização do SUB ou o mesmo pacote que a sessão não aceita. Recomendar novo convite, mantendo a conversa anterior. |
+
+O token é local, de utilização única e em Base64 padrão com 44 caracteres.
+A operação só é permitida numa sessão ativa, sem confirmação pendente nem
+troca de fila em curso. O retorno 0 confirma que a nova tentativa ficou
+guardada. Um `poll` já em curso pode devolver ocupação (−3). A recuperação
+nunca salta mensagens, dá ACK por um pacote rejeitado ou reenvia o texto
+como mensagem nova. Uma mensagem anterior que ainda chegue na ordem
+esperada pode permitir a continuação da conversa.
+
+A [renegociação da 370](https://github.com/simplex-chat/simplexmq/blob/efaad8e73436d60f5052f07dda6b71151ad5039b/src/Simplex/Messaging/Agent.hs#L3628-L3701)
+com duas propostas não mantém a condição de sessão híbrida aceite exigida
+pelo Next. Um pedido `R` da versão negociada pode originar um aviso local.
+O Next não responde com uma mudança de sessão. O utilizador pode voltar
+a emparelhar por convite com a proteção habitual.
+
 ### Mudar o endereço de receção · #56
 
 O utilizador confirma uma das ações permitidas por `connection_info`. Quando

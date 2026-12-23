@@ -68,9 +68,17 @@ private struct XauXatHomeView: View {
     @State private var route: NewChatRoute?
     private var palette: XauXatPalette { XauXatPalette(colorScheme) }
 
+    private var selectedTab: Binding<XauXatTab> {
+        Binding(get: { tab }, set: { next in
+            // TabView can retain the page and its navigation stack on iOS 26.
+            if tab == .groups && next != .groups { directory.groups.endProtectedAccess() }
+            tab = next
+        })
+    }
+
     var body: some View {
         NavigationView {
-            XauXatBottomNavigation(palette: palette, selection: $tab,
+            XauXatBottomNavigation(palette: palette, selection: selectedTab,
                                     unreadCounts: (phase == .active ? directory.unreadCount : 0,
                                                    phase == .active && directory.groups.owner == profile.slotID
                                                    ? directory.groups.unreadCount : 0)) { page in
@@ -195,8 +203,8 @@ private struct XauThreadList: View {
     @EnvironmentObject private var profile: XauProfile
     @Environment(\.scenePhase) private var scene
     @State private var confirming = false
-    @State private var pending: ConversationDeletion?
-    @State private var challenge: ConversationDeletion?
+    @State private var pending: XauThreadBatch?
+    @State private var challenge: XauThreadBatch?
 
     private func needsRelay(_ chat: PairedConversation) -> Bool {
         guard chat.stage == .ready, let snapshot = chat.snapshot else { return false }
@@ -263,15 +271,21 @@ private struct XauThreadList: View {
                 .modifier(searchPull)
             }
         }
-        .onChange(of: eligible) { ids in selection?.formIntersection(ids) }
+        .onChange(of: eligible) { ids in
+            // A successful checkpoint can remove its row before the operation
+            // returns. Only completion advances an authorized selection.
+            if challenge == nil { selection?.formIntersection(ids) }
+        }
         .onChange(of: scene) { if $0 != .active { cancelDeletion() } }
         .onChange(of: profile.slotID) { _ in reset() }
         .onChange(of: page) { _ in reset() }
         .onDisappear { reset() }
-        .alert(pending == nil ? "Apagar seleção" : "Apagar os itens selecionados?", isPresented: $confirming) {
+        .alert(pending.map { "\($0.action.rawValue) os itens selecionados?" } ?? "Seleção indisponível",
+               isPresented: $confirming) {
             if let pending {
-                Button("Apagar (\(pending.count))", role: .destructive) {
-                    if scene == .active { challenge = pending }
+                Button("\(pending.action.rawValue) (\(pending.ids.count))",
+                       role: pending.action == .archive ? nil : .destructive) {
+                    if scene == .active, selection == pending.ids { challenge = pending }
                     self.pending = nil
                 }
                 Button("Cancelar", role: .cancel) { self.pending = nil }
@@ -280,24 +294,43 @@ private struct XauThreadList: View {
             }
         } message: {
             if let pending {
-                Text(pending.contacts
-                     ? "Os contactos selecionados, as conversas e os rascunhos serão apagados definitivamente deste dispositivo. Os contactos não serão avisados."
-                     : "O histórico e as mensagens por enviar serão apagados apenas neste dispositivo. Mantêm-se os contactos ativos. Os contactos bloqueados serão apagados com as suas mensagens e rascunhos.")
+                Text(verbatim: pending.explanation)
             } else {
-                Text("Não é possível apagar todos os itens selecionados. Verifica as conversas e as alterações por confirmar.")
+                Text("Verifica se há conversas vazias ou alterações por confirmar. Nenhum item foi alterado.")
             }
         }
-        .sheet(item: $challenge) { deletion in
-            XauDeletionPIN(owner: deletion.owner, ready: true) { pin in
-                let error = try await PairedConversation.deleteSelection(deletion, pin: pin, profile: profile) { id in
-                    guard challenge?.id == deletion.id, scene == .active, selection?.contains(id) == true,
-                          page == (deletion.contacts ? .contacts : .chats) else { return nil }
-                    return entries(page).first { $0.subscriptionID == id }
-                }
-                if error == nil && challenge?.id == deletion.id { selection = nil }
-                return error
+        .sheet(item: $challenge, onDismiss: reconcileSelection) { batch in
+            XauDeletionPIN(owner: batch.owner, ready: true, action: batch.action.rawValue) { pin in
+                try await submit(batch, pin: pin)
             }
         }
+    }
+
+    private func reconcileSelection() {
+        let visible = entries(page).filter { !$0.isConversationLocked && $0.snapshot?.phase.hasHistory == true }
+        selection?.formIntersection(visible.map(\.subscriptionID))
+    }
+
+    @MainActor
+    private func submit(_ batch: XauThreadBatch, pin: String) async throws -> String? {
+        let error = try await batch.submit(pin, profile: profile, directory: directory, selected: {
+            guard challenge?.id == batch.id, scene == .active,
+                  page == (batch.contacts ? .contacts : .chats) else { return nil }
+            return selection
+        }, visible: { id in
+            entries(page).first { $0.subscriptionID == id }
+        }, completed: { id in
+            if challenge?.id == batch.id { selection?.remove(id) }
+        })
+        if error == nil, challenge?.id == batch.id { selection = nil }
+        return error
+    }
+
+    private func confirm(_ action: XauThreadBatch.Action) {
+        guard scene == .active, let selection, !selection.isEmpty, challenge == nil else { return }
+        pending = XauThreadBatch(action, contacts: page == .contacts, selected: selection, in: entries(page),
+                                 directory: directory, profile: profile)
+        confirming = true
     }
 
     private func cancelDeletion() {
@@ -320,18 +353,28 @@ private struct XauThreadList: View {
                 Spacer()
                 Button("Selecionar tudo") { selection = Set(ids) }
                 Spacer()
-                Button(role: .destructive) {
-                    guard scene == .active else { return }
-                    let contacts = page == .contacts
-                    let targets = entries(page).filter { selected.contains($0.subscriptionID) }
-                    pending = targets.count == selected.count ? ConversationDeletion(
-                        contacts: contacts,
-                        selected: targets.map { ($0.subscriptionID, $0.listRequest(contacts: contacts)) }
-                    ) : nil
-                    confirming = true
+                Menu {
+                    Button { confirm(.archive) } label: {
+                        Label("Arquivar conversas", systemImage: "archivebox")
+                    }
+                    .accessibilityIdentifier("thread.selection.archive")
+                    Button(role: .destructive) { confirm(.clear) } label: {
+                        Label("Limpar histórico", systemImage: "text.badge.minus")
+                    }
+                    .accessibilityIdentifier("thread.selection.clear")
                 } label: {
-                    Label("Apagar (\(selected.intersection(ids).count))", systemImage: "trash")
+                    Image(systemName: "ellipsis.circle").frame(width: 40, height: 44)
                 }
+                .accessibilityLabel("Mais ações")
+                .disabled(selected.isDisjoint(with: ids))
+                Button(role: .destructive) { confirm(.delete) } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "trash")
+                        Text("(\(selected.intersection(ids).count))")
+                    }
+                    .frame(minHeight: 44)
+                }
+                .accessibilityLabel(page == .contacts ? "Apagar contactos" : "Apagar conversas")
                 .disabled(selected.isDisjoint(with: ids))
                 .accessibilityIdentifier("thread.selection.delete")
             }

@@ -223,7 +223,10 @@ impl State {
             QueueBody::Confirmation(bytes)
                 if matches!(
                     (link.classic, bytes.len()),
-                    (true, classic_group::CONFIRM_BYTES) | (false, JOIN_BYTES | CONFIRM_BYTES)
+                    (
+                        true,
+                        classic_group::JOIN_BYTES | classic_group::CONFIRM_BYTES
+                    ) | (false, JOIN_BYTES | CONFIRM_BYTES)
                 ) =>
             {
                 bytes

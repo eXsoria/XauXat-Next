@@ -38,6 +38,7 @@ mod connection;
 mod groups;
 mod journal;
 mod notifications;
+mod recovery;
 mod switching;
 const INVALID: i64 = -1;
 const CLOSED: i64 = -2;
@@ -386,6 +387,7 @@ impl<T: Eq> Confirmation<T> {
 // invalidates all of them, including when a write has an uncertain outcome.
 #[derive(Default)]
 struct HistoryTokens {
+    recovery: Option<Confirmation<recovery::Selection>>,
     switch: Option<Confirmation<switching::Selection>>,
     groups: std::collections::BTreeMap<[u8; 16], groups::GroupTokens>,
     invitations: Vec<Confirmation<[u8; 32]>>,
@@ -999,7 +1001,17 @@ impl Client {
 
     fn poll(&self) -> Result<()> {
         let _poll = self.polling.try_lock().map_err(|_| FULL)?;
-        let (mut inbox, alternate, switching) = self.poll_inbox()?;
+        let (mut inbox, alternate, switching) = match self.poll_inbox() {
+            Err(NETWORK) => {
+                self.observe_subscription(
+                    Some(&xauxat_transport::driver::Failure::Disconnected),
+                    false,
+                )?;
+                return Err(NETWORK);
+            }
+            other => other?,
+        };
+        let awaiting_sub = !inbox.subscribed();
         let mut failure = None;
         let mut promoted = false;
         let timeout = if switching {
@@ -1049,6 +1061,13 @@ impl Client {
                 result.is_ok() && failure.is_none() && inbox.subscribed(),
                 Ordering::Release,
             );
+        }
+        if !alternate
+            && !switching
+            && failure.is_none()
+            && (result.is_err() || (awaiting_sub && inbox.subscribed()))
+        {
+            self.observe_subscription(result.as_ref().err(), inbox.subscription_denied())?;
         }
         let mut slot = self.inbox.lock().map_err(|_| REOPEN)?;
         if slot.cancelled {
