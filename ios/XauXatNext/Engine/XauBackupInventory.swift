@@ -124,6 +124,8 @@ struct XauBackupInventory {
     }
 
     static func validate(_ package: Package) throws {
+        // Enforce both directions of the credential/current check on source
+        // and destination before accepting even one owner or file path.
         try package.validate()
         var scope = Self(package.owners)
         var keys = Set<String>()

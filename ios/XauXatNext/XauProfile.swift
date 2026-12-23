@@ -176,6 +176,7 @@ final class XauProfile: ObservableObject {
     private func authenticate(displayName: String, pin: String, access: PairedAccess?, agreed: Bool,
                               using biometric: UUID?, notifications: XauPushMode = .off) async {
         guard !busy else { return }
+        savedTransfer = nil
         busy = true
         defer { finishRequest() }
         let current = generation
