@@ -80,7 +80,7 @@ pub(super) fn snapshot(group: &mut Group, id: &str, tokens: &mut GroupTokens) ->
         let member = info::member_key(id, row.author);
         let key = info::row_key(member, row.id.0);
         let (can_report, report_to_support) =
-            durable::report_options(&view.roster, &row, view.ready_audience);
+            durable::report_options(&view.roster, &row, view.ready_audience && !view.classic);
         let quote = row.quote.map(|quote| match quote {
             durable::Quote::Visible {
                 author,
@@ -93,6 +93,7 @@ pub(super) fn snapshot(group: &mut Group, id: &str, tokens: &mut GroupTokens) ->
             durable::Quote::Unavailable => json!({"row":null,"text":null}),
         });
         let own = outgoing
+            && !view.classic
             && row.deletion.is_none()
             && row
                 .created_ms
@@ -114,7 +115,7 @@ pub(super) fn snapshot(group: &mut Group, id: &str, tokens: &mut GroupTokens) ->
             "reactions":row.reactions,
             "quote":quote,
             "can_delete_everyone":own && may_delete,
-            "can_moderate":!outgoing && row.deletion.is_none() && view.ready_audience
+            "can_moderate":!view.classic && !outgoing && row.deletion.is_none() && view.ready_audience
                 && view.roster.check_delete(local, row.author).is_ok(),
             "marked":matches!(row.deletion,Some(durable::Deletion::Marked{..})),
             "moderated":matches!(row.deletion,Some(durable::Deletion::Moderated{..}))

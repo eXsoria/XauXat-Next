@@ -113,6 +113,8 @@ enum Request {
         contact: i64,
         token: String,
         name: Option<String>,
+        #[serde(default)]
+        accept_classic: bool,
     },
     #[serde(rename = "group_snapshot", alias = "vault_snapshot")]
     Snapshot { id: String },
@@ -260,6 +262,9 @@ impl Client {
                     "role":invitation.role().and_then(|r| role_name(r).ok()),
                 });
                 if !vault {
+                    if invitation.classic() {
+                        row["classic"] = json!(true);
+                    }
                     row["expires_at"] = json!(invitation.expires_at());
                     row["expired"] = json!(expired);
                 }
@@ -437,9 +442,17 @@ impl Client {
                 contact,
                 token,
                 name,
+                accept_classic,
             } => {
                 let contact = self.account_contact(contact)?;
-                self.group_join(&contact, &mut index, &token, name.as_deref(), queue)?;
+                self.group_join(
+                    &contact,
+                    &mut index,
+                    &token,
+                    name.as_deref(),
+                    accept_classic,
+                    queue,
+                )?;
             }
             Request::Snapshot { id } => {
                 let key = identifier(&id)?;
@@ -622,6 +635,7 @@ impl Client {
         index: &mut Catalogue<'_>,
         token: &str,
         name: Option<&str>,
+        accept_classic: bool,
         queue: impl FnOnce() -> Result<LocalQueue>,
     ) -> Result<()> {
         if name.is_some_and(|n| !Group::valid_owned_name(n)) {
@@ -631,16 +645,20 @@ impl Client {
         let consent = contact.with_selection(|t, slot| {
             self.live()?;
             let choice = selection(t, slot, token, &known, index.vault)?;
-            if choice.expired() || !choice.supports_named_join(name.is_some()) {
+            if choice.expired()
+                || !choice.supports_named_join(name.is_some())
+                || choice.classic() != accept_classic
+            {
                 return Err(REJECTED);
             }
             if choice.approved() {
-                choice.consent().ok_or(REJECTED)
+                choice.consent_for_mode(accept_classic).ok_or(REJECTED)
             } else {
                 if index.full() {
                     return Err(FULL);
                 }
-                t.approve_group_invitation(&choice, &known).map_err(store)
+                t.approve_group_mode(&choice, &known, accept_classic)
+                    .map_err(store)
             }
         })?;
         if index.reserve_join(contact, consent.ticket())? {

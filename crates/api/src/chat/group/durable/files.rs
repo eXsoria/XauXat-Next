@@ -129,7 +129,7 @@ impl Thread {
     ) -> Result<Selected> {
         self.read(|s, _| {
             let group = &s.session.roster;
-            if s.outbox.sealed() || group.author(Source::Local).is_err() {
+            if s.peers.classic() || s.outbox.sealed() || group.author(Source::Local).is_err() {
                 return Err(Failure::Stale);
             }
             let row = s
@@ -179,7 +179,7 @@ impl Thread {
     ) -> Result<Vec<MemberId>> {
         choice.checked()?;
         self.read(|s, _| {
-            if !s.can_publish() || s.publication.is_none() {
+            if s.peers.classic() || !s.can_publish() || s.publication.is_none() {
                 return Err(Failure::Stale);
             }
             Ok(outbox::audience(&s.session.roster).into_keys().collect())
@@ -213,7 +213,7 @@ impl Thread {
             let peers = outbox::audience(&s.session.roster);
             // Upload releases the catalogue lock. A removal, admission or
             // policy change must never redirect any completed reservation.
-            if !s.can_publish() || peers.keys().ne(recipients) {
+            if s.peers.classic() || !s.can_publish() || peers.keys().ne(recipients) {
                 return Err(Failure::Stale);
             }
             let author = s.session.roster.local_id();
