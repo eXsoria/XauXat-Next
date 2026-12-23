@@ -240,11 +240,12 @@ fn extended_contact_checkpoint_does_not_increase_standalone_history_limit() {
 }
 
 fn pair_with_reply_queue(folder: &Folder, image: Option<&str>, data: Vec<u8>) -> (Thread, Contact) {
-    pair_with_profile(folder, image, data, profile(image))
+    pair_with_profile(folder, "Ana", image, data, profile(image))
 }
 
 fn pair_with_profile(
     folder: &Folder,
+    expected_name: &str,
     image: Option<&str>,
     mut data: Vec<u8>,
     profile: Vec<u8>,
@@ -273,16 +274,62 @@ fn pair_with_profile(
     drop(db);
     let mut db = folder.reopen();
     let (phase, _, photo) = db.snapshot_state().unwrap();
-    assert!(matches!(phase, Phase::Consent { name,.. } if name=="Ana"));
+    assert!(matches!(phase, Phase::Consent { name,.. } if name == expected_name));
     assert_eq!(photo.map(|p| p.data_url()).as_deref(), image);
     db.confirm("Bia", &[1; 2048]).unwrap();
     let reply = db.pending_confirmation().unwrap().unwrap();
     db.confirmation_accepted(&reply).unwrap();
     drop(db);
     let mut db = folder.reopen();
-    assert_eq!(photo_of(&mut db).as_deref(), image);
+    let (phase, _, photo) = db.snapshot_state().unwrap();
+    assert!(matches!(phase, Phase::Active { name } if name == expected_name));
+    assert_eq!(photo.map(|p| p.data_url()).as_deref(), image);
     (db, peer.finish(&reply).unwrap())
 }
+
+#[test]
+fn legacy_unicode_confirmation_and_updates_allow_the_next_text_after_reopen() {
+    let folder = Folder::new();
+    let name = "漢".repeat(45);
+    let photo = SharedPhoto::default();
+    let mut data = contact::duplex(&queue(2), &name, photo).unwrap();
+    data.truncate(data.len() - photo.body(&name, false).unwrap().len());
+    let profile = json!({"v":"1-19","event":"x.info","params":{"profile":{"displayName":name}}});
+    let (mut db, mut peer) = pair_with_profile(
+        &folder,
+        &name,
+        None,
+        data,
+        compressed_json(profile.to_string().as_bytes()),
+    );
+    db.receive(&update(&mut peer, 1, Some(PNG))).unwrap();
+    let remove = |peer: &mut Contact, id: u8, display: &str| {
+        let body = json!({"event":"x.info","msgId":URL_SAFE.encode([id;12]),
+            "params":{"profile":{"displayName":display}}});
+        seal(peer, &compressed_json(body.to_string().as_bytes()))
+    };
+    // Both controls have valid envelopes but undisplayable names. Neither
+    // may remove the current image or break the authenticated sequence.
+    for (id, invalid) in [(2, "林".repeat(51)), (3, format!("{name}\u{202e}x"))] {
+        assert!(db.receive(&remove(&mut peer, id, &invalid)).unwrap());
+        assert_eq!(db.snapshot_state().unwrap().2.unwrap().data_url(), PNG);
+    }
+    assert!(db.receive(&remove(&mut peer, 4, &"林".repeat(45))).unwrap());
+    drop(db);
+    let mut db = folder.reopen();
+    assert!(matches!(db.snapshot_state(),
+        Ok((Phase::Active { name: initial }, false, None)) if initial == name));
+    assert!(db.next_packet().unwrap().is_none());
+    assert!(db.receive(&packet(&mut peer, 5, None, "depois")).unwrap());
+    let receipt = db.next_packet().unwrap().unwrap();
+    peer.receive(&receipt).unwrap();
+    db.accepted(&receipt).unwrap();
+    drop(db);
+    let rows = folder.reopen().history().unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].text, "depois");
+}
+
 #[test]
 fn opt_out_survives_consent_activation_and_reopen_alongside_photo() {
     let folder = Folder::new();
@@ -294,6 +341,7 @@ fn opt_out_survives_consent_activation_and_reopen_alongside_photo() {
     }}});
     let (mut db, mut peer) = pair_with_profile(
         &folder,
+        "Ana",
         Some(PNG),
         data,
         compressed_json(profile.to_string().as_bytes()),
@@ -697,7 +745,7 @@ fn preserve_the_373_ledger_budget_and_all_packet_slots() {
             legacy.extend(b"I1\0\0");
             assert!(StateData::read(&legacy).is_err());
         }
-        s.peer.profile.name = "a".repeat(128);
+        s.peer.profile.name = "\u{20000}".repeat(50);
         let mut bytes = vec![0; MAX_BYTES];
         bytes[..3].copy_from_slice(b"\xff\xd8\xff");
         s.peer.profile.image = Some(ContactPhoto::from_bytes(b'J', bytes).unwrap());

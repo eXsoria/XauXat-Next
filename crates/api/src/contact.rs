@@ -3,7 +3,10 @@
 //! module never fetches a host or discloses a profile to an unknown router.
 use crate::{
     agent::{self, Reference},
-    chat::{Dispatch, profile::PeerProfile},
+    chat::{
+        Dispatch,
+        profile::{PeerProfile, valid_direct_name},
+    },
     private_session::{Body, Offer, Proposal, Session},
 };
 use base64::{Engine, engine::general_purpose::URL_SAFE};
@@ -99,16 +102,7 @@ fn quote(s: &str) -> String {
     out
 }
 pub(crate) fn checked_name(s: &str) -> Result<&str> {
-    if s.trim() != s
-        || s.is_empty()
-        || s.len() > 128
-        || s.chars()
-            .any(|c| c.is_control() || matches!(c,'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}'))
-    {
-        Err(Error::Invalid)
-    } else {
-        Ok(s)
-    }
+    valid_direct_name(s).then_some(s).ok_or(Error::Invalid)
 }
 fn read_profile(data: &[u8]) -> Result<PeerProfile> {
     #[derive(Deserialize)]
@@ -413,6 +407,41 @@ impl Accepted {
             },
             bytes,
         ))
+    }
+}
+
+#[test]
+fn direct_unicode_name_limits_apply_to_both_ends_of_confirmation() {
+    let profile = |name: &str| {
+        serde_json::json!({"v":"1-19","event":"x.info","params":{"profile":{"displayName":name}}})
+            .to_string()
+    };
+    for name in [
+        "a".repeat(128),
+        "ô".repeat(64),
+        "界".repeat(45),
+        "\u{20000}".repeat(50),
+        "漢\u{301}".repeat(25) + &"a".repeat(3), // 128 bytes, 53 scalars
+    ] {
+        assert_eq!(read_profile(profile(&name).as_bytes()).unwrap().name, name);
+        let body = SharedPhoto::default().body(&name, false).unwrap();
+        assert_eq!(read_profile(&body).unwrap().name, name);
+    }
+    let long = "漢".repeat(45);
+    for name in [
+        String::new(),
+        "a".repeat(129),
+        "界".repeat(51),
+        "\u{20000}".repeat(51),
+        "漢\u{301}".repeat(26), // 26 graphemes, 52 scalars, 130 bytes
+        format!(" {long}"),
+        format!("{long} "),
+        format!("{long}\u{7f}"),
+        format!("{long}\u{202e}X"),
+        format!("{long}\u{2066}X"),
+    ] {
+        assert!(read_profile(profile(&name).as_bytes()).is_err());
+        assert!(SharedPhoto::default().body(&name, false).is_err());
     }
 }
 

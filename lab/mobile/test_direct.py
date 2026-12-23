@@ -550,6 +550,61 @@ def cancel_profile_join(a, b, network, sharing):
     print("OK cancelled join, reopen and reply queue removal", sharing)
 
 
+def exercise_unicode_profiles(a, b, network):
+    # 370's 50-scalar limit allows up to 200 bytes of UTF-8. Exercise
+    # both the initial 135-byte report and the maximum in opposite roles.
+    owner, visitor = "\U00020000" * 50, "漢" * 45
+    photo1, photo2 = profile_picture(), profile_picture(white=True)
+    a.call("invite")
+    link = a.call("snapshot")["link"]
+    before = [set(op.queues) for op in network.storage]
+    for invalid in ("林" * 51, "\U00020000" * 51, visitor + "\u202eX", visitor + " "):
+        b.call("join", link=link, name=invalid, expect=-1)
+    assert [set(op.queues) for op in network.storage] == before
+    b.call("join", link=link, name=visitor, image=photo1)
+    b.call("flush", expect=1)
+    a.receive()  # includes reopening the consent checkpoint
+    consent = a.call("snapshot")
+    assert consent["phase"] == "consent" and consent["name"] == visitor
+    assert consent["image"] == photo1
+    a.call("confirm", name="界" * 51, expect=-1)
+    assert a.call("snapshot")["phase"] == "consent"
+    a.call("confirm", name=owner, image=photo2)
+    a.call("flush", expect=1)
+    b.receive()
+    for device, name, image in ((a, visitor, photo1), (b, owner, photo2)):
+        device.close()
+        device.open()
+        active = device.call("snapshot")
+        assert active["phase"] == "active" and active["name"] == name
+        assert active["image"] == image
+
+    b.call("profile", name=visitor + "\u2066", image=photo2, expect=-1)
+    b.call("flush", expect=0)
+    b.call("profile", name=visitor, image=photo2)
+    b.close()
+    b.open()
+    b.call("flush", expect=1)
+    a.receive()
+    updated = a.call("snapshot")
+    assert updated["name"] == visitor and updated["image"] == photo2
+    assert not updated["rows"]
+    b.call("enqueue", text="depois do perfil")
+    b.call("flush", expect=1)
+    a.receive()
+    assert a.rows() == [("depois do perfil", 0)]
+    a.call("flush", expect=1)
+    b.receive()
+    assert b.rows() == [("depois do perfil", 6)]
+    b.call("block", expect=0)
+    b.close()
+    b.open()
+    blocked = b.call("snapshot")
+    assert blocked["phase"] == "blocked" and blocked["name"] == owner
+    assert blocked["image"] == photo2
+    print("OK Unicode names in consent, active and blocked checkpoints, photo update and next text")
+
+
 def exercise_clear(a, b, network):
     a.call("invite")
     b.call("join", link=a.call("snapshot")["link"], name="Bruno", image=profile_picture())
@@ -1110,7 +1165,7 @@ def main():
             dll = load(args.library)
     else:
         dll = load(args.library)
-    for scenario in (exercise, exercise_clear, exercise_delete_chat, exercise_delete_contact,
+    for scenario in (exercise, exercise_unicode_profiles, exercise_clear, exercise_delete_chat, exercise_delete_contact,
                      exercise_contact_races, exercise_cancellation, cancel_during_poll):
         run_scenario(dll, scenario)
     for sharing in ("standard", "private"):
