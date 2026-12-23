@@ -174,6 +174,8 @@ O [pacote TorRuntime](Tor.md) tem [avisos próprios](XauXatNext/TorNotices.txt) 
 
 O serviço de 23 de dezembro de 2026 adapta a negociação do [WebRTCClient da 370](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/apps/ios/Shared/Views/Call/WebRTCClient.swift), sob [AGPLv3](LICENSE.reference). Direitos dos autores do SimpleX Chat e do XauXat. O Next só admite relays TURN e áudio.
 
+As Definições de 23 de dezembro de 2026 adaptam [CallSettings](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/apps/ios/Shared/Views/UserSettings/CallSettings.swift) e [RTCServers](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/apps/ios/Shared/Views/UserSettings/RTCServers.swift) do XauXat 370, Evgeny, copyright © 2022 SimpleX Chat e direitos dos autores do XauXat, [AGPLv3](LICENSE.reference). O Next guarda a escolha de servidores TURN no Porta‑chaves de cada perfil.
+
 O alvo da app usa os pacotes Swift da versão 370, fixados por revisão. Os avisos acompanham a aplicação.
 
 - [WebRTC M110](https://github.com/simplex-chat/WebRTC/tree/34bedc50f9c58dccf4967ea59c7e6a47d620803b), [licença do binário](XauXatNext/WebRTC-LICENSE.txt) e [licença do pacote](XauXatNext/WebRTCPackage-LICENSE.txt), BSD de três cláusulas.

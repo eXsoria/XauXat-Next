@@ -16,6 +16,10 @@ O script obtém as duas listas públicas de referência, confere os respetivos r
 
 O script não contacta os operadores nem envia o arquivo à Apple. Os dois JSON gerados ficam na cópia de trabalho, mesmo que a assinatura falhe. Não a reutilizar para outra build. Seguir o [ensaio autorizado](Paired.md#ensaio-autorizado) antes de distribuir. O workflow do GitHub testa o empacotamento com operadores sintéticos num arquivo descartável sem assinatura.
 
+## Chamadas opcionais
+
+Para incluir relays TURN no arquivo local assinado, definir `XAUXAT_CALL_RELAYS_FILE` com o caminho absoluto de um [JSON fora do checkout](Calls.md#servidores-do-arquivo-local). As credenciais incluídas no arquivo ficam legíveis para os destinatários. Sem essa opção, cada perfil pode indicar os seus próprios servidores em Definições → Chamadas → Servidores TURN.
+
 ## Notificações opcionais
 
 Para incluir notificações no arquivo local assinado, exportar `XAUXAT_NTF_SERVER` apenas no ambiente da preparação. Usar `ntf://<pin>@<onion>:443` ou `ntf://<pin>@<alias>,<onion>:443`. O pin corresponde ao SHA-256 em Base64 URL, com ou sem preenchimento. O destino é um endereço onion v3 válido. A porta é opcional e assume 443. A aplicação usa o destino onion. O valor não pode incluir credenciais, caminhos ou parâmetros.
