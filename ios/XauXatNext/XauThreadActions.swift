@@ -245,16 +245,16 @@ private struct XauThreadMore: View {
 
     var body: some View {
         if scene == .active, chat.stage == .ready, let snapshot = chat.snapshot, snapshot.phase == .active {
-            menu(snapshot.name)
+            menu(snapshot.name, image: snapshot.photo?.thumbnail)
         } else {
             palette.background.ignoresSafeArea()
         }
     }
 
-    private func menu(_ name: String) -> some View {
+    private func menu(_ name: String, image: CGImage?) -> some View {
         VStack(spacing: 0) {
             HStack(spacing: 13) {
-                XauXatAvatar(size: 48)
+                XauXatAvatar(placement: .more, image: image)
                 VStack(alignment: .leading, spacing: 4) {
                     Text(verbatim: name)
                         .font(.system(size: 17, weight: .semibold))

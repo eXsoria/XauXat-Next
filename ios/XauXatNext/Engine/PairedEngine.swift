@@ -86,6 +86,7 @@ struct PairedSnapshot: Sendable {
     // that the outgoing confirmation is no longer waiting for the server.
     let confirmationPending: Bool?
     let name: String
+    let photo: ContactPhoto?
     let link: String
     let rows: [XauHistory.Message]
 
@@ -113,11 +114,12 @@ struct PairedSnapshot: Sendable {
         let phase: Phase
         let confirmation_pending: Bool?
         let name: String
+        let image: ContactPhoto.Field?
         let link: String
         let rows: [Row]
     }
 
-    init(data: Data) throws {
+    init(data: Data, reusing photo: ContactPhoto? = nil) throws {
         let raw = try JSONDecoder().decode(Wire.self, from: data)
         guard raw.rows.count <= 512,
               raw.phase == .active || raw.rows.isEmpty,
@@ -127,6 +129,7 @@ struct PairedSnapshot: Sendable {
         phase = raw.phase
         confirmationPending = raw.confirmation_pending
         name = raw.name
+        self.photo = raw.phase == .active ? ContactPhoto(raw.image, reusing: photo) : nil
         link = raw.link
         var ids = Set<XauHistory.Message.RowID>()
         rows = try raw.rows.map { row -> XauHistory.Message in
@@ -261,12 +264,12 @@ final class PairedEngine: Sendable {
         return try call(request, output: &bytes)
     }
 
-    func snapshot() throws -> PairedSnapshot {
+    func snapshot(reusing photo: ContactPhoto? = nil) throws -> PairedSnapshot {
         var bytes = Data(count: 8_388_608)
         defer { bytes.resetBytes(in: 0..<bytes.count) }
         let size = try call(["op": "snapshot"], output: &bytes)
         guard size > 0, size <= Int64(bytes.count) else { throw PairedFailure.invalid }
-        let snapshot = try PairedSnapshot(data: bytes.prefix(Int(size)))
+        let snapshot = try PairedSnapshot(data: bytes.prefix(Int(size)), reusing: photo)
         try scope.finishCreation()
         return snapshot
     }

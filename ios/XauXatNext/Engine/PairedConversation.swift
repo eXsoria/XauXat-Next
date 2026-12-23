@@ -402,7 +402,8 @@ final class PairedConversation: NSObject, ObservableObject {
     private func refresh(_ engine: PairedEngine) async throws {
         reading &+= 1
         let sequence = reading
-        let result = try await local.run { try engine.snapshot() }
+        let photo = snapshot?.photo
+        let result = try await local.run { try engine.snapshot(reusing: photo) }
         guard self.engine === engine, foreground, reading == sequence else { return }
         if result.phase == .active, readMarker == nil, let identity = currentIdentity {
             let marker = await ConversationReadMarker.load(identity)

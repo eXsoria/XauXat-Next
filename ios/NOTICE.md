@@ -29,6 +29,8 @@ As adaptações de 22 de dezembro de 2026 usam a mesma referência 141caa446 e o
 - XauConversationComposer e XauConversationMenus adaptam os controlos de ChatView, ComposeView, SendMessageView, NativeTextEditor, VoiceRecordingControls e ChatInfoView. O envio de texto e a persistência de rascunhos usam o motor Next.
 - A extensão usa a composição visual de ShareView e não lê dados da aplicação de origem.
 
+Em 23 de dezembro de 2026, `XauXatAvatar` passou a adaptar os recortes de [ImageUtils.swift](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/apps/ios/SimpleXChat/ImageUtils.swift#L648-L665) e de [ProfileImage.swift](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/apps/ios/Shared/Views/Helpers/ProfileImage.swift) da 0.0.1 (Evgeny, copyright © 2022 SimpleX Chat. All rights reserved.). As dimensões seguem XauXatHomeView, ChatInfoToolbar e ChatInfoView. A leitura limitada da fotografia e a atualização por conversa são do Next.
+
 ## Outras revisões da interface
 
 O [trabalho de integração ecf631b](https://github.com/eXsoria/XauXat-Next/tree/ecf631b33a845dc096e02b3702c7c918b10a4ea4/ios) inclui outras adaptações de 21 de dezembro de 2026. Confirmar quais entram na revisão de cada build.
