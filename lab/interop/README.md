@@ -49,6 +49,20 @@ O [ensaio com Tor](https://github.com/eXsoria/XauXat-Next/actions/runs/509137846
 
 Esta execução usa o pacote Tor de Ubuntu dentro de um espaço de rede sem saída externa. O Tor incorporado na aplicação iOS e o encaminhamento entre os operadores públicos requerem validação própria. Os serviços e os perfis do teste são descartados no fim. Nenhum deles é necessário em produção.
 
+## Next e clientes de referência em Tor isolado
+
+O [ensaio misto por Tor](onion_reference.py) usou a [revisão 5cece36](https://github.com/eXsoria/XauXat-Next/commit/5cece364fbfe2bb2e0f509413b8044e2e692357f) do Next. A CLI e o motor usaram processos Tor diferentes com portas SOCKS próprias e dois servidores SMP 7.1.0 com serviços onion v3. A rede local tinha três autoridades entre oito relays e nenhuma interface externa. As CLI usaram a opção obrigatória de serviço onion e proxy SMP sem recurso à ligação direta. Cada convite usou bases de dados e perfis novos.
+
+| Caso | CLI | Convite e resultado |
+|---|---|---|
+| TOR-01 | SimpleX 7.0.2 | [Curto criado pela CLI](https://github.com/eXsoria/XauXat-Next/actions/runs/51366835713/job/158701130045) |
+| TOR-02 | SimpleX 7.1.10 | [Curto criado pela CLI e completo criado pelo Next](https://github.com/eXsoria/XauXat-Next/actions/runs/51366835713/job/158701130209) |
+| TOR-03 | XauXat 0.0.1 (370) | [Curto criado pela CLI e completo criado pelo Next](https://github.com/eXsoria/XauXat-Next/actions/runs/51366843226/job/158701160549) |
+
+Em cada ligação, a CLI enviou texto Unicode com mais de 5 000 bytes enquanto o Next estava fechado. O laboratório confirmou a aceitação pelo servidor na CLI, reabriu o motor e recebeu sem enviar primeiro. Voltou a abrir antes de emitir o recibo. No sentido inverso, reabriu o motor com o texto ainda em fila, enviou e fechou antes de receber o recibo. No fim, os dois históricos continham uma única cópia de cada mensagem e os estados de entrega esperados. Os processos Tor mantiveram-se ativos durante o ensaio.
+
+Para repetir, iniciar o [workflow Tor](../../.github/workflows/next-onion.yml) para as CLI SimpleX ou ativar `original_370` no [workflow de convites](../../.github/workflows/mixed.yml) para a 370. O [lançador](next_smp.sh) também aceita `--reference-onion 7.1.10` após o caminho da biblioteca no Ubuntu 24.04. A prova limita-se aos jobs indicados. O ensaio separado entre dois Next parou no arranque da rede na primeira tentativa. O cenário não envolve operadores públicos, iPhone, processo iOS em segundo plano ou notificações.
+
 ## Dois clientes oficiais de referência
 
 O ensaio [REF-01](https://github.com/eXsoria/XauXat-Next/actions/runs/50842897720) entregou texto nos dois sentidos em 21 de dezembro de 2026. Dois clientes CLI oficiais, [7.0.2](https://github.com/simplex-chat/simplex-chat/blob/v7.0.2/src/Simplex/Chat/Protocol.hs#L94) e [7.1.10](https://github.com/simplex-chat/simplex-chat/blob/v7.1.10/src/Simplex/Chat/Protocol.hs), declaram versões correntes do protocolo de chat 19 e 22. O servidor de referência é SMP 7.1.0 (versão do binário). A versão negociada no fio não foi medida. Cada lado criou um perfil novo, trocou um convite por memória e confirmou no destinatário um evento de receção direta com o marcador esperado.

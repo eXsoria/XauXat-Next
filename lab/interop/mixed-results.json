@@ -47,6 +47,62 @@
     "failure": "none"
   },
   {
+    "case": "TOR-01",
+    "versions": [
+      "next-5cece36",
+      "simplex-cli-7.0.2"
+    ],
+    "network": "isolated-tor-lab",
+    "run": 51366835713,
+    "commit": "5cece364fbfe2bb2e0f509413b8044e2e692357f",
+    "jobs": {
+      "short": 158701130045
+    },
+    "ab": "received",
+    "ba": "received",
+    "offline": "once-after-reopen",
+    "receipts": "delivered-both-directions",
+    "failure": "none"
+  },
+  {
+    "case": "TOR-02",
+    "versions": [
+      "next-5cece36",
+      "simplex-cli-7.1.10"
+    ],
+    "network": "isolated-tor-lab",
+    "run": 51366835713,
+    "commit": "5cece364fbfe2bb2e0f509413b8044e2e692357f",
+    "jobs": {
+      "short": 158701130209,
+      "next-invite": 158701130209
+    },
+    "ab": "received",
+    "ba": "received",
+    "offline": "once-after-reopen",
+    "receipts": "delivered-both-directions",
+    "failure": "none"
+  },
+  {
+    "case": "TOR-03",
+    "versions": [
+      "next-5cece36",
+      "xauxat-cli-370"
+    ],
+    "network": "isolated-tor-lab",
+    "run": 51366843226,
+    "commit": "5cece364fbfe2bb2e0f509413b8044e2e692357f",
+    "jobs": {
+      "short": 158701160549,
+      "next-invite": 158701160549
+    },
+    "ab": "received",
+    "ba": "received",
+    "offline": "once-after-reopen",
+    "receipts": "delivered-both-directions",
+    "failure": "none"
+  },
+  {
     "case": "XX-02",
     "versions": ["simplex-cli-7.0.2", "xauxat-cli-370"],
     "network": "isolated-loopback",
