@@ -204,6 +204,9 @@ struct PairedSnapshot: Sendable {
             let id: Data
             let state: UInt8
             let text: String
+            let live: Bool?
+            let live_finishing: Bool?
+            let live_cancelling: Bool?
             let edited: Bool?
             let edit_pending: Bool?
             let editable_until: UInt64?
@@ -320,6 +323,13 @@ struct PairedSnapshot: Sendable {
                       row.reaction_pending != true, row.delete_pending != true,
                       row.can_react != true, row.editable_until == nil else { throw PairedFailure.invalid }
             }
+            if row.live_finishing == true || row.live_cancelling == true {
+                let finishing = row.live_finishing == true
+                guard finishing != (row.live_cancelling == true), row.live != true, raw.phase == .active,
+                      (row.edit_pending == true) == finishing, (row.delete_pending == true) != finishing,
+                      (row.marked_deleted == true) != finishing, row.timed == nil, row.attachment == nil,
+                      [.uncertain, .accepted, .delivered, .read].contains(state) else { throw PairedFailure.invalid }
+            }
             if row.marked_deleted == true {
                 // Discard all displayable fields even when a mixed-version
                 // engine includes stale content on a marked row.
@@ -331,7 +341,8 @@ struct PairedSnapshot: Sendable {
                     disconnected: raw.phase == .blocked
                 )
                 guard earlier[message.rowID] == nil,
-                      message.acceptedOriginal || (state == .received && !message.deletePending) else {
+                      message.acceptedOriginal || (state == .received && !message.deletePending) ||
+                      (state == .uncertain && (row.live_cancelling == true || raw.phase == .blocked)) else {
                     throw PairedFailure.invalid
                 }
                 earlier[message.rowID] = message
@@ -352,6 +363,7 @@ struct PairedSnapshot: Sendable {
             }
             var message = XauHistory.Message(
                 id: row.id, text: row.text, state: state,
+                live: row.live == true, liveFinishing: row.live_finishing == true,
                 edited: row.edited ?? false, editPending: row.edit_pending ?? false,
                 editableUntil: row.editable_until.map { Date(timeIntervalSince1970: TimeInterval($0)) },
                 previous: row.previous ?? [], previousTruncated: row.previous_truncated ?? false,
@@ -363,14 +375,14 @@ struct PairedSnapshot: Sendable {
             )
             if (state == .received || message.acceptedOriginal), !XauHistory.Message.protectedContent(row.text) {
                 message.reactions = ConversationReactions(
-                    row.reactions ?? [], enabled: row.can_react == true && !message.editPending,
+                    row.reactions ?? [], enabled: row.can_react == true && !message.editPending && !message.live,
                     pending: row.reaction_pending == true
                 )
             }
             guard earlier[message.rowID] == nil,
                   state != .received || message.editableUntil == nil,
                   !message.forwarded || (message.quote == nil && message.editableUntil == nil && !message.edited),
-                  !message.editPending || (message.edited && message.acceptedOriginal),
+                  !message.editPending || message.liveFinishing || ((message.edited || message.live) && message.acceptedOriginal),
                   message.edited || (message.previous.isEmpty && !message.previousTruncated),
                   message.previous.allSatisfy({ !$0.isEmpty && $0.utf8.count <= 16_384 }) else {
                 throw PairedFailure.invalid

@@ -20,6 +20,8 @@ struct XauXatConversationView: View {
     @State private var sharing: MessageShare?
     @State private var deletion: PendingErasure?
     @State private var timedPrompt: ConversationTimed.Selection?
+    @State private var livePrompt: ConversationLive.Offer?
+    @AppStorage("XauXatNext.live.warned") private var liveWarningSeen = false
     @State private var customTime: ConversationTimed.Selection?
     @State private var attaching = false
     @State private var fileSheet: XauAttachmentSelection?
@@ -79,7 +81,13 @@ struct XauXatConversationView: View {
                         blockedFooter(pending: snapshot.revocationPending == true)
                     } else {
                         if fileSheet == nil { XauTransferStatus(transfers: chat.transfers) }
-                        composer
+                        if let writing = chat.liveWriting, writing.route == route,
+                           writing.bookmark === chat.bookmark {
+                            XauLiveComposer(chat: chat, session: writing.session, focus: $composing, visible: reading)
+                                .id(writing.session)
+                        } else {
+                            idleComposer
+                        }
                     }
                 }
                 .background(ConversationWallpaper(scheme: scheme))
@@ -149,6 +157,7 @@ struct XauXatConversationView: View {
         .onAppear { presented = true }
         .onDisappear {
             presented = false
+            livePrompt = nil
             alias = ContactAlias.Editor()
             deletion = nil
             forwarding = nil
@@ -301,6 +310,8 @@ struct XauXatConversationView: View {
     }
 
     private func clearPresentation() {
+        livePrompt = nil
+        chat.pauseLive(for: route)
         clearTimedPresentation()
         details = false
         alias = ContactAlias.Editor()
@@ -446,10 +457,50 @@ struct XauXatConversationView: View {
         messageInfo = MessageSelection(conversation: chat.subscriptionID, bookmark: chat.bookmark, row: id)
     }
 
-    private var composer: some View {
+    private var idleComposer: some View {
+        let offer = chat.liveOffer(for: route)
+        return VStack(spacing: 0) {
+            if let offer, offer.resuming != nil {
+                HStack {
+                    Label("Mensagem em direto em pausa", systemImage: "bolt.fill")
+                    Spacer()
+                    Button("Retomar") { requestLive(offer) }
+                        .accessibilityIdentifier("composer.live.resume")
+                }
+                .font(.footnote).padding(10).background(.regularMaterial)
+            }
+            composer(liveOffer: offer)
+        }
+        .alert("Mensagem em direto", isPresented: Binding(
+            get: { livePrompt != nil }, set: { if !$0 { livePrompt = nil } }
+        ), presenting: livePrompt) { selection in
+            Button("Iniciar") { activateLive(selection) }
+            Button("Cancelar", role: .cancel) {}
+        } message: { _ in
+            Text("O contacto vai ver o texto que já escreveste e receber atualizações à medida que escreves. Toca no visto para concluir.")
+        }
+    }
+
+    private func requestLive(_ offer: ConversationLive.Offer) {
+        guard reading, route == offer.route, chat.bookmark === offer.bookmark else { return }
+        if liveWarningSeen || offer.resuming != nil { activateLive(offer) }
+        else { livePrompt = offer }
+    }
+
+    private func activateLive(_ offer: ConversationLive.Offer) {
+        guard reading, route == offer.route, chat.beginLive(offer) else { return }
+        liveWarningSeen = true
+        composing = true
+    }
+
+    private func composer(liveOffer: ConversationLive.Offer?) -> some View {
         let session = chat.messageEdit?.session
         let reply = chat.replySession
         let bookmark = chat.bookmark
+        let start: (() -> Void)?
+        if let offer = liveOffer, offer.resuming == nil {
+            start = { requestLive(offer) }
+        } else { start = nil }
         let upload: ((XauPickedAttachment) async throws -> Void)? = chat.access?.fileTransfersEnabled == true ? { file in
             guard presented, live?.phase == .active, chat.bookmark === bookmark, fileSheet == nil,
                   !details, !searching else { throw PairedFailure.closed }
@@ -481,6 +532,7 @@ struct XauXatConversationView: View {
                                        reply: chat.replyPreview, replySession: reply,
                                        cancelReply: { if let reply { chat.cancelReply(session: reply) } },
                                        timed: chat.canSendTimed ? selectTimed : nil,
+                                       startLive: start,
                                        expressions: chat.expressions(for: route), transfers: chat.transfers,
                                        sendExpression: upload,
                                        covering: { attaching = $0 }, pickAttachment: pick, sendVoice: upload)
@@ -797,6 +849,11 @@ private struct ConversationTimeline: View {
 
     private func messageText(_ message: XauHistory.Message) -> some View {
         VStack(alignment: .trailing, spacing: 3) {
+            if message.live {
+                Label("Em direto", systemImage: "bolt.fill")
+                    .font(.caption.weight(.medium)).foregroundStyle(.secondary)
+                    .accessibilityIdentifier("message.live")
+            }
             if let file = message.attachment, openResult == nil {
                 XauFileBubble(file: file, id: message.rowID)
             }
@@ -805,7 +862,7 @@ private struct ConversationTimeline: View {
             }
             if message.edited || message.createdAt != nil || message.state != .received {
                 HStack(spacing: 4) {
-                    if message.edited {
+                    if message.edited && !message.live {
                         Image(systemName: "pencil").accessibilityLabel("Editada")
                     }
                     if let created = message.createdAt {
