@@ -31,7 +31,7 @@ struct XauProtectedFilePresentation: View {
     }
 
     var body: some View {
-        Group {
+        ZStack {
             if let envelope, current {
                 XauCodeUnlock(envelope: envelope, owner: owner, current: { current },
                               prepare: prepare) { payload in
