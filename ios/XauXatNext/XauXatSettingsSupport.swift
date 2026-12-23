@@ -2,13 +2,23 @@
 // Formatação baseada em UserSettings/MarkdownHelp.swift (© 2022 SimpleX Chat, Evgeny).
 // 2026-12-22 · Estado observado no Next, sem diagnósticos fictícios. Ver ios/LICENSE.reference.
 import SwiftUI
+import UIKit
 
 @MainActor
 struct XauSettingsConnection: View {
     @ObservedObject var directory: XauConversations
+    @ObservedObject private var groups: XauGroups
     @Environment(\.colorScheme) private var scheme
-    @State private var unavailable = false
+    @Environment(\.scenePhase) private var scene
+    @State private var attempt: UUID?
+    @State private var copied = false
+    @State private var result: ConnectionCheck = .unverified
     private var palette: XauXatPalette { XauXatPalette(scheme) }
+
+    init(directory: XauConversations) {
+        self.directory = directory
+        self.groups = directory.groups
+    }
 
     var body: some View {
         XauXatSettingsPage(spacing: 22) {
@@ -21,34 +31,98 @@ struct XauSettingsConnection: View {
                                  ready: directory.connected)
                 XauSettingsValue(title: "Configuração das mensagens",
                                  value: directory.access == nil ? "Indisponível" : "Tor")
-                XauSettingsValue(title: "Última verificação", value: "Por verificar")
+                XauSettingsValue(title: "Última verificação", value: result.title, ready: result == .responded)
             }
-            Button { unavailable = true } label: {
-                Text("Verificar ligação")
-                    .font(.system(size: 14, weight: .bold))
-                    .foregroundStyle(palette.ivoryInk)
-                    .frame(maxWidth: .infinity, minHeight: 52)
-                    .background(palette.ivory)
-                    .clipShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
+            Button { result = .checking; copied = false; attempt = UUID() } label: {
+                HStack(spacing: 10) {
+                    if attempt != nil { ProgressView().tint(palette.ivoryInk) }
+                    Text(attempt == nil ? "Verificar ligação" : "A verificar…")
+                        .font(.system(size: 14, weight: .bold))
+                }
+                .foregroundStyle(palette.ivoryInk)
+                .frame(maxWidth: .infinity, minHeight: 52)
+                .background(palette.ivory)
+                .clipShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
             }
+            .disabled(attempt != nil || directory.restoring || directory.access == nil ||
+                      groups.owner == nil || groups.opening || scene != .active)
             .accessibilityIdentifier("privateConnection.check")
+            if let message = result.message {
+                Text(verbatim: message).font(.footnote).foregroundStyle(palette.muted)
+                    .accessibilityIdentifier("privateConnection.result")
+            }
             XauXatSettingsCard(palette: palette) {
-                Button { unavailable = true } label: {
+                NavigationLink {
+                    XauRelayDetails(access: directory.access)
+                } label: {
                     XauXatSettingsRow(palette: palette, symbol: "point.3.connected.trianglepath.dotted",
                                       title: "Servidor intermédio de mensagens", showSeparator: false)
                 }
                 .accessibilityIdentifier("privateConnection.smpRelay")
             }
-            Text("O estado da ligação Tor por si só não confirma a entrega de mensagens.")
+            Text("A verificação pede uma resposta a um servidor de mensagens pelo Tor. Não confirma a entrega de mensagens nem testa o áudio das chamadas.")
                 .font(.system(size: 12)).foregroundStyle(palette.muted)
                 .fixedSize(horizontal: false, vertical: true)
-            Button("Copiar diagnóstico da ligação") { unavailable = true }
+            Button(copied ? "Diagnóstico copiado" : "Copiar diagnóstico da ligação", action: copy)
                 .font(.system(size: 14, weight: .bold)).foregroundStyle(palette.ink)
+                .disabled(scene != .active)
+            Text("Copia apenas o estado da ligação e o resultado do teste, sem mensagens, contactos, endereços ou chaves.")
+                .font(.system(size: 12)).foregroundStyle(palette.muted)
         }
         .buttonStyle(.plain)
         .navigationBarHidden(false)
         .navigationTitle("Ligação privada")
-        .xauUnavailable($unavailable)
+        .task(id: attempt) {
+            guard let started = attempt, let owner = groups.owner else { return }
+            let next: ConnectionCheck
+            do {
+                try await groups.checkMessagingServer(for: owner)
+                next = .responded
+            } catch {
+                next = ConnectionCheck.failure(error)
+            }
+            guard !Task.isCancelled, attempt == started, scene == .active, groups.owner == owner else { return }
+            result = next
+            attempt = nil
+            copied = false
+        }
+        .onChange(of: scene) { if $0 != .active { reset() } }
+        .onChange(of: groups.owner) { _ in reset() }
+        .onDisappear { if attempt != nil { reset() } }
+    }
+
+    private func reset() { attempt = nil; copied = false; result = .unverified }
+
+    private func copy() {
+        guard scene == .active else { return }
+        let value = result.report(connected: directory.connected, configured: directory.access != nil)
+        UIPasteboard.general.setItems([["public.utf8-plain-text": value]], options: [
+            .localOnly: true, .expirationDate: Date().addingTimeInterval(120)
+        ])
+        copied = true
+    }
+}
+
+private struct XauRelayDetails: View {
+    let access: PairedAccess?
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        let palette = XauXatPalette(scheme)
+        XauXatSettingsPage(spacing: 22) {
+            XauXatSettingsCard(palette: palette) {
+                XauSettingsValue(title: "Servidor intermédio", value: "Obrigatório", ready: access != nil)
+                XauSettingsValue(title: "Ligação", value: "Tor · onion")
+                if let access {
+                    XauSettingsValue(title: "Servidores de mensagens", value: String(access.messagingServerCount))
+                    if let name = access.operatorName { XauSettingsValue(title: "Operador", value: name) }
+                }
+            }
+            Text("O envio passa por um servidor diferente do servidor de destino. Se nenhum intermediário estiver disponível, a mensagem fica na fila para uma nova tentativa.")
+                .font(.footnote).foregroundStyle(palette.muted)
+        }
+        .navigationTitle("Servidor intermédio de mensagens")
+        .navigationBarTitleDisplayMode(.inline)
     }
 }
 

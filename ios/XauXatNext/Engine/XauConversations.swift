@@ -83,7 +83,7 @@ final class XauConversations: ObservableObject {
     var unreadCount: Int {
         sessions.reduce(0) { $0 + $1.mute.badge(unread: $1.unreadCount, locked: $1.isConversationLocked) }
     }
-    var connected: Bool { sessions.contains { $0.connected } }
+    var connected: Bool { groups.connected || sessions.contains { $0.connected } }
 
     func notificationContacts(for owner: UUID) -> [PairedConversation] {
         guard owner == activeProfile, owner == source?.slotID, !restoring else { return [] }
@@ -135,6 +135,9 @@ final class XauConversations: ObservableObject {
             lock()
             activeProfile = id
             source = profile
+            groups.$connected.removeDuplicates().dropFirst()
+                .sink { [weak self] _ in self?.objectWillChange.send() }
+                .store(in: &observations)
             groups.$rooms.map { $0.reduce(0) { $0 + $1.badge } }.removeDuplicates().dropFirst()
                 .sink { [weak self] _ in self?.objectWillChange.send() }
                 .store(in: &observations)

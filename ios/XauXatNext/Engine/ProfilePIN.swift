@@ -44,6 +44,44 @@ struct ProfileBiometricBinding: Codable, Equatable, Sendable {
     let wrapped: Data
 }
 
+// Only the app account changes format. Separate vault and conversation
+// PINs still use ProfilePINRecord directly. A build which only knows the
+// old schema must stop before reserving an attempt or resaving a v2 item.
+struct ProfilePINStorage: Codable, Equatable, Sendable {
+    var lock: ProfilePINRecord
+    let rotated: Bool
+
+    private enum CodingKeys: String, CodingKey { case profileV2, salt, sealed }
+
+    init(lock: ProfilePINRecord, rotated: Bool) {
+        self.lock = lock
+        self.rotated = rotated
+    }
+
+    init(from decoder: Decoder) throws {
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        rotated = fields.contains(.profileV2)
+        if rotated {
+            guard !fields.contains(.salt), !fields.contains(.sealed) else {
+                throw DecodingError.dataCorruptedError(forKey: .profileV2, in: fields,
+                                                       debugDescription: "Ambiguous profile format")
+            }
+            lock = try fields.decode(ProfilePINRecord.self, forKey: .profileV2)
+        } else {
+            lock = try ProfilePINRecord(from: decoder)
+        }
+    }
+
+    func encode(to encoder: Encoder) throws {
+        if rotated {
+            var fields = encoder.container(keyedBy: CodingKeys.self)
+            try fields.encode(lock, forKey: .profileV2)
+        } else {
+            try lock.encode(to: encoder)
+        }
+    }
+}
+
 // Keep the Keychain envelope and sealed profile used by earlier builds.
 // The absence of a delay on a locked profile means a legacy delay.
 struct ProfilePINRecord: Codable, Equatable, Sendable {

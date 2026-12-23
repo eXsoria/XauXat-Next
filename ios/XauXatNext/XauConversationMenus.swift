@@ -84,6 +84,7 @@ struct XauConversationDetails: View {
     @State private var lockRequest: ConversationLock.Request?
     @FocusState private var aliasFocused: Bool
     @State private var showingCode = false
+    @State private var showingPreferences = false
     private var palette: XauXatPalette { XauXatPalette(scheme) }
 
     private var live: PairedSnapshot? {
@@ -101,6 +102,12 @@ struct XauConversationDetails: View {
                     .sheet(isPresented: $showingCode) {
                         XauVerifyCode(chat: chat, bookmark: bookmark)
                             .id(ObjectIdentifier(bookmark))
+                    }
+                    .sheet(isPresented: $showingPreferences) {
+                        if let current = chat.verificationView(in: bookmark)?.preferences {
+                            XauContactPreferences(chat: chat, bookmark: bookmark, original: current)
+                                .id(ObjectIdentifier(bookmark))
+                        }
                     }
                     .xauArchiveCover(chat: chat, target: $archiveTarget)
                     .xauLockCover(chat: chat, request: $lockRequest)
@@ -214,7 +221,15 @@ struct XauConversationDetails: View {
                 .disabled(alias.saving || chat.busy)
                 .accessibilityIdentifier("people.verify")
             }
-            row("Preferências de contacto", "switch.2")
+            Button {
+                aliasFocused = false
+                if chat.verificationView(in: bookmark)?.preferences != nil { showingPreferences = true }
+                else { unavailable = true }
+            } label: {
+                Label("Preferências de contacto", systemImage: "switch.2").foregroundColor(palette.ink)
+            }
+            .disabled(alias.saving || chat.busy)
+            .accessibilityIdentifier("people.preferences")
             row("Enviar confirmações", "checkmark.message")
             row("Tema da conversa", "photo")
         }

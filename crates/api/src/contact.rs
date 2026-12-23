@@ -427,6 +427,7 @@ impl Accepted {
                     name: self.profile.name.clone(),
                     image: self.profile.image.take(),
                     reactions: self.profile.reactions,
+                    features: self.profile.features,
                     timed: self.profile.timed,
                 },
             },

@@ -45,6 +45,28 @@ final class ProfilePINTests: XCTestCase {
         XCTAssertEqual(record.reserve(at: time(3601)), .retry(2))
     }
 
+    func testRotatedEnvelopeKeepsAttemptBudgetAndBindingAcrossReopen() throws {
+        let binding = ProfileBiometricBinding(id: UUID(), wrapped: Data(repeating: 4, count: 60))
+        let old = ProfilePINRecord(salt: salt, sealed: sealed, biometric: binding)
+        let encoder = JSONEncoder(), decoder = JSONDecoder()
+        var stored = try decoder.decode(ProfilePINStorage.self, from: encoder.encode(old))
+        XCTAssertFalse(stored.rotated)
+        XCTAssertEqual(try decoder.decode(ProfilePINRecord.self, from: encoder.encode(stored)), old)
+        stored = ProfilePINStorage(lock: old, rotated: true)
+        for expected in [PINStatus.retry(2), .retry(1), .waiting(3600)] {
+            XCTAssertEqual(stored.lock.reserve(at: time()), expected)
+            let data = try encoder.encode(stored)
+            XCTAssertThrowsError(try decoder.decode(ProfilePINRecord.self, from: data))
+            stored = try decoder.decode(ProfilePINStorage.self, from: data)
+            XCTAssertTrue(stored.rotated)
+            XCTAssertFalse(stored.lock.biometricAvailable)
+        }
+        XCTAssertNil(stored.lock.reserve(at: time(20)))
+        XCTAssertEqual(stored.lock.status(at: time(3600)), .ready)
+        XCTAssertEqual(stored.lock, old)
+        XCTAssertTrue(stored.lock.biometricAvailable)
+    }
+
     func testChangingCivilClockCannotReleaseOrExtendTheSameBootLock() throws {
         var record = try persisted(blocked())
         XCTAssertEqual(record.status(at: time(100, wallShift: -7200)), .waiting(3500))

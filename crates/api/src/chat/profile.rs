@@ -107,6 +107,7 @@ pub(crate) struct PeerProfile {
     pub name: String,
     pub image: Option<ContactPhoto>,
     pub reactions: FeatureAllowed,
+    pub features: ContactFeatures,
     pub timed: TimedPreference,
 }
 
@@ -119,6 +120,23 @@ pub enum FeatureAllowed {
     #[default]
     Yes,
     Always,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ContactFeatures {
+    pub voice: FeatureAllowed,
+    pub calls: FeatureAllowed,
+    pub full_delete: FeatureAllowed,
+}
+
+impl Default for ContactFeatures {
+    fn default() -> Self {
+        Self {
+            voice: FeatureAllowed::Yes,
+            calls: FeatureAllowed::Yes,
+            full_delete: FeatureAllowed::No,
+        }
+    }
 }
 
 impl FeatureAllowed {
@@ -167,33 +185,57 @@ fn timed_preference(bytes: &[u8]) -> Result<TimedPreference, TextError> {
     })
 }
 
-// Next has the original default "yes". Missing preferences have that
-// same default. An explicit "no" or malformed policy disables reactions
-// without throwing away the rest of the profile or blocking the session.
-fn reaction_preference(bytes: &[u8]) -> Result<FeatureAllowed, TextError> {
+// Missing fields inherit the original defaults, including "no" for full
+// deletion. Reject malformed grants individually while keeping the profile.
+fn feature_preferences(bytes: &[u8]) -> Result<(FeatureAllowed, ContactFeatures), TextError> {
     #[derive(Deserialize)]
     struct Profile {
         preferences: Option<Box<RawValue>>,
     }
     #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
     struct Preferences {
+        #[serde(default, deserialize_with = "present")]
         reactions: Option<Box<RawValue>>,
+        #[serde(default, deserialize_with = "present")]
+        voice: Option<Box<RawValue>>,
+        #[serde(default, deserialize_with = "present")]
+        calls: Option<Box<RawValue>>,
+        #[serde(default, deserialize_with = "present")]
+        full_delete: Option<Box<RawValue>>,
     }
     #[derive(Deserialize)]
     struct Policy {
         allow: String,
     }
+    fn present<'de, D: serde::Deserializer<'de>>(
+        input: D,
+    ) -> Result<Option<Box<RawValue>>, D::Error> {
+        Box::<RawValue>::deserialize(input).map(Some)
+    }
+    fn read(value: Option<Box<RawValue>>, default: FeatureAllowed) -> FeatureAllowed {
+        let Some(value) = value else { return default };
+        let Ok(policy) = object::<Policy>(value.get().as_bytes()) else {
+            return FeatureAllowed::No;
+        };
+        match policy.allow.as_str() {
+            "yes" => FeatureAllowed::Yes,
+            "always" => FeatureAllowed::Always,
+            _ => FeatureAllowed::No,
+        }
+    }
     let Some(p) = object::<Profile>(bytes)?.preferences else {
-        return Ok(FeatureAllowed::Yes);
+        return Ok((FeatureAllowed::Yes, ContactFeatures::default()));
     };
-    let Some(r) = object::<Preferences>(p.get().as_bytes())?.reactions else {
-        return Ok(FeatureAllowed::Yes);
-    };
-    Ok(match object::<Policy>(r.get().as_bytes())?.allow.as_str() {
-        "yes" => FeatureAllowed::Yes,
-        "always" => FeatureAllowed::Always,
-        _ => FeatureAllowed::No,
-    })
+    let fields = object::<Preferences>(p.get().as_bytes())?;
+    Ok((
+        read(fields.reactions, FeatureAllowed::Yes),
+        ContactFeatures {
+            voice: read(fields.voice, FeatureAllowed::Yes),
+            calls: read(fields.calls, FeatureAllowed::Yes),
+            full_delete: read(fields.full_delete, FeatureAllowed::No),
+        },
+    ))
 }
 
 impl PeerProfile {
@@ -214,10 +256,19 @@ impl PeerProfile {
         let image = object::<Photo>(bytes)
             .ok()
             .and_then(|p| ContactPhoto::parse(&p.image));
+        let (reactions, features) = feature_preferences(bytes).unwrap_or((
+            FeatureAllowed::No,
+            ContactFeatures {
+                voice: FeatureAllowed::No,
+                calls: FeatureAllowed::No,
+                full_delete: FeatureAllowed::No,
+            },
+        ));
         Ok(Self {
             name,
             image,
-            reactions: reaction_preference(bytes).unwrap_or(FeatureAllowed::No),
+            reactions,
+            features,
             timed: timed_preference(bytes).unwrap_or(TimedPreference::Denied),
         })
     }

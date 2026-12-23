@@ -254,6 +254,20 @@ impl Table {
 }
 
 impl StateData {
+    fn can_upload(&self, offer: &Offer) -> Result<()> {
+        if offer.kind() == "voice"
+            && !self
+                .peer
+                .profile
+                .features
+                .voice
+                .grants(self.preferences.features().voice)
+        {
+            return Err(Failure::Rejected);
+        }
+        Ok(())
+    }
+
     // Validate before reserving any server blocks, then again with the
     // current ledger in the transaction which seals the outgoing packets.
     fn quoted_invitation(
@@ -309,6 +323,18 @@ impl StateData {
             || self.profiles.contains(&id)
             || ledger.incoming()?.contains(&id)
         {
+            return Ok(());
+        }
+        if offer.kind() == "voice"
+            && !self
+                .preferences
+                .features()
+                .voice
+                .grants(self.peer.profile.features.voice)
+        {
+            // Reuse the refused-message tombstone. Neither continuation
+            // frames nor a fresh retry of this id can create a visible row.
+            self.seen.push(unsupported_duration(id));
             return Ok(());
         }
         if self.pending.len() >= MAX_PENDING {
@@ -382,6 +408,7 @@ impl Thread {
             entry.append(Zeroizing::new(p.plaintext().to_vec()))?;
         }
         self.run(true, |s, l| {
+            s.can_upload(offer)?;
             let id = offer.id;
             if s.cleared.contains(id)
                 || s.attachments.contains(true, id)
@@ -490,6 +517,7 @@ impl Thread {
                 return Err(Failure::Stale);
             }
             let active = stored.active()?;
+            active.can_upload(offer)?;
             if offer.forwarded() && (active.cleared.chat_deleted || reply.is_some()) {
                 return Err(Failure::Rejected);
             }
