@@ -424,3 +424,105 @@ fn checkpoint_rejects_unmanaged_recipients_other_fields_and_mismatched_selection
     let mut a = own.open(HOST);
     assert!(transfer(&mut a, LOCAL).packet.event() == post.profile);
 }
+
+#[test]
+fn shared_update_survives_withdrawal_of_the_first_explicit_post_for_each_recipient() {
+    let (own, left, right) = (Folder::new(), Folder::new(), Folder::new());
+    let mut a = named(&own);
+    let mut b = left.create(LOCAL);
+    let mut c = right.create(THIRD);
+    let rb = connect(&mut a, &mut b, LOCAL, 1);
+    let rc = connect(&mut a, &mut c, THIRD, 21);
+
+    // Share a photo, then remove it. In each round one broker has accepted
+    // the profile, while the other client has yet to receive anything.
+    for photo in [true, false] {
+        let first = a
+            .enqueue_with_profile_at("retirar", 1, choice(photo))
+            .unwrap();
+        let second = a
+            .enqueue_with_profile_at("manter", 2, choice(photo))
+            .unwrap();
+        let update = first.profile.unwrap();
+        assert!(second.profile.is_none());
+        let local = transfer(&mut a, LOCAL);
+        assert!(local.packet.event() == Some(update));
+        accept_profile(&mut b, &rb, &local, photo);
+        ok(&mut a, &local);
+        drop(a);
+        let mut writer = own.open(HOST);
+        writer.delete_local(HOST, first.post, "retirar").unwrap();
+        drop(writer);
+        a = own.open(HOST);
+        assert!(
+            a.deliveries(update).unwrap()
+                == vec![(LOCAL, Delivery::Accepted), (THIRD, Delivery::Queued)]
+        );
+        accept_text(&mut a, &mut b, LOCAL, &rb, second.post);
+        let delayed = transfer(&mut a, THIRD);
+        assert!(delayed.packet.event() == Some(update));
+        accept_profile(&mut c, &rc, &delayed, photo);
+        ok(&mut a, &delayed);
+        accept_text(&mut a, &mut c, THIRD, &rc, second.post);
+        drop(c);
+        c = right.open(THIRD);
+        assert_eq!(
+            c.profiles()
+                .unwrap()
+                .member(HOST)
+                .unwrap()
+                .image()
+                .is_some(),
+            photo
+        );
+    }
+    assert_eq!(c.history().unwrap().len(), 2);
+}
+
+#[test]
+fn a_plain_post_does_not_keep_a_withdrawn_photo_alive() {
+    let (own, left) = (Folder::new(), Folder::new());
+    let mut a = named(&own);
+    let mut b = left.create(LOCAL);
+    let rb = connect(&mut a, &mut b, LOCAL, 1);
+    let first = a.enqueue_with_profile_at("um", 1, choice(true)).unwrap();
+    let plain = a.enqueue_at("sem partilha", 2).unwrap();
+    let other = a.enqueue_with_profile_at("dois", 3, choice(true)).unwrap();
+    let id = first.profile.unwrap();
+    a.delete_local(HOST, first.post, "um").unwrap();
+    drop(a);
+    let mut a = own.open(HOST);
+    assert!(a.deliveries(id).unwrap() == vec![(LOCAL, Delivery::Queued)]);
+    a.delete_for_everyone_at(HOST, other.post, "dois", 4)
+        .unwrap();
+    drop(a);
+    let mut a = own.open(HOST);
+    assert!(a.deliveries(id).unwrap() == vec![(LOCAL, Delivery::Cancelled)]);
+    accept_text(&mut a, &mut b, LOCAL, &rb, plain);
+    assert!(b.profiles().unwrap().member(HOST).is_none());
+}
+
+#[test]
+fn an_oversized_choice_never_commits_a_post_before_a_capable_peer_connects() {
+    let own = Folder::new();
+    let mut a = named(&own);
+    for full_name in ["a".repeat(MAX_BODY), "\"".repeat(MAX_BODY / 2)] {
+        let invalid = MemberProfileUpdate {
+            full_name: &full_name,
+            ..choice(true)
+        };
+        assert!(matches!(
+            a.enqueue_with_profile_at("recusar", 4, invalid),
+            Err(Failure::Invalid)
+        ));
+    }
+    drop(a);
+    let mut a = own.open(HOST);
+    assert!(a.history().unwrap().is_empty());
+    assert!(a.profiles().unwrap().member(HOST).is_none());
+    let post = a
+        .enqueue_with_profile_at("permitir", 5, choice(false))
+        .unwrap();
+    assert!(post.profile.is_none());
+    assert_eq!(a.history().unwrap().len(), 1);
+}

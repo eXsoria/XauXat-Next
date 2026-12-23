@@ -98,7 +98,10 @@ impl Dispatch {
 
 #[derive(Clone, Copy)]
 pub(super) enum Kind {
-    Post,
+    /// Only posts with an explicit choice keep a shared update alive.
+    Post {
+        selected: bool,
+    },
     /// A named member update preceding this particular post.
     Profile(MessageId),
     Edit(MessageId),
@@ -128,7 +131,7 @@ impl Kind {
 
     fn authorize(&self, group: &Group) -> Result<()> {
         match self {
-            Self::Post | Self::Edit(_) | Self::Profile(_) => {
+            Self::Post { .. } | Self::Edit(_) | Self::Profile(_) => {
                 group.post(Source::Local).map_err(Error::Denied)?;
             }
             Self::Delete(_) => {
@@ -230,14 +233,19 @@ impl Outbox {
 
     pub(super) fn cancel_text(&mut self, id: MessageId) {
         for event in &mut self.0 {
-            if event.id == id
-                || matches!(event.kind, Kind::Edit(target) | Kind::Profile(target) if target == id)
-            {
+            if event.id == id || matches!(event.kind, Kind::Edit(target) if target == id) {
                 for peer in event.peers.values_mut() {
                     peer.cancel();
                 }
                 event.release();
             }
+        }
+        for (index, to) in self.unneeded_updates() {
+            let event = &mut self.0[index];
+            if let Some(slot) = event.peers.get_mut(&to) {
+                slot.cancel();
+            }
+            event.release();
         }
     }
 
