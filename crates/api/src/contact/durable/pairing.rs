@@ -245,6 +245,7 @@ fn active(peer: super::Contact) -> Stage {
         seen: vec![],
         profiles: vec![],
         changes: super::changes::Changes::default(),
+        replies: super::replies::References::default(),
     }))
 }
 fn secret(data: &[u8]) -> Result<Secret> {

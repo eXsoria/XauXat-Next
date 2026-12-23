@@ -31,6 +31,16 @@ Usar `contact::durable::Thread` para persistir o convite, a sessão e até 2048 
 
 Nunca restaurar uma cópia antiga da sessão. Excluir a pasta de backups.
 
+## Respostas a mensagens de texto · P04 e P05
+
+A referência de `x.msg.new` inclui identificador, direção do ponto de vista do remetente e data UTC. A data é a da criação local ou primeira receção. Para um alvo antigo sem data conhecida, o campo obrigatório no fio leva a hora da citação. A data do alvo antigo no histórico continua ausente.
+
+O motor confirma o texto selecionado antes de publicar uma resposta. Prepara as mensagens que já estavam na fila pela ordem de criação e inclui o pacote da resposta na mesma gravação. Se os oito lugares não chegarem ou se o corpo completo exceder 13 380 bytes, a operação falha sem confirmar uma nova linha. Esperar que a fila escoe ou reduzir o texto. Não reenviar uma versão alterada da citação.
+
+O bloco Q1 guarda horas de chegada, identificadores, direções e resumos locais de comparação, até 39 942 bytes por conversa. Apenas uma versão local que corresponda a uma mensagem anterior na conversa pode ser exibida como citação. O texto citado no pacote recebido nunca substitui o histórico. A data de chegada não muda na repetição do pacote. A leitura de sessões anteriores sem Q1 mantém-se. Para reabrir após uma gravação com Q1, usar um motor compatível.
+
+Os testes `contact::durable::reply_tests` verificam enfileiramento, reinício, edição posterior, proteção, ausência de uma versão, autoria e repetição. O laboratório misto compara os dois sentidos com os identificadores persistidos pela CLI.
+
 ## Edições de texto · P04 e P05
 
 A operação `edit` usa o identificador original, o texto que estava à vista no início da edição e o novo texto. Só admite mensagens próprias aceites pelo servidor, dentro das primeiras 24 horas desde a criação registada pelo motor. As linhas de versões anteriores à gravação da data continuam legíveis sem receber uma janela artificial de edição. Um `x.msg.update` enviado guarda a alteração e o pacote pendente numa única operação. Uma correção recebida afeta apenas a direção recebida. Os recibos tardios do original preservam a correção.

@@ -9,7 +9,9 @@ use base64::{
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 pub(crate) mod profile;
+mod reply;
 pub use profile::ContactPhoto;
+pub(crate) use reply::{QuotedText, reply_body};
 
 /// Conservative limit for one uncompressed body, including JSON escaping.
 pub const MAX_BODY: usize = 13_380;
@@ -82,6 +84,7 @@ pub fn receive_authenticated<C: Checkpoint>(
 pub struct DirectText {
     id: MessageId,
     text: String,
+    pub(crate) quote: Option<QuotedText>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -278,15 +281,15 @@ pub(crate) fn control(bytes: &[u8]) -> Option<Control> {
 }
 
 // A text reply can contain a peer-provided copy of an earlier message.
-// Validate its shape but render only the new text. Never trust a peer to
-// provide the local history or change its author. No TTL or live fallback.
+// Validate the envelope. Only a matching local row (including direction
+// and version) can supply the quote shown to the reader.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ReplyParams {
     content: Box<RawValue>,
     quote: Box<RawValue>,
 }
-fn reply_content(params: &[u8]) -> Result<Box<RawValue>, TextError> {
+fn reply_content(params: &[u8]) -> Result<(Box<RawValue>, QuotedText), TextError> {
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
     struct Quote {
@@ -301,18 +304,24 @@ fn reply_content(params: &[u8]) -> Result<Box<RawValue>, TextError> {
         id: String,
         #[serde(rename = "sentAt")]
         at: String,
-        #[serde(rename = "sent")]
-        _sent: bool,
+        sent: bool,
     }
     let reply: ReplyParams = object(params)?;
     let quote: Quote = object(reply.quote.get().as_bytes())?;
     let reference: Ref = object(quote.reference.get().as_bytes())?;
     let content: Content = object(quote.content.get().as_bytes())?;
-    decode_id(&reference.id)?;
+    let id = decode_id(&reference.id)?;
     if reference.at.is_empty() || content.kind != "text" {
         return Err(TextError::Unsupported);
     }
-    Ok(reply.content)
+    Ok((
+        reply.content,
+        QuotedText {
+            id,
+            outgoing: !reference.sent,
+            text: content.text,
+        },
+    ))
 }
 
 impl DirectText {
@@ -328,6 +337,7 @@ impl DirectText {
         let message = Self {
             id,
             text: text.to_owned(),
+            quote: None,
         };
         message.encode()?;
         Ok(message)
@@ -404,21 +414,21 @@ impl TextEvent {
         version(env.v.as_deref().unwrap_or("1"))?;
         let event = decode_id(&env.id)?;
         let raw = env.params.get().as_bytes();
-        let (target, body) = match env.event.as_str() {
-            "x.msg.new" => (
-                None,
-                match object::<Params<Box<RawValue>>>(raw) {
-                    Ok(p) => p.content,
-                    Err(_) => reply_content(raw)?,
-                },
-            ),
+        let (target, body, quote) = match env.event.as_str() {
+            "x.msg.new" => match object::<Params<Box<RawValue>>>(raw) {
+                Ok(p) => (None, p.content, None),
+                Err(_) => {
+                    let (body, quote) = reply_content(raw)?;
+                    (None, body, Some(quote))
+                }
+            },
             "x.msg.update" => {
                 let p: EditParams<Box<RawValue>> = object(raw)?;
                 let target = decode_id(&p.target)?;
                 if target == event {
                     return Err(TextError::Invalid);
                 }
-                (Some(target), p.content)
+                (Some(target), p.content, None)
             }
             _ => return Err(TextError::Unsupported),
         };
@@ -431,12 +441,14 @@ impl TextEvent {
             None => Self::New(DirectText {
                 id: event,
                 text: content.text,
+                quote,
             }),
             Some(id) => Self::Edit {
                 event,
                 replacement: DirectText {
                     id,
                     text: content.text,
+                    quote: None,
                 },
             },
         })
