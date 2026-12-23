@@ -199,15 +199,24 @@ impl Thread {
     /// Once the initial frame has been committed, it may already have
     /// reached the peer. Keep the chain intact and follow with XMsgDel.
     pub fn live_cancel(&mut self, id: MessageId, expected: &str) -> Result<()> {
+        self.live_cancel_as(id, expected, false)
+    }
+
+    pub(crate) fn live_cancel_as(
+        &mut self,
+        id: MessageId,
+        expected: &str,
+        full: bool,
+    ) -> Result<()> {
         self.run(true, |s, ledger| {
             s.live_target(ledger, id, expected)?;
-            if !s.can_retract_at(id, changes::now()) {
+            if s.full_delete_allowed(true) != full || !s.can_retract_at(id, changes::now()) {
                 return Err(Failure::Stale);
             }
             let body = chat::delete_body(id).map_err(|_| Failure::Invalid)?;
             s.stage_live_control(Pending::Delete(id), &body)?;
             s.seen.push(stopped(true, id));
-            if s.full_delete_allowed(true) {
+            if full {
                 s.expire_rows(ledger, vec![(true, id)])?;
             } else {
                 s.seen.extend([cancelled(id), deletions::flag(true, id)]);

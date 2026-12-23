@@ -175,13 +175,15 @@ fn feature_overrides_block_voice_and_require_an_exact_full_delete_confirmation()
     }
     assert_eq!(action(k, json!({"op":"live_start","text":"rascunho"})), 0);
     let live = snapshot(k)["rows"][0]["id"].clone();
-    assert_eq!(
-        action(
-            k,
-            json!({"op":"live_cancel","id":live,"expected":"rascunho"})
-        ),
-        0
-    );
+    let mut cancel = json!({"op":"live_cancel","id":live,"expected":"rascunho"});
+    let pending = next(k).unwrap();
+    assert_eq!(action(k, cancel.clone()), INVALID);
+    cancel["full_delete"] = "no".into();
+    assert_eq!(action(k, cancel.clone()), INVALID);
+    assert_eq!(snapshot(k)["rows"][0]["live"], true);
+    assert!(next(k).unwrap() == pending);
+    cancel["full_delete"] = "yes".into();
+    assert_eq!(action(k, cancel), 0);
     assert_eq!(snapshot(k)["rows"], json!([]));
     transfer(k, h);
     transfer(k, h);

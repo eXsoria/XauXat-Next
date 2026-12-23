@@ -294,13 +294,6 @@ struct Edit {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct LiveCancel {
-    id: String,
-    expected: String,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 struct Retract {
     id: String,
     expected: String,
@@ -481,7 +474,7 @@ enum Operation {
     #[serde(rename = "live_finish")]
     LiveFinish(Edit),
     #[serde(rename = "live_cancel")]
-    LiveCancel(LiveCancel),
+    LiveCancel(Retract),
     #[serde(rename = "transfer_begin")]
     TransferBegin(TransferControl),
     #[serde(rename = "transfer_progress")]
@@ -664,9 +657,13 @@ pub unsafe extern "C" fn xau_v3_call(
                 let id = target_id(id)?;
                 c.db(|t| t.live_update(id, &expected, &text, true).map_err(store))?
             }
-            Operation::LiveCancel(LiveCancel { id, expected }) => {
+            Operation::LiveCancel(Retract {
+                id,
+                expected,
+                full_delete,
+            }) => {
                 let id = target_id(id)?;
-                c.db(|t| t.live_cancel(id, &expected).map_err(store))?
+                c.db(|t| t.live_cancel_as(id, &expected, full_delete).map_err(store))?
             }
             Operation::TransferBegin(request) => c.transfers.begin(request.transfer)?,
             Operation::TransferProgress(request) => {
