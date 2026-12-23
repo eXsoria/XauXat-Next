@@ -95,10 +95,20 @@ Continuar o envio e a receção no catálogo enquanto o perfil estiver desbloque
 | `{"op":"group_snapshot","id":"G"}` | Os campos de um registo de `group_list`, `members` e `rows`. Exemplo de uma linha em fila, `{"id":"L","author":"A","outgoing":true,"text":"Olá","name":"Ana","state":"queued","created_ms":1000,"broker_ms":null,"edited":false,"deleted":false}`. |
 | `{"op":"group_mark_read","id":"G","through":"L"}` | 0 após marcar como lidas as mensagens recebidas até à linha visível `L` deste grupo. Uma linha desconhecida devolve -10. |
 | `{"op":"group_leave","id":"G","action":"leave","expected":"T"}` | 0 após guardar a decisão de sair. Para encerrar como criador, usar `"action":"close"`. |
+| `{"op":"group_set_role","id":"G","member":"M","role":"admin","expected":"T"}` | 0 após gravar a nova função e o envio para cada membro atual. |
+| `{"op":"group_remove","id":"G","member":"M","expected":"T"}` | 0 após gravar o pedido de remoção sem apagar mensagens. |
 
 O nome pode estar ausente. As referências de autor e linha são opacas e locais ao grupo. Uma linha marcada devolve o texto vazio. O campo `state` de uma mensagem própria pode ser `queued`, `sending`, `accepted`, `uncertain` ou `cancelled`. A aceitação pelo servidor não comprova leitura. Nas mensagens recebidas é nulo. Os tempos locais e do servidor estão em milissegundos desde a época Unix.
 
 A [ponte](src/direct/groups/messaging.rs) permite enviar em grupos de 2 a 64 participantes com ligações híbridas verificadas. A receção revê a identidade e grava o pacote antes do ACK, sem manter o ficheiro aberto durante a espera. O [cenário `exercise_group_abi`](../../lab/mobile/test_direct.py) usa duas sessões da ABI pública com SOCKS e operadores SMP simulados em loopback. Verifica a adesão com os contactos já fechados, envio durante SUB, perda de rota, reabertura, nova entrega após perda de ACK e os nomes e textos nos dois sentidos. A prova de rede Tor com o protocolo de grupos e a integração iOS são verificações separadas.
+
+### Alterar a função ou remover um membro
+
+Em `group_snapshot`, cada entrada de `members` inclui `assignable_roles`, `can_remove`, `action_token` e `removing`. Por exemplo, o criador pode receber `{"id":"M","role":"member","assignable_roles":["observer","moderator","admin","owner"],"can_remove":true,"action_token":"T","removing":false}` para um participante ligado. Mostrar apenas as funções recebidas e confirmar a ação com o utilizador. Usar o identificador local da entrada em `member` e a confirmação correspondente em `expected`. A confirmação de uso único vale apenas para aquele membro, grupo e sessão. Atualizar a vista antes de repetir uma operação.
+
+O [motor](src/chat/group/durable/management.rs) verifica de novo a composição do grupo, os nomes e as funções. As ações exigem pelo menos administrador e uma função igual ou superior à atual e à pretendida. Ficam indisponíveis para o próprio, o criador, membros que saíram e enquanto houver ligações ou envios pendentes. O evento `x.grp.mem.role` e a mudança local partilham a mesma gravação.
+
+A remoção envia `x.grp.mem.del` a todos os membros atuais, incluindo o destinatário da remoção. Enquanto `removing` estiver ativo, manter `group_flush` e `group_poll`. O motor suspende publicações e convites até os servidores aceitarem o aviso. Se uma fila ficar inacessível, a remoção pode continuar pendente. Após a última confirmação, o membro passa a `removed` e a limpeza das respetivas filas usa `cleanup_pending`. No dispositivo removido, o grupo passa a `left`. O [teste de três participantes](src/chat/group/durable/peers/network/tests/invitations/management.rs) verifica a promoção, a despromoção, a recusa de privilégios superiores, a reabertura durante os envios, a preservação do histórico e o envio seguinte só aos participantes atuais.
 
 ### Sair ou encerrar o grupo
 

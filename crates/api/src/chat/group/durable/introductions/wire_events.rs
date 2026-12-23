@@ -156,7 +156,7 @@ impl State {
         let packet = wire::envelope(&json)?;
         // A poll started before the user confirmed departure cannot
         // admit a new peer into the already sealed recipient set.
-        if self.departing().is_some()
+        if self.outbox.sealed()
             && matches!(
                 packet.event.as_str(),
                 "x.grp.mem.new" | "x.grp.mem.intro" | "x.grp.mem.inv" | "x.grp.mem.fwd"

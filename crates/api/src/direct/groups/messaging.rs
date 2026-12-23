@@ -54,16 +54,15 @@ fn status(delivery: &Delivery) -> &'static str {
     }
 }
 
-pub(super) fn snapshot(
-    group: &mut Group,
-    id: &str,
-    confirmation: &mut Option<Confirmation<durable::DepartureSelection>>,
-) -> Result<Secret> {
+pub(super) fn snapshot(group: &mut Group, id: &str, tokens: &mut GroupTokens) -> Result<Secret> {
     let view = group.overview().map_err(failure)?;
     let mut value = info::summary(&view, id)?;
-    value["members"] = info::members(&view, id);
+    value["members"] = info::members(&view, id, tokens)?;
     value["leave_action"] = json!(view.departure.map(|s| s.action.label()));
-    value["leave_token"] = json!(Confirmation::publish(confirmation, view.departure)?);
+    value["leave_token"] = json!(Confirmation::publish(
+        &mut tokens.departure,
+        view.departure
+    )?);
     let profiles = &view.profiles;
     let local = view.roster.local_id();
     let deliveries = group.post_deliveries().map_err(failure)?;

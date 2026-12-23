@@ -19,11 +19,7 @@ impl Outbox {
         let bytes = self.0.iter().map(|event| event.body.len()).sum::<usize>() + body;
         // A full history of accepted posts must not prevent the owner
         // from closing a room. Reserve space for one terminal control only.
-        let terminal = self
-            .0
-            .last()
-            .is_some_and(|e| matches!(e.kind, Kind::Departure(_)));
-        let reserve = usize::from(terminal);
+        let reserve = usize::from(self.sealed());
         if events > MAX_EVENTS + reserve
             || slots > MAX_SLOTS + reserve * (MAX_MESH_MEMBERS - 1)
             || bytes > delivery::MAX_DIRECTION_BYTES
@@ -42,6 +38,10 @@ impl Outbox {
                 Kind::Introduction(None) => out.push(6),
                 Kind::Departure(Departure::Leave) => out.push(8),
                 Kind::Departure(Departure::Close) => out.push(9),
+                Kind::Removal(target) => {
+                    out.push(10);
+                    out.extend(target.0);
+                }
                 Kind::Introduction(Some(about)) => {
                     out.push(7);
                     out.extend(about.0);
@@ -125,6 +125,7 @@ impl Reader<'_> {
                 7 if publishing => Kind::Introduction(Some(MemberId(self.take()?))),
                 8 if publishing => Kind::Departure(Departure::Leave),
                 9 if publishing => Kind::Departure(Departure::Close),
+                10 if publishing => Kind::Removal(MemberId(self.take()?)),
                 4 if publishing => Kind::Profile(MessageId(self.take()?)),
                 2 => Kind::Edit(MessageId(self.take()?)),
                 3 => Kind::Delete(MessageId(self.take()?)),
@@ -148,7 +149,7 @@ impl Reader<'_> {
             };
             let body = Zeroizing::new(self.bytes(MAX_BODY.min(bytes))?.to_vec());
             bytes -= body.len();
-            if matches!(kind, Kind::Departure(_)) {
+            if kind.final_control() {
                 slots = MAX_MESH_MEMBERS - 1;
             } else if index == MAX_EVENTS {
                 return Err(Failure::Invalid);
@@ -195,13 +196,11 @@ impl Reader<'_> {
             if let Kind::Introduction(about) = event.kind {
                 introductions::validate_event(group, &event, about)?;
             }
-            if let Kind::Departure(action) = event.kind {
-                departure::validate_event(group, &event, action, &events)?;
-            } else if events
-                .last()
-                .is_some_and(|e| matches!(e.kind, Kind::Departure(_)))
-            {
+            if events.last().is_some_and(|e| e.kind.final_control()) {
                 return Err(Failure::Invalid);
+            }
+            if event.kind.final_control() {
+                departure::validate_event(group, &event, &events)?;
             }
             if let Kind::Role {
                 target, assigned, ..
@@ -278,7 +277,11 @@ fn check_posts(events: &[Event], rows: &[Record]) -> Result<()> {
                     item.deleted = true;
                 }
             }
-            Kind::Role { .. } | Kind::Profile(_) | Kind::Introduction(_) | Kind::Departure(_) => {}
+            Kind::Role { .. }
+            | Kind::Profile(_)
+            | Kind::Introduction(_)
+            | Kind::Departure(_)
+            | Kind::Removal(_) => {}
         }
     }
     if local.next().is_some() {

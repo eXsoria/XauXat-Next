@@ -63,7 +63,7 @@ impl State {
         let roster = &self.session.roster;
         let local = roster.local_id();
         if self.publication.is_none()
-            || self.departing().is_some()
+            || self.outbox.sealed()
             || roster.author(Source::Local).is_err()
             || !roster
                 .member(local)
@@ -293,7 +293,7 @@ impl State {
 
     #[cfg(feature = "direct")]
     pub(super) fn can_publish(&self) -> bool {
-        if self.departing().is_some() {
+        if self.outbox.sealed() {
             return false;
         }
         let group = &self.session.roster;

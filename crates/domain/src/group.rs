@@ -523,6 +523,20 @@ impl Group {
         self.check_role(self.author(Source::Local)?, id, role)
     }
 
+    pub fn check_local_removal(&self, id: MemberId) -> Result<(), Denied> {
+        self.check_removal(self.author(Source::Local)?, id)
+    }
+
+    fn check_removal(&self, author: MemberId, id: MemberId) -> Result<(), Denied> {
+        if id == author {
+            return Err(Denied::WrongAuthor);
+        }
+        Self::require(
+            self.current(author)?.role,
+            Role::Admin.max(self.current(id)?.role),
+        )
+    }
+
     fn check_role(&self, author: MemberId, id: MemberId, role: Role) -> Result<Role, Denied> {
         if id == author {
             return Err(Denied::WrongAuthor);
@@ -582,10 +596,7 @@ impl Group {
                 self.members.get_mut(&id).ok_or(Denied::Inactive)?.role = role;
             }
             Change::Remove(id) => {
-                if id == author {
-                    return Err(Denied::WrongAuthor);
-                }
-                Self::require(actor, Role::Admin.max(self.current(id)?.role))?;
+                self.check_removal(author, id)?;
                 self.members.get_mut(&id).ok_or(Denied::Inactive)?.status = Status::Removed;
             }
             Change::Leave => {

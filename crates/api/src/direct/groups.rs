@@ -21,6 +21,19 @@ use xauxat_domain::group::{MemberId, Role};
 
 type Id = [u8; 16];
 
+#[derive(Default)]
+pub(super) struct GroupTokens {
+    departure: Option<Confirmation<durable::DepartureSelection>>,
+    members: std::collections::BTreeMap<[u8; 32], Confirmation<durable::MemberSelection>>,
+}
+
+impl GroupTokens {
+    fn select(&mut self, member: &str, expected: &str) -> Result<durable::MemberSelection> {
+        let mut token = self.members.remove(&confirmation_token(member)?);
+        Confirmation::consume(&mut token, confirmation_token(expected)?)
+    }
+}
+
 fn identifier(s: &str) -> Result<Id> {
     STANDARD
         .decode(s)
@@ -74,6 +87,19 @@ enum Request {
     },
     #[serde(rename = "group_snapshot")]
     Snapshot { id: String },
+    #[serde(rename = "group_set_role")]
+    SetRole {
+        id: String,
+        member: String,
+        role: String,
+        expected: String,
+    },
+    #[serde(rename = "group_remove")]
+    Remove {
+        id: String,
+        member: String,
+        expected: String,
+    },
     #[serde(rename = "group_leave")]
     Leave {
         id: String,
@@ -264,11 +290,35 @@ impl Client {
             Request::Snapshot { id } => {
                 let key = identifier(&id)?;
                 let mut thread = index.get(key)?.open(self)?;
-                let confirmation = lock.departures.entry(key).or_default();
+                let confirmation = lock.groups.entry(key).or_default();
                 return Ok((
                     0,
                     Some(messaging::snapshot(&mut thread, &id, confirmation)?),
                 ));
+            }
+            Request::SetRole {
+                ref id,
+                ref member,
+                ref expected,
+                ..
+            }
+            | Request::Remove {
+                ref id,
+                ref member,
+                ref expected,
+            } => {
+                let key = identifier(id)?;
+                let mut thread = index.get(key)?.open(self)?;
+                let tokens = lock.groups.get_mut(&key).ok_or(INVALID)?;
+                let selection = tokens.select(member, expected)?;
+                let action = match op {
+                    Request::SetRole { ref role, .. } => durable::MemberAction::Assign(
+                        crate::chat::group::role(role).map_err(|_| INVALID)?,
+                    ),
+                    _ => durable::MemberAction::Remove,
+                };
+                thread.manage_member(selection, action).map_err(failure)?;
+                *tokens = GroupTokens::default();
             }
             Request::Leave {
                 id,
@@ -278,13 +328,14 @@ impl Client {
                 let key = identifier(&id)?;
                 let mut thread = index.get(key)?.open(self)?;
                 let selection = Confirmation::consume(
-                    lock.departures.get_mut(&key).ok_or(INVALID)?,
+                    &mut lock.groups.get_mut(&key).ok_or(INVALID)?.departure,
                     confirmation_token(&expected)?,
                 )?;
                 if action != selection.action {
                     return Err(REJECTED);
                 }
                 thread.request_departure(selection).map_err(failure)?;
+                lock.groups.remove(&key);
             }
             Request::MarkRead { id, through } => {
                 let mut thread = index.get(identifier(&id)?)?.open(self)?;

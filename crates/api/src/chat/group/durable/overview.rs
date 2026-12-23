@@ -12,6 +12,7 @@ pub(crate) struct Overview {
     pub can_invite: bool,
     pub departure: Option<DepartureSelection>,
     pub departing: Option<Departure>,
+    pub removing: Option<MemberId>,
     pub unread_count: usize,
     pub last: Option<Preview>,
 }
@@ -64,6 +65,7 @@ impl Thread {
                 can_invite: s.can_add(None),
                 departure: s.departure_selection(),
                 departing: s.departing(),
+                removing: s.removing(),
                 roster: s.session.roster,
                 profiles: s.session.profiles,
             })
