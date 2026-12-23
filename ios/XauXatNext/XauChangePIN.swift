@@ -5,7 +5,12 @@ import SwiftUI
 struct XauChangePIN: View {
     @ObservedObject var profile: XauProfile
     let owner: UUID
-    var alternate = false
+    enum Mode: String, Identifiable {
+        case app, createAlternate, changeAlternate, pauseAlternate, resumeAlternate
+        var id: String { rawValue }
+    }
+
+    var mode: Mode = .app
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scene
     @Environment(\.colorScheme) private var scheme
@@ -19,38 +24,43 @@ struct XauChangePIN: View {
     @State private var work: Task<Void, Never>?
 
     private enum Step: String {
-        case current, create, confirm, done
+        case current, alternateCurrent, create, confirm, review, done
+    }
 
-        var title: String {
-            switch self {
-            case .current: return "Introduz o PIN atual"
-            case .create: return "Escolhe o novo PIN"
-            case .confirm: return "Confirma o novo PIN"
-            case .done: return "PIN alterado"
+    private var palette: XauXatPalette { XauXatPalette(scheme) }
+    private var status: PINStatus { step == .alternateCurrent ? profile.alternateStatus : profile.pinStatus }
+    private var challenge: String? {
+        guard scene == .active, !profile.busy, step == .current || step == .alternateCurrent else { return nil }
+        return "\(step.rawValue)-\(status.blocked)"
+    }
+    private var title: String {
+        switch step {
+        case .current: return mode == .app ? "Introduz o PIN atual" : "Confirma o PIN da aplicação"
+        case .alternateCurrent: return "Introduz o PIN de disfarce atual"
+        case .create: return mode == .app ? "Escolhe o novo PIN" : "Escolhe o novo PIN de disfarce"
+        case .confirm: return mode == .app ? "Confirma o novo PIN" : "Confirma o novo PIN de disfarce"
+        case .review: return mode == .pauseAlternate ? "Pausar perfil de disfarce?" : "Reativar perfil de disfarce?"
+        case .done:
+            switch mode {
+            case .app: return "PIN alterado"
+            case .createAlternate: return "Perfil criado"
+            case .changeAlternate: return "PIN de disfarce alterado"
+            case .pauseAlternate: return "Perfil em pausa"
+            case .resumeAlternate: return "Perfil reativado"
             }
         }
     }
 
-    private var palette: XauXatPalette { XauXatPalette(scheme) }
-    private var title: String {
-        guard alternate else { return step.title }
-        switch step {
-        case .current: return "Confirma o PIN da aplicação"
-        case .create: return "Escolhe o PIN de disfarce"
-        case .confirm: return "Confirma o PIN de disfarce"
-        case .done: return "Perfil criado"
-        }
-    }
-
     private var action: LocalizedStringKey {
+        if step == .review { return mode == .pauseAlternate ? "Pausar perfil" : "Reativar perfil" }
         guard step == .confirm else { return "Continuar" }
-        return alternate ? "Criar perfil" : "Alterar PIN"
+        return mode == .createAlternate ? "Criar perfil" : "Alterar PIN"
     }
 
     private var ready: Bool {
-        profile.slotID == owner && scene == .active && !profile.pinStatus.blocked &&
-        work == nil && !profile.busy && pin.utf8.count == 6 &&
-        (!alternate || step == .current || PairedConversation.validName(displayName))
+        profile.slotID == owner && scene == .active && !status.blocked &&
+        work == nil && !profile.busy && (step == .review || pin.utf8.count == 6) &&
+        (mode != .createAlternate || step == .current || PairedConversation.validName(displayName))
     }
 
     var body: some View {
@@ -68,12 +78,23 @@ struct XauChangePIN: View {
                     .font(.largeTitle).padding(.top, 22)
                 Text(verbatim: title).font(.title2.bold())
                 if step == .done {
-                    if alternate {
-                        Text("Tranca a aplicação e introduz o PIN de disfarce para abrir o novo perfil. Usa o PIN habitual para regressar a este perfil.")
-                    } else {
+                    if mode == .app {
                         Text("Usa o novo PIN para abrir a aplicação e tudo o que protegeste com o PIN da aplicação.")
+                    } else if profile.alternatePaused {
+                        Text("As conversas e os cofres estão guardados. Para voltar a usar este perfil, reativa-o nestas definições.")
+                    } else {
+                        Text("Tranca a aplicação e introduz o PIN de disfarce para abrir o perfil separado. Usa o PIN habitual para regressar a este perfil.")
                     }
                     XauXatPrimaryButton(label: "Concluído", enabled: true) { dismiss() }
+                } else if step == .review {
+                    if mode == .pauseAlternate {
+                        Text("O PIN de disfarce deixa de abrir a aplicação. As conversas e os cofres ficam guardados. Para reativar o perfil vais precisar dos dois PINs.")
+                    } else {
+                        Text("O PIN de disfarce volta a abrir o perfil com as conversas e os cofres que lá guardaste.")
+                    }
+                    XauXatPrimaryButton(label: action, enabled: ready, action: submit)
+                        .accessibilityIdentifier("appLock.alternate.confirm")
+                    Button("Cancelar") { dismiss() }.disabled(work != nil)
                 } else {
                     fields
                 }
@@ -87,13 +108,15 @@ struct XauChangePIN: View {
         .overlay { if scene != .active { palette.background.ignoresSafeArea() } }
         .privacySensitive()
         .interactiveDismissDisabled(work != nil)
-        .onAppear { focused = !profile.pinStatus.blocked }
-        .onChange(of: profile.pinStatus.blocked) { blocked in
+        .onAppear { focused = !status.blocked }
+        .onChange(of: status.blocked) { blocked in
             if blocked { pin = "" }
-            focused = !blocked && step == .current && scene == .active
+            focused = !blocked && challenge != nil
         }
-        .task(id: scene == .active && !profile.busy && step == .current ? profile.pinStatus.blocked : nil) {
-            if scene == .active && !profile.busy && step == .current { await profile.watchPIN() }
+        .task(id: challenge) {
+            guard challenge != nil else { return }
+            if step == .current { await profile.watchPIN() }
+            else if let grant { await profile.watchPIN(alternateGrant: grant) }
         }
         .onChange(of: profile.slotID) { _ in clear(); dismiss() }
         .onChange(of: scene) { phase in
@@ -104,7 +127,7 @@ struct XauChangePIN: View {
     }
 
     @ViewBuilder private var fields: some View {
-        if alternate {
+        if mode == .createAlternate {
             if step == .create {
                 TextField("Nome do novo perfil", text: $displayName)
                     .disableAutocorrection(true)
@@ -123,6 +146,12 @@ struct XauChangePIN: View {
                 Text("Guarda o novo PIN. Não é possível recuperar o acesso se o perderes.")
                     .font(.footnote).foregroundStyle(palette.muted)
             }
+        } else if mode == .changeAlternate || mode == .resumeAlternate {
+            Text("Confirma os dois PINs para aceder a esta opção. O PIN da aplicação mantém-se.")
+                .foregroundStyle(palette.muted)
+        } else if mode == .pauseAlternate {
+            Text("Só o titular do perfil principal pode pôr o perfil de disfarce em pausa.")
+                .foregroundStyle(palette.muted)
         } else {
             Text("Os PINs próprios de conversas e cofres mantêm-se.").foregroundStyle(palette.muted)
         }
@@ -137,9 +166,9 @@ struct XauChangePIN: View {
         .keyboardType(.numberPad)
         .focused($focused)
         .frame(minHeight: 44)
-        .disabled(work != nil || profile.pinStatus.blocked)
+        .disabled(work != nil || status.blocked)
         .accessibilityIdentifier("appLock.changePIN.\(step.rawValue)")
-        if let message = warning ?? profile.pinStatus.message {
+        if let message = warning ?? status.message {
             Text(verbatim: message).monospacedDigit().foregroundStyle(palette.danger)
         }
         if work != nil {
@@ -156,31 +185,46 @@ struct XauChangePIN: View {
         pin = ""
         warning = nil
         switch step {
-        case .current:
+        case .current, .alternateCurrent:
             focused = false
             work = Task {
                 defer { work = nil }
                 do {
-                    let id = try await profile.beginPINChange(candidate, owner: owner)
-                    guard !Task.isCancelled, profile.slotID == owner, scene == .active else {
-                        profile.cancelPINChange(id)
-                        return
+                    if step == .current {
+                        let id = try await profile.beginPINChange(candidate, owner: owner)
+                        guard !Task.isCancelled, profile.slotID == owner, scene == .active else {
+                            profile.cancelPINChange(id)
+                            return
+                        }
+                        grant = id
+                        switch mode {
+                        case .app, .createAlternate: step = .create
+                        case .changeAlternate, .resumeAlternate: step = .alternateCurrent
+                        case .pauseAlternate: step = .review
+                        }
+                    } else {
+                        guard let grant else { dismiss(); return }
+                        try await profile.confirmAlternatePIN(candidate, grant: grant)
+                        guard !Task.isCancelled, profile.slotID == owner, scene == .active else {
+                            profile.cancelPINChange(grant)
+                            dismiss()
+                            return
+                        }
+                        step = mode == .changeAlternate ? .create : .review
                     }
-                    grant = id
-                    step = .create
                 } catch ConversationLock.Issue.denied(_) {
                     // The shared profile status includes retries and the countdown.
                 } catch {
                     warning = "Não foi possível confirmar o PIN. Tenta novamente."
                 }
-                focused = !profile.pinStatus.blocked && scene == .active
+                focused = step != .review && !status.blocked && scene == .active
             }
         case .create:
             chosen = candidate
             step = .confirm
-        case .confirm:
+        case .confirm, .review:
             guard let grant else { clear(); dismiss(); return }
-            let matched = chosen == candidate
+            let matched = step == .review || chosen == candidate
             chosen = ""
             guard matched else {
                 warning = "Os PINs não coincidem. Escolhe novamente o novo PIN."
@@ -191,10 +235,12 @@ struct XauChangePIN: View {
             work = Task {
                 defer { work = nil }
                 let failure: String?
-                if alternate {
-                    failure = await profile.createAlternate(name: displayName, pin: candidate, grant: grant)
-                } else {
-                    failure = await profile.changePIN(candidate, grant: grant)
+                switch mode {
+                case .app: failure = await profile.changePIN(candidate, grant: grant)
+                case .createAlternate: failure = await profile.createAlternate(name: displayName, pin: candidate, grant: grant)
+                case .changeAlternate: failure = await profile.manageAlternate(.pin(candidate), grant: grant)
+                case .pauseAlternate: failure = await profile.manageAlternate(.pause, grant: grant)
+                case .resumeAlternate: failure = await profile.manageAlternate(.resume, grant: grant)
                 }
                 profile.cancelPINChange(grant)
                 guard !Task.isCancelled, profile.slotID == owner else { return }

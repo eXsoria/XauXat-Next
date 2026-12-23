@@ -6,7 +6,7 @@ O tema das conversas diretas adapta em 23 de dezembro de 2026 [ChatWallpaperEdit
 
 ## Interface e extensão de partilha
 
-O perfil de disfarce de 23 de dezembro de 2026 segue a seleção por PIN e o ecrã de [PrivacySettings da 370](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/apps/ios/Shared/Views/UserSettings/PrivacySettings.swift), sob [AGPLv3](LICENSE.reference). Direitos dos autores do SimpleX Chat e do XauXat. O registo V3 dos perfis no Porta‑chaves pertence ao Next.
+O perfil de disfarce de 23 de dezembro de 2026 segue a seleção por PIN e o ecrã de [PrivacySettings da 370](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/apps/ios/Shared/Views/UserSettings/PrivacySettings.swift), sob [AGPLv3](LICENSE.reference). Direitos dos autores do SimpleX Chat e do XauXat. O registo V3 dos perfis no Porta‑chaves e o formato V4 da pausa pertencem ao Next.
 
 O seletor «Enviar confirmações» de 23 de dezembro de 2026 adapta [SendReceipts e ChatInfoView da 370](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/apps/ios/Shared/Views/Chat/ChatInfoView.swift#L605-L626), direitos dos autores do XauXat e do SimpleX Chat, [AGPLv3](LICENSE.reference). A alteração local é aplicada pelo motor próprio do Next.
 
