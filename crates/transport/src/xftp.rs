@@ -15,6 +15,7 @@ use std::marker::PhantomData;
 use zeroize::Zeroizing;
 
 mod client;
+pub mod file;
 pub use client::Client;
 
 #[cfg(test)]

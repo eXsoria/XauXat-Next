@@ -1,6 +1,6 @@
 use super::{Description, Error, KnownRouter, MessageId, Offer, Result, fresh_id};
 use crate::{
-    chat::{Content, DirectDelete, Envelope, MAX_BODY, decode_id, encode_id, object, version},
+    chat::{DirectDelete, Envelope, MAX_BODY, decode_id, encode_id, object, version},
     compressed::Body,
 };
 use serde::{Deserialize, Serialize};
@@ -66,6 +66,16 @@ struct New<C, F> {
 }
 
 #[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Content {
+    #[serde(rename = "type")]
+    kind: String,
+    text: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    image: Option<String>,
+}
+
+#[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct Continuation<D> {
     msg_id: String,
@@ -80,8 +90,14 @@ impl Offer {
             "x.msg.new",
             New {
                 content: Content {
-                    kind: "file".to_owned(),
+                    kind: if self.preview.is_some() {
+                        "image"
+                    } else {
+                        "file"
+                    }
+                    .to_owned(),
                     text: self.caption.clone(),
+                    image: self.preview().map(str::to_owned),
                 },
                 file: File {
                     file_name: self.name.clone(),
@@ -164,16 +180,19 @@ pub(super) fn open(body: &[u8]) -> Result<(Offer, Part)> {
     }
     let (id, event, raw) = read(body)?;
     let params = raw.get().as_bytes();
-    let (caption, file) = match event.as_str() {
+    let (caption, preview, file) = match event.as_str() {
         "x.msg.new" => {
             let p: New<Raw, Raw> = object(params)?;
             let content: Content = object(p.content.get().as_bytes())?;
-            if content.kind != "file" {
+            if !matches!(
+                (content.kind.as_str(), content.image.is_some()),
+                ("file", false) | ("image", true)
+            ) {
                 return Err(Error::Unsupported);
             }
-            (content.text, p.file)
+            (content.text, content.image.map(Zeroizing::new), p.file)
         }
-        "x.file" => (String::new(), object::<Legacy>(params)?.file),
+        "x.file" => (String::new(), None, object::<Legacy>(params)?.file),
         _ => return Err(Error::Unsupported),
     };
     let file: File<Raw> = object(file.get().as_bytes())?;
@@ -182,6 +201,7 @@ pub(super) fn open(body: &[u8]) -> Result<(Offer, Part)> {
         name: file.file_name,
         size: file.file_size,
         caption,
+        preview,
     };
     offer.validate()?;
     Ok((offer, object(file.file_descr.get().as_bytes())?))

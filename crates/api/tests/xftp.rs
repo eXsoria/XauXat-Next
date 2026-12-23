@@ -93,6 +93,17 @@ fn incoming() -> Incoming {
     Incoming::open_authenticated(scope(), &wire(&invite())).unwrap()
 }
 
+#[test]
+fn photo_offer_carries_only_a_bounded_inline_preview() {
+    let preview = "data:image/jpg;base64,/9j/4P/Z";
+    let offer = Offer::image("foto.jpg", 123_456, "Olá", preview).unwrap();
+    let packet = offer.invitation().unwrap();
+    let received = Incoming::open_authenticated(scope(), packet.plaintext()).unwrap();
+    assert!(received.offer().preview() == Some(preview));
+    assert!(received.offer().size == 123_456 && received.offer().caption == "Olá");
+    assert!(Offer::image("x.jpg", 100, "", "https://unused.invalid/").is_err());
+}
+
 // A single-segment Zstd fixture with raw JSON around a run of 'Q'.
 // This exercises the 370 envelope limit independently of a compressor.
 fn compressed_part(n: usize) -> Vec<u8> {

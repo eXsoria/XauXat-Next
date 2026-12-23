@@ -51,21 +51,51 @@ pub struct Offer {
     pub name: String,
     pub size: u64,
     pub caption: String,
+    preview: Option<Zeroizing<String>>,
 }
 
 impl Offer {
     pub fn compose(name: &str, size: u64, caption: &str) -> Result<Self> {
+        Self::new(name, size, caption, None)
+    }
+
+    pub fn image(name: &str, size: u64, caption: &str, preview: &str) -> Result<Self> {
+        Self::new(
+            name,
+            size,
+            caption,
+            Some(Zeroizing::new(preview.to_owned())),
+        )
+    }
+
+    pub fn preview(&self) -> Option<&str> {
+        self.preview.as_ref().map(|s| s.as_str())
+    }
+
+    fn new(
+        name: &str,
+        size: u64,
+        caption: &str,
+        preview: Option<Zeroizing<String>>,
+    ) -> Result<Self> {
         let offer = Self {
             id: fresh_id()?,
             name: name.to_owned(),
             size,
             caption: caption.to_owned(),
+            preview,
         };
         offer.invitation()?;
         Ok(offer)
     }
 
     fn validate(&self) -> Result<()> {
+        if self
+            .preview()
+            .is_some_and(|s| super::ContactPhoto::parse(s).is_none())
+        {
+            return Err(Error::Invalid);
+        }
         if self.size == 0
             || self.name.len() > 255
             || matches!(self.name.trim(), "" | "." | "..")

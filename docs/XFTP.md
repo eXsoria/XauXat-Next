@@ -12,6 +12,10 @@ A [tarefa #22](https://github.com/eXsoria/XauXat-Next/issues/22) cobre P02 e P07
 
 ## Comandos de um destinatário
 
+O protótipo trata ficheiros até 8 MiB em memória. `xauxat_transport::xftp::file::Encrypted::seal` prepara o cabeçalho, o enchimento e os blocos cifrados. A leitura verifica o SHA-512 do conjunto, a autenticação e a correspondência entre nome, tamanho e cabeçalho antes de devolver os bytes. O nome nunca é um caminho local. O formato segue [FileTransfer.Crypto da 370](https://github.com/simplex-chat/simplexmq/blob/efaad8e73436d60f5052f07dda6b71151ad5039b/src/Simplex/FileTransfer/Crypto.hs).
+
+Uma fotografia usa `content.type = image` e uma miniatura limitada em `content.image`. O ficheiro completo segue pelo XFTP. A leitura da miniatura aceita apenas dados de imagem incorporados, sem abrir endereços externos.
+
 O módulo `xauxat_transport::xftp` usa o protocolo [FileTransfer.Protocol da revisão de referência](https://github.com/simplex-chat/simplexmq/blob/efaad8e73436d60f5052f07dda6b71151ad5039b/src/Simplex/FileTransfer/Protocol.hs). Cada comando pertence à sessão autenticada e inclui a identificação da sessão TLS. `FNEW` cria autorizações distintas para o remetente e o destinatário de um bloco. Guardar a reserva antes de `FPUT`. Não repetir automaticamente `FNEW` se a entrega do pedido for incerta.
 
 A receção por `FGET` verifica o identificador, a autenticação de transporte e o SHA-256 do bloco cifrado. O chamador ainda tem de verificar o ficheiro completo e guardar o resultado antes de `FACK`. Só as credenciais de envio permitem preparar `FDEL`. O teste local `cargo test --frozen -p xauxat-transport --features smp-tls --lib xftp` cobre este ciclo com respostas sintéticas e verificação de assinaturas.
