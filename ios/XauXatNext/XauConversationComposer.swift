@@ -14,8 +14,19 @@ struct XauConversationComposer: View {
     var cancelReply: () -> Void = {}
     var timed: (() -> Void)?
     var covering: (Bool) -> Void = { _ in }
+    var pickAttachment: ((XauPickedAttachment) -> Void)? = nil
     @Environment(\.colorScheme) private var scheme
     @State private var attaching = false
+    @State private var selection: XauAttachmentPicker.Request?
+
+    private var canPick: Bool { original == nil && reply == nil && pickAttachment != nil }
+
+    private func choose(_ source: XauAttachmentPicker.Source) {
+        guard canPick else { unavailable(); return }
+        guard selection == nil else { return }
+        focus.wrappedValue = false
+        selection = .init(source: source)
+    }
 
     private var champagne: Color {
         scheme == .dark ? XauXatPalette(scheme).ivory : Color(red: 146 / 255, green: 113 / 255, blue: 65 / 255)
@@ -43,8 +54,20 @@ struct XauConversationComposer: View {
             controls
         }
         .background(.regularMaterial)
-        .onChange(of: attaching) { covering($0) }
-        .onDisappear { if attaching { covering(false) } }
+        .disabled(selection != nil)
+        .overlay {
+            if let request = selection {
+                XauAttachmentPicker(source: request.source) { attachment in
+                    guard selection?.id == request.id else { return }
+                    selection = nil
+                    if let attachment, canPick { pickAttachment?(attachment) }
+                }
+                .id(request.id)
+            }
+        }
+        .onChange(of: canPick) { if !$0 { selection = nil } }
+        .onChange(of: attaching || selection != nil) { covering($0) }
+        .onDisappear { if attaching || selection != nil { covering(false) } }
     }
 
     private var controls: some View {
@@ -61,10 +84,10 @@ struct XauConversationComposer: View {
                 .confirmationDialog("Anexar", isPresented: $attaching, titleVisibility: .visible) {
                     Button("Proteger conteúdo com código", action: unavailable)
                     Button("Autocolantes e sons", action: unavailable)
-                    Button("Tirar fotografia", action: unavailable)
-                    Button("Escolher da fototeca", action: unavailable)
-                    Button("Colar imagem", action: unavailable)
-                    Button("Escolher ficheiro", action: unavailable)
+                    Button("Tirar fotografia") { choose(.camera) }
+                    Button("Escolher da fototeca") { choose(.library) }
+                    Button("Colar imagem") { choose(.paste) }
+                    Button("Escolher ficheiro") { choose(.document) }
                     Button("Cancelar", role: .cancel) {}
                 }
             }
@@ -183,7 +206,7 @@ struct XauConversationComposer: View {
     }
 
     @ViewBuilder private var idleControls: some View {
-        Button(action: unavailable) {
+        Button { choose(.camera) } label: {
             Image(systemName: "camera").font(.title3).frame(width: 40, height: 44)
                 .contentShape(Rectangle())
         }

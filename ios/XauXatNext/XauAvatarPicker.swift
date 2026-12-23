@@ -214,7 +214,7 @@ struct XauAvatarPicker: View {
     }
 }
 
-private struct XauPhotoCamera: UIViewControllerRepresentable {
+struct XauPhotoCamera: UIViewControllerRepresentable {
     let pick: (UIImage?) -> Void
 
     final class Coordinator: NSObject, UIImagePickerControllerDelegate, UINavigationControllerDelegate {
