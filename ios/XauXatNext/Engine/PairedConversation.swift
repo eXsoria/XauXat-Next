@@ -312,7 +312,8 @@ final class PairedConversation: NSObject, ObservableObject {
     private var currentIdentity: DirectIdentity?
     private var aliasPermit: ContactAlias.Permit?
     private var verificationPermit: ContactAlias.Permit?
-    private var forwardPermit: ProfilePermit?
+    private var forwardPermit: ForwardPermit?
+    private var sharePermit: ProfilePermit?
     private var archive = ConversationArchive()
 
     var isArchived: Bool {
@@ -330,6 +331,7 @@ final class PairedConversation: NSObject, ObservableObject {
             aliasPermit?.revoke()
             verificationPermit?.revoke()
             forwardPermit?.revoke()
+            sharePermit?.revoke()
         }
         objectWillChange.send()
         archive = value
@@ -661,21 +663,107 @@ final class PairedConversation: NSObject, ObservableObject {
         return view
     }
 
-    // Recheck both authorized sessions on the main actor immediately before
-    // handing off to the destination's local lane. Preserve both drafts.
+    func shareCandidate(owner: UUID) -> PairedSnapshot? {
+        guard let view = forwardCandidate(owner: owner), !view.profilePrivate else { return nil }
+        return view
+    }
+
+    func canImport(_ share: XauSharePreview, owner: UUID, session: ConversationBookmark) -> Bool {
+        connected && foreground && bookmark === session && shareCandidate(owner: owner) != nil &&
+        canSelectMessage && replySession == nil && (share.file == nil || canAttach)
+    }
+
+    /// External shares have their own preview and confirmation. Reserve the
+    /// same local/XFTP lanes as the composer, keeping the open draft intact.
+    func sendShare(_ share: XauSharePreview, owner: UUID, session: ConversationBookmark,
+                   inbox: XauShareInbox) async throws {
+        guard !Task.isCancelled, canImport(share, owner: owner, session: session),
+              let engine else { throw XauShareCommit.pending }
+        let permit = ProfilePermit()
+        sharePermit = permit
+        busy = true
+        defer {
+            if self.engine === engine, sharePermit === permit { sharePermit = nil; busy = false }
+        }
+        do {
+            try await withTaskCancellationHandler(operation: {
+                if let file = share.file {
+                    try await transfers.run(engine: engine, lane: files, upload: true) { id in
+                        try share.send(using: inbox, permit: permit) {
+                            try engine.upload(file, caption: share.item.message, transfer: id, reply: nil)
+                        }
+                    }
+                } else {
+                    try await local.run {
+                        try share.send(using: inbox, permit: permit) {
+                            guard try engine.perform(["op": "enqueue", "text": share.item.message]) == 0
+                            else { throw PairedFailure.uncertain }
+                        }
+                    }
+                }
+            }, onCancel: { permit.revoke() })
+        } catch {
+            if self.engine === engine, (error as? XauShareCommit) == .uncertain { fail(.uncertain) }
+            throw error
+        }
+        // A refresh failure cannot undo an enqueue that already succeeded.
+        guard self.engine === engine, foreground else { return }
+        requestFlush = true
+        do { try await refresh(engine) }
+        catch { if self.engine === engine { fail(.uncertain) } }
+    }
+
+    enum ForwardResult { case done, needsDownload }
+
+    // Both chats own this permit. Closing either can also interrupt a file
+    // operation already running on the other chat's transfer lane.
+    private final class ForwardPermit: @unchecked Sendable {
+        private let lock = NSLock()
+        private var revoked = false
+        private var transfer: (PairedEngine, UUID)?
+
+        func revoke() {
+            lock.lock()
+            revoked = true
+            let active = transfer
+            transfer = nil
+            lock.unlock()
+            if let (engine, id) = active {
+                DispatchQueue.global(qos: .userInitiated).async { _ = try? engine.cancelTransfer(id) }
+            }
+        }
+
+        func check(reserving attempt: (PairedEngine, UUID)? = nil) throws {
+            lock.lock()
+            defer { lock.unlock() }
+            guard !revoked else { throw CancellationError() }
+            transfer = attempt
+        }
+    }
+
+    // Resolve both live sessions again after any explicit download. Neither
+    // the source's draft nor the destination's composer participates.
     func forward(_ selection: ConversationExport, in session: ConversationBookmark,
-                 to destination: PairedConversation, session target: ConversationBookmark) async {
+                 to destination: PairedConversation, session target: ConversationBookmark,
+                 downloadFirst: Bool = false) async -> ForwardResult {
         guard !Task.isCancelled, let owner = account, bookmark === session,
-              let view = forwardCandidate(owner: owner) else { return }
+              let view = forwardCandidate(owner: owner) else { return .done }
         guard destination.bookmark === target, destination.profileSource === profileSource,
               destination.forwardCandidate(owner: owner) != nil,
               canSelectMessage, destination.canSelectMessage,
               let origin = engine, let recipient = destination.engine,
-              let request = selection.forward(in: view.rows) else {
+              let item = selection.resolveForward(in: view.rows), !downloadFirst || item.canDownload else {
             notice = "A mensagem ou o destino mudou. Escolhe novamente."
-            return
+            return .done
         }
-        let permit = ProfilePermit()
+        if item.file != nil {
+            guard access?.fileTransfersEnabled == true, destination.access?.fileTransfersEnabled == true,
+                  destination.connected, !downloadFirst || connected else {
+                notice = "Liga-te ao serviço de ficheiros para reencaminhar o anexo."
+                return .done
+            }
+        }
+        let permit = ForwardPermit()
         forwardPermit = permit
         destination.forwardPermit = permit
         busy = true
@@ -690,27 +778,63 @@ final class PairedConversation: NSObject, ObservableObject {
                 destination.busy = false
             }
         }
+        var downloading = downloadFirst
         do {
             try await withTaskCancellationHandler(operation: {
-                try await destination.local.run {
+                if let file = item.file {
+                    if downloadFirst {
+                        try await transfers.run(engine: origin, lane: files, upload: false) { id in
+                            try permit.check(reserving: (origin, id))
+                            var bytes = try origin.attachment(file, id: item.id, transfer: id)
+                            bytes.resetBytes(in: 0..<bytes.count)
+                        }
+                        downloading = false
+                    }
                     try permit.check()
-                    try recipient.forward(request, from: origin)
+                    guard engine === origin, bookmark === session, destination.engine === recipient,
+                          destination.bookmark === target, destination.profileSource === profileSource,
+                          destination.forwardCandidate(owner: owner) != nil,
+                          let current = forwardCandidate(owner: owner),
+                          selection.resolveForward(in: current.rows) != nil else { throw PairedFailure.closed }
+                    guard destination.connected else { throw PairedFailure.network }
+                    try await destination.transfers.run(engine: recipient, lane: destination.files, upload: true) { id in
+                        try permit.check(reserving: (recipient, id))
+                        try recipient.forwardAttachment(item, from: origin, transfer: id)
+                    }
+                } else {
+                    try await destination.local.run {
+                        try permit.check()
+                        try recipient.forward(item.command, from: origin)
+                    }
                 }
             }, onCancel: { permit.revoke() })
         } catch is CancellationError {
-            return
+            return .done
+        } catch is PairedEngine.MissingForwardFile {
+            guard !Task.isCancelled, engine === origin, bookmark === session, foreground else { return .done }
+            if item.canDownload && !downloadFirst { return .needsDownload }
+            notice = "A cópia do anexo já não está disponível neste dispositivo."
+            return .done
         } catch {
+            if downloading {
+                if engine === origin, bookmark === session, foreground {
+                    if (error as? PairedFailure) == .uncertain { fail(.uncertain) }
+                    else { notice = "Não foi possível descarregar o anexo. Nada foi enviado." }
+                }
+                return .done
+            }
             let issue: String
             switch error as? PairedFailure {
             case .invalid: issue = "Verifica o tamanho da mensagem e se ainda está disponível."
             case .full: issue = "A fila está cheia. Tenta novamente mais tarde."
+            case .network where item.file != nil: issue = "Não foi possível transferir o anexo. Verifica a ligação."
             case .closed, .refused, .unavailable: issue = "Não foi possível guardar a mensagem no destino."
             default:
                 if destination.engine === recipient { destination.fail(.uncertain) }
                 issue = "Verifica a conversa de destino antes de voltar a reencaminhar."
             }
             if engine === origin, bookmark === session { notice = issue }
-            return
+            return .done
         }
         // Zero confirms a local commit. The worker will send over Tor after
         // reconnection. Never repeat the operation after a superseded read.
@@ -722,6 +846,7 @@ final class PairedConversation: NSObject, ObservableObject {
         if engine === origin, bookmark === session, foreground {
             notice = "Mensagem guardada para envio."
         }
+        return .done
     }
 
     func react(_ change: ConversationReactions.Change, in session: ConversationBookmark) async {
@@ -1079,6 +1204,8 @@ final class PairedConversation: NSObject, ObservableObject {
     }
 
     private func stopWorkers() {
+        sharePermit?.revoke()
+        sharePermit = nil
         reading &+= 1
         inboxTask?.cancel()
         inboxBackoff?.cancel()
@@ -1497,6 +1624,7 @@ final class PairedConversation: NSObject, ObservableObject {
         EmbeddedTor.shared.subscribe(subscriptionID) { [weak self, weak engine] route in
             guard let self = self, let engine = engine, self.engine === engine else { return }
             self.connected = engine.route(self.foreground ? route : nil)
+            if !self.connected { self.sharePermit?.revoke() }
             if self.connected && self.snapshot?.phase == .blocked {
                 self.resumeBlockedQueueIfReady()
             } else if self.connected && self.snapshot?.contactDeleted == true {

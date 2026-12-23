@@ -65,6 +65,47 @@ final class ConversationExportTests: XCTestCase {
         XCTAssertNil(own.forward(in: [changed]))
     }
 
+    func testForwardRequiresSameOrdinaryAttachmentAndDirectionWithoutExportingIt() throws {
+        func attachment(_ state: XauHistory.State = .received, name: String = "report.txt",
+                        text: String = "caption ", ready: Bool = true, cancelled: Bool = false) -> Row {
+            var message = row(text, state)
+            message.attachment = ConversationAttachment(name: name, kind: "file", size: 12, ready: ready,
+                                                       cancelled: cancelled, preview: nil)
+            return message
+        }
+        let received = attachment()
+        let sent = attachment(.delivered)
+        let selection = try XCTUnwrap(ConversationExport(received, part: .attachment))
+        let selected = try XCTUnwrap(selection.resolveForward(in: [sent, received]))
+        XCTAssertEqual(selected.command, [
+            "op": "forward_attachment", "id": received.id.base64EncodedString(),
+            "direction": "received", "expected": "caption "
+        ])
+        XCTAssertTrue(selected.canDownload)
+        XCTAssertNil(ConversationExport(received))
+        XCTAssertNil(selection.text(in: [received]))
+        let own = try XCTUnwrap(ConversationExport(sent, part: .attachment)?.resolveForward(in: [received, sent]))
+        XCTAssertFalse(own.canDownload)
+        XCTAssertEqual(own.command["direction"], "sent")
+        for changed in [sent, row("caption "), attachment(text: "caption"), attachment(name: "other.txt"),
+                        attachment(ready: false), attachment(cancelled: true)] {
+            XCTAssertNil(selection.forward(in: [changed]))
+        }
+        var single = received
+        single.attachment?.mode = "view_once"
+        var partial = received
+        partial.attachment?.open_count = 0
+        var deleted = received
+        deleted.markedDeleted = true
+        var blocked = received
+        blocked.disconnected = true
+        for bad in [single, partial, deleted, blocked, attachment(.sending), attachment(name: "xauxat-voice-once-msg.m4a"),
+                    attachment(text: prefix + "xauxat-code-lock-file:v1:file")] {
+            XCTAssertNil(ConversationExport(bad, part: .attachment))
+            XCTAssertNil(selection.forward(in: [bad]))
+        }
+    }
+
     func testForwardOfReplyNeverExportsQuoteOrPreviousBody() throws {
         var source = row("texto atual")
         source.previous = [original]
