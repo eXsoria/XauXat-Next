@@ -72,6 +72,7 @@ pub unsafe extern "C" fn xau_v3_new(
             io: Mutex::default(),
             send: Mutex::new(()),
             polling: Mutex::new(()),
+            subscribed: AtomicBool::new(false),
             inbox: Mutex::default(),
             closed: AtomicBool::new(false),
         };
@@ -481,6 +482,8 @@ enum Operation {
     #[serde(rename = "vault_decline")]
     VaultDecline(GroupDecline),
     Invite(Invite),
+    #[serde(rename = "connection_info")]
+    ConnectionInfo(LocalQueue),
     #[serde(rename = "security_code")]
     SecurityCode(LocalQueue),
     Verify(Verification),
@@ -678,6 +681,7 @@ pub unsafe extern "C" fn xau_v3_call(
         }
         let op = serde_json::from_slice(bytes).map_err(|_| INVALID)?;
         match op {
+            Operation::ConnectionInfo(_) => return view(c.connection_info()?),
             Operation::GroupInvitations(_) => return view(c.group_invitations(false)?),
             Operation::GroupDecline(request) => c.decline_group(&request.token, false)?,
             Operation::VaultInvitations(_) => return view(c.group_invitations(true)?),

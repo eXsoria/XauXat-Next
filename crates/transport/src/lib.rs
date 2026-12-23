@@ -71,6 +71,12 @@ pub enum Blocked {
 }
 
 impl TorGate {
+    /// Local permission to attempt a tunnel. This makes no claim about an
+    /// SMP subscription, the availability of the router or the peer.
+    pub fn ready(&self) -> bool {
+        self.listener().is_ok()
+    }
+
     /// Keep a healthy route across duplicate notifications. Call invalidate
     /// separately when the platform reports a different network of the same kind.
     pub fn path_changed(&mut self, path: Path) {
