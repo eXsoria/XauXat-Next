@@ -709,6 +709,11 @@ private struct XauGroupConversation: View {
         guard profile.slotID == route.owner, groups.authorized(route) else { return nil }
         return groups.room(id)
     }
+    private var inheritedStyle: ConversationTheme.Style {
+        guard scene == .active, session != nil, room != nil, groups.owner == route.owner, groups.selected == id,
+              let theme = profile.theme(for: route.owner) else { return .init() }
+        return theme.style(dark: scheme == .dark)
+    }
     private var canRetry: Bool { groups.pendingInvite(in: id) != nil }
     private var readTarget: GroupResponse.ReadTarget? {
         guard scene == .active, confirmation == nil, !showingInfo, !inviting, !unavailable, !covered,
@@ -785,7 +790,8 @@ private struct XauGroupConversation: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(ConversationWallpaper(scheme: scheme))
+        .background(XauChatWallpaper(scheme: scheme, style: inheritedStyle).ignoresSafeArea())
+        .environment(\.xauChatStyle, inheritedStyle.bubbleColors)
         .navigationBarHidden(false)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {

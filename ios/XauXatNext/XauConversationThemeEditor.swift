@@ -32,19 +32,74 @@ struct XauConversationThemeButton: View {
         .accessibilityIdentifier("people.theme")
         .sheet(isPresented: $showing) {
             if let current {
-                XauConversationThemeEditor(chat: chat, bookmark: bookmark, original: current, scheme: scheme)
-                    .environmentObject(appearance)
-                    .id(ObjectIdentifier(bookmark))
+                XauConversationThemeEditor(source: chat, original: current, scheme: scheme,
+                                            inherited: chat.profileTheme(in: bookmark), current: {
+                    chat.themeAccess(in: bookmark) != nil
+                }, persist: { value, original in
+                    try await appearance.save(value, replacing: original, chat: chat, in: bookmark)
+                })
+                .id(ObjectIdentifier(bookmark))
             }
         }
     }
 }
 
 @MainActor
-private struct XauConversationThemeEditor: View {
-    @ObservedObject var chat: PairedConversation
-    let bookmark: ConversationBookmark
-    @EnvironmentObject private var appearance: XauChatAppearance
+struct XauProfileThemeButton: View {
+    @ObservedObject var profile: XauProfile
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.scenePhase) private var scene
+    @State private var show = false
+    @State private var retrying = false
+
+    var body: some View {
+        if let owner = profile.slotID {
+            let ticket = profile.identityGeneration
+            let theme = profile.theme(for: owner)
+            let palette = XauXatPalette(scheme)
+            XauXatSettingsCard(palette: palette) {
+                Button {
+                    guard scene == .active, ticket == profile.identityGeneration, profile.slotID == owner else { return }
+                    if theme != nil { show = true }
+                    else {
+                        retrying = true
+                        Task {
+                            await profile.reloadTheme(owner: owner, ticket: ticket)
+                            retrying = false
+                        }
+                    }
+                } label: {
+                    XauXatSettingsRow(palette: palette, symbol: "photo",
+                                      title: theme == nil ? "Tema indisponível · Tentar novamente" : "Tema das conversas",
+                                      showSeparator: false)
+                }
+                .disabled(profile.busy || retrying || scene != .active)
+                .accessibilityIdentifier("appearance.chatTheme")
+            }
+            .padding(.top, 14)
+            .sheet(isPresented: $show) {
+                if let theme {
+                    XauConversationThemeEditor(source: profile, original: theme, scheme: scheme,
+                                               profileWide: true, current: {
+                        profile.identityGeneration == ticket && profile.theme(for: owner) != nil
+                    }, persist: { value, original in
+                        try await profile.saveTheme(value, replacing: original, owner: owner, ticket: ticket)
+                    })
+                    .id(ticket)
+                }
+            }
+            .onChange(of: ticket) { _ in show = false }
+        }
+    }
+}
+
+@MainActor
+private struct XauConversationThemeEditor<Source: ObservableObject>: View {
+    @ObservedObject var source: Source
+    let profileWide: Bool
+    let inherited: ConversationTheme?
+    let current: () -> Bool
+    let persist: (ConversationTheme, ConversationTheme) async throws -> Void
     @Environment(\.colorScheme) private var scheme
     @Environment(\.scenePhase) private var scene
     @Environment(\.dismiss) private var dismiss
@@ -62,15 +117,21 @@ private struct XauConversationThemeEditor: View {
         let mode: ConversationTheme.Mode
     }
 
-    init(chat: PairedConversation, bookmark: ConversationBookmark, original: ConversationTheme, scheme: ColorScheme) {
-        self.chat = chat
-        self.bookmark = bookmark
+    init(source: Source, original: ConversationTheme, scheme: ColorScheme,
+         profileWide: Bool = false, inherited: ConversationTheme? = nil, current: @escaping () -> Bool,
+         persist: @escaping (ConversationTheme, ConversationTheme) async throws -> Void) {
+        self.source = source
+        self.profileWide = profileWide
+        self.inherited = inherited
+        self.current = current
+        self.persist = persist
         _original = State(initialValue: original)
         _draft = State(initialValue: original)
         _mode = State(initialValue: original.light == original.dark ? .both : scheme == .dark ? .dark : .light)
     }
 
-    private var active: Bool { scene == .active && chat.themeAccess(in: bookmark) != nil }
+    private var title: LocalizedStringKey { profileWide ? "Tema das conversas" : "Tema da conversa" }
+    private var active: Bool { scene == .active && current() }
     private var dark: Bool { mode == .both ? scheme == .dark : mode == .dark }
     private var previewScheme: ColorScheme { dark ? .dark : .light }
     private var style: ConversationTheme.Style { draft.style(dark: dark) }
@@ -89,19 +150,25 @@ private struct XauConversationThemeEditor: View {
                         .pickerStyle(.segmented)
                         .accessibilityIdentifier("theme.mode")
                     } footer: {
-                        Text("O tema fica só nesta conversa, neste dispositivo.")
+                        if profileWide {
+                            Text("Aplica-se aos grupos e conversas deste perfil sem tema próprio. O fundo fica privado e não é enviado a ninguém.")
+                        } else {
+                            Text("Ao personalizar, substituis o tema deste perfil só nesta conversa e nos modos escolhidos.")
+                        }
                     }
                     wallpaper
                     colors
                     Section {
-                        Button("Repor tema da aplicação") { draft.apply(to: mode) { $0 = .init() } }
+                        Button(profileWide ? "Repor tema da aplicação" : "Usar tema do perfil") {
+                            draft.apply(to: mode) { $0 = .init() }
+                        }
                             .accessibilityIdentifier("theme.reset")
                     }
                 }
             }
             .disabled(saving != nil || request != nil)
             .overlay { if saving != nil || request != nil { ProgressView() } }
-            .navigationTitle("Tema da conversa")
+            .navigationTitle(title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -124,7 +191,7 @@ private struct XauConversationThemeEditor: View {
                 if let provider, active { load(provider, selection: selection) }
             }
         }
-        .alert("Tema da conversa", isPresented: Binding(
+        .alert(title, isPresented: Binding(
             get: { issue != nil }, set: { if !$0 { issue = nil } }
         )) { Button("OK", role: .cancel) {} } message: { Text(issue ?? "") }
         .onChange(of: active) { if !$0 { cancel() } }
@@ -132,7 +199,8 @@ private struct XauConversationThemeEditor: View {
     }
 
     private var preview: some View {
-        VStack(spacing: 12) {
+        let preview = draft.style(dark: dark, inheriting: inherited)
+        return VStack(spacing: 12) {
             Text("Mensagem recebida")
                 .modifier(ChatBubbleFace(outgoing: false))
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -142,8 +210,8 @@ private struct XauConversationThemeEditor: View {
         }
         .padding(22)
         .frame(minHeight: 160)
-        .background(XauChatWallpaper(scheme: previewScheme, style: style))
-        .environment(\.xauChatStyle, style.bubbleColors)
+        .background(XauChatWallpaper(scheme: previewScheme, style: preview))
+        .environment(\.xauChatStyle, preview.bubbleColors)
         .environment(\.colorScheme, previewScheme)
         .listRowInsets(EdgeInsets())
         .accessibilityIdentifier("theme.preview")
@@ -154,15 +222,20 @@ private struct XauConversationThemeEditor: View {
             Button {
                 draft.apply(to: mode) {
                     $0.wallpaper = .artwork
+                    $0.explicitArtwork = profileWide ? nil : true
                     $0.background = nil
                     $0.layout = .fill
                     $0.tint = 0
                     $0.scale = 100
                 }
-            } label: { option("XauXat", icon: "photo", selected: style.wallpaper == .artwork) }
+            } label: {
+                option("XauXat", icon: "photo", selected: style.wallpaper == .artwork &&
+                       (profileWide || style != .init() || inherited?.style(dark: dark).wallpaper == .artwork))
+            }
             Button {
                 draft.apply(to: mode) {
                     $0.wallpaper = .solid
+                    $0.explicitArtwork = nil
                     $0.layout = .fill
                     $0.tint = 0
                     $0.scale = 100
@@ -259,6 +332,7 @@ private struct XauConversationThemeEditor: View {
                 }
                 draft.apply(to: selection.mode) {
                     $0.wallpaper = .photograph(data)
+                    $0.explicitArtwork = nil
                     $0.layout = .fill
                     $0.scale = 100
                     $0.tint = 0
@@ -299,10 +373,11 @@ private struct XauConversationThemeEditor: View {
         saving = Task { @MainActor in
             defer { saving = nil }
             do {
-                try await appearance.save(draft, replacing: original, chat: chat, in: bookmark)
+                guard active else { return }
+                try await persist(draft, original)
                 if active, !Task.isCancelled { dismiss() }
             } catch {
-                if active, !Task.isCancelled { issue = "Não foi possível guardar o tema. Volta a abrir a conversa." }
+                if active, !Task.isCancelled { issue = "Não foi possível guardar o tema. Volta a abrir o editor." }
             }
         }
     }

@@ -64,7 +64,8 @@ struct XauXatConversationView: View {
         // to each conditional branch, which would revoke the fresh grant.
         ZStack {
             if let snapshot = live {
-                let style = appearance.current(chat, in: chat.bookmark)?.style(dark: scheme == .dark) ?? .init()
+                let style = appearance.current(chat, in: chat.bookmark)?
+                    .style(dark: scheme == .dark, inheriting: chat.profileTheme(in: chat.bookmark)) ?? .init()
                 VStack(spacing: 0) {
                     if searching { searchBar }
                     aliasWarning
