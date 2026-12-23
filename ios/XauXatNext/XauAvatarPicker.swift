@@ -188,7 +188,18 @@ struct XauAvatarPicker: View {
         guard url.isFileURL,
               let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize,
               (1...52_428_800).contains(size),
-              let source = CGImageSourceCreateWithURL(url as CFURL, nil), CGImageSourceGetCount(source) > 0,
+              let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
+        return thumbnail(from: source)
+    }
+
+    nonisolated static func thumbnail(bytes: Data) -> CGImage? {
+        guard (1...XauPickedAttachment.maxBytes).contains(bytes.count),
+              let source = CGImageSourceCreateWithData(bytes as CFData, nil) else { return nil }
+        return thumbnail(from: source)
+    }
+
+    nonisolated private static func thumbnail(from source: CGImageSource) -> CGImage? {
+        guard CGImageSourceGetCount(source) > 0,
               let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
               let w = props[kCGImagePropertyPixelWidth] as? Int, (1...32_768).contains(w),
               let h = props[kCGImagePropertyPixelHeight] as? Int, (1...32_768).contains(h),
