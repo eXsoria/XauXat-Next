@@ -5,12 +5,22 @@ use outbox::{Event, Kind, MAX_EVENTS, MAX_SLOTS, Slot, current};
 
 impl Outbox {
     pub(super) fn size(&self) -> Result<usize> {
-        let slots: usize = self.0.iter().map(|event| event.peers.len()).sum();
-        let bytes: usize = self.0.iter().map(|event| event.body.len()).sum();
-        if self.0.len() > MAX_EVENTS || slots > MAX_SLOTS || bytes > delivery::MAX_DIRECTION_BYTES {
+        self.projected_size(0, 0, 0)
+    }
+
+    pub(in crate::chat::group::durable) fn projected_size(
+        &self,
+        extra: usize,
+        peers: usize,
+        body: usize,
+    ) -> Result<usize> {
+        let events = self.0.len() + extra;
+        let slots = self.0.iter().map(|event| event.peers.len()).sum::<usize>() + peers;
+        let bytes = self.0.iter().map(|event| event.body.len()).sum::<usize>() + body;
+        if events > MAX_EVENTS || slots > MAX_SLOTS || bytes > delivery::MAX_DIRECTION_BYTES {
             return Err(Failure::Full);
         }
-        Ok(2 + self.0.len() * 40 + slots * 33 + bytes)
+        Ok(2 + events * 40 + slots * 33 + bytes)
     }
 
     pub(super) fn put(&self, out: &mut Vec<u8>) -> Result<()> {
