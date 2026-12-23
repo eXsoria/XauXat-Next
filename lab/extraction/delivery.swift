@@ -13,3 +13,7 @@ precondition(budget(300) == 25)
 precondition(budget(.infinity) == 25)
 precondition(budget(.nan) == 25)
 precondition(budget(12, pending: false) == 2)
+precondition(budget(299.9) == 60)
+precondition(budget(.nan, pending: false) == 2)
+precondition(Policy.suspendTimeout(defaultTimeout: 45, backgroundTimeRemaining: .infinity,
+                                  hasPendingDelivery: true) == 45)
