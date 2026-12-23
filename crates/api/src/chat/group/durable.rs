@@ -10,6 +10,7 @@ mod outbox;
 #[cfg(feature = "direct")]
 mod overview;
 mod peers;
+mod policy;
 mod storage;
 
 use super::{
@@ -38,6 +39,8 @@ use peers::Peers;
 #[cfg(feature = "direct")]
 pub use peers::network;
 pub use peers::{LocalQueue, MemberPacket, MemberPhase, PacketResult};
+#[cfg(feature = "direct")]
+pub(crate) use policy::{PolicySelection, PolicyUpdate};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 use storage::Scratch;
