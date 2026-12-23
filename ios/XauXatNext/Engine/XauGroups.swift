@@ -505,15 +505,19 @@ final class XauGroups: ObservableObject {
         try await writeMessage(request, engine: engine, room: room)
     }
 
-    private func writeMessage(_ request: GroupCommand, engine: PairedEngine, room: GroupResponse.Room) async throws {
+    private func writeMessage(_ request: GroupCommand, engine: PairedEngine, room: GroupResponse.Room,
+                              reportPermit: ProfilePermit? = nil) async throws {
         let permit = messagePermit
         let revision = generation
         busy = true
         defer { if generation == revision { busy = false } }
         do {
             try await local.run {
-                try permit.check()
-                guard try engine.groupWrite(request) == 0 else { throw PairedFailure.uncertain }
+                let result = try engine.groupWrite(request) {
+                    try permit.check()
+                    try reportPermit?.check()
+                }
+                guard result == 0 else { throw PairedFailure.uncertain }
             }
         } catch {
             try? await update(engine)
@@ -521,7 +525,9 @@ final class XauGroups: ObservableObject {
         }
         // A subsequent snapshot failure cannot undo the committed change.
         guard engine === catalogue, foreground else { return }
-        if room.needsNetwork || request.op == "group_revoke_invite" { flush(.group(room.id)) }
+        if request.op != "group_archive_report", room.needsNetwork || request.op == "group_revoke_invite" {
+            flush(.group(room.id))
+        }
         do { try await update(engine) }
         catch { if catalogue === engine { failed = true } }
     }
@@ -932,6 +938,59 @@ final class XauGroups: ObservableObject {
             }
             if !Task.isCancelled { self?.senders[id] = nil }
         }
+    }
+}
+
+extension XauGroups {
+    var reportScope: GroupResponse.ReportScope? {
+        guard foreground, !failed, let owner, let destination, authorized(destination),
+              let selected, destination.room == selected, let current = room(selected) else { return nil }
+        return .init(account: owner, room: current, session: selectionTicket, members: members)
+    }
+
+    func reportDestination(_ target: GroupResponse.MessageTarget) -> GroupResponse.ReportDestination? {
+        guard let live = message(target) else { return nil }
+        return reportScope?.destination(for: target, live: live, members: members)
+    }
+
+    func sendReport(_ draft: GroupResponse.ReportDraft, comment: String, permit: ProfilePermit) async throws {
+        guard !busy, !Task.isCancelled, let engine = catalogue, let room = room(draft.scope.room),
+              reportDestination(draft.target) == .moderators, let live = message(draft.target)
+        else { throw PairedFailure.refused }
+        let request = try draft.command(comment: comment, current: reportScope, live: live)
+        try await writeMessage(request, engine: engine, room: room, reportPermit: permit)
+    }
+
+    // Keep reports out of the catalogue, normal rows and unread previews.
+    // Only the active report sheet can request and retain this projection.
+    func reports(in scope: GroupResponse.ReportScope, permit: ProfilePermit) async throws -> [GroupResponse.Report] {
+        guard reportScope == scope, let engine = catalogue else { throw PairedFailure.refused }
+        let selectedPermit = messagePermit
+        let list = try await local.run {
+            try selectedPermit.check()
+            try permit.check()
+            let request = GroupCommand(op: "group_reports", id: scope.room)
+            return try engine.groupRead(request, as: GroupResponse.ReportList.self).validated(for: scope)
+        }
+        try permit.check()
+        guard !Task.isCancelled, engine === catalogue, reportScope == scope else { throw PairedFailure.closed }
+        return list
+    }
+
+    func archiveReport(_ report: GroupResponse.Report, in scope: GroupResponse.ReportScope,
+                       permit: ProfilePermit) async throws {
+        guard !busy, !Task.isCancelled, reportScope == scope, let engine = catalogue,
+              let room = room(scope.room) else { throw PairedFailure.refused }
+        try await writeMessage(report.archive(in: scope), engine: engine, room: room, reportPermit: permit)
+    }
+
+    func moderateReport(_ report: GroupResponse.Report, in scope: GroupResponse.ReportScope,
+                        target: GroupResponse.MessageTarget, permit: ProfilePermit) async throws {
+        guard !busy, !Task.isCancelled, reportScope == scope, let engine = catalogue,
+              let room = room(scope.room), room.mayModerateMessages, let live = message(target),
+              let current = report.moderation(in: history, scope: scope), current.id == target.id
+        else { throw PairedFailure.refused }
+        try await writeMessage(target.command(.moderate, live: live), engine: engine, room: room, reportPermit: permit)
     }
 }
 

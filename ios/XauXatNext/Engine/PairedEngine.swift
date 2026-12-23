@@ -673,7 +673,8 @@ final class PairedEngine: Sendable {
     }
 
     @discardableResult
-    func groupWrite(_ request: GroupCommand, with contact: PairedEngine? = nil) throws -> Int64 {
+    func groupWrite(_ request: GroupCommand, with contact: PairedEngine? = nil,
+                    verify: () throws -> Void = {}) throws -> Int64 {
         var operation = request
         // Never reuse a plan from an earlier screen or a suspended batch.
         if ["group_invite", "vault_invite", "group_invite_batch"].contains(request.op) {
@@ -681,7 +682,7 @@ final class PairedEngine: Sendable {
         }
         operation.contact = contact?.handle
         var bytes = Data(count: 1)
-        let result = try invoke(operation, output: &bytes)
+        let result = try invoke(operation, output: &bytes, verify: verify)
         try contact?.protectCurrent()
         return result
     }
