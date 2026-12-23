@@ -1,32 +1,125 @@
+"""Verify the reviewed scope of the published, sanitised lab evidence."""
+import argparse
 import json
 from pathlib import Path
+from urllib.request import urlopen
 
 from jsonschema import Draft202012Validator
 
-base = Path(__file__).parent
-validator = Draft202012Validator(json.loads((base/"result.schema.json").read_text("utf-8")))
-record = json.loads((base/"reference-result.json").read_text("utf-8"))
-validator.validate(record)
-for patch in ({"invite": "fake"}, {"ab": "not-run"}, {"network": "public"}):
-    if validator.is_valid({**record, **patch}):
-        raise SystemExit("unexpected acceptance")
-cases = json.loads((base/"cases.json").read_text("utf-8"))
-def matches(result):
-    verified = [case for case in cases if case["status"] == "verified"]
-    if len(verified) != 1:
-        return False
-    case = verified[0]
-    return (case["id"] == result["case"]
-            and case["clients"] == result["versions"]
-            and case["transport"] == result["network"]
-            and case["evidence"] == f"https://github.com/eXsoria/XauXat-Next/actions/runs/{result['run']}"
-            and result["failure"] == "none")
+BASE = Path(__file__).parent
+REPO = "eXsoria/XauXat-Next"
+REFERENCE = "7741a8109cf254c428d151070e943bdb7fa00ded"
+MIXED = "49513e0851b5f4089d5e8119b3af5e5a58dac2eb"
+TEXT = ["A→B texto", "B→A texto", "fila offline sem duplicação"]
+UPGRADE = ["A→B texto na 373", "B→A texto na 373", "fila offline sem duplicação na 373",
+           "histórico preservado e perfil atualizado na nova revisão"]
+PENDING = {
+    "XX-01": (["xauxat-368", "simplex-cli-7.0.2"],
+              ["A→B texto", "B→A texto", "novo arranque preserva o contacto"]),
+    "NEXT-02": (["next", "xauxat-368"],
+                ["A→B texto", "B→A texto", "ficheiro recuperado após retoma"]),
+    "MIX-01": (["next", "xauxat-368", "simplex-cli-7.1.10"],
+               ["grupo misto", "permissões verificadas", "funcionalidade exclusiva suportada ou recusa segura"]),
+}
+
+# Keep the allowed conclusions independent of the catalogue. A green run
+# does not validate skipped jobs, other clients, or newly added expectations.
+PROOFS = {
+    "REF-01": (50842897720, REFERENCE, ["simplex-cli-7.0.2", "simplex-cli-7.1.10"],
+               ["A→B directRcv", "B→A directRcv"], {"direct": 156919465682}),
+    "NEXT-01": (51251731801, MIXED, ["next-49513e0", "simplex-cli-7.1.10"], TEXT, {
+        "short": 158312522808, "full": 158312523244, "next-invite": 158312523129,
+        "next-invite-avatar": 158312523212, "next-explicit-avatar": 158312523352,
+    }),
+    "NEXT-03": (51251731801, MIXED, ["next-49513e0", "simplex-cli-7.0.2"], TEXT, {
+        "short": 158312523205, "full": 158312523354, "short-avatar": 158312523180,
+    }),
+    "UPGRADE-01": (51251731801, MIXED, ["next-8c7b6db", "simplex-cli-7.0.2", "next-49513e0"],
+                   UPGRADE, {"upgrade-avatar": 158312523120}),
+    "NEXT-04": (51251725089, MIXED, ["next-49513e0", "xauxat-cli-370"], TEXT, {
+        scenario: 158312510145 for scenario in
+        ("short-avatar", "next-invite", "next-invite-avatar", "next-explicit-avatar")
+    }),
+}
 
 
-if not matches(record):
-    raise SystemExit("missing evidence")
-for patch in ({"versions": ["next-1", "xauxat-368"]}, {"network": "isolated-tor-lab"},
-              {"run": 1}, {"ab": "failed", "failure": "delivery"}):
-    if matches({**record, **patch}):
-        raise SystemExit("unrelated evidence accepted")
-print("schema + negative cases OK")
+def require(condition):
+    if not condition:
+        # Never echo an unreviewed field, log line, or raw server response.
+        raise ValueError("unrecognised or incomplete evidence")
+
+
+def unique(pairs):
+    data = dict(pairs)
+    require(len(data) == len(pairs))
+    return data
+
+
+def read(name):
+    return json.loads((BASE / name).read_text("utf-8"), object_pairs_hook=unique)
+
+
+def load():
+    return read("cases.json"), [read("reference-result.json"), *read("mixed-results.json")]
+
+
+def verify(cases, records):
+    validator = Draft202012Validator(read("result.schema.json"))
+    require(all(validator.is_valid(record) for record in records))
+    by_id = {result["case"]: result for result in records}
+    require(len(by_id) == len(records) and by_id.keys() == PROOFS.keys())
+    catalogue = {c["id"]: c for c in cases}
+    require(len(catalogue) == len(cases) and catalogue.keys() == PROOFS.keys() | PENDING.keys())
+    for key, (clients, scope) in PENDING.items():
+        require(catalogue[key] == {"id": key, "status": "pending", "clients": clients, "expect": scope})
+    for key, (run, commit, versions, scope, jobs) in PROOFS.items():
+        require(catalogue[key] == {
+            "id": key, "status": "verified", "expect": scope, "clients": versions,
+            "transport": "isolated-loopback", "relay": "smp-server-7.1.0",
+            "evidence": f"https://github.com/{REPO}/actions/runs/{run}",
+        })
+        result = by_id[key]
+        require(result["versions"] == versions and result["network"] == "isolated-loopback")
+        require(result["run"] == run and result["commit"] == commit and result["jobs"] == jobs)
+        require(result["failure"] == "none" and result["ab"] == result["ba"] == "received")
+        require(("offline" in result) == (key != "REF-01"))
+        require(("upgrade" in result) == (key == "UPGRADE-01"))
+
+
+def check_jobs(fetch):
+    # Optional independent cross-check before archiving a new run. Only
+    # metadata from the fixed public repository is needed, never raw logs.
+    runs = {}
+    for key, (run, commit, versions, _, jobs) in PROOFS.items():
+        if run not in runs:
+            runs[run] = {j["id"]: j for j in fetch(run)}
+        for scenario, ident in jobs.items():
+            if key == "REF-01":
+                name = "referencia"
+            elif key == "NEXT-04":
+                name = "original-370"
+            else:
+                version = versions[1].removeprefix("simplex-cli-")
+                name = f"mixed-invitation ({version}, {scenario})"
+            job = runs[run][ident]
+            require(job["head_sha"] == commit and job["name"] == name)
+            require(job["run_id"] == run and job["conclusion"] == "success")
+
+
+def public_jobs(run):
+    url = f"https://api.github.com/repos/{REPO}/actions/runs/{run}/jobs?per_page=100"
+    with urlopen(url, timeout=20) as response:
+        return json.load(response)["jobs"]
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--github", action="store_true", help="compare public job metadata")
+    args = parser.parse_args()
+    try:
+        verify(*load())
+        if args.github:
+            check_jobs(public_jobs)
+    except Exception as error:
+        raise SystemExit("Evidence check failed: " + type(error).__name__) from None
+    print("Evidence scope, versions and job IDs OK")

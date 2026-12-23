@@ -81,6 +81,7 @@ struct XauThreadDestination: View {
     let contactStyle: Bool
     let label: XauXatChatRow
     @State private var showMoreActions = false
+    @State private var archiveTarget: ConversationArchive.Entry?
     @State private var unavailable = false
     @State private var opened = false
     @State private var swipeOffset: CGFloat = 0
@@ -92,7 +93,9 @@ struct XauThreadDestination: View {
 
     var body: some View {
         Group {
-            if contactStyle {
+            if chat.isArchived {
+                EmptyView()
+            } else if contactStyle {
                 NavigationLink { XauXatConversationView(chat: chat) } label: { label }
                     .buttonStyle(.plain)
             } else {
@@ -109,6 +112,7 @@ struct XauThreadDestination: View {
                     .xauUnavailable($unavailable)
             }
         }
+        .xauArchiveCover(chat: chat, target: $archiveTarget)
         .onDisappear { closeSwipe() }
     }
 
@@ -128,6 +132,7 @@ struct XauThreadDestination: View {
             .contentShape(Rectangle())
             .modifier(XauXatListPan(horizontal: true, changed: trackSwipe, ended: finishSwipe))
             .accessibilityAction(named: Text("Mais")) { showMoreActions = true }
+            .accessibilityAction(named: Text("Arquivar")) { archiveTarget = chat.archiveTarget }
             .overlay(alignment: .trailing) {
                 if swipeOffset < -1 {
                     swipeActions
@@ -146,7 +151,10 @@ struct XauThreadDestination: View {
                 showMoreActions = true
             }
             swipeAction(title: "Arquivar", systemImage: "archivebox.fill", foreground: palette.ink,
-                        background: palette.surface, action: pending)
+                        background: palette.surface) {
+                closeSwipe()
+                archiveTarget = chat.archiveTarget
+            }
             swipeAction(title: "Trancar", systemImage: "lock.fill", foreground: palette.ivoryInk,
                         background: palette.ivory, action: pending)
             swipeAction(title: "Apagar", systemImage: "trash.fill", foreground: .white,
@@ -242,10 +250,12 @@ private struct XauThreadMore: View {
     @ObservedObject var chat: PairedConversation
     let palette: XauXatPalette
     @State private var unavailable = false
+    @State private var archiveTarget: ConversationArchive.Entry?
 
     var body: some View {
-        if scene == .active, chat.stage == .ready, let snapshot = chat.snapshot, snapshot.phase == .active {
+        if scene == .active, !chat.isArchived, chat.stage == .ready, let snapshot = chat.snapshot, snapshot.phase == .active {
             menu(snapshot.name, image: snapshot.photo?.thumbnail)
+                .xauArchiveCover(chat: chat, target: $archiveTarget)
         } else {
             palette.background.ignoresSafeArea()
         }
@@ -278,7 +288,11 @@ private struct XauThreadMore: View {
                 VStack(spacing: 0) {
                     action("Silenciar", "bell.slash")
                     insetDivider
-                    action("Arquivar conversa", "archivebox")
+                    Button { archiveTarget = chat.archiveTarget } label: {
+                        moreRow(title: "Arquivar conversa", systemImage: "archivebox", destructive: false)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("xauxat.more.archive")
                     insetDivider
                     action("Trancar conversa", "lock")
                     insetDivider

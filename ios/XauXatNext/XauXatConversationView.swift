@@ -24,7 +24,7 @@ struct XauXatConversationView: View {
     // The parent owns the profile, PIN and reactivation after a system prompt.
     // Never keep a copy of the contact or its messages after the engine locks.
     private var live: PairedSnapshot? {
-        guard scene == .active, chat.stage == .ready, chat.snapshot?.phase == .active else { return nil }
+        guard scene == .active, !chat.isArchived, chat.stage == .ready, chat.snapshot?.phase == .active else { return nil }
         return chat.snapshot
     }
 
@@ -109,6 +109,7 @@ struct XauXatConversationView: View {
         .navigationBarTitleDisplayMode(.inline)
         .onChange(of: scene) { if $0 != .active { clearPresentation() } }
         .onChange(of: chat.stage) { if $0 != .ready { clearPresentation() } }
+        .onChange(of: chat.isArchived) { if $0 { clearPresentation() } }
         .onChange(of: ObjectIdentifier(chat)) { _ in clearPresentation() }
     }
 

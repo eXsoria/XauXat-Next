@@ -61,7 +61,7 @@ struct XauNewChat: View {
     @State private var issue: String?
     @State private var confirmation: InvitationCancellation?
     private var palette: XauXatPalette { XauXatPalette(scheme) }
-    private var available: Bool { !directory.restoring && chat.stage == .ready && chat.connected && !chat.busy }
+    private var available: Bool { !chat.isArchived && !directory.restoring && chat.stage == .ready && chat.connected && !chat.busy }
 
     init(name: String, chat: PairedConversation, directory: XauConversations, scan: Bool) {
         self.name = name
@@ -73,7 +73,9 @@ struct XauNewChat: View {
     var body: some View {
         NavigationView {
             Group {
-                if chat.stage == .unavailable || chat.stage == .uncertain || chat.stage == .missing {
+                if chat.isArchived {
+                    palette.background.ignoresSafeArea().onAppear { dismiss() }
+                } else if chat.stage == .unavailable || chat.stage == .uncertain || chat.stage == .missing {
                     XauConnectionStatus(chat: chat).padding()
                 } else if chat.snapshot == nil && candidate == nil && issue == nil {
                     if section == .menu {
