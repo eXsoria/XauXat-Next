@@ -56,7 +56,7 @@ final class XauXatNextUITests: XCTestCase {
         }
         func unlock() {
             enterPIN("profile.pin")
-            tap("profile.unlock")
+            tap("profile.unlock", requireHittable: true)
         }
         func checkUnavailable(_ id: String) {
             tap(id, requireHittable: true)
@@ -91,7 +91,7 @@ final class XauXatNextUITests: XCTestCase {
         XCTAssertFalse(app.staticTexts["Demonstração local"].exists)
         XCTAssertTrue(app.buttons["Ler código QR"].exists)
         capture("Conversas")
-        tap("Nova conversa")
+        tap("Nova conversa", requireHittable: true)
         XCTAssertTrue(app.buttons["contact.scan"].waitForExistence(timeout: 8))
         XCTAssertTrue(app.buttons["people.conversation"].exists)
         XCTAssertTrue(app.buttons["people.privateQR"].exists)
@@ -118,17 +118,21 @@ final class XauXatNextUITests: XCTestCase {
         // Present the real system photo picker twice, without granting
         // library access or depending on any images in the simulator.
         for _ in 0..<2 {
-            tap("invite.photo")
+            tap("invite.photo", requireHittable: true)
             let cancel = app.buttons.matching(NSPredicate(
                 format: "label IN %@", ["Cancel", "Cancelar", "Close"]
             )).firstMatch
             XCTAssertTrue(cancel.waitForExistence(timeout: 35))
+            // The remote picker can publish Cancel before it accepts taps.
+            // Do not advance to the next presentation on existence alone.
+            waitForInteraction(cancel, "Cancelar no seletor de fotografias")
             cancel.tap()
             // The picker is a remote view. Wait for it to leave the
             // accessibility hierarchy before querying the presenting sheet.
             waitForDismissal(cancel, "Fechar seletor de fotografias", timeout: 35)
             let reader = app.buttons["invite.photo"].firstMatch
             XCTAssertTrue(reader.waitForExistence(timeout: 35))
+            waitForInteraction(reader, "Voltar ao leitor de convites")
             XCTAssertTrue(reader.isEnabled)
             XCTAssertTrue(reader.isHittable)
             XCTAssertEqual(app.state, .runningForeground)
