@@ -222,9 +222,24 @@ impl State {
         choice: Option<MemberProfileUpdate<'_>>,
         reply: Option<replies::Draft<'_>>,
     ) -> Result<Submitted> {
-        let mut post = self.session.compose(text)?;
+        let message = crate::chat::DirectText::compose(text).map_err(Error::from)?;
+        self.publish(&message, created_ms, choice, reply)
+    }
+
+    pub(in crate::chat::group::durable) fn publish(
+        &mut self,
+        message: &crate::chat::DirectText,
+        created_ms: u64,
+        choice: Option<MemberProfileUpdate<'_>>,
+        reply: Option<replies::Draft<'_>>,
+    ) -> Result<Submitted> {
+        let mut post = self.session.prepare_post(message)?;
+        let text = message.text();
         let (author, id) = post.item.key();
         let link = if let Some(draft) = reply {
+            if message.forwarded() {
+                return Err(Failure::Invalid);
+            }
             post.body = draft.encode(id, text)?;
             Some(draft.link)
         } else {
@@ -245,6 +260,7 @@ impl State {
         let mut row = Record::new(author, id, None);
         row.audience = Some(replies::audience(&self.session.roster));
         row.quote = link;
+        row.forwarded = message.forwarded();
         row.local = Some(LocalText {
             created_ms,
             current: Zeroizing::new(text.to_owned()),

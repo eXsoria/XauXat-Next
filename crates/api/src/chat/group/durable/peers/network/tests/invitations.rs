@@ -7,6 +7,7 @@ use serde_json::{Value, json};
 mod direct;
 mod management;
 mod policy;
+mod reactions;
 mod reinvite;
 mod replies;
 

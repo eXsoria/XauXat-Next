@@ -111,6 +111,7 @@ fn an_administrator_can_set_the_invitation_role_without_changing_permissions() {
     announce(&mut group, Source::Local, B, Role::Moderator);
     let permissions = Permissions {
         members_can_send: false,
+        reactions: true,
         direct_messages: Some(Role::Author),
         full_delete: None,
     };

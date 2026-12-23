@@ -443,8 +443,11 @@ impl DirectText {
     }
 
     #[cfg(any(feature = "direct", test))]
-    pub(crate) fn forward(text: &str) -> Result<Self, TextError> {
+    pub(crate) fn forward(target: MessageId, text: &str) -> Result<Self, TextError> {
         let mut msg = Self::compose(text)?;
+        if msg.id == target {
+            return Err(TextError::Invalid);
+        }
         msg.forwarded = true;
         Ok(msg)
     }

@@ -440,7 +440,15 @@ struct XauXatConversationView: View {
                 }
             },
             openAttachment: { id in
-                guard reading, !chat.busy, chat.fileInfo(id, for: route, in: bookmark)?.canPresent(id) == true else { return }
+                guard reading, !chat.busy else { return }
+                if let source = chat.codeFileInfo(id, for: route, in: bookmark) {
+                    guard source.available, let owner = chat.codeFileOwner(for: route, in: bookmark) else { return }
+                    dismissKeyboard()
+                    fileSheet = XauAttachmentSelection(route: route, bookmark: bookmark,
+                                                       action: .protectedFile(source, owner: owner))
+                    return
+                }
+                guard chat.fileInfo(id, for: route, in: bookmark)?.canPresent(id) == true else { return }
                 dismissKeyboard()
                 fileSheet = XauAttachmentSelection(route: route, bookmark: bookmark, action: .open(id))
             },
@@ -558,7 +566,16 @@ struct XauXatConversationView: View {
                                        protectText: { showCodeText(in: bookmark) },
                                        expressions: chat.expressions(for: route), transfers: chat.transfers,
                                        sendExpression: upload,
-                                       covering: { attaching = $0 }, pickAttachment: pick, sendVoice: upload)
+                                       covering: { attaching = $0 }, pickAttachment: pick, sendVoice: upload,
+                                       protectVoice: { clip in
+                                           guard presented, live?.phase == .active, chat.bookmark === bookmark, chat.canAttach,
+                                                 fileSheet == nil, !details, !searching, chat.replySession == nil,
+                                                 clip.kind == "voice", clip.single == nil else { return false }
+                                           dismissKeyboard()
+                                           fileSheet = XauAttachmentSelection(route: route, bookmark: bookmark,
+                                                                              action: .send(clip), requiresCode: true)
+                                           return true
+                                       })
             // Replace the editor as well as its binding. Undo and marked
             // text must not cross from an edit to the restored draft.
             .id(session)
@@ -883,7 +900,7 @@ private struct ConversationTimeline: View {
             }
             if openResult == nil, message.codeText != nil, let open = actions?.openCodeText {
                 XauCodeTextButton { open(message.rowID) }
-            } else if message.attachment?.name != message.text || openResult != nil {
+            } else if (message.attachment?.name != message.text && message.attachment?.code_lock == nil) || openResult != nil {
                 Text(verbatim: message.displayText).fixedSize(horizontal: false, vertical: true)
             }
             if message.edited || message.createdAt != nil || message.state != .received {

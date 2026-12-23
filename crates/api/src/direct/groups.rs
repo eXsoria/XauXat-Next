@@ -2,6 +2,7 @@
 //! belong to an independent account catalogue. Only preview and refusal
 //! operate directly on an authenticated named contact.
 mod catalogue;
+mod forward;
 mod info;
 mod messaging;
 mod posts;
@@ -128,6 +129,14 @@ enum Request {
         action: posts::Action,
         text: Option<String>,
     },
+    #[serde(rename = "group_react")]
+    React {
+        id: String,
+        row: String,
+        expected: String,
+        emoji: String,
+        action: String,
+    },
     #[serde(rename = "group_post")]
     Post {
         id: String,
@@ -141,6 +150,12 @@ enum Request {
     },
     #[serde(rename = "group_flush")]
     Flush { id: String },
+    #[serde(rename = "group_forward")]
+    Forward(forward::BetweenGroups),
+    #[serde(rename = "group_forward_from_contact")]
+    FromContact(forward::FromContact),
+    #[serde(rename = "group_forward_to_contact")]
+    ToContact(forward::ToContact),
     #[serde(rename = "group_poll")]
     Poll { id: String },
 }
@@ -408,6 +423,24 @@ impl Client {
                 let mut thread = index.get(identifier(&id)?)?.open(self)?;
                 info::mark_read(&mut thread, &id, &through)?;
             }
+            Request::React {
+                id,
+                row,
+                expected,
+                emoji,
+                action,
+            } => {
+                let add = match action.as_str() {
+                    "add" => true,
+                    "remove" => false,
+                    _ => return Err(INVALID),
+                };
+                let mut thread = index.get(identifier(&id)?)?.open(self)?;
+                let target = posts::selected(&mut thread, &id, &row, &expected)?;
+                thread
+                    .react(target.author, target.id, &expected, &emoji, add)
+                    .map_err(failure)?;
+            }
             Request::Message {
                 id,
                 row,
@@ -438,6 +471,9 @@ impl Client {
                 };
                 messaging::post(&mut thread, &text, &name, image.as_deref(), reply)?;
             }
+            Request::Forward(request) => request.enqueue(self, &index)?,
+            Request::FromContact(request) => request.enqueue(self, &index)?,
+            Request::ToContact(request) => request.enqueue(self, &index)?,
             Request::Flush { id } => {
                 let mut thread = index.get(identifier(&id)?)?.open(self)?;
                 return Ok((
