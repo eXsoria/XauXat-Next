@@ -205,6 +205,69 @@ fn pair() -> (std::sync::MutexGuard<'static, ()>, Folder, Folder, i64, i64) {
 }
 
 #[test]
+fn retract_and_reveal_are_scoped_atomic_and_leave_no_original_in_a_snapshot() {
+    let (_handles, a, b, h, k) = pair();
+    let original = "versão de teste";
+    assert_eq!(call(h, json!({"op":"enqueue","text":original}), &mut []), 0);
+    let id = snapshot(h)["rows"][0]["id"].clone();
+    let next = |h| {
+        client(h)
+            .unwrap()
+            .db(|t| t.next_packet().map_err(store))
+            .unwrap()
+            .unwrap()
+    };
+    let accept = |h, bytes: &[u8]| client(h).unwrap().db(|t| t.accepted(bytes).map_err(store));
+    let receive = |h, bytes: &[u8]| client(h).unwrap().db(|t| t.receive(bytes).map_err(store));
+    let msg = next(h);
+    accept(h, &msg).unwrap();
+    receive(k, &msg).unwrap();
+    let receipt = next(k);
+    accept(k, &receipt).unwrap();
+    receive(h, &receipt).unwrap();
+    let request = json!({"op":"retract", "id":id, "expected":original});
+    assert_eq!(call(k, request.clone(), &mut []), INVALID);
+    fs::create_dir(a.0.join("pending")).unwrap();
+    assert_eq!(call(h, request.clone(), &mut []), STORAGE);
+    fs::remove_dir(a.0.join("pending")).unwrap();
+    assert_eq!(snapshot(h)["rows"][0]["text"], original);
+    assert_eq!(call(h, request, &mut []), 0);
+    let del = next(h);
+    fs::create_dir(b.0.join("pending")).unwrap();
+    assert_eq!(receive(k, &del), Err(STORAGE));
+    fs::remove_dir(b.0.join("pending")).unwrap();
+    assert_eq!(snapshot(k)["rows"][0]["text"], original);
+    assert_eq!(receive(k, &del), Ok(true));
+    accept(h, &del).unwrap();
+    for (handle, direction) in [(h, "sent"), (k, "received")] {
+        let snap = snapshot(handle);
+        assert_eq!(snap["rows"][0]["marked_deleted"], true);
+        assert_eq!(snap["rows"][0]["delete_pending"], false);
+        assert!(!snap.to_string().contains(original));
+        let reveal = json!({"op":"reveal","id":id,"direction":direction});
+        let mut small = [0; 2];
+        assert_eq!(call(handle, reveal.clone(), &mut small), INVALID);
+        assert_eq!(small, [0; 2]);
+        let mut out = [0; 64];
+        let n = call(handle, reveal.clone(), &mut out);
+        assert_eq!(n, original.len() as i64);
+        assert_eq!(&out[..n as usize], original.as_bytes());
+        assert_eq!(snapshot(handle), snap);
+        assert_eq!(
+            call(
+                handle,
+                json!({"op":"erase_marked","id":id,"direction":direction}),
+                &mut []
+            ),
+            0
+        );
+        assert_eq!(call(handle, reveal, &mut out), INVALID);
+        assert_eq!(snapshot(handle)["rows"], json!([]));
+        assert_eq!(xau_v3_close(handle), 0);
+    }
+}
+
+#[test]
 fn erase_is_local_and_atomic_even_with_a_failed_write_or_a_stale_request() {
     let (_handles, a, _b, h, k) = pair();
     assert_eq!(
