@@ -5,6 +5,40 @@ import XCTest
 final class WebPreviewTests: XCTestCase {
     let ordinary = "https://example.org/caminho"
 
+    func testChoiceAndPayloadStayWithOneReplyAndExactDraft() throws {
+        let session = NSObject()
+        let other = NSObject()
+        let scope = ObjectIdentifier(session)
+        let route = UUID()
+        let reply = UUID()
+        let text = "Olha " + ordinary
+        let selected = try XCTUnwrap(XauWebPreview.Selection(scope: scope, route: route, reply: reply, text: text))
+        XCTAssertTrue(selected.current(scope: scope, route: route, reply: reply, text: text))
+        XCTAssertFalse(selected.current(scope: ObjectIdentifier(other), route: route, reply: reply, text: text))
+        XCTAssertFalse(selected.current(scope: scope, route: UUID(), reply: reply, text: text))
+        XCTAssertFalse(selected.current(scope: scope, route: route, reply: nil, text: text))
+        XCTAssertFalse(selected.current(scope: scope, route: route, reply: reply, text: text + "!"))
+
+        let card = XauWebPreview(uri: ordinary, title: "Exemplo", description: "Descrição")
+        let message = ["op": "enqueue", "text": text]
+        let response = ["op": "reply", "text": text, "id": "test", "expected": "Antiga", "direction": "received"]
+        for fields in [message, response] {
+            let request = try XCTUnwrap(XauWebPreview.Command(fields, preview: card))
+            let json = try JSONEncoder().encode(request)
+            let object = try XCTUnwrap(try JSONSerialization.jsonObject(with: json) as? [String: Any])
+            XCTAssertEqual(object.count, fields.count + 1)
+            for (key, value) in fields { XCTAssertEqual(object[key] as? String, value) }
+            XCTAssertEqual((object["preview"] as? [String: String])?["uri"], ordinary)
+        }
+        for fields in [["op": "reply", "text": text], ["op": "edit", "text": text],
+                       ["op": "timed", "text": text], ["op": "enqueue", "text": text + "/outro"]] {
+            XCTAssertNil(XauWebPreview.Command(fields, preview: card))
+        }
+        let decoder = JSONDecoder()
+        XCTAssertNil(try decoder.decode(XauWebPreview.Received.self, from: Data("[]".utf8)).value)
+        XCTAssertEqual(try decoder.decode(XauWebPreview.Received.self, from: JSONEncoder().encode(card)).value, card)
+    }
+
     func testEligibilityNeedsAnOrdinaryStandaloneHTTPSLink() throws {
         for raw in ["https://example.org:443", "https://user:pw@example.org", "https://example.org/?token=a",
                     "https://example.org/%2523", "https://example.org/#123", "https://127.0.0.1",
