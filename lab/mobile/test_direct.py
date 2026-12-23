@@ -1673,6 +1673,7 @@ def exercise_group_abi(a, b, network):
                         old, new = a.pop(field), b.pop(field)
                         assert (old is None and new is None) or (old and new and old != new)
                     rotated(before, after, "leave_token")
+                    rotated(before["policy"], after["policy"], "expected")
                     for old, new in zip(before["members"], after["members"], strict=True):
                         rotated(old, new, "action_token")
                     assert after == before
