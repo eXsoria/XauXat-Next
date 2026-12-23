@@ -23,6 +23,16 @@ pub(crate) fn valid_direct_name(name: &str) -> bool {
         })
 }
 
+pub(crate) fn valid_direct_update(name: &str) -> bool {
+    valid_direct_name(name)
+        && !name.chars().any(|c| {
+            matches!(
+                c,
+                '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{2028}' | '\u{2029}'
+            )
+        })
+}
+
 struct Format {
     tag: u8,
     prefix: &'static str,
@@ -85,6 +95,47 @@ pub(crate) struct PeerProfile {
     pub name: String,
     pub image: Option<ContactPhoto>,
     pub allow_reactions: bool,
+    pub timed: TimedPreference,
+}
+
+/// Contact-wide support and optional suggested chat TTL, in seconds.
+/// A pre-support Next client might ignore the wire TTL altogether.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TimedPreference {
+    #[default]
+    Unknown,
+    Denied,
+    Allowed(Option<u32>),
+}
+
+fn timed_preference(bytes: &[u8]) -> Result<TimedPreference, TextError> {
+    #[derive(Deserialize)]
+    struct Profile {
+        preferences: Option<Box<RawValue>>,
+    }
+    #[derive(Deserialize)]
+    struct Preferences {
+        #[serde(rename = "timedMessages")]
+        timed: Option<Box<RawValue>>,
+    }
+    #[derive(Deserialize)]
+    struct Policy {
+        allow: String,
+        ttl: Option<u32>,
+    }
+    let Some(p) = object::<Profile>(bytes)?.preferences else {
+        return Ok(TimedPreference::Unknown);
+    };
+    let Some(field) = object::<Preferences>(p.get().as_bytes())?.timed else {
+        return Ok(TimedPreference::Unknown);
+    };
+    let policy = object::<Policy>(field.get().as_bytes())?;
+    Ok(match policy.allow.as_str() {
+        "yes" | "always" if policy.ttl.is_none_or(super::valid_ttl) => {
+            TimedPreference::Allowed(policy.ttl)
+        }
+        _ => TimedPreference::Denied,
+    })
 }
 
 // Next has the original default "yes". Missing preferences have that
@@ -138,6 +189,7 @@ impl PeerProfile {
             name,
             image,
             allow_reactions,
+            timed: timed_preference(bytes).unwrap_or(TimedPreference::Denied),
         })
     }
 }

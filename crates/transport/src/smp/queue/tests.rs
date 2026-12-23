@@ -501,6 +501,33 @@ fn queue_metadata_and_client_envelope_both_require_authentication() {
 }
 
 #[test]
+fn restored_queue_credentials_stay_bound_to_one_queue_and_recipient_key() {
+    let s = session(PIN);
+    let mut r = create(&s);
+    let mut q = r.invitation(&onion(), 5223).unwrap();
+    let tx = Sender::new(&q).unwrap();
+    assert!(!r.peer_bound());
+    let body = transmit(&tx, &tx.seal_confirmation(b"packet").unwrap());
+    let bytes = deliver(&r, [1; 24], &body);
+    assert_eq!(
+        process(&mut r, &s, &bytes, |_, _| true),
+        Ok(Update::AckPending)
+    );
+    let r = Recipient::restore(&r.export().unwrap()).unwrap();
+    let tx = Sender::restore(&tx.export().unwrap()).unwrap();
+    assert!(r.peer_bound());
+    assert!(r.matches_queue(&q) && tx.matches_queue(&q));
+    q.sender_id[2] ^= 1;
+    assert!(!r.matches_queue(&q) && !tx.matches_queue(&q));
+    q.sender_id[2] ^= 1;
+    q.router.fingerprint[4] ^= 1;
+    assert!(!r.matches_queue(&q) && !tx.matches_queue(&q));
+    q.router.fingerprint[4] ^= 1;
+    q.recipient_spki[12] ^= 1;
+    assert!(!r.matches_queue(&q) && !tx.matches_queue(&q));
+}
+
+#[test]
 fn quota_is_delivered_explicitly_and_respects_storage_failure() {
     let s = session(PIN);
     let mut r = create(&s);
@@ -515,4 +542,97 @@ fn quota_is_delivered_explicitly_and_respects_storage_failure() {
         Ok(Update::StorageFailed)
     );
     assert!(r.pending().is_none())
+}
+
+#[cfg(feature = "onion-lab")]
+mod subscription_probe {
+    use super::*;
+    use crate::smp::LabSubscription;
+
+    #[test]
+    fn generic_errors_are_not_proof_of_queue_deletion() {
+        for error in [
+            "ERR INTERNAL",
+            "ERR BLOCK",
+            "ERR QUOTA",
+            "ERR AUTH extra",
+            "ERR AUTH ",
+        ] {
+            let s = session(PIN);
+            let mut r = create(&session(PIN));
+            r.subscribe(&s).unwrap();
+            let bytes = reply(r.pending(), &RCV, error.as_bytes());
+            assert!(
+                s.lab_subscription_reply(r.pending().unwrap(), &bytes)
+                    .is_err()
+            );
+            // The ordinary inbox deliberately keeps its opaque error.
+            assert_eq!(
+                process(&mut r, &s, &bytes, |_, _| panic!()),
+                Err(Error::DestinationRejected)
+            );
+        }
+    }
+
+    #[test]
+    fn an_early_message_is_not_a_subscription_acknowledgement() {
+        let s = session(PIN);
+        let mut r = create(&session(PIN));
+        let tx = Sender::new(&r.invitation(&onion(), 5223).unwrap()).unwrap();
+        let first = transmit(&tx, &tx.seal_confirmation(b"1").unwrap());
+        let bytes = deliver(&r, [1; 24], &first);
+        r.subscribe(&s).unwrap();
+        let request = r.pending().unwrap();
+        assert!(s.lab_subscription_reply(request, &bytes).is_err());
+        let correlated = deliver(&r, [2; 24], &first);
+        assert!(s.lab_subscription_reply(request, &correlated).is_err());
+        assert_eq!(
+            process(&mut r, &s, &bytes, |_, _| panic!()),
+            Ok(Update::AwaitingReply)
+        );
+        assert!(r.pending().is_some());
+    }
+
+    #[test]
+    fn exactly_one_reply_must_match_the_sub_session_queue_and_request() {
+        let s = session(PIN);
+        let mut r = create(&session(PIN));
+        let mut other = Recipient::restore(&r.export().unwrap()).unwrap();
+        r.subscribe(&s).unwrap();
+        other.subscribe(&s).unwrap();
+        let request = r.pending().unwrap();
+        for (body, expected) in [
+            ("SOK 0", LabSubscription::Subscribed),
+            ("OK", LabSubscription::Subscribed),
+            ("ERR AUTH", LabSubscription::AuthRejected),
+        ] {
+            let bytes = reply(Some(request), &RCV, body.as_bytes());
+            assert_eq!(s.lab_subscription_reply(request, &bytes), Ok(expected));
+            assert!(
+                session(PIN)
+                    .lab_subscription_reply(request, &bytes)
+                    .is_err()
+            );
+            assert!(
+                s.lab_subscription_reply(other.pending().unwrap(), &bytes)
+                    .is_err()
+            );
+            let wrong_queue = reply(Some(request), &SND, body.as_bytes());
+            assert!(s.lab_subscription_reply(request, &wrong_queue).is_err());
+            let uncorrelated = reply(None, &RCV, body.as_bytes());
+            assert!(s.lab_subscription_reply(request, &uncorrelated).is_err());
+            let del = Recipient::restore(&r.export().unwrap())
+                .unwrap()
+                .into_deletion()
+                .unwrap()
+                .request(&s)
+                .unwrap();
+            let wrong_kind = reply(Some(&del), &RCV, body.as_bytes());
+            assert!(s.lab_subscription_reply(&del, &wrong_kind).is_err());
+            let tx = &unpad(&bytes, INNER).unwrap()[1..];
+            let duplicate = padded(&[&[2][..], tx, tx].concat(), INNER).unwrap();
+            assert_eq!(s.responses(&duplicate).unwrap().len(), 2);
+            assert!(s.lab_subscription_reply(request, &duplicate).is_err());
+        }
+    }
 }

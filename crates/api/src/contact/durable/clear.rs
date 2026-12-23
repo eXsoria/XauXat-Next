@@ -1,8 +1,8 @@
 //! A local clear is a conditional checkpoint replacement. It never advances
 //! the agent chain or sends a deletion request to the other device.
 use super::{
-    Failure, Ledger, LocalHistory, MAX_SEEN, MessageId, Reference, Result, Row, Scratch, State,
-    Stored, Thread, count, delivery::ClearHistory, reference, take,
+    Failure, Ledger, LocalHistory, MAX_SEEN, MessageId, NameChange, Reference, Result, Row,
+    Scratch, State, Stored, Thread, count, delivery::ClearHistory, reference, take,
 };
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
@@ -29,6 +29,11 @@ pub(crate) struct ContactSelection([u8; 32]);
 
 pub struct HistorySnapshot {
     pub rows: Vec<Row>,
+    /// Local display preference, never passed to the chat protocol.
+    pub local_alias: String,
+    pub name_changes: Vec<NameChange>,
+    pub name_confirmation_required: bool,
+    pub verified: bool,
     pub chat_deleted: bool,
     pub clear: Option<HistorySelection>,
     pub delete: Option<DeleteSelection>,
@@ -86,22 +91,37 @@ impl Thread {
     }
 
     /// An active empty chat can be removed from Chats, but only a
-    /// non-empty history has messages to clear. Neither action disconnects.
+    /// history with text or name changes can be cleared. Neither action disconnects.
     pub fn history_snapshot(&mut self) -> Result<HistorySnapshot> {
         self.transaction_with_selection(false, |s, l, selection| {
             let active = s.active().ok().map(|a| a.cleared.chat_deleted);
+            let name_confirmation_required = s.name_confirmation_required();
+            let verified = s.verified.is_some();
             let local = s.local()?;
             let rows = local.rows(l)?;
+            let name_changes = local.name_changes();
+            if name_changes
+                .last()
+                .is_some_and(|c| c.after_rows > rows.len())
+            {
+                return Err(Failure::Invalid);
+            }
             let chat_deleted = active == Some(true) && rows.is_empty();
-            let ready = !chat_deleted && local.can_clear(l)?;
-            let delete = (ready && active.is_some()).then_some(DeleteSelection(selection.0));
+            let ready = local.can_clear(l)?;
+            let delete = (ready && !chat_deleted && active.is_some())
+                .then_some(DeleteSelection(selection.0));
             // Removing the whole contact also applies to a blocked contact,
             // a chat absent from Chats, and sessions with pending packets.
             #[cfg(feature = "direct")]
             let contact = ContactSelection(selection.0);
-            let clear = (ready && !rows.is_empty()).then_some(selection);
+            let clear =
+                (ready && (!rows.is_empty() || !name_changes.is_empty())).then_some(selection);
             Ok(HistorySnapshot {
                 rows,
+                local_alias: std::mem::take(&mut s.local_alias),
+                name_changes,
+                name_confirmation_required,
+                verified,
                 chat_deleted,
                 clear,
                 delete,
@@ -119,7 +139,9 @@ impl Thread {
             if !local.can_clear(l)? {
                 return Err(Failure::Rejected);
             }
-            if l.history()?.next().is_none() || selection != expected {
+            if selection != expected
+                || (l.history()?.next().is_none() && local.name_changes().is_empty())
+            {
                 return Err(Failure::Stale);
             }
             local.clear(l)

@@ -194,7 +194,10 @@ impl<P: super::HistoryPeer> StateData<P> {
     pub(super) fn row(&self, m: delivery::TextMessage<'_>, markers: &HashSet<&[u8; 32]>) -> Row {
         let outgoing = m.state.is_some();
         if markers.contains(&super::deletions::flag(outgoing, m.id)) {
-            return self.marked_row(m);
+            return self.redacted_row(m, None);
+        }
+        if let Some(timed) = self.timers.get(outgoing, m.id) {
+            return self.redacted_row(m, Some(timed));
         }
         let versions = self.changes.0.get(&(outgoing, m.id.0));
         let previous = versions.map(|v| v.previous.clone()).unwrap_or_default();
@@ -207,6 +210,7 @@ impl<P: super::HistoryPeer> StateData<P> {
             state: m.state,
             text: m.text.to_owned(),
             created_at: self.created_at(m.id, outgoing),
+            timed: None,
             quote: None,
             reactions: self.reactions.display(outgoing, m.id),
             reaction_pending: self.reaction_pending(outgoing, m.id),
@@ -232,6 +236,7 @@ impl Thread {
             let deadline = s.changes.deadline(id).ok_or(Failure::Stale)?;
             if !(deadline - DAY..deadline).contains(&now())
                 || s.marked(true, id)
+                || s.timers.get(true, id).is_some()
                 || s.edit_pending(id)
                 || s.reaction_pending(true, id)
                 || expected == text

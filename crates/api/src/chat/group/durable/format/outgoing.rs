@@ -1,0 +1,298 @@
+//! Group-local metadata inside the same authenticated image as received
+//! text. Bound the total fanout independently of the number of events.
+use super::*;
+use outbox::{Event, Kind, MAX_EVENTS, MAX_SLOTS, Slot, current};
+
+impl Outbox {
+    pub(super) fn size(&self) -> Result<usize> {
+        self.projected_size(0, 0, 0)
+    }
+
+    pub(in crate::chat::group::durable) fn projected_size(
+        &self,
+        extra: usize,
+        peers: usize,
+        body: usize,
+    ) -> Result<usize> {
+        let events = self.0.len() + extra;
+        let slots = self.0.iter().map(|event| event.peers.len()).sum::<usize>() + peers;
+        let bytes = self.0.iter().map(|event| event.body.len()).sum::<usize>() + body;
+        if events > MAX_EVENTS || slots > MAX_SLOTS || bytes > delivery::MAX_DIRECTION_BYTES {
+            return Err(Failure::Full);
+        }
+        Ok(2 + events * 40 + slots * 33 + bytes)
+    }
+
+    pub(super) fn put(&self, out: &mut Vec<u8>) -> Result<()> {
+        put_count(out, self.0.len(), MAX_EVENTS)?;
+        for event in &self.0 {
+            out.extend(event.id.0);
+            match event.kind {
+                Kind::Post { selected } => out.push(if selected { 5 } else { 0 }),
+                Kind::Profile(post) => {
+                    out.push(4);
+                    out.extend(post.0);
+                }
+                Kind::Edit(target) | Kind::Delete(target) => {
+                    out.push(if matches!(event.kind, Kind::Edit(_)) {
+                        2
+                    } else {
+                        3
+                    });
+                    out.extend(target.0);
+                }
+                Kind::Role {
+                    target,
+                    previous,
+                    assigned,
+                } => {
+                    out.push(1);
+                    out.extend(target.0);
+                    out.push(role_code(previous));
+                    out.push(role_code(assigned));
+                }
+            }
+            put_count(out, event.body.len(), MAX_BODY)?;
+            out.extend_from_slice(&event.body);
+            put_count(out, event.peers.len(), MAX_MEMBERS)?;
+            for (to, slot) in &event.peers {
+                out.extend(to.0);
+                match slot {
+                    Slot::Queued => out.push(0),
+                    Slot::InFlight(token) => {
+                        out.push(1);
+                        out.extend(token);
+                    }
+                    Slot::Accepted(token) => {
+                        out.push(2);
+                        out.extend(token);
+                    }
+                    Slot::Cancelled => out.push(3),
+                    Slot::Uncertain => out.push(4),
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Reader<'_> {
+    pub(super) fn outbox(
+        &mut self,
+        group: &Group,
+        rows: &[Record],
+        publishing: bool,
+    ) -> Result<Outbox> {
+        let mut ids = BTreeSet::new();
+        let mut in_flight = BTreeSet::new();
+        let mut pending_text = BTreeSet::new();
+        let mut events: Vec<Event> = Vec::new();
+        let mut slots = MAX_SLOTS;
+        let mut bytes = delivery::MAX_DIRECTION_BYTES;
+        for _ in 0..self.count(MAX_EVENTS)? {
+            let id = MessageId(self.take()?);
+            if encode_id(id).is_err() || !ids.insert(id.0) {
+                return Err(Failure::Invalid);
+            }
+            let kind = match self.byte()? {
+                // Earlier XGR8 writers only marked the first explicit post
+                // by putting its id on the immediately preceding update.
+                // Never infer consent from later unmarked posts.
+                0 => Kind::Post {
+                    selected: events
+                        .last()
+                        .is_some_and(|e| matches!(e.kind, Kind::Profile(post) if post == id)),
+                },
+                5 if publishing => Kind::Post { selected: true },
+                4 if publishing => Kind::Profile(MessageId(self.take()?)),
+                2 => Kind::Edit(MessageId(self.take()?)),
+                3 => Kind::Delete(MessageId(self.take()?)),
+                1 => {
+                    let target = MemberId(self.take()?);
+                    let previous = read_role(self.byte()?)?;
+                    let assigned = read_role(self.byte()?)?;
+                    if group.member(target).is_none()
+                        || target == group.local_id()
+                        || assigned == Role::Unknown
+                    {
+                        return Err(Failure::Invalid);
+                    }
+                    Kind::Role {
+                        target,
+                        previous,
+                        assigned,
+                    }
+                }
+                _ => return Err(Failure::Invalid),
+            };
+            let body = Zeroizing::new(self.bytes(MAX_BODY.min(bytes))?.to_vec());
+            bytes -= body.len();
+            let count = self.count(slots.min(MAX_MEMBERS))?;
+            slots -= count;
+            let mut peers = BTreeMap::new();
+            for _ in 0..count {
+                let to = MemberId(self.take()?);
+                let slot = match self.byte()? {
+                    0 => Slot::Queued,
+                    1 => Slot::InFlight(self.take()?),
+                    2 => Slot::Accepted(self.take()?),
+                    3 => Slot::Cancelled,
+                    4 => Slot::Uncertain,
+                    _ => return Err(Failure::Invalid),
+                };
+                if to == group.local_id() || group.member(to).is_none() {
+                    return Err(Failure::Invalid);
+                }
+                let text = matches!(kind, Kind::Post { .. } | Kind::Edit(_) | Kind::Profile(_));
+                if (slot.live() && !current(group, to))
+                    || (matches!(slot, Slot::InFlight(_))
+                        && (!in_flight.insert(to) || (text && pending_text.contains(&to))))
+                {
+                    return Err(Failure::Invalid);
+                }
+                if slot.live() && text {
+                    pending_text.insert(to);
+                }
+                if peers.insert(to, slot).is_some() {
+                    return Err(Failure::Invalid);
+                }
+            }
+            if peers.is_empty() || peers.values().any(Slot::live) == body.is_empty() {
+                return Err(Failure::Invalid);
+            }
+            let event = Event {
+                id,
+                kind,
+                body,
+                peers,
+            };
+            if let Kind::Role {
+                target, assigned, ..
+            } = event.kind
+                && !event.body.is_empty()
+            {
+                let packet = wire::envelope(&event.body).map_err(|_| Failure::Invalid)?;
+                if !event.kind.valid_grant(group)
+                    || packet.id.as_deref().and_then(|v| decode_id(v).ok()) != Some(id)
+                    || !matches!(wire::change(&packet), Ok((Change::SetRole { id, role }, false)) if id == target && role == assigned)
+                {
+                    return Err(Failure::Invalid);
+                }
+            }
+            events.push(event);
+        }
+        check_posts(&events, rows)?;
+        Ok(Outbox(events))
+    }
+}
+
+struct Versions<'a> {
+    row: &'a Record,
+    post: &'a Event,
+    edits: Vec<&'a Event>,
+    deleted: bool,
+}
+
+fn check_posts(events: &[Event], rows: &[Record]) -> Result<()> {
+    let mut local = rows.iter().filter(|r| r.local.is_some());
+    let mut posts = BTreeMap::new();
+    for event in events {
+        match event.kind {
+            Kind::Post { .. } => {
+                let row = local
+                    .next()
+                    .filter(|r| r.id == event.id)
+                    .ok_or(Failure::Invalid)?;
+                posts.insert(
+                    event.id.0,
+                    Versions {
+                        row,
+                        post: event,
+                        edits: Vec::new(),
+                        deleted: false,
+                    },
+                );
+            }
+            Kind::Edit(target) | Kind::Delete(target) => {
+                let item = posts.get_mut(&target.0).ok_or(Failure::Invalid)?;
+                if item.deleted
+                    || !event
+                        .peers
+                        .keys()
+                        .all(|to| item.post.peers.contains_key(to))
+                {
+                    return Err(Failure::Invalid);
+                }
+                if matches!(event.kind, Kind::Edit(_)) {
+                    item.edits.push(event);
+                } else {
+                    if item.row.deletion.is_none() {
+                        return Err(Failure::Invalid);
+                    }
+                    if !event.body.is_empty() {
+                        let env = wire::envelope(&event.body).map_err(|_| Failure::Invalid)?;
+                        if env.event != "x.msg.del"
+                            || env.id.as_deref().and_then(|v| decode_id(v).ok()) != Some(event.id)
+                            || wire::deletion(&env) != Ok((target, None))
+                        {
+                            return Err(Failure::Invalid);
+                        }
+                    }
+                    item.deleted = true;
+                }
+            }
+            Kind::Role { .. } | Kind::Profile(_) => {}
+        }
+    }
+    if local.next().is_some() {
+        return Err(Failure::Invalid);
+    }
+    for versions in posts.into_values() {
+        versions.check()?;
+    }
+    Ok(())
+}
+
+impl Versions<'_> {
+    fn check(&self) -> Result<()> {
+        let row = self.row;
+        if row.has_body()
+            && (self.edits.len() < row.previous.len()
+                || (self.edits.len() > row.previous.len()) != row.truncated
+                || self.edits.is_empty() == row.last_edit_ms.is_some())
+        {
+            return Err(Failure::Invalid);
+        }
+        let current = &row.local.as_ref().ok_or(Failure::Invalid)?.current;
+        let mut retained =
+            std::iter::once(current.as_str()).chain(row.previous.iter().rev().map(String::as_str));
+        // Even when the version list has been truncated, an older pending
+        // edit must reference the same original, author and immutable ID.
+        for event in self.edits.iter().rev().copied().chain([self.post]) {
+            let expected = retained.next();
+            if event.body.is_empty() {
+                continue;
+            }
+            if row.deletion.is_some() {
+                return Err(Failure::Invalid);
+            }
+            let packet = wire::envelope(&event.body).map_err(|_| Failure::Invalid)?;
+            let parsed = wire::text(&packet, &event.body).map_err(|_| Failure::Invalid)?;
+            let text = match (event.kind, parsed) {
+                (Kind::Post { .. }, TextEvent::New(post)) if post.id() == event.id => post.text,
+                (
+                    Kind::Edit(target),
+                    TextEvent::Edit {
+                        event: id,
+                        replacement,
+                    },
+                ) if id == event.id && replacement.id() == target => replacement.text,
+                _ => return Err(Failure::Invalid),
+            };
+            if expected.is_some_and(|version| version != text) {
+                return Err(Failure::Invalid);
+            }
+        }
+        Ok(())
+    }
+}

@@ -60,15 +60,21 @@ struct ConversationInput {
     }
 }
 
-/// The current snapshot is append-only. Pin the lower bound while reading,
+/// Pin the lower bound while reading,
 /// so a new message or receipt cannot evict the row at the top of the screen.
 struct ConversationWindow {
     static let batch = 48
     private(set) var lowerBound: Int
     private(set) var following = true
 
-    init(count: Int) {
+    init(count: Int, openingAt index: Int? = nil) {
         lowerBound = max(0, count - Self.batch)
+        if let index, (0..<count).contains(index) {
+            // Include the row before SwiftUI tries to scroll to its ID. Leave
+            // context above it for someone scrolling back from a search hit.
+            lowerBound = min(lowerBound, max(0, index - Self.batch / 2))
+            following = false
+        }
     }
 
     mutating func showEarlier(before start: Int? = nil) {
@@ -89,7 +95,7 @@ struct ConversationWindow {
         self = Self(count: count)
     }
 
-    func rows<Row>(in matches: [Row]) -> ArraySlice<Row> {
+    func rows<Rows: RandomAccessCollection>(in matches: Rows) -> Rows.SubSequence {
         // An edit can remove search hits without changing the query. Keep
         // at least the last page visible without moving the history bookmark.
         matches.dropFirst(min(lowerBound, max(0, matches.count - Self.batch)))

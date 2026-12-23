@@ -5,7 +5,7 @@ use super::{
     StateData, Thread, count, put_ref, reference, take,
 };
 use crate::{
-    chat::profile::{ContactPhoto, DIRECT_NAME_BYTES, MAX_BYTES, PeerProfile},
+    chat::profile::{ContactPhoto, DIRECT_NAME_BYTES, MAX_BYTES, PeerProfile, TimedPreference},
     contact::{
         Accepted, Invite, Joining, KnownRouter, Queue, Router, SharedPhoto, check_shape,
         checked_name, publishing::Publication,
@@ -67,6 +67,9 @@ pub(super) struct Stored {
     credentials: Secret,
     received: Option<[u8; 32]>,
     pub(super) publication: Publication,
+    pub(super) published_name: Option<[u8; 32]>,
+    pub(super) local_alias: String,
+    pub(super) verified: Option<[u8; 32]>,
     pub(super) confirmation: Option<Vec<u8>>,
 }
 
@@ -83,9 +86,12 @@ impl Thread {
         let (invite, link) = Invite::create(queue, known).map_err(|_| Failure::Rejected)?;
         let stored = Stored {
             stage: Stage::Inviting(Box::new(invite), link),
+            local_alias: String::new(),
             credentials: secret(credentials)?,
             received: None,
             publication: Publication::NoPhoto,
+            published_name: None,
+            verified: None,
             confirmation: None,
         };
         Self::initialize(path, scope, cipher, stored.save()?)
@@ -127,9 +133,12 @@ impl Thread {
         .map_err(|_| Failure::Rejected)?;
         let stored = Stored {
             stage: Stage::Joining(Box::new(joining), target),
+            local_alias: String::new(),
             credentials: secret(credentials)?,
             received: None,
             publication: photo.publication(),
+            published_name: photo.confirmed_name(request.name),
+            verified: None,
             confirmation: Some(packet),
         };
         Self::initialize(path, scope, cipher, stored.save()?)
@@ -141,6 +150,12 @@ impl Thread {
 
     /// Read the phase, pending flag and optional image from one checkpoint.
     pub(crate) fn snapshot_state(&mut self) -> Result<(Phase, bool, Option<ContactPhoto>)> {
+        self.snapshot_profile()
+            .map(|(phase, pending, image, _)| (phase, pending, image))
+    }
+
+    /// The local policy comes from the same checkpoint as the phase.
+    pub(crate) fn snapshot_profile(&mut self) -> Result<(Phase, bool, Option<ContactPhoto>, bool)> {
         self.transaction(false, |s, _| {
             // Read-only stages are disposable. Move the public fields out.
             let mut image = None;
@@ -173,7 +188,12 @@ impl Thread {
                     contact_deleted,
                 },
             };
-            Ok((phase, s.confirmation.is_some(), image))
+            Ok((
+                phase,
+                s.confirmation.is_some(),
+                image,
+                s.publication == Publication::Private,
+            ))
         })
     }
 
@@ -239,14 +259,19 @@ impl Thread {
                 pending: vec![],
                 sent: vec![],
                 profiles: vec![],
+                groups: Default::default(),
+                names: live.names,
                 changes: live.changes,
                 replies: live.replies,
                 reactions: live.reactions,
                 cleared: Default::default(),
+                timers: live.timers,
                 seen: live.seen,
             }));
             s.credentials = secret(deletion)?;
             s.publication = Publication::NoPhoto;
+            s.published_name = None;
+            s.verified = None;
             s.received = None;
             s.confirmation = None;
             Ok(())
@@ -343,6 +368,7 @@ impl Thread {
                 .map_err(|_| Failure::Rejected)?;
             s.stage = active(contact);
             s.publication = photo.publication();
+            s.published_name = photo.confirmed_name(name);
             s.confirmation = Some(reply);
             s.credentials = secret(credentials)?;
             Ok(())
@@ -373,10 +399,13 @@ fn active(peer: super::Contact) -> Stage {
         sent: vec![],
         seen: vec![],
         profiles: vec![],
+        groups: Default::default(),
+        names: Default::default(),
         changes: super::changes::Changes::default(),
         replies: super::replies::References::default(),
         reactions: super::reactions::Reactions::default(),
         cleared: Default::default(),
+        timers: super::timed::Timers::default(),
     }))
 }
 fn secret(data: &[u8]) -> Result<Secret> {
@@ -407,6 +436,17 @@ pub(super) fn put_profile(
     profile: &PeerProfile,
     events: &[MessageId],
 ) -> Result<()> {
+    if profile.timed != TimedPreference::Unknown {
+        out.extend(b"T1");
+        let value: i32 = match profile.timed {
+            TimedPreference::Denied => -1,
+            TimedPreference::Allowed(ttl) => {
+                ttl.unwrap_or(0).try_into().map_err(|_| Failure::Invalid)?
+            }
+            TimedPreference::Unknown => return Err(Failure::Invalid),
+        };
+        out.extend(value.to_be_bytes());
+    }
     if !profile.allow_reactions {
         out.extend(b"N1");
     }
@@ -437,7 +477,17 @@ pub(super) fn read_profile(
         name,
         image: None,
         allow_reactions: true,
+        timed: TimedPreference::Unknown,
     };
+    if let Some(after) = input.strip_prefix(b"T1") {
+        *input = after;
+        profile.timed = match i32::from_be_bytes(take(input)?) {
+            -1 => TimedPreference::Denied,
+            0 => TimedPreference::Allowed(None),
+            n if n > 0 => TimedPreference::Allowed(Some(n as u32)),
+            _ => return Err(Failure::Invalid),
+        };
+    }
     if let Some(after) = input.strip_prefix(b"N1") {
         *input = after;
         profile.allow_reactions = false;
@@ -492,12 +542,36 @@ fn read_queue(input: &mut &[u8]) -> Result<Queue> {
 }
 
 impl Stored {
+    fn valid_publication(&self) -> bool {
+        if let Stage::Active(state) = &self.stage
+            && state.groups.size() > 0
+            && !self.named_for_groups()
+        {
+            return false;
+        }
+        match self.stage {
+            Stage::Joining(..) | Stage::Active(_) => {
+                self.publication != Publication::Private || self.published_name.is_none()
+            }
+            _ => self.publication == Publication::NoPhoto && self.published_name.is_none(),
+        }
+    }
+
+    pub(super) fn name_confirmation_required(&self) -> bool {
+        matches!(self.stage, Stage::Active(_))
+            && self.publication != Publication::Private
+            && self.published_name.is_none()
+    }
+
     #[cfg(feature = "direct")]
     fn cancel(&mut self, contact_deleted: bool) {
         // A terminal record carries only the operation kind and possibly
         // our recipient DEL credential. In particular no profile survives.
         self.stage = Stage::Cancelled { contact_deleted };
+        self.local_alias.clear();
         self.publication = Publication::NoPhoto;
+        self.published_name = None;
+        self.verified = None;
         self.received = None;
         self.confirmation = None;
     }
@@ -533,6 +607,11 @@ impl Stored {
     }
 
     pub(super) fn save(&self) -> Result<Secret> {
+        if !self.valid_publication() || self.verified.is_some_and(|id| {
+            !matches!(&self.stage, Stage::Active(p) if p.peer.session.connection_fingerprint() == id)
+        }) {
+            return Err(Failure::Invalid);
+        }
         let active = if let Stage::Active(data) = &self.stage {
             Some(data.save()?)
         } else {
@@ -557,9 +636,8 @@ impl Stored {
         } else {
             out.push(0)
         }
-        // Optional prefix before the stage tag, outside the legacy active
-        // payload. No image bytes are persisted twice. Name-only accounts
-        // retain the original encoding.
+        // U0 and U1 retain their previous meaning. Absence of U2 on an
+        // older contact cannot establish which account name was shared.
         match self.publication {
             Publication::NoPhoto => {}
             Publication::Private => out.extend(b"U0"),
@@ -567,6 +645,21 @@ impl Stored {
                 out.extend(b"U1");
                 out.extend(digest);
             }
+        }
+        if let Some(digest) = self.published_name {
+            out.extend(b"U2");
+            out.extend(digest);
+        }
+        if !self.local_alias.is_empty() {
+            if !matches!(self.stage, Stage::Active(_) | Stage::Blocked(_)) {
+                return Err(Failure::Invalid);
+            }
+            out.extend(b"L1");
+            put(&mut out, self.local_alias.as_bytes())?;
+        }
+        if let Some(id) = self.verified {
+            out.extend(super::verification::TAG);
+            out.extend(id);
         }
         match &self.stage {
             Stage::Inviting(invite, link) => {
@@ -623,6 +716,8 @@ impl Stored {
                 p.changes.save(&mut out)?;
                 p.replies.save(&mut out)?;
                 p.reactions.save(&mut out)?;
+                p.timers.save(&mut out)?;
+                p.names.save(&mut out)?;
                 put_profile(&mut out, &p.peer, &[])?;
             }
             Stage::Invalidated => out.push(b'X'),
@@ -636,11 +731,18 @@ impl Stored {
     pub(super) fn read(bytes: &[u8]) -> Result<Self> {
         // Standalone established contacts from the initial prototype.
         if bytes.starts_with(super::MAGIC) || bytes.starts_with(super::LEGACY) {
+            let state = StateData::read(bytes)?;
+            if state.groups.size() > 0 {
+                return Err(Failure::Invalid);
+            }
             return Ok(Self {
-                stage: Stage::Active(Box::new(StateData::read(bytes)?)),
+                stage: Stage::Active(Box::new(state)),
+                local_alias: String::new(),
                 credentials: Zeroizing::default(),
                 received: None,
                 publication: Publication::NoPhoto,
+                published_name: None,
+                verified: None,
                 confirmation: None,
             });
         }
@@ -660,6 +762,28 @@ impl Stored {
             Publication::Photo(take(&mut d)?)
         } else {
             Publication::NoPhoto
+        };
+        let published_name = if let Some(rest) = d.strip_prefix(b"U2") {
+            d = rest;
+            Some(take(&mut d)?)
+        } else {
+            None
+        };
+        let local_alias = if let Some(rest) = d.strip_prefix(b"L1") {
+            d = rest;
+            let value = string(&mut d, super::alias::MAX_BYTES)?;
+            if value.is_empty() || super::alias::validated(&value)? != value {
+                return Err(Failure::Invalid);
+            }
+            value
+        } else {
+            String::new()
+        };
+        let verified = if let Some(rest) = d.strip_prefix(super::verification::TAG) {
+            d = rest;
+            Some(take(&mut d)?)
+        } else {
+            None
         };
         let stage = match take::<1>(&mut d)? {
             [b'I'] if packet.is_empty() && received.is_none() => {
@@ -724,17 +848,22 @@ impl Stored {
                 let changes = super::changes::Changes::read(&mut d)?;
                 let replies = super::replies::References::read(&mut d)?;
                 let reactions = super::reactions::Reactions::read(&mut d)?;
+                let timers = super::timed::Timers::read(&mut d)?;
+                let names = super::names::Changes::read(&mut d, &name)?;
                 let (peer, _) = read_profile(&mut d, 0, name)?;
                 Stage::Blocked(Box::new(StateData {
                     peer,
                     sent: vec![],
                     profiles: vec![],
+                    groups: Default::default(),
+                    names,
                     pending: vec![],
                     seen,
                     changes,
                     replies,
                     reactions,
                     cleared: Default::default(),
+                    timers,
                 }))
             }
             [b'X'] if packet.is_empty() && received.is_some() => Stage::Invalidated,
@@ -743,19 +872,32 @@ impl Stored {
             },
             _ => return Err(Failure::Invalid),
         };
-        if !d.is_empty()
-            || (publication != Publication::NoPhoto
-                && !matches!(stage, Stage::Joining(..) | Stage::Active(_)))
-        {
+        if !local_alias.is_empty() && !matches!(stage, Stage::Active(_) | Stage::Blocked(_)) {
             return Err(Failure::Invalid);
         }
         let confirmation = (!packet.is_empty()).then(|| packet.to_vec());
-        Ok(Self {
+        // A replaced session must never inherit the old trust indicator.
+        // Older checkpoints have no indicator and remain readable.
+        let verified = match (&stage, verified) {
+            (Stage::Active(p), Some(id)) => {
+                (id == p.peer.session.connection_fingerprint()).then_some(id)
+            }
+            (_, None) => None,
+            _ => return Err(Failure::Invalid),
+        };
+        let stored = Self {
             stage,
+            local_alias,
             credentials,
             received,
             publication,
+            published_name,
+            verified,
             confirmation,
-        })
+        };
+        if !d.is_empty() || !stored.valid_publication() {
+            return Err(Failure::Invalid);
+        }
+        Ok(stored)
     }
 }

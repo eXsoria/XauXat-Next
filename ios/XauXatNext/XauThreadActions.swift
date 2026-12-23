@@ -81,7 +81,9 @@ struct XauThreadDestination: View {
     let contactStyle: Bool
     let label: XauXatChatRow
     @State private var showMoreActions = false
-    @State private var unavailable = false
+    @State private var lockRequest: ConversationLock.Request?
+    @State private var archiveTarget: ConversationArchive.Entry?
+    @State private var removal: DeleteChatPrompt?
     @State private var opened = false
     @State private var swipeOffset: CGFloat = 0
     @State private var swipeStartOffset: CGFloat = 0
@@ -92,7 +94,9 @@ struct XauThreadDestination: View {
 
     var body: some View {
         Group {
-            if contactStyle {
+            if chat.isArchived || (contactStyle && chat.isConversationLocked) {
+                EmptyView()
+            } else if contactStyle {
                 NavigationLink { XauXatConversationView(chat: chat) } label: { label }
                     .buttonStyle(.plain)
             } else {
@@ -106,9 +110,11 @@ struct XauThreadDestination: View {
                     .sheet(isPresented: $showMoreActions) {
                         XauThreadMore(chat: chat, palette: palette)
                     }
-                    .xauUnavailable($unavailable)
+                    .modifier(DeleteChatCover(chat: chat, prompt: $removal))
             }
         }
+        .xauArchiveCover(chat: chat, target: $archiveTarget)
+        .xauLockCover(chat: chat, request: $lockRequest)
         .onDisappear { closeSwipe() }
     }
 
@@ -128,6 +134,11 @@ struct XauThreadDestination: View {
             .contentShape(Rectangle())
             .modifier(XauXatListPan(horizontal: true, changed: trackSwipe, ended: finishSwipe))
             .accessibilityAction(named: Text("Mais")) { showMoreActions = true }
+            .accessibilityAction(named: Text("Arquivar")) { archiveTarget = chat.archiveTarget }
+            .accessibilityAction(named: Text("Apagar conversa")) { deleteChat() }
+            .accessibilityAction(named: Text(chat.isConversationLocked ? "Destrancar" : "Trancar")) {
+                lockRequest = chat.lockRequest()
+            }
             .overlay(alignment: .trailing) {
                 if swipeOffset < -1 {
                     swipeActions
@@ -146,19 +157,26 @@ struct XauThreadDestination: View {
                 showMoreActions = true
             }
             swipeAction(title: "Arquivar", systemImage: "archivebox.fill", foreground: palette.ink,
-                        background: palette.surface, action: pending)
-            swipeAction(title: "Trancar", systemImage: "lock.fill", foreground: palette.ivoryInk,
-                        background: palette.ivory, action: pending)
+                        background: palette.surface) {
+                closeSwipe()
+                archiveTarget = chat.archiveTarget
+            }
+            swipeAction(title: chat.isConversationLocked ? "Destrancar" : "Trancar",
+                        systemImage: chat.isConversationLocked ? "lock.open.fill" : "lock.fill",
+                        foreground: palette.ivoryInk, background: palette.ivory) {
+                closeSwipe()
+                lockRequest = chat.lockRequest()
+            }
             swipeAction(title: "Apagar", systemImage: "trash.fill", foreground: .white,
-                        background: .red, action: pending)
+                        background: .red, action: deleteChat)
         }
         .frame(width: actionsWidth)
         .frame(maxHeight: .infinity)
     }
 
-    private func pending() {
+    private func deleteChat() {
         closeSwipe()
-        unavailable = true
+        removal = DeleteChatPrompt(chat)
     }
 
     private func swipeAction(
@@ -242,10 +260,16 @@ private struct XauThreadMore: View {
     @ObservedObject var chat: PairedConversation
     let palette: XauXatPalette
     @State private var unavailable = false
+    @State private var archiveTarget: ConversationArchive.Entry?
+    @State private var lockRequest: ConversationLock.Request?
+    @State private var removal: DeleteChatPrompt?
 
     var body: some View {
-        if scene == .active, chat.stage == .ready, let snapshot = chat.snapshot, snapshot.phase == .active {
-            menu(snapshot.name, image: snapshot.photo?.thumbnail)
+        if scene == .active, !chat.isArchived, chat.stage == .ready, let snapshot = chat.snapshot, snapshot.phase.hasHistory {
+            menu(snapshot.contactName, image: snapshot.photo?.thumbnail)
+                .xauArchiveCover(chat: chat, target: $archiveTarget)
+                .xauLockCover(chat: chat, request: $lockRequest)
+                .modifier(DeleteChatCover(chat: chat, prompt: $removal))
         } else {
             palette.background.ignoresSafeArea()
         }
@@ -278,13 +302,30 @@ private struct XauThreadMore: View {
                 VStack(spacing: 0) {
                     action("Silenciar", "bell.slash")
                     insetDivider
-                    action("Arquivar conversa", "archivebox")
+                    Button { archiveTarget = chat.archiveTarget } label: {
+                        moreRow(title: "Arquivar conversa", systemImage: "archivebox", destructive: false)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("xauxat.more.archive")
                     insetDivider
-                    action("Trancar conversa", "lock")
+                    Button { lockRequest = chat.lockRequest() } label: {
+                        moreRow(title: chat.isConversationLocked ? "Destrancar conversa" : "Trancar conversa",
+                                systemImage: chat.isConversationLocked ? "lock.open" : "lock", destructive: false)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("xauxat.more.lock")
                     insetDivider
-                    action("Apagar conversa", "bubble.left", destructive: true)
+                    Button(role: .destructive) { removal = DeleteChatPrompt(chat) } label: {
+                        moreRow(title: "Apagar conversa", systemImage: "bubble.left", destructive: true)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("xauxat.more.deleteChat")
                     insetDivider
-                    action("Apagar contacto", "person.crop.circle.badge.xmark", destructive: true)
+                    Button(role: .destructive) { removal = DeleteChatPrompt(chat, contact: true) } label: {
+                        moreRow(title: "Apagar contacto", systemImage: "person.crop.circle.badge.xmark", destructive: true)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("xauxat.more.deleteContact")
                 }
             }
 

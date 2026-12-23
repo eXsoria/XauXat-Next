@@ -63,6 +63,8 @@ for item in "$app" "$share"; do
     xcrun lipo "$item/$executable" -verify_arch arm64
 done
 test -s "$app/PrivacyInfo.xcprivacy"
+face_id_usage=$(plutil -extract NSFaceIDUsageDescription raw -o - "$app/Info.plist")
+test -n "$face_id_usage"
 plutil -lint "$app/PrivacyInfo.xcprivacy"
 test -s "$app/TorNotices.txt"
 test -s "$app/RustNotices.txt"

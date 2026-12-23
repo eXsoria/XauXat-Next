@@ -46,7 +46,10 @@ enum XauContactSlots {
 @MainActor
 final class XauConversations: ObservableObject {
     let access: PairedAccess?
-    @Published private(set) var sessions: [PairedConversation] = []
+    // Keep the receiver of an archived thread alive. All ordinary UI routes,
+    // badges, shortcuts and selection operate on the filtered sessions only.
+    @Published private var members: [PairedConversation] = []
+    var sessions: [PairedConversation] { members.filter { !$0.isArchived } }
     @Published private(set) var restoring = true
     private var activeProfile: UUID?
     private var epoch = UUID()
@@ -69,8 +72,11 @@ final class XauConversations: ObservableObject {
     func lock() {
         epoch = UUID()
         observations.removeAll()
-        sessions.forEach { $0.closeSheet() }
-        sessions = []
+        members.forEach {
+            $0.closeSheet()
+            $0.applyArchive(ConversationArchive())
+        }
+        members = []
         activeProfile = nil
         restoring = true
     }
@@ -82,37 +88,72 @@ final class XauConversations: ObservableObject {
         return access.map { profile.isApproved($0) } ?? true
     }
 
+    /// Archive and PIN govern access to messages. Existing normal contacts
+    /// keep their negotiated sharing policy independent of list visibility.
+    func profileRecipients(for profile: XauProfile) -> Set<DirectIdentity>? {
+        guard !restoring, activeProfile == profile.slotID, ready(profile) else { return nil }
+        return ProfileDestination.resolve(members.map { $0.profileDestination(of: profile) })
+    }
+
     func activate(_ profile: XauProfile) async {
         guard ready(profile), let id = profile.slotID else { return }
         if activeProfile != id {
             lock()
             activeProfile = id
-            sessions = (0..<XauContactSlots.count).map { index in
+            members = (0..<XauContactSlots.count).map { index in
                 let session = PairedConversation(access: access)
                 session.bind(to: id, position: index, source: profile)
-                profile.$publication.dropFirst().sink { [weak session] _ in
-                    session?.profileChanged()
-                }.store(in: &observations)
+                profile.$publication.removeDuplicates { $0?.revision == $1?.revision }
+                    .dropFirst().sink { [weak session] publication in
+                        session?.profileChanged(publication)
+                    }.store(in: &observations)
                 observe(session)
                 return session
             }
+            // The first value is delivered synchronously, before any
+            // snapshot or unread marker can be restored.
+            profile.$archive.sink { [weak self, weak profile] value in
+                guard let self, self.activeProfile == id, profile?.slotID == id else { return }
+                self.members.forEach { $0.applyArchive(value) }
+                self.objectWillChange.send()
+            }.store(in: &observations)
         }
         let current = UUID()
         epoch = current
         restoring = true
         // Serial opening avoids simultaneous large history buffers at unlock.
-        if access != nil {
-            for (position, session) in sessions.enumerated() {
-                guard current == epoch, ready(profile) else { return }
-                if session.stage == .permission {
-                    await session.restore(required: position == 0)
-                } else if session.stage == .locked {
-                    await session.reopen()
-                }
+        for (position, session) in members.enumerated() {
+            guard current == epoch, ready(profile) else { return }
+            if session.stage == .permission {
+                // Without operator access this checks only the local slot
+                // index. An occupied but unopened slot remains unresolved.
+                await session.restore(required: position == 0)
+            } else if access != nil, session.stage == .locked {
+                await session.reopen()
             }
         }
         guard current == epoch, ready(profile) else { return }
         restoring = false
+        // A previous process may have retired a slot between committing a
+        // contact removal and pruning the local publication. An unreadable
+        // session is not evidence that the contact has been removed.
+        if access != nil, let publication = profile.publication, let revision = publication.revision,
+           let eligible = profileRecipients(for: profile) {
+            await profile.discardProfile(publication.destinations.subtracting(eligible), revision: revision)
+        }
+    }
+
+    func canArchive(_ chat: PairedConversation, entry: ConversationArchive.Entry,
+                    profile: XauProfile) -> Bool {
+        activeProfile != nil && activeProfile == profile.slotID && ready(profile)
+            && sessions.contains(where: { $0 === chat }) && chat.archiveTarget == entry
+    }
+
+    func archivedChat(_ entry: ConversationArchive.Entry, grant: UUID,
+                      profile: XauProfile) -> PairedConversation? {
+        guard activeProfile == profile.slotID, profile.managesArchive(grant),
+              profile.archive.entries.contains(entry), ready(profile) else { return nil }
+        return members.first { $0.isArchived && $0.archiveTarget == entry }
     }
 
     // Only an empty, opened slot or one known to be unused can be reserved.

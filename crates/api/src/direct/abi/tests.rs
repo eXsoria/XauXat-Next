@@ -2,8 +2,10 @@ use super::*;
 use crate::contact::Queue;
 use serde_json::json;
 use std::fs;
+mod alias;
 mod delete_chat;
 mod delete_contact;
+mod verification;
 struct Folder(PathBuf);
 impl Folder {
     fn new() -> Self {
@@ -104,6 +106,16 @@ fn declining_a_request_survives_late_confirmation_and_lost_storage() {
     let (_, _, join) = crate::contact::Joining::start(&link, &queue(6), "Ana", &known).unwrap();
     t.receive_confirmation(&join, &known, b"after").unwrap();
     assert!(matches!(t.phase(), Ok(Phase::Consent { .. })));
+    drop(t);
+    assert_eq!(
+        call(h, json!({"op":"security_code"}), &mut [0; 128]),
+        INVALID
+    );
+    assert_eq!(
+        call(h, json!({"op":"verify","code":"123"}), &mut []),
+        INVALID
+    );
+    let mut t = Thread::reopen(&f.0, c.scope(), c.cipher()).unwrap();
     let saved = b"synthetic-pending-delete";
     assert_eq!(t.cancel_invitation(b""), Err(Failure::Stale));
     t.cancel_invitation(saved).unwrap();
@@ -231,13 +243,37 @@ fn reopen_paired_abi_and_enqueue_offline_without_touching_local_history() {
     let mut short = [42; 2];
     assert_eq!(call(h, json!({"op":"snapshot"}), &mut short), INVALID);
     assert_eq!(short, [42; 2]);
+    let read = json!({"op":"snapshot_sized"});
+    let size = call(h, read.clone(), &mut short);
+    assert!(size > 2);
+    assert_eq!(short, [42; 2]);
+    assert_eq!(call(h, read.clone(), &mut []), size);
+    let mut buffer = vec![42; size as usize + 1];
+    assert_eq!(call(h, read.clone(), &mut buffer[..size as usize]), size);
+    assert_eq!(buffer.pop(), Some(42));
     let v = snapshot(h);
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&buffer).unwrap(),
+        v
+    );
     assert_eq!(v["phase"], "active");
     assert_eq!(v["confirmation_pending"], true);
     assert_eq!(v["name"], "Ana");
     assert_eq!(v["rows"][0]["text"], "Olá");
     assert_eq!(v["rows"][0]["state"], 1);
+    // A concurrent receive or local enqueue can make the original hint stale.
+    // The second call must not leak a prefix or truncate the new message.
+    assert_eq!(call(h, json!({"op":"enqueue","text":"🌿"}), &mut []), 0);
+    let before = buffer.clone();
+    let grown = call(h, read.clone(), &mut buffer);
+    assert!(grown > size);
+    assert_eq!(buffer, before);
+    buffer.resize(grown as usize, 0);
+    assert_eq!(call(h, read.clone(), &mut buffer), grown);
+    let current: serde_json::Value = serde_json::from_slice(&buffer).unwrap();
+    assert_eq!(current["rows"][1]["text"], "🌿");
     assert_eq!(xau_v3_close(h), 0);
+    assert_eq!(call(h, read, &mut []), CLOSED);
 }
 
 // Multiple two-client fixtures can exhaust the process-wide eight-handle
@@ -264,6 +300,59 @@ fn pair() -> (std::sync::MutexGuard<'static, ()>, Folder, Folder, i64, i64) {
     Thread::create(&a.0, ca.scope(), ca.cipher(), &mut Some(sender)).unwrap();
     Thread::create(&b.0, cb.scope(), cb.cipher(), &mut Some(recipient)).unwrap();
     (handles, a, b, h, k)
+}
+
+#[test]
+fn publish_name_requires_explicit_legacy_consent_and_no_startup_publication() {
+    // Both initial sessions were created without any local publication tag.
+    let (_handles, a, _b, h, k) = pair();
+    let prior = snapshot(h);
+    assert_eq!(prior["name_confirmation_required"], true);
+    assert!(prior.get("profile_private").is_none());
+    let request = |handle, data| call(handle, data, &mut []);
+    let photo = "data:image/jpg;base64,/9j/2Q==";
+    let next = |handle| {
+        client(handle)
+            .unwrap()
+            .db(|t| t.next_packet().map_err(store))
+            .unwrap()
+    };
+    for _ in 0..2 {
+        assert_eq!(request(h, json!({"op":"profile","name":"unknown"})), 0);
+    }
+    assert_eq!(
+        request(h, json!({"op":"profile","name":"unknown","image":photo})),
+        0
+    );
+    assert!(next(h).is_none());
+    assert_eq!(snapshot(h), prior);
+    let confirm = json!({"op":"publish_name","expected":"Bia","name":"Bia"});
+    fs::create_dir(a.0.join("pending")).unwrap();
+    assert_eq!(request(h, confirm.clone()), STORAGE);
+    fs::remove_dir(a.0.join("pending")).unwrap();
+    assert_eq!(snapshot(h), prior);
+    assert_eq!(request(h, confirm.clone()), 0);
+    assert_eq!(xau_v3_close(h), 0);
+    let h = a.open(1, &config());
+    assert!(snapshot(h).get("name_confirmation_required").is_none());
+    assert_eq!(request(h, confirm), 0);
+    assert!(next(h).is_none());
+    assert_eq!(
+        request(h, json!({"op":"profile","name":"Bia","image":photo})),
+        0
+    );
+    assert!(next(h).is_some());
+
+    // The other legacy account can authorize a real change directly.
+    assert_eq!(snapshot(k)["name_confirmation_required"], true);
+    let rename = json!({"op":"publish_name","expected":"Ana","name":"Nova"});
+    assert_eq!(request(k, rename.clone()), 0);
+    let first = next(k).unwrap();
+    assert_eq!(request(k, rename), 0);
+    assert_eq!(next(k).unwrap(), first);
+    assert!(snapshot(k).get("name_confirmation_required").is_none());
+    assert_eq!(xau_v3_close(h), 0);
+    assert_eq!(xau_v3_close(k), 0);
 }
 
 #[test]
@@ -374,6 +463,136 @@ fn clear_history_refuses_an_in_flight_packet_and_a_message_received_during_conse
     let receipt = next(k);
     assert_eq!(clear(k, &received), 0);
     assert_eq!(next(k), receipt);
+    assert_eq!(xau_v3_close(h), 0);
+    assert_eq!(xau_v3_close(k), 0);
+}
+
+#[test]
+fn timed_abi_keeps_previews_private_and_only_a_successful_open_consumes_the_read() {
+    fn after_reopen(k: i64, old: &serde_json::Value) {
+        let fresh = snapshot(k);
+        let mut expected = old.clone();
+        for token in ["clear_token", "delete_token", "contact_token"] {
+            if old.get(token).is_some() {
+                assert!(fresh[token].is_string());
+                assert_ne!(fresh[token], old[token]);
+                expected[token] = fresh[token].clone();
+            }
+        }
+        assert_eq!(fresh, expected);
+    }
+    let (_handles, a, b, h, k) = pair();
+    let text = "privada \"texto\"";
+    let send = json!({"op":"timed","text":text,"ttl":"90"});
+    let policy = json!({"allow":"yes","ttl":null});
+    assert_eq!(snapshot(h)["timed_messages"], policy);
+    assert_eq!(snapshot(k)["timed_messages"], policy);
+    for data in [
+        json!({"op":"enqueue","text":text,"ttl":"90"}),
+        json!({"op":"timed","text":text}),
+        json!({"op":"timed","text":text,"ttl":null}),
+        json!({"op":"timed","text":text,"ttl":90}),
+        json!({"op":"timed","text":text,"ttl":"0"}),
+        json!({"op":"timed","text":text,"ttl":"090"}),
+        json!({"op":"timed","text":text,"ttl":"+90"}),
+        json!({"op":"timed","text":text,"ttl":"2147483648"}),
+    ] {
+        assert_eq!(call(h, data, &mut []), INVALID);
+    }
+    fs::create_dir(a.0.join("pending")).unwrap();
+    assert_eq!(call(h, send.clone(), &mut []), STORAGE);
+    fs::remove_dir(a.0.join("pending")).unwrap();
+    assert_eq!(snapshot(h)["rows"], json!([]));
+    assert_eq!(call(h, send, &mut []), 0);
+    let sent = snapshot(h);
+    let row = &sent["rows"][0];
+    let id = row["id"].clone();
+    assert!(!sent.to_string().contains("privada"));
+    assert_eq!(row["text"], "Mensagem temporária");
+    assert_eq!(row["timed"]["ttl"], 90);
+    assert_eq!(
+        row["timed"]["expires_at"],
+        row["created_at"].as_u64().unwrap() + 90
+    );
+    let packet = client(h)
+        .unwrap()
+        .db(|t| t.next_packet().map_err(store))
+        .unwrap()
+        .unwrap();
+    client(k)
+        .unwrap()
+        .db(|t| t.receive(&packet).map_err(store))
+        .unwrap();
+    client(h)
+        .unwrap()
+        .db(|t| t.accepted(&packet).map_err(store))
+        .unwrap();
+    let unopened = snapshot(k);
+    assert!(!unopened.to_string().contains("privada"));
+    assert_eq!(unopened["rows"][0]["id"], id);
+    assert_eq!(
+        unopened["rows"][0]["timed"],
+        json!({"ttl":90,"expires_at":null})
+    );
+    let open = json!({"op":"open_timed","id":id,"direction":"received"});
+    let mut out = [42; 512];
+    assert_eq!(call(k, open.clone(), &mut out[..2]), INVALID);
+    assert_eq!(
+        call(
+            k,
+            json!({"op":"open_timed","id":id,"direction":"sent"}),
+            &mut out
+        ),
+        INVALID
+    );
+    assert_eq!(
+        call(
+            k,
+            json!({"op":"reveal","id":id,"direction":"received"}),
+            &mut out
+        ),
+        INVALID
+    );
+    fs::create_dir(b.0.join("pending")).unwrap();
+    assert_eq!(call(k, open.clone(), &mut out), STORAGE);
+    fs::remove_dir(b.0.join("pending")).unwrap();
+    assert_eq!(out, [42; 512]);
+    assert_eq!(snapshot(k), unopened);
+    assert_eq!(xau_v3_close(k), 0);
+    assert_eq!(call(k, open.clone(), &mut out), CLOSED);
+    let k = b.open(2, &config());
+    after_reopen(k, &unopened);
+    let n = call(k, open.clone(), &mut out);
+    assert!(n > 0);
+    let result: serde_json::Value = serde_json::from_slice(&out[..n as usize]).unwrap();
+    assert_eq!(result["text"], text);
+    assert!(result["expires_at"].is_u64());
+    let read = snapshot(k);
+    assert_eq!(read["rows"][0]["timed"]["expires_at"], result["expires_at"]);
+    assert!(!read.to_string().contains("privada"));
+    assert_eq!(xau_v3_close(k), 0);
+    let k = b.open(2, &config());
+    after_reopen(k, &read);
+    let n = call(k, open.clone(), &mut out);
+    assert!(n > 0);
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&out[..n as usize]).unwrap(),
+        result
+    );
+    let selected = snapshot(k);
+    assert_eq!(
+        call(
+            k,
+            json!({"op":"clear_history","expected":selected["clear_token"]}),
+            &mut []
+        ),
+        0
+    );
+    assert_eq!(snapshot(k)["rows"], json!([]));
+    assert_eq!(xau_v3_close(k), 0);
+    let k = b.open(2, &config());
+    assert_eq!(snapshot(k)["rows"], json!([]));
+    assert_eq!(call(k, open, &mut out), INVALID);
     assert_eq!(xau_v3_close(h), 0);
     assert_eq!(xau_v3_close(k), 0);
 }

@@ -469,6 +469,31 @@ impl<C: Checkpoint> Ledger<C> {
         })
     }
 
+    /// Retire the expired bodies in one transaction. Each key is scoped
+    /// by direction (true for sent). The caller has already sealed every
+    /// pending timed send and must keep that exact retry packet. A queued
+    /// plaintext needed to construct a future packet cannot be expired.
+    pub fn expire_texts(&mut self, keys: &[(bool, MessageId)]) -> Result<(), Error> {
+        let mut selected: std::collections::BTreeSet<_> =
+            keys.iter().map(|(sent, id)| (*sent, id.0)).collect();
+        if selected.is_empty() || selected.len() != keys.len() {
+            return Err(Error::InvalidTransition);
+        }
+        self.update(|s| {
+            s.history.retain(|row| match row.slot {
+                Slot::Outgoing(i) => {
+                    s.outgoing[i].state == State::Queued
+                        || !selected.remove(&(true, s.outgoing[i].id.0))
+                }
+                Slot::Incoming(i) => !selected.remove(&(false, s.incoming[i].0)),
+            });
+            if !selected.is_empty() {
+                return Err(Error::InvalidTransition);
+            }
+            Ok(())
+        })
+    }
+
     fn erase_body(
         &mut self,
         id: MessageId,

@@ -1,4 +1,4 @@
-"""Two ABI v3 clients, in-memory SMP operators and loopback SOCKS/TLS only.
+"""ABI v3 clients, in-memory SMP operators and loopback SOCKS/TLS only.
 
 Run with a --features direct shared library. See DIRECT-LAB.md.
 This is a synthetic interoperability fixture, not a production server.
@@ -7,6 +7,7 @@ import argparse
 import base64
 import collections
 import concurrent.futures
+from contextlib import ExitStack
 import ctypes
 import datetime
 import functools
@@ -190,6 +191,7 @@ class Mailbox:
         self.tx = secrets.token_bytes(24)
         self.ids = b"IDS " + short(self.rx) + short(self.tx) + short(spki(secret)) + b"1M000"
         self.sender = None
+        self.claim = threading.Lock()
         self.pending = collections.deque()
         self.ready = threading.Event()
 
@@ -197,9 +199,15 @@ class Mailbox:
         assert req.entity == self.tx
         if req.body.startswith(b"SKEY "):
             key, rest = split(req.body[5:])
-            assert not rest and self.sender is None
-            self.sender = serialization.load_der_public_key(key)
-            req.verify(self.sender, binding)
+            assert not rest
+            sender = serialization.load_der_public_key(key)
+            req.verify(sender, binding)
+            with self.claim:
+                # Identical keys may retry a lost SKEY result, different
+                # readers may never replace the first authenticated sender.
+                if self.sender is not None and self.sender != sender:
+                    return b"ERR AUTH"
+                self.sender = sender
         else:
             assert req.body.startswith((b"SEND T ", b"SEND F "))
             req.verify(self.sender, binding)
@@ -209,6 +217,7 @@ class Mailbox:
             wrapped = self.wrap.encrypt(pad(payload, 16066), msg_id).ciphertext
             self.pending.append((msg_id, b"MSG " + short(msg_id) + wrapped))
             self.ready.set()
+        return b"OK"
 
 
 class Broker(socketserver.BaseRequestHandler):
@@ -323,8 +332,23 @@ class Broker(socketserver.BaseRequestHandler):
             nonce[1] ^= 23
             inner = Request(box.decrypt(data, bytes(nonce)))
             assert inner.corr == fwd.corr
-            mailbox = destination.queues[inner.entity]
-            mailbox.submit(inner, binding)
+            barrier = self.server.claim_barrier
+            if barrier is not None and inner.body.startswith(b"SKEY "):
+                barrier.wait()
+                self.server.claim_barrier = None
+            mailbox = destination.queues.get(inner.entity)
+            if mailbox is None:
+                assert inner.body.startswith(b"SKEY ")
+                result = b"ERR AUTH"
+            elif inner.body.startswith(b"SKEY ") and self.server.defer_claim:
+                self.server.defer_claim = False
+                result = b"ERR INTERNAL"
+            else:
+                result = mailbox.submit(inner, binding)
+            if inner.body.startswith(b"SKEY ") and self.server.lose_claim:
+                assert result == b"OK"
+                self.server.lose_claim = False
+                return
             if inner.body.startswith(b"SEND ") and self.server.delayed_send is not None:
                 started, release = self.server.delayed_send
                 self.server.delayed_send = None
@@ -334,10 +358,10 @@ class Broker(socketserver.BaseRequestHandler):
                 self.server.drop_pres = False
                 return
             nonce = secrets.token_bytes(24)
-            clear = reply(inner.corr, mailbox.tx, b"OK", 16226)
+            clear = reply(inner.corr, inner.entity, result, 16226)
             pres = b"PRES 1" + nonce + box.encrypt(clear, nonce).ciphertext
             ch.send(fwd.corr, binding, pres)
-            if inner.body.startswith(b"SEND "):
+            if result != b"OK" or inner.body.startswith(b"SEND "):
                 return
 
 
@@ -358,6 +382,9 @@ class Network(socketserver.ThreadingTCPServer):
         self.delayed_sub = None
         self.delayed_send = None
         self.delayed_delete = None
+        self.claim_barrier = None
+        self.defer_claim = False
+        self.lose_claim = False
         self.errors = queue.Queue()
         self.acked = queue.Queue()
         self.drop_ack = False
@@ -414,6 +441,9 @@ class Device:
         request = json.dumps({"op": op, **options}).encode()
         code = self.dll.xau_v3_call(self.handle, request, len(request), self.buffer, len(self.buffer))
         self.network.check()
+        if isinstance(expect, tuple):
+            assert code in expect, (op, code)
+            return code
         if expect is not None:
             assert code == expect, (op, code)
             return
@@ -433,8 +463,89 @@ class Device:
         return [(r["text"], r["state"]) for r in self.call("snapshot")["rows"]]
 
 
-def cancel_during_poll(a, _b, network):
+def invitation_race(a, b, root, receive, *, accept):
+    from invitation_race import compete
+
+    with ExitStack() as stack:
+        others = []
+        for folder in ("competitor", "late"):
+            device = Device(a.dll, b.network, root / folder, True)
+            stack.callback(device.close)
+            others.append(device)
+        compete(a, b, *others, receive, profile_picture, accept=accept)
+
+
+def exercise_race(a, b, network, *, accept):
+    def receive(device, predicate):
+        device.receive()
+        assert predicate(device.call("snapshot"))
+
+    # Hold both SKEY operations at the destination before releasing either.
+    network.claim_barrier = threading.Barrier(2, timeout=10)
+    invitation_race(a, b, pathlib.Path(a.args[0].decode()).parent, receive, accept=accept)
+    assert network.claim_barrier is None
+    expected_queues = 1 if accept else 0
+    assert [len(op.queues) for op in network.storage] == [expected_queues * 2] * 2
+    assert network.deletions == (2 if accept else 4)
+
+
+def exercise_claim_recovery(a, b, network):
+    from invitation_race import check_denial, discard, reopen
+
     a.call("invite")
+    link = a.call("snapshot")["link"]
+    b.call("join", link=link, name="B", sharing="private")
+    waiting = b.call("snapshot")
+    mailbox = next(iter(network.storage[0].queues.values()))
+    network.reject = 3
+    b.call("flush", expect=-10)
+    assert reopen(b) == waiting and mailbox.sender is None
+    network.defer_claim = True
+    b.call("flush", expect=-10)
+    assert reopen(b) == waiting and mailbox.sender is None
+    network.lose_claim = True
+    b.call("flush", expect=-8)
+    assert reopen(b) == waiting
+    installed = mailbox.sender
+    assert installed is not None and not mailbox.pending
+    b.call("flush", expect=1)
+    assert mailbox.sender == installed and len(mailbox.pending) == 1
+    assert reopen(b)["confirmation_pending"] is False
+    a.receive()
+    request = a.call("snapshot")
+    assert request["phase"] == "consent" and request["name"] == "B"
+    discard(b)
+    # A refused *reply* SKEY must not silently cancel the owner's consent.
+    a.call("confirm", name="A", expect=-10)
+    assert reopen(a) == request
+    discard(a)
+
+    # A failed local write cannot claim a terminal state. The original
+    # pending claim remains recoverable with the same key on next open.
+    root = pathlib.Path(a.args[0].decode()).parent
+    stale = Device(a.dll, network, root / "stale", True)
+    try:
+        stale.call("join", link=link, name="D", sharing="private")
+        pending = root / "stale" / "pending"
+        pending.mkdir()
+        try:
+            stale.call("flush", expect=-5)
+        finally:
+            pending.rmdir()
+        assert reopen(stale)["confirmation_pending"] is True
+        terminate_during_poll(stale, network, "flush", -10)
+        check_denial(stale)
+        before = len(network.attempts)
+        stale.call("flush", expect=0)
+        assert len(network.attempts) == before
+        discard(stale)
+    finally:
+        stale.close()
+    assert not any(op.queues for op in network.storage)
+    print("OK unresolved claim retry after restart, same sender, refused reply and failed cancellation write")
+
+
+def terminate_during_poll(a, network, operation, expected):
     started, release = network.delayed_sub = (threading.Event(), threading.Event())
     with concurrent.futures.ThreadPoolExecutor(1) as pool:
         # A concurrent snapshot must not share the poll's output buffer.
@@ -442,7 +553,7 @@ def cancel_during_poll(a, _b, network):
         call = pool.submit(a.dll.xau_v3_call, a.handle, request, len(request), None, 0)
         try:
             assert started.wait(8)
-            a.call("cancel", expect=0)
+            a.call(operation, expect=expected)
             assert a.call("snapshot")["revocation_pending"] is True
         finally:
             release.set()
@@ -450,6 +561,11 @@ def cancel_during_poll(a, _b, network):
     a.call("poll", expect=-10)
     a.call("poll", expect=-10)
     assert a.call("snapshot")["phase"] == "invalidated"
+
+
+def cancel_during_poll(a, _b, network):
+    a.call("invite")
+    terminate_during_poll(a, network, "cancel", 0)
     print("OK delayed subscription discarded after cancellation")
 
 
@@ -527,7 +643,12 @@ def cancel_profile_join(a, b, network, sharing):
     link = a.call("snapshot")["link"]
     profile = {"image": profile_picture()} if sharing == "standard" else {}
     b.call("join", link=link, name="Bruno", sharing=sharing, **profile)
-    assert b.call("snapshot")["confirmation_pending"] is True
+    b.close()
+    b.open()
+    joining = b.call("snapshot")
+    assert joining["confirmation_pending"] is True and joining["phase"] == "joining"
+    assert joining.get("profile_private") is (True if sharing == "private" else None)
+    assert "name_confirmation_required" not in joining
     before = [set(op.queues) for op in network.storage]
     assert [len(q) for q in before] == [2, 2]
     b.call("cancel", expect=0)
@@ -535,6 +656,7 @@ def cancel_profile_join(a, b, network, sharing):
     b.open()
     state = b.call("snapshot")
     assert state["phase"] == "invalidated" and state["revocation_pending"] is True
+    assert "profile_private" not in state and "name_confirmation_required" not in state
     assert not (state["confirmation_pending"] or state.get("image") or state["name"] or state["link"])
     b.call("flush", expect=0)
     assert network.deletions == 0
@@ -603,6 +725,190 @@ def exercise_unicode_profiles(a, b, network):
     assert blocked["phase"] == "blocked" and blocked["name"] == owner
     assert blocked["image"] == photo2
     print("OK Unicode names in consent, active and blocked checkpoints, photo update and next text")
+
+
+def exercise_peer_rename(a, b, network):
+    first, second = profile_picture(), profile_picture(white=True)
+    a.call("invite")
+    b.call("join", link=a.call("snapshot")["link"], name="Bruno", image=first)
+    b.call("flush", expect=1)
+    a.receive()
+    a.call("confirm", name="Local", sharing="private")
+    assert a.call("snapshot")["profile_private"] is True
+    a.call("flush", expect=1)
+    b.receive()
+    b.call("enqueue", text="antes")
+    b.call("flush", expect=1)
+    a.receive()
+    a.call("flush", expect=1)
+    b.receive()
+    original = a.call("snapshot")
+    assert original["profile_private"] is True and "name_confirmation_required" not in original
+    assert "profile_private" not in b.call("snapshot")
+    assert "name_changes" not in original and original["name"] == "Bruno"
+    alias = "só aqui"
+    a.call("local_alias", expected="", alias=alias, expect=0)
+
+    # Publishing remains opt-in for the photo. Reconciliation alone is
+    # not a new authorization to advertise this device's account name.
+    b.call("profile", name="ignored", image=first)
+    b.call("flush", expect=0)
+    updated = "新" * 45
+    b.call("publish_name", expected="Bruno", name=updated, expect=-1)
+    b.call("publish_name", expected="Bruno", name=updated, image=second, expect=-1)
+    b.call("profile", name=updated, image=second, expect=-1)
+    b.call("flush", expect=0)
+    b.call("publish_name", expected="Bruno", name=updated, image=first)
+    b.close()
+    b.open()
+    b.call("publish_name", expected="Bruno", name=updated, image=first)
+    b.call("flush", expect=1)
+    b.call("flush", expect=0)
+    network.drop_ack = True
+    marker = a.receive()
+    changed = a.call("snapshot")
+    assert a.receive() == marker
+    assert changed["name"] == updated and changed["image"] == first
+    assert changed["local_alias"] == alias
+    assert changed["rows"] == original["rows"]
+    changes = changed["name_changes"]
+    assert len(changes) == 1 and changes == a.call("snapshot")["name_changes"]
+    event = changes[0]
+    assert len(base64.b64decode(event["id"], validate=True)) == 16
+    assert event["from_name"] == "Bruno" and event["to_name"] == updated
+    assert event["created_at"] > 0 and event["after_rows"] == 1
+    a.call("clear_history", expected=original["clear_token"], expect=-1)
+    a.call("publish_name", expected="Local", name="Local private account")
+    a.call("profile", name="Local private account", image=first)
+    a.call("flush", expect=0)
+    assert b.call("snapshot")["name"] == "Local" and not b.call("snapshot")["image"]
+    b.call("profile", name=updated, image=second)
+    b.call("flush", expect=1)
+    a.receive()
+    assert a.call("snapshot")["name_changes"] == changes
+    assert a.call("snapshot")["image"] == second
+
+    b.call("enqueue", text="depois")
+    b.call("flush", expect=1)
+    a.receive()
+    a.call("flush", expect=1)
+    b.receive()
+    assert b.rows() == [("antes", 6), ("depois", 6)]
+    a.call("erase", id=original["rows"][0]["id"], direction="received", expected="antes")
+    a.close()
+    a.open()
+    assert a.call("snapshot")["name_changes"] == [{**event, "after_rows": 0}]
+    assert a.rows() == [("depois", 0)]
+    a.call("block", expect=0)
+    a.close()
+    a.open()
+    blocked = a.call("snapshot")
+    assert "profile_private" not in blocked and "name_confirmation_required" not in blocked
+    assert blocked["name"] == updated and blocked["name_changes"][0]["id"] == event["id"]
+    assert blocked["local_alias"] == alias
+    a.call("clear_history", expected=blocked["clear_token"])
+    cleared = a.call("snapshot")
+    assert "name_changes" not in cleared and not cleared["rows"]
+    assert cleared["name"] == updated and cleared["image"] == second
+    assert cleared["local_alias"] == alias
+    print("OK remote rename, replay, private profile, text delivery, erase, block and history clear")
+
+
+def exercise_publish_name(a, b, network):
+    a.call("invite")
+    b.call("join", link=a.call("snapshot")["link"], name="Bruno")
+    b.call("publish_name", expected="Bruno", name="B", expect=-1)
+    b.call("flush", expect=1)
+    a.receive()
+    a.call("confirm", name="Ana")
+    a.call("publish_name", expected="Ana", name="A", expect=-1)
+    a.call("flush", expect=1)
+    b.receive()
+    for device, peer, before, after in ((a, b, "Ana", "A"), (b, a, "Bruno", "B")):
+        device.close()
+        device.open()
+        state = device.call("snapshot")
+        assert "name_confirmation_required" not in state
+        device.call("profile", name=after)
+        device.call("profile", name=after, image=profile_picture(), expect=-1)
+        device.call("publish_name", expected=before, name=after, image=profile_picture(), expect=-1)
+        device.call("publish_name", expected="wrong", name=after, expect=-1)
+        device.call("publish_name", expected=before, name=before)
+        device.call("publish_name", name=after, expect=-1)
+        device.call("publish_name", expected=before, name=after, alias="private", expect=-1)
+        device.call("publish_name", expected=before, name=after, sharing="standard", expect=-1)
+        assert device.call("snapshot") == state
+        device.call("flush", expect=0)
+        device.call("publish_name", expected=before, name=after)
+        device.close()
+        device.open()
+        device.call("publish_name", expected=before, name=after)
+        device.call("profile", name=after)
+        device.call("flush", expect=1)
+        peer.receive()
+        received = peer.call("snapshot")
+        assert received["name"] == after and not received["image"] and not received["rows"]
+        event, = received["name_changes"]
+        assert event["from_name"] == before and event["to_name"] == after and event["after_rows"] == 0
+        device.call("publish_name", expected=before, name=after)
+        device.call("publish_name", expected=before, name="stale", expect=-1)
+        device.call("profile", name=before, image=profile_picture(), expect=-1)
+        device.call("flush", expect=0)
+        peer.call("flush", expect=0)
+    a.call("enqueue", text="depois do novo nome")
+    a.call("flush", expect=1)
+    b.receive()
+    assert b.rows() == [("depois do novo nome", 0)]
+    b.call("flush", expect=1)
+    a.receive()
+    assert a.rows() == [("depois do novo nome", 6)]
+    print("OK confirmed name-only publication in both directions, idempotent restart and next text")
+
+
+def exercise_legacy_name_update(a, b, _network):
+    # Pairing accepts legacy names that are unsafe inside rename events.
+    # An effective update must pass the receiver's stricter profile rules.
+    jpeg, old = profile_picture(), "An\u2028a"
+    a.call("invite")
+    b.call("join", link=a.call("snapshot")["link"], name=old, image=jpeg)
+    b.call("flush", expect=1)
+    a.receive()
+    a.call("confirm", name="Bi\u200ea")
+    a.call("flush", expect=1)
+    b.receive()
+    assert a.call("snapshot")["image"] == jpeg
+    b.call("profile", name=old, image=jpeg, expect=0)
+    b.call("publish_name", expected=old, name=old, image=jpeg, expect=0)
+    b.call("profile", name=old, expect=-1)
+    a.call("profile", name="Bi\u200ea", image=jpeg, expect=-1)
+    a.call("flush", expect=0)
+    b.call("flush", expect=0)
+    b.close()
+    b.open()
+    b.call("profile", name=old, expect=-1)
+    b.call("flush", expect=0)
+    # A rejected removal must leave the original JPEG digest available.
+    b.call("publish_name", expected=old, name="Ana", image=jpeg)
+    b.call("flush", expect=1)
+    a.receive()
+    fixed = a.call("snapshot")
+    assert fixed["name"] == "Ana" and fixed["image"] == jpeg
+    b.call("profile", name="Ana")
+    b.close()
+    b.open()
+    b.call("profile", name="Ana")
+    b.call("flush", expect=1)
+    b.call("flush", expect=0)
+    a.receive()
+    assert a.call("snapshot")["image"] is None
+    a.call("publish_name", expected="Bi\u200ea", name="Bia")
+    a.call("flush", expect=1)
+    b.receive()
+    a.call("profile", name="Bia", image=jpeg)
+    a.call("flush", expect=1)
+    b.receive()
+    assert b.call("snapshot")["image"] == jpeg
+    print("OK legacy pairing name preserved on idle, corrected before photo removal and addition")
 
 
 def exercise_clear(a, b, network):
@@ -739,6 +1045,43 @@ def removed(device, pending):
     device.call("flush", expect=0)
     device.call("poll", expect=-10)
     device.call("enqueue", text="não enviar", expect=-1)
+
+
+def exercise_local_alias(a, b, network):
+    pair_for_removal(a, b)
+    peer = b.call("snapshot")
+    alias = "nome só neste dispositivo 🦊"
+    assert a.dll.xau_v3_route(a.handle, 0, 0) == 0
+    a.call("local_alias", expected="", alias="  " + alias + " ", expect=0)
+    a.close()
+    a.open()
+    state = a.call("snapshot")
+    assert state["local_alias"] == alias and state["name"] == "Bruno"
+    a.call("local_alias", expected="", alias="versão antiga", expect=-1)
+    assert a.call("flush") == 0 and b.call("snapshot") == peer
+    b.call("profile", name="Bruno", image=profile_picture(white=True))
+    assert b.call("flush") == 1
+    a.receive()
+    state = a.call("snapshot")
+    assert state["local_alias"] == alias and state["image"] == profile_picture(white=True)
+    a.call("enqueue", text="mensagem normal")
+    assert a.call("flush") == 1
+    b.receive()
+    assert b.rows() == [("mensagem normal", 0)]
+    assert b.call("snapshot")["name"] == "Ana" and "local_alias" not in b.call("snapshot")
+    a.call("block", expect=0)
+    a.close()
+    a.open()
+    assert a.call("snapshot")["local_alias"] == alias
+    a.call("local_alias", expected=alias, alias="outra", expect=0)
+    assert a.call("snapshot")["local_alias"] == "outra"
+    a.call("delete_contact", expected=a.call("snapshot")["contact_token"], expect=0)
+    a.close()
+    a.open()
+    removed(a, True)
+    a.call("local_alias", expected="", alias=alias, expect=-1)
+    assert not network.deletions
+    print("OK local alias offline, no publication, peer profile update, block and contact removal")
 
 
 def exercise_delete_contact(a, b, network):
@@ -1165,11 +1508,14 @@ def main():
             dll = load(args.library)
     else:
         dll = load(args.library)
-    for scenario in (exercise, exercise_unicode_profiles, exercise_clear, exercise_delete_chat, exercise_delete_contact,
+    for scenario in (exercise, exercise_unicode_profiles, exercise_local_alias, exercise_peer_rename, exercise_publish_name, exercise_legacy_name_update, exercise_clear, exercise_delete_chat, exercise_delete_contact,
                      exercise_contact_races, exercise_cancellation, cancel_during_poll):
         run_scenario(dll, scenario)
     for sharing in ("standard", "private"):
         run_scenario(dll, functools.partial(cancel_profile_join, sharing=sharing))
+    for accept in (True, False):
+        run_scenario(dll, functools.partial(exercise_race, accept=accept))
+    run_scenario(dll, exercise_claim_recovery)
 
 
 def run_scenario(dll, scenario):

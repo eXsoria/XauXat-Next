@@ -1,5 +1,7 @@
 # Duas instâncias da ABI v3 em loopback
 
+O caso `exercise_local_alias` atribui um nome local sem rede, reabre, recebe uma atualização da fotografia e envia uma mensagem normal. Verifica que o par nunca vê o nome local, que o bloqueio o conserva e que apagar o contacto também o remove.
+
 O [teste](test_direct.py) carrega a biblioteca Rust compilada com a opção `direct`. Dois perfis usam chaves, diretórios e âmbitos distintos. A cada reabertura o teste recria o identificador da instância com a mesma chave e o mesmo diretório. A simulação termina o SOCKS5 num único socket em `127.0.0.1`, numa porta efémera. Não há resolução de nomes externos, serviço Tor, operador público nem servidor de produção.
 
 ## Execução local e CI
@@ -20,11 +22,23 @@ Em macOS usar a extensão `.dylib`. Em Windows com PowerShell usar `.venv-direct
 
 ## Cobertura e limites
 
+O ensaio `exercise_legacy_name_update` estabelece uma ligação com U+2028 no nome e uma fotografia. Confirma que uma tentativa de remover a fotografia com esse nome é recusada sem avanço da fila antes e depois do reinício. O outro cliente recebe o nome corrigido com o JPEG anterior e, depois, a remoção da fotografia. No sentido inverso, a adição de uma fotografia com U+200E no nome também exige a correção prévia. Os ensaios de pedido, cancelamento e bloqueio verificam o indicador `profile_private` nas fases elegíveis.
+
+O ensaio `exercise_publish_name` muda apenas o nome, nos dois sentidos e sem fotografia. Recusa uma imagem nova, uma edição obsoleta e pedidos com campos de alcunha ou partilha. Repetir a confirmação depois de reabrir cria uma única atualização por sentido. A mensagem seguinte recebe o recibo de entrega.
+
+O ensaio `exercise_peer_rename` muda o nome preservando a fotografia existente e perde a primeira confirmação de receção. Depois de reabrir, o aviso aparece uma única vez. Uma alteração posterior apenas de fotografia mantém o aviso original. O perfil privado do outro cliente mantém-se reservado. A mensagem seguinte recebe o recibo de entrega. Apagar uma linha anterior reajusta a posição do aviso. Bloquear mantém o histórico e limpá-lo conserva o nome e a fotografia atuais.
+
 O ensaio `exercise_unicode_profiles` usa dois nomes de 135 e 200 bytes UTF-8. Verifica a recusa de nomes inválidos antes de criar a fila, a confirmação nos dois sentidos e a reabertura durante o consentimento, com a ligação ativa e depois do bloqueio. Uma atualização da fotografia sobrevive ao reinício e a mensagem seguinte recebe o recibo de entrega. O teste Rust `legacy_unicode_confirmation_and_updates_allow_the_next_text_after_reopen` cobre também os perfis comprimidos e a receção de atualizações com nomes incompatíveis.
 
 O ensaio `exercise_delete_contact` entrega uma mensagem durante a confirmação e exige uma nova seleção. Simula uma resposta de envio perdida, coloca texto e uma alteração de perfil em espera e desliga a rota. Apagar o contacto preserva a cópia do outro aparelho, descarta os envios locais e conserva o necessário para revogar apenas a fila de receção do próprio utilizador. A resposta relativa à fila errada é recusada. O outro aparelho bloqueia a ligação, apaga o contacto e, depois de uma recusa do servidor, desiste explicitamente da revogação. O teste verifica a persistência da marca terminal e a ausência de novos pedidos, apesar de a fila continuar no servidor simulado.
 
 O ensaio `exercise_contact_races` atrasa as respostas de envio, subscrição e remoção. Confirma que a conclusão do envio invalida a seleção anterior e que uma subscrição tardia não reativa o contacto. Uma desistência concorrente não substitui uma remoção entretanto confirmada. O caso de um contacto bloqueado com fila já removida não emite um segundo pedido.
+
+O [ensaio de convite único](invitation_race.py) usa quatro instalações descartáveis do Next. Duas leem o mesmo convite com o autor desligado. O destino simulado só liberta as duas operações `SKEY` quando ambas chegaram. Só um perfil pode chegar ao pedido de aceitação. Depois da resposta do autor, a quarta instalação repete a leitura do QR guardado. O teste verifica a persistência do nome e da fotografia certos, uma mensagem e um recibo após reabrir, a remoção das duas filas de resposta recusadas e a continuação da conversa autorizada.
+
+Num segundo percurso o autor recusa o pedido sem rede e apaga a sua fila após reabrir. A recusa é silenciosa. O leitor que conseguiu reservar o convite ainda vê o pedido enviado até o cancelar. O ensaio verifica a remoção independente das quatro filas e a ausência de contactos ativos. Estes dois percursos também correm no [ensaio com servidores oficiais](../interop/README.md#next-com-dois-servidores-smp-oficiais).
+
+O caso `exercise_claim_recovery` cobre recusa no intermediário, falha temporária no destino e perda da resposta a uma reserva já aceite. Após reiniciar, o motor tem de recuperar a mesma chave de remetente e entregar uma única confirmação. O ensaio cancela o pedido do leitor e verifica que uma recusa ao responder mantém o pedido no dispositivo do autor. Depois testa uma leitura tardia com falha de escrita local e uma subscrição pendente. Só a gravação da recusa definitiva impede novas tentativas de envio após reabrir.
 
 Uma subscrição em curso recebe a resposta inicial `SOK` só depois do cancelamento. O teste exige recusa nessa operação e nas duas leituras seguintes, sem revogar a rota Tor para mascarar uma eventual reutilização do socket.
 

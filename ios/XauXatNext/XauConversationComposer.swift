@@ -8,6 +8,12 @@ struct XauConversationComposer: View {
     let canSend: Bool
     let submit: () -> Void
     let unavailable: () -> Void
+    var original: String?
+    var cancelEdit: () -> Void = {}
+    var reply: String?
+    var cancelReply: () -> Void = {}
+    var timed: (() -> Void)?
+    var covering: (Bool) -> Void = { _ in }
     @Environment(\.colorScheme) private var scheme
     @State private var attaching = false
 
@@ -16,26 +22,54 @@ struct XauConversationComposer: View {
     }
 
     var body: some View {
-        HStack(alignment: .bottom) {
-            Button { attaching = true } label: {
-                Image(systemName: "plus").font(.title2.weight(.medium))
-                    .frame(width: 32, height: 44)
-                    .contentShape(Rectangle())
+        VStack(spacing: 0) {
+            if let context = original ?? reply {
+                HStack(spacing: 12) {
+                    Image(systemName: original == nil ? "arrowshape.turn.up.left" : "pencil")
+                        .foregroundColor(.secondary)
+                    Text(verbatim: context).lineLimit(3).frame(maxWidth: .infinity, alignment: .leading)
+                    Button(action: original == nil ? cancelReply : cancelEdit) {
+                        Image(systemName: "multiply").frame(width: 44, height: 44).contentShape(Rectangle())
+                    }
+                    .accessibilityLabel(original == nil ? "Cancelar resposta" : "Cancelar edição")
+                    .accessibilityIdentifier(original == nil ? "composer.cancelReply" : "composer.cancelEdit")
+                }
+                .padding(.leading, 14)
+                .padding(.trailing, 4)
+                .frame(minHeight: 54)
+                .background(Color(uiColor: .tertiarySystemBackground))
+                Divider()
             }
-            .padding(.trailing, 3)
-            .accessibilityLabel("Adicionar anexo")
-            .accessibilityIdentifier("composer.attach")
-            .confirmationDialog("Anexar", isPresented: $attaching, titleVisibility: .visible) {
-                Button("Proteger conteúdo com código", action: unavailable)
-                Button("Autocolantes e sons", action: unavailable)
-                Button("Tirar fotografia", action: unavailable)
-                Button("Escolher da fototeca", action: unavailable)
-                Button("Colar imagem", action: unavailable)
-                Button("Escolher ficheiro", action: unavailable)
-                Button("Cancelar", role: .cancel) {}
+            controls
+        }
+        .background(.regularMaterial)
+        .onChange(of: attaching) { covering($0) }
+        .onDisappear { if attaching { covering(false) } }
+    }
+
+    private var controls: some View {
+        HStack(alignment: .bottom) {
+            if original == nil {
+                Button { attaching = true } label: {
+                    Image(systemName: "plus").font(.title2.weight(.medium))
+                        .frame(width: 32, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .padding(.trailing, 3)
+                .accessibilityLabel("Adicionar anexo")
+                .accessibilityIdentifier("composer.attach")
+                .confirmationDialog("Anexar", isPresented: $attaching, titleVisibility: .visible) {
+                    Button("Proteger conteúdo com código", action: unavailable)
+                    Button("Autocolantes e sons", action: unavailable)
+                    Button("Tirar fotografia", action: unavailable)
+                    Button("Escolher da fototeca", action: unavailable)
+                    Button("Colar imagem", action: unavailable)
+                    Button("Escolher ficheiro", action: unavailable)
+                    Button("Cancelar", role: .cancel) {}
+                }
             }
 
-            if draft.isEmpty {
+            if draft.isEmpty && original == nil {
                 Button(action: unavailable) {
                     Image("xauxat-mask").renderingMode(.template).resizable().scaledToFit()
                         .frame(width: 24, height: 24)
@@ -48,7 +82,7 @@ struct XauConversationComposer: View {
             }
             HStack(alignment: .bottom, spacing: 4) {
                 editor
-                if draft.isEmpty {
+                if draft.isEmpty && original == nil {
                     idleControls
                 } else {
                     send
@@ -59,25 +93,26 @@ struct XauConversationComposer: View {
         .buttonStyle(.plain)
         .foregroundColor(champagne)
         .padding(.horizontal, 12)
-        .background(.regularMaterial)
     }
 
     private var editor: some View {
         let outline = RoundedRectangle(cornerRadius: 21)
         return HStack(alignment: .bottom, spacing: 0) {
             messageInput
-            Button(action: unavailable) {
-                Image(systemName: "waveform").font(.body).frame(width: 36, height: 44)
-                    .contentShape(Rectangle())
+            if original == nil {
+                Button(action: unavailable) {
+                    Image(systemName: "waveform").font(.body).frame(width: 36, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .accessibilityLabel("Autocolantes de áudio")
+                .accessibilityIdentifier("composer.sounds")
+                Button(action: unavailable) {
+                    Image(systemName: "face.smiling").font(.body).frame(width: 36, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .accessibilityLabel("Autocolantes")
+                .accessibilityIdentifier("composer.stickers")
             }
-            .accessibilityLabel("Autocolantes de áudio")
-            .accessibilityIdentifier("composer.sounds")
-            Button(action: unavailable) {
-                Image(systemName: "face.smiling").font(.body).frame(width: 36, height: 44)
-                    .contentShape(Rectangle())
-            }
-            .accessibilityLabel("Autocolantes")
-            .accessibilityIdentifier("composer.stickers")
         }
         .frame(maxWidth: .infinity, minHeight: 44)
         .background(scheme == .dark ? XauXatPalette(scheme).background : Color.white, in: outline)
@@ -173,22 +208,35 @@ struct XauConversationComposer: View {
         }
     }
 
-    private var sendButton: some View {
+    @ViewBuilder private var sendButton: some View {
+        if original == nil, reply == nil, let timed {
+            sendControl.accessibilityAction(named: Text("Mensagem temporária")) { timed() }
+        } else {
+            sendControl
+        }
+    }
+
+    private var sendControl: some View {
         Button(action: submit) {
-            Image(systemName: "arrow.up.circle.fill")
+            Image(systemName: original == nil ? "arrow.up.circle.fill" : "checkmark.circle.fill")
                 .resizable().frame(width: 29, height: 29)
                 .frame(width: 44, height: 44)
                 .contentShape(Rectangle())
         }
         .disabled(!canSend)
-        .accessibilityLabel("Enviar mensagem")
+        .accessibilityLabel(original == nil ? "Enviar mensagem" : "Guardar edição")
         .accessibilityIdentifier("composer.send")
         .contextMenu {
-            Button(action: unavailable) {
-                Label("Enviar mensagem em direto", systemImage: "bolt.fill")
-            }
-            Button(action: unavailable) {
-                Label("Mensagem temporária", systemImage: "stopwatch")
+            if original == nil {
+                Button(action: unavailable) {
+                    Label("Enviar mensagem em direto", systemImage: "bolt.fill")
+                }
+                if reply == nil, let timed {
+                    Button(action: timed) {
+                        Label("Mensagem temporária", systemImage: "stopwatch")
+                    }
+                    .accessibilityIdentifier("composer.timed")
+                }
             }
         }
     }

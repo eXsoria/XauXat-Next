@@ -26,7 +26,7 @@ use std::{
 use xauxat_domain::invitation::{self, Invitation};
 use xauxat_transport::{
     Path, TorGate,
-    driver::{Inbox, Worker},
+    driver::{Inbox, SenderClaim, Worker},
     smp::queue::{Body, Deletion, Recipient, Sender},
 };
 use zeroize::Zeroizing;
@@ -594,7 +594,14 @@ impl Client {
             .relay_candidates(relays, &op.r)
             .map_err(network)?;
         if !dest.secured {
-            route.secure(&dest.keys).map_err(network)?;
+            if route.claim_sender(&dest.keys).map_err(network)? == SenderClaim::Denied {
+                // Only the reader with an unsent first confirmation can
+                // lose this invitation. Protect an already accepted peer.
+                if let Some((request, true)) = packet.as_ref() {
+                    self.disconnect_locked(Disconnect::CancelInvitation, Some(request))?;
+                }
+                return Err(REJECTED);
+            }
             dest.secured = true;
             self.db(|t| {
                 let mut latest = Credentials::load(t)?;
@@ -632,8 +639,20 @@ impl Client {
         // Wait for a pending confirm, SKEY, SEND or DEL. Revalidate the
         // selected checkpoint under the same lock as late incoming data.
         let _send = self.send.lock().map_err(|_| REOPEN)?;
+        self.disconnect_locked(action, None)
+    }
+
+    // Called with the send lock held. Re-read the phase and the pending
+    // request under the same lock as the receiver before discarding either.
+    fn disconnect_locked(&self, action: Disconnect, refused: Option<&[u8]>) -> Result<()> {
         self.with_selection(|t, tokens| {
             let phase = t.phase().map_err(store)?;
+            if let Some(packet) = refused
+                && (!matches!(phase, Phase::Joining { .. })
+                    || t.pending_confirmation().map_err(store)?.as_deref() != Some(packet))
+            {
+                return Err(REJECTED);
+            }
             // A poll can be waiting on SUB. Only lock the cache, before
             // committing, so a failed cache lock cannot hide a local success.
             let mut slot = self.inbox.lock().map_err(|_| REOPEN)?;
@@ -755,8 +774,12 @@ impl Client {
                     Ok(())
                 }
                 Body::Message(packet) => {
-                    t.receive_at(&packet, u64::try_from(msg.seconds).unwrap_or_default())
-                        .map_err(store)?;
+                    t.receive_routed(
+                        &packet,
+                        u64::try_from(msg.seconds).unwrap_or_default(),
+                        Some(&self.known()),
+                    )
+                    .map_err(store)?;
                     Ok(())
                 }
                 // This notification belongs to the broker, not the agent
@@ -786,7 +809,8 @@ impl Client {
     }
     fn snapshot(&self) -> Result<Vec<u8>> {
         self.with_selection(|t, slot| {
-            let (phase, confirmation_pending, image) = t.snapshot_state().map_err(store)?;
+            let (phase, confirmation_pending, image, profile_private) =
+                t.snapshot_profile().map_err(store)?;
             let contact_deleted = matches!(
                 phase,
                 Phase::Cancelled {
@@ -809,16 +833,32 @@ impl Client {
                 }
             };
             let mut rows = vec![];
+            let mut name_changes = vec![];
+            let mut name_confirmation_required = false;
+            let mut verified = false;
             let mut clear = None;
             let mut delete = None;
             let mut contact = None;
             let mut chat_deleted = false;
+            let mut local_alias = String::new();
             if matches!(phase, "active" | "blocked") {
                 let history = t.history_snapshot().map_err(store)?;
                 clear = history.clear;
                 delete = history.delete;
                 contact = Some(history.contact);
                 chat_deleted = history.chat_deleted;
+                local_alias = history.local_alias;
+                name_confirmation_required = history.name_confirmation_required;
+                verified = history.verified;
+                for event in history.name_changes {
+                    name_changes.push(serde_json::json!({
+                        "id": STANDARD.encode(event.id.0),
+                        "from_name": event.from_name,
+                        "to_name": event.to_name,
+                        "created_at": event.created_at,
+                        "after_rows": event.after_rows,
+                    }));
+                }
                 for r in history.rows {
                     let state = match r.state {
                         None => 0,
@@ -830,7 +870,7 @@ impl Client {
                         Some(State::Delivered) => 6,
                         Some(State::Read) => 7,
                     };
-                    rows.push(serde_json::json!({
+                    let mut row = serde_json::json!({
                         "state": state,
                         "id": STANDARD.encode(r.id.0),
                         "text": r.text,
@@ -850,7 +890,11 @@ impl Client {
                         "previous_truncated": r.previous_truncated,
                         "editable_until": r.editable_until,
                         "previous": r.previous,
-                    }));
+                    });
+                    if let Some(timed) = r.timed {
+                        row["timed"] = serde_json::json!(timed);
+                    }
+                    rows.push(row);
                 }
             }
             let mut view = serde_json::json!({
@@ -864,14 +908,38 @@ impl Client {
             if let Some(pending) = revocation_pending {
                 view["revocation_pending"] = pending.into();
             }
+            if !name_changes.is_empty() {
+                view["name_changes"] = name_changes.into();
+            }
+            if name_confirmation_required {
+                view["name_confirmation_required"] = true.into();
+            }
+            if verified {
+                view["verified"] = true.into();
+            }
+            if profile_private {
+                view["profile_private"] = true.into();
+            }
             if chat_deleted {
                 view["chat_deleted"] = true.into();
+            }
+            if !local_alias.is_empty() {
+                view["local_alias"] = local_alias.into();
             }
             if contact_deleted {
                 view["contact_deleted"] = true.into();
             }
             if let Some(token) = Confirmation::publish(&mut slot.clear, clear)? {
                 view["clear_token"] = token.into();
+            }
+            if phase == "active" {
+                use crate::chat::TimedPreference;
+                let (allow, ttl) = match t.timed_preference().map_err(store)? {
+                    TimedPreference::Allowed(ttl) => ("yes", ttl),
+                    TimedPreference::Denied => ("no", None),
+                    TimedPreference::Unknown => ("unknown", None),
+                };
+                view["timed_messages"] = serde_json::json!({"allow":allow, "ttl":ttl});
             }
             if let Some(token) = Confirmation::publish(&mut slot.delete, delete)? {
                 view["delete_token"] = token.into();

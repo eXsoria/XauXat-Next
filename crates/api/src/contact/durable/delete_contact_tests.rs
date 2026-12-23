@@ -38,6 +38,7 @@ fn terminal(db: &mut Thread, deletion: &[u8]) {
 fn terminal_commit_removes_profile_history_and_pending_packets_and_retains_only_our_del() {
     let folder = Folder::new();
     let (mut db, mut peer) = pair(&folder, Some(PNG));
+    db.set_local_alias("", "a minha alcunha").unwrap();
     db.set_credentials(b"session credentials").unwrap();
     let incoming = packet(&mut peer, 1, None, "uma mensagem recebida");
     db.receive(&incoming).unwrap();
