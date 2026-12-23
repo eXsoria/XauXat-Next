@@ -49,29 +49,36 @@ pub unsafe extern "C" fn xau_v3_new(
         let scope = unsafe { read(scope, scope_len, 48)? }
             .try_into()
             .map_err(|_| INVALID)?;
-        let ops = operators(unsafe { read(config, config_len, 65536)? })?;
+        let directory = operators(unsafe { read(config, config_len, 65536)? })?;
+        let candidate = Client {
+            folder,
+            key,
+            scope,
+            local_owner: directory.local_owner,
+            ops: directory.ops,
+            gate: Default::default(),
+            io: Mutex::default(),
+            send: Mutex::new(()),
+            polling: Mutex::new(()),
+            inbox: Mutex::default(),
+            closed: AtomicBool::new(false),
+        };
         let mut map = CLIENTS.lock().map_err(|_| CLOSED)?;
-        if map.len() >= 8 || map.values().any(|c| c.folder == folder) {
+        if let Some(existing) = map.values().find(|c| c.folder == candidate.folder) {
+            if (existing.local_owner.is_some() || candidate.local_owner.is_some())
+                && !existing.same_owner(&candidate)
+            {
+                return Err(REJECTED);
+            }
+            return Err(FULL);
+        }
+        if map.len() >= 8 {
             return Err(FULL);
         }
         let handle = NEXT
             .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
             .map_err(|_| FULL)?;
-        map.insert(
-            handle,
-            Arc::new(Client {
-                folder,
-                key,
-                scope,
-                ops,
-                gate: Default::default(),
-                io: Mutex::default(),
-                send: Mutex::new(()),
-                polling: Mutex::new(()),
-                inbox: Mutex::default(),
-                closed: AtomicBool::new(false),
-            }),
-        );
+        map.insert(handle, Arc::new(candidate));
         Ok(handle)
     })
 }
