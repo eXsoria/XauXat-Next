@@ -60,6 +60,23 @@ final class ConversationBookmarkTests: XCTestCase {
         }
     }
 
+    func testPartiallyHiddenTailPreservesTheUnreadButtonAndReopeningPosition() {
+        let rows = [message(1), message(2)]
+        let bookmark = ConversationBookmark()
+        let tail = ConversationReadMarker.Tail(session: UUID(), incoming: rows[1].id)
+        var window = ConversationWindow(count: rows.count)
+        for end: CGFloat in [610, 600.51, 600.5, 600] {
+            let position = ConversationViewport(end: end, height: 600)
+            XCTAssertEqual(position.atEnd, tail.visible(end: end, height: 600) != nil)
+            window.setAtEnd(position.atEnd, covered: false)
+            bookmark.record(rows[0].rowID, atEnd: position.atEnd, covered: false)
+            XCTAssertEqual(window.following, end <= 600.5)
+            XCTAssertEqual(bookmark.opening(in: rows, unread: 1), end <= 600.5 ? 1 : 0)
+        }
+        XCTAssertFalse(ConversationViewport(end: 0, height: 600).atEnd)
+        XCTAssertFalse(ConversationViewport(end: 1, height: 0).atEnd)
+    }
+
     @MainActor func testLockDiscardsBookmarkAndIgnoresLateCallbacks() async {
         let chat = PairedConversation(access: nil)
         let other = PairedConversation(access: nil)

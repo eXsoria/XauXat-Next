@@ -39,6 +39,10 @@ struct ConversationViewport: Equatable {
 
     init(atEnd: Bool = false) { self.atEnd = atEnd }
 
+    init(end: CGFloat, height: CGFloat) {
+        atEnd = ConversationReadMarker.Tail.isVisible(end: end, height: height)
+    }
+
     init(row: ID, minY: CGFloat, maxY: CGFloat, height: CGFloat) {
         guard height > 0, maxY > 0, minY < height, maxY > minY else { return }
         first = row

@@ -336,8 +336,9 @@ private struct ConversationTimeline: View {
                         Color.clear.frame(height: 1).id("end")
                             .background(GeometryReader { marker in
                                 let end = marker.frame(in: .named(viewport)).maxY
-                                Color.clear.preference(key: VisibleReadTail.self,
-                                                       value: tail?.visible(end: end, height: area.size.height))
+                                Color.clear
+                                    .preference(key: VisibleReadTail.self, value: tail?.visible(end: end, height: area.size.height))
+                                    .preference(key: Position.self, value: ConversationViewport(end: end, height: area.size.height))
                             })
                     }
                     .padding(.horizontal, 16)
@@ -345,10 +346,6 @@ private struct ConversationTimeline: View {
                     .frame(maxWidth: .infinity, minHeight: area.size.height, alignment: .bottom)
                     .contentShape(Rectangle())
                     .onTapGesture(perform: dismissKeyboard)
-                    .background(GeometryReader { content in
-                        let end = content.frame(in: .named(viewport)).maxY
-                        Color.clear.preference(key: Position.self, value: ConversationViewport(atEnd: end <= area.size.height + 16))
-                    })
                 }
                 .coordinateSpace(name: viewport)
                 .onPreferenceChange(Position.self) { position in

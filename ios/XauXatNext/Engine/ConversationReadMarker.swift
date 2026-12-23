@@ -8,8 +8,12 @@ struct ConversationReadMarker: Sendable {
         let session: UUID
         let incoming: Data
 
+        static func isVisible(end: CGFloat, height: CGFloat) -> Bool {
+            end > 0 && height > 0 && end <= height + 0.5
+        }
+
         func visible(end: CGFloat, height: CGFloat) -> Tail? {
-            end > 0 && height > 0 && end <= height + 0.5 ? self : nil
+            Self.isVisible(end: end, height: height) ? self : nil
         }
     }
 
