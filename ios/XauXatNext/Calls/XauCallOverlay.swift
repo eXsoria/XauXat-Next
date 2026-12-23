@@ -46,6 +46,10 @@ private struct XauAudioScreen: View {
                 .padding(.horizontal, 22)
                 .multilineTextAlignment(.center)
                 .foregroundColor(.white)
+            } else {
+                Button("Fechar", action: call.hangUp)
+                    .foregroundColor(.white)
+                    .onAppear { call.checkAccess() }
             }
         }
         .privacySensitive()

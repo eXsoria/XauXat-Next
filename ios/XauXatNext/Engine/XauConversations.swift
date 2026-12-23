@@ -268,7 +268,12 @@ final class XauConversations: ObservableObject {
             .store(in: &observations)
         session.$mute.removeDuplicates().dropFirst().sink { [weak self] _ in self?.objectWillChange.send() }
             .store(in: &observations)
-        session.$stage.removeDuplicates().dropFirst().sink { [weak self] _ in self?.objectWillChange.send() }
+        session.$stage.removeDuplicates().dropFirst().sink { [weak self] _ in
+            self?.objectWillChange.send()
+            // A contact can lock or fail before the outgoing invitation
+            // acquires an id. In that case the signal stays nil throughout.
+            Task { @MainActor in self?.calls.changed() }
+        }
             .store(in: &observations)
         session.$connected.removeDuplicates().dropFirst().sink { [weak self] _ in self?.objectWillChange.send() }
             .store(in: &observations)

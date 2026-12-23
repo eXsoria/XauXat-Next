@@ -285,7 +285,7 @@ struct XauXatConversationView: View {
     private func startCall() {
         dismissKeyboard()
         details = false
-        guard presented, live?.phase == .active, !chat.isConversationLocked,
+        guard presented, live?.phase == .active, live?.confirmationPending == false, !chat.isConversationLocked,
               chat.liveWriting == nil, !attaching else {
             callWarning = true
             return
