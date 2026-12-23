@@ -128,7 +128,10 @@ impl StateData {
         }
         let body = call::encode(id, signal, deadline).map_err(|_| Failure::Invalid)?;
         let frame = agent::message(Some(self.peer.sent), &body).map_err(|_| Failure::Invalid)?;
-        let (_, bytes) = self.peer.seal(frame).map_err(|_| Failure::Rejected)?;
+        let (reference, bytes) = self.peer.seal(frame).map_err(|_| Failure::Rejected)?;
+        if matches!(signal, Signal::Invite) {
+            self.cleared.remember_control(reference)?;
+        }
         self.pending.push(Packet {
             kind: Pending::Control,
             bytes,
@@ -184,7 +187,9 @@ impl StateData {
         Ok(false)
     }
 
-    pub(super) fn receive_call(&mut self, event: Event, broker: u64) {
+    // Only the first valid invitation can request a delivery receipt.
+    // It never counts as an offer, an answer or acceptance of the call.
+    pub(super) fn receive_call(&mut self, event: Event, broker: u64) -> bool {
         let Event {
             id,
             signal,
@@ -195,12 +200,12 @@ impl StateData {
             if self.call.as_ref().is_some_and(|c| c.id == id) {
                 self.call = None;
             }
-            return;
+            return false;
         }
         if matches!(signal, Signal::Invite) {
             let key = invitation(id);
             if self.seen.contains(&key) {
-                return;
+                return false;
             }
             // Even a refused or expired id may not be revived under a new
             // envelope after a preference change or a previous call ends.
@@ -212,16 +217,17 @@ impl StateData {
             .min(now.saturating_add(WINDOW));
         let deadline = expires_at.unwrap_or(latest).min(latest);
         if now == 0 || broker == 0 || broker > now.saturating_add(CLOCK_SKEW) || deadline <= now {
-            return;
+            return false;
         }
         if matches!(signal, Signal::Invite) {
             if self.call.is_none() && self.calls_allowed(false) {
                 self.call = Some(Active::new(id, None, deadline));
+                return true;
             }
-            return;
+            return false;
         }
         let Some(current) = self.call.as_mut().filter(|c| c.id == id) else {
-            return;
+            return false;
         };
         match signal {
             Signal::Offer(remote) if current.phase == Phase::Inviting => {
@@ -234,17 +240,19 @@ impl StateData {
                 current.phase = Phase::Answered;
                 current.expires_at = now.saturating_add(DURATION);
             }
-            Signal::Extra(ice) if current.remote.is_some() && current.extra.len() < MAX_EXTRA => {
-                if !current
-                    .extra
-                    .iter()
-                    .any(|e| e.rtc_ice_candidates == ice.rtc_ice_candidates)
-                {
-                    current.extra.push(ice);
-                }
+            Signal::Extra(ice)
+                if current.remote.is_some()
+                    && current.extra.len() < MAX_EXTRA
+                    && !current
+                        .extra
+                        .iter()
+                        .any(|e| e.rtc_ice_candidates == ice.rtc_ice_candidates) =>
+            {
+                current.extra.push(ice);
             }
             _ => {}
         }
+        false
     }
 }
 

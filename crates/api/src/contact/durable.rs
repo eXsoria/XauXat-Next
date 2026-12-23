@@ -38,6 +38,9 @@ pub(crate) use preferences::PreferenceUpdate;
 #[cfg(test)]
 mod reaction_tests;
 mod reactions;
+mod receipts;
+#[cfg(feature = "direct")]
+pub(crate) use receipts::Update as ReceiptUpdate;
 mod retention;
 #[cfg(feature = "direct")]
 pub(crate) use retention::{Choice as RetentionChoice, Selection as RetentionSelection};
@@ -102,6 +105,7 @@ const ROW_METADATA: usize = changes::MAX_BYTES
     + groups::MAX_BYTES
     + attachments::MAX_BYTES
     + calls::MAX_BYTES
+    + receipts::MAX_BYTES
     + retention::MAX_BYTES
     + preferences::MAX_BYTES
     + preferences::PEER_BYTES
@@ -172,6 +176,7 @@ struct StateData<P = Contact> {
     call: Option<calls::Active>,
     preferences: preferences::Preferences,
     retention: retention::Choice,
+    receipts: receipts::Choice,
     pending: Vec<Packet>,
     sent: Vec<(MessageId, Reference)>,
     seen: Vec<[u8; 32]>,
@@ -321,6 +326,7 @@ impl StateData {
             call.save(&mut out)?;
         }
         self.retention.save(&mut out);
+        self.receipts.save(&mut out);
         self.preferences.save(&mut out)?;
         pairing::put_profile(&mut out, &self.peer.profile, &self.profiles)?;
         Ok(out)
@@ -382,6 +388,7 @@ impl StateData {
         }
         let call = calls::Active::read(&mut d)?;
         let retention = retention::Choice::read(&mut d)?;
+        let receipts = receipts::Choice::read(&mut d)?;
         let preferences = preferences::Preferences::read(&mut d)?;
         let (profile, profiles) = pairing::read_profile(&mut d, seen.len(), name)?;
         if !d.is_empty() || !names.recorded_in(&profiles) {
@@ -402,6 +409,7 @@ impl StateData {
             call,
             preferences,
             retention,
+            receipts,
             attachments,
             names,
             pending,
@@ -520,6 +528,7 @@ impl Thread {
             call: None,
             preferences: Default::default(),
             retention: Default::default(),
+            receipts: Default::default(),
             sent: vec![],
             pending: vec![],
             seen: vec![],
@@ -784,8 +793,9 @@ impl Thread {
                         && !s.cleared.received(event)
                         && !l.incoming()?.contains(&event)
                         && !s.profiles.contains(&event)
+                        && s.receive_call(packet.0, broker_time)
                     {
-                        s.receive_call(packet.0, broker_time);
+                        s.delivery_receipt(None, incoming.reference)?;
                     }
                 }
                 agent::Content::Attachment(body) => {
@@ -866,14 +876,7 @@ impl Thread {
                             s.reactions.received_text(&t);
                         }
                     }
-                    let bytes = s
-                        .peer
-                        .receipt(incoming.reference)
-                        .map_err(|_| Failure::Rejected)?;
-                    s.pending.push(Packet {
-                        kind: Pending::Control,
-                        bytes,
-                    });
+                    s.delivery_receipt(Some(t.id()), incoming.reference)?;
                 }
                 agent::Content::Edit { event, replacement } => {
                     // Track the chat event as well as the exact packet. A peer

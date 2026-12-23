@@ -343,9 +343,6 @@ impl StateData {
             self.seen.push(unsupported_duration(id));
             return Ok(());
         }
-        if self.pending.len() >= MAX_PENDING {
-            return Err(Failure::Full);
-        }
         let (body, quoted) = match reply {
             Some(q) => (q.clean, Some(q.target)),
             None if offer.code_lock().is_some() => {
@@ -368,15 +365,7 @@ impl StateData {
         self.replies
             .received_attachment(id, broker_time, entry.transfer.offer().forwarded());
         self.attachments.live.insert((false, id.0), entry);
-        let bytes = self
-            .peer
-            .receipt(reference)
-            .map_err(|_| Failure::Rejected)?;
-        self.pending.push(Packet {
-            kind: Pending::Control,
-            bytes,
-        });
-        Ok(())
+        self.delivery_receipt(Some(id), reference)
     }
 }
 
