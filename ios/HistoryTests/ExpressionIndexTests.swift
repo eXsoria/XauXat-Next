@@ -3,6 +3,30 @@ import XCTest
 @testable import XauXatNext
 
 final class ExpressionIndexTests: XCTestCase {
+    func testReceivedStickerRequiresThe370FilenameAndFavoritesAreIdempotent() throws {
+        let name = "sticker_\(UUID().uuidString).png"
+        func sticker(_ filename: String, kind: String = "image", caption: String = "", available: Bool = true) -> Bool {
+            XauXatExpression.sticker(name: filename, kind: kind, caption: caption, available: available)
+        }
+        XCTAssertTrue(sticker(name))
+        XCTAssertTrue(sticker(name, caption: name))
+        XCTAssertFalse(sticker(name, caption: "Texto"))
+        XCTAssertFalse(sticker(name, kind: "file"))
+        XCTAssertFalse(sticker(name, available: false))
+        XCTAssertFalse(sticker("sticker_\(String(repeating: "x", count: 36)).png"))
+        XCTAssertFalse(sticker(name + ".png"))
+        let digest = Data(repeating: 9, count: 32)
+        let item = XauXatExpression(id: UUID(), kind: .sticker, title: "Teste", builtin: false,
+                                     duration: 0, stickerDigest: digest)
+        let updated = try XCTUnwrap(XauXatExpression.favorite(digest, among: [item]))
+        XCTAssertEqual(updated.map(\.id), [item.id])
+        XCTAssertTrue(updated[0].favorite)
+        XCTAssertEqual(XauXatExpression.favorite(digest, among: updated), updated)
+        XCTAssertNil(XauXatExpression.favorite(Data([1]), among: updated))
+        let legacy = Data(#"{"id":"94EEFCEE-F47A-4260-B918-311406870E2D","kind":"sticker","title":"Antigo","builtin":false,"duration":0,"favorite":false}"#.utf8)
+        XCTAssertNil(try JSONDecoder().decode(XauXatExpression.self, from: legacy).stickerDigest)
+    }
+
     func testPendingExpressionRequiresTheSameGroupProfileAndUnlockedCollection() {
         let owner = UUID(), session = UUID(), collection = UUID()
         func target(_ id: String = "G", _ profile: UUID? = nil, reopening: Bool = false,
