@@ -189,6 +189,14 @@ struct Profile {
     sharing: Sharing,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PublishName {
+    expected: String,
+    name: String,
+    image: Option<String>,
+}
+
 impl Profile {
     fn photo(&self) -> Result<SharedPhoto<'_>> {
         match (&self.sharing, self.image.as_deref()) {
@@ -222,6 +230,8 @@ enum Operation {
     },
     Confirm(Profile),
     Profile(Profile),
+    #[serde(rename = "publish_name")]
+    PublishName(PublishName),
     #[serde(rename = "local_alias")]
     LocalAlias(AliasRequest),
     Enqueue(Enqueue),
@@ -289,6 +299,17 @@ pub unsafe extern "C" fn xau_v3_call(
                 let photo = profile.photo()?;
                 c.db(|t| {
                     t.publish_photo(&profile.name, photo)
+                        .map(|_| ())
+                        .map_err(store)
+                })?;
+            }
+            Operation::PublishName(request) => {
+                let photo = match request.image.as_deref() {
+                    Some(image) => SharedPhoto::jpeg(image).map_err(|_| INVALID)?,
+                    None => SharedPhoto::default(),
+                };
+                c.db(|t| {
+                    t.publish_name(&request.expected, &request.name, photo)
                         .map(|_| ())
                         .map_err(store)
                 })?;

@@ -292,6 +292,58 @@ fn pair() -> (std::sync::MutexGuard<'static, ()>, Folder, Folder, i64, i64) {
 }
 
 #[test]
+fn publish_name_requires_explicit_legacy_consent_and_no_startup_publication() {
+    // Both initial sessions were created without any local publication tag.
+    let (_handles, a, _b, h, k) = pair();
+    let prior = snapshot(h);
+    assert_eq!(prior["name_confirmation_required"], true);
+    let request = |handle, data| call(handle, data, &mut []);
+    let photo = "data:image/jpg;base64,/9j/2Q==";
+    let next = |handle| {
+        client(handle)
+            .unwrap()
+            .db(|t| t.next_packet().map_err(store))
+            .unwrap()
+    };
+    for _ in 0..2 {
+        assert_eq!(request(h, json!({"op":"profile","name":"unknown"})), 0);
+    }
+    assert_eq!(
+        request(h, json!({"op":"profile","name":"unknown","image":photo})),
+        0
+    );
+    assert!(next(h).is_none());
+    assert_eq!(snapshot(h), prior);
+    let confirm = json!({"op":"publish_name","expected":"Bia","name":"Bia"});
+    fs::create_dir(a.0.join("pending")).unwrap();
+    assert_eq!(request(h, confirm.clone()), STORAGE);
+    fs::remove_dir(a.0.join("pending")).unwrap();
+    assert_eq!(snapshot(h), prior);
+    assert_eq!(request(h, confirm.clone()), 0);
+    assert_eq!(xau_v3_close(h), 0);
+    let h = a.open(1, &config());
+    assert!(snapshot(h).get("name_confirmation_required").is_none());
+    assert_eq!(request(h, confirm), 0);
+    assert!(next(h).is_none());
+    assert_eq!(
+        request(h, json!({"op":"profile","name":"Bia","image":photo})),
+        0
+    );
+    assert!(next(h).is_some());
+
+    // The other legacy account can authorize a real change directly.
+    assert_eq!(snapshot(k)["name_confirmation_required"], true);
+    let rename = json!({"op":"publish_name","expected":"Ana","name":"Nova"});
+    assert_eq!(request(k, rename.clone()), 0);
+    let first = next(k).unwrap();
+    assert_eq!(request(k, rename), 0);
+    assert_eq!(next(k).unwrap(), first);
+    assert!(snapshot(k).get("name_confirmation_required").is_none());
+    assert_eq!(xau_v3_close(h), 0);
+    assert_eq!(xau_v3_close(k), 0);
+}
+
+#[test]
 fn clear_history_binds_one_confirmation_to_the_current_handle_and_whole_checkpoint() {
     let (_handles, a, _b, h, k) = pair();
     let clear = |handle, token: &serde_json::Value| {

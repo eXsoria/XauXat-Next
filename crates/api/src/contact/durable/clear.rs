@@ -32,6 +32,7 @@ pub struct HistorySnapshot {
     /// Local display preference, never passed to the chat protocol.
     pub local_alias: String,
     pub name_changes: Vec<NameChange>,
+    pub name_confirmation_required: bool,
     pub chat_deleted: bool,
     pub clear: Option<HistorySelection>,
     pub delete: Option<DeleteSelection>,
@@ -93,6 +94,7 @@ impl Thread {
     pub fn history_snapshot(&mut self) -> Result<HistorySnapshot> {
         self.transaction_with_selection(false, |s, l, selection| {
             let active = s.active().ok().map(|a| a.cleared.chat_deleted);
+            let name_confirmation_required = s.name_confirmation_required();
             let local = s.local()?;
             let rows = local.rows(l)?;
             let name_changes = local.name_changes();
@@ -116,6 +118,7 @@ impl Thread {
                 rows,
                 local_alias: std::mem::take(&mut s.local_alias),
                 name_changes,
+                name_confirmation_required,
                 chat_deleted,
                 clear,
                 delete,
