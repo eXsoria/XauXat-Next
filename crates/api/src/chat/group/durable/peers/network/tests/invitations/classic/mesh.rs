@@ -1,6 +1,7 @@
 //! Two consenting Next members and a synthetic 370 owner. The owner
 //! relays only member announcements and personal group invitations.
 use super::*;
+mod history;
 
 struct Host {
     owner: MemberId,

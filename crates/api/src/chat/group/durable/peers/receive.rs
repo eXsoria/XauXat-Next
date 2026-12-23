@@ -105,8 +105,12 @@ impl Link {
                         .open(Frame::Message, ciphertext)
                         .map_err(|_| Failure::RejectedPacket)?,
                 );
-                let (reference, order, kind, body) =
-                    agent::frame(&plain, Some(*received)).map_err(|_| Failure::RejectedPacket)?;
+                let (reference, order, kind, body) = if self.classic {
+                    agent::classic_group_frame(&plain, *received)
+                } else {
+                    agent::frame(&plain, Some(*received))
+                }
+                .map_err(|_| Failure::RejectedPacket)?;
                 if order != agent::Order::Next {
                     return Err(Failure::RejectedPacket);
                 }
@@ -119,6 +123,14 @@ impl Link {
                 }
                 *received = reference;
                 match kind {
+                    b'M' if self.classic
+                        && self.route.is_some()
+                        && s.publication.is_some()
+                        && body.starts_with(b"=") =>
+                    {
+                        s.classic_history(ledger, peer, body, known, broker_ms)?;
+                        Ok(PacketResult::Control)
+                    }
                     b'M' if self.route.is_some()
                         && s.publication.is_some()
                         && (s.classic_introductions(peer, self, body, known)?
