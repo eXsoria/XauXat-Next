@@ -453,6 +453,7 @@ impl Accepted {
                 profile: PeerProfile {
                     name: self.profile.name.clone(),
                     image: self.profile.image.take(),
+                    details: std::mem::take(&mut self.profile.details),
                     reactions: self.profile.reactions,
                     features: self.profile.features,
                     timed: self.profile.timed,

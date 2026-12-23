@@ -469,6 +469,8 @@ enum Sharing {
 struct Profile {
     name: String,
     image: Option<String>,
+    bio: Option<String>,
+    description: Option<String>,
     #[serde(default)]
     sharing: Sharing,
 }
@@ -479,6 +481,8 @@ struct PublishName {
     expected: String,
     name: String,
     image: Option<String>,
+    bio: Option<String>,
+    description: Option<String>,
 }
 
 impl Profile {
@@ -488,7 +492,9 @@ impl Profile {
             (Sharing::Standard, None) => Ok(SharedPhoto::default()),
             (Sharing::Private, None) => Ok(SharedPhoto::private()),
             (Sharing::Private, Some(_)) => Err(INVALID),
-        }
+        }?
+        .with_details(self.bio.as_deref(), self.description.as_deref())
+        .map_err(|_| INVALID)
     }
 }
 
@@ -770,7 +776,9 @@ pub unsafe extern "C" fn xau_v3_call(
                 let photo = match request.image.as_deref() {
                     Some(image) => SharedPhoto::jpeg(image).map_err(|_| INVALID)?,
                     None => SharedPhoto::default(),
-                };
+                }
+                .with_details(request.bio.as_deref(), request.description.as_deref())
+                .map_err(|_| INVALID)?;
                 c.db(|t| {
                     t.publish_name(&request.expected, &request.name, photo)
                         .map(|_| ())

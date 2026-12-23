@@ -11,6 +11,7 @@ use serde_json::json;
 use std::{fs, path::PathBuf};
 use xauxat_domain::invitation::{self, Invitation};
 
+mod details;
 mod publish_name;
 mod renames;
 
