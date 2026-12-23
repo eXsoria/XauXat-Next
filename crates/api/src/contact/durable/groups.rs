@@ -213,7 +213,14 @@ impl Thread {
         queue: group::LocalQueue,
         known: &[KnownRouter<'_>],
     ) -> Result<GroupOffer> {
-        self.invite_for_account(group, role, queue, known, &self.identity(), None)
+        self.invite_for_account(
+            group,
+            role,
+            queue,
+            known,
+            &self.identity(),
+            Default::default(),
+        )
     }
 
     // Ordinary Rust callers use the direct scope itself. The mobile bridge
@@ -226,13 +233,13 @@ impl Thread {
         queue: group::LocalQueue,
         known: &[KnownRouter<'_>],
         scope: &Scope,
-        expires_at: Option<u64>,
+        grant: group::batch::Grant,
     ) -> Result<GroupOffer> {
         self.transaction(true, |stored, _| {
             let state = stored.group_contact()?;
             state.can_offer()?;
             let invitation = group
-                .issue_until(scope, role, queue, known, expires_at)
+                .issue_granted(scope, role, queue, known, grant)
                 .map_err(failure)?;
             state.queue_offer(scope, invitation)
         })

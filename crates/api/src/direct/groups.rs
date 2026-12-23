@@ -4,6 +4,7 @@
 mod catalogue;
 mod forward;
 pub(super) mod info;
+mod invites;
 mod messaging;
 mod posts;
 pub(super) use messaging::Inboxes;
@@ -78,13 +79,25 @@ enum Request {
         owner_name: Option<String>,
     },
     #[serde(rename = "group_invite", alias = "vault_invite")]
-    Invite {
+    Invite(invites::One),
+    #[serde(rename = "group_invite_batch")]
+    InviteBatch {
         id: String,
-        contact: i64,
+        contacts: Vec<i64>,
         role: String,
         #[serde(default, deserialize_with = "durable::admission::deadline")]
         expires_at: Option<u64>,
     },
+    #[serde(rename = "group_invite_plan")]
+    InvitePlan { id: String, contacts: Vec<i64> },
+    #[serde(rename = "group_cancel_invite")]
+    CancelInvite {
+        id: String,
+        batch: String,
+        contact: i64,
+    },
+    #[serde(rename = "group_cancel_batch")]
+    CancelBatch { id: String, batch: String },
     #[serde(rename = "group_revoke_invite")]
     RevokeInvite { id: String, member: String },
     #[serde(rename = "group_join", alias = "vault_join")]
@@ -355,21 +368,35 @@ impl Client {
                 name,
                 owner_name,
             } => index.create(identifier(&id)?, &name, owner_name.as_deref())?,
-            Request::Invite {
+            Request::Invite(request) => self.group_invite(&index, request, queue)?,
+            Request::InviteBatch {
                 id,
-                contact,
-                role: value,
+                contacts,
+                role,
                 expires_at,
             } => {
-                let contact = self.account_contact(contact)?;
-                let role = role(&value).map_err(|_| INVALID)?;
-                if role == Role::Unknown
-                    || (vault && (role != Role::Member || expires_at.is_some()))
-                {
-                    return Err(INVALID);
-                }
                 let mut group = index.get(identifier(&id)?)?.open(self)?;
-                self.group_invite(&contact, &mut group, role, expires_at, queue)?;
+                self.group_batch(&mut group, contacts, &role, expires_at)?;
+            }
+            Request::InvitePlan { id, contacts } => {
+                let mut group = index.get(identifier(&id)?)?.open(self)?;
+                return Ok((0, Some(self.group_plan(&mut group, &id, contacts)?)));
+            }
+            Request::CancelInvite { id, contact, batch } => {
+                let target = self.account_contact(contact)?;
+                let who = self.binding(&target).conversation;
+                index
+                    .get(identifier(&id)?)?
+                    .open(self)?
+                    .cancel_invites(identifier(&batch)?, Some(who))
+                    .map_err(failure)?;
+            }
+            Request::CancelBatch { id, batch } => {
+                index
+                    .get(identifier(&id)?)?
+                    .open(self)?
+                    .cancel_invites(identifier(&batch)?, None)
+                    .map_err(failure)?;
             }
             Request::RevokeInvite { id, member } => {
                 let expected = confirmation_token(&member)?;
@@ -532,45 +559,6 @@ impl Client {
             Request::Poll { .. } => unreachable!(),
         }
         Ok((0, None))
-    }
-
-    fn group_invite(
-        &self,
-        contact: &Client,
-        group: &mut Group,
-        role: Role,
-        expires_at: Option<u64>,
-        queue: impl FnOnce() -> Result<LocalQueue>,
-    ) -> Result<()> {
-        if durable::admission::expired(expires_at) {
-            return Err(REJECTED);
-        }
-        let binding = self.binding(contact);
-        let roster = group.roster().map_err(failure)?;
-        if !group.can_add(Some(binding.conversation)).map_err(failure)? {
-            let pending = group.pending_invitation(&binding).map_err(failure)?;
-            if pending.expires_at() != expires_at
-                || roster
-                    .member(pending.member())
-                    .is_none_or(|m| m.role != role)
-            {
-                return Err(REJECTED);
-            }
-            return contact.db(|t| {
-                self.live()?;
-                t.retry_for_account(group, &binding)
-                    .map(|_| ())
-                    .map_err(store)
-            });
-        }
-        contact.db(|t| t.can_offer_group().map_err(store))?;
-        let queue = queue()?;
-        contact.db(|t| {
-            self.live()?;
-            t.invite_for_account(group, role, queue, &self.known(), &binding, expires_at)
-                .map(|_| ())
-                .map_err(store)
-        })
     }
 
     fn group_join(

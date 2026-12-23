@@ -119,6 +119,7 @@ impl StateData {
                 true,
                 self.preferences.reactions(),
                 self.preferences.allows_timers(),
+                self.preferences.features(),
             )
             .map_err(|_| Failure::Invalid)?;
         let outgoing = agent::message(Some(self.peer.sent), &body).map_err(|_| Failure::Invalid)?;

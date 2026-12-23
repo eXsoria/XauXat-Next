@@ -9,12 +9,13 @@ use base64::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
+pub(crate) mod call;
 pub mod group;
 pub(crate) mod profile;
 pub(crate) mod reaction;
 mod reply;
 pub mod xftp;
-pub use profile::{ContactPhoto, FeatureAllowed, TimedPreference};
+pub use profile::{ContactFeatures, ContactPhoto, FeatureAllowed, TimedPreference};
 pub use reaction::Reaction;
 pub(crate) use reply::{QuotedText, reply_body};
 
@@ -255,6 +256,7 @@ fn validate(text: &str) -> Result<(), TextError> {
 
 pub(crate) enum Control {
     Other,
+    Call(call::Event),
     GroupInvitation,
     Delete {
         event: MessageId,
@@ -266,6 +268,7 @@ pub(crate) enum Control {
         name: String,
         image: Option<ContactPhoto>,
         reactions: FeatureAllowed,
+        features: ContactFeatures,
         timed: TimedPreference,
     },
 }
@@ -322,12 +325,24 @@ pub(crate) fn control(bytes: &[u8]) -> Option<Control> {
             }
             return match object::<Tag>(bytes).ok()?.event.as_str() {
                 "x.grp.inv" => Some(Control::GroupInvitation),
+                tag if tag.starts_with("x.call.") => Some(Control::Other),
                 _ => reaction::extended_envelope(bytes),
             };
         }
     };
     if version(env.v.as_deref().unwrap_or("1")).is_err() {
-        return (env.event == "x.info").then_some(Control::Other);
+        return (env.event == "x.info" || env.event.starts_with("x.call."))
+            .then_some(Control::Other);
+    }
+    if env.event.starts_with("x.call.") {
+        // A refused capability, stale schema or malformed call must not
+        // stall later text on the authenticated contact's ordered chain.
+        return Some(
+            decode_id(&env.id)
+                .ok()
+                .and_then(|event| call::read(&env.event, event, env.params.get().as_bytes()))
+                .map_or(Control::Other, Control::Call),
+        );
     }
     let event = match decode_id(&env.id) {
         Ok(id) => id,
@@ -374,6 +389,7 @@ pub(crate) fn control(bytes: &[u8]) -> Option<Control> {
                 name: p.name,
                 image: p.image,
                 reactions: p.reactions,
+                features: p.features,
                 timed: p.timed,
             });
         }

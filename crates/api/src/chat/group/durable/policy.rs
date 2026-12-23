@@ -89,6 +89,9 @@ impl PolicySelection {
     }
 
     pub(crate) fn for_group(view: &Overview) -> Option<Self> {
+        if view.queued_invites > 0 {
+            return None;
+        }
         Self::new(&view.roster, &view.profiles, view.departure)
     }
 }
@@ -118,8 +121,9 @@ impl Thread {
         }
         self.write(|s, _| {
             let group = &s.session.roster;
-            if PolicySelection::new(group, &s.session.profiles, s.departure_selection())
-                != Some(selected)
+            if s.batch.is_some()
+                || PolicySelection::new(group, &s.session.profiles, s.departure_selection())
+                    != Some(selected)
             {
                 return Err(Failure::Stale);
             }

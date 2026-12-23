@@ -55,6 +55,7 @@ final class ConversationLiveTests: XCTestCase {
         XCTAssertNil(try editor.command(.update, rows: rows))
         XCTAssertEqual(try editor.command(.cancel, rows: rows),
                        ["op":"live_cancel", "id":id.base64EncodedString(), "expected":"Um"])
+        XCTAssertEqual(try editor.command(.cancel, rows: rows, fullDelete: true)?["full_delete"], "yes")
         XCTAssertFalse(received.canReply)
         XCTAssertNil(ConversationExport(received))
         XCTAssertNil(ConversationErasure(sent))

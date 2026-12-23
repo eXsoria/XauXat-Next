@@ -28,6 +28,7 @@ final class ConversationRetractionTests: XCTestCase {
         let selection = try XCTUnwrap(ConversationErasure(sent))
         let expected = ["op": "retract", "id": sent.id.base64EncodedString(), "expected": sent.text]
         XCTAssertEqual(selection.retract(in: [row(1, .received), sent], at: now), expected)
+        XCTAssertEqual(selection.retract(in: [sent], fullDelete: true, at: now)?["full_delete"], "yes")
         XCTAssertEqual(selection.retract(in: [row(1, .read)], at: now.addingTimeInterval(86_399)), expected)
         XCTAssertNil(selection.retract(in: [sent], at: now.addingTimeInterval(86_400)))
         XCTAssertNil(selection.retract(in: [sent], at: now.addingTimeInterval(-1)))

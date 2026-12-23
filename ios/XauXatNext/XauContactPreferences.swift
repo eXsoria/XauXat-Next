@@ -74,11 +74,20 @@ struct XauContactPreferences: View {
             }
             feature("Mensagens temporárias", icon: "timer", saved: saved.timedMessages,
                     choices: Edit.toggles, selected: $draft.timedMessages, enabled: enabled)
-            pending("Eliminação completa", icon: "trash")
+            if let value = saved.fullDelete {
+                feature("Eliminação completa", icon: "trash", saved: value, choices: Edit.asymmetric,
+                        selected: $draft.fullDelete, enabled: enabled, defaultOff: true)
+            } else { pending("Eliminação completa", icon: "trash") }
             feature("Reações", icon: "face.smiling", saved: saved.reactions,
                     choices: Edit.asymmetric, selected: $draft.reactions, enabled: enabled)
-            pending("Mensagens de voz", icon: "mic")
-            pending("Chamadas", icon: "phone")
+            if let value = saved.voice {
+                feature("Mensagens de voz", icon: "mic", saved: value, choices: Edit.asymmetric,
+                        selected: $draft.voice, enabled: enabled)
+            } else { pending("Mensagens de voz", icon: "mic") }
+            if let value = saved.calls {
+                feature("Chamadas", icon: "phone", saved: value, choices: Edit.asymmetric,
+                        selected: $draft.calls, enabled: enabled)
+            } else { pending("Chamadas", icon: "phone") }
             Section {
                 if let issue { Text(verbatim: issue).font(.footnote).foregroundStyle(.secondary) }
                 Button("Repor") { draft = Edit(saved); issue = nil }
@@ -101,10 +110,13 @@ struct XauContactPreferences: View {
 
     private func feature(_ title: LocalizedStringKey, icon: String, saved: ContactPreferences.Feature,
                          choices: [ContactPreferences.Choice], selected: Binding<ContactPreferences.Choice>,
-                         enabled: Bool) -> some View {
+                         enabled: Bool, defaultOff: Bool = false) -> some View {
         Section {
             Picker("Permites", selection: selected) {
-                ForEach(choices) { option in Text(verbatim: option.label).tag(option) }
+                ForEach(choices) { option in
+                    Text(verbatim: defaultOff && option == .inherited ? "Predefinição (Não)" : option.label)
+                        .tag(option)
+                }
             }
             .disabled(!enabled)
             HStack {
@@ -116,6 +128,9 @@ struct XauContactPreferences: View {
             Label(title, systemImage: icon)
         } footer: {
             Text(verbatim: "Estado atual · " + saved.availability)
+            if defaultOff {
+                Text("A eliminação completa permite ao autor apagar a sua mensagem em ambos os dispositivos. O contacto pode já ter guardado uma cópia.")
+            }
         }
     }
 

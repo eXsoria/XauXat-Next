@@ -3,7 +3,7 @@
 //! with the longest permitted name after JSON escaping. Never send a URL to
 //! fetch or put an image in a QR code.
 use super::{Error, Result, checked_name};
-use crate::chat::{self, ContactPhoto, FeatureAllowed};
+use crate::chat::{self, ContactFeatures, ContactPhoto, FeatureAllowed};
 use serde_json::json;
 use sha2::{Digest, Sha256};
 
@@ -70,7 +70,13 @@ impl<'a> SharedPhoto<'a> {
     }
 
     pub(super) fn body(self, name: &str, update: bool) -> Result<Vec<u8>> {
-        self.profile_body(name, update, FeatureAllowed::Yes, true)
+        self.profile_body(
+            name,
+            update,
+            FeatureAllowed::Yes,
+            true,
+            ContactFeatures::default(),
+        )
     }
 
     pub(super) fn profile_body(
@@ -79,6 +85,7 @@ impl<'a> SharedPhoto<'a> {
         update: bool,
         reactions: FeatureAllowed,
         timed: bool,
+        features: ContactFeatures,
     ) -> Result<Vec<u8>> {
         // A legacy pairing name can be valid as the previous identity
         // even when a direct recipient would discard an update using it.
@@ -92,6 +99,9 @@ impl<'a> SharedPhoto<'a> {
             "preferences":{"timedMessages":{"allow":if timed { "yes" } else { "no" }}}});
         if update {
             profile["preferences"]["reactions"] = json!({"allow": reactions});
+            profile["preferences"]["voice"] = json!({"allow": features.voice});
+            profile["preferences"]["calls"] = json!({"allow": features.calls});
+            profile["preferences"]["fullDelete"] = json!({"allow": features.full_delete});
         }
         if let Some(image) = self.image {
             profile["image"] = json!(image);

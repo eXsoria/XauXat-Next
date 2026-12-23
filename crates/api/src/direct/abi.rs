@@ -1,4 +1,5 @@
 use super::*;
+use crate::chat::call::{Ice, Session as RtcSession, Signal};
 use std::{collections::BTreeMap, panic::catch_unwind};
 static CLIENTS: Mutex<BTreeMap<i64, Arc<Client>>> = Mutex::new(BTreeMap::new());
 static NEXT: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(1 << 48);
@@ -52,8 +53,11 @@ pub unsafe extern "C" fn xau_v3_new(
             .try_into()
             .map_err(|_| INVALID)?;
         let directory = operators(unsafe { read(config, config_len, 65536)? })?;
+        let mut call_owner = [0; 16];
+        getrandom::fill(&mut call_owner).map_err(|_| STORAGE)?;
         let candidate = Client {
             folder,
+            call_owner,
             group_root: directory.group_root,
             group_inboxes: Mutex::default(),
             key,
@@ -145,6 +149,45 @@ enum ReactionAction {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct LocalQueue {}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CallTarget {
+    id: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CallDescription {
+    id: String,
+    rtc_session: String,
+    rtc_ice_candidates: String,
+}
+
+impl CallDescription {
+    fn stage(self, c: &Client, make: fn(RtcSession) -> Signal) -> Result<()> {
+        let id = target_id(self.id)?.0;
+        let signal = make(RtcSession {
+            rtc_session: self.rtc_session,
+            rtc_ice_candidates: self.rtc_ice_candidates,
+        });
+        c.db(|t| t.signal_call(id, signal).map_err(store))
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CallExtra {
+    id: String,
+    rtc_ice_candidates: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RetentionRequest {
+    expected: String,
+    choice: RetentionChoice,
+}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -294,9 +337,19 @@ struct Edit {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct LiveCancel {
+struct Retract {
     id: String,
     expected: String,
+    #[serde(default, deserialize_with = "delete_mode")]
+    full_delete: bool,
+}
+
+fn delete_mode<'de, D: serde::Deserializer<'de>>(input: D) -> std::result::Result<bool, D::Error> {
+    match String::deserialize(input)?.as_str() {
+        "yes" => Ok(true),
+        "no" => Ok(false),
+        _ => Err(serde::de::Error::custom("invalid deletion policy")),
+    }
 }
 
 #[derive(Deserialize)]
@@ -437,6 +490,8 @@ enum Operation {
     Revoke(LocalQueue),
     #[serde(rename = "clear_history")]
     ClearHistory(HistoryRequest),
+    #[serde(rename = "local_retention")]
+    LocalRetention(RetentionRequest),
     #[serde(rename = "delete_chat")]
     DeleteChat(HistoryRequest),
     #[serde(rename = "delete_contact")]
@@ -456,6 +511,18 @@ enum Operation {
     PublishName(PublishName),
     #[serde(rename = "contact_preferences")]
     ContactPreferences(crate::contact::durable::PreferenceUpdate),
+    #[serde(rename = "call_invite")]
+    CallInvite(LocalQueue),
+    #[serde(rename = "call_offer")]
+    CallOffer(CallDescription),
+    #[serde(rename = "call_answer")]
+    CallAnswer(CallDescription),
+    #[serde(rename = "call_extra")]
+    CallExtra(CallExtra),
+    #[serde(rename = "call_end")]
+    CallEnd(CallTarget),
+    #[serde(rename = "call_state")]
+    CallState(CallTarget),
     #[serde(rename = "local_alias")]
     LocalAlias(AliasRequest),
     Enqueue(Enqueue),
@@ -466,7 +533,7 @@ enum Operation {
     #[serde(rename = "live_finish")]
     LiveFinish(Edit),
     #[serde(rename = "live_cancel")]
-    LiveCancel(LiveCancel),
+    LiveCancel(Retract),
     #[serde(rename = "transfer_begin")]
     TransferBegin(TransferControl),
     #[serde(rename = "transfer_progress")]
@@ -496,10 +563,7 @@ enum Operation {
         direction: Direction,
         expected: String,
     },
-    Retract {
-        id: String,
-        expected: String,
-    },
+    Retract(Retract),
     Reveal {
         id: String,
         direction: Direction,
@@ -634,6 +698,25 @@ pub unsafe extern "C" fn xau_v3_call(
             Operation::ContactPreferences(request) => {
                 c.db(|t| t.update_preferences(&request).map_err(store))?
             }
+            Operation::CallInvite(_) => c.db(|t| t.invite_call().map_err(store))?,
+            Operation::CallState(CallTarget { id }) => {
+                let id = target_id(id)?.0;
+                return view(c.db(|t| t.call_state(id).map_err(store))?);
+            }
+            Operation::CallEnd(CallTarget { id }) => {
+                let id = target_id(id)?.0;
+                c.db(|t| t.signal_call(id, Signal::End).map_err(store))?
+            }
+            Operation::CallExtra(CallExtra {
+                id,
+                rtc_ice_candidates,
+            }) => {
+                let id = target_id(id)?.0;
+                let signal = Signal::Extra(Ice { rtc_ice_candidates });
+                c.db(|t| t.signal_call(id, signal).map_err(store))?
+            }
+            Operation::CallOffer(data) => data.stage(&c, Signal::Offer)?,
+            Operation::CallAnswer(data) => data.stage(&c, Signal::Answer)?,
             Operation::LocalAlias(request) => c.db(|t| {
                 t.set_local_alias(&request.expected, &request.alias)
                     .map_err(store)
@@ -652,9 +735,13 @@ pub unsafe extern "C" fn xau_v3_call(
                 let id = target_id(id)?;
                 c.db(|t| t.live_update(id, &expected, &text, true).map_err(store))?
             }
-            Operation::LiveCancel(LiveCancel { id, expected }) => {
+            Operation::LiveCancel(Retract {
+                id,
+                expected,
+                full_delete,
+            }) => {
                 let id = target_id(id)?;
-                c.db(|t| t.live_cancel(id, &expected).map_err(store))?
+                c.db(|t| t.live_cancel_as(id, &expected, full_delete).map_err(store))?
             }
             Operation::TransferBegin(request) => c.transfers.begin(request.transfer)?,
             Operation::TransferProgress(request) => {
@@ -703,6 +790,9 @@ pub unsafe extern "C" fn xau_v3_call(
             Operation::Block(_) => c.disconnect(Disconnect::BlockContact)?,
             Operation::Revoke(_) => c.revoke()?,
             Operation::ForgetContact(_) => c.forget_contact()?,
+            Operation::LocalRetention(request) => {
+                c.change_history(HistoryAction::Retention(request.choice), &request.expected)?
+            }
             Operation::ClearHistory(request) => {
                 c.change_history(HistoryAction::Clear, &request.expected)?
             }
@@ -741,9 +831,13 @@ pub unsafe extern "C" fn xau_v3_call(
                     Ok(())
                 })?;
             }
-            Operation::Retract { id, expected } => {
+            Operation::Retract(Retract {
+                id,
+                expected,
+                full_delete,
+            }) => {
                 let id = target_id(id)?;
-                c.db(|t| t.retract(id, &expected).map_err(store))?;
+                c.db(|t| t.retract_as(id, &expected, full_delete).map_err(store))?;
             }
             Operation::EraseMarked { id, direction } => {
                 let id = target_id(id)?;

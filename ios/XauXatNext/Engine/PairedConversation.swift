@@ -316,6 +316,7 @@ final class PairedConversation: NSObject, ObservableObject {
     private var aliasPermit: ContactAlias.Permit?
     private var verificationPermit: ContactAlias.Permit?
     private var preferencesPermit: ProfilePermit?
+    private var callWrites: [UUID: ProfilePermit] = [:]
     private var forwardPermit: ForwardPermit?
     private var sharePermit: ProfilePermit?
     private var codeWrite: (route: UUID, permit: ProfilePermit)?
@@ -336,6 +337,7 @@ final class PairedConversation: NSObject, ObservableObject {
             aliasPermit?.revoke()
             verificationPermit?.revoke()
             preferencesPermit?.revoke()
+            revokeCallWrites()
             forwardPermit?.revoke()
             sharePermit?.revoke()
             codeWrite?.permit.revoke()
@@ -385,6 +387,7 @@ final class PairedConversation: NSObject, ObservableObject {
         guard token == request.session, self.engine === engine else { throw ConversationLock.Issue.unavailable }
         switch request.action {
         case .setup:
+            revokeCallWrites()
             protection = ConversationProtection(stamp: next)
             discardProtectedContent()
             snapshot = snapshot?.withoutMessages()
@@ -597,7 +600,8 @@ final class PairedConversation: NSObject, ObservableObject {
                 in session: ConversationBookmark, replyingTo selection: UUID?) async throws {
         guard !Task.isCancelled, bookmark === session, canAttach, let engine,
               let current = messages(for: route), current.phase == .active else { throw PairedFailure.closed }
-        guard replySession == selection else { throw PairedFailure.refused }
+        guard replySession == selection, file.kind != "voice" || current.preferences?.voice?.forUser != false
+        else { throw PairedFailure.refused }
         let reply = context.reply?.attachmentReference(in: current.rows)
         guard selection == nil || (reply != nil && file.single == nil) else { throw PairedFailure.refused }
         guard connected else { throw PairedFailure.network }
@@ -639,6 +643,8 @@ final class PairedConversation: NSObject, ObservableObject {
         try permit.check()
         guard !Task.isCancelled, envelope.kind != .text, let engine, canAttach, replySession == nil,
               codeFileOwner(for: route, in: session) == owner else { throw PairedFailure.closed }
+        guard envelope.kind != .audio || messages(for: route)?.preferences?.voice?.forUser != false
+        else { throw PairedFailure.refused }
         guard connected else { throw PairedFailure.network }
         busy = true
         notice = nil
@@ -1084,6 +1090,20 @@ final class PairedConversation: NSObject, ObservableObject {
         guard !Task.isCancelled, canSelectMessage, let engine, let current = preferenceProfile(in: session),
               ProfilePublication.authorized(current, approved: approved) else { throw PairedFailure.closed }
         let request = try edit.command(current: verificationView(in: session)?.preferences, profile: current)
+        try await applyPreference(request, on: engine, publish: true)
+    }
+
+    func saveRetention(_ choice: ContactRetention.Choice, approved: ContactRetention,
+                       in session: ConversationBookmark) async throws {
+        guard !Task.isCancelled, canEraseMessage, !isArchived, let engine,
+              let scope = lockScope, scope.owner == profileSource?.slotID, account == scope.owner,
+              let view = messages(in: session), !view.chatDeleted, !view.contactDeleted
+        else { throw PairedFailure.closed }
+        let request = try approved.command(choice, current: view.localRetention)
+        try await applyPreference(request, on: engine, publish: false)
+    }
+
+    private func applyPreference(_ request: [String: String], on engine: PairedEngine, publish: Bool) async throws {
         let permit = ProfilePermit()
         preferencesPermit = permit
         busy = true
@@ -1102,9 +1122,63 @@ final class PairedConversation: NSObject, ObservableObject {
             throw error
         }
         guard self.engine === engine, foreground else { return }
-        requestFlush = true
+        if publish { requestFlush = true }
         do { try await refresh(engine) }
         catch { if self.engine === engine { fail(.uncertain) } }
+    }
+
+    private func revokeCallWrites() {
+        for permit in callWrites.values { permit.revoke() }
+        callWrites.removeAll()
+    }
+
+    func callView(for owner: UUID, in session: ConversationBookmark) -> PairedSnapshot? {
+        guard account == owner, !isArchived, !isConversationLocked, let view = verificationView(in: session),
+              !view.contactDeleted, view.confirmationPending == false else { return nil }
+        return view
+    }
+
+    func remoteCall(_ id: String, owner: UUID, in session: ConversationBookmark) async throws -> CallSignal.Remote {
+        guard let engine, !Task.isCancelled, let signal = callView(for: owner, in: session)?.call,
+              signal.id == id, signal.valid() else { throw PairedFailure.closed }
+        let remote = try await local.run { try engine.remoteCall(id) }
+        guard self.engine === engine, !Task.isCancelled, let current = callView(for: owner, in: session)?.call,
+              current.id == id, current.valid() else { throw PairedFailure.closed }
+        return remote
+    }
+
+    func signalCall(_ action: CallSignal.Action, id: String?, owner: UUID,
+                    in session: ConversationBookmark, permit: ProfilePermit) async throws {
+        guard let engine, !Task.isCancelled, let current = callView(for: owner, in: session) else {
+            throw PairedFailure.closed
+        }
+        if case .invite = action {
+            guard current.preferences?.calls?.forUser == true, connected else { throw PairedFailure.refused }
+        }
+        let request = try action.command(id: id, current: current.call)
+        let token = UUID()
+        let write = ProfilePermit()
+        callWrites[token] = write
+        defer { callWrites.removeValue(forKey: token) }
+        do {
+            try await withTaskCancellationHandler(operation: {
+                try await local.run {
+                    try engine.writeCall(request, permit: permit, operation: write)
+                }
+            }, onCancel: { write.revoke() })
+        } catch {
+            if self.engine === engine, (error as? PairedFailure) == .uncertain { fail(.uncertain) }
+            throw error
+        }
+        guard self.engine === engine, foreground else { throw PairedFailure.closed }
+        requestFlush = true
+        // A concurrent inbox read may supersede this one. The observer
+        // consumes the newest snapshot instead of resending the command.
+        do { try await refresh(engine) }
+        catch {
+            if self.engine === engine { fail(.uncertain) }
+            throw error
+        }
     }
 
     func readVerification(in session: ConversationBookmark) async throws -> ContactVerification {
@@ -1270,10 +1344,11 @@ final class PairedConversation: NSObject, ObservableObject {
         if !committed, session === bookmark { erasing = nil }
     }
 
-    func retract(_ selection: ConversationErasure, in session: ConversationBookmark) async {
+    func retract(_ selection: ConversationErasure, fullDelete: Bool, in session: ConversationBookmark) async {
         guard session === bookmark, foreground, canSelectMessage, !Task.isCancelled else { return }
-        guard let command = selection.retract(in: content?.rows ?? []) else {
-            notice = "Já não é possível marcar esta mensagem como eliminada."
+        guard fullDelete == (content?.preferences?.fullDelete?.forUser == true),
+              let command = selection.retract(in: content?.rows ?? [], fullDelete: fullDelete) else {
+            notice = "Confirma novamente a mensagem e a permissão de eliminação."
             return
         }
         erasing = .mark(selection.target)
@@ -1433,6 +1508,7 @@ final class PairedConversation: NSObject, ObservableObject {
         verificationPermit = nil
         preferencesPermit?.revoke()
         preferencesPermit = nil
+        revokeCallWrites()
         forwardPermit?.revoke()
         forwardPermit = nil
         stopWorkers()
@@ -1914,13 +1990,17 @@ final class PairedConversation: NSObject, ObservableObject {
         liveWriting = nil
     }
 
-    func dispatchLive(_ action: ConversationLive.Action, session: UUID) async {
+    func dispatchLive(_ action: ConversationLive.Action, session: UUID, fullDelete: Bool = false) async {
         guard !Task.isCancelled, !busy, erasing == nil, var writing = liveWriting,
               writing.session == session, writing.bookmark === bookmark, !writing.finalising,
               let current = messages(for: writing.route), current.phase == .active else { return }
         let command: [String: String]
         do {
-            guard let next = try writing.command(action, rows: current.rows) else {
+            if action == .cancel && fullDelete != (current.preferences?.fullDelete?.forUser == true) {
+                notice = "A permissão de eliminação mudou. Volta a confirmar o cancelamento."
+                return
+            }
+            guard let next = try writing.command(action, rows: current.rows, fullDelete: fullDelete) else {
                 if action == .cancel { pauseLive() }
                 else { liveWriting = writing }
                 return
@@ -2066,7 +2146,7 @@ final class PairedConversation: NSObject, ObservableObject {
                 case "react": notice = "Já não é possível reagir a esta mensagem."
                 case "erase", "erase_marked": notice = "A mensagem mudou ou já não está disponível."
                 case "clear_history", "delete_chat": notice = ConversationClear.changed
-                case "retract": notice = "Já não é possível marcar esta mensagem como eliminada."
+                case "retract": notice = "Confirma novamente a mensagem e a permissão de eliminação."
                 case "enqueue": notice = "Verifica o tamanho da mensagem."
                 case "timed": notice = "Não foi possível enviar a mensagem temporária. Verifica o tamanho e a duração."
                 default: notice = "Confirma o nome e o convite."
@@ -2085,7 +2165,7 @@ final class PairedConversation: NSObject, ObservableObject {
                 case "react": notice = "Não foi possível guardar a reação."
                 case "erase", "erase_marked": notice = "Não foi possível eliminar a mensagem."
                 case "clear_history", "delete_chat": notice = ConversationClear.unavailable
-                case "retract": notice = "Não foi possível guardar a marcação."
+                case "retract": notice = "Não foi possível registar o pedido de eliminação."
                 default: notice = "O pedido foi recusado. Confirma o convite e o operador."
                 }
             default:
@@ -2139,6 +2219,7 @@ final class PairedConversation: NSObject, ObservableObject {
             context.reconcile(in: result.rows)
         }
         let justDeleted = result.contactDeleted && snapshot?.contactDeleted != true
+        if snapshot?.call != nil && result.call == nil { requestFlush = true }
         snapshot = protection.receive(result)
         scheduleExpiry(result.inviteExpiresAt ?? result.nextExpiry, on: engine)
         if !result.acceptsAccountProfile, let publication = profileSource?.publication {

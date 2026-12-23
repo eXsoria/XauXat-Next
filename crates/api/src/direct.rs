@@ -5,7 +5,7 @@ use crate::{
         KnownRouter, Router, SharedPhoto,
         durable::{
             ContactSelection, DeleteSelection, Failure, HistorySelection, JoinRequest, Phase,
-            Thread, invitation_expired,
+            RetentionChoice, RetentionSelection, Thread, invitation_expired,
         },
     },
     delivery::{State, files::Scope},
@@ -370,17 +370,20 @@ struct HistoryTokens {
     invitations: Vec<Confirmation<[u8; 32]>>,
     vault_invitations: Vec<Confirmation<[u8; 32]>>,
     clear: Option<Confirmation<HistorySelection>>,
+    retention: Option<Confirmation<RetentionSelection>>,
     delete: Option<Confirmation<DeleteSelection>>,
     contact: Option<Confirmation<ContactSelection>>,
 }
 
 enum HistoryAction {
+    Retention(RetentionChoice),
     Clear,
     Delete,
 }
 
 struct Client {
     folder: PathBuf,
+    call_owner: [u8; 16],
     group_root: bool,
     group_inboxes: Mutex<groups::Inboxes>,
     key: Zeroizing<[u8; 32]>,
@@ -482,8 +485,17 @@ impl Client {
         {
             return Err(ABSENT);
         }
-        let mut t = Thread::reopen(&self.folder, self.scope(), self.cipher()).map_err(store)?;
+        let mut t = Thread::reopen_for_session(
+            &self.folder,
+            self.scope(),
+            self.cipher(),
+            Some(self.call_owner),
+        )
+        .map_err(store)?;
         let result = f(&mut t, &mut slot);
+        if t.expired_history {
+            self.cache_dirty.store(true, Ordering::Release);
+        }
         // A failed/uncertain commit must never cause cleanup of bytes that
         // might have been published. Reopening resolves that case.
         if result.is_ok() && self.cache_dirty.swap(false, Ordering::AcqRel) {
@@ -497,6 +509,11 @@ impl Client {
             self.live()?;
             self.cache_dirty.store(true, Ordering::Release);
             match action {
+                HistoryAction::Retention(choice) => {
+                    let selected = Confirmation::consume(&mut slot.retention, token)?;
+                    *slot = HistoryTokens::default();
+                    t.set_retention(choice, selected).map_err(store)
+                }
                 HistoryAction::Clear => {
                     let selected = Confirmation::consume(&mut slot.clear, token)?;
                     *slot = HistoryTokens::default();
@@ -976,12 +993,14 @@ impl Client {
             let mut name_confirmation_required = false;
             let mut verified = false;
             let mut clear = None;
+            let mut retention = None;
             let mut delete = None;
             let mut contact = None;
             let mut chat_deleted = false;
             let mut local_alias = String::new();
             if matches!(phase, "active" | "blocked") {
                 let history = t.history_snapshot().map_err(store)?;
+                retention = Some(history.retention);
                 clear = history.clear;
                 delete = history.delete;
                 contact = Some(history.contact);
@@ -1090,13 +1109,26 @@ impl Client {
             if contact_deleted {
                 view["contact_deleted"] = true.into();
             }
+            if let Some(retention) = retention {
+                let expected =
+                    Confirmation::publish(&mut slot.retention, Some(retention.selection))?
+                        .ok_or(STORAGE)?;
+                view["local_retention"] = serde_json::json!({
+                    "choice":retention.choice,"expected":expected,"next_at":retention.next_at,
+                });
+            } else {
+                slot.retention = None;
+            }
             if let Some(token) = Confirmation::publish(&mut slot.clear, clear)? {
                 view["clear_token"] = token.into();
             }
             if phase == "active" {
                 use crate::chat::TimedPreference;
-                let (timed, preferences) = t.contact_preferences().map_err(store)?;
+                let (timed, preferences, call) = t.contact_preferences().map_err(store)?;
                 view["preferences"] = preferences;
+                if let Some(summary) = call {
+                    view["call"] = summary;
+                }
                 let (allow, ttl) = match timed {
                     TimedPreference::Allowed(ttl) => ("yes", ttl),
                     TimedPreference::Denied => ("no", None),
@@ -1129,6 +1161,7 @@ fn legacy_short_alias_requires_the_reviewed_onion_pin_and_port() {
     ]})
     .to_string();
     let reopen = || Client {
+        call_owner: [1; 16],
         group_root: false,
         group_inboxes: Mutex::default(),
         folder: PathBuf::new(),

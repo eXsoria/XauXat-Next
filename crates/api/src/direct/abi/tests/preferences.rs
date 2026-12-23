@@ -27,6 +27,191 @@ fn transfer(h: i64, k: i64) {
 }
 
 #[test]
+fn feature_overrides_block_voice_and_require_an_exact_full_delete_confirmation() {
+    let (_handles, a, b, h, k) = pair();
+    assert_eq!(xau_v3_close(h), 0);
+    assert_eq!(xau_v3_close(k), 0);
+    let mut profile: Value = serde_json::from_slice(&config()).unwrap();
+    let mut op = entry('c', 3);
+    op["port"] = json!(443);
+    profile["xftp"] = json!([op]);
+    let config = serde_json::to_vec(&profile).unwrap();
+    let h = a.open(1, &config);
+    let k = b.open(2, &config);
+    for (id, name) in [(h, "Bia"), (k, "Ana")] {
+        assert_eq!(
+            action(id, json!({"op":"publish_name","expected":name,"name":name})),
+            0
+        );
+        let prefs = snapshot(id)["preferences"].take();
+        assert_eq!(prefs["voice"]["for_user"], true);
+        assert_eq!(prefs["calls"]["for_contact"], true);
+        assert_eq!(prefs["full_delete"]["for_user"], false);
+    }
+    let original = |name: &str| {
+        json!({"op":"contact_preferences","name":name,
+        "expected_reactions":"default","expected_timed_messages":"default",
+        "reactions":"default","timed_messages":"default"})
+    };
+    let mut change = original("Bia");
+    change["voice"] = "no".into();
+    assert_eq!(action(h, change.clone()), INVALID);
+    change["expected_voice"] = Value::Null;
+    assert_eq!(action(h, change.clone()), INVALID);
+    for (key, value) in [
+        ("expected_voice", "default"),
+        ("calls", "always"),
+        ("expected_calls", "default"),
+        ("full_delete", "always"),
+        ("expected_full_delete", "default"),
+    ] {
+        change[key] = value.into();
+    }
+    assert_eq!(action(h, change.clone()), 0);
+    assert_eq!(action(h, change), INVALID);
+
+    // The other side has not received the x.info yet. Refuse an in-flight
+    // voice and all its chunks, then reject future uploads before reserve.
+    let upload = || {
+        let raw = json!({"op":"attach","name":"nota.m4a","kind":"voice","caption":"voz",
+            "duration":4,"data":STANDARD.encode(b"\x00\x00\x00\x10ftypM4A \0\0\0\0")});
+        let Operation::Attach(offer) = serde_json::from_value(raw).unwrap() else {
+            panic!()
+        };
+        offer
+    };
+    let mut net = files::group_broker(&a.0);
+    client(k)
+        .unwrap()
+        .upload(upload(), &mut net, &Default::default())
+        .unwrap();
+    transfer(k, h);
+    transfer(k, h);
+    assert_eq!(snapshot(h)["rows"], json!([]));
+    transfer(h, k);
+    assert!(next(h).is_none());
+    assert_eq!(
+        client(k)
+            .unwrap()
+            .upload(upload(), &mut net, &Default::default()),
+        Err(REJECTED)
+    );
+    let voice = snapshot(k)["rows"][0]["id"].clone();
+    assert_eq!(
+        action(
+            k,
+            json!({"op":"erase","direction":"sent","id":voice,"expected":"voz"})
+        ),
+        0
+    );
+    let mut response = original("Ana");
+    response["voice"] = "always".into();
+    response["calls"] = "no".into();
+    response["expected_voice"] = "default".into();
+    response["expected_calls"] = "default".into();
+    assert_eq!(action(k, response), 0);
+    transfer(k, h);
+    // An older UI updates only its known choices; retain all extensions.
+    let mut old = original("Bia");
+    old["reactions"] = "no".into();
+    assert_eq!(action(h, old), 0);
+    transfer(h, k);
+    assert_eq!(xau_v3_close(h), 0);
+    assert_eq!(xau_v3_close(k), 0);
+    let h = a.open(1, &config);
+    let k = b.open(2, &config);
+    let view = snapshot(h)["preferences"].take();
+    assert_eq!(
+        view["voice"],
+        json!({"choice":"no","peer":"always","for_user":true,"for_contact":false})
+    );
+    assert_eq!(
+        view["calls"],
+        json!({"choice":"always","peer":"no","for_user":false,"for_contact":true})
+    );
+    assert_eq!(view["full_delete"]["for_contact"], true);
+    let peer = snapshot(k)["preferences"].take();
+    assert_eq!(peer["full_delete"]["for_user"], true);
+    assert_eq!(peer["reactions"]["peer"], "no");
+    assert_eq!(
+        client(k)
+            .unwrap()
+            .upload(upload(), &mut net, &Default::default()),
+        Err(REJECTED)
+    );
+
+    assert_eq!(action(k, json!({"op":"enqueue","text":"original"})), 0);
+    transfer(k, h);
+    transfer(h, k);
+    let id = snapshot(k)["rows"][0]["id"].clone();
+    assert_eq!(
+        action(
+            k,
+            json!({"op":"edit","id":id,"expected":"original","text":"editada"})
+        ),
+        0
+    );
+    transfer(k, h);
+    let mut delete = json!({"op":"retract","id":id,"expected":"editada"});
+    assert_eq!(action(k, delete.clone()), INVALID);
+    delete["full_delete"] = "yes".into();
+    assert_eq!(action(k, delete.clone()), 0);
+    assert_eq!(action(k, delete), INVALID);
+    assert_eq!(snapshot(k)["rows"], json!([]));
+    let pending = next(k).unwrap();
+    assert_eq!(xau_v3_close(k), 0);
+    let k = b.open(2, &config);
+    assert!(next(k).unwrap() == pending);
+    transfer(k, h);
+    assert_eq!(snapshot(h)["rows"], json!([]));
+    for (handle, direction) in [(h, "received"), (k, "sent")] {
+        assert!(
+            call(
+                handle,
+                json!({"op":"reveal","id":id,"direction":direction}),
+                &mut [0; 128]
+            ) < 0
+        );
+    }
+    assert_eq!(action(k, json!({"op":"live_start","text":"rascunho"})), 0);
+    let live = snapshot(k)["rows"][0]["id"].clone();
+    let mut cancel = json!({"op":"live_cancel","id":live,"expected":"rascunho"});
+    let pending = next(k).unwrap();
+    assert_eq!(action(k, cancel.clone()), INVALID);
+    cancel["full_delete"] = "no".into();
+    assert_eq!(action(k, cancel.clone()), INVALID);
+    assert_eq!(snapshot(k)["rows"][0]["live"], true);
+    assert!(next(k).unwrap() == pending);
+    cancel["full_delete"] = "yes".into();
+    assert_eq!(action(k, cancel), 0);
+    assert_eq!(snapshot(k)["rows"], json!([]));
+    transfer(k, h);
+    transfer(k, h);
+    transfer(h, k);
+    assert_eq!(snapshot(h)["rows"], json!([]));
+    // The opposite grant is off. Only a recoverable mark is permitted.
+    assert_eq!(action(h, json!({"op":"enqueue","text":"outra"})), 0);
+    transfer(h, k);
+    transfer(k, h);
+    let id = snapshot(h)["rows"][0]["id"].clone();
+    assert_eq!(
+        action(
+            h,
+            json!({"op":"retract","id":id,"expected":"outra","full_delete":"yes"})
+        ),
+        INVALID
+    );
+    assert_eq!(
+        action(h, json!({"op":"retract","id":id,"expected":"outra"})),
+        0
+    );
+    transfer(h, k);
+    assert_eq!(snapshot(k)["rows"][0]["marked_deleted"], true);
+    assert_eq!(xau_v3_close(h), 0);
+    assert_eq!(xau_v3_close(k), 0);
+}
+
+#[test]
 fn direct_preferences_negotiate_persist_and_never_publish_an_incognito_identity() {
     let (_handles, a, b, h, k) = pair();
     let refuse = json!({"op":"contact_preferences","name":"Bia",
