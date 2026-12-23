@@ -180,6 +180,10 @@ O [trabalho de integração ecf631b](https://github.com/eXsoria/XauXat-Next/tree
   Em 23 de dezembro de 2026, o painel de [ComposeView da 370](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/apps/ios/Shared/Views/Chat/ComposeMessage/ComposeView.swift#L1730-L1836)
   passou a servir também os grupos do Next com envio de anexos autorizado.
   As conversas diretas respeitam a permissão de voz na escolha de sons.
+  A identificação dos autocolantes recebidos e a adição aos favoritos em 23 de dezembro de 2026 seguem
+  [CIImageView](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/apps/ios/Shared/Views/Chat/ChatItem/CIImageView.swift#L15-L31)
+  de JRoberts, copyright © 2022 SimpleX Chat. All rights reserved. [AGPLv3](LICENSE.reference).
+  O Next exige a obtenção do PNG completo e uma escolha expressa para o guardar no perfil desbloqueado.
 
 As reações de grupo de 23 de dezembro de 2026 reutilizam a seleção das conversas privadas e adaptam os totais de [ChatView da 0.0.1](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/apps/ios/Shared/Views/Chat/ChatView.swift). Direitos dos autores do XauXat e do SimpleX Chat, [AGPLv3](LICENSE.reference). No Next a autorização de reagir é independente da de publicar.
 
