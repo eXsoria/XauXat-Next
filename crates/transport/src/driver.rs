@@ -6,7 +6,7 @@ use crate::{
     block_cipher::ClientCipher,
     smp::{
         self, Request, Response,
-        queue::{Creation, Deletion, Delivery, Recipient, Sender, Update},
+        queue::{Creation, Deletion, Delivery, Notifier, NotifierKeys, Recipient, Sender, Update},
         relay::provider::{Pending, Route, Transfer},
     },
     tls::SmpConnection,
@@ -74,15 +74,61 @@ impl Worker {
         let bytes = exchange(&mut c, creation.request())?;
         Ok(creation.accept(c.session(), &one(&c, &bytes)?)?)
     }
+
+    /// NKEY runs on a separate Tor connection. Never issue SUB here or
+    /// disturb the live receiver's pending MSG or ACK. Serialize NKEY with
+    /// NDEL per queue and commit NID before attempting an NTF subscription.
+    pub fn enable_notifications(
+        &self,
+        router: &Router,
+        queue: &Recipient,
+        keys: &NotifierKeys,
+    ) -> Result<Notifier> {
+        if !keys.matches(router, queue) {
+            return Err(Failure::Invalid);
+        }
+        let mut c = self.dial(router)?;
+        let enrollment = keys.enable(queue, c.session())?;
+        let bytes = exchange(&mut c, &enrollment.request)?;
+        Ok(enrollment.accept(&one(&c, &bytes)?)?)
+    }
+
+    /// Revoke the notifier only. Existing messages stay in the SMP queue.
+    pub fn disable_notifications(&self, router: &Router, queue: &Recipient) -> Result<()> {
+        self.delete_control(router, queue.notifier_fingerprint(), |s| {
+            queue.disable_notifier(s)
+        })
+    }
+
+    /// After blocking a contact, the reduced credential is sufficient for
+    /// NDEL. Borrow it so the caller can still retire the queue separately.
+    pub fn disable_notifications_for_deletion(
+        &self,
+        router: &Router,
+        deletion: &Deletion,
+    ) -> Result<()> {
+        self.delete_control(router, deletion.fingerprint(), |s| {
+            deletion.disable_notifier(s)
+        })
+    }
     /// Only after saving the user's decision to abandon the local queue.
     /// AUTH, a terminal notification and loss of the reply are not an OK.
     /// Retain the durable cancellation until the caller can reconcile it.
     pub fn delete_queue(&self, router: &Router, deletion: Deletion) -> Result<()> {
-        if router.fingerprint != deletion.fingerprint() {
+        self.delete_control(router, deletion.fingerprint(), |s| deletion.request(s))
+    }
+
+    fn delete_control(
+        &self,
+        router: &Router,
+        fingerprint: [u8; 32],
+        prepare: impl FnOnce(&smp::Session) -> std::result::Result<Request, smp::Error>,
+    ) -> Result<()> {
+        if router.fingerprint != fingerprint {
             return Err(Failure::Invalid);
         }
         let mut c = self.dial(router)?;
-        let request = deletion.request(c.session())?;
+        let request = prepare(c.session())?;
         let bytes = exchange(&mut c, &request)?;
         let response = one(&c, &bytes)?;
         if !response.matches(&request) {

@@ -18,6 +18,12 @@ pub enum Command<'a> {
         password: Option<&'a [u8]>,
     },
     Subscribe,
+    /// Dedicated notifier credentials, independent of the receiving key.
+    NotificationKey {
+        notifier_auth: &'a PublicKeyDer,
+        metadata_dh: &'a PublicKeyDer,
+    },
+    DeleteNotifier,
     /// Delete our own receiving queue, including pending deliveries.
     Delete,
     /// Acknowledge only after the recipient has durably saved the message.
@@ -48,6 +54,8 @@ pub(super) enum Kind {
     Ping,
     New,
     Subscribe,
+    NotificationKey,
+    DeleteNotifier,
     Delete,
     Acknowledge,
     Proxy,
@@ -96,6 +104,19 @@ impl Session {
             Command::Subscribe => {
                 signed.extend(b"SUB");
                 Kind::Subscribe
+            }
+            Command::NotificationKey {
+                notifier_auth,
+                metadata_dh,
+            } => {
+                signed.extend(b"NKEY ");
+                put_short(&mut signed, notifier_auth)?;
+                put_short(&mut signed, metadata_dh)?;
+                Kind::NotificationKey
+            }
+            Command::DeleteNotifier => {
+                signed.extend(b"NDEL");
+                Kind::DeleteNotifier
             }
             Command::Delete => {
                 signed.extend(b"DEL");

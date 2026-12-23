@@ -19,6 +19,10 @@ pub enum Event<'a> {
         router_dh: &'a PublicKeyDer,
     },
     Subscribed,
+    Notifier {
+        id: &'a [u8],
+        router_dh: &'a PublicKeyDer,
+    },
     Ok,
     Message {
         id: &'a MessageId,
@@ -64,9 +68,10 @@ impl<'a> Response<'a> {
                     | (Event::ProxyResponse(_), Kind::Forward)
                     | (Event::Created { .. }, Kind::New)
                     | (Event::Subscribed, Kind::Subscribe)
+                    | (Event::Notifier { .. }, Kind::NotificationKey)
                     | (
                         Event::Ok,
-                        Kind::Subscribe | Kind::Acknowledge | Kind::Delete
+                        Kind::Subscribe | Kind::Acknowledge | Kind::Delete | Kind::DeleteNotifier
                     )
                     | (Event::Message { .. }, Kind::Subscribe | Kind::Acknowledge)
                     | (Event::Rejected, _)
@@ -186,6 +191,17 @@ fn event<'a>(raw: &'a [u8], queue: &[u8], correlated: bool) -> Result<Event<'a>>
     }
     if queue.is_empty() {
         return Err(Error::InvalidBlock);
+    }
+    if correlated && let Some(mut data) = raw.strip_prefix(b"NID ") {
+        let id = short(&mut data)?;
+        check_queue(id)?;
+        let router_dh = short(&mut data)?
+            .try_into()
+            .map_err(|_| Error::InvalidBlock)?;
+        if !data.is_empty() || id == queue {
+            return Err(Error::InvalidBlock);
+        }
+        return Ok(Event::Notifier { id, router_dh });
     }
     if correlated && let Some(data) = raw.strip_prefix(b"PRES ") {
         return Ok(Event::ProxyResponse(super::relay::ProxyResponse::parse(
