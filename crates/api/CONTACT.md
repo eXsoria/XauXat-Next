@@ -61,6 +61,14 @@ Uma mensagem ainda na fila, sem tentativa de envio, pode ser retirada antes de q
 
 Referência funcional da 370 em [CIDMInternal](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/src/Simplex/Chat/Library/Commands.hs#L837-L853). Implementação independente. A marcação para todos e a eliminação negociada são operações distintas.
 
+## Marcar como eliminada para todos · P04 e P05
+
+A política inicial da [370](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/src/Simplex/Chat/Types/Preferences.hs#L520) mantém o texto disponível por decisão explícita. O pedido direto `x.msg.del` identifica a mensagem partilhada pelo autor. Só se pode marcar uma mensagem própria aceite, durante as primeiras 24 horas, com o texto esperado e sem ação pendente. Um pacote preparado e a respetiva marca são gravados juntos. Uma falha de ligação conserva o mesmo pacote para retoma.
+
+Como na [receção da referência](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/src/Simplex/Chat/Library/Subscriber.hs#L2055-L2076), um pedido do contacto só pode marcar texto desse contacto. Comparam-se os segundos das duas entregas SMP com o limite de 78 horas. Um pedido com tempo desconhecido, anterior ao texto, fora do prazo ou sem alvo não se aplica. Registos anteriores podem ter apenas o instante local de receção. A repetição de um pedido sem alvo não o faz passar a valer no futuro. A marca bloqueia respostas, reações e edições. As linhas de conversa e as citações deixam de expor texto e versões anteriores. Se a mensagem contiver conteúdo protegido, `reveal` não disponibiliza o corpo.
+
+Os testes `deletions`, `retract_and_reveal` e `lab/mobile/test_direct.py` cobrem as duas cópias, erros de gravação e retoma. A negociação da preferência de eliminação completa e a moderação de grupos ficam separadas.
+
 ## Edições de texto · P04 e P05
 
 A operação `edit` usa o identificador original, o texto que estava à vista no início da edição e o novo texto. Só admite mensagens próprias aceites pelo servidor, dentro das primeiras 24 horas desde a criação registada pelo motor. As linhas de versões anteriores à gravação da data continuam legíveis sem receber uma janela artificial de edição. Um `x.msg.update` enviado guarda a alteração e o pacote pendente numa única operação. Uma correção recebida afeta apenas a direção recebida. Os recibos tardios do original preservam a correção.

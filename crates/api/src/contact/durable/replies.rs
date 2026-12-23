@@ -69,8 +69,8 @@ impl References {
         );
     }
 
-    pub(super) fn received(&mut self, text: &chat::DirectText, verified: bool) {
-        self.arrival.insert(text.id().0, changes::now());
+    pub(super) fn received(&mut self, text: &chat::DirectText, verified: bool, broker_time: u64) {
+        self.arrival.insert(text.id().0, broker_time);
         if let Some(quoted) = &text.quote {
             self.link((false, text.id().0), quoted, verified);
         }
@@ -82,6 +82,9 @@ impl References {
         }
         let mut versions = BTreeMap::new();
         for row in rows {
+            if row.marked_deleted {
+                continue;
+            }
             let source = (row.state.is_some(), row.id.0);
             if let Some(target) = self.links.get(&source) {
                 row.quote = Some(Quote {
@@ -210,6 +213,7 @@ impl Thread {
     ) -> Result<MessageId> {
         self.run(true, |s, l| {
             if protected(expected)
+                || s.marked(outgoing, target)
                 || (outgoing && s.edit_pending(target))
                 || !l.history()?.any(|m| {
                     m.id == target
