@@ -6,6 +6,8 @@
   ],
   "network": "isolated-loopback",
   "run": 50842897720,
+  "commit": "7741a8109cf254c428d151070e943bdb7fa00ded",
+  "jobs": {"direct": 156919465682},
   "ab": "received",
   "ba": "received",
   "failure": "none"
