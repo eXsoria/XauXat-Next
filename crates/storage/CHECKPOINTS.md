@@ -23,6 +23,8 @@ Executar `cargo test --frozen -p xauxat-api --test sealed_history` após obter a
 
 ## Evidência e limites
 
+Ao abrir um registo XDL1 ou XDL2, a validação de chaves repetidas usa um conjunto temporário por sentido. O leitor de XDL2 desconta os bytes de texto de cada sentido à medida que avança, sem percorrer todo o histórico a cada linha. O formato em disco e os limites de linhas e bytes mantêm-se. `cargo test --frozen -p xauxat-storage --lib delivery::snapshot` cobre chaves iguais em sentidos opostos, repetições, referências com saltos, capacidade máxima e um byte em excesso com texto UTF-8.
+
 Executar `cargo test --frozen -p xauxat-storage --test checkpoints`. Os testes de ficheiro usam referências opacas a dados sintéticos em memória para exercitar falhas de chave, saturação do limite de leitura, bloqueio, reabertura e interrupção durante a escrita.
 
 O ensaio opcional usa Python 3 e a biblioteca [cryptography](https://github.com/pyca/cryptography) apenas no laboratório. Executar `cargo test --frozen -p xauxat-storage --test checkpoints -- --ignored` com a biblioteca já instalada. Validado em Windows x64, Rust 1.100.1, cryptography 48.0.0. O processo auxiliar usa AES-GCM com uma chave temporária, reabre o ficheiro durante o teste e verifica a recusa de outro perfil e de dados alterados. Só recebe dados sintéticos por pipes locais. Não é distribuído na aplicação.
