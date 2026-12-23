@@ -3,7 +3,7 @@ import SwiftUI
 
 struct XauGroupMessageMenu: View {
     enum Action: Equatable {
-        case reply, share, copy, edit, information, reveal, hide, erase, moderate, unavailable
+        case reply, share, copy, forward, edit, information, reveal, hide, erase, moderate, unavailable
         case react(ConversationReactions.Emoji)
     }
     let row: GroupResponse.Row
@@ -35,7 +35,10 @@ struct XauGroupMessageMenu: View {
                 Button { perform(.edit) } label: { Label("Editar", systemImage: "square.and.pencil") }
                     .accessibilityIdentifier("group.message.edit")
             }
-            Button { perform(.unavailable) } label: { Label("Reencaminhar", systemImage: "arrowshape.turn.up.forward") }
+            if row.forwardable {
+                Button { perform(.forward) } label: { Label("Reencaminhar", systemImage: "arrowshape.turn.up.forward") }
+                    .accessibilityIdentifier("group.message.forward")
+            }
         }
         Button { perform(.information) } label: { Label("Informação", systemImage: "info.circle") }
         Button(role: .destructive) { perform(.erase) } label: { Label("Apagar", systemImage: "trash") }

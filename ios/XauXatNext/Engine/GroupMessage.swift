@@ -17,7 +17,8 @@ extension GroupResponse.Row {
         guard !hidden, !text.isEmpty, !XauHistory.Message.protectedContent(text) else { return nil }
         return text
     }
-    var editable: Bool { outgoing && canEdit == true && normalText != nil }
+    var editable: Bool { outgoing && canEdit == true && forwarded != true && normalText != nil }
+    var forwardable: Bool { canForward == true && !id.isEmpty && normalText != nil }
     var replyable: Bool { canReply == true && normalText != nil && !id.isEmpty }
     var quoteAuthor: String { outgoing ? "Tu" : (name ?? "Membro") }
     var retractable: Bool { outgoing && canDeleteEveryone == true && !hidden }
@@ -26,7 +27,7 @@ extension GroupResponse.Row {
     // The engine compares the original bytes at commit, even for an edit.
     func sameRevision(as row: Self) -> Bool {
         id == row.id && author == row.author && outgoing == row.outgoing &&
-        edited == row.edited && deleted == row.deleted && marked == row.marked &&
+        edited == row.edited && forwarded == row.forwarded && deleted == row.deleted && marked == row.marked &&
         moderated == row.moderated && text.utf8.elementsEqual(row.text.utf8)
     }
 }
@@ -84,6 +85,18 @@ extension GroupResponse {
                 throw PairedFailure.refused
             }
             return GroupCommand(op: "group_post", id: room, name: name, text: text, expected: row.text, row: id)
+        }
+
+        func forward(live: Row, toGroup destination: String? = nil, as name: String? = nil) throws -> GroupCommand {
+            guard row.forwardable, live.forwardable, row.sameRevision(as: live),
+                  !room.isEmpty else { throw PairedFailure.refused }
+            if let destination {
+                guard !destination.isEmpty, let name, let author = GroupResponse.cleanName(name)
+                else { throw PairedFailure.refused }
+                return GroupCommand(op: "group_forward", id: destination, name: author,
+                                    expected: row.text, row: id, sourceGroup: room)
+            }
+            return GroupCommand(op: "group_forward_to_contact", id: room, expected: row.text, row: id)
         }
 
         func canReplace(with text: String) -> Bool {
