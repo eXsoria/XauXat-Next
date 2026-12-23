@@ -31,6 +31,7 @@ final class XauHistory: NSObject {
         var deletePending = false
         var disconnected = false
         var timed: ConversationTimed?
+        var attachment: ConversationAttachment?
     }
 
     enum Failure: Error, Equatable {

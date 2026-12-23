@@ -1,0 +1,94 @@
+import SwiftUI
+import ImageIO
+import UniformTypeIdentifiers
+
+func xauFileSize(_ size: UInt64) -> String {
+    ByteCountFormatter.string(fromByteCount: Int64(clamping: size), countStyle: .file)
+}
+
+/// Bound both source dimensions and decoded pixels before showing media.
+struct XauAttachmentImage: View {
+    let data: Data
+    let pixels: Int
+    @State private var bitmap: CGImage?
+    @State private var failed = false
+
+    var body: some View {
+        Group {
+            if let bitmap {
+                Image(decorative: bitmap, scale: 1).resizable().scaledToFit()
+            } else if failed {
+                Label("Sem pré-visualização", systemImage: "photo").font(.footnote)
+            } else {
+                ProgressView()
+            }
+        }
+        .task(id: data) {
+            bitmap = nil
+            failed = false
+            let result = await Task.detached(priority: .userInitiated) { [data, pixels] in
+                Self.decode(data, pixels: pixels)
+            }.value
+            guard !Task.isCancelled else { return }
+            bitmap = result
+            failed = result == nil
+        }
+    }
+
+    nonisolated static func decode(_ data: Data, pixels: Int) -> CGImage? {
+        guard !data.isEmpty, data.count <= XauPickedAttachment.maxBytes,
+              let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let type = CGImageSourceGetType(source),
+              [UTType.jpeg.identifier, UTType.png.identifier].contains(type as String),
+              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let width = properties[kCGImagePropertyPixelWidth] as? Int,
+              let height = properties[kCGImagePropertyPixelHeight] as? Int,
+              (1...16_384).contains(width), (1...16_384).contains(height),
+              width * height <= 64_000_000 else { return nil }
+        return CGImageSourceCreateThumbnailAtIndex(source, 0, [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: pixels,
+            kCGImageSourceShouldCacheImmediately: true
+        ] as CFDictionary)
+    }
+}
+
+struct XauFileBubble: View {
+    let file: ConversationAttachment
+    let id: XauHistory.Message.RowID
+    @Environment(\.messageActions) private var actions
+
+    private var detail: String {
+        if file.cancelled { return "Transferência cancelada" }
+        if !file.supported { return "Ficheiro indisponível nesta versão" }
+        if !file.ready { return "A receber informação do ficheiro…" }
+        return xauFileSize(file.size)
+    }
+
+    var body: some View {
+        Button { actions?.openAttachment?(id) } label: {
+            VStack(alignment: .leading, spacing: 6) {
+                if file.kind == "image", !file.cancelled,
+                   let data = ConversationAttachment.previewBytes(file.preview) {
+                    XauAttachmentImage(data: data, pixels: 480)
+                        .frame(maxWidth: 232, maxHeight: 240)
+                        .clipShape(RoundedRectangle(cornerRadius: 10))
+                }
+                HStack(spacing: 9) {
+                    Image(systemName: file.cancelled ? "xmark.circle" : "arrow.down.circle")
+                        .font(.title2)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(verbatim: file.kind == "image" ? "Fotografia" : file.name)
+                            .font(.subheadline.weight(.medium)).lineLimit(2).truncationMode(.middle)
+                        Text(verbatim: detail).font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(!file.available || actions?.openAttachment == nil)
+        .accessibilityIdentifier("message.attachment")
+    }
+}

@@ -12,6 +12,7 @@ struct MessageActionSet {
     let reveal: ((RowID) async -> String?)?
     let openTimed: ((RowID, ConversationTimed.ReadPermit) async -> ConversationTimed.Opened?)?
     let reactionContact: () -> XauReactionContact
+    var openAttachment: ((RowID) -> Void)?
 }
 
 private struct MessageActionKey: EnvironmentKey {
