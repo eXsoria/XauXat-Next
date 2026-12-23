@@ -164,6 +164,17 @@ impl Thread {
         photo: SharedPhoto<'_>,
         expires_at: Option<u64>,
     ) -> Result<Self> {
+        Self::prepare_join(request, credentials, photo, expires_at)?(path, scope, cipher)
+    }
+
+    /// Validate the complete handshake before consuming a public request.
+    /// No authenticated bytes leave the device before this one-shot commit.
+    pub(crate) fn prepare_join(
+        request: JoinRequest<'_>,
+        credentials: &[u8],
+        photo: SharedPhoto<'_>,
+        expires_at: Option<u64>,
+    ) -> Result<impl FnOnce(&Path, Scope, HistoryCipher) -> Result<Self> + use<>> {
         let (joining, target, packet) = Joining::start_with_photo(
             request.link,
             request.reply,
@@ -183,7 +194,8 @@ impl Thread {
             verified: None,
             confirmation: Some(packet),
         };
-        Self::initialize(path, scope, cipher, stored.save()?)
+        let saved = stored.save()?;
+        Ok(move |path: &Path, scope, cipher| Self::initialize(path, scope, cipher, saved))
     }
 
     pub fn phase(&mut self) -> Result<Phase> {

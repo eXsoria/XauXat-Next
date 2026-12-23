@@ -4,6 +4,10 @@
 use super::*;
 use xauxat_transport::driver::ResolvedContact;
 
+mod incoming;
+mod owner;
+pub(super) use owner::Subscription;
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ContactData {
@@ -25,25 +29,35 @@ pub(super) fn canonical_address(
     address: ResolvedContact,
     known: &[KnownRouter<'_>],
 ) -> Result<Zeroizing<String>> {
-    use base64::engine::general_purpose::URL_SAFE_NO_PAD as b64;
     let bytes = crate::compressed::link_metadata(&address.user_data).map_err(|_| REJECTED)?;
     let data: ContactData = serde_json::from_slice(&bytes).map_err(|_| REJECTED)?;
     if data.business || crate::contact::checked_name(&data.profile.name).is_err() {
         return Err(REJECTED);
     }
-    let queue = &address.queue;
+    public_link(&address.queue, &address.agent_version.to_string(), known)
+}
+
+fn public_link(
+    queue: &invitation::Queue,
+    version: &str,
+    known: &[KnownRouter<'_>],
+) -> Result<Zeroizing<String>> {
+    use crate::contact::quote;
     if queue.sender_can_secure || queue.client_version != 4 {
         return Err(REJECTED);
     }
     let r = &queue.router;
-    let canonical = Zeroizing::new(format!(
-        "simplex:/contact#/?v={}&smp=smp%3A%2F%2F{}%40{}%3A{}%2F{}%23%2F%3Fv%3D4%26dh%3D{}%26q%3Dc",
-        address.agent_version,
-        b64.encode(r.fingerprint),
+    let smp = format!(
+        "smp://{}@{}:{}/{}#/?v=4&dh={}&q=c",
+        URL_SAFE.encode(r.fingerprint),
         r.onion,
         r.port,
-        b64.encode(queue.sender_id),
-        b64.encode(queue.recipient_spki)
+        URL_SAFE.encode(queue.sender_id),
+        quote(&URL_SAFE.encode(queue.recipient_spki))
+    );
+    let canonical = Zeroizing::new(format!(
+        "simplex:/contact#/?v={version}&smp={}",
+        quote(&smp)
     ));
     invitation::parse_contact(&canonical, known).map_err(|_| REJECTED)?;
     Ok(canonical)

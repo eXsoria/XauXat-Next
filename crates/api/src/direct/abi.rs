@@ -513,6 +513,13 @@ enum Operation {
         #[serde(flatten)]
         profile: Profile,
     },
+    #[serde(rename = "address_accept")]
+    AddressAccept {
+        source: String,
+        id: String,
+        #[serde(flatten)]
+        profile: Profile,
+    },
     #[serde(rename = "confirm_contact")]
     ConfirmContact(LocalQueue),
     Confirm(Profile),
@@ -662,6 +669,8 @@ pub unsafe extern "C" fn xau_v3_call(
                     return Err(INVALID);
                 }
                 c.call_ntf(bytes, capacity)?
+            } else if tag.op.starts_with("address_") {
+                c.call_address(bytes)?
             } else {
                 c.call_group(bytes)?
             };
@@ -695,6 +704,18 @@ pub unsafe extern "C" fn xau_v3_call(
             } => c.create(
                 Creation::Contact(&link, &profile.name, profile.photo()?),
                 expires_at,
+            )?,
+            Operation::AddressAccept {
+                source,
+                id,
+                profile,
+            } => c.accept_address(
+                handle,
+                &source,
+                &id,
+                &profile.name,
+                profile.photo()?,
+                |op| c.allocate(op),
             )?,
             Operation::ConfirmContact(_) => return c.transmit(Some(Approval::Contact)),
             Operation::Confirm(profile) => {
