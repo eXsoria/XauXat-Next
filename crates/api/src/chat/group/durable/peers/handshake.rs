@@ -12,7 +12,7 @@ pub(super) enum Mode {
 }
 
 pub(super) fn mode(group: &Group, peer: MemberId, offering: bool) -> Result<Mode> {
-    if !outbox::current(group, peer) {
+    if !eligible(group, peer) {
         return Err(Error::Denied(Denied::Inactive).into());
     }
     let me = group.local_id();
@@ -159,6 +159,90 @@ impl Peers {
     }
 }
 
+impl State {
+    pub(in crate::chat::group::durable) fn offer_member(
+        &mut self,
+        to: MemberId,
+        local: LocalQueue,
+        known: &[KnownRouter<'_>],
+        name: Option<&str>,
+        direct: Option<admission::Binding>,
+    ) -> Result<Zeroizing<String>> {
+        let LocalQueue {
+            queue: local,
+            route,
+        } = local;
+        self.available(to, &local)?;
+        let roster = &self.session.roster;
+        let response = info(mode(roster, to, true)?, true, roster.local_id(), name)?;
+        let (mut invite, link) =
+            contact::Invite::create(&local, known).map_err(|_| Failure::RejectedPacket)?;
+        let link = Zeroizing::new(link);
+        let stage = Stage::Offering {
+            direct,
+            secret: Box::new(invite.0.take().ok_or(Failure::Invalid)?),
+            link: link.clone(),
+            response,
+        };
+        self.peers.links.insert(
+            to,
+            Link {
+                wire: Wire::V8,
+                local,
+                target: None,
+                stage,
+                pending: None,
+                route,
+            },
+        );
+        Ok(link)
+    }
+    pub(in crate::chat::group::durable) fn join_member(
+        &mut self,
+        to: MemberId,
+        invitation: &str,
+        local: LocalQueue,
+        known: &[KnownRouter<'_>],
+        name: Option<&str>,
+    ) -> Result<()> {
+        let LocalQueue {
+            queue: local,
+            route,
+        } = local;
+        self.available(to, &local)?;
+        let roster = &self.session.roster;
+        let own = info(mode(roster, to, false)?, false, roster.local_id(), name)?;
+        let (mut join, target, packet) =
+            contact::Joining::start_member(invitation, &local, known, &own)
+                .map_err(|_| Failure::RejectedPacket)?;
+        if self.peers.occupied(&target) {
+            return Err(Failure::Busy);
+        }
+        let stage = Stage::Joining {
+            session: Box::new(join.session.take().ok_or(Failure::Invalid)?),
+            sent: join.sent,
+        };
+        let pending = Some(Sealed {
+            kind: Kind::Join,
+            bytes: Zeroizing::new(packet),
+        });
+        self.peers.links.insert(
+            to,
+            Link {
+                wire: join.wire,
+                local,
+                target: Some(target),
+                stage,
+                pending,
+                route,
+            },
+        );
+        #[cfg(feature = "direct")]
+        self.peers.prepare_sender(to)?;
+        Ok(())
+    }
+}
+
 impl Thread {
     /// Fresh, dedicated messaging queue whose credentials the transport
     /// already owns. Supply the approved membership display name only in an
@@ -170,42 +254,16 @@ impl Thread {
         known: &[KnownRouter<'_>],
         name: Option<&str>,
     ) -> Result<Zeroizing<String>> {
-        let LocalQueue {
-            queue: local,
-            route,
-        } = local.into();
-        self.write(|s, _| {
-            s.available(to, &local)?;
-            let roster = &s.session.roster;
-            let response = info(mode(roster, to, true)?, true, roster.local_id(), name)?;
-            let (mut invite, link) =
-                contact::Invite::create(&local, known).map_err(|_| Failure::RejectedPacket)?;
-            let link = Zeroizing::new(link);
-            let stage = Stage::Offering {
-                secret: Box::new(invite.0.take().ok_or(Failure::Invalid)?),
-                link: link.clone(),
-                response,
-            };
-            s.peers.links.insert(
-                to,
-                Link {
-                    wire: Wire::V8,
-                    local,
-                    target: None,
-                    stage,
-                    pending: None,
-                    route,
-                },
-            );
-            Ok(link)
-        })
+        self.write(|s, _| s.offer_member(to, local.into(), known, name, None))
     }
 
     /// Recover the same invitation after restart, for delivery through the
     /// authenticated introduction or invitation of this particular peer.
     pub fn member_offer(&mut self, to: MemberId) -> Result<Zeroizing<String>> {
         self.read(|s, _| match s.peers.links.get(&to).map(|p| &p.stage) {
-            Some(Stage::Offering { link, .. }) => Ok(link.clone()),
+            Some(Stage::Offering {
+                link, direct: None, ..
+            }) => Ok(link.clone()),
             _ => Err(Failure::Stale),
         })
     }
@@ -220,43 +278,7 @@ impl Thread {
         known: &[KnownRouter<'_>],
         name: Option<&str>,
     ) -> Result<()> {
-        let LocalQueue {
-            queue: local,
-            route,
-        } = local.into();
-        self.write(|s, _| {
-            s.available(to, &local)?;
-            let roster = &s.session.roster;
-            let own = info(mode(roster, to, false)?, false, roster.local_id(), name)?;
-            let (mut join, target, packet) =
-                contact::Joining::start_member(invitation, &local, known, &own)
-                    .map_err(|_| Failure::RejectedPacket)?;
-            if s.peers.occupied(&target) {
-                return Err(Failure::Busy);
-            }
-            let stage = Stage::Joining {
-                session: Box::new(join.session.take().ok_or(Failure::Invalid)?),
-                sent: join.sent,
-            };
-            let pending = Some(Sealed {
-                kind: Kind::Join,
-                bytes: Zeroizing::new(packet),
-            });
-            s.peers.links.insert(
-                to,
-                Link {
-                    wire: join.wire,
-                    local,
-                    target: Some(target),
-                    stage,
-                    pending,
-                    route,
-                },
-            );
-            #[cfg(feature = "direct")]
-            s.peers.prepare_sender(to)?;
-            Ok(())
-        })
+        self.write(|s, _| s.join_member(to, invitation, local.into(), known, name))
     }
 }
 

@@ -125,6 +125,7 @@ impl<'a> Reader<'a> {
                 1 => Status::Connected,
                 2 => Status::Left,
                 3 => Status::Removed,
+                4 => Status::Invited,
                 _ => return Err(Failure::Invalid),
             };
             let invited_by = if self.flag()? {
@@ -322,6 +323,7 @@ impl State {
                 Status::Connected => 1,
                 Status::Left => 2,
                 Status::Removed => 3,
+                Status::Invited => 4,
             });
             out.push(u8::from(m.invited_by.is_some()));
             if let Some(parent) = m.invited_by {
@@ -566,6 +568,21 @@ impl State {
         }
         if let Some(publication) = &state.publication {
             publication.check(&state)?;
+        }
+        if roster
+            .members()
+            .values()
+            .any(|m| m.status == Status::Invited)
+            && (!publishing
+                || !routed
+                || state.peers.links.len() != 1
+                || !state.rows.is_empty()
+                || !state.outbox.0.is_empty()
+                || state.pending_role.is_some()
+                || !state.session.seen.is_empty()
+                || !state.deferred.is_empty())
+        {
+            return Err(Failure::Invalid);
         }
         if !data.0.is_empty() {
             return Err(Failure::Invalid);

@@ -12,6 +12,62 @@ fn announce(group: &mut Group, source: Source, id: MemberId, role: Role) {
 }
 
 #[test]
+fn a_pending_identity_cannot_post_forward_or_manage_a_group_before_confirmation() {
+    let rules = Rules::default();
+    let mut group = Group::create(OWNER, rules);
+    assert_eq!(
+        group.invite_first(A, Role::Unknown),
+        Err(Denied::UnknownRole)
+    );
+    group.invite_first(A, Role::Observer).unwrap();
+    assert_eq!(
+        group.invite_first(B, Role::Member),
+        Err(Denied::AlreadyKnown)
+    );
+    assert!(group.pending_invitation(A));
+    assert!(matches!(group.post(Source::Peer(A)), Err(Denied::Inactive)));
+    assert_eq!(
+        group.check_local_role(A, Role::Admin),
+        Err(Denied::Inactive)
+    );
+    assert!(
+        group
+            .author(Source::Forwarded { via: B, author: A })
+            .is_err()
+    );
+    assert!(Group::joining(A, Role::Admin, OWNER, Role::Moderator, rules).is_err());
+    assert!(Group::joining(OWNER, Role::Member, OWNER, Role::Owner, rules).is_err());
+    let mut accepting = Group::joining(A, Role::Observer, OWNER, Role::Owner, rules).unwrap();
+    assert!(accepting.pending_invitation(OWNER));
+    assert!(matches!(
+        accepting.post(Source::Local),
+        Err(Denied::Inactive)
+    ));
+    assert!(matches!(
+        accepting.author(Source::Peer(OWNER)),
+        Err(Denied::Inactive)
+    ));
+    assert!(accepting.connected_peer(B).is_err());
+    assert!(accepting.apply(Source::Local, Change::Delete).is_err());
+    let mut changed = accepting.members().clone();
+    changed.get_mut(&OWNER).unwrap().role = Role::Member;
+    assert!(Group::restore(A, changed, rules, false).is_none());
+    assert!(Group::restore(A, accepting.members().clone(), rules, true).is_none());
+    group.connected_peer(A).unwrap();
+    accepting.connected_peer(OWNER).unwrap();
+    assert!(!accepting.pending_invitation(OWNER));
+    assert!(accepting.post(Source::Peer(OWNER)) == Ok(OWNER));
+    assert!(matches!(
+        accepting.post(Source::Local),
+        Err(Denied::Requires(Role::Author))
+    ));
+    assert!(matches!(
+        group.post(Source::Peer(A)),
+        Err(Denied::Requires(Role::Author))
+    ));
+}
+
+#[test]
 fn an_administrator_can_set_the_invitation_role_without_changing_permissions() {
     let mut group = Group::create(OWNER, Rules::default());
     announce(&mut group, Source::Local, A, Role::Admin);

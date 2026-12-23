@@ -135,7 +135,8 @@ impl Outbox {
 
 impl Publication {
     pub(in crate::chat::group::durable) fn reconcile(&mut self, group: &Group, outbox: &Outbox) {
-        self.0.retain(|to, _| current(group, *to));
+        self.0
+            .retain(|to, _| current(group, *to) || group.pending_invitation(*to));
         for event in &outbox.0 {
             if matches!(event.kind, Kind::Profile(_)) {
                 for (to, slot) in &event.peers {

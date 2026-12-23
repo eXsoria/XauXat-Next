@@ -25,14 +25,14 @@ pub(super) struct Packet {
     #[serde(rename = "msgId")]
     pub(super) id: Option<String>,
     pub(super) event: String,
-    params: Box<RawValue>,
+    pub(super) params: Box<RawValue>,
 }
 
 fn read<T: DeserializeOwned>(raw: &RawValue) -> Result<T, Error> {
     Ok(object(raw.get().as_bytes())?)
 }
 
-fn role(value: &str) -> Result<Role, Error> {
+pub(super) fn role(value: &str) -> Result<Role, Error> {
     Ok(match value {
         "observer" => Role::Observer,
         "author" => Role::Author,
@@ -46,8 +46,8 @@ fn role(value: &str) -> Result<Role, Error> {
     })
 }
 
-pub(super) fn role_change(id: MemberId, role: Role) -> Result<Zeroizing<Vec<u8>>, Error> {
-    let value = match role {
+pub(super) fn role_name(role: Role) -> Result<&'static str, Error> {
+    Ok(match role {
         Role::Unknown => return Err(Error::Unsupported),
         Role::Observer => "observer",
         Role::Author => "author",
@@ -55,7 +55,11 @@ pub(super) fn role_change(id: MemberId, role: Role) -> Result<Zeroizing<Vec<u8>>
         Role::Moderator => "moderator",
         Role::Admin => "admin",
         Role::Owner => "owner",
-    };
+    })
+}
+
+pub(super) fn role_change(id: MemberId, role: Role) -> Result<Zeroizing<Vec<u8>>, Error> {
+    let value = role_name(role)?;
     let event = serde_json::json!({
         "v": "1", "event":"x.grp.mem.role", "msgId":encode_id(fresh_id()?)?,
         "params":{"memberId":encode_id(MessageId(id.0))?,"role":value}

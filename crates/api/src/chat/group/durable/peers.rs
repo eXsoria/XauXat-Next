@@ -60,6 +60,7 @@ pub(super) struct Sealed {
 
 pub(super) enum Stage {
     Offering {
+        direct: Option<admission::Binding>,
         secret: Box<Offer>,
         link: Zeroizing<String>,
         response: Secret,
@@ -218,7 +219,7 @@ impl Peers {
 
     pub(super) fn reconcile(&mut self, group: &Group, outbox: &Outbox) {
         self.links.retain(|to, link| {
-            if !outbox::current(group, *to) {
+            if !eligible(group, *to) {
                 if let Some(keys) = &mut link.route {
                     // Retain only the receiving credential for a possible
                     // repeated terminal MSG after a crash before the ACK.
@@ -249,12 +250,50 @@ impl Peers {
     }
 }
 
+fn eligible(group: &Group, peer: MemberId) -> bool {
+    outbox::current(group, peer) || group.pending_invitation(peer)
+}
+
+impl LocalQueue {
+    pub(super) fn require_managed(&self) -> Result<()> {
+        self.route
+            .as_ref()
+            .map(|_| ())
+            .ok_or(Failure::RequiresTransport)
+    }
+}
+
 impl Link {
     pub(super) fn valid(&self, group: &Group, peer: MemberId, outbox: &Outbox) -> bool {
         if self.route.as_ref().is_some_and(|keys| !keys.valid(self)) {
             return false;
         }
-        if !outbox::current(group, peer) {
+        if group.pending_invitation(peer) {
+            let offering = group
+                .member(peer)
+                .is_some_and(|p| p.invited_by == Some(group.local_id()));
+            let valid_stage = match &self.stage {
+                Stage::Offering { direct, .. } => offering && direct.is_some(),
+                Stage::Joining { .. } => !offering,
+                Stage::Active { .. } => {
+                    offering && matches!(self.pending.as_ref().map(|p| p.kind), Some(Kind::Confirm))
+                }
+                Stage::Rejected => true,
+                Stage::Closed => false,
+            };
+            if self.route.is_none() || !valid_stage {
+                return false;
+            }
+        } else if matches!(
+            self.stage,
+            Stage::Offering {
+                direct: Some(_),
+                ..
+            }
+        ) {
+            return false;
+        }
+        if !eligible(group, peer) {
             return group.member(peer).is_some()
                 && group.local_id() != peer
                 && matches!(self.stage, Stage::Closed)
