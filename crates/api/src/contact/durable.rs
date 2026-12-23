@@ -98,6 +98,7 @@ const ROW_METADATA: usize = changes::MAX_BYTES
     + groups::MAX_BYTES
     + attachments::MAX_BYTES
     + preferences::MAX_BYTES
+    + preferences::PEER_BYTES
     + 2
     + 6;
 pub(crate) const CONTACT_METADATA: usize = RESERVED + ROW_METADATA;
@@ -880,6 +881,7 @@ impl Thread {
                     name,
                     image,
                     reactions,
+                    features,
                     timed,
                 } => {
                     // A retry in another envelope must not restore an old
@@ -897,6 +899,7 @@ impl Thread {
                         }
                         s.peer.profile.image = image;
                         s.peer.profile.reactions = reactions;
+                        s.peer.profile.features = features;
                         s.peer.profile.timed = timed;
                         s.profiles.push(event);
                     }

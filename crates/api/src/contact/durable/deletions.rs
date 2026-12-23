@@ -1,5 +1,5 @@
-//! Direct sender deletion with the default XauXat 370 policy. Each party
-//! retains a marked item until they explicitly erase their own local copy.
+//! Each side of a direct x.msg.del checks the sender's negotiated right
+//! to remove the message. The default retains a recoverable mark.
 use super::{
     Failure, Ledger, MAX_PENDING, MessageId, Packet, Pending, Result, Row, Scratch, State,
     StateData, Thread, agent, changes, chat, delivery, marker, replies,
@@ -95,6 +95,16 @@ impl<P: super::HistoryPeer> StateData<P> {
 }
 
 impl StateData {
+    pub(super) fn full_delete_allowed(&self, outgoing: bool) -> bool {
+        let local = self.preferences.features().full_delete;
+        let peer = self.peer.profile.features.full_delete;
+        if outgoing {
+            peer.grants(local)
+        } else {
+            local.grants(peer)
+        }
+    }
+
     pub(super) fn can_retract_at(&self, id: MessageId, now: u64) -> bool {
         self.created_at(id, true)
             .is_some_and(|at| within(at, now, SEND_WINDOW))
@@ -102,7 +112,7 @@ impl StateData {
 
     pub(super) fn received_delete(
         &mut self,
-        ledger: &Ledger<Scratch>,
+        ledger: &mut Ledger<Scratch>,
         event: MessageId,
         target: MessageId,
         broker_time: u64,
@@ -125,8 +135,12 @@ impl StateData {
                 .history()?
                 .any(|m| m.state.is_none() && m.id == target)
         {
-            self.seen.push(flag(false, target));
-            self.attachments.erase(false, target);
+            if self.full_delete_allowed(false) {
+                self.expire_rows(ledger, vec![(false, target)])?;
+            } else {
+                self.seen.push(flag(false, target));
+                self.attachments.erase(false, target);
+            }
         }
         Ok(())
     }
@@ -136,8 +150,15 @@ impl Thread {
     /// Ask the peer to mark a previously accepted outgoing text. The
     /// correlated destination OK is not proof of receipt or remote erasure.
     pub fn retract(&mut self, id: MessageId, expected: &str) -> Result<()> {
+        self.retract_as(id, expected, false)
+    }
+
+    /// Do not silently turn a confirmed mark into permanent deletion if a
+    /// peer changed its permissions while the confirmation was visible.
+    pub(crate) fn retract_as(&mut self, id: MessageId, expected: &str, full: bool) -> Result<()> {
         self.run(true, |s, ledger| {
-            if s.marked(true, id)
+            if s.full_delete_allowed(true) != full
+                || s.marked(true, id)
                 || s.is_live(true, id)
                 || s.attachments.contains(true, id)
                 || s.timers.get(true, id).is_some()
@@ -161,7 +182,11 @@ impl Thread {
             let body = chat::delete_body(id).map_err(|_| Failure::Invalid)?;
             let frame = agent::message(Some(s.peer.sent), &body).map_err(|_| Failure::Invalid)?;
             let (_, bytes) = s.peer.seal(frame).map_err(|_| Failure::Rejected)?;
-            s.seen.push(flag(true, id));
+            if full {
+                s.expire_rows(ledger, vec![(true, id)])?;
+            } else {
+                s.seen.push(flag(true, id));
+            }
             s.pending.push(Packet {
                 kind: Pending::Delete(id),
                 bytes,

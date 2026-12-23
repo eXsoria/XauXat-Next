@@ -658,6 +658,7 @@ fn publication_rollback_replay_restart_and_removal_do_not_affect_text() {
             name,
             reactions: chat::FeatureAllowed::Yes,
             timed: chat::TimedPreference::Allowed(None),
+            ..
         } if got.data_url() == image && name == "Bia" => event,
         _ => panic!(),
     };
@@ -667,7 +668,7 @@ fn publication_rollback_replay_restart_and_removal_do_not_affect_text() {
     let remove = t.next_packet().unwrap().unwrap();
     t.accepted(&remove).unwrap();
     assert!(matches!(peer.receive(&remove).unwrap().content,
-        agent::Content::Profile { image: None, event: next, name, reactions: chat::FeatureAllowed::Yes, timed: chat::TimedPreference::Allowed(None) } if next != event && name == "Bia"));
+        agent::Content::Profile { image: None, event: next, name, reactions: chat::FeatureAllowed::Yes, timed: chat::TimedPreference::Allowed(None), .. } if next != event && name == "Bia"));
     assert!(t.history().unwrap().is_empty());
     t.enqueue("Depois").unwrap();
     let packet = t.next_packet().unwrap().unwrap();

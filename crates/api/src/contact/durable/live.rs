@@ -206,8 +206,12 @@ impl Thread {
             }
             let body = chat::delete_body(id).map_err(|_| Failure::Invalid)?;
             s.stage_live_control(Pending::Delete(id), &body)?;
-            s.seen
-                .extend([stopped(true, id), cancelled(id), deletions::flag(true, id)]);
+            s.seen.push(stopped(true, id));
+            if s.full_delete_allowed(true) {
+                s.expire_rows(ledger, vec![(true, id)])?;
+            } else {
+                s.seen.extend([cancelled(id), deletions::flag(true, id)]);
+            }
             Ok(())
         })
     }
