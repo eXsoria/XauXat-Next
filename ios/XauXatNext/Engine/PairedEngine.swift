@@ -92,7 +92,7 @@ struct PairedAccess: Sendable {
         self.operatorName = Self.simplexPresets.contains(digest) ? "SimpleX Chat Ltd" : nil
         self.destinations = destinations.map { "\($0.onion):\($0.port)" }
         self.fileTransfersEnabled = !files.isEmpty
-        self.notifications = config.count <= 65_536 - 320 ? notifications : nil
+        self.notifications = config.count <= 65_536 - 256 ? notifications : nil
     }
 
     func pushIntent(_ mode: XauPushMode) -> XauPushIntent? {
@@ -555,6 +555,16 @@ final class PairedEngine: Sendable {
         var output = Data(count: 1)
         guard try invoke(operation, output: &output) == 0 else { throw PairedFailure.uncertain }
         try contact?.protectCurrent()
+    }
+
+    func notice(_ envelope: XauPushEnvelope, candidates: [PairedEngine]) throws -> Set<DirectIdentity> {
+        let handles = candidates.map(\.handle)
+        guard let request = XauNoticeRequest(envelope, contacts: handles) else { throw PairedFailure.invalid }
+        var buffer = Data(count: 2048)
+        let size = try invoke(request, output: &buffer)
+        guard size > 0, size <= Int64(buffer.count),
+              let matches = request.matches(in: buffer.prefix(Int(size))) else { throw PairedFailure.invalid }
+        return Set(candidates.compactMap { matches.contains($0.handle) ? $0.identity : nil })
     }
 
     @discardableResult

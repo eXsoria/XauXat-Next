@@ -60,6 +60,7 @@ struct XauPushStatus: Decodable, Equatable, Sendable {
     let state: State
     let available: Bool
     let subscriptions: Int
+    let unconfirmed: Bool?
 }
 
 struct XauPushChallenge: Equatable, Sendable {
