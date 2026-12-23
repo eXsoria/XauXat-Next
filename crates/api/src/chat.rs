@@ -270,8 +270,14 @@ pub(crate) fn control(bytes: &[u8]) -> Option<Control> {
         Ok(env) => env,
         Err(_) => return reaction::extended_envelope(bytes),
     };
-    let event = decode_id(&env.id).ok()?;
     version(env.v.as_deref().unwrap_or("1")).ok()?;
+    let event = match decode_id(&env.id) {
+        Ok(id) => id,
+        // A shared id may use a representation outside our two supported
+        // formats. Consume the authenticated control without marking a row.
+        Err(_) if env.event == "x.msg.del" => return Some(Control::Other),
+        Err(_) => return None,
+    };
     let params = env.params.get().as_bytes();
     let valid = match env.event.as_str() {
         "x.info.probe" => object::<Probe>(params).is_ok_and(|p| {
@@ -286,7 +292,9 @@ pub(crate) fn control(bytes: &[u8]) -> Option<Control> {
             let Ok(delete) = object::<DirectDelete>(params) else {
                 return Some(Control::Other);
             };
-            let target = decode_id(&delete.target).ok()?;
+            let Ok(target) = decode_id(&delete.target) else {
+                return Some(Control::Other);
+            };
             return Some(Control::Delete { event, target });
         }
         "x.info" => {
@@ -347,16 +355,6 @@ fn reply_content(params: &[u8]) -> Result<(Box<RawValue>, QuotedText), TextError
             text: content.text,
         },
     ))
-}
-
-fn fresh_id() -> Result<MessageId, TextError> {
-    let mut random = [0; 12];
-    getrandom::fill(&mut random).map_err(|_| TextError::RandomUnavailable)?;
-    let mut local = [0; 16];
-    STANDARD
-        .encode_slice(random, &mut local)
-        .map_err(|_| TextError::Invalid)?;
-    Ok(MessageId(local))
 }
 
 impl DirectText {
