@@ -234,6 +234,7 @@ struct PairedSnapshot: Sendable {
             let delete_pending: Bool?
             let timed: ConversationTimed?
             let attachment: ConversationAttachment?
+            let preview: XauWebPreview.Received?
         }
         let phase: Phase
         let confirmation_pending: Bool?
@@ -406,6 +407,11 @@ struct PairedSnapshot: Sendable {
                 disconnected: raw.phase == .blocked,
                 attachment: attachment
             )
+            if row.attachment == nil, !message.live, !message.liveFinishing, !message.edited,
+               !message.editPending, !message.forwarded, !XauHistory.Message.protectedContent(row.text),
+               let card = row.preview?.value, card.matches(row.text) {
+                message.webPreview = card
+            }
             if (state == .received || message.acceptedOriginal), !XauHistory.Message.protectedContent(row.text) {
                 message.reactions = ConversationReactions(
                     row.reactions ?? [], enabled: row.can_react == true && !message.editPending && !message.live,
@@ -718,9 +724,12 @@ final class PairedEngine: Sendable {
         return try JSONDecoder().decode(CallSignal.Remote.self, from: buffer.prefix(Int(count)))
     }
 
-    func perform(_ request: [String: String]) throws -> Int64 {
+    func perform(_ request: [String: String], preview: XauWebPreview? = nil) throws -> Int64 {
         // Commands without an output body.
         var bytes = Data(count: 1)
+        if let preview, let submission = XauWebPreview.Command(request, preview: preview) {
+            return try invoke(submission, output: &bytes)
+        }
         return try call(request, output: &bytes)
     }
 
