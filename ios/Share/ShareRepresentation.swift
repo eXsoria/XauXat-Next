@@ -33,7 +33,9 @@ struct ShareRepresentation {
             throw ShareInput.Issue.unsupported
         }
         let types = ids.compactMap { UTType($0) }
-        let isFile = types.contains(.fileURL)
+        // A serialized file URL can disclose the source's local path in
+        // several encodings. Require a separate content representation.
+        let isFile = types.contains { $0.conforms(to: .fileURL) }
         if let movie = types.first(where: { $0.conforms(to: .movie) || $0.conforms(to: .video) }) {
             type = movie
             kind = .video
@@ -48,9 +50,6 @@ struct ShareRepresentation {
             kind = .text
         } else if let data = types.first(where: { $0.conforms(to: .data) && !$0.conforms(to: .url) }) {
             type = data
-            kind = .file
-        } else if isFile {
-            type = .fileURL
             kind = .file
         } else {
             throw ShareInput.Issue.unsupported
@@ -104,11 +103,6 @@ struct ShareRepresentation {
         case .video:
             return try Self.movie(bytes, at: url)
         case .file:
-            // A file-URL representation may contain a pointer instead of the
-            // file itself. Do not follow it or share the source's local path.
-            if type == .fileURL && (bytes.starts(with: "file:".utf8) || bytes.starts(with: "bplist".utf8)) {
-                throw ShareInput.Issue.unsupported
-            }
             let name = try ShareInput.fileName(suggestion, fallback: url.lastPathComponent,
                                                suffix: type.preferredFilenameExtension ?? url.pathExtension)
             return try ShareDraft(kind: .file, data: bytes, name: name)
