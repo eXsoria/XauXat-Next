@@ -243,6 +243,69 @@ fn delayed_moderation_rechecks_authority_and_never_returns_hidden_original_text(
 }
 
 #[test]
+fn early_manual_moderation_cannot_recover_authority_lost_at_arrival() {
+    let dir = Directory::new();
+    let mut group = dir.joined(2, Role::Member, 3, "owner");
+    receive(&mut group, peer(1), &full(1), 1);
+    let request = delete(2, 3, Some(3));
+    group.receive_authenticated(peer(1), &request, &[]).unwrap();
+    let action = group.deferred().unwrap().remove(0);
+    receive(&mut group, peer(3), &role(4, 1, "member"), 60);
+    receive(&mut group, peer(3), &post(3, "conservar"), 20);
+    drop(group);
+    let mut group = dir.open(2);
+    receive(&mut group, peer(3), &role(5, 1, "owner"), 70);
+    assert_eq!(
+        group.apply_deferred(action.author, action.event),
+        Err(Failure::Stale)
+    );
+    assert!(matches!(
+        group.receive_authenticated(peer(1), &request, &[]).unwrap(),
+        Committed::Accepted(Received::Repeated)
+    ));
+    assert!(group.deferred().unwrap().is_empty());
+    let row = group.history().unwrap().remove(0);
+    assert!(row.deletion.is_none() && row.text == "conservar");
+}
+
+#[test]
+fn early_manual_moderation_cannot_upgrade_marking_after_the_original_arrived() {
+    for permitted in [true, false] {
+        let dir = Directory::new();
+        let mut group = dir.member();
+        receive(&mut group, peer(1), &full(1), 1);
+        group
+            .receive_authenticated(peer(1), &delete(2, 3, Some(3)), &[])
+            .unwrap();
+        let action = group.deferred().unwrap().remove(0);
+        if !permitted {
+            receive(&mut group, peer(1), &profile(4, json!({})), 60);
+        }
+        receive(&mut group, peer(3), &post(3, "conservar"), 20);
+        assert_eq!(group.history().unwrap()[0].text, "conservar");
+        drop(group);
+        let mut group = dir.open(2);
+        if !permitted {
+            receive(&mut group, peer(1), &full(5), 70);
+        }
+        assert_eq!(
+            group.apply_deferred(action.author, action.event),
+            Ok(Effect::Applied)
+        );
+        let row = group.history().unwrap().remove(0);
+        if permitted {
+            assert!(matches!(row.deletion, Some(Deletion::Moderated { .. })));
+        } else {
+            assert!(matches!(row.deletion, Some(Deletion::Marked { .. })));
+            assert_eq!(
+                group.reveal_marked(member(3), row.id).unwrap().text,
+                "conservar"
+            );
+        }
+    }
+}
+
+#[test]
 fn a_member_removal_preserves_its_original_full_delete_decision_and_other_authors() {
     for erase in [true, false] {
         let dir = Directory::new();

@@ -143,6 +143,23 @@ impl State {
     }
 
     pub(super) fn apply_waiting(&mut self, ledger: &mut Ledger<Scratch>, key: Key) -> Result<bool> {
+        // A manual decision can outlive a role or policy change. Pin its
+        // maximum effect to what is allowed when the original arrives,
+        // even though applying the request is still a separate decision.
+        let roster = self.session.roster();
+        self.deferred.retain_mut(|a| {
+            if a.decision == Decision::ManualBeforeOriginal
+                && a.target() == Some(key)
+                && a.author != key.0
+                && matches!(a.request, Request::Delete(_, Some(_)))
+            {
+                if roster.check_delete(a.author, key.0).is_err() {
+                    return false;
+                }
+                a.full_delete &= roster.full_delete(a.author);
+            }
+            true
+        });
         let mut pending: Vec<_> = self
             .deferred
             .extract_if(.., |a| {
