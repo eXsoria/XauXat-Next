@@ -33,6 +33,34 @@ actor LocalThreadSlot {
 
     func hasStoredIdentity() throws -> Bool { try read() != nil }
 
+    // Cancelling a contact rotates its address before the next invitation.
+    // Opening the composer can also leave a pending key without a history.
+    // Neither warrants a background receiver. A missing committed directory
+    // still belongs to recovery, as does any ambiguous or unreadable state.
+    func needsPairedRestore() throws -> Bool {
+        guard pairedNamespace else { throw XauHistory.Failure.unavailable }
+        guard let identity = try read()?.first else { return false }
+        let scope = HistoryScope(environment: identity.environment, profile: identity.profile,
+                                 conversation: identity.conversation, paired: true)
+        let root = try scope.directory()
+        var attributes = stat()
+        if lstat(root.appendingPathComponent("current").path, &attributes) == 0 || errno != ENOENT {
+            return true
+        }
+        var request = scope.query
+        request[kSecReturnAttributes as String] = true
+        var item: CFTypeRef?
+        switch SecItemCopyMatching(request as CFDictionary, &item) {
+        case errSecSuccess:
+            let marker = (item as? [String: Any])?[kSecAttrGeneric as String] as? Data
+            return marker != Data([0])
+        case errSecItemNotFound:
+            return lstat(root.path, &attributes) == 0 || errno != ENOENT
+        default:
+            throw XauHistory.Failure.unavailable
+        }
+    }
+
     func resolve() throws -> DirectIdentity {
         if let stored = try read()?.first { return stored }
         let identity = DirectIdentity(environment: UUID(), profile: UUID(), conversation: UUID())

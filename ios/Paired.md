@@ -30,7 +30,7 @@ Os testes `ContactVerificationTests` e `QRPhotoSelectionTests` cobrem a apresent
 
 ## Conversas e convites
 
-O percurso **Conversas → Nova conversa** depende da ABI v3 do motor Rust e do gestor Tor embebido. Usa uma pasta própria em `Application Support/XauPaired`, uma identidade aleatória e um serviço Keychain separados da demonstração e do histórico local. O nome visível vem do contacto e não prova a sua identidade. Usar apenas texto de ensaio. Há até oito conversas ou convites em simultâneo por perfil. É o limite atual da ABI v3. Cada conversa tem pasta, chave e sessão próprias. Todas partilham a ligação Tor, sem partilhar o conteúdo nem os recibos.
+O percurso **Conversas → Nova conversa** depende da ABI v3 do motor Rust e do gestor Tor embebido. Usa uma pasta própria em `Application Support/XauPaired`, uma identidade aleatória e um serviço Keychain separados da demonstração e do histórico local. O nome visível vem do contacto e não prova a sua identidade. Usar apenas texto de ensaio. Há até 64 conversas ou convites em simultâneo por perfil. O desbloqueio procura apenas os endereços desse perfil no Keychain. Cada endereço ocupado conserva o número anterior e abre uma sessão. Um lugar livre recebe uma sessão apenas ao adicionar um contacto. As conversas arquivadas e trancadas continuam a ocupar o respetivo lugar. Cada conversa tem pasta, chave e sessão próprias. Todas partilham a ligação Tor, sem partilhar o conteúdo nem os recibos.
 
 ## Antes de ligar
 
@@ -169,9 +169,9 @@ Repetir sem rede com uma mensagem enviada elegível e confirmar o estado pendent
 1. Com uma conversa ativa, ler um segundo convite privado. Verificar os dois contactos em Conversas e Contactos. A pesquisa por nome deve abrir a conversa escolhida.
 2. Enviar textos diferentes para cada contacto. Deixar ambos responder com a outra conversa aberta e conferir mensagens e recibos em cada histórico.
 3. Criar e cancelar um convite pendente. Trancar a app, desbloquear e confirmar que os dois históricos continuam separados. Repetir depois de reiniciar o processo. Não utilizar conteúdo sensível.
-4. Preencher os oito lugares com contactos ou convites. Confirmar que adicionar outro não substitui qualquer contacto e que um cancelamento confirmado pelo servidor liberta um lugar.
+4. Preencher os 64 lugares com contactos ou convites. Confirmar que adicionar outro não substitui qualquer contacto e que um cancelamento confirmado pelo servidor liberta um lugar.
 
-O teste de integração em lab/interop/next_smp.py verifica duas sessões simultâneas atrás do mesmo proxy SOCKS de ensaio. Fecha e reabre uma enquanto a outra recebe mensagens. Os testes de iOS verificam as oito entradas de Keychain e a separação por perfil. A validação num iPhone com mudanças físicas de rede continua necessária.
+O teste de integração em lab/interop/next_smp.py verifica duas sessões simultâneas atrás do mesmo proxy SOCKS de ensaio. Fecha e reabre uma enquanto a outra recebe mensagens. Os testes de iOS cobrem os 64 endereços do Keychain, a separação por perfil e a reserva de lugares livres. A validação num iPhone com mudanças físicas de rede continua necessária.
 
 ## Nome local do contacto
 

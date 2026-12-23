@@ -125,8 +125,10 @@ struct ProfileEdit: Identifiable, Sendable {
 /// decision may create new engine packets. Previously committed packets remain
 /// in the engine's outbox and must be flushed before taking another step.
 struct ProfileDelivery: Codable, Sendable {
-    static let limit = 8
-    static let maxBytes = 256 * 1024
+    static let limit = XauContactSlots.count
+    // Repairing legacy names can retain a previous 10,400-byte image per
+    // recipient, including JSON escaping, until the corresponding rename.
+    static let maxBytes = limit * 32 * 1024
     enum Outcome: Equatable { case complete, more, refresh, retry, attention, previousName }
 
     private enum Recovery: Codable, Equatable {

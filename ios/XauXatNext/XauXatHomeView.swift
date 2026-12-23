@@ -98,7 +98,7 @@ private struct XauXatHomeView: View {
         .alert("Limite de conversas", isPresented: $atCapacity) {
             Button("OK", role: .cancel) {}
         } message: {
-            Text("Esta versão permite até oito conversas ou convites em simultâneo. Podes cancelar um convite pendente para libertar espaço.")
+            Text("Esta versão permite até \(XauContactSlots.count) conversas ou convites em simultâneo. Podes cancelar um convite pendente para libertar espaço.")
         }
         .task(id: phase) {
             if phase == .active { await directory.activate(profile) }
