@@ -3,6 +3,29 @@ import XCTest
 @testable import XauXatNext
 
 final class SharedVaultTests: XCTestCase {
+    func testSharedFileRequiresTheSameRoomSessionAndDescription() throws {
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        let raw = """
+        {"id":"R","author":"A","text":"Ficheiro","outgoing":false,"deleted":false,"edited":false,
+        "attachment":{"name":"nota.txt","kind":"file","size":3,"ready":true,"cancelled":false}}
+        """
+        func row(_ value: String) throws -> GroupResponse.Row {
+            try decoder.decode(GroupResponse.Row.self, from: Data(value.utf8))
+        }
+        let item = try row(raw), account = UUID(), session = UUID()
+        let source = SharedVault.FileSource(account: account, room: "A", session: session, row: item)
+        XCTAssertNotNil(source.resolve(account: account, room: "A", session: session, rows: [item]))
+        XCTAssertNil(source.resolve(account: UUID(), room: "A", session: session, rows: [item]))
+        XCTAssertNil(source.resolve(account: account, room: "B", session: session, rows: [item]))
+        XCTAssertNil(source.resolve(account: account, room: "A", session: UUID(), rows: [item]))
+        let changed = try row(raw.replacingOccurrences(of: "nota.txt", with: "outra.txt"))
+        XCTAssertNil(source.resolve(account: account, room: "A", session: session, rows: [changed]))
+        let hidden = try row(raw.replacingOccurrences(of: "\"deleted\":false", with: "\"deleted\":true"))
+        XCTAssertNil(source.resolve(account: account, room: "A", session: session, rows: [hidden]))
+        XCTAssertNil(source.resolve(account: account, room: "A", session: session, rows: []))
+    }
+
     func testSharedVaultQueuesInvitationsAndNotesAreSeparate() throws {
         let queue = XauCatalogueQueue.vault("A")
         let group = XauCatalogueQueue.group("A")

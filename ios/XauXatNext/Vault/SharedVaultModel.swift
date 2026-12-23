@@ -21,6 +21,25 @@ enum XauCatalogueQueue: Hashable, Sendable {
 }
 
 enum SharedVault {
+    /// Bind an open action to this exact account, vault, PIN session and
+    /// file. A later selection with the same row ID grants no access.
+    struct FileSource: Identifiable {
+        let account: UUID
+        let room: String
+        let session: UUID
+        let row: GroupResponse.Row
+        var id: String { row.id }
+
+        func resolve(account: UUID, room: String, session: UUID,
+                     rows: [GroupResponse.Row]) -> GroupResponse.Row? {
+            guard self.account == account, self.room == room, self.session == session,
+                  !id.isEmpty, let file = row.file, file.available,
+                  let current = rows.first(where: { $0.id == id }),
+                  current.sameRevision(as: row), current.file == file else { return nil }
+            return current
+        }
+    }
+
     // The list needs a title and routing metadata, never a note or author.
     struct List: Decodable, Sendable { let groups: [Room] }
     struct Room: Decodable, Equatable, Identifiable, Sendable {
@@ -88,5 +107,5 @@ enum SharedVault {
         !XauHistory.Message.protectedContent(text)
     }
 
-    static let notice = "Todos precisam do XauXat Plus. Os membros veem o teu nome e as notas que partilhares. Sair, apagar a conta ou desinstalar a app não elimina as cópias guardadas pelos outros membros."
+    static let notice = "Todos precisam do XauXat Plus. Os membros veem o teu nome, as notas e os ficheiros que partilhares. Sair, apagar a conta ou desinstalar a app não elimina as cópias guardadas pelos outros membros."
 }

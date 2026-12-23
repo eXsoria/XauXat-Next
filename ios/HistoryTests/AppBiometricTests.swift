@@ -105,6 +105,50 @@ final class AppBiometricTests: XCTestCase {
     }
 
     @MainActor
+    func testPINChangeKeepsIdentityVaultKeyArchiveAndExistingBiometry() async throws {
+        let account = await enrolled()
+        let owner = try XCTUnwrap(account.slotID)
+        let vault = UUID(), salt = Data(repeating: 5, count: 16)
+        let first = try await account.vaultAuthority(pin, owner: owner, vault: vault)
+        let wrapper = try first.wrappingKey(owner: owner, vault: vault, salt: salt, separate: nil)
+        let identity = DirectIdentity(environment: UUID(), profile: UUID(), conversation: UUID())
+        let entry = ConversationArchive.Entry(number: 1, identity: identity)
+        guard case .archived = await account.authenticateArchive(pin: pin, hiding: entry, current: { true }) else {
+            return XCTFail("Archive setup")
+        }
+        let tokens = Set(fixture.tokens.keys)
+        let next = String(Int.random(in: 900_000...999_999))
+        let cancelled = try await account.beginPINChange(pin, owner: owner)
+        fixture.decline = true
+        let failure = await account.changePIN(next, grant: cancelled)
+        XCTAssertNotNil(failure)
+        fixture.decline = false
+        let grant = try await account.beginPINChange(pin, owner: owner)
+        let result = await account.changePIN(next, grant: grant)
+        XCTAssertNil(result)
+        XCTAssertEqual(tokens, Set(fixture.tokens.keys))
+        XCTAssertThrowsError(try first.wrappingKey(owner: owner, vault: vault, salt: salt, separate: nil))
+        account.lock()
+        let reopened = await profile()
+        await reopened.biometricUnlock(access: nil, automatic: false)
+        XCTAssertEqual(reopened.slotID, owner)
+        XCTAssertTrue(reopened.archive.hides(number: 1, identity: identity))
+        reopened.lock()
+        await reopened.submit(displayName: "", pin: pin, access: nil, agreed: true)
+        XCTAssertNil(reopened.slotID)
+        XCTAssertEqual(reopened.pinStatus, .retry(2))
+        await reopened.submit(displayName: "", pin: next, access: nil, agreed: true)
+        XCTAssertEqual(reopened.slotID, owner)
+        let current = try await reopened.vaultAuthority(next, owner: owner, vault: vault)
+        XCTAssertTrue(try current.wrappingKey(owner: owner, vault: vault, salt: salt, separate: nil) == wrapper)
+        XCTAssertThrowsError(try current.wrappingKey(owner: owner, vault: vault, salt: salt, separate: next))
+        let request = ConversationLock.Request(id: UUID(), scope: .init(owner: owner, identity: identity),
+                                               session: UUID(), expected: nil, action: .setup)
+        let proof = try await reopened.verifyOwner(next, for: request)
+        XCTAssertFalse(try proof.accepts(next))
+    }
+
+    @MainActor
     func testManualLockSurvivesRepeatedBackgroundEventsUntilAnExplicitUnlock() async {
         let owner = await enrolled()
         let id = owner.slotID

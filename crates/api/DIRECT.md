@@ -47,6 +47,7 @@ O pedido `ntf_notice` recebe os textos `nonce` e `message` de `notificationData`
 | live_update | id, expected, text | Atualiza a mesma linha durante a escrita |
 | live_finish | id, expected, text | Termina a escrita nessa linha, mesmo sem mudança de texto |
 | live_cancel | id, expected e full_delete opcional | Cancela o direto no modo confirmado e prepara o pedido de eliminação |
+| smp_check | Nenhum | Pede PONG ao primeiro servidor SMP da configuração por uma sessão Tor e TLS independente. Não cria fila, não usa a fila do contacto e não aceita um endereço no pedido. Retorna 0 apenas com a resposta correspondente. Também disponível no catálogo da conta |
 | transfer_begin | transfer | Reserva um UUID novo para a operação de ficheiro |
 | transfer_progress | transfer | Devolve a fase e os contadores de blocos |
 | transfer_cancel | transfer | Pede cancelamento antes da gravação final |

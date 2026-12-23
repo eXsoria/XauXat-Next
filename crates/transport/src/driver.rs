@@ -66,6 +66,22 @@ impl Worker {
             .connect_smp(router.fingerprint, TIME, ClientCipher::new)
             .map_err(|_| Failure::Disconnected)
     }
+    /// One pinned SMP session with no queue, name or credentials. Do not
+    /// borrow a subscription socket or disturb outstanding MSG/ACK exchanges.
+    pub fn check_smp(&self, router: &Router) -> Result<()> {
+        let mut c = self.dial(router)?;
+        let ping = c
+            .session()
+            .request(smp::queue::random()?, &[], smp::Command::Ping, |_| None)?;
+        let bytes = exchange(&mut c, &ping)?;
+        let response = one(&c, &bytes)?;
+        if response.matches(&ping) && matches!(response.event(), smp::Event::Pong) {
+            Ok(())
+        } else {
+            Err(Failure::Invalid)
+        }
+    }
+
     /// Do not automatically retry NEW on an ambiguous transport failure.
     /// Persist the returned queue before sharing any invitation.
     pub fn create_queue(&self, router: &Router, password: Option<&[u8]>) -> Result<Recipient> {

@@ -122,12 +122,7 @@ extension ProfileBiometricBinding {
     init(profile: SymmetricKey, salt: Data, request: any AppBiometricRequest) throws {
         let id = UUID()
         let key = SymmetricKey(size: .bits256)
-        var bytes = profile.withUnsafeBytes { Data($0) }
-        defer { bytes.resetBytes(in: 0..<bytes.count) }
-        let aad = Self.context(id: id, salt: salt)
-        guard let wrapped = try AES.GCM.seal(bytes, using: key, authenticating: aad).combined else {
-            throw AppBiometricError.unavailable
-        }
+        try self.init(profile: profile, salt: salt, id: id, key: key)
         try request.enroll(key, id: id)
         do {
             guard try request.read(id) == key else { throw AppBiometricError.unavailable }
@@ -135,11 +130,34 @@ extension ProfileBiometricBinding {
             try? request.remove(id)
             throw error
         }
+    }
+
+    private init(profile: SymmetricKey, salt: Data, id: UUID, key: SymmetricKey) throws {
+        var bytes = profile.withUnsafeBytes { Data($0) }
+        defer { bytes.resetBytes(in: 0..<bytes.count) }
+        let aad = Self.context(id: id, salt: salt)
+        guard let wrapped = try AES.GCM.seal(bytes, using: key, authenticating: aad).combined else {
+            throw AppBiometricError.unavailable
+        }
         self.init(id: id, wrapped: wrapped)
     }
 
-    func recover(salt: Data, request: any AppBiometricRequest) throws -> SymmetricKey {
+    // Reseal under the same biometryCurrentSet item. No enrolment changes or
+    // second Keychain write are needed when committing a new account PIN.
+    func replacing(_ previous: SymmetricKey, salt: Data, with profile: SymmetricKey, newSalt: Data,
+                   request: any AppBiometricRequest) throws -> Self {
         let key = try request.read(id)
+        guard !request.cancelled, try recover(salt: salt, key: key) == previous else {
+            throw AppBiometricError.unavailable
+        }
+        return try Self(profile: profile, salt: newSalt, id: id, key: key)
+    }
+
+    func recover(salt: Data, request: any AppBiometricRequest) throws -> SymmetricKey {
+        try recover(salt: salt, key: request.read(id))
+    }
+
+    private func recover(salt: Data, key: SymmetricKey) throws -> SymmetricKey {
         let box = try AES.GCM.SealedBox(combined: wrapped)
         var bytes = try AES.GCM.open(box, using: key, authenticating: Self.context(id: id, salt: salt))
         defer { bytes.resetBytes(in: 0..<bytes.count) }
