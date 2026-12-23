@@ -23,7 +23,7 @@ struct XauSettingsConnection: View {
     var body: some View {
         XauXatSettingsPage(spacing: 22) {
             Text("O XauXat usa a ligação Tor integrada para contactar os servidores de mensagens.")
-                .font(.system(size: 15))
+                .font(.subheadline)
                 .foregroundStyle(palette.muted)
                 .fixedSize(horizontal: false, vertical: true)
             XauXatSettingsCard(palette: palette) {
@@ -37,9 +37,11 @@ struct XauSettingsConnection: View {
                 HStack(spacing: 10) {
                     if attempt != nil { ProgressView().tint(palette.ivoryInk) }
                     Text(attempt == nil ? "Verificar ligação" : "A verificar…")
-                        .font(.system(size: 14, weight: .bold))
+                        .font(.subheadline.weight(.bold))
+                        .fixedSize(horizontal: false, vertical: true)
                 }
                 .foregroundStyle(palette.ivoryInk)
+                .padding(10)
                 .frame(maxWidth: .infinity, minHeight: 52)
                 .background(palette.ivory)
                 .clipShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
@@ -61,13 +63,14 @@ struct XauSettingsConnection: View {
                 .accessibilityIdentifier("privateConnection.smpRelay")
             }
             Text("A verificação pede uma resposta a um servidor de mensagens pelo Tor. Não confirma a entrega de mensagens nem testa o áudio das chamadas.")
-                .font(.system(size: 12)).foregroundStyle(palette.muted)
+                .font(.caption).foregroundStyle(palette.muted)
                 .fixedSize(horizontal: false, vertical: true)
             Button(copied ? "Diagnóstico copiado" : "Copiar diagnóstico da ligação", action: copy)
-                .font(.system(size: 14, weight: .bold)).foregroundStyle(palette.ink)
+                .font(.subheadline.weight(.bold)).foregroundStyle(palette.ink)
+                .frame(minHeight: 44)
                 .disabled(scene != .active)
             Text("Copia apenas o estado da ligação e o resultado do teste, sem mensagens, contactos, endereços ou chaves.")
-                .font(.system(size: 12)).foregroundStyle(palette.muted)
+                .font(.caption).foregroundStyle(palette.muted)
         }
         .buttonStyle(.plain)
         .navigationBarHidden(false)
@@ -134,11 +137,12 @@ struct XauSettingsHelp: View {
     var body: some View {
         XauXatSettingsPage(spacing: 0) {
             Text("Ajuda com o XauXat")
-                .font(.system(size: 26, weight: .bold))
+                .font(.title.weight(.bold))
                 .foregroundStyle(palette.ink)
                 .padding(.bottom, 8)
+                .accessibilityAddTraits(.isHeader)
             Text("Cria ligações privadas, troca mensagens e mantém o controlo dos teus dados locais.")
-                .font(.system(size: 13))
+                .font(.footnote)
                 .foregroundStyle(palette.muted)
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.bottom, 30)
@@ -155,14 +159,15 @@ struct XauSettingsHelp: View {
                         .font(.subheadline.weight(.semibold))
                         .fixedSize(horizontal: false, vertical: true)
                         .padding(.bottom, 8)
-                    format("*negrito*", Text("negrito").bold())
-                    format("_itálico_", Text("itálico").italic())
-                    format("~rasurado~", Text("rasurado").strikethrough())
-                    format("`a + b`", Text("a + b").font(.body.monospaced()))
-                    format("!1 cor!", Text("cor").foregroundColor(.red))
-                    HStack {
+                    format("*negrito*", Text("negrito").bold(), "Negrito entre asteriscos")
+                    format("_itálico_", Text("itálico").italic(), "Itálico entre traços inferiores")
+                    format("~rasurado~", Text("rasurado").strikethrough(), "Rasurado entre sinais de til")
+                    format("`a + b`", Text("a + b").font(.body.monospaced()), "Código entre acentos graves")
+                    format("!1 cor!", Text("cor").foregroundColor(.red), "Vermelho com ponto de exclamação, 1, espaço, texto e ponto de exclamação")
+                    XauSettingsPair {
                         Text(verbatim: "#segredo#").font(.body.monospaced())
-                        Spacer()
+                            .accessibilityLabel("Texto oculto entre cardinais")
+                    } value: {
                         XauMessageLinks(text: "#segredo#", allowsLinks: false)
                     }
                     Text("Ocultar texto só muda a apresentação. O texto original continua disponível ao copiar, editar ou reencaminhar. Para restringir o acesso, usa Proteger com código.")
@@ -183,7 +188,7 @@ struct XauSettingsHelp: View {
             XauXatSectionTitle("APOIO À BETA", palette: palette).padding(.top, 28)
             XauXatSettingsCard(palette: palette) {
                 Text("Para obteres apoio na beta, abre o XauXat no TestFlight e escolhe Enviar feedback da beta.")
-                    .font(.system(size: 13))
+                    .font(.footnote)
                     .foregroundStyle(palette.ink)
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(16)
@@ -195,35 +200,41 @@ struct XauSettingsHelp: View {
         .sheet(isPresented: $support) { XauSupport(origin: .help) }
     }
 
-    private func format(_ syntax: String, _ example: Text) -> some View {
-        HStack {
-            Text(verbatim: syntax).frame(width: 120, alignment: .leading)
+    private func format(_ syntax: String, _ example: Text, _ hint: LocalizedStringKey) -> some View {
+        XauSettingsPair {
+            Text(verbatim: syntax).font(.body.monospaced())
+        } value: {
             example
         }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(hint)
     }
 
     private func step(_ number: String, _ title: LocalizedStringKey, _ detail: LocalizedStringKey) -> some View {
         HStack(alignment: .top, spacing: 14) {
             Text(verbatim: number)
-                .font(.system(size: 12, weight: .bold)).foregroundStyle(palette.muted)
-                .frame(width: 24, alignment: .leading)
+                .font(.caption.weight(.bold)).foregroundStyle(palette.muted)
+                .fixedSize()
+                .frame(minWidth: 24, alignment: .leading)
             VStack(alignment: .leading, spacing: 5) {
-                Text(title).font(.system(size: 14, weight: .bold)).foregroundStyle(palette.ink)
-                Text(detail).font(.system(size: 12)).foregroundStyle(palette.muted)
+                Text(title).font(.subheadline.weight(.bold)).foregroundStyle(palette.ink)
+                Text(detail).font(.caption).foregroundStyle(palette.muted)
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 15)
         .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .combine)
     }
 }
 
 struct XauSettingsAbout: View {
     @Environment(\.colorScheme) private var scheme
-    static var version: String? {
-        (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String).map { "v\($0)" }
-    }
+    @Environment(\.scenePhase) private var scene
+    @State private var copied = false
+    private static let release = XauAppRelease()
+    static var version: String? { release.version }
 
     var body: some View {
         let palette = XauXatPalette(scheme)
@@ -238,8 +249,24 @@ struct XauSettingsAbout: View {
             .padding(.vertical, 34)
             XauXatSettingsCard(palette: palette) {
                 XauSettingsValue(title: "Versão da aplicação", value: Self.version ?? "Desconhecida")
-                XauSettingsValue(title: "Build",
-                                 value: Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "Desconhecida")
+                XauSettingsValue(title: "Compilação", value: Self.release.build ?? "Desconhecida")
+            }
+            if let summary = Self.release.summary {
+                Button {
+                    guard scene == .active else { return }
+                    UIPasteboard.general.setItems([["public.utf8-plain-text": summary]], options: [
+                        .localOnly: true, .expirationDate: Date().addingTimeInterval(120)
+                    ])
+                    copied = true
+                } label: {
+                    Label(copied ? "Versão copiada" : "Copiar versão e compilação", systemImage: "doc.on.doc")
+                        .frame(minHeight: 44)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(.top, 12)
+                .accessibilityValue(Text(verbatim: summary))
+                .accessibilityIdentifier("account.copyVersion")
+                .onChange(of: scene) { if $0 != .active { copied = false } }
             }
         }
         .navigationBarHidden(false)
@@ -255,13 +282,14 @@ private struct XauSettingsValue: View {
 
     var body: some View {
         let palette = XauXatPalette(scheme)
-        HStack(spacing: 12) {
-            Text(title).font(.system(size: 14)).foregroundStyle(palette.ink)
-            Spacer()
-            Text(verbatim: value).font(.system(size: 12, weight: .bold))
+        XauSettingsPair {
+            Text(title).font(.subheadline).foregroundStyle(palette.ink)
+        } value: {
+            Text(verbatim: value).font(.caption.weight(.bold))
                 .foregroundStyle(ready ? palette.success : palette.muted)
         }
         .padding(.horizontal, 16)
+        .padding(.vertical, 10)
         .frame(minHeight: 59)
         .accessibilityElement(children: .combine)
     }
