@@ -29,9 +29,11 @@ struct XauReceiveTransfer: View {
                 if !pending {
                     HStack {
                         Button("Voltar") {
+                            guard work == nil, !profile.busy, !pending else { return }
                             if file != nil { file = nil; pin = ""; issue = nil }
                             else { cancel() }
                         }
+                        .disabled(work != nil || profile.busy)
                         Spacer()
                     }
                 }
@@ -109,6 +111,7 @@ struct XauReceiveTransfer: View {
             Text("Introduz o PIN que usavas no iPhone antigo. A conta só fica disponível depois de todos os dados serem guardados.")
         }
         XauTransferPIN(pin: $pin)
+            .disabled(work != nil || profile.busy)
             .onChange(of: pin) { if !$0.isEmpty { issue = nil } }
         if work != nil {
             ProgressView("A restaurar os dados…")
