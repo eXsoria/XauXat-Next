@@ -813,12 +813,14 @@ impl Client {
             let mut delete = None;
             let mut contact = None;
             let mut chat_deleted = false;
+            let mut local_alias = String::new();
             if matches!(phase, "active" | "blocked") {
                 let history = t.history_snapshot().map_err(store)?;
                 clear = history.clear;
                 delete = history.delete;
                 contact = Some(history.contact);
                 chat_deleted = history.chat_deleted;
+                local_alias = history.local_alias;
                 for r in history.rows {
                     let state = match r.state {
                         None => 0,
@@ -866,6 +868,9 @@ impl Client {
             }
             if chat_deleted {
                 view["chat_deleted"] = true.into();
+            }
+            if !local_alias.is_empty() {
+                view["local_alias"] = local_alias.into();
             }
             if contact_deleted {
                 view["contact_deleted"] = true.into();

@@ -67,6 +67,7 @@ pub(super) struct Stored {
     credentials: Secret,
     received: Option<[u8; 32]>,
     pub(super) publication: Publication,
+    pub(super) local_alias: String,
     pub(super) confirmation: Option<Vec<u8>>,
 }
 
@@ -83,6 +84,7 @@ impl Thread {
         let (invite, link) = Invite::create(queue, known).map_err(|_| Failure::Rejected)?;
         let stored = Stored {
             stage: Stage::Inviting(Box::new(invite), link),
+            local_alias: String::new(),
             credentials: secret(credentials)?,
             received: None,
             publication: Publication::NoPhoto,
@@ -127,6 +129,7 @@ impl Thread {
         .map_err(|_| Failure::Rejected)?;
         let stored = Stored {
             stage: Stage::Joining(Box::new(joining), target),
+            local_alias: String::new(),
             credentials: secret(credentials)?,
             received: None,
             publication: photo.publication(),
@@ -497,6 +500,7 @@ impl Stored {
         // A terminal record carries only the operation kind and possibly
         // our recipient DEL credential. In particular no profile survives.
         self.stage = Stage::Cancelled { contact_deleted };
+        self.local_alias.clear();
         self.publication = Publication::NoPhoto;
         self.received = None;
         self.confirmation = None;
@@ -568,6 +572,13 @@ impl Stored {
                 out.extend(digest);
             }
         }
+        if !self.local_alias.is_empty() {
+            if !matches!(self.stage, Stage::Active(_) | Stage::Blocked(_)) {
+                return Err(Failure::Invalid);
+            }
+            out.extend(b"L1");
+            put(&mut out, self.local_alias.as_bytes())?;
+        }
         match &self.stage {
             Stage::Inviting(invite, link) => {
                 out.push(b'I');
@@ -638,6 +649,7 @@ impl Stored {
         if bytes.starts_with(super::MAGIC) || bytes.starts_with(super::LEGACY) {
             return Ok(Self {
                 stage: Stage::Active(Box::new(StateData::read(bytes)?)),
+                local_alias: String::new(),
                 credentials: Zeroizing::default(),
                 received: None,
                 publication: Publication::NoPhoto,
@@ -660,6 +672,16 @@ impl Stored {
             Publication::Photo(take(&mut d)?)
         } else {
             Publication::NoPhoto
+        };
+        let local_alias = if let Some(rest) = d.strip_prefix(b"L1") {
+            d = rest;
+            let value = string(&mut d, super::alias::MAX_BYTES)?;
+            if value.is_empty() || super::alias::validated(&value)? != value {
+                return Err(Failure::Invalid);
+            }
+            value
+        } else {
+            String::new()
         };
         let stage = match take::<1>(&mut d)? {
             [b'I'] if packet.is_empty() && received.is_none() => {
@@ -744,6 +766,7 @@ impl Stored {
             _ => return Err(Failure::Invalid),
         };
         if !d.is_empty()
+            || (!local_alias.is_empty() && !matches!(stage, Stage::Active(_) | Stage::Blocked(_)))
             || (publication != Publication::NoPhoto
                 && !matches!(stage, Stage::Joining(..) | Stage::Active(_)))
         {
@@ -752,6 +775,7 @@ impl Stored {
         let confirmation = (!packet.is_empty()).then(|| packet.to_vec());
         Ok(Self {
             stage,
+            local_alias,
             credentials,
             received,
             publication,

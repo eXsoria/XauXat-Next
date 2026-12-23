@@ -76,6 +76,25 @@ pub(super) fn pair(folder: &Folder, image: Option<&str>) -> (Thread, Contact) {
 }
 
 #[test]
+fn incoming_profile_does_not_replace_a_local_alias_or_create_a_publication() {
+    let folder = Folder::new();
+    let (mut db, mut peer) = pair(&folder, None);
+    let alias = "só aqui";
+    assert_eq!(db.history_snapshot().unwrap().local_alias, "");
+    db.set_local_alias("", alias).unwrap();
+    assert_eq!(db.next_packet().unwrap(), None);
+    db.receive(&update(&mut peer, 2, Some(PNG))).unwrap();
+    drop(db);
+    let mut db = folder.reopen();
+    assert_eq!(db.history_snapshot().unwrap().local_alias, alias);
+    assert_eq!(photo_of(&mut db).as_deref(), Some(PNG));
+    assert_eq!(db.next_packet().unwrap(), None);
+    db.set_local_alias(alias, "").unwrap();
+    assert_eq!(db.next_packet().unwrap(), None);
+    assert_eq!(db.history_snapshot().unwrap().local_alias, "");
+}
+
+#[test]
 #[cfg(feature = "direct")]
 fn blocking_strips_the_live_session_and_keeps_only_local_history_and_revocation() {
     let folder = Folder::new();

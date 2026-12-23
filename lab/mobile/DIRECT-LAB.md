@@ -1,5 +1,7 @@
 # Duas instâncias da ABI v3 em loopback
 
+O caso `exercise_local_alias` atribui um nome local sem rede, reabre, recebe uma atualização da fotografia e envia uma mensagem normal. Verifica que o par nunca vê o nome local, que o bloqueio o conserva e que apagar o contacto também o remove.
+
 O [teste](test_direct.py) carrega a biblioteca Rust compilada com a opção `direct`. Dois perfis usam chaves, diretórios e âmbitos distintos. A cada reabertura o teste recria o identificador da instância com a mesma chave e o mesmo diretório. A simulação termina o SOCKS5 num único socket em `127.0.0.1`, numa porta efémera. Não há resolução de nomes externos, serviço Tor, operador público nem servidor de produção.
 
 ## Execução local e CI

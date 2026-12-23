@@ -29,6 +29,8 @@ pub(crate) struct ContactSelection([u8; 32]);
 
 pub struct HistorySnapshot {
     pub rows: Vec<Row>,
+    /// Local display preference, never passed to the chat protocol.
+    pub local_alias: String,
     pub chat_deleted: bool,
     pub clear: Option<HistorySelection>,
     pub delete: Option<DeleteSelection>,
@@ -102,6 +104,7 @@ impl Thread {
             let clear = (ready && !rows.is_empty()).then_some(selection);
             Ok(HistorySnapshot {
                 rows,
+                local_alias: std::mem::take(&mut s.local_alias),
                 chat_deleted,
                 clear,
                 delete,

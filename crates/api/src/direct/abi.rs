@@ -126,6 +126,13 @@ struct HistoryRequest {
     expected: String,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AliasRequest {
+    expected: String,
+    alias: String,
+}
+
 #[derive(Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
 enum Sharing {
@@ -176,6 +183,8 @@ enum Operation {
     },
     Confirm(Profile),
     Profile(Profile),
+    #[serde(rename = "local_alias")]
+    LocalAlias(AliasRequest),
     Enqueue {
         text: String,
     },
@@ -251,6 +260,10 @@ pub unsafe extern "C" fn xau_v3_call(
                         .map_err(store)
                 })?;
             }
+            Operation::LocalAlias(request) => c.db(|t| {
+                t.set_local_alias(&request.expected, &request.alias)
+                    .map_err(store)
+            })?,
             Operation::Enqueue { text } => c.db(|t| t.enqueue(&text).map(|_| ()).map_err(store))?,
             Operation::Reply {
                 id,
