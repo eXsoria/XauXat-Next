@@ -188,7 +188,7 @@ impl Session {
     }
 }
 
-fn read_identity<'a>(data: &mut &'a [u8]) -> Result<RouterIdentity<'a>> {
+pub(crate) fn read_identity<'a>(data: &mut &'a [u8]) -> Result<RouterIdentity<'a>> {
     let count = byte(data)?;
     if !(2..=4).contains(&count) {
         return Err(Error::InvalidBlock);

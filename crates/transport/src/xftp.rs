@@ -1,5 +1,5 @@
-//! Single-recipient XFTP commands. No sockets or fallback routes. The
-//! transport must bind every request to the authenticated onion TLS session.
+//! Single-recipient XFTP commands over pinned HTTP/2 inside a Tor tunnel.
+//! The transport binds every request to the authenticated onion TLS session.
 //! File blocks here are already encrypted by the attachment layer.
 use crate::{
     block_cipher::smp_box,
@@ -14,6 +14,9 @@ use sha2::{Digest, Sha256};
 use std::marker::PhantomData;
 use zeroize::Zeroizing;
 
+mod client;
+pub use client::Client;
+
 #[cfg(test)]
 mod tests;
 
@@ -24,6 +27,8 @@ pub enum Error {
     Rejected,
     Integrity,
     Crypto,
+    Transport,
+    Timeout,
 }
 
 type Result<T> = std::result::Result<T, Error>;

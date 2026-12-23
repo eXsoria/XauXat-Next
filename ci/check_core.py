@@ -7,9 +7,13 @@ import re
 import subprocess
 
 ROOT = Path(__file__).resolve().parents[1]
-LOCK_DIGEST = "cd2160ea11b51ff515c93e658d33a5dc98c7338e0fec00135477cf584a7bf41b"
+LOCK_DIGEST = "2f45298cbe334db64777ed2977b5661f6b5bb633d1d96540e33c2d9caf89fbd1"
 REGISTRY = "registry+https://github.com/rust-lang/crates.io-index"
 REGISTRY_PACKAGES = {
+    "atomic-waker", "bytes", "equivalent", "fnv", "futures-core", "futures-sink",
+    "h2", "hashbrown", "http", "indexmap", "mio", "pin-project-lite", "slab",
+    "socket2", "tokio", "tokio-openssl", "tokio-util", "tracing", "tracing-core",
+    "wasi", "windows-link", "windows-sys",
     "ruzstd", "twox-hash",
     "crypto_secretbox", "generic-array", "opaque-debug", "poly1305", "salsa20", "version_check",
     "bitflags", "cc", "find-msvc-tools", "foreign-types", "foreign-types-shared",
@@ -29,6 +33,7 @@ REGISTRY_PACKAGES = {
     "unicode-ident", "zmij",
 }
 BUILD_SCRIPTS = {
+    "tokio-openssl",
     "generic-array",
     "openssl", "openssl-sys",
     "num-traits", "thiserror", "zerocopy",
@@ -38,6 +43,7 @@ BUILD_SCRIPTS = {
 # The stable RustCrypto NaCl adapter and the proc macros pull distinct
 # generations of these crates. Do not permit arbitrary duplicates.
 PARALLEL_VERSIONS = {
+    "windows-link": {"0.2.1", "0.101.0"},
     "aead": {"0.5.2", "0.6.1"}, "cipher": {"0.4.4", "0.5.3"},
     "cpufeatures": {"0.2.17", "0.3.2"}, "crypto-common": {"0.1.7", "0.2.2"},
     "inout": {"0.1.4", "0.2.6"}, "syn": {"2.0.119", "3.0.10"},

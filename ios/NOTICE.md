@@ -100,11 +100,13 @@ Antes da assinatura, [a fase de compilação](build-engine.sh) instala na raiz d
 
 | Ficheiro | Conteúdo |
 |---|---|
-| `RustNotices.txt` | 93 pacotes externos do grafo iOS de `xauxat-api/direct`, incluindo ferramentas de compilação. Referências numeradas para os textos completos de cada pacote, a licença do OpenSSL 4.1.0 fornecido pelo pacote `openssl-src` e as licenças MIT e Apache da biblioteca padrão |
+| `RustNotices.txt` | 112 pacotes externos do grafo iOS de `xauxat-api/direct`, incluindo ferramentas de compilação. Referências numeradas para os textos completos de cada pacote, a licença do OpenSSL 4.1.0 fornecido pelo pacote `openssl-src` e as licenças MIT e Apache da biblioteca padrão |
 | `RustLibraryNotices.html` | Avisos da biblioteca padrão fornecidos com o compilador Rust 1.100.1 |
 | `XauXatLicense.txt` | Cópia da licença do código da aplicação |
 
 O inventário inclui ferramentas que podem não ficar no binário. O OpenSSL do motor é compilado a partir do código-fonte fixado no Cargo. O OpenSSL do Tor mantém os seus avisos separados em `TorNotices.txt`.
+
+O cliente XFTP usa `h2`, `http` e `bytes` com `tokio` e `tokio-openssl`. O inventário inclui os 19 pacotes da cadeia HTTP/2 presentes no iOS e o aviso adicional de `atomic-waker` em `LICENSE-THIRD-PARTY`. O novo script de compilação de `tokio-openssl` apenas consulta a versão do OpenSSL já selecionado.
 
 Com as [dependências em cache](History.md#compilação) e Python 3.9 ou posterior, executar na raiz do projeto
 

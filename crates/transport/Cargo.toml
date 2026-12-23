@@ -6,6 +6,11 @@ publish.workspace = true
 license.workspace = true
 
 [dependencies]
+bytes = { version = "1", default-features = false, optional = true }
+h2 = { version = "0.4", default-features = false, optional = true }
+http = { version = "1", default-features = false, optional = true }
+tokio = { version = "1", default-features = false, features = ["rt", "net", "time"], optional = true }
+tokio-openssl = { version = "0.6", default-features = false, optional = true }
 openssl = { version = "0.10.83", features = ["vendored"], optional = true }
 crypto_secretbox = { version = "0.1.1", default-features = false, features = ["alloc", "salsa20"] }
 salsa20 = "0.10.2"
@@ -15,5 +20,5 @@ zeroize = { version = "1.9", default-features = false }
 xauxat-domain.workspace = true
 
 [features]
-smp-tls = ["dep:openssl", "zeroize/alloc"]
+smp-tls = ["dep:openssl", "zeroize/alloc", "dep:bytes", "dep:h2", "dep:http", "dep:tokio", "dep:tokio-openssl"]
 onion-lab = []
