@@ -29,6 +29,7 @@ const SIZE: usize = 15985;
 const MAX_PENDING: usize = 8;
 const MAX_SEEN: usize = delivery::LIMIT * 2;
 const RESERVED: usize = 180_000;
+pub(crate) const EDIT_BYTES: usize = 256 * 1024;
 #[derive(Debug, PartialEq, Eq)]
 pub enum Failure {
     Unavailable,
@@ -54,6 +55,7 @@ pub struct Row {
     pub text: String,
     pub edited: bool,
     pub edit_pending: bool,
+    pub previous_truncated: bool,
     pub editable_until: Option<u64>,
     /// Oldest first, excluding the current text.
     pub previous: Vec<String>,
@@ -242,10 +244,12 @@ impl Stored {
         // Keep the 373 ledger limit. The reserve fits all packet hashes
         // and profile IDs, or a full photo with up to 256 profile changes.
         let versions = self.active().map_or(0, |s| s.changes.size());
-        if ledger_bytes + versions > delivery::MAX_SNAPSHOT_BYTES - RESERVED {
+        if ledger_bytes > delivery::MAX_SNAPSHOT_BYTES - RESERVED || versions > EDIT_BYTES {
             return Err(Failure::Full);
         }
-        let available = delivery::MAX_SNAPSHOT_BYTES - ledger_bytes - 4;
+        // Only edit history receives this extra space. The allowance for
+        // pending packets, replay markers and the profile stays unchanged.
+        let available = delivery::MAX_SNAPSHOT_BYTES - ledger_bytes - 4 + versions;
         let mut bytes = self.save()?;
         if bytes.len() > available {
             // Only the optional image can be omitted. Never trade away an
@@ -270,6 +274,8 @@ fn context(scope: &[u8]) -> Vec<u8> {
     [b"contact/v1/".as_slice(), scope].concat()
 }
 impl Protection for Combined {
+    const MAX_CHECKPOINT: usize = delivery::files::MAX_SEALED + EDIT_BYTES;
+
     fn seal(
         &mut self,
         scope: &[u8],
@@ -339,7 +345,7 @@ impl Thread {
             path,
             scope,
             Combined {
-                cipher,
+                cipher: cipher.for_contact(),
                 state: state.clone(),
             },
         ) {
@@ -357,7 +363,7 @@ impl Thread {
             path,
             scope,
             Combined {
-                cipher,
+                cipher: cipher.for_contact(),
                 state: state.clone(),
             },
         )

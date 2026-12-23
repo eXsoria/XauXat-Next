@@ -31,6 +31,10 @@ pub struct ProtectionFailure;
 /// Bind context as authenticated associated data. Use the environment's
 /// key and a maintained AEAD implementation. No default or plaintext mode.
 pub trait Protection {
+    /// An implementation that authenticates additional application state
+    /// alongside the ledger may reserve a bounded area for it.
+    const MAX_CHECKPOINT: usize = MAX_SEALED;
+
     fn seal(&mut self, context: &[u8], plaintext: &[u8]) -> Result<Vec<u8>, ProtectionFailure>;
     fn open(&mut self, context: &[u8], sealed: &[u8]) -> Result<Vec<u8>, ProtectionFailure>;
 }
@@ -132,10 +136,10 @@ impl<P: Protection> Checkpoint for FileCheckpoint<P> {
         }
         let file = File::open(self.dir.join(DATA)).map_err(|_| ReadFailure)?;
         let mut sealed = Vec::new();
-        file.take(MAX_SEALED as u64 + 1)
+        file.take(P::MAX_CHECKPOINT as u64 + 1)
             .read_to_end(&mut sealed)
             .map_err(|_| ReadFailure)?;
-        if sealed.is_empty() || sealed.len() > MAX_SEALED {
+        if sealed.is_empty() || sealed.len() > P::MAX_CHECKPOINT {
             return Err(ReadFailure);
         }
         let bytes = self
@@ -159,7 +163,7 @@ impl<P: Protection> Checkpoint for FileCheckpoint<P> {
             .protection
             .seal(&self.context, bytes)
             .map_err(|_| WriteFailure::Unchanged)?;
-        if sealed.is_empty() || sealed.len() > MAX_SEALED {
+        if sealed.is_empty() || sealed.len() > P::MAX_CHECKPOINT {
             return Err(WriteFailure::Unchanged);
         }
         self.stage(&sealed).map_err(|_| WriteFailure::Unchanged)?;

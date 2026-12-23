@@ -234,6 +234,7 @@ fn direct_edit_reopens_and_original_receipt_never_confirms_the_edit() {
     assert_eq!(row["state"], 6);
     assert_eq!(row["edited"], true);
     assert_eq!(row["edit_pending"], true);
+    assert_eq!(row["previous_truncated"], false);
     assert_eq!(row["previous"], json!(["antes"]));
     assert_eq!(row["text"], update);
     assert_eq!(row["editable_until"], initial["editable_until"]);

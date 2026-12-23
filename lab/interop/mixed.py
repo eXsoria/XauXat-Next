@@ -57,7 +57,8 @@ async def exercise_photos(peer, device, target, original, upgrade):
         device.dll = load(upgrade)
         # Older builds did not persist creation times or earlier versions.
         # The upgrade must not manufacture a new editing window for old text.
-        before["rows"] = [dict(edited=False, edit_pending=False, editable_until=None, previous=[], **row)
+        before["rows"] = [dict(edited=False, edit_pending=False, editable_until=None,
+                               previous_truncated=False, previous=[], **row)
                           for row in before["rows"]]
     device.open()
 

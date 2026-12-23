@@ -74,6 +74,60 @@ fn pair(folder: &Folder, image: Option<&str>) -> (Thread, Contact) {
     pair_with_reply_queue(folder, image, data)
 }
 
+#[test]
+fn long_edits_still_allow_a_following_message_after_restart() {
+    let folder = Folder::new();
+    let (mut db, mut peer) = pair(&folder, None);
+    let body = |event: u8| format!("{event:03}{}", "a".repeat(11_997));
+    let original = packet(&mut peer, 1, None, &body(1));
+    db.receive(&original).unwrap();
+    let receipt = db.next_packet().unwrap().unwrap();
+    db.accepted(&receipt).unwrap();
+    peer.receive(&receipt).unwrap();
+    for event in 2..=74 {
+        let target = Some(URL_SAFE.encode([1; 12]));
+        let edit = packet(&mut peer, event, target, &body(event));
+        assert!(db.receive(&edit).unwrap());
+    }
+    drop(db);
+    let mut db = folder.reopen();
+    assert!(!db.receive(&original).unwrap());
+    db.receive(&packet(&mut peer, 75, None, "fim")).unwrap();
+    let rows = db.history().unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].text, body(74));
+    assert_eq!(rows[0].previous.last(), Some(&body(73)));
+    assert!(rows[0].edited);
+    assert!(rows[0].previous_truncated);
+    assert_eq!(rows[0].previous.len(), 16);
+    assert_eq!(rows[0].previous.first(), Some(&body(58)));
+    assert_eq!(rows[1].text, "fim");
+    let receipt = db.next_packet().unwrap().unwrap();
+    db.accepted(&receipt).unwrap();
+    peer.receive(&receipt).unwrap();
+}
+
+#[test]
+fn extended_contact_checkpoint_does_not_increase_standalone_history_limit() {
+    let folder = Folder::new();
+    let bytes = vec![0; delivery::MAX_SNAPSHOT_BYTES + EDIT_BYTES];
+    assert!(folder.cipher().seal(b"scope", &bytes).is_err());
+    let mut extended = folder.cipher().for_contact();
+    let Ok(sealed) = extended.seal(b"scope", &bytes) else {
+        panic!("extended checkpoint refused");
+    };
+    assert!(sealed.len() <= Combined::MAX_CHECKPOINT);
+    assert!(folder.cipher().open(b"scope", &sealed).is_err());
+    assert!(
+        extended
+            .open(b"scope", &sealed)
+            .is_ok_and(|plain| plain == bytes)
+    );
+    let mut too_big = bytes;
+    too_big.push(0);
+    assert!(extended.seal(b"scope", &too_big).is_err());
+}
+
 fn pair_with_reply_queue(
     folder: &Folder,
     image: Option<&str>,
