@@ -18,7 +18,7 @@ use crate::{
 pub use changes::{Deletion, Effect};
 use changes::{Record, Request};
 use outbox::Outbox;
-pub use outbox::{Delivery, Dispatch};
+pub use outbox::{Delivery, Dispatch, HandoffResult};
 use peers::Peers;
 pub use peers::{MemberPacket, MemberPhase, PacketResult};
 use sha2::{Digest, Sha256};
@@ -387,6 +387,7 @@ impl Thread {
                 .check_local_role(id, role)
                 .map_err(Error::Denied)?;
             let bytes = wire::role_change(id, role)?;
+            s.outbox.check_role_capacity(&s.session.roster, &bytes)?;
             s.pending_role = Some(PendingRole {
                 body: bytes.clone(),
                 target: id,
@@ -401,6 +402,19 @@ impl Thread {
     /// membership and permissions and seal separately for each recipient.
     pub fn pending_role(&mut self) -> Result<Option<Secret>> {
         self.read(|s, _| Ok(s.pending_role.map(|p| p.body)))
+    }
+
+    /// Release only the uncommitted intent. In particular, membership or
+    /// queue growth after set_role can leave too little room to stage it.
+    /// Never change a committed grant or cancel a replacement intent.
+    pub fn cancel_role(&mut self, original: &[u8]) -> Result<()> {
+        self.write(|s, _| {
+            if !matches!(&s.pending_role, Some(p) if p.body.as_slice() == original) {
+                return Err(Failure::Stale);
+            }
+            s.pending_role = None;
+            Ok(())
+        })
     }
 
     /// Recheck authority and stage the same event for all current recipients

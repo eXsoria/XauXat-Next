@@ -493,6 +493,15 @@ fn journaled_destination_ok_survives_restart_without_enabling_a_suspended_retran
             Role::Author
         ))))
     ));
+    for result in [
+        durable::HandoffResult::Accepted,
+        durable::HandoffResult::DefinitelyNotSent,
+    ] {
+        assert_eq!(
+            b.resolve_handoff(member(1), id, [0; 16], result),
+            Err(Failure::RequiresSession)
+        );
+    }
     assert_eq!(b.resolve_packet(member(1), [0; 32]), Err(Failure::Stale));
     assert_eq!(
         b.resolve_packet(member(3), confirmation),
