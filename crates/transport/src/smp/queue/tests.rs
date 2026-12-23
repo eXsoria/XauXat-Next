@@ -73,6 +73,73 @@ fn create(s: &Session) -> Recipient {
     recipient
 }
 #[test]
+fn short_invitation_new_is_readable_via_lkey_after_reopening_the_queue() {
+    use crate::smp::large;
+    let s = session(PIN);
+    let route = Router {
+        onion: onion(),
+        port: 443,
+        fingerprint: PIN,
+    };
+    let dh_keys = std::array::from_fn(|_| {
+        PKey::generate_x448()
+            .unwrap()
+            .public_key_to_der()
+            .unwrap()
+            .try_into()
+            .unwrap()
+    });
+    let kem = [42; 1158];
+    let new = link::Issue::new(&s, &route, None, &dh_keys, &kem).unwrap();
+    let block = new.request().inner_block().unwrap();
+    let mut batch = unpad(&block, INNER).unwrap();
+    assert_eq!(byte(&mut batch).unwrap(), 1);
+    let mut raw = large(&mut batch).unwrap();
+    let _signature = short(&mut raw).unwrap();
+    assert_eq!(byte(&mut raw).unwrap(), b'0');
+    let correlation = short(&mut raw).unwrap();
+    assert!(short(&mut raw).unwrap().is_empty());
+    let mut cmd = raw.strip_prefix(b"NEW ").unwrap();
+    let auth = short(&mut cmd).unwrap();
+    assert_eq!(verify(&block, &s.binding, &[], auth), raw);
+    let _server_key = short(&mut cmd).unwrap();
+    let mut link_data = cmd.strip_prefix(b"0S1M1").unwrap();
+    let sender = short(&mut link_data).unwrap();
+    assert_eq!(
+        &openssl::hash::hash(openssl::hash::MessageDigest::sha3_384(), correlation).unwrap()[..24],
+        sender
+    );
+    let fixed = large(&mut link_data).unwrap();
+    let user = large(&mut link_data).unwrap();
+    assert_eq!(link_data, b"0");
+    let router = PKey::generate_x25519().unwrap();
+    let mut ids = b"IDS ".to_vec();
+    put_short(&mut ids, &RCV).unwrap();
+    put_short(&mut ids, sender).unwrap();
+    put_short(&mut ids, &public(&router).unwrap()).unwrap();
+    ids.extend(b"1M1");
+    put_short(&mut ids, &[19; 24]).unwrap();
+    ids.extend(b"00");
+    let bytes = reply(Some(new.request()), &[], &ids);
+    let (rcv, invitation) = new.accept(&s, &s.responses(&bytes).unwrap()[0]).unwrap();
+    assert_eq!(invitation.link_id, [19; 24]);
+    let stored = Recipient::restore(&rcv.export().unwrap()).unwrap();
+    let response = Event::Link {
+        sender: sender.try_into().unwrap(),
+        fixed,
+        user,
+    };
+    let (full, _) = link::Claim::new(&invitation, &route.onion, &[32; 32])
+        .unwrap()
+        .accept(&response)
+        .unwrap();
+    assert_eq!(full.agent_version, 8);
+    assert_eq!(full.ratchet_version, 3);
+    assert_eq!(full.x448_spki, dh_keys);
+    assert!(full.kem_key.as_deref() == Some(&kem));
+    assert!(stored.matches_queue(&full.queues[0]));
+}
+#[test]
 fn deletion_binds_owner_session_queue_and_request_and_requires_ok() {
     let s = session(PIN);
     let mailbox = create(&s);

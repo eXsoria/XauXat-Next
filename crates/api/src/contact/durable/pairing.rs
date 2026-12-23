@@ -118,7 +118,19 @@ impl Thread {
         credentials: &[u8],
         expires_at: Option<u64>,
     ) -> Result<Self> {
-        let (invite, link) = Invite::create(queue, known).map_err(|_| Failure::Rejected)?;
+        let ready = Invite::create(queue, known).map_err(|_| Failure::Rejected)?;
+        Self::start_invitation(path, scope, cipher, ready, credentials, expires_at)
+    }
+
+    // Both NEW paths commit exactly one offer, queue, URI and deadline.
+    pub(crate) fn start_invitation(
+        path: &Path,
+        scope: Scope,
+        cipher: HistoryCipher,
+        (invite, link): (Invite, String),
+        credentials: &[u8],
+        expires_at: Option<u64>,
+    ) -> Result<Self> {
         let stored = Stored {
             stage: Stage::Inviting(Box::new(invite), link),
             expires_at,

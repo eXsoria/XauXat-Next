@@ -68,6 +68,8 @@ enum GroupResponse {
         let leaveAction: String?
         let leaveToken: String?
         var policy: Policy?
+        var supportEnabled: Bool?
+        var supportUnread: Int?
 
         func departure(account: UUID, session: UUID) -> Departure? {
             guard let leaveAction, let action = Departure.Action(rawValue: leaveAction),
