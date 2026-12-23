@@ -168,7 +168,9 @@ impl Thread {
     /// Explicit disappearing text only. Never fall back to ordinary enqueue.
     pub fn timed(&mut self, text: &str, ttl: u32) -> Result<MessageId> {
         self.run(true, |s, ledger| {
-            if !matches!(s.peer.profile.timed, chat::TimedPreference::Allowed(_)) {
+            if !s.preferences.allows_timers()
+                || !matches!(s.peer.profile.timed, chat::TimedPreference::Allowed(_))
+            {
                 return Err(Failure::Stale);
             }
             if replies::protected(text) {

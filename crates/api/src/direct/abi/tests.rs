@@ -7,6 +7,7 @@ mod delete_chat;
 mod delete_contact;
 mod files;
 mod groups;
+mod preferences;
 mod verification;
 struct Folder(PathBuf);
 impl Folder {

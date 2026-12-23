@@ -1,4 +1,4 @@
-use super::{Failure, MAX_PENDING, Packet, Pending, Result, Stored, Thread, agent};
+use super::{Failure, MAX_PENDING, Packet, Pending, Result, StateData, Stored, Thread, agent};
 use crate::contact::{
     SharedPhoto, checked_name,
     publishing::{Publication, name_digest},
@@ -100,21 +100,33 @@ impl Thread {
                 s.published_name = Some(digest);
                 return Ok(false);
             }
-            let state = s.active()?;
-            if state.pending.len() >= MAX_PENDING {
-                return Err(Failure::Full);
-            }
-            let body = photo.body(name, true).map_err(|_| Failure::Invalid)?;
-            let outgoing =
-                agent::message(Some(state.peer.sent), &body).map_err(|_| Failure::Invalid)?;
-            let (_, bytes) = state.peer.seal(outgoing).map_err(|_| Failure::Rejected)?;
-            state.pending.push(Packet {
-                kind: Pending::Control,
-                bytes,
-            });
+            s.active()?.queue_profile(name, photo)?;
             s.publication = next;
             s.published_name = Some(digest);
             Ok(true)
         })
+    }
+}
+
+impl StateData {
+    pub(super) fn queue_profile(&mut self, name: &str, photo: SharedPhoto<'_>) -> Result<()> {
+        if self.pending.len() >= MAX_PENDING {
+            return Err(Failure::Full);
+        }
+        let body = photo
+            .profile_body(
+                name,
+                true,
+                self.preferences.reactions(),
+                self.preferences.allows_timers(),
+            )
+            .map_err(|_| Failure::Invalid)?;
+        let outgoing = agent::message(Some(self.peer.sent), &body).map_err(|_| Failure::Invalid)?;
+        let (_, bytes) = self.peer.seal(outgoing).map_err(|_| Failure::Rejected)?;
+        self.pending.push(Packet {
+            kind: Pending::Control,
+            bytes,
+        });
+        Ok(())
     }
 }

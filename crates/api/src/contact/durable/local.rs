@@ -83,7 +83,8 @@ impl<P: HistoryPeer> LocalHistory for StateData<P> {
             + self.names.size()
             + self.groups.size()
             + self.attachments.size()
-            + 2 * usize::from(!self.peer.profile().allow_reactions)
+            + self.preferences.size()
+            + 2 * usize::from(self.peer.profile().reactions != crate::chat::FeatureAllowed::Yes)
             + 6 * usize::from(self.peer.profile().timed != crate::chat::TimedPreference::Unknown)
     }
 

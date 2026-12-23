@@ -69,6 +69,22 @@ Como na 370, `reaction` exige um objeto com `type` textual. Uma modalidade desco
 
 Os testes `contact::durable::reaction_tests` e `direct_reactions_commit_once_with_packets_and_recover_after_failed_writes` usam contactos sintéticos. Cobrem falhas de escrita, recuperação, limites, preferências e repetição. O [laboratório misto](../../lab/interop/README.md) verifica os estados na CLI e no Next.
 
+## Preferências negociadas por contacto
+
+O [motor](src/contact/durable/preferences.rs) segue os [valores de origem da 370](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/src/Simplex/Chat/Types/Preferences.hs#L517-L528), a [negociação em cada sentido](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/src/Simplex/Chat/Types/Preferences.hs#L1120-L1125) e a [publicação por perfil completo](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/src/Simplex/Chat/Library/Commands.hs#L4009-L4022). As escolhas aplicam-se apenas à conversa direta aberta.
+
+| Função | Origem na 370 | Alcance no Next |
+|---|---|---|
+| Reações | `yes` | `yes` exige reciprocidade. `always` concede ao outro mesmo quando ele escolheu `no`. A receção e o envio verificam o respetivo sentido. |
+| Mensagens temporárias | `yes`, sem duração | A escolha por contacto limita os novos envios e uma recusa local impede novas receções temporárias. A duração permanece individual por mensagem. |
+| Voz | `yes` | Falta consultar a permissão nas operações de áudio e nos anexos recebidos. |
+| Chamadas | `yes` | Falta ligar os dois sentidos da permissão ao fluxo de chamadas. |
+| Eliminação definitiva | `no` | Mantém-se a marca de eliminação. Falta integrar a autorização para apagar definitivamente nas duas direções. |
+
+O perfil geral ainda não permite substituir estes valores de origem. O registo cifrado de uma sessão ativa guarda até quatro bytes por exceção de contacto em `J1`. O valor remoto de reações usa `N1` para `no`, `N2` para `always` e nenhum marcador para `yes`. Registos antigos sem a distinção entre `yes` e `always` conservam a interpretação anterior até à próxima atualização. Uma mudança do nome ou fotografia preserva as autorizações do contacto. Limpar a conversa preserva as escolhas. Bloquear descarta os dados de publicação.
+
+O [teste da ABI](src/direct/abi/tests/preferences.rs) usa duas sessões sintéticas e uma ligação em incógnito. Cobre a recusa de alterações sem autorização, falha de gravação, retoma do pacote, escolha assimétrica, reposição, mudança de fotografia e nome, e preservação do prazo de mensagens anteriores. Sem dados reais nem pedidos externos.
+
 ## Eliminar para mim · P04 e P05
 
 A operação `erase` exige o identificador, o sentido e o texto exato da linha selecionada. Elimina o texto, as versões anteriores, a hora e as reações locais na mesma gravação. As respostas perdem a prévia da citação e mantêm o seu próprio texto. A interface tem de voltar a consultar o histórico, a pesquisa e os contadores. Um erro de gravação não autoriza ocultar a linha como eliminada.

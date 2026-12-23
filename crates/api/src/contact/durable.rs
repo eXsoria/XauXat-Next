@@ -31,6 +31,9 @@ mod local;
 mod names;
 pub use names::NameChange;
 mod pairing;
+mod preferences;
+#[cfg(feature = "direct")]
+pub(crate) use preferences::PreferenceUpdate;
 #[cfg(test)]
 mod reaction_tests;
 mod reactions;
@@ -94,6 +97,7 @@ const ROW_METADATA: usize = changes::MAX_BYTES
     + timed::MAX_BYTES
     + groups::MAX_BYTES
     + attachments::MAX_BYTES
+    + preferences::MAX_BYTES
     + 2
     + 6;
 pub(crate) const CONTACT_METADATA: usize = RESERVED + ROW_METADATA;
@@ -158,6 +162,7 @@ struct Packet {
 // The blocked variant has the peer's public profile in place of a Contact.
 struct StateData<P = Contact> {
     peer: P,
+    preferences: preferences::Preferences,
     pending: Vec<Packet>,
     sent: Vec<(MessageId, Reference)>,
     seen: Vec<[u8; 32]>,
@@ -303,6 +308,7 @@ impl StateData {
         self.names.save(&mut out)?;
         self.groups.save(&mut out, &self.pending)?;
         self.attachments.save(&mut out)?;
+        self.preferences.save(&mut out)?;
         pairing::put_profile(&mut out, &self.peer.profile, &self.profiles)?;
         Ok(out)
     }
@@ -361,6 +367,7 @@ impl StateData {
         {
             return Err(Failure::Invalid);
         }
+        let preferences = preferences::Preferences::read(&mut d)?;
         let (profile, profiles) = pairing::read_profile(&mut d, seen.len(), name)?;
         if !d.is_empty() || !names.recorded_in(&profiles) {
             return Err(Failure::Invalid);
@@ -377,6 +384,7 @@ impl StateData {
             seen,
             profiles,
             groups,
+            preferences,
             attachments,
             names,
             pending,
@@ -490,6 +498,7 @@ impl Thread {
     ) -> Result<Self> {
         let data = StateData {
             peer: slot.take().ok_or(Failure::Stale)?,
+            preferences: Default::default(),
             sent: vec![],
             pending: vec![],
             seen: vec![],
@@ -746,6 +755,15 @@ impl Thread {
                     if s.groups.claimed(t.id())
                         || s.attachments.contains(false, t.id())
                         || s.seen.contains(&unsupported_duration(t.id())) => {}
+                agent::Content::Text(t)
+                    if t.ttl().is_some()
+                        && !s.preferences.allows_timers()
+                        && !l.incoming()?.contains(&t.id()) =>
+                {
+                    // A refused timed body must never become permanent text,
+                    // including a retry of the same event without its TTL.
+                    s.seen.push(unsupported_duration(t.id()));
+                }
                 agent::Content::Text(t) => {
                     let erased = s.cleared.received(t.id())
                         || (l.incoming()?.contains(&t.id())
@@ -861,7 +879,7 @@ impl Thread {
                     event,
                     name,
                     image,
-                    allow_reactions,
+                    reactions,
                     timed,
                 } => {
                     // A retry in another envelope must not restore an old
@@ -878,7 +896,7 @@ impl Thread {
                                 .record(event, previous, broker_time, l.history()?.len());
                         }
                         s.peer.profile.image = image;
-                        s.peer.profile.allow_reactions = allow_reactions;
+                        s.peer.profile.reactions = reactions;
                         s.peer.profile.timed = timed;
                         s.profiles.push(event);
                     }
