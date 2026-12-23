@@ -95,7 +95,7 @@ struct ConversationWindow {
         self = Self(count: count)
     }
 
-    func rows<Row>(in matches: [Row]) -> ArraySlice<Row> {
+    func rows<Rows: RandomAccessCollection>(in matches: Rows) -> Rows.SubSequence {
         // An edit can remove search hits without changing the query. Keep
         // at least the last page visible without moving the history bookmark.
         matches.dropFirst(min(lowerBound, max(0, matches.count - Self.batch)))
