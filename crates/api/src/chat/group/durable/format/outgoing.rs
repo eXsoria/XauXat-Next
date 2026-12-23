@@ -38,6 +38,7 @@ impl Outbox {
                 Kind::Introduction(None) => out.push(6),
                 Kind::Departure(Departure::Leave) => out.push(8),
                 Kind::Departure(Departure::Close) => out.push(9),
+                Kind::Policy => out.push(11),
                 Kind::Removal(target) => {
                     out.push(10);
                     out.extend(target.0);
@@ -126,6 +127,7 @@ impl Reader<'_> {
                 8 if publishing => Kind::Departure(Departure::Leave),
                 9 if publishing => Kind::Departure(Departure::Close),
                 10 if publishing => Kind::Removal(MemberId(self.take()?)),
+                11 if publishing => Kind::Policy,
                 4 if publishing => Kind::Profile(MessageId(self.take()?)),
                 2 => Kind::Edit(MessageId(self.take()?)),
                 3 => Kind::Delete(MessageId(self.take()?)),
@@ -201,6 +203,18 @@ impl Reader<'_> {
             }
             if event.kind.final_control() {
                 departure::validate_event(group, &event, &events)?;
+            }
+            if matches!(event.kind, Kind::Policy) && !event.body.is_empty() {
+                let packet = wire::envelope(&event.body).map_err(|_| Failure::Invalid)?;
+                if !event.kind.valid_grant(group)
+                    || packet.id.as_deref().and_then(|v| decode_id(v).ok()) != Some(id)
+                    || !matches!(
+                        wire::identity(&packet),
+                        Ok(crate::chat::group::Input::GroupProfile(_, Some(_), _))
+                    )
+                {
+                    return Err(Failure::Invalid);
+                }
             }
             if let Kind::Role {
                 target, assigned, ..
@@ -278,6 +292,7 @@ fn check_posts(events: &[Event], rows: &[Record]) -> Result<()> {
                 }
             }
             Kind::Role { .. }
+            | Kind::Policy
             | Kind::Profile(_)
             | Kind::Introduction(_)
             | Kind::Departure(_)

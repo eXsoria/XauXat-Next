@@ -58,6 +58,7 @@ pub(super) fn snapshot(group: &mut Group, id: &str, tokens: &mut GroupTokens) ->
     let view = group.overview().map_err(failure)?;
     let mut value = info::summary(&view, id)?;
     value["members"] = info::members(&view, id, tokens)?;
+    value["policy"] = info::policy(&view, tokens)?;
     value["leave_action"] = json!(view.departure.map(|s| s.action.label()));
     value["leave_token"] = json!(Confirmation::publish(
         &mut tokens.departure,
