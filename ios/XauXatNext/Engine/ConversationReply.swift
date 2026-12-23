@@ -86,6 +86,12 @@ struct ConversationContext {
         if reply?.session == session { reply = nil }
     }
 
+    // Drop references to erased messages, keeping the separate draft intact.
+    mutating func reconcile(in rows: [Row]) {
+        if let reply, !rows.contains(where: { $0.rowID == reply.target }) { self.reply = nil }
+        if let edit, !rows.contains(where: { $0.rowID == edit.target }) { self.edit = nil }
+    }
+
     func command(text: String, session: UUID?, rows: [Row]) -> [String: String]? {
         guard edit == nil, reply?.session == session else { return nil }
         guard let reply else { return ["op": "enqueue", "text": text] }

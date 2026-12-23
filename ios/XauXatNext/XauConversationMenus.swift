@@ -12,6 +12,7 @@ struct XauMessageActions: View {
 
     let selection: ConversationReactions.Selection?
     let react: ((ConversationReactions.Change) -> Void)?
+    let erase: (() -> Void)?
 
     var body: some View {
         if let selection, let react, !selection.available.isEmpty {
@@ -30,7 +31,9 @@ struct XauMessageActions: View {
         }
         Button(action: unavailable) { Label("Reencaminhar", systemImage: "arrowshape.turn.up.forward") }
         Button(action: information) { Label("Informação", systemImage: "info.circle") }
-        Button(role: .destructive, action: unavailable) { Label("Apagar", systemImage: "trash") }
+        Button(role: .destructive) { erase?() } label: { Label("Apagar", systemImage: "trash") }
+            .disabled(erase == nil)
+            .accessibilityIdentifier("message.erase")
         if !outgoing {
             Button(action: unavailable) { Label("Denunciar", systemImage: "flag") }
         }

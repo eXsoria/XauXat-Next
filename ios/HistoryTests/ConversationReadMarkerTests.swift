@@ -76,4 +76,29 @@ final class ConversationReadMarkerTests: XCTestCase {
         let restored = await ConversationReadMarker.load(identity)
         XCTAssertEqual(restored.unread(in: [row(1)]), 1)
     }
+
+    func testErasurePreservesLastReadAcrossFailureImmediateLockAndSecondDeletion() async throws {
+        var marker = await ConversationReadMarker.load(identity)
+        defer { SecItemDelete(marker.query as CFDictionary) }
+        let read = [row(1), row(2), row(3), row(3, .accepted)]
+        let seen = try XCTUnwrap(marker.tail(in: read))
+        XCTAssertTrue(marker.mark(seen, in: read))
+        let rows = read + [row(4)]
+        marker.prepareToErase(row(3, .accepted).rowID, in: rows)
+        marker.prepareToErase(row(4).rowID, in: rows)
+        XCTAssertEqual(marker.unread(in: rows), 1)
+        marker.prepareToErase(row(3).rowID, in: rows)
+        let failed = await ConversationReadMarker.load(identity)
+        XCTAssertEqual(failed.unread(in: rows), 1)
+        XCTAssertNil(failed.tail(in: read))
+        let after = [row(1), row(2), row(3, .accepted), row(4)]
+        var reopened = await ConversationReadMarker.load(identity)
+        XCTAssertEqual(reopened.unread(in: after), 1)
+        XCTAssertNil(reopened.tail(in: Array(after.dropLast())))
+        reopened.prepareToErase(row(2).rowID, in: after)
+        let final = await ConversationReadMarker.load(identity)
+        XCTAssertEqual(final.unread(in: [row(1), row(4), row(5)]), 2)
+        XCTAssertEqual(final.unread(in: [row(4), row(5)]), 2)
+        XCTAssertNil(final.tail(in: [row(1), row(3, .accepted)]))
+    }
 }
