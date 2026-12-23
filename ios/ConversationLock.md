@@ -19,6 +19,14 @@ O Face ID continua a apresentar «not implemented». A extensão de partilha de 
 
 Se saíres durante o envio, a conversa oculta o histórico de imediato e espera pelo resultado local antes de permitir outra abertura. Uma recusa definitiva, como a fila cheia, conserva o texto para a abertura seguinte. Se a escrita do rascunho falhar ao sair, fica uma cópia cifrada temporária apenas em memória, associada a essa conversa. Ao reabrir, a aplicação tenta gravá-la e mostra um aviso. Terminar a aplicação ou destruir a sessão antes de a cópia ser gravada pode perder a última alteração. Uma escrita de envio com resultado incerto exige reconciliar o histórico antes de repetir o envio.
 
+## Limpar a conversa
+
+A opção «Limpar conversa» na ficha do contacto pede confirmação e o PIN da aplicação, mesmo quando se abriu a conversa com um PIN próprio. O limite de tentativas é o mesmo do desbloqueio geral. A seleção expira ao sair da conversa protegida, trocar de titular ou sessão e quando o histórico muda durante a confirmação. O PIN nunca passa ao motor.
+
+Esta ação apaga as mensagens, incluindo as que ainda não foram enviadas, só neste dispositivo. Mantém o contacto, o rascunho independente e as proteções. Uma operação em curso ou com resultado incerto impede a limpeza. O pedido exige o token de seleção do motor e nunca se repete automaticamente. A lista e a pesquisa não recebem esse token quando a conversa está trancada.
+
+Para validar, abrir uma conversa com mensagens, escrever um rascunho e confirmar a limpeza na ficha. Verificar que o rascunho ainda existe, que o outro cliente continua com as suas mensagens e que a mensagem seguinte aparece uma só vez. Repetir com uma nova mensagem recebida antes da confirmação do PIN. A seleção antiga deve ser recusada.
+
 ## Verificação
 
 Os [testes](HistoryTests/ConversationLockTests.swift) cobrem o isolamento dos âmbitos e dos destinos, a ocultação de versões anteriores das mensagens, o cancelamento, a substituição do trinco, o arquivo independente e a persistência das tentativas. Os testes do Keychain usam contas de ensaio aleatórias.

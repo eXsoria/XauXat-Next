@@ -412,6 +412,36 @@ final class PairedConversation: NSObject, ObservableObject {
         await mutate(command)
     }
 
+    func clearRequest(in session: ConversationBookmark) -> ConversationClear? {
+        guard let scope = lockScope, scope.owner == profileSource?.slotID, account == scope.owner,
+              canEraseMessage, let snapshot = messages(in: session) else { return nil }
+        return ConversationClear(scope: scope, session: token, bookmark: ObjectIdentifier(session),
+                                 protection: protection, snapshot: snapshot)
+    }
+
+    /// Validate the identical view twice. An inbox refresh that changes the
+    /// selected history while the PIN is entered must never extend consent.
+    func clearHistory(_ request: ConversationClear, pin: String) async throws -> String? {
+        guard let profile = profileSource, !Task.isCancelled,
+              request.command(matching: clearRequest(in: bookmark)) != nil else { return ConversationClear.changed }
+        try await profile.verifyDeletionPIN(pin, owner: request.scope.owner)
+        guard profileSource === profile, !Task.isCancelled,
+              let command = request.command(matching: clearRequest(in: bookmark)),
+              let current = engine else { return ConversationClear.changed }
+        defer { if engine === current { resumeBlockedQueueIfReady() } }
+        let committed = await mutate(command)
+        guard engine === current, stage == .ready, foreground else { return nil }
+        guard committed else {
+            // A failed compare consumes the old token. Only a new snapshot
+            // and a new user action may start another request.
+            let reason = notice ?? ConversationClear.changed
+            do { try await refresh(current) }
+            catch { if engine === current { fail(.uncertain) } }
+            return reason
+        }
+        return nil
+    }
+
     func erase(_ selection: ConversationErasure, in session: ConversationBookmark) async {
         guard session === bookmark, foreground, canEraseMessage, !Task.isCancelled else { return }
         // A concurrent inbox refresh can supersede the refresh in mutate.
@@ -877,12 +907,22 @@ final class PairedConversation: NSObject, ObservableObject {
         busy = true
         defer { if self.engine === engine { busy = false } }
         notice = nil
-        let onlyHere = command["op"] == "erase" || command["op"] == "erase_marked"
+        let clearing = command["op"] == "clear_history"
+        let onlyHere = clearing || command["op"] == "erase" || command["op"] == "erase_marked"
         let localCommand = onlyHere || ["enqueue", "edit", "reply", "react", "retract"].contains(command["op"] ?? "")
         let lane = localCommand ? local : outbox
         do {
             _ = try await lane.run { try engine.perform(command) }
             guard self.engine === engine, foreground else { return true }
+            if clearing {
+                // Invalidate all sheet, search and reply selections. Discard
+                // the previous rows before yielding to a concurrent refresh.
+                // The independent draft survives. New deliveries are reread.
+                bookmark = ConversationBookmark()
+                context = ConversationContext()
+                if let empty = content?.withoutMessages() { snapshot = protection.receive(empty) }
+                unreadCount = 0
+            }
             invitation = ""
             name = ""
             if !onlyHere { requestFlush = true }
@@ -900,6 +940,7 @@ final class PairedConversation: NSObject, ObservableObject {
                 case "reply": notice = "Verifica o tamanho da resposta e se a citação ainda está disponível."
                 case "react": notice = "Já não é possível reagir a esta mensagem."
                 case "erase", "erase_marked": notice = "A mensagem mudou ou já não está disponível."
+                case "clear_history": notice = ConversationClear.changed
                 case "retract": notice = "Já não é possível marcar esta mensagem como eliminada."
                 case "enqueue": notice = "Verifica o tamanho da mensagem."
                 default: notice = "Confirma o nome e o convite."
@@ -914,6 +955,7 @@ final class PairedConversation: NSObject, ObservableObject {
                 case "reply": notice = "Não foi possível guardar a resposta."
                 case "react": notice = "Não foi possível guardar a reação."
                 case "erase", "erase_marked": notice = "Não foi possível eliminar a mensagem."
+                case "clear_history": notice = ConversationClear.unavailable
                 case "retract": notice = "Não foi possível guardar a marcação."
                 default: notice = "O pedido foi recusado. Confirma o convite e o operador."
                 }
