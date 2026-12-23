@@ -26,6 +26,13 @@ enum ConversationLock {
             account = Data(SHA256.hash(data: bytes)).base64EncodedString()
         }
 
+        init(owner: UUID, sharedVault: String) {
+            self.owner = owner
+            archive = false
+            let bytes = Data("xauxat.next.shared-vault-lock.v1/\(owner)/\(sharedVault)".utf8)
+            account = Data(SHA256.hash(data: bytes)).base64EncodedString()
+        }
+
         init(owner: UUID, archivePIN: UUID) {
             self.owner = owner
             archive = true
