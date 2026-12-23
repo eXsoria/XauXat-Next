@@ -1,5 +1,6 @@
 //! Single-writer contact checkpoints. Every change reloads the committed
 //! image into a disposable stage. No network bytes escape a failed change.
+mod changes;
 #[cfg(test)]
 mod edit_tests;
 mod pairing;
@@ -29,6 +30,7 @@ const SIZE: usize = 15985;
 const MAX_PENDING: usize = 8;
 const MAX_SEEN: usize = delivery::LIMIT * 2;
 const RESERVED: usize = 180_000;
+pub(crate) const EDIT_BYTES: usize = 256 * 1024;
 #[derive(Debug, PartialEq, Eq)]
 pub enum Failure {
     Unavailable,
@@ -52,9 +54,21 @@ pub struct Row {
     pub id: MessageId,
     pub state: Option<State>,
     pub text: String,
+    pub edited: bool,
+    pub edit_pending: bool,
+    pub previous_truncated: bool,
+    pub editable_until: Option<u64>,
+    /// Oldest first, excluding the current text.
+    pub previous: Vec<String>,
+}
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Pending {
+    Control,
+    Text(MessageId),
+    Edit(MessageId),
 }
 struct Packet {
-    id: Option<MessageId>,
+    kind: Pending,
     bytes: Vec<u8>,
 }
 struct StateData {
@@ -63,6 +77,7 @@ struct StateData {
     sent: Vec<(MessageId, Reference)>,
     seen: Vec<[u8; 32]>,
     profiles: Vec<MessageId>,
+    changes: changes::Changes,
 }
 // Keep the build 371 edit markers. They are scoped to this contact
 // and stored inside the encrypted checkpoint alongside packet digests.
@@ -113,6 +128,7 @@ impl StateData {
         }
         let mut out = Zeroizing::new(Vec::with_capacity(
             6000 + self.pending.len() * (SIZE + 17)
+                + self.changes.size()
                 + self.sent.len() * 56
                 + self.seen.len() * 32
                 + self.profiles.len() * 16
@@ -149,12 +165,20 @@ impl StateData {
             if p.bytes.len() != SIZE {
                 return Err(Failure::Invalid);
             }
-            out.push(p.id.is_some() as u8);
-            if let Some(id) = p.id {
-                out.extend(id.0)
+            match p.kind {
+                Pending::Control => out.push(0),
+                Pending::Text(id) => {
+                    out.push(1);
+                    out.extend(id.0);
+                }
+                Pending::Edit(id) => {
+                    out.push(2);
+                    out.extend(id.0);
+                }
             }
             out.extend(&p.bytes)
         }
+        self.changes.save(&mut out)?;
         pairing::put_profile(&mut out, self.peer.profile.image.as_ref(), &self.profiles)?;
         Ok(out)
     }
@@ -185,14 +209,16 @@ impl StateData {
         }
         let mut pending = vec![];
         for _ in 0..count(&mut d, MAX_PENDING)? {
-            let id = match take::<1>(&mut d)? {
-                [0] => None,
-                [1] => Some(MessageId(take(&mut d)?)),
+            let kind = match take::<1>(&mut d)? {
+                [0] => Pending::Control,
+                [1] => Pending::Text(MessageId(take(&mut d)?)),
+                [2] => Pending::Edit(MessageId(take(&mut d)?)),
                 _ => return Err(Failure::Invalid),
             };
             let bytes = d.split_off(..SIZE).ok_or(Failure::Invalid)?.to_vec();
-            pending.push(Packet { id, bytes })
+            pending.push(Packet { kind, bytes })
         }
+        let changes = changes::Changes::read(&mut d)?;
         let (image, profiles) = pairing::read_profile(&mut d, seen.len())?;
         if !d.is_empty() {
             return Err(Failure::Invalid);
@@ -209,6 +235,7 @@ impl StateData {
             seen,
             profiles,
             pending,
+            changes,
         })
     }
 }
@@ -217,10 +244,13 @@ impl Stored {
     fn save_for_ledger(mut self, ledger_bytes: usize) -> Result<Secret> {
         // Keep the 373 ledger limit. The reserve fits all packet hashes
         // and profile IDs, or a full photo with up to 256 profile changes.
-        if ledger_bytes > delivery::MAX_SNAPSHOT_BYTES - RESERVED {
+        let versions = self.active().map_or(0, |s| s.changes.size());
+        if ledger_bytes > delivery::MAX_SNAPSHOT_BYTES - RESERVED || versions > EDIT_BYTES {
             return Err(Failure::Full);
         }
-        let available = delivery::MAX_SNAPSHOT_BYTES - ledger_bytes - 4;
+        // Only edit history receives this extra space. The allowance for
+        // pending packets, replay markers and the profile stays unchanged.
+        let available = delivery::MAX_SNAPSHOT_BYTES - ledger_bytes - 4 + versions;
         let mut bytes = self.save()?;
         if bytes.len() > available {
             // Only the optional image can be omitted. Never trade away an
@@ -245,6 +275,8 @@ fn context(scope: &[u8]) -> Vec<u8> {
     [b"contact/v1/".as_slice(), scope].concat()
 }
 impl Protection for Combined {
+    const MAX_CHECKPOINT: usize = delivery::files::MAX_SEALED + EDIT_BYTES;
+
     fn seal(
         &mut self,
         scope: &[u8],
@@ -297,6 +329,7 @@ impl Thread {
             pending: vec![],
             seen: vec![],
             profiles: vec![],
+            changes: changes::Changes::default(),
         };
         let saved = data.save();
         *slot = Some(data.peer);
@@ -313,7 +346,7 @@ impl Thread {
             path,
             scope,
             Combined {
-                cipher,
+                cipher: cipher.for_contact(),
                 state: state.clone(),
             },
         ) {
@@ -331,7 +364,7 @@ impl Thread {
             path,
             scope,
             Combined {
-                cipher,
+                cipher: cipher.for_contact(),
                 state: state.clone(),
             },
         )
@@ -371,22 +404,16 @@ impl Thread {
         Ok(result)
     }
     pub fn history(&mut self) -> Result<Vec<Row>> {
-        self.run(false, |_, l| {
-            Ok(l.history()?
-                .map(|m| Row {
-                    id: m.id,
-                    state: m.state,
-                    text: m.text.to_owned(),
-                })
-                .collect())
-        })
+        self.run(false, |s, l| Ok(l.history()?.map(|m| s.row(m)).collect()))
     }
     pub fn enqueue(&mut self, text: &str) -> Result<MessageId> {
-        self.run(true, |_, l| {
-            chat::enqueue(l, text).map_err(|e| match e {
+        self.run(true, |s, l| {
+            let id = chat::enqueue(l, text).map_err(|e| match e {
                 chat::ChatError::Storage(delivery::Error::Full) => Failure::Full,
                 _ => Failure::Invalid,
-            })
+            })?;
+            s.changes.created(id);
+            Ok(id)
         })
     }
     /// Stop-and-wait in each direction. Re-read identical ciphertext after
@@ -412,7 +439,7 @@ impl Thread {
             let (r, bytes) = s.peer.text(&d).map_err(|_| Failure::Rejected)?;
             s.sent.push((id, r));
             s.pending.push(Packet {
-                id: Some(id),
+                kind: Pending::Text(id),
                 bytes: bytes.clone(),
             });
             Ok(Some(bytes))
@@ -426,7 +453,7 @@ impl Thread {
                 .first()
                 .filter(|p| p.bytes == packet)
                 .ok_or(Failure::Stale)?;
-            if let Some(id) = p.id {
+            if let Pending::Text(id) = p.kind {
                 let attempt = l.pending_confirmation(id)?;
                 l.finish(&attempt, Outcome::Accepted)?;
             }
@@ -461,7 +488,10 @@ impl Thread {
                         .peer
                         .receipt(incoming.reference)
                         .map_err(|_| Failure::Rejected)?;
-                    s.pending.push(Packet { id: None, bytes });
+                    s.pending.push(Packet {
+                        kind: Pending::Control,
+                        bytes,
+                    });
                 }
                 agent::Content::Edit { event, replacement } => {
                     // Track the chat event as well as the exact packet. A peer
@@ -470,12 +500,14 @@ impl Thread {
                     if !s.seen.contains(&event_marker) && !l.incoming()?.contains(&event) {
                         let target = replacement.id();
                         let flag = edited(target);
-                        if !s.seen.contains(&flag)
-                            && let Some(row) =
-                                l.history()?.find(|r| r.state.is_none() && r.id == target)
+                        if let Some(row) =
+                            l.history()?.find(|r| r.state.is_none() && r.id == target)
                             && row.text != replacement.text()
                         {
-                            s.seen.extend([flag, original(target, row.text)]);
+                            if !s.seen.contains(&flag) {
+                                s.seen.extend([flag, original(target, row.text)]);
+                            }
+                            s.changes.remember(false, target, row.text);
                         }
                         l.edit_received_text(target, replacement.text())?;
                         s.seen.push(event_marker);
@@ -492,7 +524,7 @@ impl Thread {
                             .ok_or(Failure::Rejected)?
                             .0;
                         l.receipt(id, Receipt::Delivered)?;
-                        s.pending.retain(|p| p.id != Some(id));
+                        s.pending.retain(|p| p.kind != Pending::Text(id));
                     }
                 }
                 agent::Content::Profile { event, image } => {

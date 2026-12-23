@@ -1,4 +1,4 @@
-use super::{Failure, MAX_PENDING, Packet, Result, Thread, agent};
+use super::{Failure, MAX_PENDING, Packet, Pending, Result, Thread, agent};
 use crate::contact::{SharedPhoto, checked_name, publishing::Publication};
 
 impl Thread {
@@ -30,7 +30,10 @@ impl Thread {
             let outgoing =
                 agent::message(Some(state.peer.sent), &body).map_err(|_| Failure::Invalid)?;
             let (_, bytes) = state.peer.seal(outgoing).map_err(|_| Failure::Rejected)?;
-            state.pending.push(Packet { id: None, bytes });
+            state.pending.push(Packet {
+                kind: Pending::Control,
+                bytes,
+            });
             s.publication = next;
             Ok(true)
         })

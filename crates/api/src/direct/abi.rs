@@ -133,6 +133,11 @@ enum Operation {
     Enqueue {
         text: String,
     },
+    Edit {
+        id: String,
+        expected: String,
+        text: String,
+    },
     Snapshot,
     Flush,
     Poll,
@@ -170,6 +175,17 @@ pub unsafe extern "C" fn xau_v3_call(
                 })?;
             }
             Operation::Enqueue { text } => c.db(|t| t.enqueue(&text).map(|_| ()).map_err(store))?,
+            Operation::Edit { id, expected, text } => {
+                let id = STANDARD
+                    .decode(id)
+                    .map_err(|_| INVALID)?
+                    .try_into()
+                    .map_err(|_| INVALID)?;
+                c.db(|t| {
+                    t.edit(crate::delivery::MessageId(id), &expected, &text)
+                        .map_err(store)
+                })?;
+            }
             Operation::Snapshot => {
                 let bytes = Zeroizing::new(c.snapshot()?);
                 if output.is_null()

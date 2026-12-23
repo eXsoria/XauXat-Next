@@ -29,7 +29,15 @@ Usar `contact::durable::Thread` para persistir o convite, a sessão e até 2048 
 - `accepted` exige o pacote original e o OK correlacionado do destino. Apenas um recibo autenticado para a referência completa indica entrega.
 - `receive` permite ACK do servidor apenas em caso de sucesso. Um duplicado já gravado devolve falso. Uma falha de escrita obriga a manter a mensagem no servidor e a reabrir em caso de resultado incerto.
 
-Nunca restaurar uma cópia antiga da sessão. Excluir a pasta de backups. Faltam o acesso móvel e os ensaios em rede.
+Nunca restaurar uma cópia antiga da sessão. Excluir a pasta de backups.
+
+## Edições de texto · P04 e P05
+
+A operação `edit` usa o identificador original, o texto que estava à vista no início da edição e o novo texto. Só admite mensagens próprias aceites pelo servidor, dentro das primeiras 24 horas desde a criação registada pelo motor. As linhas de versões anteriores à gravação da data continuam legíveis sem receber uma janela artificial de edição. Um `x.msg.update` enviado guarda a alteração e o pacote pendente numa única operação. Uma correção recebida afeta apenas a direção recebida. Os recibos tardios do original preservam a correção.
+
+O formato E1 reserva até 256 KiB adicionais por conversa para datas, indicadores e versões anteriores. Pode conservar até 16 textos anteriores por linha. Quando uma linha ultrapassa esse número, perde a versão anterior mais antiga. Ao atingir o limite conjunto, a linha que ocupa mais espaço em versões anteriores perde a mais antiga até caber. A vista deve indicar que o histórico é parcial. A redução preserva o texto atual, a fila e os marcadores de repetição. O número de entradas da conversa e o limite de marcadores de pacotes permanecem os do protótipo.
+
+O teste `long_edits_still_allow_a_following_message_after_restart` reproduz 73 edições de uma linha de 12 000 bytes. Verifica a última versão, a reabertura, a repetição do pacote inicial e a mensagem seguinte com recibo. A matriz mista compara o identificador antes e depois de uma correção na CLI. O motor antigo não interpreta o novo bloco E1. Para recuperação, preservar os dados e usar uma versão com suporte a esse bloco.
 
 ## Fotografia recebida · P01 e P04
 

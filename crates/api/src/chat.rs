@@ -101,12 +101,12 @@ struct Params<C> {
     content: C,
 }
 
-#[derive(Deserialize)]
+#[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct EditParams {
+struct EditParams<C> {
     #[serde(rename = "msgId")]
     target: String,
-    content: Box<RawValue>,
+    content: C,
 }
 
 pub(crate) enum TextEvent {
@@ -360,6 +360,32 @@ impl DirectText {
         Ok(body)
     }
 
+    /// An edit has its own event id. The original shared id belongs only
+    /// inside params. Commit the sealed packet before making it available.
+    pub(crate) fn update(target: MessageId, text: &str) -> Result<Vec<u8>, TextError> {
+        let event = Self::compose(text)?;
+        if target == event.id {
+            return Err(TextError::Invalid);
+        }
+        let msg = Envelope {
+            v: Some("1".to_owned()),
+            id: encode_id(event.id)?,
+            event: "x.msg.update".to_owned(),
+            params: EditParams {
+                target: encode_id(target)?,
+                content: Content {
+                    kind: "text".to_owned(),
+                    text: event.text,
+                },
+            },
+        };
+        let body = serde_json::to_vec(&msg).map_err(|_| TextError::Invalid)?;
+        if body.len() > MAX_BODY {
+            return Err(TextError::TooLarge);
+        }
+        Ok(body)
+    }
+
     pub fn decode_authenticated(bytes: &[u8]) -> Result<Self, TextError> {
         let json = crate::compressed::Body::Message.decode(bytes)?;
         match TextEvent::from_json(&json)? {
@@ -387,7 +413,7 @@ impl TextEvent {
                 },
             ),
             "x.msg.update" => {
-                let p: EditParams = object(raw)?;
+                let p: EditParams<Box<RawValue>> = object(raw)?;
                 let target = decode_id(&p.target)?;
                 if target == event {
                     return Err(TextError::Invalid);

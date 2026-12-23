@@ -16,11 +16,14 @@ A opção Cargo `direct` liga a ABI v3 ao ficheiro de conversa, às filas SMP v4
 | confirm | name, image e sharing opcionais | Só após aceitação explícita, protege a fila de resposta e prepara a segunda confirmação |
 | profile | name e image opcional | Guarda uma alteração de fotografia local para envio por flush. Omitir image para remover a fotografia |
 | enqueue | text | Guarda o texto localmente no estado ativo |
+| edit | id, expected, text | Substitui o texto enviado apenas se a versão local ainda corresponder a `expected` |
 | poll | | Espera um bloco numa tarefa independente, confirma apenas após gravação |
 | flush | | Envia uma confirmação ou pacote pendente. Retorna 1 se transmitiu, 0 sem trabalho |
 | snapshot | | Devolve o comprimento do JSON de estado no buffer de saída de 8 MiB |
 
 As operações restantes devolvem zero em caso de sucesso. A captura contém `phase` (inviting, joining, consent, active ou invalidated), `link` (só durante o convite), `name` (nome declarado pelo contacto) e `rows`. Cada linha contém `text`, `id` em base64 e `state` com os valores da ABI v2. A direção faz parte do identificador.
+
+Uma linha pode incluir `edited`, `edit_pending`, `editable_until` (segundos Unix ou `null`), `previous` (versões anteriores disponíveis por ordem cronológica) e `previous_truncated`. O último campo indica que faltam versões, mesmo quando a lista está vazia. Atualizar a vista e escoar a fila após `edit`. A aceitação da edição é distinta do recibo do texto original. As versões anteriores são conteúdo privado, sujeito ao mesmo isolamento e bloqueio. Ver os [limites de conservação](CONTACT.md).
 
 O campo opcional `image` contém a fotografia do contacto em `consent` ou `active`. As versões anteriores omitem o campo. Uma fotografia indisponível produz `null`. O limite de 12 500 bytes inclui o prefixo `data:image/png;base64,`, `data:image/jpg;base64,` ou `data:image/jpeg;base64,`. Verificar formato e dimensões antes de apresentar a imagem. Em caso de erro usar o avatar habitual. Nunca fazer pedidos de rede a partir do valor, partilhá-lo com outro contacto ou registá-lo nos logs.
 
