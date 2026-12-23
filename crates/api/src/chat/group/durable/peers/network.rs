@@ -250,6 +250,51 @@ impl State {
 }
 
 impl Thread {
+    // Scan the encrypted outbox once, not once per idle link. The actual
+    // dispatch revalidates the selected member and relay before sending.
+    pub(crate) fn next_pending_member(
+        &mut self,
+        previous: Option<MemberId>,
+    ) -> Result<Option<MemberId>> {
+        self.read(|s, _| {
+            let mut candidates = BTreeSet::new();
+            let mut available = false;
+            let mut terminal = false;
+            for (&peer, link) in s.peers.links.iter().filter(|(_, l)| l.route.is_some()) {
+                if matches!(
+                    link.phase(),
+                    MemberPhase::Rejected | MemberPhase::RequiresRecovery | MemberPhase::Closed
+                ) {
+                    terminal = true;
+                    continue;
+                }
+                available = true;
+                if link.pending.is_some() {
+                    candidates.insert(peer);
+                }
+            }
+            if !available && terminal {
+                return Err(Failure::RequiresRecovery);
+            }
+            for event in s.outbox.0.iter().filter(|e| !e.body.is_empty()) {
+                for (&peer, slot) in &event.peers {
+                    if slot.live()
+                        && s.peers.links.get(&peer).is_some_and(|l| {
+                            l.route.is_some() && l.phase() == MemberPhase::Connected
+                        })
+                    {
+                        candidates.insert(peer);
+                    }
+                }
+            }
+            Ok(candidates
+                .iter()
+                .find(|id| previous.is_none_or(|last| **id > last))
+                .or_else(|| candidates.first())
+                .copied())
+        })
+    }
+
     // An authenticated announcement alone is not a connection.
     pub(crate) fn managed_peers(&mut self) -> Result<Vec<(MemberId, MemberPhase)>> {
         self.read(|s, _| {
@@ -449,21 +494,23 @@ impl MemberInbox {
         thread: &mut Thread,
         known: &[KnownRouter<'_>],
     ) -> NetworkResult<Vec<BrokerResult>> {
-        self.receive_with(known, false, |packet| packet.commit(thread))
+        self.receive_with(known, 1, |packet| packet.commit(thread))
     }
 
     pub(crate) fn receive_with(
         &mut self,
         known: &[KnownRouter<'_>],
-        multiplex: bool,
+        subscriptions: usize,
         mut commit: impl FnMut(PendingDelivery<'_>) -> Result<BrokerResult>,
     ) -> NetworkResult<Vec<BrokerResult>> {
         contact::check(&self.local, known).map_err(|_| Failure::RejectedPacket)?;
         let mut outcomes = Vec::new();
         let mut failed = None;
         let to = self.to;
-        let idle = if multiplex {
-            std::time::Duration::from_millis(400)
+        // Share the idle budget across queues. A live block or ACK keeps
+        // the regular transport deadline, independent of the roster size.
+        let idle = if subscriptions > 1 {
+            std::time::Duration::from_millis((800 / subscriptions as u64).max(50))
         } else {
             std::time::Duration::MAX
         };

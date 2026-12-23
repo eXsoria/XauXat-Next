@@ -307,6 +307,13 @@ impl Outbox {
         }
         *slot = Slot::Accepted(token);
         event.release();
+        // A control packet has no visible row or profile publication to
+        // resolve later. Retire only the confirmed one-recipient control.
+        // Keeping every pair's three events would fill MAX_EVENTS before
+        // the 64th participant, even in a group with no chat history.
+        if matches!(event.kind, Kind::Introduction(_)) && event.body.is_empty() {
+            self.0.retain(|entry| entry.id != id);
+        }
         Ok(())
     }
 

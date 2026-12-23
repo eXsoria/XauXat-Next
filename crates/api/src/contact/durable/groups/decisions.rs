@@ -32,8 +32,7 @@ impl GroupInvitation {
     pub(crate) fn supports_named_join(&self, named: bool) -> bool {
         self.preview.as_ref().is_some_and(|p| match p.group_size {
             None | Some(1) => true,
-            Some(2) => named,
-            _ => false,
+            Some(n) => named && (2..xauxat_domain::group::MAX_MESH_MEMBERS).contains(&(n as usize)),
         })
     }
 

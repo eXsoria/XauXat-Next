@@ -1,6 +1,6 @@
-//! Introduction of two separately admitted guests. Only the authenticated
-//! host can introduce members. The host relays one queue invitation, never
-//! either guest's direct contact address, credentials or message contents.
+//! Each new guest offers a separate group connection to each earlier guest.
+//! Only the authenticated host can introduce members. It never forwards
+//! direct contact addresses, credentials or message contents.
 mod wire_events;
 
 use super::*;
@@ -23,15 +23,36 @@ pub(super) struct Introductions {
 pub(super) enum Plan {
     #[default]
     Idle,
-    // Owner has committed the announcement and introduction together.
-    Introduced,
+    // Owner has committed the announcements and introductions together.
+    // Only the most recently admitted guest can supply these invitations.
+    Introducing {
+        pending: BTreeSet<MemberId>,
+        used: BTreeSet<[u8; 32]>,
+    },
     Forwarded,
-    // New guest accepted a group already containing two members.
-    Waiting,
+    // The local guest may receive multiple introductions before a flush.
+    // Count only announcements still required from the original host.
+    Connecting {
+        remaining: usize,
+        work: BTreeMap<MemberId, Task>,
+    },
+}
+
+pub(super) enum Task {
     // Provision an independent recipient on the next flush, never while
     // processing or acknowledging the host's authenticated packet.
-    Offer(MemberId),
-    Join(MemberId, Zeroizing<String>),
+    Offer,
+    Join(Zeroizing<String>),
+}
+
+impl Introductions {
+    pub(super) fn participants(&self, group: &Group) -> usize {
+        let remaining = match self.plan {
+            Plan::Connecting { remaining, .. } => remaining,
+            _ => 0,
+        };
+        group.members().len() + remaining
+    }
 }
 
 fn identifier(id: MemberId) -> Result<String> {
@@ -51,11 +72,17 @@ impl State {
         {
             return false;
         }
-        match self.introductions.guests.as_slice() {
-            [] => roster.members().len() == 1,
-            [(peer, used)] => {
-                roster.members().len() == 2
-                    && contact != Some(*used)
+        let guests = &self.introductions.guests;
+        roster.members().len() < MAX_MESH_MEMBERS
+            && roster.members().len() == guests.len() + 1
+            && (guests.len() < 2 || matches!(self.introductions.plan, Plan::Forwarded))
+            && !self
+                .outbox
+                .0
+                .iter()
+                .any(|e| matches!(e.kind, Kind::Introduction(Some(_))) && !e.body.is_empty())
+            && guests.iter().all(|(peer, used)| {
+                contact != Some(*used)
                     && roster.author(Source::Peer(*peer)).is_ok()
                     && self.session.profiles.member(*peer).is_some()
                     && self
@@ -67,9 +94,7 @@ impl State {
                         .links
                         .get(peer)
                         .is_some_and(|l| l.phase() == MemberPhase::Connected)
-            }
-            _ => false,
-        }
+            })
     }
 
     pub(super) fn reserve_guest(
@@ -93,6 +118,7 @@ impl State {
                 .map_err(Error::Denied)?;
         }
         self.introductions.guests.push((peer, contact));
+        self.introductions.plan = Plan::Idle;
         Ok(())
     }
 
@@ -147,36 +173,44 @@ impl State {
         Ok(())
     }
 
-    // Only the two authenticated profiles supplied within this membership
+    // Only the authenticated profiles supplied within this membership
     // may be announced. A local alias or a direct-contact photo stays local.
     pub(super) fn introduce_if_ready(&mut self) -> Result<()> {
-        let &[(first, _), (second, _)] = self.introductions.guests.as_slice() else {
+        let Some((&(newcomer, _), earlier)) = self.introductions.guests.split_last() else {
             return Ok(());
         };
         let group = &self.session.roster;
         let me = group.local_id();
-        if !matches!(self.introductions.plan, Plan::Idle)
+        if earlier.is_empty()
+            || !matches!(self.introductions.plan, Plan::Idle)
             || !group.member(me).is_some_and(|m| m.role == Role::Owner)
-            || ![first, second].iter().all(|id| {
+            || !self.introductions.guests.iter().all(|(id, _)| {
                 group.author(Source::Peer(*id)).is_ok()
                     && self.session.profiles.member(*id).is_some()
             })
         {
             return Ok(());
         }
-        self.announce(
-            first,
-            Some(second),
-            "x.grp.mem.new",
-            json!({"memberInfo":self.info(second)?}),
-        )?;
-        self.announce(
-            second,
-            Some(first),
-            "x.grp.mem.intro",
-            json!({"memberInfo":self.info(first)?}),
-        )?;
-        self.introductions.plan = Plan::Introduced;
+        let pending: BTreeSet<MemberId> = earlier.iter().map(|(id, _)| *id).collect();
+        let information = self.info(newcomer)?;
+        for &peer in &pending {
+            self.announce(
+                peer,
+                Some(newcomer),
+                "x.grp.mem.new",
+                json!({"memberInfo":information}),
+            )?;
+            self.announce(
+                newcomer,
+                Some(peer),
+                "x.grp.mem.intro",
+                json!({"memberInfo":self.info(peer)?}),
+            )?;
+        }
+        self.introductions.plan = Plan::Introducing {
+            pending,
+            used: BTreeSet::new(),
+        };
         Ok(())
     }
 
@@ -196,41 +230,42 @@ impl State {
             .ok_or(Failure::Stale)?
             .display_name()
             .to_owned();
-        if !self.needs_queue() {
+        let peer = self.next_queue().ok_or(Failure::Stale)?;
+        let Plan::Connecting { remaining, work } = &mut self.introductions.plan else {
             return Err(Failure::Stale);
+        };
+        let task = work.remove(&peer).ok_or(Failure::Stale)?;
+        if *remaining == 0 && work.is_empty() {
+            self.introductions.plan = Plan::Idle;
         }
-        match std::mem::take(&mut self.introductions.plan) {
-            Plan::Offer(peer) => {
+        match task {
+            Task::Offer => {
                 let request = self.offer_member(peer, queue, known, Some(&name), None)?;
                 self.announce(host, Some(peer), "x.grp.mem.inv", json!({
                     "memberId":identifier(peer)?, "memberIntro":{"groupConnReq":request.as_str()}
                 }))?;
             }
-            Plan::Join(peer, request) => {
-                self.join_member(peer, &request, queue, known, Some(&name))?
-            }
-            _ => return Err(Failure::Stale),
+            Task::Join(request) => self.join_member(peer, &request, queue, known, Some(&name))?,
         }
         Ok(())
     }
 
     #[cfg(feature = "direct")]
-    fn needs_queue(&self) -> bool {
+    fn next_queue(&self) -> Option<MemberId> {
         let roster = &self.session.roster;
-        let (Plan::Offer(peer) | Plan::Join(peer, _)) = &self.introductions.plan else {
-            return false;
+        let Plan::Connecting { work, .. } = &self.introductions.plan else {
+            return None;
         };
-        roster
-            .member(roster.local_id())
-            .and_then(|m| m.invited_by)
-            .is_some_and(|host| {
-                self.is_host(host)
-                    && roster.member(*peer).is_some_and(|m| {
-                        m.invited_by == Some(host) && m.status == Status::Announced
-                    })
-            })
-            && !self.peers.links.contains_key(peer)
-            && self.session.profiles.member(roster.local_id()).is_some()
+        let host = roster.member(roster.local_id())?.invited_by?;
+        if !self.is_host(host) || self.session.profiles.member(roster.local_id()).is_none() {
+            return None;
+        }
+        work.keys().copied().find(|peer| {
+            !self.peers.links.contains_key(peer)
+                && roster
+                    .member(*peer)
+                    .is_some_and(|m| m.invited_by == Some(host) && m.status == Status::Announced)
+        })
     }
 
     fn is_host(&self, id: MemberId) -> bool {
@@ -262,7 +297,7 @@ impl State {
             active = true;
         }
         active
-            && !matches!(self.introductions.plan, Plan::Waiting)
+            && !matches!(self.introductions.plan, Plan::Connecting{ remaining, ..} if remaining > 0)
             && group.post(Source::Local).is_ok()
     }
 }
@@ -278,7 +313,7 @@ impl Thread {
     }
 
     pub(crate) fn needs_queue(&mut self) -> Result<bool> {
-        self.read(|s, _| Ok(s.needs_queue()))
+        self.read(|s, _| Ok(s.next_queue().is_some()))
     }
 
     pub(crate) fn provision(&mut self, queue: LocalQueue, known: &[KnownRouter<'_>]) -> Result<()> {

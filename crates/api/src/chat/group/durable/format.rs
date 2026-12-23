@@ -20,6 +20,7 @@ const PROFILED: &[u8] = b"XGR7";
 const PUBLISHING: &[u8] = b"XGR8";
 const INTRODUCING: &[u8] = b"XGR9";
 const LOCAL: &[u8] = b"XGRA";
+const MESH: &[u8] = b"XGRB";
 pub(super) const LOCAL_BYTES: usize = 4;
 pub(super) const PROFILE_BYTES: usize = directory::LIMIT + publication::LIMIT + 1;
 const NO_DIRECT: u8 = 255;
@@ -298,12 +299,15 @@ impl State {
         let routed = self.peers.links.values().any(|link| link.route.is_some());
         let profiled = !self.session.profiles.is_empty();
         let introducing = self.has_introductions();
-        let local = self.share_owner_name || self.read_through > 0;
+        let mesh = introducing && self.introductions.participants(group) > 3;
+        let local = mesh || self.share_owner_name || self.read_through > 0;
         if local && self.publication.is_none() {
             return Err(Failure::Invalid);
         }
         if self.publication.is_some() {
-            out.extend(if local {
+            out.extend(if mesh {
+                MESH
+            } else if local {
                 LOCAL
             } else if introducing {
                 INTRODUCING
@@ -391,7 +395,7 @@ impl State {
         self.outbox.put(&mut out)?;
         self.peers.put(&mut out, routed)?;
         if introducing {
-            self.introductions.put(&mut out)?;
+            self.introductions.put(&mut out, mesh)?;
         }
         let flags = if local {
             2 + LOCAL_BYTES
@@ -416,11 +420,13 @@ impl State {
         if bytes.len() > STATE_BYTES - 4 {
             return Err(Failure::Invalid);
         }
-        let has_local = bytes.starts_with(LOCAL);
+        let mesh = bytes.starts_with(MESH);
+        let has_local = bytes.starts_with(LOCAL) || mesh;
         let publishing =
             has_local || bytes.starts_with(INTRODUCING) || bytes.starts_with(PUBLISHING);
         let (legacy, mut data) = if let Some(d) = bytes
             .strip_prefix(PUBLISHING)
+            .or_else(|| bytes.strip_prefix(MESH))
             .or_else(|| bytes.strip_prefix(LOCAL))
             .or_else(|| bytes.strip_prefix(INTRODUCING))
             .or_else(|| bytes.strip_prefix(PROFILED))
@@ -596,9 +602,11 @@ impl State {
             state.peers = data.peers(roster, &state.outbox, routed)?;
         }
         if introducing {
-            state.introductions = data.introductions(roster)?;
+            state.introductions = data.introductions(roster, mesh)?;
         }
-        if state.has_introductions() != introducing {
+        if state.has_introductions() != introducing
+            || mesh != (introducing && state.introductions.participants(roster) > 3)
+        {
             return Err(Failure::Invalid);
         }
         let flags = if has_local {
@@ -631,15 +639,13 @@ impl State {
             .values()
             .any(|m| m.status == Status::Invited)
             && !(introducing
-                && roster.members().len() == 3
-                && state.introductions.guests.len() == 2
-                && state.peers.links.len() == 2
+                && (3..=MAX_MESH_MEMBERS).contains(&roster.members().len())
+                && state.introductions.guests.len() + 1 == roster.members().len()
+                && state.peers.links.len() == state.introductions.guests.len()
                 && matches!(state.introductions.plan, introductions::Plan::Idle)
-                && state
-                    .peers
-                    .links
-                    .contains_key(&state.introductions.guests[1].0)
-                && roster.pending_invitation(state.introductions.guests[1].0))
+                && state.introductions.guests.last().is_some_and(|(peer, _)| {
+                    state.peers.links.contains_key(peer) && roster.pending_invitation(*peer)
+                }))
             && (!publishing
                 || !routed
                 || roster.members().len() != 2

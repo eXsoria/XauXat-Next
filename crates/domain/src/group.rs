@@ -5,6 +5,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 /// Includes former members. An identifier is never reused in a group.
 pub const MAX_MEMBERS: usize = 4096;
+/// Total live participants, including the owner, in the ordinary full mesh.
+/// The wider historical roster bound is independent of queue provisioning.
+pub const MAX_MESH_MEMBERS: usize = 64;
 
 /// Opaque to the UI. The session layer supplies authenticated member IDs.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -199,11 +202,13 @@ impl Group {
         self.reserve_member(peer, role)
     }
 
-    /// Adding a second guest must not reserve an already known identity or
-    /// activate any outstanding invitation. The owner introduces the two
-    /// guests after both direct admissions have separately completed.
+    /// Adding a guest must not reserve an already known identity or
+    /// activate an outstanding invitation. Each admission is independent.
     pub fn invite_next(&mut self, peer: MemberId, role: Role) -> Result<(), Denied> {
-        if self.members.len() != 2
+        if self.members.len() >= MAX_MESH_MEMBERS {
+            return Err(Denied::Full);
+        }
+        if self.members.len() < 2
             || self.members.iter().any(|(id, m)| {
                 m.status != Status::Connected
                     || (*id != self.local && m.invited_by != Some(self.local))
@@ -250,7 +255,10 @@ impl Group {
     }
 
     pub fn pending_invitation(&self, peer: MemberId) -> bool {
-        if self.deleted || !(2..=3).contains(&self.members.len()) || peer == self.local {
+        if self.deleted
+            || !(2..=MAX_MESH_MEMBERS).contains(&self.members.len())
+            || peer == self.local
+        {
             return false;
         }
         let (Some(me), Some(other)) = (self.member(self.local), self.member(peer)) else {

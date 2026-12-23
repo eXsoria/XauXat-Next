@@ -12,6 +12,25 @@ fn announce(group: &mut Group, source: Source, id: MemberId, role: Role) {
 }
 
 #[test]
+fn ordinary_group_capacity_includes_the_creator() {
+    use xauxat_domain::group::MAX_MESH_MEMBERS;
+    let mut group = Group::create(OWNER, Rules::default());
+    group.invite_first(A, Role::Member).unwrap();
+    group.connected_peer(A).unwrap();
+    for seed in 3..=MAX_MESH_MEMBERS as u8 {
+        let peer = MemberId([seed; 16]);
+        group.invite_next(peer, Role::Member).unwrap();
+        assert!(group.pending_invitation(peer));
+        group.connected_peer(peer).unwrap();
+    }
+    assert_eq!(group.members().len(), 64);
+    assert_eq!(
+        group.invite_next(MemberId([65; 16]), Role::Member),
+        Err(Denied::Full)
+    );
+}
+
+#[test]
 fn a_second_invitation_cannot_activate_a_guest_or_reinstate_a_former_member() {
     let rules = Rules::default();
     let mut group = Group::create(OWNER, rules);

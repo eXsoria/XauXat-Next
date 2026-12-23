@@ -1683,8 +1683,8 @@ def exercise_group_abi(a, b, network):
             device.close()
 
 
-def exercise_three_members(a, b, network):
-    """Fresh catalogues, two independent direct admissions, then a three-way mesh."""
+def exercise_three_members(a, b, network, *, add_fourth=False):
+    """Fresh catalogues, independent direct admissions and group introductions."""
     folder = pathlib.Path(a.args[0].decode()).parent
     with ExitStack() as stack:
         def make(label, reverse):
@@ -1718,7 +1718,7 @@ def exercise_three_members(a, b, network):
 
         def receive(root, count=1):
             for _ in range(count):
-                for _ in range(2):
+                for _ in range(max(2, len(ids)-1)):
                     # SUB on a quiet sibling must yield to the other queue.
                     # Revoke the route because this broker closes after ACK.
                     network.renewing = threading.Event()
@@ -1815,7 +1815,8 @@ def exercise_three_members(a, b, network):
         for root in ids:
             reopen(root)
             snapshot = state(root)
-            assert snapshot["member_count"] == 3 and snapshot["can_post"] and not snapshot["can_invite"]
+            assert snapshot["member_count"] == 3 and snapshot["can_post"]
+            assert snapshot["can_invite"] == (root is owner)
             assert snapshot["pending_count"] == 0
             assert {m["name"] for m in snapshot["members"]} == {"Ana", "Bruno", "Carla"}
             me, = [m for m in snapshot["members"] if m["is_me"]]
@@ -1862,6 +1863,72 @@ def exercise_three_members(a, b, network):
         send(first, 0)
         print("OK ABI group members, early creator name, live pending count and durable local read cursor")
         print("OK ABI three-member mesh, cold introductions, original audience and direct guest exchange with host offline")
+        if not add_fourth:
+            return
+
+        # A fourth membership needs two independent introductions. Receive
+        # both before provisioning, then interrupt both ends between steps.
+        original = {root: state(root)["rows"] for root in ids}
+        ad, d, third = make("ad", False), make("d", True), make("D-root", True)
+        pair_for_removal(ad, d)
+        attach(ad, json.loads(owner.args[-1])["local_owner"])
+        account = random_id()
+        attach(d, account)
+        attach(third, account, True)
+        invite(ad, d, third, "Diana")
+        ad.close()
+        d.close()
+        assert not state(owner)["can_invite"] and not state(third)["can_post"]
+        send(owner, 4)
+        for root in (first, second):
+            receive(root)
+            assert state(root)["pending_count"] == 1
+        receive(third)
+        reopen(third)
+        receive(third)
+        reopen(third)
+        assert state(third)["pending_count"] == 2 and not state(third)["can_post"]
+        third.call("group_flush", id=ids[third], expect=1)
+        receive(owner)
+        reopen(owner)
+        reopen(third)
+        assert not state(owner)["can_invite"]
+        send(third)
+        receive(owner)
+        assert not state(owner)["can_invite"]
+        send(owner, 2)
+        assert state(owner)["can_invite"]
+        for root in (second, first):
+            receive(root)
+            reopen(root)
+            send(root)
+        receive(third, 2)
+        send(third, 2)
+        for root in (first, second):
+            receive(root)
+        for root in ids:
+            reopen(root)
+            view = state(root)
+            assert view["member_count"] == 4 and view["can_post"] and not view["pending_count"]
+            assert {m["name"] for m in view["members"]} == {"Ana", "Bruno", "Carla", "Diana"}
+            assert view["rows"] == original.get(root, [])
+        before = len(network.attempts)
+        send(third, 0)
+        assert len(network.attempts) == before
+        third.call("group_post", id=ids[third], name="Diana", text="quatro", expect=0)
+        send(third, 6)
+        for root in (owner, first, second):
+            receive(root, 2)
+            assert state(root)["last_name"] == "Diana" and state(root)["last_text"] == "quatro"
+        first.call("group_post", id=ids[first], name="Bruno", text="resposta", expect=0)
+        send(first, 4)
+        receive(owner)
+        receive(second)
+        receive(third, 2)
+        for root in ids:
+            assert state(root)["last_name"] == "Bruno" and state(root)["last_text"] == "resposta"
+        assert [row["text"] for row in state(third)["rows"]] == ["quatro", "resposta"]
+        print("OK ABI four-member mesh, two independent introductions, restarts and no old history for newcomer")
 
 
 def main():
@@ -1877,7 +1944,7 @@ def main():
     else:
         dll = load(args.library)
     run_scenario(dll, exercise_group_abi)
-    run_scenario(dll, exercise_three_members)
+    run_scenario(dll, functools.partial(exercise_three_members, add_fourth=True))
     for scenario in (exercise, exercise_unicode_profiles, exercise_local_alias, exercise_peer_rename, exercise_publish_name, exercise_legacy_name_update, exercise_clear, exercise_delete_chat, exercise_delete_contact,
                      exercise_contact_races, exercise_cancellation, cancel_during_poll):
         run_scenario(dll, scenario)

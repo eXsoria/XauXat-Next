@@ -122,7 +122,9 @@ impl Client {
             .last_write
             .get(&id)
             .copied();
-        let peers = rotate(group, previous.as_ref())?;
+        let Some(peer) = group.next_pending_member(previous).map_err(failure)? else {
+            return Ok(0);
+        };
         let relays = self
             .ops
             .iter()
@@ -131,20 +133,15 @@ impl Client {
                 password: o.auth(),
             })
             .collect::<Vec<_>>();
-        for peer in peers {
-            self.group_inboxes
-                .lock()
-                .map_err(|_| REOPEN)?
-                .last_write
-                .insert(id, peer);
-            if group
-                .transmit_member(peer, &self.worker(), &self.known(), &relays)
-                .map_err(transport)?
-            {
-                return Ok(1);
-            }
-        }
-        Ok(0)
+        self.group_inboxes
+            .lock()
+            .map_err(|_| REOPEN)?
+            .last_write
+            .insert(id, peer);
+        group
+            .transmit_member(peer, &self.worker(), &self.known(), &relays)
+            .map(i64::from)
+            .map_err(transport)
     }
 
     fn with_group<T>(&self, id: Id, use_group: impl FnOnce(&mut Group) -> Result<T>) -> Result<T> {
@@ -172,9 +169,9 @@ impl Client {
                 (*group != id || peers.contains(who)) && !inbox.route_revoked()
             });
             let cached = slots.cache.remove(&(id, peer));
-            Ok(Some((peer, subscription, peers.len() > 1, cached)))
+            Ok(Some((peer, subscription, peers.len(), cached)))
         })?;
-        let Some((peer, subscription, multiplex, cached)) = subscription else {
+        let Some((peer, subscription, subscriptions, cached)) = subscription else {
             return Ok(());
         };
         let outcome = (|| {
@@ -185,7 +182,7 @@ impl Client {
             // Do not hold the catalogue, group writer or app mutex across
             // the idle read. Only an authenticated durable result permits ACK.
             let mut failed = None;
-            let block = inbox.receive_with(&known, multiplex, |packet| {
+            let block = inbox.receive_with(&known, subscriptions, |packet| {
                 self.with_group(id, |thread| packet.commit(thread).map_err(failure))
                     .map_err(|e| {
                         failed = Some(e);

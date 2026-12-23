@@ -356,8 +356,18 @@ impl Description {
         state.publication = Some(Publication::default());
         state.session.profiles.group = Some(d.profile);
         state.session.profiles.comparison = Some(d.stamp);
-        if d.group_size == Some(2) {
-            state.introductions.plan = introductions::Plan::Waiting;
+        if let Some(size) = d.group_size
+            && size > 1
+        {
+            if size as usize >= MAX_MESH_MEMBERS {
+                return Err(Error::Unsupported.into());
+            }
+            // The host is already known. Wait for one authenticated
+            // introduction per other member before enabling group posts.
+            state.introductions.plan = introductions::Plan::Connecting {
+                remaining: size as usize - 1,
+                work: Default::default(),
+            };
         }
         state.join_member(d.host, &d.request, queue, known, None)?;
         Ok(state)

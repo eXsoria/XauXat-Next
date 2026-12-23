@@ -35,7 +35,10 @@ use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 use storage::Scratch;
 pub use storage::Thread;
-use xauxat_domain::{group::MAX_MEMBERS, invitation::KnownRouter};
+use xauxat_domain::{
+    group::{MAX_MEMBERS, MAX_MESH_MEMBERS},
+    invitation::KnownRouter,
+};
 use zeroize::Zeroizing;
 
 // The roster and replay markers have independent room even at a full ledger.
