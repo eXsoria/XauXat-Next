@@ -30,6 +30,20 @@ SHARE_TEMPLATE = Path(__file__).resolve().parents[1] / "ios" / "Share-Info.plist
 APP_TEMPLATE = SHARE_TEMPLATE.with_name("App-Info.plist")
 CALL_INPUT = "XAUXAT_CALL_RELAYS_FILE"
 CALL_KEY = "XauXatCallRelaysBase64"
+SUPPORT_INPUT = "XAUXAT_SUPPORT_CONTACT_B64"
+SUPPORT_KEY = "XauXatSupportContactB64"
+
+
+def support_contact(encoded):
+    """Same personal contact format as the 0.0.1 client. No web fallback."""
+    require(isinstance(encoded, str) and encoded.isascii() and len(encoded) <= 1024)
+    address = base64.b64decode(encoded, validate=True)
+    require(base64.b64encode(address).decode("ascii") == encoded)
+    result = re.fullmatch(rb"https://smp[0-9]{1,239}[.]simplex[.]im/a#([A-Za-z0-9_-]{43})", address)
+    require(result)
+    key = result[1]
+    require(base64.urlsafe_b64encode(base64.urlsafe_b64decode(key + b"=")) == key + b"=")
+    return encoded
 
 
 def call_relays(path):
@@ -66,6 +80,8 @@ def configuration(env):
         require(env.get(SERVER) and re.fullmatch(r"[A-Za-z0-9-]+(?:[.][A-Za-z0-9-]+)+", env[SERVICE_ID]))
     group = env.get(GROUP, "")
     values = {}
+    if env.get(SUPPORT_INPUT):
+        values[SUPPORT_KEY] = support_contact(env[SUPPORT_INPUT])
     if env.get(CALL_INPUT):
         values[CALL_KEY] = call_relays(env[CALL_INPUT])
     if group:
@@ -108,7 +124,7 @@ def write(directory, name, values):
 
 def verify(bundle, expected, signed, env):
     info = plistlib.loads((bundle / "Info.plist").read_bytes())
-    for key in (ADDRESS, PROVIDER, GROUP_KEY, CALL_KEY):
+    for key in (ADDRESS, PROVIDER, GROUP_KEY, CALL_KEY, SUPPORT_KEY):
         require((key in info) == (key in expected) and info.get(key) == expected.get(key))
     modes = info.get("UIBackgroundModes", [])
     require(isinstance(modes, list) and modes.count("remote-notification") == int(PROVIDER in expected))
@@ -174,7 +190,8 @@ def archive(path, command, env):
     info = configuration(env) if signed else {}
     service_id = env.get(SERVICE_ID) if signed else None
     clean = {k: v for k, v in env.items() if k not in
-             (SERVER, ENVIRONMENT, PLIST, RIGHTS, GROUP, SHARE_PLIST, SHARE_RIGHTS, SERVICE_ID, SERVICE_PRODUCT, CALL_INPUT)}
+             (SERVER, ENVIRONMENT, PLIST, RIGHTS, GROUP, SHARE_PLIST, SHARE_RIGHTS,
+              SERVICE_ID, SERVICE_PRODUCT, CALL_INPUT, SUPPORT_INPUT)}
     shared = {GROUP_KEY: info[GROUP_KEY]} if GROUP_KEY in info else {}
     # The target uses generated Info.plist by default. Override only its
     # iPhone Release inputs. No generated files in synchronized source groups.

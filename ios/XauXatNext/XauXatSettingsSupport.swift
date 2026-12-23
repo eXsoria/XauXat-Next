@@ -128,7 +128,7 @@ private struct XauRelayDetails: View {
 
 struct XauSettingsHelp: View {
     @Environment(\.colorScheme) private var scheme
-    @State private var unavailable = false
+    @State private var support = false
     private var palette: XauXatPalette { XauXatPalette(scheme) }
 
     var body: some View {
@@ -174,7 +174,7 @@ struct XauSettingsHelp: View {
             }
             XauXatSectionTitle("APOIO E SEGURANÇA", palette: palette).padding(.top, 28)
             XauXatSettingsCard(palette: palette) {
-                Button { unavailable = true } label: {
+                Button { support = true } label: {
                     XauXatSettingsRow(palette: palette, symbol: "bubble.left.and.bubble.right",
                                       title: "Contactar o apoio do XauXat", showSeparator: false)
                 }
@@ -192,7 +192,7 @@ struct XauSettingsHelp: View {
         .navigationBarHidden(false)
         .navigationTitle("Apoio do XauXat")
         .buttonStyle(.plain)
-        .xauUnavailable($unavailable)
+        .sheet(isPresented: $support) { XauSupport(origin: .help) }
     }
 
     private func format(_ syntax: String, _ example: Text) -> some View {

@@ -105,6 +105,8 @@ O ecrã de preferências por contacto de 23 de dezembro de 2026 adapta a ordem, 
 
 ## Ecrãs da aplicação iOS
 
+O acesso ao apoio e às denúncias adapta em 23 de dezembro de 2026 [XauXatSupportView](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/apps/ios/Shared/Views/UserSettings/XauXatSupportView.swift), [XauXatSupportModels](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/apps/ios/Shared/Views/UserSettings/XauXatSupportModels.swift) e [XauXatSupportClient](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/apps/ios/Shared/Views/UserSettings/XauXatSupportClient.swift) da 370. Direitos dos autores do XauXat e do SimpleX Chat, [AGPLv3](LICENSE.reference). A [associação local de conversas](Support.md) e a preparação do contacto na versão assinada são do Next.
+
 A formatação de 23 de dezembro de 2026 segue os sinais de [Markdown da referência 370](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/src/Simplex/Chat/Markdown.hs#L203-L303) e a apresentação de [MsgContentView](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/apps/ios/Shared/Views/Chat/ChatItem/MsgContentView.swift) do XauXat e SimpleX Chat, [AGPLv3](LICENSE.reference). O analisador Swift e o tratamento de ações locais são do Next.
 
 A opção «Apagar automaticamente» de 23 de dezembro de 2026 adapta a [folha e confirmação da 370](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/apps/ios/Shared/Views/Chat/ChatInfoView.swift#L813-L969). Direitos dos autores do XauXat e do SimpleX Chat, [AGPLv3](LICENSE.reference). A comparação do histórico e o prazo local são implementados pelo Next.
