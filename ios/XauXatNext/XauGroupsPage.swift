@@ -664,7 +664,7 @@ private struct XauGroupConversation: View {
                 .disabled(!canModerateSelection)
             Button("Cancelar", role: .cancel) {}
         } message: { _ in
-            Text("Consoante as regras do grupo, a mensagem será marcada como moderada ou eliminada definitivamente para todos os membros.")
+            Text("A moderação será enviada aos membros. Se a eliminação completa estiver desativada, os membros poderão revelar a mensagem.")
         }
         .onChange(of: canModerateSelection) { if !$0 { moderating = nil } }
     }
