@@ -5,6 +5,14 @@ import XCTest
 @testable import XauXatNext
 
 final class PickedAttachmentTests: XCTestCase {
+    func testGIFOpeningUsesTheBoundedImageReader() throws {
+        let gif = try XCTUnwrap(Data(base64Encoded: "R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAkQBADs="))
+        let frame = try XCTUnwrap(XauAttachmentImage.decode(gif, pixels: 480))
+        XCTAssertEqual(frame.width, 1)
+        XCTAssertEqual(frame.height, 1)
+        XCTAssertNil(XauAttachmentImage.decode(Data("GIF89a".utf8), pixels: 480))
+    }
+
     func testDocumentPreservesBinaryBytesAndRejectsEmptyOrOversizeInput() throws {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".bin")
         defer { try? FileManager.default.removeItem(at: url) }

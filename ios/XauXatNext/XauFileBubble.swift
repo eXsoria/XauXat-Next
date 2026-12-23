@@ -39,7 +39,7 @@ struct XauAttachmentImage: View {
         guard !data.isEmpty, data.count <= XauPickedAttachment.maxBytes,
               let source = CGImageSourceCreateWithData(data as CFData, nil),
               let type = CGImageSourceGetType(source),
-              [UTType.jpeg.identifier, UTType.png.identifier].contains(type as String),
+              [UTType.jpeg.identifier, UTType.png.identifier, UTType.gif.identifier].contains(type as String),
               let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
               let width = properties[kCGImagePropertyPixelWidth] as? Int,
               let height = properties[kCGImagePropertyPixelHeight] as? Int,

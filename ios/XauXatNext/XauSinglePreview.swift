@@ -160,7 +160,8 @@ struct XauSinglePreview: View {
     }
 
     private func suffix(_ bytes: Data) -> String {
-        bytes.starts(with: [137, 80, 78, 71]) ? "png" : "jpg"
+        if bytes.starts(with: "GIF8".utf8) { return "gif" }
+        return bytes.starts(with: [137, 80, 78, 71]) ? "png" : "jpg"
     }
 
     private func clear() {
