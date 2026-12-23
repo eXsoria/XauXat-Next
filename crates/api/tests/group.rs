@@ -125,13 +125,11 @@ fn three_members_apply_the_370_posting_rule_to_queued_posts_edits_and_forwards()
         Denied::Requires(Role::Admin),
     );
     expect_denial(edit.for_peer(&a, member(3)), Denied::Requires(Role::Admin));
-    for origin in [peer(2), forwarded(2)] {
-        for bytes in [&before_post, &before_edit] {
-            expect_denial(
-                b.receive_authenticated(origin, bytes, &[]),
-                Denied::Requires(Role::Admin),
-            );
-        }
+    for bytes in [&before_post, &before_edit] {
+        expect_denial(
+            b.receive_authenticated(peer(2), bytes, &[]),
+            Denied::Requires(Role::Admin),
+        );
     }
     let notice = owner.compose("aviso").unwrap();
     let wire = notice.for_peer(&owner, member(2)).unwrap();
@@ -154,6 +152,12 @@ fn three_members_apply_the_370_posting_rule_to_queued_posts_edits_and_forwards()
         );
     }
     assert!(pending.for_peer(&a, member(3)).unwrap() == before_post);
+    for bytes in [&before_post, &before_edit] {
+        assert!(matches!(
+            b.receive_authenticated(forwarded(2), bytes, &[]),
+            Ok(Received::Repeated)
+        ));
+    }
     let fresh = a.edit(from, "agora").unwrap();
     let bytes = fresh.for_peer(&a, member(3)).unwrap();
     assert!(matches!(b.receive_authenticated(forwarded(2), bytes, &[]),
@@ -236,10 +240,20 @@ fn private_invites_check_the_actual_sender_and_cannot_be_forwarded() {
         "simplex:/i#{}/{pin}?h=chat.invalid%2C{host}&p=5223&c={pin}",
         URL_SAFE.encode([2; 24])
     );
-    let invitation = event(2, "x.grp.direct.inv", json!({"connReq":link}));
+    let invite = |id| event(id, "x.grp.direct.inv", json!({"connReq":link}));
+    let refused = invite(2);
     expect_denial(
-        a.receive_authenticated(peer(3), &invitation, &[]),
+        a.receive_authenticated(peer(3), &refused, &[]),
         Denied::DirectDisabled,
+    );
+    let invalid = event(
+        3,
+        "x.grp.direct.inv",
+        json!({"connReq":"https://chat.invalid/"}),
+    );
+    assert_eq!(
+        a.receive_authenticated(peer(3), &invalid, &[]).err(),
+        Some(Error::Invalid)
     );
     let prefs = event(
         11,
@@ -249,6 +263,11 @@ fn private_invites_check_the_actual_sender_and_cannot_be_forwarded() {
         }}),
     );
     a.receive_authenticated(peer(1), &prefs, &[]).unwrap();
+    assert!(matches!(
+        a.receive_authenticated(peer(3), &refused, &[]),
+        Ok(Received::Repeated)
+    ));
+    let invitation = invite(3);
     assert_eq!(
         a.roster().private_invitation(Source::Local, member(3)),
         Err(Denied::Requires(Role::Moderator))
@@ -259,19 +278,98 @@ fn private_invites_check_the_actual_sender_and_cannot_be_forwarded() {
     );
     assert!(matches!(a.receive_authenticated(peer(3),&invitation,&[]),
         Ok(Received::PrivateInvitation{from,..}) if from == member(3)));
-    let invalid = event(
-        3,
-        "x.grp.direct.inv",
-        json!({"connReq":"https://chat.invalid/"}),
-    );
-    assert_eq!(
-        a.receive_authenticated(peer(3), &invalid, &[]).err(),
-        Some(Error::Invalid)
-    );
     expect_denial(
         a.receive_authenticated(peer(3), &post(4, "não"), &[]),
         Denied::Requires(Role::Admin),
     );
+}
+
+#[test]
+fn a_denied_removal_cannot_take_effect_after_promotion_in_either_delivery_order() {
+    let remove = |id| event(id, "x.grp.mem.del", json!({"memberId":encoded(2)}));
+    for (first, retry) in [(peer(3), forwarded(3)), (forwarded(3), peer(3))] {
+        let (mut owner, mut a, _) = setup();
+        let denied = remove(21);
+        expect_denial(
+            a.receive_authenticated(first, &denied, &[]),
+            Denied::Requires(Role::Admin),
+        );
+        let grant = owner.set_role(member(3), Role::Admin).unwrap();
+        a.receive_authenticated(peer(1), &grant, &[]).unwrap();
+        assert!(matches!(
+            a.receive_authenticated(retry, &denied, &[]),
+            Ok(Received::Repeated)
+        ));
+        assert_eq!(
+            a.roster().member(member(2)).unwrap().status,
+            Status::Connected
+        );
+        a.compose("ainda aqui").unwrap();
+        assert!(matches!(
+            a.receive_authenticated(retry, &remove(22), &[]),
+            Ok(Received::Removed { member: id, .. }) if id == member(2)
+        ));
+        expect_denial(a.compose("saí"), Denied::Inactive);
+    }
+}
+
+#[test]
+fn idless_announcement_retains_the_original_decision_per_author() {
+    let (mut owner, mut a, _) = setup();
+    let introduction = announce(4, "member");
+    expect_denial(
+        a.receive_authenticated(peer(3), &introduction, &[]),
+        Denied::Requires(Role::Admin),
+    );
+    let grant = owner.set_role(member(3), Role::Admin).unwrap();
+    a.receive_authenticated(peer(1), &grant, &[]).unwrap();
+    assert!(matches!(
+        a.receive_authenticated(forwarded(3), &introduction, &[]),
+        Ok(Received::Repeated)
+    ));
+    assert!(a.roster().member(member(4)).is_none());
+    // The fallback key does not collide with a message ID or another author.
+    assert!(matches!(
+        a.receive_authenticated(peer(3), &post(4, "novo"), &[]),
+        Ok(Received::Post { .. })
+    ));
+    a.receive_authenticated(peer(1), &introduction, &[])
+        .unwrap();
+    assert_eq!(
+        a.roster().member(member(4)).unwrap().status,
+        Status::Announced
+    );
+}
+
+#[test]
+fn a_malformed_post_from_an_unknown_role_does_not_consume_the_id() {
+    let (_, mut a, _) = setup();
+    a.receive_authenticated(peer(1), &role(1, 3, "future"), &[])
+        .unwrap();
+    let malformed = event(
+        2,
+        "x.msg.new",
+        json!({"content":{"type":"text","text":false}}),
+    );
+    assert_eq!(
+        a.receive_authenticated(peer(3), &malformed, &[]).err(),
+        Some(Error::Invalid)
+    );
+    let refused = post(3, "recusada");
+    expect_denial(
+        a.receive_authenticated(peer(3), &refused, &[]),
+        Denied::UnknownRole,
+    );
+    a.receive_authenticated(peer(1), &role(4, 3, "member"), &[])
+        .unwrap();
+    assert!(matches!(
+        a.receive_authenticated(forwarded(3), &refused, &[]),
+        Ok(Received::Repeated)
+    ));
+    assert!(matches!(
+        a.receive_authenticated(forwarded(3), &post(2, "válida"), &[]),
+        Ok(Received::Post { .. })
+    ));
 }
 
 #[test]
@@ -407,6 +505,17 @@ fn fail_closed_for_malformed_events_other_group_kinds_and_spoofed_sources() {
     expect_denial(
         a.receive_authenticated(peer(4), &role(12, 2, "owner"), &[]),
         Denied::Inactive,
+    );
+    expect_denial(
+        a.receive_authenticated(
+            Source::Forwarded {
+                via: member(3),
+                author: member(1),
+            },
+            &role(12, 2, "observer"),
+            &[],
+        ),
+        Denied::UnexpectedForwarder,
     );
     a.receive_authenticated(peer(1), &role(12, 2, "observer"), &[])
         .unwrap();

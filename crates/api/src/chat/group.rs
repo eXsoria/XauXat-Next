@@ -106,12 +106,25 @@ impl PendingText {
     }
 }
 
+enum Input {
+    Text(TextEvent),
+    PrivateInvitation(Box<Invitation>),
+    Change(Change, bool),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum EventId {
+    Message([u8; 16]),
+    /// Older announcements can omit msgId. A member can only join once.
+    Announcement(MemberId),
+}
+
 /// In-memory state for one local group membership. As in the reference, a
 /// member ID is generated afresh for every group and never recycled.
 pub struct Session {
     scope: Arc<()>,
     roster: Group,
-    seen: BTreeSet<(MemberId, [u8; 16])>,
+    seen: BTreeSet<(MemberId, EventId)>,
 }
 
 impl Session {
@@ -173,6 +186,8 @@ impl Session {
 
     /// Process one verified, ordered event. For forwarded traffic pass the
     /// inner event and the verified pair of IDs, never a nested wrapper.
+    /// A valid but unauthorized event consumes its key. Commit the session
+    /// even on Requires, DirectDisabled or UnknownRole before acknowledging.
     pub fn receive_authenticated(
         &mut self,
         source: Source,
@@ -185,28 +200,58 @@ impl Session {
         let author = self.roster.author(source)?;
         let json = Body::Message.decode(bytes)?;
         let env = wire::envelope(&json)?;
-        let key = env
-            .id
-            .as_deref()
-            .map(decode_id)
-            .transpose()?
-            .map(|id| (author, id.0));
-        if let Some(key) = key {
-            // The same event can arrive both directly and via the host.
-            if self.seen.contains(&key) {
-                return Ok(Received::Repeated);
-            }
-            if self.seen.len() >= 16_384 {
-                return Err(Error::Full);
-            }
-        } else if env.event != "x.grp.mem.new" {
-            return Err(Error::Invalid);
-        }
-        let received = match env.event.as_str() {
+        let input = match env.event.as_str() {
             "x.msg.new" | "x.msg.update" => {
-                self.roster.post(source)?;
                 wire::plain(&env)?;
-                match TextEvent::from_json(&json)? {
+                Input::Text(TextEvent::from_json(&json)?)
+            }
+            "x.grp.direct.inv" => {
+                if !matches!(source, Source::Peer(_)) {
+                    return Err(Denied::WrongAuthor.into());
+                }
+                let link = wire::private_link(&env)?;
+                let request = invitation::parse(&link, directory).map_err(|_| Error::Invalid)?;
+                Input::PrivateInvitation(Box::new(request))
+            }
+            _ => {
+                let (change, requested_messages) = wire::change(&env)?;
+                Input::Change(change, requested_messages)
+            }
+        };
+        let id = match (env.id.as_deref(), &input) {
+            (Some(id), _) => EventId::Message(decode_id(id)?.0),
+            (None, Input::Change(Change::Announce { id, .. }, _)) => EventId::Announcement(*id),
+            _ => return Err(Error::Invalid),
+        };
+        // A bad route or body must never consume the real author's key.
+        // Both valid delivery routes share the first permission decision.
+        let key = (author, id);
+        if self.seen.contains(&key) {
+            return Ok(Received::Repeated);
+        }
+        if self.seen.len() >= 16_384 {
+            return Err(Error::Full);
+        }
+        let result = self.apply(source, author, input);
+        if matches!(
+            result,
+            Ok(_) | Err(Denied::Requires(_) | Denied::DirectDisabled | Denied::UnknownRole)
+        ) {
+            self.seen.insert(key);
+        }
+        result.map_err(Error::Denied)
+    }
+
+    fn apply(
+        &mut self,
+        source: Source,
+        author: MemberId,
+        input: Input,
+    ) -> Result<Received, Denied> {
+        let received = match input {
+            Input::Text(event) => {
+                self.roster.post(source)?;
+                match event {
                     TextEvent::New(message) => Received::Post {
                         item: Item {
                             scope: self.scope.clone(),
@@ -225,18 +270,15 @@ impl Session {
                     },
                 }
             }
-            "x.grp.direct.inv" => {
+            Input::PrivateInvitation(request) => {
                 let local = self.roster.author(Source::Local)?;
                 self.roster.private_invitation(source, local)?;
-                let link = wire::private_link(&env)?;
-                let request = invitation::parse(&link, directory).map_err(|_| Error::Invalid)?;
                 Received::PrivateInvitation {
                     from: author,
-                    request: Box::new(request),
+                    request,
                 }
             }
-            _ => {
-                let (change, requested_messages) = wire::change(&env)?;
+            Input::Change(change, requested_messages) => {
                 self.roster.apply(source, change)?;
                 match change {
                     Change::Remove(member) => Received::Removed {
@@ -247,9 +289,6 @@ impl Session {
                 }
             }
         };
-        if let Some(key) = key {
-            self.seen.insert(key);
-        }
         Ok(received)
     }
 }
