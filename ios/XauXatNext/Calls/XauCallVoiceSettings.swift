@@ -48,7 +48,7 @@ struct XauCallVoiceSettings: View {
                             }
                         }
                     } else {
-                        NavigationLink { XauXatPlusView() } label: {
+                        NavigationLink { XauXatPlusView(plus: plus) } label: {
                             Label("Máscara de voz · XauXat Plus", systemImage: "lock")
                         }
                     }
