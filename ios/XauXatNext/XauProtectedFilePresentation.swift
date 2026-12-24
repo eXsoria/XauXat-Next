@@ -186,7 +186,7 @@ private struct XauCodeDocument: View {
 
     nonisolated private static func render(_ bytes: Data, _ number: Int) -> (image: UIImage, count: Int)? {
         guard let provider = CGDataProvider(data: bytes as CFData), let doc = CGPDFDocument(provider),
-              !doc.isLocked, let page = doc.page(at: number) else { return nil }
+              (!doc.isEncrypted || doc.isUnlocked), let page = doc.page(at: number) else { return nil }
         let bounds = page.getBoxRect(.cropBox)
         guard bounds.width.isFinite, bounds.height.isFinite, bounds.width > 0, bounds.height > 0 else { return nil }
         let scale = min(3, 1800 / max(bounds.width, bounds.height))
