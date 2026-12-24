@@ -175,7 +175,7 @@ struct XauDeletionPIN: View {
                             if let message = profile.pinStatus.message {
                                 Text(verbatim: message).monospacedDigit().foregroundStyle(palette.danger)
                             }
-                            XauXatPrimaryButton(label: action, enabled: canEnter && pin.count == 6, action: submit)
+                            XauXatPrimaryButton(label: LocalizedStringKey(action), enabled: canEnter && pin.count == 6, action: submit)
                                 .accessibilityIdentifier("thread.clear.submit")
                         }
                     }

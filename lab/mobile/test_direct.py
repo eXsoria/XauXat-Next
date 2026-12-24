@@ -1712,6 +1712,9 @@ def exercise_group_abi(a, b, network):
                         old, new = a.pop(field), b.pop(field)
                         assert (old is None and new is None) or (old and new and old != new)
                     rotated(before, after, "leave_token")
+                    # Clearing history also uses a handle-local confirmation.
+                    # It must rotate after reopen, while the actual rows stay equal.
+                    rotated(before, after, "clear_token")
                     rotated(before["policy"], after["policy"], "expected")
                     for old, new in zip(before["members"], after["members"], strict=True):
                         rotated(old, new, "action_token")
