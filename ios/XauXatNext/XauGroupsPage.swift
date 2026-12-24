@@ -258,7 +258,7 @@ struct XauGroupsPage: View {
     }
 
     private func groupRow(_ room: GroupListing, viewing grant: GroupPrivacy.Grant?) -> some View {
-        XauGroupRowActions(palette: palette, locked: room.locked, archived: grant != nil) { action in
+        XauGroupRowActions<GroupLabel>(palette: palette, locked: room.locked, archived: grant != nil, action: { action in
             guard scene == .active, groups.owner == profile.slotID, let state = groups.privacy,
                   grant == archive, grant.map(state.matches) ?? true,
                   state.hidden.contains(room.id) == (grant != nil), !groups.busy,
@@ -272,10 +272,10 @@ struct XauGroupsPage: View {
             case .archive: purpose = .archive(room.id, hidden: grant == nil)
             }
             challenge = XauGroupChallenge(purpose, groups: groups, profile: profile, finish: received)
-        } content: {
+        }, content: {
             GroupLabel(name: room.title, description: MessageFormatting.preview(room.preview, truncated: true), palette: palette,
                        time: room.lastDate, unread: room.unread, locked: room.locked)
-        }
+        })
     }
 
     private func readInvites() async {
