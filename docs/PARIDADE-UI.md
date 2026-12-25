@@ -24,7 +24,7 @@ Estados: `aberto` (sem PR), `em revisão` (PR aberto), `integrado` (PR integrado
 | Onboarding, passo das notificações | «Imediatas», «Periódicas», «Desativado», com as descrições do original e texto explicativo longo | «Instantâneas», «Periódicas», «Desligadas», descrições e texto diferentes | Usar os textos do original | | aberto · lido na árvore de acessibilidade |
 | Privacidade | — | «Conversas arquivadas», «Partilha de outras apps» | Confirmar com o original e alinhar | | decisão |
 | Menu «…» da conversa | Pesquisar, eliminação automática, silenciar, filtros | «Selecionar mensagens», «Voltar a ligar ao Tor», «Código desta versão» | Alinhar itens e ordem | | aberto |
-| Estados «Entregue» e «Lida» | Sem texto de entregue ou lida | Mostra «Entregue», «Lida», «Recebida» | Usar os textos do original | | aberto |
+| Estados «Entregue» e «Lida» | Sem texto de entregue ou lida | Mostra «Entregue», «Lida», «Recebida» | Usar os textos do original | #427 | em revisão no balão · só Next: [render dos estados](evidencia/2026-12-25/09-baloes-estados-next.png); lista de conversas e «Informação da mensagem» por fazer |
 | Limite de 2 h por chamada | Sem limite | Termina aos 2 h | Retirar | | aberto |
 | Pré-visualização de notificações | Modos de pré-visualização | Sempre genérica | Depende da extensão de notificações real | | aberto |
 
@@ -38,7 +38,7 @@ Estados: `aberto` (sem PR), `em revisão` (PR aberto), `integrado` (PR integrado
 | Separadores de data | «EEE, d MMM», mais cápsula flutuante ao deslizar | Ausentes | Implementar | | aberto |
 | Histórico | Deslizamento contínuo | Botão «Mensagens anteriores» | Carregar ao deslizar | | aberto |
 | Pulso de entrega e pontos de envio | Contorno animado e três pontos | Ausentes | Implementar | | aberto |
-| Ícones de estado | Visto largo, cruz vermelha, aviso laranja | Ausentes | Desenhar glifo próprio (o do SimpleX não pode ser reutilizado) | | decisão |
+| Ícones de estado | Visto largo, cruz vermelha, aviso laranja | Ausentes | Desenhar glifo próprio (o do SimpleX não pode ser reutilizado) | #427 | em revisão com SF Symbols · só Next: [render dos estados](evidencia/2026-12-25/09-baloes-estados-next.png); visto largo próprio continua em decisão |
 | CallKit, PushKit, chamadas em segundo plano | Completo | Ausente; chamada só em primeiro plano | Ver #35 | | aberto |
 | Seletor de rota de áudio | Auricular, altifalante, Bluetooth | Só altifalante | Ver #36 | | aberto |
 | Chamadas perdidas no histórico | Item de chamada | Ausente | Ver #35 | | aberto |
@@ -54,7 +54,7 @@ Estados: `aberto` (sem PR), `em revisão` (PR aberto), `integrado` (PR integrado
 | Linha de metadados | `.caption`, cor secundária; linha própria no enviado, sobreposta no recebido | `.caption2`, numa pilha à direita | Igualar tipo e posição | #426 | em revisão · só Next: [render do layout](evidencia/2026-12-25/08-baloes-margens-metadados-next.png); falta par com o original |
 | Ordem dos metadados | Estado, lápis, visto, hora | Lápis, hora, estado | Reordenar | #426 | em revisão · só Next: [render do layout](evidencia/2026-12-25/08-baloes-margens-metadados-next.png); o visto fica por fazer |
 | Hora | Formato curto, dígitos proporcionais | Dígitos monoespaçados | Retirar `monospacedDigit` | | aberto |
-| Textos de estado | «Envio pendente», «A enviar para os relays», «Enviado», «A tentar enviar de novo», «A entrega falhou» | «Pendente no iPhone», «A enviar», «Aceite pelo servidor»… | Usar os textos do original | | aberto |
+| Textos de estado | «Envio pendente», «A enviar para os relays», «Enviado», «A tentar enviar de novo», «A entrega falhou» | «Pendente no iPhone», «A enviar», «Aceite pelo servidor»… | Usar os textos do original | #427 | em revisão · só Next: [render dos estados](evidencia/2026-12-25/09-baloes-estados-next.png); «Envio por confirmar» não tem equivalente e fica |
 | Espaço entre mensagens | 2 entre consecutivas, 10 após mudança de sentido ou mais de 60 s | 8 uniforme | Implementar a regra | | aberto |
 | Cauda | Só no último balão do grupo | Em todos | Cauda por linha | | aberto |
 | Largura do balão | (largura − 32) × 0,84 | Margem fixa de 46 | Usar a regra de 0,84 | | aberto |
