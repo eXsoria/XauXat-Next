@@ -255,3 +255,5 @@ python3 -B ci/ios_notices.py "$(mktemp -d)"
 ```
 
 O Cargo usa `--frozen` e o alvo `aarch64-apple-ios` para reproduzir o inventário de distribuição mesmo no simulador. O gerador confere a política de dependências e o SHA-256 do inventário e dos textos extraídos das crates. Qualquer atualização requer rever o grafo, as atribuições, as licenças adicionais dos componentes nativos e os avisos da nova ferramenta antes de atualizar o valor de `GRAPH_DIGEST`. Confirmar estes recursos no arquivo assinado e comparar com os componentes efetivamente distribuídos.
+
+Em 25 de dezembro de 2026 as cores predefinidas dos balões e a passagem do tom pendente para o tom enviado seguem `chatItemFrameColor` e a animação de [FramedItemView](https://github.com/eXsoria/XauXat/blob/67d15d13ad0feb220bcdbd2174ac1af868f66721/apps/ios/Shared/Views/Chat/ChatItem/FramedItemView.swift), acrescentadas no XauXat sobre a base SimpleX, [AGPLv3](LICENSE.reference).

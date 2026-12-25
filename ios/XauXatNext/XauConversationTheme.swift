@@ -7,10 +7,21 @@ private struct XauChatStyleKey: EnvironmentKey {
     static let defaultValue = ConversationTheme.Style()
 }
 
+private struct XauBubbleSentKey: EnvironmentKey {
+    static let defaultValue = true
+}
+
 extension EnvironmentValues {
     var xauChatStyle: ConversationTheme.Style {
         get { self[XauChatStyleKey.self] }
         set { self[XauChatStyleKey.self] = newValue }
+    }
+
+    /// False while an outgoing message still waits for a relay. Previews
+    /// and rows without a delivery state show the settled colour.
+    var xauBubbleSent: Bool {
+        get { self[XauBubbleSentKey.self] }
+        set { self[XauBubbleSentKey.self] = newValue }
     }
 }
 

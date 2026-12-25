@@ -1087,6 +1087,7 @@ private struct ConversationTimeline: View {
                                   export: ConversationExport(message),
                                   attachmentForward: ConversationExport(message, part: .attachment),
                                   erasure: ConversationErasure(message), sticker: sticker))
+        .environment(\.xauBubbleSent, !id.outgoing || message.wasSent)
     }
 
     private func messageText(_ message: XauHistory.Message, sticker: Bool) -> some View {
@@ -1241,17 +1242,22 @@ struct ChatBubbleFace: ViewModifier {
     @Environment(\.xauChatStyle) private var style
     @AppStorage(XauChatShape.roundnessKey) private var roundness = XauChatShape.defaultRoundness
     @AppStorage(XauChatShape.tailKey) private var tail = true
+    @Environment(\.xauBubbleSent) private var sent
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let outgoing: Bool
 
     func body(content: Content) -> some View {
         let custom = style.bubble(outgoing)
         let ink = custom.map { $0.needsLightInk ? ColorScheme.dark : .light } ?? scheme
-        let fill = (custom ?? ConversationTheme.Style.bubble(dark: scheme == .dark, outgoing: outgoing)).color
+        let fill = (custom ?? ConversationTheme.Style.bubble(dark: scheme == .dark, outgoing: outgoing,
+                                                             sent: sent)).color
         content
             .environment(\.colorScheme, ink)
             .foregroundColor(XauXatPalette(ink).ink)
             .padding(.horizontal, 12)
             .padding(.vertical, 7)
             .background(fill, in: XauChatBubbleShape(outgoing: outgoing, roundness: roundness, tail: tail))
+            // Same curve as the original when a relay accepts the message.
+            .animation(reduceMotion ? nil : .easeInOut(duration: 0.25), value: sent)
     }
 }
