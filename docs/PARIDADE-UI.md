@@ -4,7 +4,8 @@ O XauXat original é a fonte de verdade do produto. O Next é uma reimplementaç
 
 - **Referência:** `eXsoria/XauXat`, ramo `xauxat/main`, commit `67d15d13a` (24/12/2026). A interface real é `apps/ios/Shared/Views/XauXatHomeView.swift`; as árvores `ChatListView`, `UserPicker` e `SettingsView` herdadas do SimpleX não são apresentadas.
 - **Next comparado:** `main`, commit `8192259`.
-- **Método desta primeira passagem:** leitura estática do código das duas aplicações. **Nenhuma linha tem ainda evidência visual.** A coluna «Evidência» só passa a «validado» com capturas lado a lado no mesmo simulador ou iPhone, versão de iOS, tema, tamanho de texto e estado de conversa.
+- **Método:** leitura estática do código das duas aplicações, mais capturas lado a lado em simulador para as linhas marcadas com ligação. A coluna «Evidência» só passa a «validado» com capturas no mesmo simulador ou iPhone, versão de iOS, tema, tamanho de texto e estado.
+- **Capturas de 25/12/2026:** dois simuladores iPhone 17 com iOS 26.3, tema claro, pt-PT, tamanho de texto predefinido, perfil de teste vazio. Original: build de simulador da CI do commit `67d15d13a`. Next: `main` (`8192259`) para «antes» e `main` com #419, #420 e #421 aplicados localmente para «depois». Em cada imagem o original está à esquerda. Ficheiros em [evidencia/2026-12-25](evidencia/2026-12-25). Ainda sem dispositivo físico, tema escuro ou conversa com mensagens.
 
 Estados: `aberto` (sem PR), `em revisão` (PR aberto), `integrado` (PR integrado, sem prova visual), `validado` (prova visual anexada), `decisão` (precisa de decisão de produto).
 
@@ -12,12 +13,15 @@ Estados: `aberto` (sem PR), `em revisão` (PR aberto), `integrado` (PR integrado
 
 | Ecrã ou funcionalidade | Original | Next | Alteração necessária | PR | Evidência |
 |---|---|---|---|---|---|
-| Transferir de/para outro iPhone | Não existe na interface | Botão no primeiro ecrã e linha em Definições | Retirar os pontos de entrada, manter retoma de restauro interrompido | #419 | em revisão |
-| O meu endereço / Pedidos de contacto | Não existe na interface | Linha em Definições → Ligação e atalho nas listas | Retirar os pontos de entrada, manter ligação por endereço de terceiros | #420 | em revisão |
+| Transferir de/para outro iPhone | Não existe na interface | Botão no primeiro ecrã e linha em Definições | Retirar os pontos de entrada, manter retoma de restauro interrompido | #419 | em revisão · simulador: [boas-vindas antes](evidencia/2026-12-25/01-boas-vindas-original-vs-next-antes.png), [depois](evidencia/2026-12-25/01-boas-vindas-original-vs-next-depois.png), [definições antes](evidencia/2026-12-25/03-definicoes-original-vs-next-antes.png), [depois](evidencia/2026-12-25/03-definicoes-original-vs-next-depois.png) |
+| O meu endereço / Pedidos de contacto | Não existe na interface | Linha em Definições → Ligação e atalho nas listas | Retirar os pontos de entrada, manter ligação por endereço de terceiros | #420 | em revisão · simulador: [definições antes](evidencia/2026-12-25/03-definicoes-original-vs-next-antes.png), [depois](evidencia/2026-12-25/03-definicoes-original-vs-next-depois.png) |
 | Endereço já criado em perfis de teste | n/a | Continua ativo no servidor sem ecrã | Apagar numa migração única ou manter ecrã só enquanto existir | | decisão |
-| Definições → Chamadas | Não existe no ecrã inicial das definições | Linha «Chamadas» (TURN, opções) | Confirmar onde o original configura chamadas e alinhar | | decisão |
+| Definições → Chamadas | Não existe no ecrã inicial das definições | Linha «Chamadas» (TURN, opções) | Confirmar onde o original configura chamadas e alinhar | | decisão · confirmado em simulador: [definições](evidencia/2026-12-25/03-definicoes-original-vs-next-depois.png) |
 | Cartão final das definições | Não existe | «Trancar o XauXat», «Código desta versão», «Condições de utilização» | Retirar ou mover para onde o original os tem | | decisão |
-| Aspeto | TEMA e ÍCONE DA APP | Acrescenta «Tema do perfil», «Forma das mensagens», «Fotografias de perfil» | Retirar os extras | | decisão |
+| Aspeto | TEMA e ÍCONE DA APLICAÇÃO | Acrescenta «Tema das conversas», «Forma das mensagens», «Fotografias de perfil» | Retirar os extras | | decisão · confirmado em simulador: [aspeto](evidencia/2026-12-25/07-aspeto-lado-a-lado.png) |
+| Aspeto → ícone | Opções Escuro, Claro, Sistema; «Escuro» selecionado; texto «Escolhe um ícone escuro ou claro para o XauXat ou acompanha o aspeto do sistema.» | Terceira opção chama-se «Automático» e vem selecionada; texto diferente | Igualar nomes, seleção inicial e texto | | aberto · [aspeto](evidencia/2026-12-25/07-aspeto-lado-a-lado.png) |
+| Onboarding, passo do nome | Subtítulo «Este nome não te identifica. Podes mudá-lo quando quiseres.»; sem botão «Concluído» sobre o teclado | Só «Este nome não te identifica.»; botão «Concluído»; «Continuar» mais abaixo | Igualar texto e disposição | | aberto · lido na árvore de acessibilidade |
+| Onboarding, passo das notificações | «Imediatas», «Periódicas», «Desativado», com as descrições do original e texto explicativo longo | «Instantâneas», «Periódicas», «Desligadas», descrições e texto diferentes | Usar os textos do original | | aberto · lido na árvore de acessibilidade |
 | Privacidade | — | «Conversas arquivadas», «Partilha de outras apps» | Confirmar com o original e alinhar | | decisão |
 | Menu «…» da conversa | Pesquisar, eliminação automática, silenciar, filtros | «Selecionar mensagens», «Voltar a ligar ao Tor», «Código desta versão» | Alinhar itens e ordem | | aberto |
 | Estados «Entregue» e «Lida» | Sem texto de entregue ou lida | Mostra «Entregue», «Lida», «Recebida» | Usar os textos do original | | aberto |
@@ -44,7 +48,7 @@ Estados: `aberto` (sem PR), `em revisão` (PR aberto), `integrado` (PR integrado
 
 | Elemento | Original | Next | Alteração necessária | PR | Evidência |
 |---|---|---|---|---|---|
-| Cores dos balões | Recebido 38,38,38 / branco; enviado pendente 64,54,41 / 225,215,198; enviado 20,74,56 / 217,253,211 | Paleta própria, sem estado | Usar os valores e o estado do original | #421 | em revisão |
+| Cores dos balões | Recebido 38,38,38 / branco; enviado pendente 64,54,41 / 225,215,198; enviado 20,74,56 / 217,253,211 | Paleta própria, sem estado | Usar os valores e o estado do original | #421 | em revisão · só Next, tema claro: [pré-visualização](evidencia/2026-12-25/06-baloes-next-depois.png); falta conversa real lado a lado |
 | Transição pendente → enviado | `easeInOut` 0,25 s | Ausente | Animar | #421 | em revisão |
 | Margens do texto | Horizontal 14, topo 6, base 2 (enviado) ou 6 (recebido) | 12 horizontal, 7 vertical | Igualar | | aberto |
 | Linha de metadados | `.caption`, cor secundária; linha própria no enviado, sobreposta no recebido | `.caption2`, numa pilha à direita | Igualar tipo e posição | | aberto |
@@ -59,7 +63,9 @@ Estados: `aberto` (sem PR), `em revisão` (PR aberto), `integrado` (PR integrado
 | Citação | Faixa a toda a largura na cor de contexto | Retângulo interior de raio 8 | Igualar | | aberto |
 | Menu de pressão prolongada | Reagir, Responder, Partilhar, Copiar, Guardar, Editar, Reencaminhar, Informação, Apagar, Denunciar, Selecionar | Sem Partilhar, Copiar e Guardar nesta ordem | Igualar itens e ordem | | aberto |
 
-Já coincidem no código, ainda sem prova visual: geometria do balão (raio 18 / 21,6, cauda 9), gesto de resposta e respetivo háptico, etiquetas de reação, contorno do compositor, abas, cabeçalho e folha de nova conversa.
+Coincidem em simulador: primeiro ecrã (com #419), lista de conversas vazia, abas e cabeçalho ([conversas](evidencia/2026-12-25/02-conversas-lado-a-lado.png)), cartão de perfil, PLANO e as quatro linhas comuns de APLICAÇÃO nas definições.
+
+Coincidem no código, ainda sem prova visual: geometria do balão (raio 18 / 21,6, cauda 9), gesto de resposta e respetivo háptico, etiquetas de reação, contorno do compositor e folha de nova conversa.
 
 ## 4. Por auditar
 
