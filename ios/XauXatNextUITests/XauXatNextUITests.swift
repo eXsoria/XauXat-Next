@@ -165,6 +165,9 @@ final class XauXatNextUITests: XCTestCase {
         tap("vault.close", requireHittable: true)
         tab("settings", "Definições", destination: app.buttons["account.profile"])
         capture("Definições")
+        // The original exposes no personal address in settings or lists.
+        XCTAssertFalse(app.buttons["settings.address"].exists)
+        XCTAssertFalse(app.buttons["address.open"].exists)
         checkUnavailable("account.plus")
         tap("account.profile")
         XCTAssertTrue(app.buttons["account.name"].waitForExistence(timeout: 10))
