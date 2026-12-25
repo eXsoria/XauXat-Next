@@ -11,7 +11,8 @@ use zeroize::Zeroizing;
 const TAG: &[u8] = b"K1";
 pub(super) const MAX_BYTES: usize = 48 * 1024;
 const MAX_EXTRA: usize = 8;
-const WINDOW: u64 = 60;
+// Three minutes to answer, as in XauXat 0.0.1 (CallController, 180 s).
+const WINDOW: u64 = 180;
 const DURATION: u64 = 2 * 60 * 60;
 const CLOCK_SKEW: u64 = 30;
 
