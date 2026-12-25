@@ -38,6 +38,40 @@ extension XauHistory.Message {
     }
 }
 
+/// Metadata line of a bubble in the order of the original's ciMetaText:
+/// delivery status, edited mark, time.
+struct XauMessageMeta: Equatable, Sendable {
+    let status: String?
+    let edited: Bool
+    let time: String?
+
+    init(status: String?, edited: Bool, time: String?) {
+        self.status = status
+        self.edited = edited
+        self.time = time
+    }
+
+    init(_ message: XauHistory.Message) {
+        self.init(status: message.state == .received ? nil : message.status,
+                  edited: message.edited && !message.live,
+                  time: message.createdAt.map { $0.formatted(date: .omitted, time: .shortened) })
+    }
+
+    var isEmpty: Bool { status == nil && !edited && time == nil }
+
+    /// Blank text appended to the last line of a received message so the
+    /// metadata laid over it never covers words, as reserveSpaceForMeta does
+    /// in the original. Figure spaces are as wide as digits and silent for
+    /// VoiceOver; the word joiner keeps them from being trimmed at line end.
+    var reserve: String {
+        var width = 0
+        if let status { width += status.count + 1 }
+        if edited { width += 2 }
+        if let time { width += time.count }
+        return width == 0 ? "" : "   " + String(repeating: "\u{2007}", count: width) + "\u{2060}"
+    }
+}
+
 @MainActor
 final class DirectConversation: NSObject, ObservableObject {
     enum Stage: Equatable {
