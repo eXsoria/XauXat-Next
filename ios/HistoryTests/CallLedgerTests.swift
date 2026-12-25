@@ -89,4 +89,40 @@ final class CallLedgerTests: XCTestCase {
         _ = ledger.reset()
         XCTAssertNil(ledger.incoming(key("39"), name: nil))
     }
+
+    func testAPushRingsBeforeTheEngineAndTheInvitationAdoptsIt() {
+        var ledger = CallLedger()
+        let native = UUID()
+        XCTAssertEqual(ledger.woke(id: "a", native: native), .ring(native))
+        XCTAssertTrue(ledger.awaitingEngine)
+        // The same call seen by the engine does not ring a second time.
+        XCTAssertEqual(ledger.incoming(key("a"), name: "Ana"), .adopted(native))
+        XCTAssertFalse(ledger.awaitingEngine)
+        XCTAssertEqual(ledger.current, key("a"))
+        XCTAssertNil(ledger.unclaimed(native), "claimed calls are not timed out")
+        XCTAssertEqual(ledger.answer(native), key("a"))
+    }
+
+    func testEveryPushGetsACallAndUselessOnesAreDiscarded() {
+        var ledger = CallLedger()
+        let first = UUID(), other = UUID()
+        XCTAssertEqual(ledger.woke(id: nil, native: other), .discard(other), "unreadable push")
+        XCTAssertEqual(ledger.woke(id: "a", native: first), .ring(first))
+        XCTAssertEqual(ledger.woke(id: "a", native: other), .discard(other), "repeated push")
+        XCTAssertEqual(ledger.woke(id: "b", native: other), .discard(other), "line busy")
+        // A different invitation does not take over the call on screen.
+        XCTAssertNil(ledger.incoming(key("b"), name: nil))
+        XCTAssertEqual(ledger.unclaimed(first), .ended(first, .unanswered))
+        XCTAssertEqual(ledger.woke(id: "a", native: other), .discard(other), "push for a call already over")
+    }
+
+    func testCallWakeCarriesOnlyAnId() {
+        XCTAssertEqual(CallWake(["xauCall": ["id": "Zm9v-_8="]])?.id, "Zm9v-_8=")
+        XCTAssertEqual(CallWake(CallWake(id: "abc").payload), CallWake(id: "abc"))
+        for bad: [AnyHashable: Any] in [[:], ["xauCall": "a"], ["xauCall": ["id": ""]], ["xauCall": ["id": "a b"]],
+                                        ["xauCall": ["id": String(repeating: "a", count: 65)]],
+                                        ["xauCall": ["id": "a", "name": "Ana"]], ["other": ["id": "a"]]] {
+            XCTAssertNil(CallWake(bad))
+        }
+    }
 }
