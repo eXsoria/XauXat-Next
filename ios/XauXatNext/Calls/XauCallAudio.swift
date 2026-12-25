@@ -43,6 +43,9 @@ final class XauCallAudio: NSObject, ObservableObject {
     private var pairCheck: UUID?
     private var voice = XauCallVoice.original
     private(set) var inputFailed = false
+    /// The system call screen owns this call, so it may continue while the
+    /// app is in the background. Losing protected data still ends it.
+    var systemCall = false
     private var peer: RTCPeerConnection? { route?.peer }
 
     override convenience init() { self.init(relays: XauCallRelay.bundled) }
@@ -262,17 +265,23 @@ final class XauCallAudio: NSObject, ObservableObject {
     }
 
     private func observeInterruptions() {
-        [UIApplication.didEnterBackgroundNotification, UIApplication.protectedDataWillBecomeUnavailableNotification,
+        [UIApplication.protectedDataWillBecomeUnavailableNotification,
          AVAudioSession.interruptionNotification, AVAudioSession.mediaServicesWereResetNotification].forEach { name in
             NotificationCenter.default.publisher(for: name).receive(on: DispatchQueue.main)
                 .sink { [weak self] _ in self?.end() }.store(in: &observations)
         }
+        NotificationCenter.default.publisher(for: UIApplication.didEnterBackgroundNotification)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                guard let self, !self.systemCall else { return }
+                self.end()
+            }.store(in: &observations)
     }
 
     private func checkActive() throws {
         guard Self.owner === self, !Task.isCancelled,
               UIApplication.shared.isProtectedDataAvailable,
-              UIApplication.shared.applicationState != .background else { throw XauCallError.ended }
+              systemCall || UIApplication.shared.applicationState != .background else { throw XauCallError.ended }
     }
 
     private func setTimeout() {

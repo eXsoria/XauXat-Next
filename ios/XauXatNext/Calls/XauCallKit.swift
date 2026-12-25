@@ -88,6 +88,16 @@ final class XauCallKit: NSObject {
         provider.reportCall(with: native, endedAt: nil, reason: reason)
     }
 
+    /// The user answered inside the app. The system screen follows.
+    func answer(_ key: CallLedger.Key) async {
+        guard ledger.current == key, let native = ledger.native else { return }
+        let transaction = CXTransaction(action: CXAnswerCallAction(call: native))
+        _ = await settled(nil, { [controller] in controller.request(transaction, completion: $0) })
+    }
+
+    /// Whether the system is showing this call and keeps its audio alive.
+    func owns(_ key: CallLedger.Key) -> Bool { ledger.current == key }
+
     /// The user hung up inside the app.
     func hangUp(_ key: CallLedger.Key) async {
         guard ledger.current == key, let native = ledger.native else { return }

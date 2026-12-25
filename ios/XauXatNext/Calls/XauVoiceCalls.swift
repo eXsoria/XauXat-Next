@@ -10,6 +10,24 @@ final class XauVoiceCalls: ObservableObject {
     private weak var directory: XauConversations?
     private var owner: UUID?
     private var dismissed: [UUID: String] = [:]
+    /// The system call screen. It never receives a contact's name or id.
+    let system = XauCallKit()
+
+    init() {
+        system.handlers.answer = { [weak self] key in
+            guard let call = self?.current, call.key == key, !call.outgoing else { return false }
+            call.confirm()
+            return true
+        }
+        system.handlers.end = { [weak self] key in
+            guard let call = self?.current, call.key == key else { return }
+            call.hangUp()
+        }
+        system.handlers.mute = { [weak self] key, muted in
+            guard let call = self?.current, call.key == key else { return false }
+            return call.setMuted(muted)
+        }
+    }
 
     func activate(_ directory: XauConversations, owner: UUID) {
         if self.owner != owner || self.directory !== directory { lock() }
@@ -24,6 +42,7 @@ final class XauVoiceCalls: ObservableObject {
         current?.stop()
         current = nil
         dismissed.removeAll()
+        system.lock()
     }
 
     func outgoing(_ chat: PairedConversation, bookmark: ConversationBookmark) {
@@ -47,17 +66,26 @@ final class XauVoiceCalls: ObservableObject {
         for chat in directory.sessions {
             guard let signal = chat.callView(for: owner, in: chat.bookmark)?.call,
                   signal.phase == .incoming, signal.valid(), dismissed[chat.subscriptionID] != signal.id else { continue }
-            current = XauVoiceCall(owner: owner, chat: chat, center: self, incoming: signal.id)
+            let call = XauVoiceCall(owner: owner, chat: chat, center: self, incoming: signal.id)
+            current = call
+            if let key = call.key { Task { await system.incoming(key, name: nil) } }
             break
         }
     }
 
-    fileprivate func close(_ call: XauVoiceCall) {
+    /// - Parameter local: the user of this iPhone ended it.
+    fileprivate func close(_ call: XauVoiceCall, local: Bool = false, failed: Bool = false) {
         guard current === call else { return }
         if let id = call.remoteID { dismissed[call.chat.subscriptionID] = id }
         call.stop()
         current = nil
+        finished(call, local: local, failed: failed)
         changed()
+    }
+
+    fileprivate func finished(_ call: XauVoiceCall, local: Bool, failed: Bool) {
+        guard let key = call.key else { return }
+        if local { Task { await system.hangUp(key) } } else { system.ended(key, failed: failed) }
     }
 }
 
@@ -90,6 +118,10 @@ final class XauVoiceCall: ObservableObject, Identifiable {
     private var endRequested = false
     private var remoteReady = false
 
+    /// The call as the system screen knows it. Outgoing calls have none
+    /// until the engine names them.
+    var key: CallLedger.Key? { remoteID.map { CallLedger.Key(chat: chat.subscriptionID, id: $0) } }
+
     init(owner: UUID, chat: PairedConversation, center: XauVoiceCalls, incoming: String? = nil) {
         self.owner = owner
         self.chat = chat
@@ -120,12 +152,18 @@ final class XauVoiceCall: ObservableObject, Identifiable {
             return
         }
         stage = .preparing
+        if !outgoing, let key, let center { Task { await center.system.answer(key) } }
         task = Task { @MainActor [weak self] in
             guard let self else { return }
             defer { self.task = nil }
             do { try await self.start() }
             catch {
                 guard !Task.isCancelled, !self.stopped else { return }
+                // The other side hung up: the engine no longer has the call.
+                if error as? PairedFailure == .closed, self.view?.call?.id != self.remoteID {
+                    self.center?.close(self)
+                    return
+                }
                 if self.audio?.inputFailed == true {
                     self.report("A chamada terminou porque não foi possível iniciar o áudio escolhido. Verifica a saída e a máscara de voz.")
                     return
@@ -171,6 +209,7 @@ final class XauVoiceCall: ObservableObject, Identifiable {
             }
             guard remoteID != nil else { throw PairedFailure.uncertain }
             stage = .ringing
+            if let key, let center { await center.system.outgoing(key, name: nil) }
         } else {
             guard view?.call?.phase == .incoming, view?.preferences?.calls?.forContact == true,
                   chat.connected else { throw PairedFailure.refused }
@@ -182,8 +221,13 @@ final class XauVoiceCall: ObservableObject, Identifiable {
             audio.sentSession()
         }
         while !Task.isCancelled, !stopped {
+            audio.systemCall = key.map { center?.system.owns($0) == true } ?? false
             if UIApplication.shared.applicationState == .active {
                 try await advance(audio)
+            } else if audio.state == .ended || audio.state == .failed {
+                // The engine is not asked anything outside the foreground,
+                // but a call whose media stopped must not stay on screen.
+                throw XauCallError.ended
             }
             try await Task.sleep(nanoseconds: 200_000_000)
         }
@@ -237,7 +281,10 @@ final class XauVoiceCall: ObservableObject, Identifiable {
         }
         switch audio.state {
         case .connected:
-            if connectedAt == nil { connectedAt = Date() }
+            if connectedAt == nil {
+                connectedAt = Date()
+                if let key { center?.system.connected(key, outgoing: outgoing) }
+            }
             if stage != .connected { stage = .connected }
         case .reconnecting:
             if stage != .reconnecting { stage = .reconnecting }
@@ -263,9 +310,16 @@ final class XauVoiceCall: ObservableObject, Identifiable {
     }
 
     func toggleMute() {
-        guard stage == .connected, let audio, view != nil else { return }
-        audio.setMuted(!audio.muted)
+        guard let audio else { return }
+        _ = setMuted(!audio.muted)
+    }
+
+    @discardableResult
+    func setMuted(_ value: Bool) -> Bool {
+        guard stage == .connected, let audio, view != nil else { return false }
+        audio.setMuted(value)
         muted = audio.muted
+        return true
     }
 
     func toggleSpeaker() {
@@ -281,13 +335,14 @@ final class XauVoiceCall: ObservableObject, Identifiable {
         closing = true
         stop()
         notifyEnd()
-        center?.close(self)
+        center?.close(self, local: true)
     }
 
     fileprivate func report(_ message: String) {
         stop()
         notifyEnd()
         stage = .error(message)
+        center?.finished(self, local: false, failed: true)
     }
 
     fileprivate func stop() {
