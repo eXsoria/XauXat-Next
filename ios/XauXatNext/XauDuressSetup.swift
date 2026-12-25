@@ -54,7 +54,7 @@ struct XauDuressSetup: View {
                     } header: { Text("Não uses este PIN para testar") }
                     Section {
                         Text("Nas identidades da conta principal, torna visíveis os perfis protegidos e desliga as notificações e a partilha de outras apps.")
-                        Text("Enquanto a opção estiver ativa, não podes transferir a conta, mudar os outros PINs, pausar o disfarce, criar ou proteger identidades principais nem voltar a ligar esses serviços. Podes desativá-la aqui com o PIN principal.")
+                        Text("Enquanto a opção estiver ativa, não podes mudar os outros PINs, pausar o disfarce, criar ou proteger identidades principais nem voltar a ligar esses serviços. Podes desativá-la aqui com o PIN principal.")
                     } header: { Text("Antes de ativar") }
                 }
                 Section {
