@@ -1,0 +1,76 @@
+# Matriz de comparação de interface · XauXat original ↔ XauXat Next
+
+O XauXat original é a fonte de verdade do produto. O Next é uma reimplementação técnica: a experiência do utilizador tem de ser indistinguível, e nenhuma funcionalidade que o original não mostre pode ser introduzida sem aprovação explícita. Esta matriz prevalece sobre [PARIDADE.md](PARIDADE.md), o [inventário](inventario.csv) e os percursos das builds 368 e 370 sempre que houver conflito.
+
+- **Referência:** `eXsoria/XauXat`, ramo `xauxat/main`, commit `67d15d13a` (24/12/2026). A interface real é `apps/ios/Shared/Views/XauXatHomeView.swift`; as árvores `ChatListView`, `UserPicker` e `SettingsView` herdadas do SimpleX não são apresentadas.
+- **Next comparado:** `main`, commit `8192259`.
+- **Método desta primeira passagem:** leitura estática do código das duas aplicações. **Nenhuma linha tem ainda evidência visual.** A coluna «Evidência» só passa a «validado» com capturas lado a lado no mesmo simulador ou iPhone, versão de iOS, tema, tamanho de texto e estado de conversa.
+
+Estados: `aberto` (sem PR), `em revisão` (PR aberto), `integrado` (PR integrado, sem prova visual), `validado` (prova visual anexada), `decisão` (precisa de decisão de produto).
+
+## 1. Funcionalidades que o original não tem
+
+| Ecrã ou funcionalidade | Original | Next | Alteração necessária | PR | Evidência |
+|---|---|---|---|---|---|
+| Transferir de/para outro iPhone | Não existe na interface | Botão no primeiro ecrã e linha em Definições | Retirar os pontos de entrada, manter retoma de restauro interrompido | #419 | em revisão |
+| O meu endereço / Pedidos de contacto | Não existe na interface | Linha em Definições → Ligação e atalho nas listas | Retirar os pontos de entrada, manter ligação por endereço de terceiros | #420 | em revisão |
+| Endereço já criado em perfis de teste | n/a | Continua ativo no servidor sem ecrã | Apagar numa migração única ou manter ecrã só enquanto existir | | decisão |
+| Definições → Chamadas | Não existe no ecrã inicial das definições | Linha «Chamadas» (TURN, opções) | Confirmar onde o original configura chamadas e alinhar | | decisão |
+| Cartão final das definições | Não existe | «Trancar o XauXat», «Código desta versão», «Condições de utilização» | Retirar ou mover para onde o original os tem | | decisão |
+| Aspeto | TEMA e ÍCONE DA APP | Acrescenta «Tema do perfil», «Forma das mensagens», «Fotografias de perfil» | Retirar os extras | | decisão |
+| Privacidade | — | «Conversas arquivadas», «Partilha de outras apps» | Confirmar com o original e alinhar | | decisão |
+| Menu «…» da conversa | Pesquisar, eliminação automática, silenciar, filtros | «Selecionar mensagens», «Voltar a ligar ao Tor», «Código desta versão» | Alinhar itens e ordem | | aberto |
+| Estados «Entregue» e «Lida» | Sem texto de entregue ou lida | Mostra «Entregue», «Lida», «Recebida» | Usar os textos do original | | aberto |
+| Limite de 2 h por chamada | Sem limite | Termina aos 2 h | Retirar | | aberto |
+| Pré-visualização de notificações | Modos de pré-visualização | Sempre genérica | Depende da extensão de notificações real | | aberto |
+
+## 2. Em falta no Next
+
+| Ecrã ou funcionalidade | Original | Next | Alteração necessária | PR | Evidência |
+|---|---|---|---|---|---|
+| Privacidade → conversas ocultas e PIN de grupos ocultos | Duas linhas | Ausentes | Acrescentar | | aberto |
+| Identidades sem Plus | A linha abre o ecrã Plus | Mostra «Existentes» | Alinhar | | aberto |
+| Subtítulo do perfil nas definições | Descrição curta do utilizador | Ausente | Acrescentar | | aberto |
+| Separadores de data | «EEE, d MMM», mais cápsula flutuante ao deslizar | Ausentes | Implementar | | aberto |
+| Histórico | Deslizamento contínuo | Botão «Mensagens anteriores» | Carregar ao deslizar | | aberto |
+| Pulso de entrega e pontos de envio | Contorno animado e três pontos | Ausentes | Implementar | | aberto |
+| Ícones de estado | Visto largo, cruz vermelha, aviso laranja | Ausentes | Desenhar glifo próprio (o do SimpleX não pode ser reutilizado) | | decisão |
+| CallKit, PushKit, chamadas em segundo plano | Completo | Ausente; chamada só em primeiro plano | Ver #35 | | aberto |
+| Seletor de rota de áudio | Auricular, altifalante, Bluetooth | Só altifalante | Ver #36 | | aberto |
+| Chamadas perdidas no histórico | Item de chamada | Ausente | Ver #35 | | aberto |
+| Notificações com conteúdo, som, badge e abertura da conversa | Extensão com Tor e decifragem | Alerta genérico silencioso | Ver #24 | | aberto |
+
+## 3. Conversa: divergências visuais
+
+| Elemento | Original | Next | Alteração necessária | PR | Evidência |
+|---|---|---|---|---|---|
+| Cores dos balões | Recebido 38,38,38 / branco; enviado pendente 64,54,41 / 225,215,198; enviado 20,74,56 / 217,253,211 | Paleta própria, sem estado | Usar os valores e o estado do original | #421 | em revisão |
+| Transição pendente → enviado | `easeInOut` 0,25 s | Ausente | Animar | #421 | em revisão |
+| Margens do texto | Horizontal 14, topo 6, base 2 (enviado) ou 6 (recebido) | 12 horizontal, 7 vertical | Igualar | | aberto |
+| Linha de metadados | `.caption`, cor secundária; linha própria no enviado, sobreposta no recebido | `.caption2`, numa pilha à direita | Igualar tipo e posição | | aberto |
+| Ordem dos metadados | Estado, lápis, visto, hora | Lápis, hora, estado | Reordenar | | aberto |
+| Hora | Formato curto, dígitos proporcionais | Dígitos monoespaçados | Retirar `monospacedDigit` | | aberto |
+| Textos de estado | «Envio pendente», «A enviar para os relays», «Enviado», «A tentar enviar de novo», «A entrega falhou» | «Pendente no iPhone», «A enviar», «Aceite pelo servidor»… | Usar os textos do original | | aberto |
+| Espaço entre mensagens | 2 entre consecutivas, 10 após mudança de sentido ou mais de 60 s | 8 uniforme | Implementar a regra | | aberto |
+| Cauda | Só no último balão do grupo | Em todos | Cauda por linha | | aberto |
+| Largura do balão | (largura − 32) × 0,84 | Margem fixa de 46 | Usar a regra de 0,84 | | aberto |
+| Botão de ir para o fim | `chevron.down`, círculo de 44, contador substitui o ícone, deslize animado | `arrow.down` em material, salto | Igualar | | aberto |
+| Reencaminhada | Ícone 14×14 e legenda em itálico numa faixa | `Label` simples | Igualar | | aberto |
+| Citação | Faixa a toda a largura na cor de contexto | Retângulo interior de raio 8 | Igualar | | aberto |
+| Menu de pressão prolongada | Reagir, Responder, Partilhar, Copiar, Guardar, Editar, Reencaminhar, Informação, Apagar, Denunciar, Selecionar | Sem Partilhar, Copiar e Guardar nesta ordem | Igualar itens e ordem | | aberto |
+
+Já coincidem no código, ainda sem prova visual: geometria do balão (raio 18 / 21,6, cauda 9), gesto de resposta e respetivo háptico, etiquetas de reação, contorno do compositor, abas, cabeçalho e folha de nova conversa.
+
+## 4. Por auditar
+
+Balões de fotografia, vídeo, documento e voz; barra de título e avatar da conversa; comportamento do teclado; linhas de grupo; transições entre ecrãs e abertura de conversas; onboarding passo a passo; cofres; arquivo; Free e Plus; diálogos e folhas modais.
+
+## 5. Documentos a corrigir
+
+| Documento | Divergência | Correção proposta |
+|---|---|---|
+| [PARIDADE.md](PARIDADE.md) P03 | Inclui «endereços» como parte do produto | Limitar a ligar por endereço de terceiros |
+| [PARIDADE.md](PARIDADE.md) P15 | Pede exportação e restauro entre instalações Next | Limitar a ficheiros locais e recuperação após atualização |
+| [ISSUES.md](ISSUES.md) #13 e #56 | Critérios referem o endereço pessoal | Rever critérios |
+| [inventario.csv](inventario.csv) 242–243, 254, 285–286 | «Recriar usando a referência» para ecrãs que o original não mostra | Marcar como fora do produto |
+| `ios/README.md` e cabeçalhos de ficheiros | Referência fixada na build 368 (`141caa446`) | Passar para o `xauxat/main` mais recente |

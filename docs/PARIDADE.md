@@ -1,5 +1,7 @@
 # Matriz de paridade
 
+> **Regra de produto (25/12/2026).** O XauXat original mais recente é a fonte de verdade da experiência do utilizador. Esta matriz não autoriza funcionalidades que o original não mostra. As divergências de interface, incluindo as que este documento ainda descreve como objetivo, estão em [PARIDADE-UI.md](PARIDADE-UI.md), que prevalece em caso de conflito.
+
 [Percursos da build 368 por ação, evidência e issue](PERCURSOS-368.md)
 
 [Plano](PLANO.md) · [Critérios de entrega](ENTREGA.md) · [Mapa das issues](ISSUES.md)
