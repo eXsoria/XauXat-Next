@@ -18,6 +18,33 @@ final class MessageMetaTests: XCTestCase {
                              XauMessageMeta(status: nil, edited: false, time: "09:41").reserve.count)
     }
 
+    func testSentBubblesUseTheStatusWordsAndMarksOfTheOriginal() {
+        func meta(_ state: XauHistory.State) -> XauMessageMeta {
+            XauMessageMeta(XauHistory.Message(id: Data(repeating: 1, count: 16), text: "A", state: state))
+        }
+        XCTAssertNil(meta(.received).status)
+        XCTAssertNil(meta(.received).mark)
+        XCTAssertEqual(meta(.queued).status, "Envio pendente")
+        XCTAssertNil(meta(.queued).mark)
+        XCTAssertEqual(meta(.sending).status, "A enviar para os relays")
+        XCTAssertNil(meta(.sending).mark)
+        XCTAssertEqual(meta(.rejected).status, "A entrega falhou")
+        XCTAssertEqual(meta(.rejected).mark, .failed)
+        // The original does not tell accepted, delivered and read apart.
+        for state in [XauHistory.State.accepted, .delivered, .read] {
+            XCTAssertEqual(meta(state).status, "Enviado")
+            XCTAssertEqual(meta(state).mark, .sent)
+        }
+        // Unknown outcome is not reported as a retry or as a failure.
+        XCTAssertEqual(meta(.uncertain).status, "Envio por confirmar")
+        XCTAssertEqual(meta(.uncertain).mark, .warning)
+
+        var editing = XauHistory.Message(id: Data(repeating: 1, count: 16), text: "A", state: .delivered)
+        editing.editPending = true
+        XCTAssertEqual(XauMessageMeta(editing).status, "A enviar edição…")
+        XCTAssertNil(XauMessageMeta(editing).mark)
+    }
+
     func testReservedRoomIsAtLeastAsWideAsTheVisibleMetadata() {
         func width<V: View>(_ view: V) -> CGFloat {
             UIHostingController(rootView: view.fixedSize()).sizeThatFits(in: CGSize(width: 2000, height: 2000)).width
@@ -50,7 +77,7 @@ final class MessageMetaTests: XCTestCase {
             UIHostingController(rootView: view.fixedSize()).sizeThatFits(in: CGSize(width: 2000, height: 2000))
         }
         let time = XauMessageMeta(status: nil, edited: false, time: "09:41")
-        let sent = XauMessageMeta(status: "Entregue", edited: false, time: "09:41")
+        let sent = XauMessageMeta(status: "Enviado", edited: false, time: "09:41", mark: .sent)
         let line = size(Text(verbatim: "Olá")).height
         let caption = size(Text(verbatim: "09:41").font(.caption)).height
 
@@ -65,7 +92,15 @@ final class MessageMetaTests: XCTestCase {
             bubble(long, XauMessageMeta(status: nil, edited: true, time: "09:41"), outgoing: false)
                 .frame(maxWidth: .infinity, alignment: .leading)
             bubble("Olá", sent, outgoing: true).frame(maxWidth: .infinity, alignment: .trailing)
-            bubble(long, XauMessageMeta(status: "Lida", edited: true, time: "09:42"), outgoing: true)
+            bubble(long, XauMessageMeta(status: "Enviado", edited: true, time: "09:42", mark: .sent), outgoing: true)
+                .frame(maxWidth: .infinity, alignment: .trailing)
+            bubble("Olá", XauMessageMeta(status: "Envio pendente", edited: false, time: "09:43"), outgoing: true)
+                .frame(maxWidth: .infinity, alignment: .trailing)
+            bubble("Olá", XauMessageMeta(status: "Envio por confirmar", edited: false, time: "09:43", mark: .warning),
+                   outgoing: true)
+                .frame(maxWidth: .infinity, alignment: .trailing)
+            bubble("Olá", XauMessageMeta(status: "A entrega falhou", edited: false, time: "09:44", mark: .failed),
+                   outgoing: true)
                 .frame(maxWidth: .infinity, alignment: .trailing)
         }
         .padding(16).frame(width: 393).background(Color(red: 0.95, green: 0.94, blue: 0.9))

@@ -36,25 +36,48 @@ extension XauHistory.Message {
         case .read: return "Lida"
         }
     }
+
+    /// Status shown in a sent bubble, in the words of the original's
+    /// xauXatDeliveryStatusText. The original has one "Enviado" for accepted,
+    /// delivered and read. Changes still in flight keep their own text.
+    var delivery: (text: String, mark: XauMessageMeta.Mark?)? {
+        if state == .received { return nil }
+        if markedDeleted || liveFinishing || editPending { return (status, nil) }
+        switch state {
+        case .received: return nil
+        case .queued: return ("Envio pendente", nil)
+        case .sending: return ("A enviar para os relays", nil)
+        // No equivalent in the original: the outcome is unknown, not retried.
+        case .uncertain: return (status, .warning)
+        case .rejected: return ("A entrega falhou", .failed)
+        case .accepted, .delivered, .read: return ("Enviado", .sent)
+        }
+    }
 }
 
 /// Metadata line of a bubble in the order of the original's ciMetaText:
 /// delivery status, edited mark, time.
 struct XauMessageMeta: Equatable, Sendable {
+    /// Glyph after the status text, as statusIcon gives it in the original.
+    enum Mark: Equatable, Sendable { case sent, warning, failed }
+
     let status: String?
     let edited: Bool
     let time: String?
+    var mark: Mark?
 
-    init(status: String?, edited: Bool, time: String?) {
+    init(status: String?, edited: Bool, time: String?, mark: Mark? = nil) {
         self.status = status
         self.edited = edited
         self.time = time
+        self.mark = mark
     }
 
     init(_ message: XauHistory.Message) {
-        self.init(status: message.state == .received ? nil : message.status,
-                  edited: message.edited && !message.live,
-                  time: message.createdAt.map { $0.formatted(date: .omitted, time: .shortened) })
+        let delivery = message.delivery
+        self.init(status: delivery?.text, edited: message.edited && !message.live,
+                  time: message.createdAt.map { $0.formatted(date: .omitted, time: .shortened) },
+                  mark: delivery?.mark)
     }
 
     var isEmpty: Bool { status == nil && !edited && time == nil }
@@ -67,6 +90,7 @@ struct XauMessageMeta: Equatable, Sendable {
         var width = 0
         if let status { width += status.count + 1 }
         if edited { width += 2 }
+        if mark != nil { width += 2 }
         if let time { width += time.count }
         return width == 0 ? "" : "   " + String(repeating: "\u{2007}", count: width) + "\u{2060}"
     }
