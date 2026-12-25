@@ -41,6 +41,10 @@ struct XauPickedAttachment: Sendable {
         guard !["", ".", ".."].contains(trimmed), name.utf8.count <= 255,
               name.rangeOfCharacter(from: .controlCharacters) == nil,
               !name.contains(where: { "/\\:".contains($0) }) else { throw Failure.invalidName }
+        // URL caches resource values. A size read before the file changed
+        // would otherwise reject the document or misreport why.
+        var url = url
+        url.removeAllCachedResourceValues()
         let info = try url.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey, .isSymbolicLinkKey])
         guard info.isRegularFile == true, info.isSymbolicLink != true, let size = info.fileSize else {
             throw Failure.unreadable
