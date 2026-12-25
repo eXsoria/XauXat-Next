@@ -58,16 +58,10 @@ final class XauXatNextUITests: XCTestCase {
             enterPIN("profile.pin")
             tap("profile.unlock", requireHittable: true)
         }
-        func checkUnavailable(_ id: String) {
-            tap(id, requireHittable: true)
-            let alert = app.alerts["not implemented"]
-            assertTransition(alert.waitForExistence(timeout: 10), "Abrir alerta de \(id)")
-            let ok = alert.buttons["OK"]
-            waitForInteraction(ok, "OK de \(id)")
-            ok.tap()
-            // Adjacent actions present the same alert. Finish this dismissal
-            // before resolving the next button or checking for a fresh alert.
-            waitForDismissal(alert, "Fechar alerta de \(id)", timeout: 10)
+        // These entries are implemented now and no longer answer with the
+        // "not implemented" alert. Their own flows have dedicated tests.
+        func checkPresent(_ id: String) {
+            XCTAssertTrue(app.descendants(matching: .any)[id].firstMatch.waitForExistence(timeout: 10), id)
         }
         app.launch()
         if app.buttons["onboarding.start"].waitForExistence(timeout: 6) {
@@ -97,7 +91,12 @@ final class XauXatNextUITests: XCTestCase {
         XCTAssertTrue(app.buttons["people.conversation"].exists)
         XCTAssertTrue(app.buttons["people.privateQR"].exists)
         capture("Nova conversa")
-        checkUnavailable("xauxat.newGroup")
+        // Group creation is implemented: the row opens its form.
+        tap("xauxat.newGroup", requireHittable: true)
+        XCTAssertTrue(app.textFields["group.name"].waitForExistence(timeout: 10))
+        capture("Criar grupo")
+        app.navigationBars.buttons.firstMatch.tap()
+        XCTAssertTrue(app.buttons["people.conversation"].waitForExistence(timeout: 8))
         tap("people.conversation")
         XCTAssertTrue(app.buttons["invite.camera"].waitForExistence(timeout: 10))
         capture("Nova conversa sem câmara")
@@ -110,7 +109,7 @@ final class XauXatNextUITests: XCTestCase {
         XCTAssertTrue(app.buttons["invite.info.close"].waitForExistence(timeout: 10))
         capture("Ajuda QR")
         tap("invite.info.close")
-        checkUnavailable("invite.expiry")
+        checkPresent("invite.expiry")
         tap("Fechar")
         tap("Iniciar conversa")
         tap("contact.scan")
@@ -159,22 +158,23 @@ final class XauXatNextUITests: XCTestCase {
         tap("xauxat.vault.add", requireHittable: true)
         XCTAssertTrue(app.buttons["vault.app"].waitForExistence(timeout: 8))
         tap("vault.close", requireHittable: true)
-        checkUnavailable("xauxat.vault.createShared")
+        checkPresent("xauxat.vault.createShared")
         tap("xauxat.vault.options", requireHittable: true)
         tap("Editar cofre", requireHittable: true)
         tap("vault.close", requireHittable: true)
         tab("settings", "Definições", destination: app.buttons["account.profile"])
         capture("Definições")
-        checkUnavailable("account.plus")
+        checkPresent("account.plus")
         tap("account.profile")
-        XCTAssertTrue(app.buttons["account.name"].waitForExistence(timeout: 10))
+        // The name is an editable field now, no longer a button.
+        checkPresent("account.name")
         capture("Perfil")
         tap("Fechar")
         XCTAssertTrue(app.buttons["account.privacy"].waitForExistence(timeout: 10))
         tap("account.privacy")
         XCTAssertTrue(app.buttons["account.appLock"].waitForExistence(timeout: 10))
         capture("Privacidade")
-        checkUnavailable("xauxat.settings.archivePIN")
+        checkPresent("xauxat.settings.archivePIN")
         app.navigationBars.buttons.firstMatch.tap()
         XCTAssertTrue(app.buttons["account.profile"].waitForExistence(timeout: 10))
         let lock = app.buttons["settings.lock"]
