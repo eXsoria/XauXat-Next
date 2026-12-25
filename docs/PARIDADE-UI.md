@@ -38,7 +38,7 @@ Estados: `aberto` (sem PR), `em revisão` (PR aberto), `integrado` (PR integrado
 | Separadores de data | «EEE, d MMM», mais cápsula flutuante ao deslizar | Ausentes | Implementar | | aberto |
 | Histórico | Deslizamento contínuo | Botão «Mensagens anteriores» | Carregar ao deslizar | | aberto |
 | Pulso de entrega e pontos de envio | Contorno animado e três pontos | Ausentes | Implementar | | aberto |
-| Ícones de estado | Visto largo, cruz vermelha, aviso laranja | Ausentes | Desenhar glifo próprio (o do SimpleX não pode ser reutilizado) | #427 | em revisão com SF Symbols · só Next: [render dos estados](evidencia/2026-12-25/09-baloes-estados-next.png); visto largo próprio continua em decisão |
+| Ícones de estado | Sem vistos: uma mensagem enviada só diz «Enviado» (indicação de produto, 25/12). Cruz vermelha e aviso laranja nas falhas | Ausentes | Não desenhar vistos; cruz e aviso com SF Symbols | #427 | em revisão · só Next: [render dos estados](evidencia/2026-12-25/09-baloes-estados-next.png); o código de `67d15d13a` parece desenhar `checkmark.wide`, por confirmar visualmente |
 | CallKit, PushKit, chamadas em segundo plano | Completo | Ausente; chamada só em primeiro plano | Ver #35 | | aberto |
 | Seletor de rota de áudio | Auricular, altifalante, Bluetooth | Só altifalante | Ver #36 | | aberto |
 | Chamadas perdidas no histórico | Item de chamada | Ausente | Ver #35 | | aberto |
