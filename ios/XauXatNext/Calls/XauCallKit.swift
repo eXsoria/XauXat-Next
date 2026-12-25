@@ -31,10 +31,13 @@ final class XauCallKit: NSObject {
     private let provider: CXProvider
     private let controller = CXCallController()
 
-    private let patience: TimeInterval
+    var patience: TimeInterval
 
     /// - Parameter patience: how long to wait for the system to accept a
     ///   call. Without the VoIP background mode it never answers at all.
+    /// The app's only provider.
+    static let shared = XauCallKit()
+
     init(patience: TimeInterval = 5) {
         self.patience = patience
         provider = CXProvider(configuration: Self.configuration)
@@ -42,7 +45,8 @@ final class XauCallKit: NSObject {
         provider.setDelegate(self, queue: .main)
     }
 
-    deinit { provider.invalidate() }
+    // No invalidate on deinit: iOS has one call source per app, and a second
+    // provider in the process makes the system end the calls it is showing.
 
     /// Rings on the system screen. `false` when it is a repeat, the line is
     /// busy, or the system refused; the caller then leaves the call alone.
