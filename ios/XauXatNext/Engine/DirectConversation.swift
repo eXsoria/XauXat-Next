@@ -50,7 +50,8 @@ extension XauHistory.Message {
         // No equivalent in the original: the outcome is unknown, not retried.
         case .uncertain: return (status, .warning)
         case .rejected: return ("A entrega falhou", .failed)
-        case .accepted, .delivered, .read: return ("Enviado", .sent)
+        // XauXat has no check marks: a sent message only says so.
+        case .accepted, .delivered, .read: return ("Enviado", nil)
         }
     }
 }
@@ -58,8 +59,8 @@ extension XauHistory.Message {
 /// Metadata line of a bubble in the order of the original's ciMetaText:
 /// delivery status, edited mark, time.
 struct XauMessageMeta: Equatable, Sendable {
-    /// Glyph after the status text, as statusIcon gives it in the original.
-    enum Mark: Equatable, Sendable { case sent, warning, failed }
+    /// Glyph after the status text of a message that needs attention.
+    enum Mark: Equatable, Sendable { case warning, failed }
 
     let status: String?
     let edited: Bool

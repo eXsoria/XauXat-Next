@@ -1157,7 +1157,6 @@ struct XauBubbleContent<Content: View>: View {
             if meta.edited { Image(systemName: "pencil").accessibilityLabel("Editada") }
             // The status text already says it; the glyph is decoration.
             switch meta.mark {
-            case .sent: Image(systemName: "checkmark").accessibilityHidden(true)
             case .warning:
                 Image(systemName: "exclamationmark.triangle.fill").foregroundColor(.orange).accessibilityHidden(true)
             case .failed: Image(systemName: "multiply").foregroundColor(.red).accessibilityHidden(true)

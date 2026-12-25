@@ -18,7 +18,7 @@ final class MessageMetaTests: XCTestCase {
                              XauMessageMeta(status: nil, edited: false, time: "09:41").reserve.count)
     }
 
-    func testSentBubblesUseTheStatusWordsAndMarksOfTheOriginal() {
+    func testSentBubblesUseTheStatusWordsOfTheOriginalWithoutCheckMarks() {
         func meta(_ state: XauHistory.State) -> XauMessageMeta {
             XauMessageMeta(XauHistory.Message(id: Data(repeating: 1, count: 16), text: "A", state: state))
         }
@@ -30,10 +30,10 @@ final class MessageMetaTests: XCTestCase {
         XCTAssertNil(meta(.sending).mark)
         XCTAssertEqual(meta(.rejected).status, "A entrega falhou")
         XCTAssertEqual(meta(.rejected).mark, .failed)
-        // The original does not tell accepted, delivered and read apart.
+        // No check marks: accepted, delivered and read all read «Enviado».
         for state in [XauHistory.State.accepted, .delivered, .read] {
             XCTAssertEqual(meta(state).status, "Enviado")
-            XCTAssertEqual(meta(state).mark, .sent)
+            XCTAssertNil(meta(state).mark)
         }
         // Unknown outcome is not reported as a retry or as a failure.
         XCTAssertEqual(meta(.uncertain).status, "Envio por confirmar")
@@ -77,7 +77,7 @@ final class MessageMetaTests: XCTestCase {
             UIHostingController(rootView: view.fixedSize()).sizeThatFits(in: CGSize(width: 2000, height: 2000))
         }
         let time = XauMessageMeta(status: nil, edited: false, time: "09:41")
-        let sent = XauMessageMeta(status: "Enviado", edited: false, time: "09:41", mark: .sent)
+        let sent = XauMessageMeta(status: "Enviado", edited: false, time: "09:41")
         let line = size(Text(verbatim: "Olá")).height
         let caption = size(Text(verbatim: "09:41").font(.caption)).height
 
@@ -92,7 +92,7 @@ final class MessageMetaTests: XCTestCase {
             bubble(long, XauMessageMeta(status: nil, edited: true, time: "09:41"), outgoing: false)
                 .frame(maxWidth: .infinity, alignment: .leading)
             bubble("Olá", sent, outgoing: true).frame(maxWidth: .infinity, alignment: .trailing)
-            bubble(long, XauMessageMeta(status: "Enviado", edited: true, time: "09:42", mark: .sent), outgoing: true)
+            bubble(long, XauMessageMeta(status: "Enviado", edited: true, time: "09:42"), outgoing: true)
                 .frame(maxWidth: .infinity, alignment: .trailing)
             bubble("Olá", XauMessageMeta(status: "Envio pendente", edited: false, time: "09:43"), outgoing: true)
                 .frame(maxWidth: .infinity, alignment: .trailing)
