@@ -50,9 +50,9 @@ Estados: `aberto` (sem PR), `em revisão` (PR aberto), `integrado` (PR integrado
 |---|---|---|---|---|---|
 | Cores dos balões | Recebido 38,38,38 / branco; enviado pendente 64,54,41 / 225,215,198; enviado 20,74,56 / 217,253,211 | Paleta própria, sem estado | Usar os valores e o estado do original | #421 | em revisão · só Next, tema claro: [pré-visualização](evidencia/2026-12-25/06-baloes-next-depois.png); falta conversa real lado a lado |
 | Transição pendente → enviado | `easeInOut` 0,25 s | Ausente | Animar | #421 | em revisão |
-| Margens do texto | Horizontal 14, topo 6, base 2 (enviado) ou 6 (recebido) | 12 horizontal, 7 vertical | Igualar | | aberto |
-| Linha de metadados | `.caption`, cor secundária; linha própria no enviado, sobreposta no recebido | `.caption2`, numa pilha à direita | Igualar tipo e posição | | aberto |
-| Ordem dos metadados | Estado, lápis, visto, hora | Lápis, hora, estado | Reordenar | | aberto |
+| Margens do texto | Horizontal 14, topo 6, base 2 (enviado) ou 6 (recebido) | 12 horizontal, 7 vertical | Igualar | #426 | em revisão · só Next: [render do layout](evidencia/2026-12-25/08-baloes-margens-metadados-next.png); falta par com o original |
+| Linha de metadados | `.caption`, cor secundária; linha própria no enviado, sobreposta no recebido | `.caption2`, numa pilha à direita | Igualar tipo e posição | #426 | em revisão · só Next: [render do layout](evidencia/2026-12-25/08-baloes-margens-metadados-next.png); falta par com o original |
+| Ordem dos metadados | Estado, lápis, visto, hora | Lápis, hora, estado | Reordenar | #426 | em revisão · só Next: [render do layout](evidencia/2026-12-25/08-baloes-margens-metadados-next.png); o visto fica por fazer |
 | Hora | Formato curto, dígitos proporcionais | Dígitos monoespaçados | Retirar `monospacedDigit` | | aberto |
 | Textos de estado | «Envio pendente», «A enviar para os relays», «Enviado», «A tentar enviar de novo», «A entrega falhou» | «Pendente no iPhone», «A enviar», «Aceite pelo servidor»… | Usar os textos do original | | aberto |
 | Espaço entre mensagens | 2 entre consecutivas, 10 após mudança de sentido ou mais de 60 s | 8 uniforme | Implementar a regra | | aberto |
