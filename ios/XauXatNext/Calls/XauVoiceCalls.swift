@@ -11,9 +11,9 @@ final class XauVoiceCalls: ObservableObject {
     private var owner: UUID?
     private var dismissed: [UUID: String] = [:]
     /// The system call screen. It never receives a contact's name or id.
-    let system = XauCallKit()
+    let system = XauCallKit.shared
 
-    init() {
+    private func takeSystem() {
         system.handlers.answer = { [weak self] key in
             guard let call = self?.current, call.key == key, !call.outgoing else { return false }
             call.confirm()
@@ -33,6 +33,7 @@ final class XauVoiceCalls: ObservableObject {
         if self.owner != owner || self.directory !== directory { lock() }
         self.directory = directory
         self.owner = owner
+        takeSystem()
         changed()
     }
 

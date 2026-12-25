@@ -14,6 +14,8 @@ struct CallLedger {
 
     enum Command: Equatable, Sendable {
         case incoming(UUID, name: String)
+        /// The call was already on screen, put there by a push.
+        case adopted(UUID)
         case outgoing(UUID, name: String)
         case connected(UUID)
         case ended(UUID, End)
@@ -29,6 +31,31 @@ struct CallLedger {
         let outgoing: Bool
         var answered: Bool
         var connected = false
+        // Shown because of a push, before the engine has seen the invitation.
+        var provisional = false
+    }
+
+    /// What to do with a VoIP push. iOS requires a call to be reported for
+    /// every one; a push that cannot ring is reported and ended at once.
+    enum Wake: Equatable, Sendable {
+        case ring(UUID)
+        case discard(UUID)
+    }
+
+    private static let unknown = UUID(uuid: (0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0))
+
+    mutating func woke(id: String?, native: UUID = UUID()) -> Wake {
+        guard let id, live == nil, !closed.contains(where: { $0.id == id }) else { return .discard(native) }
+        live = Live(key: Key(chat: Self.unknown, id: id), native: native, outgoing: false, answered: false,
+                    provisional: true)
+        return .ring(native)
+    }
+
+    /// The engine never produced the invitation a push announced.
+    mutating func unclaimed(_ native: UUID) -> Command? {
+        guard let call = live, call.native == native, call.provisional else { return nil }
+        _ = close(call)
+        return .ended(native, .unanswered)
     }
 
     private var live: Live?
@@ -47,6 +74,11 @@ struct CallLedger {
     /// An incoming invitation was seen. Returns nothing for a repeat, for a
     /// call that already ended, or while another call holds the line.
     mutating func incoming(_ key: Key, name: String?, native: UUID = UUID()) -> Command? {
+        if var call = live, call.provisional, call.key.id == key.id, !closed.contains(key) {
+            call = Live(key: key, native: call.native, outgoing: false, answered: call.answered)
+            live = call
+            return .adopted(call.native)
+        }
         guard live == nil, !closed.contains(key) else { return nil }
         live = Live(key: key, native: native, outgoing: false, answered: false)
         return .incoming(native, name: Self.name(name))
@@ -71,6 +103,9 @@ struct CallLedger {
         live = call
         return call.key
     }
+
+    /// A call from a push that the engine has not matched to a conversation.
+    var awaitingEngine: Bool { live?.provisional == true }
 
     /// The user ended or declined on the system screen. `nil` if already over.
     mutating func hangUp(_ native: UUID) -> Key? {

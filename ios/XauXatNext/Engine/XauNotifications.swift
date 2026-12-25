@@ -17,6 +17,8 @@ final class XauNotificationDelegate: NSObject, UIApplicationDelegate, UNUserNoti
     func application(_ application: UIApplication,
                      didFinishLaunchingWithOptions options: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
         UNUserNotificationCenter.current().delegate = self
+        // Must exist at launch: a VoIP push can be what started the app.
+        XauCallPush.shared.start()
         if let payload = options?[.remoteNotification] as? [AnyHashable: Any],
            let event = XauPushEvent(payload) { receive(event) }
         return true

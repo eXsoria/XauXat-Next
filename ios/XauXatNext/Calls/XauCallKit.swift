@@ -26,12 +26,18 @@ final class XauCallKit: NSObject {
         return value
     }
 
+    /// One provider for the app: iOS delivers pushes and actions to it.
+    static let shared = XauCallKit()
+
     var handlers = Handlers()
     private(set) var ledger = CallLedger()
+    /// How long a call announced by a push may wait for the engine to find
+    /// its invitation before it stops ringing.
+    var claim: TimeInterval = 20
     private let provider: CXProvider
     private let controller = CXCallController()
 
-    private let patience: TimeInterval
+    var patience: TimeInterval
 
     /// - Parameter patience: how long to wait for the system to accept a
     ///   call. Without the VoIP background mode it never answers at all.
@@ -42,13 +48,16 @@ final class XauCallKit: NSObject {
         provider.setDelegate(self, queue: .main)
     }
 
-    deinit { provider.invalidate() }
+    // No invalidate on deinit: iOS has one call source per app, and
+    // invalidating any provider ends every call the app is showing.
 
     /// Rings on the system screen. `false` when it is a repeat, the line is
     /// busy, or the system refused; the caller then leaves the call alone.
     @discardableResult
     func incoming(_ key: CallLedger.Key, name: String?) async -> Bool {
-        guard case .incoming(let native, let shown) = ledger.incoming(key, name: name) else { return false }
+        let command = ledger.incoming(key, name: name)
+        if case .adopted = command { return true }
+        guard case .incoming(let native, let shown) = command else { return false }
         let update = Self.update(native, name: shown)
         if await settled(native, { [provider] in provider.reportNewIncomingCall(with: native, update: update, completion: $0) }) {
             return true
@@ -69,6 +78,31 @@ final class XauCallKit: NSObject {
         }
         _ = ledger.refused(native)
         return false
+    }
+
+    /// A VoIP push arrived. iOS ends an app that does not report a call for
+    /// it, so this always reports one, and ends it when it cannot ring.
+    func woke(_ wake: CallWake?) async {
+        switch ledger.woke(id: wake?.id) {
+        case .ring(let native):
+            let update = Self.update(native, name: CallLedger.protectedName)
+            guard await settled(native, { [provider] in
+                provider.reportNewIncomingCall(with: native, update: update, completion: $0)
+            }) else {
+                _ = ledger.refused(native)
+                return
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + claim) { [weak self] in
+                guard let self, case .ended(let late, _) = self.ledger.unclaimed(native) else { return }
+                self.provider.reportCall(with: late, endedAt: nil, reason: .unanswered)
+            }
+        case .discard(let native):
+            let update = Self.update(native, name: CallLedger.protectedName)
+            _ = await settled(native, { [provider] in
+                provider.reportNewIncomingCall(with: native, update: update, completion: $0)
+            })
+            provider.reportCall(with: native, endedAt: nil, reason: .unanswered)
+        }
     }
 
     func connected(_ key: CallLedger.Key, outgoing: Bool) {
@@ -182,7 +216,8 @@ extension XauCallKit: CXProviderDelegate {
 
     nonisolated func provider(_ provider: CXProvider, perform action: CXAnswerCallAction) {
         MainActor.assumeIsolated {
-            guard let key = ledger.answer(action.callUUID) else { action.fail(); return }
+            // Without its conversation the engine cannot answer yet.
+            guard !ledger.awaitingEngine, let key = ledger.answer(action.callUUID) else { action.fail(); return }
             if handlers.answer(key) { action.fulfill() } else {
                 _ = ledger.hangUp(action.callUUID)
                 action.fail()
