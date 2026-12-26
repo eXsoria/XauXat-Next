@@ -147,6 +147,8 @@ final class XauXatNextUITests: XCTestCase {
         capture("Criar grupo")
         tap("Fechar")
         tab("contacts", "Contactos", destination: app.staticTexts["Ainda não tens contactos."])
+        // The lists offer no personal address. This is where the shortcut was.
+        XCTAssertFalse(app.buttons["address.open"].exists)
         capture("Contactos")
         tab("notes", "Cofre", destination: app.buttons["xauxat.vault.primary"])
         capture("Cofre")
@@ -167,7 +169,6 @@ final class XauXatNextUITests: XCTestCase {
         capture("Definições")
         // The original exposes no personal address in settings or lists.
         XCTAssertFalse(app.buttons["settings.address"].exists)
-        XCTAssertFalse(app.buttons["address.open"].exists)
         checkUnavailable("account.plus")
         tap("account.profile")
         XCTAssertTrue(app.buttons["account.name"].waitForExistence(timeout: 10))

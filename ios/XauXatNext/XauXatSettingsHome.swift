@@ -120,6 +120,7 @@ struct XauXatSettingsHome: View {
     @ViewBuilder private var connection: some View {
         XauXatSectionTitle("LIGAÇÃO", palette: palette).padding(.top, 26)
         XauXatSettingsCard(palette: palette) {
+            XauExistingAddressRow(inbox: directory.groups.address)
             NavigationLink { XauSettingsConnection(directory: directory) } label: {
                 XauXatSettingsRow(palette: palette, symbol: "network", title: "Ligação privada",
                                   value: directory.connected ? "Tor ativo" : "Sem ligação", showSeparator: false)

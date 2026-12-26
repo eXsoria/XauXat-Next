@@ -34,4 +34,20 @@ final class AddressInboxTests: XCTestCase {
         wire["id"] = second
         XCTAssertNil(try read().command(for: .revoke(id)))
     }
+
+    // Nothing offers to create an address, but one that exists stays reachable.
+    @MainActor func testOnlyAnAddressThatExistsKeepsItsSettingsRow() throws {
+        func state(_ phase: String, id: Bool) throws -> AddressInbox {
+            var wire: [String: Any] = ["phase": phase, "requests": []]
+            if id {
+                wire["id"] = Data(repeating: 1, count: 32).base64EncodedString()
+                wire["link"] = "simplex:/contact#/?v=7-8&smp=smp%3A%2F%2Fexample.invalid%2Fqueue"
+            }
+            return try .read(JSONSerialization.data(withJSONObject: wire))
+        }
+        XCTAssertFalse(XauExistingAddressRow.shows(nil, owned: true))
+        XCTAssertFalse(XauExistingAddressRow.shows(try state("absent", id: false), owned: true))
+        XCTAssertTrue(XauExistingAddressRow.shows(try state("active", id: true), owned: true))
+        XCTAssertFalse(XauExistingAddressRow.shows(try state("active", id: true), owned: false), "another profile's")
+    }
 }
