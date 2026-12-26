@@ -210,7 +210,7 @@ extension XauCallKit: CXProviderDelegate {
                 // The engine could not answer: nothing may stay "answered",
                 // here or in the app, whose call the system no longer shows.
                 _ = ledger.hangUp(action.callUUID)
-                handlers.end(key)
+                end(key, .app)
                 action.fail()
                 provider.reportCall(with: action.callUUID, endedAt: nil, reason: .failed)
             }
