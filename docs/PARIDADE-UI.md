@@ -35,7 +35,7 @@ Estados: `aberto` (sem PR), `em revisão` (PR aberto), `integrado` (PR integrado
 | Privacidade → conversas arquivadas e PIN dos grupos arquivados | «Conversas arquivadas» e «PIN dos grupos arquivados» (`Hidden conversations`, `Hidden groups PIN` em `pt.lproj`) | As mesmas duas linhas, com os mesmos textos | Nada a fazer | | igual · leitura de código; corrige uma versão anterior desta matriz que as dava como ausentes |
 | Identidades sem Plus | A linha abre o ecrã Plus | Mostra «Existentes» | Alinhar | | aberto |
 | Subtítulo do perfil nas definições | Descrição curta do utilizador | Ausente | Acrescentar | | aberto |
-| Separadores de data | «EEE, d MMM», mais cápsula flutuante ao deslizar | Ausentes | Implementar | | aberto |
+| Separadores de data | «EEE, d MMM», mais cápsula flutuante ao deslizar | Ausentes | Implementar | #436 | em revisão, só as linhas de dia · só Next: [render](evidencia/2026-12-26/11-separadores-data-next.png); cápsula flutuante e grupos por fazer |
 | Histórico | Deslizamento contínuo | Botão «Mensagens anteriores» | Carregar ao deslizar | | aberto |
 | Pulso de entrega e pontos de envio | Contorno animado e três pontos | Ausentes | Implementar | | aberto |
 | Ícones de estado | O código de `67d15d13a` desenha `checkmark.wide` depois de «Enviado» (`CIMetaView.swift`, `statusIcon`), cruz vermelha e aviso laranja nas falhas | Ausentes | **Decisão de produto (Ganchas, 25/12/2026): sem vistos**, só «Enviado». Diverge do código de referência; cruz e aviso com SF Symbols | #427 | decisão · só Next: [render dos estados](evidencia/2026-12-25/09-baloes-estados-next.png); por confirmar no aparelho se o original mostra o visto |
@@ -58,7 +58,7 @@ Estados: `aberto` (sem PR), `em revisão` (PR aberto), `integrado` (PR integrado
 | Espaço entre mensagens | 2 entre consecutivas, 10 após mudança de sentido ou mais de 60 s | 8 uniforme | Implementar a regra | #435 | em revisão · só Next: [render do agrupamento](evidencia/2026-12-26/10-agrupamento-next.png); falta conversa real lado a lado |
 | Cauda | Só no último balão do grupo; nunca em fotografia ou vídeo sem legenda | Em todos | Cauda por linha | #435 | em revisão · só Next: [render do agrupamento](evidencia/2026-12-26/10-agrupamento-next.png); falta conversa real lado a lado; a exceção de fotografia e vídeo fica para a auditoria dos balões de média |
 | Largura do balão | (largura − 32) × 0,84 | Margem fixa de 46 | Usar a regra de 0,84 | #435 | em revisão · só Next: [render do agrupamento](evidencia/2026-12-26/10-agrupamento-next.png); falta conversa real lado a lado; grupos por fazer |
-| Botão de ir para o fim | `chevron.down`, círculo de 44, contador substitui o ícone, deslize animado | `arrow.down` em material, salto | Igualar | | aberto |
+| Botão de ir para o fim | `chevron.down`, círculo de 44, contador substitui o ícone, deslize animado | `arrow.down` em material, salto | Igualar | #437 | em revisão · sem prova visual; cor por confirmar; botão de primeira por ler por fazer |
 | Reencaminhada | Ícone 14×14 e legenda em itálico numa faixa | `Label` simples | Igualar | | aberto |
 | Citação | Faixa a toda a largura na cor de contexto | Retângulo interior de raio 8 | Igualar | | aberto |
 | Menu de pressão prolongada | Reagir, Responder, Partilhar, Copiar, Guardar, Editar, Reencaminhar, Informação, Apagar, Denunciar, Selecionar | Sem Partilhar, Copiar e Guardar nesta ordem | Igualar itens e ordem | | aberto |
