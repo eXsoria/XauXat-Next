@@ -59,6 +59,31 @@ struct XauMessageMeta: Equatable, Sendable {
 
     var isEmpty: Bool { status == nil && !edited && time == nil }
 
+    /// Whether the metadata is laid over the last line of text instead of
+    /// taking a line of its own. Only plain received text qualifies. Text
+    /// that reads right to left keeps the separate line, as the original
+    /// does (`rightToLeft ? textNewLine`): its last line ends on the left,
+    /// where the reserved room would be, while the metadata stays on the
+    /// right and would cover the words.
+    static func overlays(received: Bool, sticker: Bool, empty: Bool, text: String?, card: Bool) -> Bool {
+        guard received, !sticker, !empty, !card, let text else { return false }
+        return !rightToLeft(text)
+    }
+
+    /// The direction of the first strong character, as the bidi algorithm
+    /// picks a paragraph's direction.
+    static func rightToLeft(_ text: String) -> Bool {
+        for scalar in text.unicodeScalars {
+            switch scalar.value {
+            case 0x0590...0x08FF, 0xFB1D...0xFDFF, 0xFE70...0xFEFF, 0x10800...0x10FFF, 0x1E800...0x1EFFF:
+                return true
+            default:
+                if scalar.properties.isAlphabetic { return false }
+            }
+        }
+        return false
+    }
+
     /// Blank text appended to the last line of a received message so the
     /// metadata laid over it never covers words, as reserveSpaceForMeta does
     /// in the original. Figure spaces are as wide as digits and silent for

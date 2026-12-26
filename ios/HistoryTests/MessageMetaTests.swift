@@ -19,10 +19,14 @@ final class MessageMetaTests: XCTestCase {
     }
 
     func testReservedRoomIsAtLeastAsWideAsTheVisibleMetadata() {
+        var category = ContentSizeCategory.large
         func width<V: View>(_ view: V) -> CGFloat {
-            UIHostingController(rootView: view.fixedSize()).sizeThatFits(in: CGSize(width: 2000, height: 2000)).width
+            UIHostingController(rootView: view.fixedSize().environment(\.sizeCategory, category))
+                .sizeThatFits(in: CGSize(width: 4000, height: 4000)).width
         }
-        for time in ["09:41", "11:58 PM", "23:59"] {
+        for size in [ContentSizeCategory.large, .accessibilityExtraExtraExtraLarge] {
+          category = size
+          for time in ["09:41", "11:58 PM", "23:59"] {
             let meta = XauMessageMeta(status: nil, edited: true, time: time)
             let plain = width(Text(verbatim: "Olá"))
             let reserved = width(Text(verbatim: "Olá") + Text(verbatim: meta.reserve).font(.caption))
@@ -32,6 +36,7 @@ final class MessageMetaTests: XCTestCase {
             }.font(.caption))
             XCTAssertGreaterThan(shown, 20, time)
             XCTAssertGreaterThanOrEqual(reserved - plain, shown, time)
+          }
         }
     }
 
@@ -76,5 +81,26 @@ final class MessageMetaTests: XCTestCase {
         picture.name = "bubbles"
         picture.lifetime = .keepAlways
         add(picture)
+    }
+
+    // The decision the conversation view takes for every bubble.
+    func testMetadataOnlyOverlaysPlainReceivedTextThatReadsLeftToRight() {
+        func overlays(received: Bool = true, sticker: Bool = false, empty: Bool = false,
+                      text: String? = "Olá", card: Bool = false) -> Bool {
+            XauMessageMeta.overlays(received: received, sticker: sticker, empty: empty, text: text, card: card)
+        }
+        XCTAssertTrue(overlays())
+        XCTAssertFalse(overlays(received: false), "sent keeps its own line")
+        XCTAssertFalse(overlays(sticker: true))
+        XCTAssertFalse(overlays(empty: true))
+        XCTAssertFalse(overlays(text: nil), "a file or a code button, no text")
+        XCTAssertFalse(overlays(card: true), "a link preview card ends the bubble")
+        // Arabic and Hebrew end their last line on the left, under the room
+        // that would be reserved, while the metadata stays on the right.
+        XCTAssertFalse(overlays(text: "مرحبا"))
+        XCTAssertFalse(overlays(text: "שלום"))
+        XCTAssertFalse(overlays(text: "123 مرحبا"), "digits are not strong")
+        XCTAssertTrue(overlays(text: "Olá مرحبا"), "the first strong character decides")
+        XCTAssertTrue(overlays(text: "123"))
     }
 }
