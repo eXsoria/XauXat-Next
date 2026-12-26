@@ -4,7 +4,10 @@ from pathlib import Path
 import re
 import unittest
 
-PROJECT = Path(__file__).resolve().parents[1] / "ios/XauXatNext.xcodeproj"
+from check_ios_access import PACKAGE_FLAGS
+
+ROOT = Path(__file__).resolve().parents[1]
+PROJECT = ROOT / "ios/XauXatNext.xcodeproj"
 RESOLVED = PROJECT / "project.xcworkspace/xcshareddata/swiftpm/Package.resolved"
 REFERENCE = re.compile(
     r'repositoryURL = "([^"]+)";\s*requirement = \{\s*kind = (\w+);\s*revision = ([0-9a-f]{40});')
@@ -38,6 +41,16 @@ class Packages(unittest.TestCase):
         self.assertNotEqual(resolved_pins(lock), project_pins(text))
         with self.assertRaises(ValueError):
             project_pins('repositoryURL = "x";\nrequirement = { kind = branch; branch = main; };')
+
+    def test_shell_builds_use_the_lock_file_too(self):
+        # These cannot import PACKAGE_FLAGS: their copies are compared here.
+        for name, builds in ((".github/workflows/ios-ui.yml", 2), ("ios/verify-device.sh", 1)):
+            text = (ROOT / name).read_text().replace("\\\n", " ")
+            found = [line for line in text.splitlines() if "xcodebuild -project" in line]
+            self.assertEqual(len(found), builds, name)
+            for line in found:
+                for flag in PACKAGE_FLAGS:
+                    self.assertEqual(line.split().count(flag), 1, name)
 
 
 if __name__ == "__main__":

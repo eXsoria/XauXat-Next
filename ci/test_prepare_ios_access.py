@@ -1,5 +1,6 @@
 """Offline release preparation with synthetic operators, Xcode and GitHub."""
 import base64
+import io
 import json
 from pathlib import Path
 import plistlib
@@ -153,6 +154,16 @@ class Settings(unittest.TestCase):
                                             buildSettings=dict(settings, CONFIGURATION="Debug"))])
         with self.assertRaises(ValueError):
             prep.release_settings(Path.cwd(), None)
+
+    @patch.object(subprocess, "check_output")
+    def test_a_refused_lock_file_says_why(self, run):
+        reason = b"x" * 3000 + b"error: Could not resolve package dependencies"
+        run.side_effect = subprocess.CalledProcessError(74, ["xcodebuild"], stderr=reason)
+        with patch("sys.stderr", new_callable=io.StringIO) as shown:
+            with self.assertRaises(subprocess.CalledProcessError):
+                prep.release_settings(Path.cwd(), None)
+        self.assertTrue(shown.getvalue().endswith(reason[-45:].decode()))
+        self.assertLessEqual(len(shown.getvalue()), 2000)
 
 
 class PushPackaging(unittest.TestCase):
