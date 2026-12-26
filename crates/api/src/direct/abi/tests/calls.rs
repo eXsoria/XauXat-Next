@@ -214,7 +214,10 @@ fn an_invitation_rings_for_three_minutes_after_the_relay_took_it() {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_secs();
-    assert!((now + 180..=later + 180).contains(&ends), "{ends} vs {now}..{later}");
+    assert!(
+        (now + 180..=later + 180).contains(&ends),
+        "{ends} vs {now}..{later}"
+    );
     assert_eq!(snapshot(k)["call"]["phase"], "incoming");
     assert_eq!(
         action(k, json!({"op":"call_end","id":snapshot(k)["call"]["id"]})),
