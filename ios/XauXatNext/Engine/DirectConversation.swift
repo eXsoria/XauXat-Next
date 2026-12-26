@@ -67,7 +67,11 @@ struct XauMessageMeta: Equatable, Sendable {
     /// right and would cover the words.
     static func overlays(received: Bool, sticker: Bool, empty: Bool, text: String?, card: Bool) -> Bool {
         guard received, !sticker, !empty, !card, let text else { return false }
-        return !rightToLeft(text)
+        // The reserved room follows the last paragraph, so its direction
+        // is the one that counts: "Hello" and then a line of Arabic ends
+        // on the left as well.
+        let last = text.split(whereSeparator: \.isNewline).last.map(String.init) ?? text
+        return !rightToLeft(last)
     }
 
     /// The direction of the first strong character, as the bidi algorithm

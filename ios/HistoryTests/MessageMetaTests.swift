@@ -24,8 +24,16 @@ final class MessageMetaTests: XCTestCase {
             UIHostingController(rootView: view.fixedSize().environment(\.sizeCategory, category))
                 .sizeThatFits(in: CGSize(width: 4000, height: 4000)).width
         }
+        var widths: [ContentSizeCategory: CGFloat] = [:]
+        defer {
+            // Without this the loop could pass twice at the same size, if
+            // the category never reached the detached hosting controller.
+            XCTAssertGreaterThan(widths[.accessibilityExtraExtraExtraLarge] ?? 0, widths[.large] ?? .infinity,
+                                 "the larger category measures wider")
+        }
         for size in [ContentSizeCategory.large, .accessibilityExtraExtraExtraLarge] {
           category = size
+          widths[size] = width(Text(verbatim: "09:41").font(.caption))
           for time in ["09:41", "11:58 PM", "23:59"] {
             let meta = XauMessageMeta(status: nil, edited: true, time: time)
             let plain = width(Text(verbatim: "Olá"))
@@ -102,5 +110,9 @@ final class MessageMetaTests: XCTestCase {
         XCTAssertFalse(overlays(text: "123 مرحبا"), "digits are not strong")
         XCTAssertTrue(overlays(text: "Olá مرحبا"), "the first strong character decides")
         XCTAssertTrue(overlays(text: "123"))
+        // The reserved room sits on the last paragraph: that one decides.
+        XCTAssertFalse(overlays(text: "Hello\nمرحبا"))
+        XCTAssertTrue(overlays(text: "مرحبا\nHello"))
+        XCTAssertFalse(overlays(text: "Hello\nمرحبا\n"), "a trailing line break changes nothing")
     }
 }
