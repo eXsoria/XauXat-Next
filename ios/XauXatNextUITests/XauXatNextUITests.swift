@@ -58,9 +58,10 @@ final class XauXatNextUITests: XCTestCase {
             enterPIN("profile.pin")
             tap("profile.unlock", requireHittable: true)
         }
-        // These entries are implemented now and no longer answer with the
-        // "not implemented" alert. Each must be a button the user can press;
-        // this test does not walk the screens they open.
+        // For an entry that is implemented and enabled on a fresh account:
+        // it must be a button the user can press. The screen it opens is
+        // not walked here. Entries that are disabled in this state are
+        // asserted as disabled where they appear, not with this.
         func checkReady(_ id: String) {
             let item = app.buttons[id].firstMatch
             XCTAssertTrue(item.waitForExistence(timeout: 10), id)
@@ -160,9 +161,11 @@ final class XauXatNextUITests: XCTestCase {
         tap("xauxat.vault.add", requireHittable: true)
         XCTAssertTrue(app.buttons["vault.app"].waitForExistence(timeout: 8))
         tap("vault.close", requireHittable: true)
-        // Disabled in this state (no Plus, vault closed): only its presence
-        // can be asserted, and that it no longer answers "not implemented".
-        XCTAssertTrue(app.buttons["xauxat.vault.createShared"].waitForExistence(timeout: 10))
+        // Disabled without Plus. Present and disabled is all this asserts:
+        // an untapped button says nothing about what it would answer.
+        let shared = app.buttons["xauxat.vault.createShared"]
+        XCTAssertTrue(shared.waitForExistence(timeout: 10))
+        XCTAssertFalse(shared.isEnabled, "a shared vault needs Plus")
         tap("xauxat.vault.options", requireHittable: true)
         tap("Editar cofre", requireHittable: true)
         tap("vault.close", requireHittable: true)
@@ -179,8 +182,10 @@ final class XauXatNextUITests: XCTestCase {
         XCTAssertTrue(app.buttons["account.appLock"].waitForExistence(timeout: 10))
         capture("Privacidade")
         // Disabled until the profile has group privacy settings, which this
-        // fresh account has not: only its presence can be asserted.
-        XCTAssertTrue(app.buttons["xauxat.settings.archivePIN"].waitForExistence(timeout: 10))
+        // fresh account has not.
+        let archive = app.buttons["xauxat.settings.archivePIN"]
+        XCTAssertTrue(archive.waitForExistence(timeout: 10))
+        XCTAssertFalse(archive.isEnabled, "no group privacy settings yet")
         app.navigationBars.buttons.firstMatch.tap()
         XCTAssertTrue(app.buttons["account.profile"].waitForExistence(timeout: 10))
         let lock = app.buttons["settings.lock"]
