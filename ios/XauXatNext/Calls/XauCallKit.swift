@@ -113,6 +113,7 @@ final class XauCallKit: NSObject {
     /// The system dropped every call of the app. The engine is told; the
     /// system is told nothing, it no longer has the call.
     func reset() {
+        requested.removeAll()
         if let key = ledger.reset() { end(key, .reset) }
     }
 
@@ -122,6 +123,8 @@ final class XauCallKit: NSObject {
     }
 
     func lock() {
+        // An end action still on its way finds no call and tells nobody.
+        requested.removeAll()
         guard let native = ledger.lock() else { return }
         provider.reportCall(with: native, endedAt: nil, reason: .failed)
     }

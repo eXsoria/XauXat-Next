@@ -33,8 +33,25 @@ final class XauCallKitTests: XCTestCase {
     /// mode, or a call service that drops ringing calls by itself).
     private func ring(_ calls: XauCallKit, _ key: CallLedger.Key) async throws -> UUID {
         let shown = await calls.incoming(key, name: nil)
-        try XCTSkipUnless(shown, "This runtime refused the incoming call")
+        if !shown {
+            // Only a call the system was asked about and refused is
+            // remembered as over. Anything else is the adapter's fault.
+            var asked = calls.ledger
+            XCTAssertNil(asked.incoming(key, name: nil), "the adapter never asked the system")
+            XCTAssertEqual(origins, [], "a refused call has no end to tell")
+            throw XCTSkip("This runtime refused the incoming call")
+        }
         return try XCTUnwrap(calls.ledger.native)
+    }
+
+    /// Answers as the system screen does, or skips where the call service
+    /// ended the ringing call first. Any other refusal is a failure.
+    private func answerOnTheSystemScreen(_ native: UUID, _ key: CallLedger.Key) async throws {
+        if await request(CXAnswerCallAction(call: native)) { return }
+        _ = await eventually { !self.origins.isEmpty }
+        try XCTSkipIf(origins == [Ended(key: key, origin: .system)],
+                      "This runtime had already dropped the ringing call")
+        XCTFail("the system refused to answer a call it still had: \(origins)")
     }
 
     private func request(_ action: CXCallAction) async -> Bool {
@@ -82,9 +99,11 @@ final class XauCallKitTests: XCTestCase {
         calls.reset()
         XCTAssertEqual(ended, [key], "told once")
         // A real reset leaves no call in the system; this one still rings.
-        _ = await request(CXEndCallAction(call: native))
-        // The completion can arrive before the delegate has run.
-        try await Task.sleep(nanoseconds: 300_000_000)
+        // An action for it still goes through the delegate.
+        let taken = await request(CXEndCallAction(call: native))
+        XCTAssertTrue(taken)
+        let over = await eventually { self.observer.calls.allSatisfy(\.hasEnded) }
+        XCTAssertTrue(over, "the delegate performed the end action")
         XCTAssertEqual(ended, [key], "ending it afterwards tells the engine nothing more")
         XCTAssertEqual(origins, [Ended(key: key, origin: .reset)])
     }
@@ -136,7 +155,7 @@ final class XauCallKitTests: XCTestCase {
         XCTAssertFalse(late)
     }
 
-    func testEndingFromTheSystemTellsTheEngineOnce() async throws {
+    func testHangingUpInTheAppTellsTheEngineOnce() async throws {
         let calls = fresh()
         var ended: [CallLedger.Key] = []
         calls.handlers.end = { ended.append($0) }
@@ -171,8 +190,7 @@ final class XauCallKitTests: XCTestCase {
         calls.handlers.end = { ended.append($0) }
         let key = CallLedger.Key(chat: UUID(), id: "d")
         let native = try await ring(calls, key)
-        let taken = await request(CXAnswerCallAction(call: native))
-        try XCTSkipUnless(taken, "This runtime had already dropped the ringing call")
+        try await answerOnTheSystemScreen(native, key)
         _ = await eventually { !asked.isEmpty }
         XCTAssertEqual(asked, [key])
         // Measured on the iOS 26.3 simulator: 36 ms after the answer is
@@ -195,8 +213,7 @@ final class XauCallKitTests: XCTestCase {
         calls.handlers.answer = { _ in false }
         let key = CallLedger.Key(chat: UUID(), id: "e")
         let native = try await ring(calls, key)
-        let taken = await request(CXAnswerCallAction(call: native))
-        try XCTSkipUnless(taken, "This runtime had already dropped the ringing call")
+        try await answerOnTheSystemScreen(native, key)
         let closed = await eventually { calls.ledger.current == nil }
         XCTAssertTrue(closed, "nothing stays answered without the engine")
         let over = await eventually { self.observer.calls.allSatisfy(\.hasEnded) }
