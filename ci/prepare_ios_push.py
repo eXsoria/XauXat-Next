@@ -17,6 +17,7 @@ from check_ios_access import PUSH_ADDRESS as ADDRESS, check_alias, check_onion, 
 SERVER = "XAUXAT_NTF_SERVER"
 ENVIRONMENT = "XAUXAT_PUSH_ENVIRONMENT"
 PROVIDER = "XauPushEnvironment"
+CALL_MODES = ("voip",)
 PLIST = "XAU_PUSH_PLIST"
 RIGHTS = "XAU_PUSH_ENTITLEMENTS"
 GROUP = "XAUXAT_SHARE_APP_GROUP"
@@ -110,7 +111,7 @@ def configuration(env):
         **values,
         ADDRESS: base64.b64encode(uri.encode("ascii")).decode("ascii"),
         PROVIDER: provider,
-        "UIBackgroundModes": ["remote-notification"],
+        "UIBackgroundModes": sorted([*CALL_MODES, "remote-notification"]),
     }
 
 
@@ -122,12 +123,16 @@ def write(directory, name, values):
     return str(path)
 
 
-def verify(bundle, expected, signed, env):
+def verify(bundle, expected, signed, env, app=False):
     info = plistlib.loads((bundle / "Info.plist").read_bytes())
     for key in (ADDRESS, PROVIDER, GROUP_KEY, CALL_KEY, SUPPORT_KEY):
         require((key in info) == (key in expected) and info.get(key) == expected.get(key))
     modes = info.get("UIBackgroundModes", [])
-    require(isinstance(modes, list) and modes.count("remote-notification") == int(PROVIDER in expected))
+    # The app shows calls through CallKit, which refuses an app without
+    # voip. A call still ends in the background, so there is no audio mode.
+    # Extensions get no mode.
+    wanted = [*CALL_MODES, *(["remote-notification"] if PROVIDER in expected else [])] if app else []
+    require(isinstance(modes, list) and sorted(modes) == sorted(wanted))
     if signed:
         data = subprocess.check_output(
             ["codesign", "-d", "--entitlements", ":-", str(bundle)],
@@ -224,7 +229,7 @@ def archive(path, command, env):
                 SERVICE_PRODUCT + "=" + service_product, "archive"]
         subprocess.run(args, check=True, env=clean)
     app = path / "Products/Applications/XauXatNext.app"
-    verify(app, info, signed, clean)
+    verify(app, info, signed, clean, app=True)
     verify(app / "PlugIns/Share.appex", shared, signed, clean)
     verify_service(app, service_id, clean)
 
