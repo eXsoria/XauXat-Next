@@ -139,12 +139,12 @@ final class XauCallKitTests: XCTestCase {
         let repeated = await calls.incoming(key, name: nil)
         XCTAssertFalse(repeated)
         let seen = await eventually { self.observer.calls.contains { $0.uuid == native } }
-        XCTAssertTrue(seen, "the system knows the call")
         // Only the system dropping the call excuses the rest. A call the
         // adapter ended by itself is a failure below.
         try XCTSkipIf(origins == [Ended(key: key, origin: .system)],
                       "This runtime's call service ended the ringing call by itself")
         XCTAssertEqual(origins, [], "the adapter ended nothing")
+        XCTAssertTrue(seen, "the system knows the call")
         XCTAssertEqual(observer.calls.filter { !$0.hasEnded }.map(\.uuid), [native], "one call, and it is this one")
 
         calls.ended(key)
