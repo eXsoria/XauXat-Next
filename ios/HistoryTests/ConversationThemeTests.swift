@@ -86,4 +86,21 @@ final class ConversationThemeTests: XCTestCase {
             XCTAssertFalse(XauHistory.Message(id: Data([1]), text: "A", state: state).wasSent)
         }
     }
+
+    // Every view that knows a delivery state colours its bubble by it.
+    func testBubblesThatKnowTheirStateDoNotClaimSent() {
+        let pending = XauHistory.Message(id: Data([1]), text: "A", state: .queued)
+        XCTAssertFalse(pending.bubbleSent(outgoing: true))
+        XCTAssertTrue(pending.bubbleSent(outgoing: false), "a received bubble has no pending tone")
+        XCTAssertTrue(XauHistory.Message(id: Data([1]), text: "A", state: .accepted).bubbleSent(outgoing: true))
+        XCTAssertFalse(XauHistory.Message(id: Data([1]), text: "A", state: .rejected).bubbleSent(outgoing: true))
+
+        typealias Row = GroupResponse.Row
+        for state in ["queued", "sending", "uncertain", "cancelled"] {
+            XCTAssertFalse(Row.bubbleSent(outgoing: true, state: state), state)
+            XCTAssertTrue(Row.bubbleSent(outgoing: false, state: state), state)
+        }
+        XCTAssertTrue(Row.bubbleSent(outgoing: true, state: "accepted"))
+        XCTAssertTrue(Row.bubbleSent(outgoing: true, state: nil))
+    }
 }

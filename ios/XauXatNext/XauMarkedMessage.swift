@@ -39,6 +39,7 @@ struct XauMarkedMessage: View {
         .modifier(ChatBubbleStyle(outgoing: row.rowID.outgoing, unavailable: unavailable, rowID: row.rowID,
                                   erasure: ConversationErasure(row),
                                   marked: Action(open: open, enabled: enabled, toggle: toggle)))
+        .environment(\.xauBubbleSent, row.bubbleSent(outgoing: row.rowID.outgoing))
         .onAppear { visible = true }
         .onDisappear {
             visible = false

@@ -30,6 +30,9 @@ extension XauHistory.Message {
         }
     }
 
+    /// The colour state of this message's bubble, whichever view draws it.
+    func bubbleSent(outgoing: Bool) -> Bool { !outgoing || wasSent }
+
     var status: String {
         if markedDeleted { return deletePending ? "A enviar marcação…" : "Marcada como eliminada" }
         if liveFinishing { return "A concluir…" }

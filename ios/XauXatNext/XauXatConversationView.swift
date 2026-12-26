@@ -1087,7 +1087,7 @@ private struct ConversationTimeline: View {
                                   export: ConversationExport(message),
                                   attachmentForward: ConversationExport(message, part: .attachment),
                                   erasure: ConversationErasure(message), sticker: sticker))
-        .environment(\.xauBubbleSent, !id.outgoing || message.wasSent)
+        .environment(\.xauBubbleSent, message.bubbleSent(outgoing: id.outgoing))
     }
 
     private func messageText(_ message: XauHistory.Message, sticker: Bool) -> some View {
@@ -1256,8 +1256,11 @@ struct ChatBubbleFace: ViewModifier {
             .foregroundColor(XauXatPalette(ink).ink)
             .padding(.horizontal, 12)
             .padding(.vertical, 7)
-            .background(fill, in: XauChatBubbleShape(outgoing: outgoing, roundness: roundness, tail: tail))
-            // Same curve as the original when a relay accepts the message.
-            .animation(reduceMotion ? nil : .easeInOut(duration: 0.25), value: sent)
+            .background {
+                // Same curve as the original when a relay accepts the message.
+                // Only the fill animates, not the text or the bubble's size.
+                XauChatBubbleShape(outgoing: outgoing, roundness: roundness, tail: tail).fill(fill)
+                    .animation(reduceMotion ? nil : .easeInOut(duration: 0.25), value: sent)
+            }
     }
 }

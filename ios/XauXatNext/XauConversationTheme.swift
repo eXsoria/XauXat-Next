@@ -17,8 +17,9 @@ extension EnvironmentValues {
         set { self[XauChatStyleKey.self] = newValue }
     }
 
-    /// False while an outgoing message still waits for a relay. Previews
-    /// and rows without a delivery state show the settled colour.
+    /// False while an outgoing message still waits for a relay. Every view
+    /// that knows a delivery state sets it; previews, the support thread
+    /// and vault notes have none and show the settled colour.
     var xauBubbleSent: Bool {
         get { self[XauBubbleSentKey.self] }
         set { self[XauBubbleSentKey.self] = newValue }
