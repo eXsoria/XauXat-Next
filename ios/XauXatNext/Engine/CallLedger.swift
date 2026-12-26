@@ -41,6 +41,14 @@ struct CallLedger {
     /// An incoming call nobody answered yet.
     var ringing: Bool { live.map { !$0.outgoing && !$0.answered } ?? false }
 
+    /// The system call to answer when the user answers inside the app.
+    /// `nil` once it was answered, on either screen: the system is asked
+    /// only once.
+    func answerable(_ key: Key) -> UUID? {
+        guard ringing, live?.key == key else { return nil }
+        return live?.native
+    }
+
     /// The name handed to the system. `nil` means protected.
     static func name(_ visible: String?) -> String {
         guard let visible, !visible.isEmpty else { return protectedName }

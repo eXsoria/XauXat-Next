@@ -176,7 +176,9 @@ final class XauVoiceCall: ObservableObject, Identifiable {
 
     func checkAccess() {
         guard let view else {
-            if !outlivesLock { center?.close(self) }
+            // Losing the conversation is a failure of this iPhone, not the
+            // other side hanging up. Flowing audio goes on without it.
+            if !outlivesLock { center?.close(self, failed: true) }
             return
         }
         if let remoteID, !stopped {
