@@ -207,8 +207,14 @@ fn an_invitation_rings_for_three_minutes_after_the_relay_took_it() {
 
     deliver(120);
     // The caller announces and keeps the same three minutes.
+    // The deadline is set when the invitation is made, between the two
+    // readings of the clock, however slow the machine is.
     let ends = snapshot(h)["call"]["expires_at"].as_u64().unwrap();
-    assert!((now + 178..=now + 182).contains(&ends), "{ends} vs {now}");
+    let later = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    assert!((now + 180..=later + 180).contains(&ends), "{ends} vs {now}..{later}");
     assert_eq!(snapshot(k)["call"]["phase"], "incoming");
     assert_eq!(
         action(k, json!({"op":"call_end","id":snapshot(k)["call"]["id"]})),
