@@ -1,5 +1,7 @@
 # Transferir uma conta entre duas instalações do XauXat Next
 
+> **Estado: retirado da interface.** O XauXat original não tem transferência de conta entre iPhones, por isso o Next deixou de a oferecer: não há botão no primeiro ecrã nem linha em Definições. Mantêm-se o motor de cópia cifrada, os respetivos testes e dois percursos de recuperação para instalações que já tinham iniciado uma transferência: **Retomar transferência** no destino interrompido e voltar a guardar a cópia na origem já desativada. O texto abaixo descreve o fluxo anterior e fica apenas como referência técnica do motor.
+
 Este fluxo move uma conta principal para um iPhone sem conta Next. A transferência é definitiva. Mantém as duas instalações até confirmares que as tuas conversas abriram no novo iPhone. Esta versão aceita apenas ficheiros produzidos pelo Next para esse destino. Não importa a base de dados da 0.0.1.
 
 1. No novo iPhone, escolhe **Transferir de outro iPhone** no primeiro ecrã. Mantém o código em segredo. Não o envies por mensagens nem guardes imagens dele.

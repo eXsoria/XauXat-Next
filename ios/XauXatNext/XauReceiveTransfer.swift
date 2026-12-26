@@ -82,7 +82,7 @@ struct XauReceiveTransfer: View {
     }
 
     @ViewBuilder private var destination: some View {
-        Text("No iPhone antigo, abre Definições → Transferir para outro iPhone e lê este código.")
+        Text("Esta instalação já tinha um código de transferência. Se o iPhone antigo já gerou a cópia cifrada, escolhe-a aqui para terminar.")
         if let code {
             if let symbol, !manual {
                 Image(decorative: symbol, scale: 1)
