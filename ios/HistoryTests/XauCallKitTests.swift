@@ -35,8 +35,47 @@ final class XauCallKitTests: XCTestCase {
         }
     }
 
-    func testThereIsOneProviderForTheApp() {
-        XCTAssertTrue(XauCallKit.shared === XauCallKit.shared)
+    func testAVerdictInTimeIsTheSystemsOwn() async {
+        let dropped = Dropped()
+        let accepted = await XauCallKit.settled(UUID(), patience: 5, drop: dropped.add) { $0(nil) }
+        XCTAssertTrue(accepted)
+        let refused = await XauCallKit.settled(UUID(), patience: 5, drop: dropped.add) { $0(CocoaError(.userCancelled)) }
+        XCTAssertFalse(refused)
+        XCTAssertEqual(dropped.calls, [])
+    }
+
+    func testACallAcceptedAfterGivingUpIsEndedAtOnce() async {
+        let dropped = Dropped()
+        let native = UUID()
+        var answer: (@Sendable (Error?) -> Void)?
+        let shown = await XauCallKit.settled(native, patience: 0.05, drop: dropped.add) { answer = $0 }
+        XCTAssertFalse(shown, "nobody waits for ever")
+        XCTAssertEqual(dropped.calls, [])
+        answer?(nil)
+        XCTAssertEqual(dropped.calls, [native], "nothing rings that the app no longer owns")
+        // A late refusal has nothing to end.
+        let other = await XauCallKit.settled(UUID(), patience: 0.05, drop: dropped.add) { answer = $0 }
+        XCTAssertFalse(other)
+        answer?(CocoaError(.userCancelled))
+        XCTAssertEqual(dropped.calls, [native])
+    }
+
+    func testAResetOfTheSystemTellsTheEngineAndLeavesNoCall() async throws {
+        let calls = fresh()
+        var ended: [CallLedger.Key] = []
+        calls.handlers.end = { ended.append($0) }
+        calls.reset()
+        XCTAssertEqual(ended, [], "nothing to tell without a call")
+        let key = CallLedger.Key(chat: UUID(), id: "f")
+        let native = try await ring(calls, key)
+        calls.reset()
+        XCTAssertEqual(ended, [key])
+        XCTAssertNil(calls.ledger.current)
+        calls.reset()
+        XCTAssertEqual(ended, [key], "told once")
+        // A real reset leaves no call in the system; this one still rings.
+        _ = await request(CXEndCallAction(call: native))
+        XCTAssertEqual(ended, [key], "ending it afterwards tells the engine nothing more")
     }
 
     func testConfigurationKeepsCallsPrivate() {
@@ -71,7 +110,9 @@ final class XauCallKitTests: XCTestCase {
         XCTAssertFalse(repeated)
         let seen = await eventually { self.observer.calls.contains { $0.uuid == native } }
         XCTAssertTrue(seen, "the system knows the call")
-        XCTAssertLessThanOrEqual(observer.calls.filter { !$0.hasEnded }.count, 1)
+        try XCTSkipIf(observer.calls.contains { $0.uuid == native && $0.hasEnded },
+                      "This runtime ended the ringing call by itself")
+        XCTAssertEqual(observer.calls.filter { !$0.hasEnded }.map(\.uuid), [native], "one call, and it is this one")
 
         calls.ended(key)
         let over = await eventually { self.observer.calls.allSatisfy(\.hasEnded) }
@@ -99,16 +140,23 @@ final class XauCallKitTests: XCTestCase {
     func testAnsweringOnTheSystemScreenAsksTheEngineOnce() async throws {
         let calls = fresh()
         var asked: [CallLedger.Key] = []
+        var ended: [CallLedger.Key] = []
         calls.handlers.answer = { asked.append($0); return true }
+        calls.handlers.end = { ended.append($0) }
         let key = CallLedger.Key(chat: UUID(), id: "d")
         let native = try await ring(calls, key)
         let taken = await request(CXAnswerCallAction(call: native))
         try XCTSkipUnless(taken, "This runtime had already dropped the ringing call")
         _ = await eventually { !asked.isEmpty }
         XCTAssertEqual(asked, [key])
-        // The simulator's call service may end the call by itself right
-        // after, so whether it is still live is not asserted here.
-        calls.ended(key)
+        // Measured on the iOS 26.3 simulator: 36 ms after the answer is
+        // fulfilled the system sends an end action for the same call,
+        // without ever activating the audio session. Where that happens
+        // the rest cannot be checked; anywhere else it is.
+        try await Task.sleep(nanoseconds: 300_000_000)
+        defer { calls.ended(key) }
+        try XCTSkipIf(ended == [key], "This runtime ends an answered call by itself, before any audio")
+        XCTAssertEqual(calls.ledger.current, key, "answered and still the app's call")
     }
 
     func testAnAnswerTheEngineCannotHonourEndsTheCall() async throws {
@@ -123,4 +171,11 @@ final class XauCallKitTests: XCTestCase {
         let over = await eventually { self.observer.calls.allSatisfy(\.hasEnded) }
         XCTAssertTrue(over)
     }
+}
+
+private final class Dropped: @unchecked Sendable {
+    private let lock = NSLock()
+    private var values: [UUID] = []
+    var calls: [UUID] { lock.lock(); defer { lock.unlock() }; return values }
+    var add: @Sendable (UUID) -> Void { { [self] in lock.lock(); values.append($0); lock.unlock() } }
 }
