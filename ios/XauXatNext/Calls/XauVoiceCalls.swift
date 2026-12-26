@@ -31,18 +31,38 @@ final class XauVoiceCalls: ObservableObject {
 
     func activate(_ directory: XauConversations, owner: UUID) {
         if self.owner != owner || self.directory !== directory { lock() }
+        admit(owner)
         self.directory = directory
         self.owner = owner
         takeSystem()
         changed()
     }
 
+    /// The account and its conversations close. A call whose audio already
+    /// flows keeps only that audio: nothing of the conversation stays open.
     func lock() {
         owner = nil
         directory = nil
+        dismissed.removeAll()
+        if current?.outlivesLock == true { return }
+        end()
+    }
+
+    /// A call never shows or sounds under another account.
+    func admit(_ owner: UUID) {
+        if let current, current.owner != owner { end() }
+    }
+
+    /// The call that kept only its audio. The conversation at its position
+    /// has to stay closed until it ends.
+    var kept: (owner: UUID, position: Int)? {
+        guard let current, current.audioOnly else { return nil }
+        return (current.owner, current.position)
+    }
+
+    private func end() {
         current?.stop()
         current = nil
-        dismissed.removeAll()
         system.lock()
     }
 
@@ -62,8 +82,14 @@ final class XauVoiceCalls: ObservableObject {
     }
 
     func changed() {
-        guard UIApplication.shared.applicationState == .active, let directory, let owner else { return }
-        if let current { current.checkAccess(); return }
+        // Covered by the system screen, a held conversation still says
+        // when the other side gave up, so the ringing stops.
+        let state = UIApplication.shared.applicationState
+        if let current {
+            if state != .background { current.checkAccess() }
+            return
+        }
+        guard state == .active, let directory, let owner else { return }
         for chat in directory.sessions {
             guard let signal = chat.callView(for: owner, in: chat.bookmark)?.call,
                   signal.phase == .incoming, signal.valid(), dismissed[chat.subscriptionID] != signal.id else { continue }
@@ -102,6 +128,8 @@ final class XauVoiceCall: ObservableObject, Identifiable {
     let owner: UUID
     let bookmark: ConversationBookmark
     let outgoing: Bool
+    /// Where the conversation lives in the account, which outlives a lock.
+    let position: Int
     @Published private(set) var stage: Stage
     @Published private(set) var muted = false
     @Published private(set) var speaker = false
@@ -129,14 +157,27 @@ final class XauVoiceCall: ObservableObject, Identifiable {
         self.bookmark = chat.bookmark
         self.center = center
         self.remoteID = incoming
+        position = chat.localNumber
         outgoing = incoming == nil
         stage = incoming == nil ? .confirming : .incoming
+        chat.holdsCall = true
     }
 
     var view: PairedSnapshot? { chat.callView(for: owner, in: bookmark) }
 
+    /// The conversation closed under audio that already flowed. The call
+    /// goes on without signalling and without anything to read.
+    var audioOnly: Bool { outlivesLock && view == nil }
+
+    fileprivate var outlivesLock: Bool {
+        XauCallPresence.keepsAudio(connected: connectedAt != nil, stopped: stopped)
+    }
+
     func checkAccess() {
-        guard let view else { center?.close(self); return }
+        guard let view else {
+            if !outlivesLock { center?.close(self) }
+            return
+        }
         if let remoteID, !stopped {
             guard let call = view.call, call.id == remoteID, call.outgoing == outgoing, call.valid() else {
                 center?.close(self)
@@ -229,11 +270,35 @@ final class XauVoiceCall: ObservableObject, Identifiable {
             audio.sentSession()
         }
         while !Task.isCancelled, !stopped {
-            if UIApplication.shared.applicationState == .active {
-                try await advance(audio)
+            if view != nil {
+                do { try await advance(audio) }
+                // The conversation closed in the middle of a step.
+                catch PairedFailure.closed where audioOnly {}
+            } else if audioOnly {
+                // No signal can arrive: the audio itself says when the
+                // other side left.
+                if chat.holdsCall { chat.holdsCall = false }
+                guard follow(audio) else { center?.close(self); return }
             }
             try await Task.sleep(nanoseconds: 200_000_000)
         }
+    }
+
+    /// - Returns: whether the audio is still alive.
+    private func follow(_ audio: XauCallAudio) -> Bool {
+        switch audio.state {
+        case .connected:
+            if connectedAt == nil {
+                connectedAt = Date()
+                if let key { center?.system.connected(key, outgoing: outgoing) }
+            }
+            if stage != .connected { stage = .connected }
+        case .reconnecting:
+            if stage != .reconnecting { stage = .reconnecting }
+        case .ended, .failed: return false
+        case .idle, .negotiating: break
+        }
+        return true
     }
 
     /// The app keeps the call on screen so relays can be set and the call
@@ -289,18 +354,7 @@ final class XauVoiceCall: ObservableObject, Identifiable {
             try ensureCurrent()
             pendingICE.removeFirst()
         }
-        switch audio.state {
-        case .connected:
-            if connectedAt == nil {
-                connectedAt = Date()
-                if let key { center?.system.connected(key, outgoing: outgoing) }
-            }
-            if stage != .connected { stage = .connected }
-        case .reconnecting:
-            if stage != .reconnecting { stage = .reconnecting }
-        case .ended, .failed: throw XauCallError.ended
-        case .idle, .negotiating: break
-        }
+        guard follow(audio) else { throw XauCallError.ended }
     }
 
     func chooseVoice(_ choice: XauCallVoice) {
@@ -326,14 +380,14 @@ final class XauVoiceCall: ObservableObject, Identifiable {
 
     @discardableResult
     func setMuted(_ value: Bool) -> Bool {
-        guard stage == .connected, let audio, view != nil else { return false }
+        guard stage == .connected, let audio, view != nil || audioOnly else { return false }
         audio.setMuted(value)
         muted = audio.muted
         return true
     }
 
     func toggleSpeaker() {
-        guard stage == .connected, let audio, view != nil else { return }
+        guard stage == .connected, let audio, view != nil || audioOnly else { return }
         do {
             try audio.setSpeaker(!audio.speaker)
             speaker = audio.speaker
@@ -357,6 +411,7 @@ final class XauVoiceCall: ObservableObject, Identifiable {
 
     fileprivate func stop() {
         stopped = true
+        chat.holdsCall = false
         permit.revoke()
         task?.cancel()
         audio?.onICE = nil

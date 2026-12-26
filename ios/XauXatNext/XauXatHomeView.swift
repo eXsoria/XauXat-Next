@@ -110,7 +110,7 @@ private struct XauXatHomeView: View {
         .accessibilityHidden(directory.calls.current != nil)
         .allowsHitTesting(directory.calls.current == nil)
         .overlay {
-            XauCallOverlay(calls: directory.calls)
+            XauCallOverlay(calls: directory.calls, owner: profile.slotID)
         }
         .tint(palette.ink)
         .sheet(isPresented: $addingGroup) {

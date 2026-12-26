@@ -261,17 +261,30 @@ final class XauCallAudio: NSObject, ObservableObject {
         }
     }
 
+    /// Audio that already flows needs nothing from the conversation.
+    private var flowing: Bool { state == .connected || state == .reconnecting }
+
     private func observeInterruptions() {
-        [UIApplication.didEnterBackgroundNotification, UIApplication.protectedDataWillBecomeUnavailableNotification,
-         AVAudioSession.interruptionNotification, AVAudioSession.mediaServicesWereResetNotification].forEach { name in
+        [AVAudioSession.interruptionNotification, AVAudioSession.mediaServicesWereResetNotification].forEach { name in
             NotificationCenter.default.publisher(for: name).receive(on: DispatchQueue.main)
                 .sink { [weak self] _ in self?.end() }.store(in: &observations)
+        }
+        // Leaving the screen closes the conversation. A call that was still
+        // being set up cannot finish without it. Flowing audio goes on.
+        [UIApplication.didEnterBackgroundNotification,
+         UIApplication.protectedDataWillBecomeUnavailableNotification].forEach { name in
+            NotificationCenter.default.publisher(for: name).receive(on: DispatchQueue.main)
+                .sink { [weak self] _ in
+                    guard let self, !XauCallPresence.keepsAudio(connected: self.flowing, stopped: false) else { return }
+                    self.end()
+                }.store(in: &observations)
         }
     }
 
     private func checkActive() throws {
-        guard Self.owner === self, !Task.isCancelled,
-              UIApplication.shared.isProtectedDataAvailable,
+        guard Self.owner === self, !Task.isCancelled else { throw XauCallError.ended }
+        if flowing { return }
+        guard UIApplication.shared.isProtectedDataAvailable,
               UIApplication.shared.applicationState != .background else { throw XauCallError.ended }
     }
 
