@@ -50,7 +50,10 @@ def release_settings(root, override):
     result = subprocess.check_output([
         "xcodebuild", "-project", "XauXatNext.xcodeproj", "-scheme", "XauXatNext",
         "-configuration", "Release", "-destination", "generic/platform=iOS",
-        "-showBuildSettings", "-json", *settings_args,
+        "-showBuildSettings", "-json",
+        # Fail on a lock file that no longer matches, instead of rewriting it.
+        "-disableAutomaticPackageResolution", "-onlyUsePackageVersionsFromResolvedFile",
+        *settings_args,
     ], cwd=root / "ios", stderr=subprocess.PIPE)
     settings, = [item["buildSettings"] for item in json.loads(result)
                  if item["target"] == "XauXatNext"]
