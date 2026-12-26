@@ -8,11 +8,19 @@ import XCTest
 @MainActor
 final class XauCallKitTests: XCTestCase {
     private let observer = CXCallObserver()
+    private struct Ended: Equatable {
+        let key: CallLedger.Key
+        let origin: XauCallKit.Origin
+    }
+    // Every end the adapter told the engine about, and who caused it.
+    private var origins: [Ended] = []
 
     private func fresh() -> XauCallKit {
         let calls = XauCallKit.shared
         calls.lock()
         calls.handlers = .init()
+        origins = []
+        calls.observe = { [weak self] in self?.origins.append(Ended(key: $0, origin: $1)) }
         return calls
     }
 
@@ -75,7 +83,10 @@ final class XauCallKitTests: XCTestCase {
         XCTAssertEqual(ended, [key], "told once")
         // A real reset leaves no call in the system; this one still rings.
         _ = await request(CXEndCallAction(call: native))
+        // The completion can arrive before the delegate has run.
+        try await Task.sleep(nanoseconds: 300_000_000)
         XCTAssertEqual(ended, [key], "ending it afterwards tells the engine nothing more")
+        XCTAssertEqual(origins, [Ended(key: key, origin: .reset)])
     }
 
     func testConfigurationKeepsCallsPrivate() {
@@ -110,8 +121,11 @@ final class XauCallKitTests: XCTestCase {
         XCTAssertFalse(repeated)
         let seen = await eventually { self.observer.calls.contains { $0.uuid == native } }
         XCTAssertTrue(seen, "the system knows the call")
-        try XCTSkipIf(observer.calls.contains { $0.uuid == native && $0.hasEnded },
-                      "This runtime ended the ringing call by itself")
+        // Only the system dropping the call excuses the rest. A call the
+        // adapter ended by itself is a failure below.
+        try XCTSkipIf(origins == [Ended(key: key, origin: .system)],
+                      "This runtime's call service ended the ringing call by itself")
+        XCTAssertEqual(origins, [], "the adapter ended nothing")
         XCTAssertEqual(observer.calls.filter { !$0.hasEnded }.map(\.uuid), [native], "one call, and it is this one")
 
         calls.ended(key)
@@ -131,10 +145,22 @@ final class XauCallKitTests: XCTestCase {
         await calls.hangUp(key)
         _ = await eventually { !ended.isEmpty }
         XCTAssertEqual(ended, [key])
+        XCTAssertEqual(origins, [Ended(key: key, origin: .app)], "asked for by the app")
         calls.ended(key)
         XCTAssertEqual(ended, [key])
         let over = await eventually { self.observer.calls.allSatisfy(\.hasEnded) }
         XCTAssertTrue(over)
+    }
+
+    func testAnEndTheAppDidNotAskForIsTheSystems() async throws {
+        let calls = fresh()
+        let key = CallLedger.Key(chat: UUID(), id: "g")
+        let native = try await ring(calls, key)
+        // As the system screen does it: an end action through another controller.
+        _ = await request(CXEndCallAction(call: native))
+        _ = await eventually { !self.origins.isEmpty }
+        XCTAssertEqual(origins, [Ended(key: key, origin: .system)])
+        XCTAssertNil(calls.ledger.current)
     }
 
     func testAnsweringOnTheSystemScreenAsksTheEngineOnce() async throws {
@@ -158,7 +184,12 @@ final class XauCallKitTests: XCTestCase {
         try await Task.sleep(nanoseconds: 300_000_000)
         XCTAssertEqual(asked, [key], "one answer reaches the engine")
         defer { calls.ended(key) }
-        try XCTSkipIf(ended == [key], "This runtime ends an answered call by itself, before any audio")
+        // Only an end action the app never asked for excuses the rest:
+        // the adapter ending the answered call fails here.
+        try XCTSkipIf(origins == [Ended(key: key, origin: .system)],
+                      "This runtime's call service ends an answered call by itself, before any audio")
+        XCTAssertEqual(origins, [], "the adapter ended nothing")
+        XCTAssertEqual(ended, [])
         XCTAssertEqual(calls.ledger.current, key, "answered and still the app's call")
     }
 
