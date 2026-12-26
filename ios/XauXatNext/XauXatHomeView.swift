@@ -246,7 +246,9 @@ private struct XauThreadList: View {
                 searchBar.transition(.move(edge: .top).combined(with: .opacity))
             }
             if !searching, selection == nil, !directory.restoring, page == .contacts || page == .chats {
-                XauAddressShortcut(inbox: directory.groups.address, onlyRequests: page == .chats)
+                // Only requests that already arrived at an existing address:
+                // somebody is waiting for an answer. Nothing offers a new one.
+                XauAddressShortcut(inbox: directory.groups.address, onlyRequests: true)
                     .padding(.horizontal, 22)
             }
             if visible.isEmpty && term.isEmpty {

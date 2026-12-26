@@ -23,6 +23,29 @@ struct XauAddressShortcut: View {
     }
 }
 
+/// The original has no personal address, so nothing offers to create one.
+/// An address made by an earlier build still answers on the server: its
+/// owner keeps a way to see it, answer its requests and remove it.
+struct XauExistingAddressRow: View {
+    @ObservedObject var inbox: XauAddressInbox
+    @EnvironmentObject private var profile: XauProfile
+    @Environment(\.colorScheme) private var scheme
+
+    static func shows(_ status: AddressInbox?, owned: Bool) -> Bool {
+        guard owned, let status else { return false }
+        return status.phase != .absent || !status.requests.isEmpty
+    }
+
+    var body: some View {
+        if Self.shows(inbox.status, owned: inbox.owner == profile.slotID) {
+            NavigationLink { XauMyAddress(inbox: inbox) } label: {
+                XauXatSettingsRow(palette: XauXatPalette(scheme), symbol: "at", title: "O meu endereço")
+            }
+            .accessibilityIdentifier("settings.address")
+        }
+    }
+}
+
 private struct XauAddressConsent: View {
     @ObservedObject var inbox: XauAddressInbox
     @ObservedObject var chat: PairedConversation
