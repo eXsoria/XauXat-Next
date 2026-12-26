@@ -53,11 +53,11 @@ Estados: `aberto` (sem PR), `em revisão` (PR aberto), `integrado` (PR integrado
 | Margens do texto | Horizontal 14, topo 6, base 2 (enviado) ou 6 (recebido) | 12 horizontal, 7 vertical | Igualar | #426 | em revisão · só Next: [render do layout](evidencia/2026-12-25/08-baloes-margens-metadados-next.png); falta par com o original |
 | Linha de metadados | `.caption`, cor secundária; linha própria no enviado, sobreposta no recebido | `.caption2`, numa pilha à direita | Igualar tipo e posição | #426 | em revisão · só Next: [render do layout](evidencia/2026-12-25/08-baloes-margens-metadados-next.png); falta par com o original |
 | Ordem dos metadados | Estado, lápis, visto, hora | Lápis, hora, estado | Reordenar | #426 | em revisão · só Next: [render do layout](evidencia/2026-12-25/08-baloes-margens-metadados-next.png); sem visto, por decisão (ver «Ícones de estado») |
-| Hora | Formato curto, dígitos proporcionais | Dígitos monoespaçados | Retirar `monospacedDigit` | | aberto |
+| Hora | Formato curto, dígitos proporcionais | Dígitos monoespaçados nos balões temporários e apagados | Retirar `monospacedDigit` | #435 | em revisão · sem prova visual |
 | Textos de estado | «Envio pendente», «A enviar para os relays», «Enviado», «A tentar enviar de novo», «A entrega falhou» | «Pendente no iPhone», «A enviar», «Aceite pelo servidor»… | Usar os textos do original | #427 | em revisão · só Next: [render dos estados](evidencia/2026-12-25/09-baloes-estados-next.png); «Envio por confirmar» não tem equivalente e fica |
-| Espaço entre mensagens | 2 entre consecutivas, 10 após mudança de sentido ou mais de 60 s | 8 uniforme | Implementar a regra | | aberto |
-| Cauda | Só no último balão do grupo | Em todos | Cauda por linha | | aberto |
-| Largura do balão | (largura − 32) × 0,84 | Margem fixa de 46 | Usar a regra de 0,84 | | aberto |
+| Espaço entre mensagens | 2 entre consecutivas, 10 após mudança de sentido ou mais de 60 s | 8 uniforme | Implementar a regra | #435 | em revisão · só Next: [render do agrupamento](evidencia/2026-12-26/10-agrupamento-next.png); falta conversa real lado a lado |
+| Cauda | Só no último balão do grupo; nunca em fotografia ou vídeo sem legenda | Em todos | Cauda por linha | #435 | em revisão · só Next: [render do agrupamento](evidencia/2026-12-26/10-agrupamento-next.png); falta conversa real lado a lado; a exceção de fotografia e vídeo fica para a auditoria dos balões de média |
+| Largura do balão | (largura − 32) × 0,84 | Margem fixa de 46 | Usar a regra de 0,84 | #435 | em revisão · só Next: [render do agrupamento](evidencia/2026-12-26/10-agrupamento-next.png); falta conversa real lado a lado; grupos por fazer |
 | Botão de ir para o fim | `chevron.down`, círculo de 44, contador substitui o ícone, deslize animado | `arrow.down` em material, salto | Igualar | | aberto |
 | Reencaminhada | Ícone 14×14 e legenda em itálico numa faixa | `Label` simples | Igualar | | aberto |
 | Citação | Faixa a toda a largura na cor de contexto | Retângulo interior de raio 8 | Igualar | | aberto |
