@@ -22,9 +22,9 @@ Estados: `aberto` (sem PR), `em revisão` (PR aberto), `integrado` (PR integrado
 | Aspeto → ícone | Opções Escuro, Claro, Sistema; «Escuro» selecionado; texto «Escolhe um ícone escuro ou claro para o XauXat ou acompanha o aspeto do sistema.» | Terceira opção chama-se «Automático» e vem selecionada; texto diferente | Igualar nomes, seleção inicial e texto | | aberto · [aspeto](evidencia/2026-12-25/07-aspeto-lado-a-lado.png) |
 | Onboarding, passo do nome | Subtítulo «Este nome não te identifica. Podes mudá-lo quando quiseres.»; sem botão «Concluído» sobre o teclado | Só «Este nome não te identifica.»; botão «Concluído»; «Continuar» mais abaixo | Igualar texto e disposição | | aberto · lido na árvore de acessibilidade |
 | Onboarding, passo das notificações | «Imediatas», «Periódicas», «Desativado», com as descrições do original e texto explicativo longo | «Instantâneas», «Periódicas», «Desligadas», descrições e texto diferentes | Usar os textos do original | | aberto · lido na árvore de acessibilidade |
-| Privacidade | — | «Conversas arquivadas», «Partilha de outras apps» | Confirmar com o original e alinhar | | decisão |
+| Privacidade | — | «Partilha de outras apps» | Confirmar com o original e alinhar | | decisão |
 | Menu «…» da conversa | Pesquisar, eliminação automática, silenciar, filtros | «Selecionar mensagens», «Voltar a ligar ao Tor», «Código desta versão» | Alinhar itens e ordem | | aberto |
-| Estados «Entregue» e «Lida» | Sem texto de entregue ou lida | Mostra «Entregue», «Lida», «Recebida» | Usar os textos do original | #427 | em revisão no balão · só Next: [render dos estados](evidencia/2026-12-25/09-baloes-estados-next.png); lista de conversas e «Informação da mensagem» por fazer |
+| Estados «Entregue» e «Lida» | Sem texto de entregue ou lida | Mostra «Entregue» e «Lida» | Usar os textos do original | #427 | em revisão no balão · só Next: [render dos estados](evidencia/2026-12-25/09-baloes-estados-next.png); lista de conversas e «Informação da mensagem» por fazer |
 | Limite de 2 h por chamada | Sem limite | Termina aos 2 h | Retirar | | aberto |
 | Pré-visualização de notificações | Modos de pré-visualização | Sempre genérica | Depende da extensão de notificações real | | aberto |
 
@@ -32,13 +32,13 @@ Estados: `aberto` (sem PR), `em revisão` (PR aberto), `integrado` (PR integrado
 
 | Ecrã ou funcionalidade | Original | Next | Alteração necessária | PR | Evidência |
 |---|---|---|---|---|---|
-| Privacidade → conversas ocultas e PIN de grupos ocultos | Duas linhas | Ausentes | Acrescentar | | aberto |
+| Privacidade → conversas arquivadas e PIN dos grupos arquivados | «Conversas arquivadas» e «PIN dos grupos arquivados» (`Hidden conversations`, `Hidden groups PIN` em `pt.lproj`) | As mesmas duas linhas, com os mesmos textos | Nada a fazer | | igual · leitura de código; corrige uma versão anterior desta matriz que as dava como ausentes |
 | Identidades sem Plus | A linha abre o ecrã Plus | Mostra «Existentes» | Alinhar | | aberto |
 | Subtítulo do perfil nas definições | Descrição curta do utilizador | Ausente | Acrescentar | | aberto |
 | Separadores de data | «EEE, d MMM», mais cápsula flutuante ao deslizar | Ausentes | Implementar | | aberto |
 | Histórico | Deslizamento contínuo | Botão «Mensagens anteriores» | Carregar ao deslizar | | aberto |
 | Pulso de entrega e pontos de envio | Contorno animado e três pontos | Ausentes | Implementar | | aberto |
-| Ícones de estado | Sem vistos: uma mensagem enviada só diz «Enviado» (indicação de produto, 25/12). Cruz vermelha e aviso laranja nas falhas | Ausentes | Não desenhar vistos; cruz e aviso com SF Symbols | #427 | em revisão · só Next: [render dos estados](evidencia/2026-12-25/09-baloes-estados-next.png); o código de `67d15d13a` parece desenhar `checkmark.wide`, por confirmar visualmente |
+| Ícones de estado | O código de `67d15d13a` desenha `checkmark.wide` depois de «Enviado» (`CIMetaView.swift`, `statusIcon`), cruz vermelha e aviso laranja nas falhas | Ausentes | **Decisão de produto (Ganchas, 25/12/2026): sem vistos**, só «Enviado». Diverge do código de referência; cruz e aviso com SF Symbols | #427 | decisão · só Next: [render dos estados](evidencia/2026-12-25/09-baloes-estados-next.png); por confirmar no aparelho se o original mostra o visto |
 | CallKit, PushKit, chamadas em segundo plano | Completo | Ausente; chamada só em primeiro plano | Ver #35 | | aberto |
 | Seletor de rota de áudio | Auricular, altifalante, Bluetooth | Só altifalante | Ver #36 | | aberto |
 | Chamadas perdidas no histórico | Item de chamada | Ausente | Ver #35 | | aberto |
@@ -52,7 +52,7 @@ Estados: `aberto` (sem PR), `em revisão` (PR aberto), `integrado` (PR integrado
 | Transição pendente → enviado | `easeInOut` 0,25 s | Ausente | Animar | #421 | em revisão |
 | Margens do texto | Horizontal 14, topo 6, base 2 (enviado) ou 6 (recebido) | 12 horizontal, 7 vertical | Igualar | #426 | em revisão · só Next: [render do layout](evidencia/2026-12-25/08-baloes-margens-metadados-next.png); falta par com o original |
 | Linha de metadados | `.caption`, cor secundária; linha própria no enviado, sobreposta no recebido | `.caption2`, numa pilha à direita | Igualar tipo e posição | #426 | em revisão · só Next: [render do layout](evidencia/2026-12-25/08-baloes-margens-metadados-next.png); falta par com o original |
-| Ordem dos metadados | Estado, lápis, visto, hora | Lápis, hora, estado | Reordenar | #426 | em revisão · só Next: [render do layout](evidencia/2026-12-25/08-baloes-margens-metadados-next.png); o visto fica por fazer |
+| Ordem dos metadados | Estado, lápis, visto, hora | Lápis, hora, estado | Reordenar | #426 | em revisão · só Next: [render do layout](evidencia/2026-12-25/08-baloes-margens-metadados-next.png); sem visto, por decisão (ver «Ícones de estado») |
 | Hora | Formato curto, dígitos proporcionais | Dígitos monoespaçados | Retirar `monospacedDigit` | | aberto |
 | Textos de estado | «Envio pendente», «A enviar para os relays», «Enviado», «A tentar enviar de novo», «A entrega falhou» | «Pendente no iPhone», «A enviar», «Aceite pelo servidor»… | Usar os textos do original | #427 | em revisão · só Next: [render dos estados](evidencia/2026-12-25/09-baloes-estados-next.png); «Envio por confirmar» não tem equivalente e fica |
 | Espaço entre mensagens | 2 entre consecutivas, 10 após mudança de sentido ou mais de 60 s | 8 uniforme | Implementar a regra | | aberto |
@@ -80,3 +80,4 @@ Balões de fotografia, vídeo, documento e voz; barra de título e avatar da con
 | [ISSUES.md](ISSUES.md) #13 e #56 | Critérios referem o endereço pessoal | Rever critérios |
 | [inventario.csv](inventario.csv) 242–243, 254, 285–286 | «Recriar usando a referência» para ecrãs que o original não mostra | Marcar como fora do produto |
 | `ios/README.md` e cabeçalhos de ficheiros | Referência fixada na build 368 (`141caa446`) | Passar para o `xauxat/main` mais recente |
+| `README.md` da raiz | Referência iOS fixada na 370 (`b69f3e3b`), diferente da desta matriz | Decidir qual prevalece e alinhar; a ligação para esta matriz já foi acrescentada |
