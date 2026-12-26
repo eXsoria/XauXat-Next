@@ -37,12 +37,15 @@ enum XauChatShape {
         let tailHeight: CGFloat
         let control: CGFloat
 
-        init(size: CGSize, roundness: Double, tail: Bool) {
+        /// - Parameters:
+        ///   - tail: the user's setting, which also picks the radius.
+        ///   - shown: whether this bubble, the last of its group, draws it.
+        init(size: CGSize, roundness: Double, tail: Bool, shown: Bool = true) {
             let ratio = CGFloat(XauChatShape.roundness(roundness))
             let radius: CGFloat = tail ? 21.6 : 18
             radiusX = min(radius, size.width / 2) * ratio
             radiusY = min(radius, size.height / 2) * ratio
-            tailWidth = tail ? 9 : 0
+            tailWidth = tail && shown ? 9 : 0
             tailHeight = min(size.height / 2, tailWidth * (1.254 + ratio * (1.732 - 1.254)))
             let distance = tailHeight > 0 ? max(0, tailHeight - tailWidth * tailWidth / tailHeight) : 0
             control = distance * ratio.squareRoot()

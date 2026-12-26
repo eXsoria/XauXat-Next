@@ -883,10 +883,11 @@ private struct ConversationTimeline: View {
 
     var body: some View {
         let visible = bookmark?.visible(entries: entries, window: window) ?? window.rows(in: entries)
+        let closing = XauMessageGrouping.closing(Array(visible))
         return GeometryReader { area in
             ScrollViewReader { reader in
                 ScrollView {
-                    LazyVStack(spacing: 8) {
+                    LazyVStack(spacing: 0) {
                         if let first = visible.first, visible.startIndex > 0 {
                             Button("Mensagens anteriores") {
                                 restoreTop = first.id
@@ -894,6 +895,7 @@ private struct ConversationTimeline: View {
                             }
                             .font(.callout).padding(10).background(.thinMaterial, in: Capsule())
                             .accessibilityIdentifier("message.earlier")
+                            .padding(.bottom, 8)
                         }
                         if entries.isEmpty {
                             Text(query.isEmpty ? "Sem mensagens" : "Sem resultados")
@@ -901,7 +903,13 @@ private struct ConversationTimeline: View {
                                 .padding(.horizontal, 12).padding(.vertical, 6)
                                 .background(.thinMaterial, in: Capsule())
                         }
-                        ForEach(visible) { entry in timelineRow(entry, height: area.size.height) }
+                        ForEach(visible) { entry in
+                            let closes = closing.contains(entry.id)
+                            timelineRow(entry, height: area.size.height)
+                                .environment(\.xauBubbleTail, closes)
+                                .padding(.bottom, XauMessageGrouping.gap(closes: closes))
+                        }
+                        .environment(\.xauBubbleWidth, XauMessageGrouping.width(in: area.size.width))
                         // Following the timeline includes trailing notices.
                         // The read marker follows the last text row instead.
                         Color.clear.frame(height: 1).id("end")
@@ -1267,14 +1275,47 @@ struct ChatBubbleStyle: ViewModifier {
             }
         }
         .modifier(XauReplyGesture(outgoing: outgoing, reply: replyAction))
-        .padding(outgoing ? .leading : .trailing, 46)
-        .frame(maxWidth: .infinity, alignment: outgoing ? .trailing : .leading)
+        .modifier(XauBubbleRow(outgoing: outgoing))
     }
 }
 
 /// Keep the same shape and colours for a disappearing text without
 /// attaching a contextual preview of its contents.
+private struct XauBubbleTailKey: EnvironmentKey { static let defaultValue = true }
+private struct XauBubbleWidthKey: EnvironmentKey { static let defaultValue: CGFloat? = nil }
+
+extension EnvironmentValues {
+    /// Whether this row is the last of its group and draws the tail.
+    var xauBubbleTail: Bool {
+        get { self[XauBubbleTailKey.self] }
+        set { self[XauBubbleTailKey.self] = newValue }
+    }
+    /// The widest a bubble gets in this conversation, when it is known.
+    var xauBubbleWidth: CGFloat? {
+        get { self[XauBubbleWidthKey.self] }
+        set { self[XauBubbleWidthKey.self] = newValue }
+    }
+}
+
+/// A bubble on its side of the row, no wider than the conversation allows.
+struct XauBubbleRow: ViewModifier {
+    @Environment(\.xauBubbleWidth) private var width
+    let outgoing: Bool
+
+    @ViewBuilder func body(content: Content) -> some View {
+        let alignment: Alignment = outgoing ? .trailing : .leading
+        if let width {
+            content.frame(maxWidth: width, alignment: alignment)
+                .frame(maxWidth: .infinity, alignment: alignment)
+        } else {
+            content.padding(outgoing ? .leading : .trailing, 46)
+                .frame(maxWidth: .infinity, alignment: alignment)
+        }
+    }
+}
+
 struct ChatBubbleFace: ViewModifier {
+    @Environment(\.xauBubbleTail) private var last
     @Environment(\.colorScheme) private var scheme
     @Environment(\.xauChatStyle) private var style
     @AppStorage(XauChatShape.roundnessKey) private var roundness = XauChatShape.defaultRoundness
@@ -1293,6 +1334,6 @@ struct ChatBubbleFace: ViewModifier {
             .padding(.horizontal, 14)
             .padding(.top, 6)
             .padding(.bottom, bottom)
-            .background(fill, in: XauChatBubbleShape(outgoing: outgoing, roundness: roundness, tail: tail))
+            .background(fill, in: XauChatBubbleShape(outgoing: outgoing, roundness: roundness, tail: tail, shown: last))
     }
 }
