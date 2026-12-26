@@ -102,4 +102,34 @@ final class CallLedgerTests: XCTestCase {
         XCTAssertNil(ledger.connected(key("b")), "reported once")
         XCTAssertEqual(ledger.ended(key("b")), .ended(second, .remote))
     }
+
+    func testOnlyAnUnansweredIncomingCallRings() {
+        var ledger = CallLedger()
+        XCTAssertFalse(ledger.ringing)
+        let key = CallLedger.Key(chat: UUID(), id: "r")
+        let native = UUID()
+        _ = ledger.incoming(key, name: nil, native: native)
+        XCTAssertTrue(ledger.ringing)
+        XCTAssertEqual(ledger.answer(native), key)
+        XCTAssertFalse(ledger.ringing, "answered")
+        _ = ledger.ended(key)
+        XCTAssertFalse(ledger.ringing, "over")
+
+        var caller = CallLedger()
+        _ = caller.outgoing(CallLedger.Key(chat: UUID(), id: "o"), name: nil)
+        XCTAssertFalse(caller.ringing, "an outgoing call never rings here")
+    }
+
+    func testTheSystemIsAskedToAnswerOnlyWhileTheCallRings() {
+        var ledger = CallLedger()
+        let key = CallLedger.Key(chat: UUID(), id: "s")
+        let native = UUID()
+        _ = ledger.incoming(key, name: nil, native: native)
+        XCTAssertNil(ledger.answerable(CallLedger.Key(chat: key.chat, id: "other")))
+        XCTAssertEqual(ledger.answerable(key), native)
+        // Answered on the system screen first: the app's own answer must
+        // not send the system a second one.
+        _ = ledger.answer(native)
+        XCTAssertNil(ledger.answerable(key))
+    }
 }

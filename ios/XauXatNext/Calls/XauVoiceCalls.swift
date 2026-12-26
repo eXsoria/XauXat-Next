@@ -136,7 +136,9 @@ final class XauVoiceCall: ObservableObject, Identifiable {
     var view: PairedSnapshot? { chat.callView(for: owner, in: bookmark) }
 
     func checkAccess() {
-        guard let view else { center?.close(self); return }
+        // Losing the conversation is a failure of this iPhone, not the
+        // other side hanging up.
+        guard let view else { center?.close(self, failed: true); return }
         if let remoteID, !stopped {
             guard let call = view.call, call.id == remoteID, call.outgoing == outgoing, call.valid() else {
                 center?.close(self)
