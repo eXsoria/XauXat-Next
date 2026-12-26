@@ -54,7 +54,7 @@ struct CallLedger {
 
     mutating func outgoing(_ key: Key, name: String?, native: UUID = UUID()) -> Command? {
         guard live == nil, !closed.contains(key) else { return nil }
-        live = Live(key: key, native: native, outgoing: true, answered: true)
+        live = Live(key: key, native: native, outgoing: true, answered: false)
         return .outgoing(native, name: Self.name(name))
     }
 
@@ -80,8 +80,9 @@ struct CallLedger {
 
     /// Media is flowing. Reported once.
     mutating func connected(_ key: Key) -> Command? {
-        guard var call = live, call.key == key, call.answered, !call.connected else { return nil }
+        guard var call = live, call.key == key, call.answered || call.outgoing, !call.connected else { return nil }
         call.connected = true
+        call.answered = true
         live = call
         return .connected(call.native)
     }

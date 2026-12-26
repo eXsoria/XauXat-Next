@@ -1,4 +1,3 @@
-import AVFAudio
 import CallKit
 import Foundation
 
@@ -12,8 +11,6 @@ final class XauCallKit: NSObject {
         var answer: (CallLedger.Key) -> Bool = { _ in false }
         var end: (CallLedger.Key) -> Void = { _ in }
         var mute: (CallLedger.Key, Bool) -> Bool = { _, _ in false }
-        /// The system gave or took the audio session.
-        var audio: (Bool) -> Void = { _ in }
     }
 
     static var configuration: CXProviderConfiguration {
@@ -31,18 +28,20 @@ final class XauCallKit: NSObject {
     private let provider: CXProvider
     private let controller = CXCallController()
 
-    private let patience: TimeInterval
+    /// How long to wait for the system to accept a call. Without the VoIP
+    /// background mode it never answers at all.
+    static let patience: TimeInterval = 5
 
-    /// - Parameter patience: how long to wait for the system to accept a
-    ///   call. Without the VoIP background mode it never answers at all.
-    init(patience: TimeInterval = 5) {
-        self.patience = patience
+    /// The app's only provider. iOS keeps one call source per app: a second
+    /// provider in the process, or one being invalidated, makes the system
+    /// end the calls the app is showing. So this is never invalidated.
+    static let shared = XauCallKit()
+
+    private override init() {
         provider = CXProvider(configuration: Self.configuration)
         super.init()
         provider.setDelegate(self, queue: .main)
     }
-
-    deinit { provider.invalidate() }
 
     /// Rings on the system screen. `false` when it is a repeat, the line is
     /// busy, or the system refused; the caller then leaves the call alone.
@@ -61,7 +60,6 @@ final class XauCallKit: NSObject {
     func outgoing(_ key: CallLedger.Key, name: String?) async -> Bool {
         guard case .outgoing(let native, let shown) = ledger.outgoing(key, name: name) else { return false }
         let action = CXStartCallAction(call: native, handle: CXHandle(type: .generic, value: native.uuidString))
-        action.contactIdentifier = shown
         let transaction = CXTransaction(action: action)
         if await settled(native, { [controller] in controller.request(transaction, completion: $0) }) {
             provider.reportCall(with: native, updated: Self.update(native, name: shown))
@@ -117,7 +115,7 @@ final class XauCallKit: NSObject {
                     provider.reportCall(with: late, endedAt: nil, reason: .failed)
                 }
             }
-            DispatchQueue.main.asyncAfter(deadline: .now() + patience) { _ = verdict.give(false) }
+            DispatchQueue.main.asyncAfter(deadline: .now() + Self.patience) { _ = verdict.give(false) }
         }
     }
 
@@ -158,7 +156,6 @@ final class XauCallKit: NSObject {
 extension XauCallKit: CXProviderDelegate {
     nonisolated func providerDidReset(_ provider: CXProvider) {
         MainActor.assumeIsolated {
-            handlers.audio(false)
             if let key = ledger.reset() { handlers.end(key) }
         }
     }
@@ -174,8 +171,10 @@ extension XauCallKit: CXProviderDelegate {
         MainActor.assumeIsolated {
             guard let key = ledger.answer(action.callUUID) else { action.fail(); return }
             if handlers.answer(key) { action.fulfill() } else {
+                // The engine could not answer: nothing may stay "answered".
                 _ = ledger.hangUp(action.callUUID)
                 action.fail()
+                provider.reportCall(with: action.callUUID, endedAt: nil, reason: .failed)
             }
         }
     }
@@ -194,13 +193,5 @@ extension XauCallKit: CXProviderDelegate {
                   handlers.mute(key, action.isMuted) else { action.fail(); return }
             action.fulfill()
         }
-    }
-
-    nonisolated func provider(_ provider: CXProvider, didActivate audioSession: AVAudioSession) {
-        MainActor.assumeIsolated { handlers.audio(true) }
-    }
-
-    nonisolated func provider(_ provider: CXProvider, didDeactivate audioSession: AVAudioSession) {
-        MainActor.assumeIsolated { handlers.audio(false) }
     }
 }
