@@ -16,10 +16,12 @@ enum XauCallPresence {
         !(call && event == UIApplication.willResignActiveNotification)
     }
 
-    /// Audio that already flows outlives the lock. A call still ringing or
-    /// negotiating needs the conversation and ends with it.
-    static func keepsAudio(connected: Bool, stopped: Bool) -> Bool {
-        connected && !stopped
+    /// Audio that already flows outlives the lock, as long as the system
+    /// call screen shows the call: without it nothing on a locked iPhone
+    /// says the microphone is live or lets the user hang up. A call still
+    /// ringing or negotiating needs the conversation and ends with it.
+    static func keepsAudio(connected: Bool, stopped: Bool, system: Bool) -> Bool {
+        connected && !stopped && system
     }
 
     /// The engine ends an answered call when its conversation opens again.

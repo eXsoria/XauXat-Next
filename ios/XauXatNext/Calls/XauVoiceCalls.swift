@@ -170,7 +170,8 @@ final class XauVoiceCall: ObservableObject, Identifiable {
     var audioOnly: Bool { outlivesLock && view == nil }
 
     fileprivate var outlivesLock: Bool {
-        XauCallPresence.keepsAudio(connected: connectedAt != nil, stopped: stopped)
+        XauCallPresence.keepsAudio(connected: connectedAt != nil, stopped: stopped,
+                                   system: key != nil && center?.system.ledger.current == key)
     }
 
     func checkAccess() {
@@ -272,8 +273,9 @@ final class XauVoiceCall: ObservableObject, Identifiable {
         while !Task.isCancelled, !stopped {
             if view != nil {
                 do { try await advance(audio) }
-                // The conversation closed in the middle of a step.
-                catch PairedFailure.closed where audioOnly {}
+                // The conversation closed in the middle of a step. Whatever
+                // the step was doing, its failure is the lock, not the call.
+                catch where audioOnly {}
             } else if audioOnly {
                 // No signal can arrive: the audio itself says when the
                 // other side left.

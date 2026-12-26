@@ -33,9 +33,15 @@ final class XauCallPresenceTests: XCTestCase {
     }
 
     func testOnlyFlowingAudioOutlivesTheLock() {
-        XCTAssertTrue(XauCallPresence.keepsAudio(connected: true, stopped: false))
-        XCTAssertFalse(XauCallPresence.keepsAudio(connected: false, stopped: false))
-        XCTAssertFalse(XauCallPresence.keepsAudio(connected: true, stopped: true))
+        XCTAssertTrue(XauCallPresence.keepsAudio(connected: true, stopped: false, system: true))
+        XCTAssertFalse(XauCallPresence.keepsAudio(connected: false, stopped: false, system: true))
+        XCTAssertFalse(XauCallPresence.keepsAudio(connected: true, stopped: true, system: true))
+    }
+
+    func testACallTheSystemScreenDoesNotShowEndsWithTheLock() {
+        // Refused by the system, or never reported: a locked iPhone would
+        // have a live microphone and no way to see it or hang up.
+        XCTAssertFalse(XauCallPresence.keepsAudio(connected: true, stopped: false, system: false))
     }
 
     func testOnlyThePositionOfTheCallWaitsForItsEnd() {
