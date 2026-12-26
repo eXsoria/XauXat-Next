@@ -106,8 +106,12 @@ final class XauCallKitTests: XCTestCase {
         try XCTSkipUnless(taken, "This runtime had already dropped the ringing call")
         _ = await eventually { !asked.isEmpty }
         XCTAssertEqual(asked, [key])
-        // The simulator's call service may end the call by itself right
-        // after, so whether it is still live is not asserted here.
+        // Answering again inside the app asks the system nothing more. The
+        // simulator's call service may end the call by itself right after,
+        // so whether it is still live is not asserted here.
+        await calls.answer(key)
+        try await Task.sleep(nanoseconds: 300_000_000)
+        XCTAssertEqual(asked, [key], "one answer reaches the engine")
         calls.ended(key)
     }
 

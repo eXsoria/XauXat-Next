@@ -289,10 +289,12 @@ class PushPackaging(unittest.TestCase):
             env = {push.SERVER: uri, push.ENVIRONMENT: "development"}
             encoded = base64.b64encode(uri.encode()).decode()
             info = {push.PROVIDER: "development", push.ADDRESS: encoded,
-                    "UIBackgroundModes": ["remote-notification"]}
+                    "UIBackgroundModes": ["remote-notification", "voip"]}
             rights = {"aps-environment": "development"}
             signed = ["xcodebuild", "CODE_SIGNING_ALLOWED=YES", "archive"]
             generated = []
+            base_modes = plistlib.loads(push.APP_TEMPLATE.read_bytes())
+            self.assertEqual(base_modes["UIBackgroundModes"], ["voip"])
 
             def build(args, *, check, env):
                 self.assertTrue(check)
@@ -317,11 +319,29 @@ class PushPackaging(unittest.TestCase):
                 push.archive(path, signed, env)
                 self.assertEqual(len(generated), 2)
                 self.assertFalse(any(file.exists() for file in generated))
-                rights["aps-environment"] = "production"
+                push.verify(app, info, True, {}, app=True)
+                # The app must declare exactly its modes; an extension none.
                 with self.assertRaises(ValueError):
                     push.verify(app, info, True, {})
+                for wrong in (["remote-notification"], ["voip"], ["audio", "remote-notification", "voip"],
+                              ["remote-notification", "voip", "fetch"]):
+                    (app / "Info.plist").write_bytes(plistlib.dumps({**base_modes, **info, "UIBackgroundModes": wrong}))
+                    with self.assertRaises(ValueError):
+                        push.verify(app, info, True, {}, app=True)
+                (app / "Info.plist").write_bytes(plistlib.dumps({**base_modes, **info}))
+                rights["aps-environment"] = "production"
                 with self.assertRaises(ValueError):
-                    push.verify(app, {}, False, {})
+                    push.verify(app, info, True, {}, app=True)
+                with self.assertRaises(ValueError):
+                    push.verify(app, {}, False, {}, app=True)
+                # Without a notification server the modes alone decide.
+                (app / "Info.plist").write_bytes(plistlib.dumps(base_modes))
+                push.verify(app, {}, False, {}, app=True)
+                (app / "Info.plist").write_bytes(plistlib.dumps(
+                    {**base_modes, "UIBackgroundModes": ["remote-notification", "voip"]}))
+                with self.assertRaises(ValueError):
+                    push.verify(app, {}, False, {}, app=True)
+                (app / "Info.plist").write_bytes(plistlib.dumps({**base_modes, **info}))
                 push.archive(path, ["xcodebuild", "CODE_SIGNING_ALLOWED=NO", "archive"], env)
                 rights.clear()
                 push.archive(path, signed, {push.PLIST: "stale", push.RIGHTS: "stale"})

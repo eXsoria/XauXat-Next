@@ -99,6 +99,14 @@ final class XauCallKit: NSObject {
         }
     }
 
+    /// The user answered inside the app. The system screen follows. Nothing
+    /// is asked for a call the system screen already answered.
+    func answer(_ key: CallLedger.Key) async {
+        guard ledger.current == key, ledger.ringing, let native = ledger.native else { return }
+        let transaction = CXTransaction(action: CXAnswerCallAction(call: native))
+        _ = await settled(nil, { [controller] in controller.request(transaction, completion: $0) })
+    }
+
     func lock() {
         guard let native = ledger.lock() else { return }
         provider.reportCall(with: native, endedAt: nil, reason: .failed)

@@ -38,6 +38,9 @@ struct CallLedger {
     var current: Key? { live?.key }
     var native: UUID? { live?.native }
 
+    /// An incoming call nobody answered yet.
+    var ringing: Bool { live.map { !$0.outgoing && !$0.answered } ?? false }
+
     /// The name handed to the system. `nil` means protected.
     static func name(_ visible: String?) -> String {
         guard let visible, !visible.isEmpty else { return protectedName }
