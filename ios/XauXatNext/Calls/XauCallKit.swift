@@ -107,6 +107,12 @@ final class XauCallKit: NSObject {
         _ = await settled(nil, { [controller] in controller.request(transaction, completion: $0) })
     }
 
+    /// The system dropped every call of the app. The engine is told; the
+    /// system is told nothing, it no longer has the call.
+    func reset() {
+        if let key = ledger.reset() { handlers.end(key) }
+    }
+
     func lock() {
         guard let native = ledger.lock() else { return }
         provider.reportCall(with: native, endedAt: nil, reason: .failed)
@@ -115,15 +121,21 @@ final class XauCallKit: NSObject {
     /// Waits for the system's verdict, but not for ever. A call the system
     /// accepts after we gave up is ended at once, so nothing rings unowned.
     private func settled(_ late: UUID?, _ work: (@escaping @Sendable (Error?) -> Void) -> Void) async -> Bool {
+        await Self.settled(late, patience: Self.patience, drop: { [provider] in
+            provider.reportCall(with: $0, endedAt: nil, reason: .failed)
+        }, work)
+    }
+
+    /// - Parameter drop: ends a call accepted after `patience` ran out.
+    static func settled(_ late: UUID?, patience: TimeInterval, drop: @escaping @Sendable (UUID) -> Void,
+                        _ work: (@escaping @Sendable (Error?) -> Void) -> Void) async -> Bool {
         let verdict = Verdict()
         return await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
             verdict.wait(continuation)
-            work { [provider] error in
-                if !verdict.give(error == nil), error == nil, let late {
-                    provider.reportCall(with: late, endedAt: nil, reason: .failed)
-                }
+            work { error in
+                if !verdict.give(error == nil), error == nil, let late { drop(late) }
             }
-            DispatchQueue.main.asyncAfter(deadline: .now() + Self.patience) { _ = verdict.give(false) }
+            DispatchQueue.main.asyncAfter(deadline: .now() + patience) { _ = verdict.give(false) }
         }
     }
 
@@ -164,7 +176,7 @@ final class XauCallKit: NSObject {
 extension XauCallKit: CXProviderDelegate {
     nonisolated func providerDidReset(_ provider: CXProvider) {
         MainActor.assumeIsolated {
-            if let key = ledger.reset() { handlers.end(key) }
+            reset()
         }
     }
 
