@@ -38,6 +38,65 @@ extension XauHistory.Message {
     }
 }
 
+/// Metadata line of a bubble in the order of the original's ciMetaText:
+/// delivery status, edited mark, time.
+struct XauMessageMeta: Equatable, Sendable {
+    let status: String?
+    let edited: Bool
+    let time: String?
+
+    init(status: String?, edited: Bool, time: String?) {
+        self.status = status
+        self.edited = edited
+        self.time = time
+    }
+
+    init(_ message: XauHistory.Message) {
+        self.init(status: message.state == .received ? nil : message.status,
+                  edited: message.edited && !message.live,
+                  time: message.createdAt.map { $0.formatted(date: .omitted, time: .shortened) })
+    }
+
+    var isEmpty: Bool { status == nil && !edited && time == nil }
+
+    /// Whether the metadata is laid over the last line of text instead of
+    /// taking a line of its own. Only plain received text qualifies. Text
+    /// that reads right to left keeps the separate line, as the original
+    /// does (`rightToLeft ? textNewLine`): its last line ends on the left,
+    /// where the reserved room would be, while the metadata stays on the
+    /// right and would cover the words.
+    static func overlays(received: Bool, sticker: Bool, empty: Bool, text: String?, card: Bool) -> Bool {
+        guard received, !sticker, !empty, !card, let text else { return false }
+        return !rightToLeft(text)
+    }
+
+    /// The direction of the first strong character, as the bidi algorithm
+    /// picks a paragraph's direction.
+    static func rightToLeft(_ text: String) -> Bool {
+        for scalar in text.unicodeScalars {
+            switch scalar.value {
+            case 0x0590...0x08FF, 0xFB1D...0xFDFF, 0xFE70...0xFEFF, 0x10800...0x10FFF, 0x1E800...0x1EFFF:
+                return true
+            default:
+                if scalar.properties.isAlphabetic { return false }
+            }
+        }
+        return false
+    }
+
+    /// Blank text appended to the last line of a received message so the
+    /// metadata laid over it never covers words, as reserveSpaceForMeta does
+    /// in the original. Figure spaces are as wide as digits and silent for
+    /// VoiceOver; the word joiner keeps them from being trimmed at line end.
+    var reserve: String {
+        var width = 0
+        if let status { width += status.count + 1 }
+        if edited { width += 2 }
+        if let time { width += time.count }
+        return width == 0 ? "" : "   " + String(repeating: "\u{2007}", count: width) + "\u{2060}"
+    }
+}
+
 @MainActor
 final class DirectConversation: NSObject, ObservableObject {
     enum Stage: Equatable {

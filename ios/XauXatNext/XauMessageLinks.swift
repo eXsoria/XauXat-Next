@@ -15,6 +15,8 @@ extension EnvironmentValues {
 struct XauMessageLinks: View {
     let text: String
     var allowsLinks = true
+    /// Invisible trailing text that keeps room for overlaid metadata.
+    var reserve = ""
     @Environment(\.xauOpenChatInvite) private var invite
     @Environment(\.openURL) private var browser
     @Environment(\.scenePhase) private var scene
@@ -35,7 +37,16 @@ struct XauMessageLinks: View {
         var actions: [URL: Action] = [:]
         var hasSecrets = false
 
-        init(_ text: String, shown: Set<Int>, allowsLinks: Bool) {
+        init(_ text: String, shown: Set<Int>, allowsLinks: Bool, reserve: String = "") {
+            self.init(text, shown: shown, allowsLinks: allowsLinks)
+            guard !reserve.isEmpty else { return }
+            var space = AttributedString(reserve)
+            space.font = .caption
+            space.foregroundColor = .clear
+            value += space
+        }
+
+        private init(_ text: String, shown: Set<Int>, allowsLinks: Bool) {
             let parts = MessageFormatting.parse(text)
             guard parts.count <= 512 else {
                 value = AttributedString(MessageFormatting.preview(text))
@@ -91,7 +102,8 @@ struct XauMessageLinks: View {
     }
 
     var body: some View {
-        let content = Rendering(text, shown: scene == .active ? reveal.visible(in: text) : [], allowsLinks: allowsLinks)
+        let content = Rendering(text, shown: scene == .active ? reveal.visible(in: text) : [],
+                                allowsLinks: allowsLinks, reserve: reserve)
         if content.actions.isEmpty {
             Text(content.value)
         } else {
