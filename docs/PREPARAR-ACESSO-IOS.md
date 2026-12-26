@@ -17,7 +17,7 @@ python3 -B ci/prepare_ios_access.py --commit "$SHA" --operators "$OPERATORS" --c
 bash ios/verify-device.sh "$(mktemp -d)"
 ```
 
-A primeira instrução obtém os valores de Release para dispositivo com `xcodebuild -showBuildSettings`. O Xcode pode resolver dependências. O script valida a configuração com [check_ios_access.py](../ci/check_ios_access.py), compara o commit e a árvore Git através da API pública do GitHub e verifica a resposta HTTP do link mostrado na aplicação. As duas consultas usam HTTPS sem credenciais, cookies ou redirecionamentos. Não enviam a lista de operadores. Uma falha ou limite da API interrompe a preparação.
+A primeira instrução obtém os valores de Release para dispositivo com `xcodebuild -showBuildSettings`. O Xcode resolve as dependências só a partir do `Package.resolved` do repositório: todas as chamadas a `xcodebuild` passam `-disableAutomaticPackageResolution -onlyUsePackageVersionsFromResolvedFile` e falham se o ficheiro já não corresponder ao projeto, em vez de o reescreverem. O script valida a configuração com [check_ios_access.py](../ci/check_ios_access.py), compara o commit e a árvore Git através da API pública do GitHub e verifica a resposta HTTP do link mostrado na aplicação. As duas consultas usam HTTPS sem credenciais, cookies ou redirecionamentos. Não enviam a lista de operadores. Uma falha ou limite da API interrompe a preparação.
 
 Se for preciso escolher outro número de compilação, acrescentar `--build 369` à preparação e passar o mesmo `CURRENT_PROJECT_VERSION=369` ao comando de arquivo do Xcode. O exemplo admite um inteiro de 1 a 9999. O script `verify-device.sh` usa por omissão o valor do projeto. Conferir os valores da aplicação e extensão no arquivo efetivo e validar o pacote antes de o distribuir
 

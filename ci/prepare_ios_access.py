@@ -12,7 +12,7 @@ import sys
 import tempfile
 
 sys.dont_write_bytecode = True  # Importing the validator must not dirty the checkout.
-from check_ios_access import check, check_operator_fields, read, require
+from check_ios_access import PACKAGE_FLAGS, check, check_operator_fields, read, require
 
 ROOT = Path(__file__).resolve().parents[1]
 APP = Path("ios/XauXatNext")
@@ -47,14 +47,17 @@ def release_settings(root, override):
     if override is not None:
         require(re.fullmatch("[1-9][0-9]{0,3}", override))
         settings_args.append("CURRENT_PROJECT_VERSION=" + override)
-    result = subprocess.check_output([
-        "xcodebuild", "-project", "XauXatNext.xcodeproj", "-scheme", "XauXatNext",
-        "-configuration", "Release", "-destination", "generic/platform=iOS",
-        "-showBuildSettings", "-json",
-        # Fail on a lock file that no longer matches, instead of rewriting it.
-        "-disableAutomaticPackageResolution", "-onlyUsePackageVersionsFromResolvedFile",
-        *settings_args,
-    ], cwd=root / "ios", stderr=subprocess.PIPE)
+    try:
+        result = subprocess.check_output([
+            "xcodebuild", "-project", "XauXatNext.xcodeproj", "-scheme", "XauXatNext",
+            "-configuration", "Release", "-destination", "generic/platform=iOS",
+            "-showBuildSettings", "-json", *PACKAGE_FLAGS, *settings_args,
+        ], cwd=root / "ios", stderr=subprocess.PIPE)
+    except subprocess.CalledProcessError as error:
+        # Say why: a lock file that no longer matches fails here, and the
+        # caller only names the step. Build settings carry no secrets.
+        sys.stderr.write((error.stderr or b"").decode(errors="replace")[-2000:])
+        raise
     settings, = [item["buildSettings"] for item in json.loads(result)
                  if item["target"] == "XauXatNext"]
     require(settings["CONFIGURATION"] == "Release" and settings["PLATFORM_NAME"] == "iphoneos")

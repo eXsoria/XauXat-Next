@@ -81,6 +81,7 @@ jobs:
           xcrun simctl install "$phone" "$RUNNER_TEMP/DerivedData/Build/Products/Debug-iphonesimulator/XauXatNext.app"
           xcodebuild -project XauXatNext.xcodeproj -scheme XauXatNext -configuration Debug \
             -destination "platform=iOS Simulator,id=$phone" -derivedDataPath "$RUNNER_TEMP/DerivedData" \
+            -disableAutomaticPackageResolution -onlyUsePackageVersionsFromResolvedFile \
             -parallel-testing-enabled NO -resultBundlePath "$RUNNER_TEMP/UI.xcresult" test-without-building
       - name: Recolher capturas do teste
         if: always()
