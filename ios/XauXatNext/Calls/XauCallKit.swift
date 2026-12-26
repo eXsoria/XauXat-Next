@@ -1,4 +1,3 @@
-import AVFAudio
 import CallKit
 import Foundation
 
@@ -12,8 +11,6 @@ final class XauCallKit: NSObject {
         var answer: (CallLedger.Key) -> Bool = { _ in false }
         var end: (CallLedger.Key) -> Void = { _ in }
         var mute: (CallLedger.Key, Bool) -> Bool = { _, _ in false }
-        /// The system gave or took the audio session.
-        var audio: (Bool) -> Void = { _ in }
     }
 
     static var configuration: CXProviderConfiguration {
@@ -31,22 +28,20 @@ final class XauCallKit: NSObject {
     private let provider: CXProvider
     private let controller = CXCallController()
 
-    var patience: TimeInterval
+    /// How long to wait for the system to accept a call. Without the VoIP
+    /// background mode it never answers at all.
+    static let patience: TimeInterval = 5
 
-    /// - Parameter patience: how long to wait for the system to accept a
-    ///   call. Without the VoIP background mode it never answers at all.
-    /// The app's only provider.
+    /// The app's only provider. iOS keeps one call source per app: a second
+    /// provider in the process, or one being invalidated, makes the system
+    /// end the calls the app is showing. So this is never invalidated.
     static let shared = XauCallKit()
 
-    init(patience: TimeInterval = 5) {
-        self.patience = patience
+    private override init() {
         provider = CXProvider(configuration: Self.configuration)
         super.init()
         provider.setDelegate(self, queue: .main)
     }
-
-    // No invalidate on deinit: iOS has one call source per app, and a second
-    // provider in the process makes the system end the calls it is showing.
 
     /// Rings on the system screen. `false` when it is a repeat, the line is
     /// busy, or the system refused; the caller then leaves the call alone.
@@ -65,7 +60,6 @@ final class XauCallKit: NSObject {
     func outgoing(_ key: CallLedger.Key, name: String?) async -> Bool {
         guard case .outgoing(let native, let shown) = ledger.outgoing(key, name: name) else { return false }
         let action = CXStartCallAction(call: native, handle: CXHandle(type: .generic, value: native.uuidString))
-        action.contactIdentifier = shown
         let transaction = CXTransaction(action: action)
         if await settled(native, { [controller] in controller.request(transaction, completion: $0) }) {
             provider.reportCall(with: native, updated: Self.update(native, name: shown))
@@ -92,16 +86,6 @@ final class XauCallKit: NSObject {
         provider.reportCall(with: native, endedAt: nil, reason: reason)
     }
 
-    /// The user answered inside the app. The system screen follows.
-    func answer(_ key: CallLedger.Key) async {
-        guard ledger.current == key, let native = ledger.native else { return }
-        let transaction = CXTransaction(action: CXAnswerCallAction(call: native))
-        _ = await settled(nil, { [controller] in controller.request(transaction, completion: $0) })
-    }
-
-    /// Whether the system is showing this call and keeps its audio alive.
-    func owns(_ key: CallLedger.Key) -> Bool { ledger.current == key }
-
     /// The user hung up inside the app.
     func hangUp(_ key: CallLedger.Key) async {
         guard ledger.current == key, let native = ledger.native else { return }
@@ -113,6 +97,14 @@ final class XauCallKit: NSObject {
             provider.reportCall(with: native, endedAt: nil, reason: .failed)
             return
         }
+    }
+
+    /// The user answered inside the app. The system screen follows. Nothing
+    /// is asked for a call the system screen already answered.
+    func answer(_ key: CallLedger.Key) async {
+        guard ledger.current == key, ledger.ringing, let native = ledger.native else { return }
+        let transaction = CXTransaction(action: CXAnswerCallAction(call: native))
+        _ = await settled(nil, { [controller] in controller.request(transaction, completion: $0) })
     }
 
     func lock() {
@@ -131,7 +123,7 @@ final class XauCallKit: NSObject {
                     provider.reportCall(with: late, endedAt: nil, reason: .failed)
                 }
             }
-            DispatchQueue.main.asyncAfter(deadline: .now() + patience) { _ = verdict.give(false) }
+            DispatchQueue.main.asyncAfter(deadline: .now() + Self.patience) { _ = verdict.give(false) }
         }
     }
 
@@ -172,7 +164,6 @@ final class XauCallKit: NSObject {
 extension XauCallKit: CXProviderDelegate {
     nonisolated func providerDidReset(_ provider: CXProvider) {
         MainActor.assumeIsolated {
-            handlers.audio(false)
             if let key = ledger.reset() { handlers.end(key) }
         }
     }
@@ -188,8 +179,10 @@ extension XauCallKit: CXProviderDelegate {
         MainActor.assumeIsolated {
             guard let key = ledger.answer(action.callUUID) else { action.fail(); return }
             if handlers.answer(key) { action.fulfill() } else {
+                // The engine could not answer: nothing may stay "answered".
                 _ = ledger.hangUp(action.callUUID)
                 action.fail()
+                provider.reportCall(with: action.callUUID, endedAt: nil, reason: .failed)
             }
         }
     }
@@ -208,13 +201,5 @@ extension XauCallKit: CXProviderDelegate {
                   handlers.mute(key, action.isMuted) else { action.fail(); return }
             action.fulfill()
         }
-    }
-
-    nonisolated func provider(_ provider: CXProvider, didActivate audioSession: AVAudioSession) {
-        MainActor.assumeIsolated { handlers.audio(true) }
-    }
-
-    nonisolated func provider(_ provider: CXProvider, didDeactivate audioSession: AVAudioSession) {
-        MainActor.assumeIsolated { handlers.audio(false) }
     }
 }

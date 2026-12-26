@@ -16,8 +16,8 @@ final class XauVoiceCalls: ObservableObject {
     private func takeSystem() {
         system.handlers.answer = { [weak self] key in
             guard let call = self?.current, call.key == key, !call.outgoing else { return false }
-            call.confirm()
-            return true
+            // Only what the engine really took is answered for the system.
+            return call.confirm()
         }
         system.handlers.end = { [weak self] key in
             guard let call = self?.current, call.key == key else { return }
@@ -145,12 +145,16 @@ final class XauVoiceCall: ObservableObject, Identifiable {
         }
     }
 
-    func confirm() {
-        guard task == nil, !stopped, view != nil,
-              stage == .confirming || stage == .incoming || stage == .missingRelays else { return }
+    /// - Returns: whether the call is being set up, now or already.
+    @discardableResult
+    func confirm() -> Bool {
+        guard !stopped, view != nil else { return false }
+        // Answered inside the app first: the system's own answer follows.
+        if task != nil { return true }
+        guard stage == .confirming || stage == .incoming || stage == .missingRelays else { return false }
         guard voice.allowed(plus: XauPlusAccess.current.isAuthorized(for: .realTimeVoiceMasking)) else {
             report("A máscara selecionada não está disponível. Escolhe outra antes de ligar.")
-            return
+            return false
         }
         stage = .preparing
         if !outgoing, let key, let center { Task { await center.system.answer(key) } }
@@ -160,8 +164,10 @@ final class XauVoiceCall: ObservableObject, Identifiable {
             do { try await self.start() }
             catch {
                 guard !Task.isCancelled, !self.stopped else { return }
-                // The other side hung up: the engine no longer has the call.
-                if error as? PairedFailure == .closed, self.view?.call?.id != self.remoteID {
+                // The other side hung up: the conversation is still readable
+                // and the engine no longer has the call. Losing access to
+                // the conversation is a local failure, reported below.
+                if error as? PairedFailure == .closed, let view = self.view, view.call?.id != self.remoteID {
                     self.center?.close(self)
                     return
                 }
@@ -173,18 +179,19 @@ final class XauVoiceCall: ObservableObject, Identifiable {
                 case .permission:
                     self.report("Permite o acesso ao microfone nas Definições do iPhone.")
                 case .configuration:
-                    self.stage = .missingRelays
+                    self.missingRelays()
                 default:
                     self.report("Não foi possível manter a chamada por relay. Verifica a ligação e volta a ligar.")
                 }
             }
         }
+        return true
     }
 
     private func start() async throws {
         let relay = try await XauCallOptions.relays(for: owner)
         try ensureCurrent()
-        guard !relay.isEmpty else { stage = .missingRelays; return }
+        guard !relay.isEmpty else { missingRelays(); return }
         let audio = XauCallAudio(relays: relay)
         audio.setVoice(voice)
         self.audio = audio
@@ -222,16 +229,18 @@ final class XauVoiceCall: ObservableObject, Identifiable {
             audio.sentSession()
         }
         while !Task.isCancelled, !stopped {
-            audio.systemCall = key.map { center?.system.owns($0) == true } ?? false
             if UIApplication.shared.applicationState == .active {
                 try await advance(audio)
-            } else if audio.state == .ended || audio.state == .failed {
-                // The engine is not asked anything outside the foreground,
-                // but a call whose media stopped must not stay on screen.
-                throw XauCallError.ended
             }
             try await Task.sleep(nanoseconds: 200_000_000)
         }
+    }
+
+    /// The app keeps the call on screen so relays can be set and the call
+    /// retried, but nothing is in progress: the system screen lets go of it.
+    private func missingRelays() {
+        stage = .missingRelays
+        center?.finished(self, local: false, failed: true)
     }
 
     private func ensureCurrent() throws {

@@ -89,4 +89,17 @@ final class CallLedgerTests: XCTestCase {
         _ = ledger.reset()
         XCTAssertNil(ledger.incoming(key("39"), name: nil))
     }
+
+    func testACallNobodyPickedUpIsUnansweredForTheCallerToo() {
+        var ledger = CallLedger()
+        let native = UUID()
+        _ = ledger.outgoing(key("a"), name: nil, native: native)
+        XCTAssertEqual(ledger.ended(key("a")), .ended(native, .unanswered))
+
+        let second = UUID()
+        _ = ledger.outgoing(key("b"), name: nil, native: second)
+        XCTAssertEqual(ledger.connected(key("b")), .connected(second))
+        XCTAssertNil(ledger.connected(key("b")), "reported once")
+        XCTAssertEqual(ledger.ended(key("b")), .ended(second, .remote))
+    }
 }

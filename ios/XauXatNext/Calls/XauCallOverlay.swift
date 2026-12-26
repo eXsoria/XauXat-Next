@@ -118,14 +118,14 @@ private struct XauAudioScreen: View {
             switch call.stage {
             case .incoming, .confirming:
                 action(call.outgoing ? "Cancelar" : "Recusar", "phone.down.fill", .red, call.hangUp)
-                action(call.outgoing ? "Ligar" : "Atender", "phone.fill", .green, call.confirm)
+                action(call.outgoing ? "Ligar" : "Atender", "phone.fill", .green) { call.confirm() }
                 maskButton("Stealth", selected: true, call.confirmMasked)
                     .accessibilityLabel(call.outgoing ? "Ligar com máscara de voz" : "Atender com máscara de voz")
                     .accessibilityIdentifier("call.stealth.answer")
             case .missingRelays:
                 action("Fechar", "xmark", .red, call.hangUp)
                 action("Definições", "gearshape.fill", .gray) { settings = true }
-                action("Tentar", "phone.fill", .green, call.confirm)
+                action("Tentar", "phone.fill", .green) { call.confirm() }
             case .error:
                 action("Fechar", "xmark", .gray, call.hangUp)
             default:
