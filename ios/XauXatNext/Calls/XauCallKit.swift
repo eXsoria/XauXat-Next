@@ -191,8 +191,10 @@ extension XauCallKit: CXProviderDelegate {
         MainActor.assumeIsolated {
             guard let key = ledger.answer(action.callUUID) else { action.fail(); return }
             if handlers.answer(key) { action.fulfill() } else {
-                // The engine could not answer: nothing may stay "answered".
+                // The engine could not answer: nothing may stay "answered",
+                // here or in the app, whose call the system no longer shows.
                 _ = ledger.hangUp(action.callUUID)
+                handlers.end(key)
                 action.fail()
                 provider.reportCall(with: action.callUUID, endedAt: nil, reason: .failed)
             }

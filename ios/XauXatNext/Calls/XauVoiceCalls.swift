@@ -44,7 +44,10 @@ final class XauVoiceCalls: ObservableObject {
         owner = nil
         directory = nil
         dismissed.removeAll()
-        if current?.outlivesLock == true { return }
+        if let current, current.outlivesLock {
+            current.keep()
+            return
+        }
         end()
     }
 
@@ -167,7 +170,13 @@ final class XauVoiceCall: ObservableObject, Identifiable {
 
     /// The conversation closed under audio that already flowed. The call
     /// goes on without signalling and without anything to read.
-    var audioOnly: Bool { outlivesLock && view == nil }
+    var audioOnly: Bool {
+        XauCallPresence.audioOnly(kept: kept, keepsAudio: outlivesLock, readable: view != nil)
+    }
+
+    /// The lock closed the conversation and left this call its audio.
+    private var kept = false
+    fileprivate func keep() { kept = true }
 
     fileprivate var outlivesLock: Bool {
         XauCallPresence.keepsAudio(connected: connectedAt != nil, stopped: stopped, system: shown)
@@ -176,14 +185,14 @@ final class XauVoiceCall: ObservableObject, Identifiable {
     /// The system call screen shows this call.
     private var shown: Bool {
         guard let key else { return false }
-        return center?.system.ledger.current == key
+        return center?.system.ledger.holds(key) == true
     }
 
     func checkAccess() {
         guard let view else {
             // Losing the conversation is a failure of this iPhone, not the
             // other side hanging up. Flowing audio goes on without it.
-            if !outlivesLock { center?.close(self, failed: true) }
+            if !audioOnly { center?.close(self, failed: true) }
             return
         }
         if let remoteID, !stopped {
@@ -279,16 +288,23 @@ final class XauVoiceCall: ObservableObject, Identifiable {
             audio.sentSession()
         }
         while !Task.isCancelled, !stopped {
-            if view != nil {
+            switch XauCallPresence.step(readable: view != nil, audioOnly: audioOnly) {
+            case .signal:
                 do { try await advance(audio) }
                 // The conversation closed in the middle of a step. Whatever
                 // the step was doing, its failure is the lock, not the call.
                 catch where audioOnly {}
-            } else if audioOnly {
+            case .listen:
                 // No signal can arrive: the audio itself says when the
                 // other side left.
                 if chat.holdsCall { chat.holdsCall = false }
                 guard follow(audio) else { center?.close(self); return }
+            case .end:
+                // Nothing to read and nothing that lets the audio go on:
+                // the system screen let go of the call, or the conversation
+                // was lost without a lock.
+                center?.close(self, failed: true)
+                return
             }
             try await Task.sleep(nanoseconds: 200_000_000)
         }

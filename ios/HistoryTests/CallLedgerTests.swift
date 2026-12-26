@@ -132,4 +132,23 @@ final class CallLedgerTests: XCTestCase {
         _ = ledger.answer(native)
         XCTAssertNil(ledger.answerable(key))
     }
+
+    func testTheSystemHoldsOnlyACallItShowsAsConnected() {
+        var ledger = CallLedger()
+        let key = CallLedger.Key(chat: UUID(), id: "h")
+        let native = UUID()
+        _ = ledger.incoming(key, name: nil, native: native)
+        XCTAssertFalse(ledger.holds(key), "ringing")
+        // Answered inside the app while the system refused its own
+        // answer: media flows, the system still shows a ringing call.
+        XCTAssertNil(ledger.connected(key))
+        XCTAssertFalse(ledger.holds(key), "connected in the app, never answered for the system")
+        _ = ledger.answer(native)
+        XCTAssertFalse(ledger.holds(key), "answered, no media yet")
+        _ = ledger.connected(key)
+        XCTAssertTrue(ledger.holds(key))
+        XCTAssertFalse(ledger.holds(CallLedger.Key(chat: key.chat, id: "other")))
+        _ = ledger.hangUp(native)
+        XCTAssertFalse(ledger.holds(key), "the system let go of it")
+    }
 }

@@ -51,4 +51,21 @@ final class XauCallPresenceTests: XCTestCase {
         XCTAssertFalse(XauCallPresence.waits(position: 3, owner: UUID(), call: (owner, 3)))
         XCTAssertFalse(XauCallPresence.waits(position: 3, owner: owner, call: nil))
     }
+
+    func testOnlyALockLeavesACallItsAudioAlone() {
+        XCTAssertTrue(XauCallPresence.audioOnly(kept: true, keepsAudio: true, readable: false))
+        // Contact deleted, conversation archived or engine failure in the
+        // foreground: unreadable, but no lock chose to keep the call.
+        XCTAssertFalse(XauCallPresence.audioOnly(kept: false, keepsAudio: true, readable: false))
+        XCTAssertFalse(XauCallPresence.audioOnly(kept: true, keepsAudio: false, readable: false))
+        XCTAssertFalse(XauCallPresence.audioOnly(kept: true, keepsAudio: true, readable: true))
+    }
+
+    func testACallWithNothingToReadAndNoRightToItsAudioEnds() {
+        XCTAssertEqual(XauCallPresence.step(readable: true, audioOnly: false), .signal)
+        XCTAssertEqual(XauCallPresence.step(readable: false, audioOnly: true), .listen)
+        // The system screen dropped the call after the lock: no lifecycle
+        // event follows, the next step ends it.
+        XCTAssertEqual(XauCallPresence.step(readable: false, audioOnly: false), .end)
+    }
 }

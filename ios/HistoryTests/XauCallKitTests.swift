@@ -164,13 +164,16 @@ final class XauCallKitTests: XCTestCase {
 
     func testAnAnswerTheEngineCannotHonourEndsTheCall() async throws {
         let calls = fresh()
+        var ended: [CallLedger.Key] = []
         calls.handlers.answer = { _ in false }
+        calls.handlers.end = { ended.append($0) }
         let key = CallLedger.Key(chat: UUID(), id: "e")
         let native = try await ring(calls, key)
         let taken = await request(CXAnswerCallAction(call: native))
         try XCTSkipUnless(taken, "This runtime had already dropped the ringing call")
         let closed = await eventually { calls.ledger.current == nil }
         XCTAssertTrue(closed, "nothing stays answered without the engine")
+        XCTAssertEqual(ended, [key], "the app's own call ends with it: the system no longer shows it")
         let over = await eventually { self.observer.calls.allSatisfy(\.hasEnded) }
         XCTAssertTrue(over)
     }

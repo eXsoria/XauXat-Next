@@ -129,7 +129,8 @@ def verify(bundle, expected, signed, env, app=False):
         require((key in info) == (key in expected) and info.get(key) == expected.get(key))
     modes = info.get("UIBackgroundModes", [])
     # The app shows calls through CallKit, which refuses an app without
-    # voip. A call still ends in the background, so there is no audio mode.
+    # voip. No audio mode is declared: whether voip alone keeps the audio
+    # of a call in the background is unverified on a device (ios/Calls.md).
     # Extensions get no mode.
     wanted = [*CALL_MODES, *(["remote-notification"] if PROVIDER in expected else [])] if app else []
     require(isinstance(modes, list) and sorted(modes) == sorted(wanted))

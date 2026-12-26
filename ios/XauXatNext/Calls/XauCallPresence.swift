@@ -24,6 +24,23 @@ enum XauCallPresence {
         connected && !stopped && system
     }
 
+    /// A call goes on as audio alone only after a lock that chose to keep
+    /// it. A conversation that became unreadable any other way (contact
+    /// deleted, conversation archived, engine failure) ends the call.
+    static func audioOnly(kept: Bool, keepsAudio: Bool, readable: Bool) -> Bool {
+        kept && keepsAudio && !readable
+    }
+
+    enum Step: Equatable { case signal, listen, end }
+
+    /// What a running call does next. Asked several times a second, so a
+    /// call the system screen stopped showing ends even when no lifecycle
+    /// event says so.
+    static func step(readable: Bool, audioOnly: Bool) -> Step {
+        if readable { return .signal }
+        return audioOnly ? .listen : .end
+    }
+
     /// The engine ends an answered call when its conversation opens again.
     /// The position of a call that only kept its audio stays closed.
     static func waits(position: Int, owner: UUID, call: (owner: UUID, position: Int)?) -> Bool {
