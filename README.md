@@ -32,6 +32,7 @@ Para obter as fontes de uma build iOS configurada, escolher **Consultar o códig
 | [Arquitetura e decisões](docs/ARQUITETURA.md) | Fronteiras entre motor, UI, Tor, dados e serviços |
 | [Mapa das issues](docs/ISSUES.md) | Ordem de trabalho, prioridades e dependências |
 | [Paridade](docs/PARIDADE.md) | 17 áreas de aceitação e respetivas issues |
+| [Paridade de interface](docs/PARIDADE-UI.md) | Comparação da interface com o XauXat original, linha a linha, com evidência |
 | [Referência iOS 0.0.1 (370)](docs/PERCURSOS-370.md) | Alterações face à 368, provas da versão original e critérios de paridade do Next |
 | [Auditoria de cobertura](docs/COBERTURA.md) | Lacunas, decisões pendentes e 128 referências de teste |
 | [Auditoria de abertura](docs/ABERTURA.md) | Histórico, registos e artefactos verificados antes da publicação do repositório |
