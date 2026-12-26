@@ -62,10 +62,28 @@ final class XauCallPresenceTests: XCTestCase {
     }
 
     func testACallWithNothingToReadAndNoRightToItsAudioEnds() {
-        XCTAssertEqual(XauCallPresence.step(readable: true, audioOnly: false), .signal)
-        XCTAssertEqual(XauCallPresence.step(readable: false, audioOnly: true), .listen)
+        XCTAssertEqual(XauCallPresence.step(readable: true, audioOnly: false, unseen: false), .signal)
+        XCTAssertEqual(XauCallPresence.step(readable: false, audioOnly: true, unseen: false), .listen)
         // The system screen dropped the call after the lock: no lifecycle
         // event follows, the next step ends it.
-        XCTAssertEqual(XauCallPresence.step(readable: false, audioOnly: false), .end)
+        XCTAssertEqual(XauCallPresence.step(readable: false, audioOnly: false, unseen: false), .end)
+        XCTAssertEqual(XauCallPresence.step(readable: true, audioOnly: false, unseen: true), .end)
+    }
+
+    func testAConnectedCallNoScreenShowsIsUnseen() {
+        for state in [UIApplication.State.inactive, .background] {
+            XCTAssertTrue(XauCallPresence.unseen(connected: true, system: false, state: state))
+            XCTAssertFalse(XauCallPresence.unseen(connected: true, system: true, state: state))
+            // Being answered on the system screen covers the app too.
+            XCTAssertFalse(XauCallPresence.unseen(connected: false, system: false, state: state))
+        }
+        XCTAssertFalse(XauCallPresence.unseen(connected: true, system: false, state: .active))
+    }
+
+    func testAudioRunsBehindALockOnlyWhenTheSystemShowsIt() {
+        XCTAssertTrue(XauCallPresence.runs(flowing: true, system: true, protected: false, state: .background))
+        XCTAssertFalse(XauCallPresence.runs(flowing: true, system: false, protected: true, state: .background))
+        XCTAssertFalse(XauCallPresence.runs(flowing: false, system: true, protected: false, state: .inactive))
+        XCTAssertTrue(XauCallPresence.runs(flowing: false, system: false, protected: true, state: .inactive))
     }
 }

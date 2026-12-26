@@ -571,13 +571,18 @@ final class PairedConversation: NSObject, ObservableObject {
     /// would end that call on opening, so the position waits for its end.
     var waitsForCall = false
 
-    @objc private func left(_ event: Notification) {
+    /// Told right before a lock closes the conversation of a call, so the
+    /// call never sees it closed without knowing why.
+    var callLocks: (() -> Void)?
+
+    @objc func left(_ event: Notification) {
         guard XauCallPresence.closes(on: event.name, call: holdsCall) else {
             // Nothing typed or revealed stays behind the system screen.
             pauseLive()
             cancelTimedReads()
             return
         }
+        if holdsCall { callLocks?() }
         lock()
     }
 

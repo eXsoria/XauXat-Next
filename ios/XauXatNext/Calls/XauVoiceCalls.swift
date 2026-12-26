@@ -63,6 +63,8 @@ final class XauVoiceCalls: ObservableObject {
         return (current.owner, current.position)
     }
 
+    func present(_ call: XauVoiceCall) { current = call }
+
     private func end() {
         current?.stop()
         current = nil
@@ -74,7 +76,7 @@ final class XauVoiceCalls: ObservableObject {
               bookmark === chat.bookmark, let view = chat.callView(for: owner, in: bookmark) else { return }
         if view.call?.phase == .incoming { changed(); return }
         let call = XauVoiceCall(owner: owner, chat: chat, center: self)
-        current = call
+        present(call)
         if view.preferences?.calls?.forUser != true {
             call.report("As preferências desta conversa não permitem iniciar chamadas.")
         } else if view.call != nil || chat.busy {
@@ -97,7 +99,7 @@ final class XauVoiceCalls: ObservableObject {
             guard let signal = chat.callView(for: owner, in: chat.bookmark)?.call,
                   signal.phase == .incoming, signal.valid(), dismissed[chat.subscriptionID] != signal.id else { continue }
             let call = XauVoiceCall(owner: owner, chat: chat, center: self, incoming: signal.id)
-            current = call
+            present(call)
             if let key = call.key { Task { await system.incoming(key, name: nil) } }
             break
         }
@@ -148,6 +150,8 @@ final class XauVoiceCall: ObservableObject, Identifiable {
     private var stopped = false
     private var closing = false
     private var endRequested = false
+    // The end is being written: the conversation stays open for it.
+    private var ending = false
     private var remoteReady = false
 
     /// The call as the system screen knows it. Outgoing calls have none
@@ -164,6 +168,9 @@ final class XauVoiceCall: ObservableObject, Identifiable {
         outgoing = incoming == nil
         stage = incoming == nil ? .confirming : .incoming
         chat.holdsCall = true
+        // Whichever closes first, the conversation or the account, the call
+        // learns of the lock before its conversation is gone.
+        chat.callLocks = { [weak self] in self?.keep() }
     }
 
     var view: PairedSnapshot? { chat.callView(for: owner, in: bookmark) }
@@ -176,7 +183,7 @@ final class XauVoiceCall: ObservableObject, Identifiable {
 
     /// The lock closed the conversation and left this call its audio.
     private var kept = false
-    fileprivate func keep() { kept = true }
+    fileprivate func keep() { if outlivesLock { kept = true } }
 
     fileprivate var outlivesLock: Bool {
         XauCallPresence.keepsAudio(connected: connectedAt != nil, stopped: stopped, system: shown)
@@ -250,8 +257,7 @@ final class XauVoiceCall: ObservableObject, Identifiable {
         let relay = try await XauCallOptions.relays(for: owner)
         try ensureCurrent()
         guard !relay.isEmpty else { missingRelays(); return }
-        let audio = XauCallAudio(relays: relay)
-        audio.shown = { [weak self] in self?.shown ?? false }
+        let audio = makeAudio(relay)
         audio.setVoice(voice)
         self.audio = audio
         audio.onICE = { [weak self] value in
@@ -287,8 +293,21 @@ final class XauVoiceCall: ObservableObject, Identifiable {
             try ensureCurrent()
             audio.sentSession()
         }
+        try await run(audio)
+    }
+
+    func makeAudio(_ relays: [XauCallRelay]) -> XauCallAudio {
+        let audio = XauCallAudio(relays: relays)
+        audio.shown = { [weak self] in self?.shown ?? false }
+        return audio
+    }
+
+    /// The call from the first description to its end.
+    func run(_ audio: XauCallAudio) async throws {
         while !Task.isCancelled, !stopped {
-            switch XauCallPresence.step(readable: view != nil, audioOnly: audioOnly) {
+            let unseen = XauCallPresence.unseen(connected: connectedAt != nil, system: shown,
+                                                state: UIApplication.shared.applicationState)
+            switch XauCallPresence.step(readable: view != nil, audioOnly: audioOnly, unseen: unseen) {
             case .signal:
                 do { try await advance(audio) }
                 // The conversation closed in the middle of a step. Whatever
@@ -301,8 +320,9 @@ final class XauVoiceCall: ObservableObject, Identifiable {
                 guard follow(audio) else { center?.close(self); return }
             case .end:
                 // Nothing to read and nothing that lets the audio go on:
-                // the system screen let go of the call, or the conversation
-                // was lost without a lock.
+                // the system screen let go of the call, no screen shows it,
+                // or the conversation was lost without a lock.
+                notifyEnd()
                 center?.close(self, failed: true)
                 return
             }
@@ -314,10 +334,7 @@ final class XauVoiceCall: ObservableObject, Identifiable {
     private func follow(_ audio: XauCallAudio) -> Bool {
         switch audio.state {
         case .connected:
-            if connectedAt == nil {
-                connectedAt = Date()
-                if let key { center?.system.connected(key, outgoing: outgoing) }
-            }
+            established()
             if stage != .connected { stage = .connected }
         case .reconnecting:
             if stage != .reconnecting { stage = .reconnecting }
@@ -325,6 +342,13 @@ final class XauVoiceCall: ObservableObject, Identifiable {
         case .idle, .negotiating: break
         }
         return true
+    }
+
+    /// Audio flows. The system is told until it shows the call as connected:
+    /// its own answer action can arrive after the audio does.
+    func established() {
+        if connectedAt == nil { connectedAt = Date() }
+        if let key, !shown { center?.system.connected(key, outgoing: outgoing) }
     }
 
     /// The app keeps the call on screen so relays can be set and the call
@@ -423,21 +447,21 @@ final class XauVoiceCall: ObservableObject, Identifiable {
     func hangUp() {
         guard !closing else { return }
         closing = true
-        stop()
         notifyEnd()
+        stop()
         center?.close(self, local: true)
     }
 
     fileprivate func report(_ message: String) {
-        stop()
         notifyEnd()
+        stop()
         stage = .error(message)
         center?.finished(self, local: false, failed: true)
     }
 
     fileprivate func stop() {
         stopped = true
-        chat.holdsCall = false
+        release()
         permit.revoke()
         task?.cancel()
         audio?.onICE = nil
@@ -449,8 +473,21 @@ final class XauVoiceCall: ObservableObject, Identifiable {
     private func notifyEnd() {
         guard !endRequested, let remoteID, view?.call?.id == remoteID else { return }
         endRequested = true
+        // With the app covered, letting go of the conversation closes it.
+        // It waits until the end is written, or the other side never hears.
+        ending = true
         Task { @MainActor [chat, owner, bookmark] in
             try? await chat.signalCall(.end, id: remoteID, owner: owner, in: bookmark, permit: ProfilePermit())
+            ending = false
+            release()
         }
+    }
+
+    /// The conversation closes like any other again, unless a newer call
+    /// already uses it.
+    private func release() {
+        guard !ending else { return }
+        if let next = center?.current, next !== self, next.chat === chat { return }
+        chat.holdsCall = false
     }
 }

@@ -31,12 +31,26 @@ enum XauCallPresence {
         kept && keepsAudio && !readable
     }
 
+    /// Flowing audio with no call screen at all: the app hides its own as
+    /// soon as it is covered, and the system shows none. A call still being
+    /// set up is spared, it may be waiting for the system screen.
+    static func unseen(connected: Bool, system: Bool, state: UIApplication.State) -> Bool {
+        connected && !system && state != .active
+    }
+
+    /// Whether the audio may go on now. Audio the system screen shows needs
+    /// nothing else; any other needs an open, unlocked app.
+    static func runs(flowing: Bool, system: Bool, protected: Bool, state: UIApplication.State) -> Bool {
+        (flowing && system) || (protected && state != .background)
+    }
+
     enum Step: Equatable { case signal, listen, end }
 
     /// What a running call does next. Asked several times a second, so a
     /// call the system screen stopped showing ends even when no lifecycle
     /// event says so.
-    static func step(readable: Bool, audioOnly: Bool) -> Step {
+    static func step(readable: Bool, audioOnly: Bool, unseen: Bool) -> Step {
+        if unseen { return .end }
         if readable { return .signal }
         return audioOnly ? .listen : .end
     }

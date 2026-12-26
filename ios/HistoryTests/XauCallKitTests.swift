@@ -222,6 +222,7 @@ final class XauCallKitTests: XCTestCase {
         let closed = await eventually { calls.ledger.current == nil }
         XCTAssertTrue(closed, "nothing stays answered without the engine")
         XCTAssertEqual(ended, [key], "the app's own call ends with it: the system no longer shows it")
+        XCTAssertEqual(origins, [Ended(key: key, origin: .app)])
         let over = await eventually { self.observer.calls.allSatisfy(\.hasEnded) }
         XCTAssertTrue(over)
     }

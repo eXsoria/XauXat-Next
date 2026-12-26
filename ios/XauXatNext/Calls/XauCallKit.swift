@@ -32,7 +32,9 @@ final class XauCallKit: NSObject {
     var observe: ((CallLedger.Key, Origin) -> Void)?
     // End actions the app itself asked the system for.
     private var requested: Set<UUID> = []
-    private(set) var ledger = CallLedger()
+    /// Only this type changes it. Tests put a call in it that the
+    /// simulator's call service would drop.
+    var ledger = CallLedger()
     private let provider: CXProvider
     private let controller = CXCallController()
 

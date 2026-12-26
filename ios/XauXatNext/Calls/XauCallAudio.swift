@@ -288,9 +288,9 @@ final class XauCallAudio: NSObject, ObservableObject {
 
     private func checkActive() throws {
         guard Self.owner === self, !Task.isCancelled else { throw XauCallError.ended }
-        if flowing, shown() { return }
-        guard UIApplication.shared.isProtectedDataAvailable,
-              UIApplication.shared.applicationState != .background else { throw XauCallError.ended }
+        guard XauCallPresence.runs(flowing: flowing, system: shown(),
+                                   protected: UIApplication.shared.isProtectedDataAvailable,
+                                   state: UIApplication.shared.applicationState) else { throw XauCallError.ended }
     }
 
     private func setTimeout() {
