@@ -170,8 +170,13 @@ final class XauVoiceCall: ObservableObject, Identifiable {
     var audioOnly: Bool { outlivesLock && view == nil }
 
     fileprivate var outlivesLock: Bool {
-        XauCallPresence.keepsAudio(connected: connectedAt != nil, stopped: stopped,
-                                   system: key != nil && center?.system.ledger.current == key)
+        XauCallPresence.keepsAudio(connected: connectedAt != nil, stopped: stopped, system: shown)
+    }
+
+    /// The system call screen shows this call.
+    private var shown: Bool {
+        guard let key else { return false }
+        return center?.system.ledger.current == key
     }
 
     func checkAccess() {
@@ -237,6 +242,7 @@ final class XauVoiceCall: ObservableObject, Identifiable {
         try ensureCurrent()
         guard !relay.isEmpty else { missingRelays(); return }
         let audio = XauCallAudio(relays: relay)
+        audio.shown = { [weak self] in self?.shown ?? false }
         audio.setVoice(voice)
         self.audio = audio
         audio.onICE = { [weak self] value in

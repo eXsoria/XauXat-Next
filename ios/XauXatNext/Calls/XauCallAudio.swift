@@ -261,6 +261,10 @@ final class XauCallAudio: NSObject, ObservableObject {
         }
     }
 
+    /// Whether the system call screen shows this call. Without it the
+    /// audio never goes on behind a locked or hidden app.
+    var shown: () -> Bool = { false }
+
     /// Audio that already flows needs nothing from the conversation.
     private var flowing: Bool { state == .connected || state == .reconnecting }
 
@@ -275,7 +279,8 @@ final class XauCallAudio: NSObject, ObservableObject {
          UIApplication.protectedDataWillBecomeUnavailableNotification].forEach { name in
             NotificationCenter.default.publisher(for: name).receive(on: DispatchQueue.main)
                 .sink { [weak self] _ in
-                    guard let self, !XauCallPresence.keepsAudio(connected: self.flowing, stopped: false) else { return }
+                    guard let self, !XauCallPresence.keepsAudio(connected: self.flowing, stopped: false,
+                                                                 system: self.shown()) else { return }
                     self.end()
                 }.store(in: &observations)
         }
