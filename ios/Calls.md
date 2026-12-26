@@ -47,7 +47,7 @@ Os testes de modelo cobrem a seleção, a rejeição de áudio desatualizado e a
 
 Em dois iPhones com Next, configurar os servidores em Definições → Chamadas → Servidores TURN, caso o distribuidor não os tenha incluído. Manter as duas aplicações abertas e os contactos desbloqueados. O ícone do telefone na conversa e o botão Áudio nos detalhes apresentam a mesma confirmação. Ligar não inicia a captura antes de o outro lado atender. O contador começa quando o WebRTC confirma a ligação por relay. Experimentar em ambos os sentidos, recusar o convite, silenciar, mudar para altifalante e desligar. Bloquear o dispositivo deve parar a captura.
 
-A app declara os modos de segundo plano `audio` e `voip`. O CallKit recusa chamadas de uma app sem `voip`; `ci/prepare_ios_push.py` exige exatamente estes modos no arquivo, mais `remote-notification` quando há servidor de notificações.
+A app declara o modo de segundo plano `voip` e nenhum outro. O CallKit recusa chamadas de uma app sem `voip` (verificado no simulador: sem o modo, `callservicesd` nega a fonte de chamadas e nunca responde); `ci/prepare_ios_push.py` exige exatamente este modo no arquivo, mais `remote-notification` quando há servidor de notificações. Decisão de 25/12/2026 (#35): a regra «chamadas só em primeiro plano» deixou de impedir a declaração de `voip`; a chamada continua a terminar em segundo plano, por isso `audio` não é declarado.
 
 Esta interface é de primeiro plano e requer um contacto ativo. A integração com CallKit e a entrada por notificação com a app fechada ainda não estão disponíveis. O cliente da 370 anuncia a cifragem adicional de frames e essa negociação ainda é recusada. A sinalização de chamadas não muda a compatibilidade das mensagens de texto.
 
