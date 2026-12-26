@@ -1070,23 +1070,18 @@ private struct ConversationTimeline: View {
         let id = message.rowID
         let sticker = openResult == nil && !message.forwarded && message.quote == nil &&
             message.attachment?.inlineSticker(caption: message.text) == true
-        return VStack(alignment: .leading, spacing: 5) {
-            if message.forwarded {
-                Label("Reencaminhada", systemImage: "arrowshape.turn.up.forward")
-                    .font(.caption.italic()).foregroundColor(.secondary)
-            }
+        // As in the original, a quote takes the place of the forwarded line.
+        return Group {
             if let quote = message.quote {
-                XauQuotedText(quote: quote, open: { openQuote(id, $0) })
-            }
-            if let openResult {
-                messageText(message, sticker: sticker)
-                    .contentShape(Rectangle())
-                    .onTapGesture { openResult(id) }
-                    .accessibilityAddTraits(.isButton)
-                    .accessibilityHint("Abrir mensagem na conversa")
-                    .accessibilityAction { openResult(id) }
+                XauBubbleHeader(outgoing: id.outgoing) {
+                    XauQuotedText(quote: quote, open: { openQuote(id, $0) })
+                } content: { bubbleText(message, sticker: sticker) }
+            } else if message.forwarded {
+                XauBubbleHeader(outgoing: id.outgoing) { XauForwardedLine() } content: {
+                    bubbleText(message, sticker: sticker)
+                }
             } else {
-                messageText(message, sticker: sticker)
+                bubbleText(message, sticker: sticker)
             }
         }
         .modifier(ChatBubbleStyle(outgoing: id.outgoing, unavailable: unavailable, rowID: id,
@@ -1095,6 +1090,20 @@ private struct ConversationTimeline: View {
                                   export: ConversationExport(message),
                                   attachmentForward: ConversationExport(message, part: .attachment),
                                   erasure: ConversationErasure(message), sticker: sticker))
+    }
+
+    @ViewBuilder private func bubbleText(_ message: XauHistory.Message, sticker: Bool) -> some View {
+        if let openResult {
+            let id = message.rowID
+            messageText(message, sticker: sticker)
+                .contentShape(Rectangle())
+                .onTapGesture { openResult(id) }
+                .accessibilityAddTraits(.isButton)
+                .accessibilityHint("Abrir mensagem na conversa")
+                .accessibilityAction { openResult(id) }
+        } else {
+            messageText(message, sticker: sticker)
+        }
     }
 
     // Layout of FramedItemView in the original: a sent message has its
@@ -1331,9 +1340,11 @@ struct ChatBubbleFace: ViewModifier {
         content
             .environment(\.colorScheme, ink)
             .foregroundColor(XauXatPalette(ink).ink)
-            .padding(.horizontal, 14)
-            .padding(.top, 6)
+            .padding(.horizontal, XauBubbleHeaderInset.side)
+            .padding(.top, XauBubbleHeaderInset.top)
             .padding(.bottom, bottom)
+            // A strip across the top follows the corners of the bubble.
+            .clipShape(XauChatBubbleShape(outgoing: outgoing, roundness: roundness, tail: tail, shown: last))
             .background(fill, in: XauChatBubbleShape(outgoing: outgoing, roundness: roundness, tail: tail, shown: last))
     }
 }

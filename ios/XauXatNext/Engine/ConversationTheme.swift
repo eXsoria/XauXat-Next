@@ -47,6 +47,14 @@ struct ConversationTheme: Equatable, Codable, Sendable {
             }
         }
 
+        /// Behind the «forwarded» line and a quoted message, at the top of
+        /// a bubble (chatItemFrameContextColor of the original). The dark
+        /// theme has no colour of its own: it reuses the bubble's at 86%.
+        static func context(dark: Bool, outgoing: Bool) -> RGB? {
+            if dark { return nil }
+            return outgoing ? RGB(red: 214, green: 202, blue: 181) : RGB(red: 246, green: 244, blue: 240)
+        }
+
         func bubble(_ outgoing: Bool) -> RGB? { outgoing ? sent : received }
 
         // Keep photograph bytes out of descendant views and message actions.
