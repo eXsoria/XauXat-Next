@@ -214,8 +214,8 @@ extension XauCallKit: CXProviderDelegate {
             if handlers.answer(key) { action.fulfill() } else {
                 // The engine could not answer: nothing may stay "answered",
                 // here or in the app, whose call the system no longer shows.
-                _ = ledger.hangUp(action.callUUID)
-                end(key, .app)
+                // One the app closed by itself keeps its message on screen.
+                if ledger.hangUp(action.callUUID) != nil { end(key, .app) }
                 action.fail()
                 provider.reportCall(with: action.callUUID, endedAt: nil, reason: .failed)
             }

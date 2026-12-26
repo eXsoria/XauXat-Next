@@ -63,6 +63,16 @@ final class XauVoiceCallTests: XCTestCase {
         XCTAssertTrue(calls.current === call)
     }
 
+    func testAnotherAccountEndsAKeptCall() {
+        let call = incoming()
+        call.established()
+        calls.lock()
+        calls.admit(owner)
+        XCTAssertTrue(calls.current === call)
+        calls.admit(UUID())
+        XCTAssertNil(calls.current)
+    }
+
     func testBeingCoveredIsNotALock() {
         let call = incoming()
         call.established()

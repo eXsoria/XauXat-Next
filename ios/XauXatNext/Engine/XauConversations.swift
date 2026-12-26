@@ -145,6 +145,9 @@ final class XauConversations: ObservableObject {
     }
 
     func activate(_ profile: XauProfile) async {
+        // Before anything can stop this account from opening: a call of
+        // another one never goes on under it.
+        if let id = profile.slotID { calls.admit(id) }
         guard ready(profile), let id = profile.slotID else { return }
         if activeProfile != id || source !== profile {
             lock()
@@ -171,7 +174,6 @@ final class XauConversations: ObservableObject {
                 self.objectWillChange.send()
             }.store(in: &observations)
         }
-        calls.admit(id)
         let current = UUID()
         epoch = current
         restoring = true

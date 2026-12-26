@@ -211,6 +211,22 @@ final class XauCallKitTests: XCTestCase {
         XCTAssertEqual(calls.ledger.current, key, "answered and still the app's call")
     }
 
+    func testAnAnswerTheAppAlreadyReportedIsNotEndedAgain() async throws {
+        let calls = fresh()
+        var ended: [CallLedger.Key] = []
+        let key = CallLedger.Key(chat: UUID(), id: "h")
+        // The app closes the call itself, with a message for the user.
+        var asked = false
+        calls.handlers.answer = { calls.ended($0, failed: true); asked = true; return false }
+        calls.handlers.end = { ended.append($0) }
+        let native = try await ring(calls, key)
+        try await answerOnTheSystemScreen(native, key)
+        let reached = await eventually { asked }
+        XCTAssertTrue(reached)
+        XCTAssertEqual(ended, [], "the message stays on screen")
+        XCTAssertNil(calls.ledger.current)
+    }
+
     func testAnAnswerTheEngineCannotHonourEndsTheCall() async throws {
         let calls = fresh()
         var ended: [CallLedger.Key] = []
