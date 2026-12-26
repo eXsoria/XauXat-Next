@@ -206,6 +206,9 @@ fn an_invitation_rings_for_three_minutes_after_the_relay_took_it() {
     };
 
     deliver(120);
+    // The caller announces and keeps the same three minutes.
+    let ends = snapshot(h)["call"]["expires_at"].as_u64().unwrap();
+    assert!((now + 178..=now + 182).contains(&ends), "{ends} vs {now}");
     assert_eq!(snapshot(k)["call"]["phase"], "incoming");
     assert_eq!(
         action(k, json!({"op":"call_end","id":snapshot(k)["call"]["id"]})),
