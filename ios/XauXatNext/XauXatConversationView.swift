@@ -1099,8 +1099,9 @@ private struct ConversationTimeline: View {
                              || openResult != nil)
         let links = openResult == nil && !message.live && !message.markedDeleted && message.timed == nil &&
             message.attachment?.restricted != true
-        let overlaid = message.state == .received && !sticker && !meta.isEmpty && text &&
-            !(links && message.webPreview != nil)
+        let overlaid = XauMessageMeta.overlays(received: message.state == .received, sticker: sticker,
+                                               empty: meta.isEmpty, text: text ? message.displayText : nil,
+                                               card: links && message.webPreview != nil)
         let reserve = overlaid ? meta.reserve : ""
         return XauBubbleContent(meta: meta, overlaid: overlaid, sticker: sticker) {
                 if message.live {
