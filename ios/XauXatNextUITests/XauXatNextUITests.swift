@@ -98,6 +98,12 @@ final class XauXatNextUITests: XCTestCase {
         // Group creation is implemented: the row opens its form.
         tap("xauxat.newGroup", requireHittable: true)
         XCTAssertTrue(app.textFields["group.name"].waitForExistence(timeout: 10))
+        // What is still missing says so: the group picture has no picker.
+        tap("Imagem do grupo")
+        let missing = app.alerts["not implemented"]
+        XCTAssertTrue(missing.waitForExistence(timeout: 8))
+        missing.buttons["OK"].tap()
+        XCTAssertFalse(missing.waitForExistence(timeout: 1))
         capture("Criar grupo")
         app.navigationBars.buttons.firstMatch.tap()
         XCTAssertTrue(app.buttons["people.conversation"].waitForExistence(timeout: 8))
@@ -161,11 +167,13 @@ final class XauXatNextUITests: XCTestCase {
         tap("xauxat.vault.add", requireHittable: true)
         XCTAssertTrue(app.buttons["vault.app"].waitForExistence(timeout: 8))
         tap("vault.close", requireHittable: true)
-        // Disabled without Plus. Present and disabled is all this asserts:
-        // an untapped button says nothing about what it would answer.
+        // Disabled in the app this test drives: it is built without an access
+        // file, so groups never activate, and that alone disables the button
+        // whatever the plan. This pins the state of this build, not the Plus
+        // rule, and an untapped button says nothing about what it answers.
         let shared = app.buttons["xauxat.vault.createShared"]
         XCTAssertTrue(shared.waitForExistence(timeout: 10))
-        XCTAssertFalse(shared.isEnabled, "a shared vault needs Plus")
+        XCTAssertFalse(shared.isEnabled, "groups are not active in this build")
         tap("xauxat.vault.options", requireHittable: true)
         tap("Editar cofre", requireHittable: true)
         tap("vault.close", requireHittable: true)
@@ -181,11 +189,12 @@ final class XauXatNextUITests: XCTestCase {
         tap("account.privacy")
         XCTAssertTrue(app.buttons["account.appLock"].waitForExistence(timeout: 10))
         capture("Privacidade")
-        // Disabled until the profile has group privacy settings, which this
-        // fresh account has not.
+        // Disabled for the same reason: without active groups there are no
+        // group privacy settings. With an access file compiled in they get
+        // a default and this button would be enabled; not covered here.
         let archive = app.buttons["xauxat.settings.archivePIN"]
         XCTAssertTrue(archive.waitForExistence(timeout: 10))
-        XCTAssertFalse(archive.isEnabled, "no group privacy settings yet")
+        XCTAssertFalse(archive.isEnabled, "groups are not active in this build")
         app.navigationBars.buttons.firstMatch.tap()
         XCTAssertTrue(app.buttons["account.profile"].waitForExistence(timeout: 10))
         let lock = app.buttons["settings.lock"]
