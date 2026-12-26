@@ -17,7 +17,7 @@ from check_ios_access import PUSH_ADDRESS as ADDRESS, check_alias, check_onion, 
 SERVER = "XAUXAT_NTF_SERVER"
 ENVIRONMENT = "XAUXAT_PUSH_ENVIRONMENT"
 PROVIDER = "XauPushEnvironment"
-CALL_MODES = ("audio", "voip")
+CALL_MODES = ("voip",)
 PLIST = "XAU_PUSH_PLIST"
 RIGHTS = "XAU_PUSH_ENTITLEMENTS"
 GROUP = "XAUXAT_SHARE_APP_GROUP"
@@ -128,8 +128,9 @@ def verify(bundle, expected, signed, env, app=False):
     for key in (ADDRESS, PROVIDER, GROUP_KEY, CALL_KEY, SUPPORT_KEY):
         require((key in info) == (key in expected) and info.get(key) == expected.get(key))
     modes = info.get("UIBackgroundModes", [])
-    # The app keeps a call alive in the background and shows it through
-    # CallKit, which refuses an app without voip. Extensions get no mode.
+    # The app shows calls through CallKit, which refuses an app without
+    # voip. A call still ends in the background, so there is no audio mode.
+    # Extensions get no mode.
     wanted = [*CALL_MODES, *(["remote-notification"] if PROVIDER in expected else [])] if app else []
     require(isinstance(modes, list) and sorted(modes) == sorted(wanted))
     if signed:
