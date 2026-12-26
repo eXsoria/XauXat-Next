@@ -50,7 +50,10 @@ extension XauHistory.Message {
         // No equivalent in the original: the outcome is unknown, not retried.
         case .uncertain: return (status, .warning)
         case .rejected: return ("A entrega falhou", .failed)
-        // XauXat has no check marks: a sent message only says so.
+        // Deliberate difference: the reference code (CIMetaView.swift,
+        // statusIcon) draws a check mark after the word. By product
+        // decision of 25/12/2026 the Next shows the word alone. Recorded in
+        // ios/History.md.
         case .accepted, .delivered, .read: return ("Enviado", nil)
         }
     }

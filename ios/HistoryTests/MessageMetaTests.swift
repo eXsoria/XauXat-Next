@@ -30,7 +30,8 @@ final class MessageMetaTests: XCTestCase {
         XCTAssertNil(meta(.sending).mark)
         XCTAssertEqual(meta(.rejected).status, "A entrega falhou")
         XCTAssertEqual(meta(.rejected).mark, .failed)
-        // No check marks: accepted, delivered and read all read «Enviado».
+        // Product decision, not what the reference code draws: no check
+        // mark; accepted, delivered and read all read «Enviado».
         for state in [XauHistory.State.accepted, .delivered, .read] {
             XCTAssertEqual(meta(state).status, "Enviado")
             XCTAssertNil(meta(state).mark)
