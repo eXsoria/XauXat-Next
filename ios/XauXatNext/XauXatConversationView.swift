@@ -1156,6 +1156,13 @@ struct XauBubbleContent<Content: View>: View {
         HStack(spacing: 4) {
             if let status = meta.status { Text(verbatim: status) }
             if meta.edited { Image(systemName: "pencil").accessibilityLabel("Editada") }
+            // The status text already says it; the glyph is decoration.
+            switch meta.mark {
+            case .warning:
+                Image(systemName: "exclamationmark.triangle.fill").foregroundColor(.orange).accessibilityHidden(true)
+            case .failed: Image(systemName: "multiply").foregroundColor(.red).accessibilityHidden(true)
+            case nil: EmptyView()
+            }
             if let time = meta.time { Text(verbatim: time) }
         }
         .font(.caption).foregroundColor(.secondary)

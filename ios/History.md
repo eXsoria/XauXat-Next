@@ -35,6 +35,8 @@ Se a pasta desaparecer e a chave confirmada continuar acessível, a folha permit
 
 Para cada futuro convite, o motor deve fornecer um `DirectIdentity(environment:profile:conversation:)` separado e estável à vista `DirectConversationView(identity:)`. A mudança de identidade substitui o modelo e o editor. Cada linha usa direção e identificador do motor. A atualização de um estado mantém a mesma linha. A vista atual só relê após reabertura e gravação. Faltam as atualizações do transporte e a identificação do interlocutor.
 
-Para testar, escrever uma frase e tocar na seta. Confirmar «Pendente no iPhone». Escrever outro rascunho e bloquear o aparelho. Reabrir o histórico e verificar que só aparece a primeira frase. Encerrar a aplicação, repetir a abertura e confirmar a mesma frase uma única vez. Entrar na demonstração e verificar que a frase não aparece nos exemplos. Em caso de dúvida sobre uma escrita, reler o histórico antes de repetir.
+Num balão enviado o estado usa as palavras do original: «Envio pendente», «A enviar para os relays», «Enviado» e «A entrega falhou». Diferença deliberada: o código de referência (`CIMetaView.swift`, `statusIcon`) desenha um visto depois de «Enviado»; por decisão de produto de 25/12/2026 o Next mostra só a palavra, para aceite, entregue e lida.
+
+Para testar, escrever uma frase e tocar na seta. Confirmar «Envio pendente». Escrever outro rascunho e bloquear o aparelho. Reabrir o histórico e verificar que só aparece a primeira frase. Encerrar a aplicação, repetir a abertura e confirmar a mesma frase uma única vez. Entrar na demonstração e verificar que a frase não aparece nos exemplos. Em caso de dúvida sobre uma escrita, reler o histórico antes de repetir.
 
 O alvo `HistoryTests` inclui casos de reabertura e isolamento entre conversas com Keychain real. Testes com falhas injetadas exercitam a escrita incerta, o erro de leitura após gravação e o bloqueio durante uma leitura. Não cobrem entregas pela rede.

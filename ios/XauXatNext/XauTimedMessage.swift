@@ -120,7 +120,8 @@ struct XauTimedMessage: View {
                 Text(verbatim: TimedUnit.duration(timer.ttl, compact: true))
                     .accessibilityLabel(Text(verbatim: TimedUnit.duration(timer.ttl)))
                 if let created = row.createdAt { Text(created, style: .time).monospacedDigit() }
-                if outgoing { Text(verbatim: row.status) }
+                // The same words as an ordinary sent bubble in this conversation.
+                if outgoing, let delivery = row.delivery { Text(verbatim: delivery.text) }
             }
             .font(.caption2)
             .foregroundColor(.secondary)
