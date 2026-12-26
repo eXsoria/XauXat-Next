@@ -18,7 +18,7 @@ final class MessageMetaTests: XCTestCase {
                              XauMessageMeta(status: nil, edited: false, time: "09:41").reserve.count)
     }
 
-    func testSentBubblesUseTheStatusWordsOfTheOriginalWithoutCheckMarks() {
+    func testSentBubblesUseTheStatusWordsOfTheOriginalAndNoCheckMarkByProductDecision() {
         func meta(_ state: XauHistory.State) -> XauMessageMeta {
             XauMessageMeta(XauHistory.Message(id: Data(repeating: 1, count: 16), text: "A", state: state))
         }
@@ -44,6 +44,18 @@ final class MessageMetaTests: XCTestCase {
         editing.editPending = true
         XCTAssertEqual(XauMessageMeta(editing).status, "A enviar edição…")
         XCTAssertNil(XauMessageMeta(editing).mark)
+
+        // Changes still in flight keep their own words, whatever the state.
+        var marked = XauHistory.Message(id: Data(repeating: 1, count: 16), text: "A", state: .rejected)
+        marked.markedDeleted = true
+        XCTAssertEqual(XauMessageMeta(marked).status, "Marcada como eliminada")
+        XCTAssertNil(XauMessageMeta(marked).mark)
+        marked.deletePending = true
+        XCTAssertEqual(XauMessageMeta(marked).status, "A enviar marcação…")
+        var finishing = XauHistory.Message(id: Data(repeating: 1, count: 16), text: "A", state: .delivered)
+        finishing.liveFinishing = true
+        XCTAssertEqual(XauMessageMeta(finishing).status, "A concluir…")
+        XCTAssertNil(XauMessageMeta(finishing).mark)
     }
 
     func testReservedRoomIsAtLeastAsWideAsTheVisibleMetadata() {

@@ -121,7 +121,11 @@ struct XauTimedMessage: View {
                     .accessibilityLabel(Text(verbatim: TimedUnit.duration(timer.ttl)))
                 if let created = row.createdAt { Text(created, style: .time).monospacedDigit() }
                 // The same words as an ordinary sent bubble in this conversation.
-                if outgoing, let delivery = row.delivery { Text(verbatim: delivery.text) }
+                // A failed or uncertain one gets the same glyph too.
+                if outgoing, let delivery = row.delivery {
+                    Text(verbatim: delivery.text)
+                    XauStatusMark(mark: delivery.mark)
+                }
             }
             .font(.caption2)
             .foregroundColor(.secondary)
