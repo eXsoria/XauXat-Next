@@ -180,3 +180,44 @@ fn direct_audio_signals_bind_consent_order_deadlines_and_app_session() {
     assert_eq!(xau_v3_close(h), 0);
     assert_eq!(xau_v3_close(k), 0);
 }
+
+// A 370 caller keeps ringing for 180 s and sends no deadline of its own, so
+// the receiver must not give up earlier than that.
+#[test]
+fn an_invitation_rings_for_three_minutes_after_the_relay_took_it() {
+    let (_handles, _a, _b, h, k) = pair();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let deliver = |age: u64| {
+        assert_eq!(action(h, json!({"op":"call_invite"})), 0);
+        let frame = next(h).unwrap();
+        assert!(
+            client(k)
+                .unwrap()
+                .db(|t| t.receive_at(&frame, now - age).map_err(store))
+                .unwrap()
+        );
+        client(h)
+            .unwrap()
+            .db(|t| t.accepted(&frame).map_err(store))
+            .unwrap();
+    };
+
+    deliver(120);
+    // The caller announces and keeps the same three minutes.
+    let ends = snapshot(h)["call"]["expires_at"].as_u64().unwrap();
+    assert!((now + 178..=now + 182).contains(&ends), "{ends} vs {now}");
+    assert_eq!(snapshot(k)["call"]["phase"], "incoming");
+    assert_eq!(
+        action(k, json!({"op":"call_end","id":snapshot(k)["call"]["id"]})),
+        0
+    );
+    transfer(k, h, false);
+    transfer(k, h, false);
+    assert!(snapshot(h).get("call").is_none());
+
+    deliver(181);
+    assert!(snapshot(k).get("call").is_none());
+}
