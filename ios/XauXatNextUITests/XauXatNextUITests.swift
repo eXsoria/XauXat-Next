@@ -102,8 +102,10 @@ final class XauXatNextUITests: XCTestCase {
         tap("Imagem do grupo")
         let missing = app.alerts["not implemented"]
         XCTAssertTrue(missing.waitForExistence(timeout: 8))
-        missing.buttons["OK"].tap()
-        XCTAssertFalse(missing.waitForExistence(timeout: 1))
+        let accept = missing.buttons["OK"]
+        waitForInteraction(accept, "OK")
+        accept.tap()
+        waitForDismissal(missing, "Fechar o alerta", timeout: 8)
         capture("Criar grupo")
         app.navigationBars.buttons.firstMatch.tap()
         XCTAssertTrue(app.buttons["people.conversation"].waitForExistence(timeout: 8))
