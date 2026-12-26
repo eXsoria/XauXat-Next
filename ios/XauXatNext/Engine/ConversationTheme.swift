@@ -38,12 +38,16 @@ struct ConversationTheme: Equatable, Codable, Sendable {
         // a photograph is selected for all other chats. Absent in older files.
         var explicitArtwork: Bool?
 
-        static func bubble(dark: Bool, outgoing: Bool) -> RGB {
-            switch (dark, outgoing) {
-            case (true, true): return RGB(red: 48, green: 41, blue: 33)
-            case (true, false): return RGB(red: 38, green: 38, blue: 39)
-            case (false, true): return RGB(red: 241, green: 233, blue: 218)
-            case (false, false): return RGB(red: 245, green: 245, blue: 246)
+        // Values of chatItemFrameColor in the original XauXat. An outgoing
+        // bubble keeps the warm tone until a relay accepts the message.
+        static func bubble(dark: Bool, outgoing: Bool, sent: Bool = true) -> RGB {
+            switch (dark, outgoing, sent) {
+            case (true, true, true): return RGB(red: 20, green: 74, blue: 56)
+            case (true, true, false): return RGB(red: 64, green: 54, blue: 41)
+            case (true, false, _): return RGB(red: 38, green: 38, blue: 38)
+            case (false, true, true): return RGB(red: 217, green: 253, blue: 211)
+            case (false, true, false): return RGB(red: 225, green: 215, blue: 198)
+            case (false, false, _): return RGB(red: 255, green: 255, blue: 255)
             }
         }
 
