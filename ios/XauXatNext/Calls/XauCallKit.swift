@@ -23,7 +23,15 @@ final class XauCallKit: NSObject {
         return value
     }
 
+    /// Who ended a call the engine is told about.
+    enum Origin: Equatable { case system, app, reset }
+
     var handlers = Handlers()
+    /// Told with every end the engine is told about. Tests use it to tell
+    /// the system dropping a call from the adapter ending one.
+    var observe: ((CallLedger.Key, Origin) -> Void)?
+    // End actions the app itself asked the system for.
+    private var requested: Set<UUID> = []
     private(set) var ledger = CallLedger()
     private let provider: CXProvider
     private let controller = CXCallController()
@@ -91,9 +99,11 @@ final class XauCallKit: NSObject {
         guard ledger.current == key, let native = ledger.native else { return }
         // The delegate closes the ledger and tells the engine.
         let transaction = CXTransaction(action: CXEndCallAction(call: native))
+        requested.insert(native)
+        defer { requested.remove(native) }
         guard await settled(nil, { [controller] in controller.request(transaction, completion: $0) }) else {
             // The system did not take the action: close it here.
-            if let key = ledger.hangUp(native) { handlers.end(key) }
+            if let key = ledger.hangUp(native) { end(key, .app) }
             provider.reportCall(with: native, endedAt: nil, reason: .failed)
             return
         }
@@ -110,7 +120,12 @@ final class XauCallKit: NSObject {
     /// The system dropped every call of the app. The engine is told; the
     /// system is told nothing, it no longer has the call.
     func reset() {
-        if let key = ledger.reset() { handlers.end(key) }
+        if let key = ledger.reset() { end(key, .reset) }
+    }
+
+    private func end(_ key: CallLedger.Key, _ origin: Origin) {
+        observe?(key, origin)
+        handlers.end(key)
     }
 
     func lock() {
@@ -201,7 +216,9 @@ extension XauCallKit: CXProviderDelegate {
 
     nonisolated func provider(_ provider: CXProvider, perform action: CXEndCallAction) {
         MainActor.assumeIsolated {
-            if let key = ledger.hangUp(action.callUUID) { handlers.end(key) }
+            if let key = ledger.hangUp(action.callUUID) {
+                end(key, requested.contains(action.callUUID) ? .app : .system)
+            }
             // Ending a call that is already over still succeeds for the system.
             action.fulfill()
         }
