@@ -24,6 +24,14 @@ final class XauProfile: ObservableObject {
     @Published private(set) var savedTransfer: XauBackupReceipt?
     @Published private(set) var transferring = false
     @Published private(set) var transferPending = false
+    /// This install already produced a transfer code. The old iPhone may
+    /// have been deactivated with it, so the way to finish must stay open.
+    @Published private(set) var transferEnrolled = false
+
+    /// Whether the welcome screen shows the restore instead of onboarding.
+    static func resumesTransfer(pending: Bool, enrolled: Bool, declined: Bool) -> Bool {
+        pending || (enrolled && !declined)
+    }
     var isProtectedIdentity: Bool { settingsSession?.grant != nil }
     var identityGeneration: UUID { generation }
     var allowsExternalInbox: Bool { settingsSession?.scope == .primary && !isProtectedIdentity && !duressEnabled }
@@ -123,6 +131,7 @@ final class XauProfile: ObservableObject {
                 stage = .unlock
             } else {
                 transferPending = try await store.transferPending()
+                transferEnrolled = try await store.transferEnrolled()
                 stage = .create
             }
         } catch { stage = .unavailable }
@@ -693,6 +702,7 @@ extension XauProfile {
             try await store.restore(from: url, pin: pin, permit: credentialPermit)
             lock(automatic: false)
             transferPending = false
+            transferEnrolled = false
             biometricID = nil
             pinStatus = .ready
             stage = .unlock
@@ -710,6 +720,11 @@ private extension ProfileStore {
     func transferPending() throws -> Bool {
         guard account == "primary" else { return false }
         return try TransferKeys.receiver()?.receipt != nil
+    }
+
+    func transferEnrolled() throws -> Bool {
+        guard account == "primary" else { return false }
+        return try TransferKeys.receiver() != nil
     }
 
     func transferCode() throws -> UUID {

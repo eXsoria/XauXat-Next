@@ -24,4 +24,13 @@ final class XauTransferCodeTests: XCTestCase {
         XCTAssertNil(XauTransferCode(code.code.uuidString))
     }
     #endif
+
+    // An install that already made a code may be the only place the account
+    // can still land: the old iPhone is deactivated before the copy arrives.
+    @MainActor func testAnInstallThatAlreadyMadeACodeCanStillFinish() {
+        XCTAssertFalse(XauProfile.resumesTransfer(pending: false, enrolled: false, declined: false), "nothing starts one")
+        XCTAssertTrue(XauProfile.resumesTransfer(pending: false, enrolled: true, declined: false))
+        XCTAssertFalse(XauProfile.resumesTransfer(pending: false, enrolled: true, declined: true), "the user went back")
+        XCTAssertTrue(XauProfile.resumesTransfer(pending: true, enrolled: true, declined: true), "a stored copy cannot be skipped")
+    }
 }

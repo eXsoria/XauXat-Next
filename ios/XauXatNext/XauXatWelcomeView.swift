@@ -12,6 +12,7 @@ struct XauXatWelcomeView: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.scenePhase) private var scenePhase
     @State private var step = 0
+    @State private var declinedTransfer = false
     @State private var displayName = ""
     @State private var pin = ""
     @State private var document: AgreementDocument?
@@ -26,10 +27,15 @@ struct XauXatWelcomeView: View {
     private var waiting: Bool { unlocking && profile.pinStatus.blocked }
     private var offerBiometrics: Bool { scenePhase == .active && profile.canUseBiometrics }
 
+    private var resumesTransfer: Bool {
+        XauProfile.resumesTransfer(pending: profile.transferPending, enrolled: profile.transferEnrolled,
+                                   declined: declinedTransfer)
+    }
+
     var body: some View {
         GeometryReader { geometry in
             VStack(spacing: 0) {
-                if profile.stage == .create && !profile.transferPending { onboardingHeader }
+                if profile.stage == .create && !resumesTransfer { onboardingHeader }
                 switch profile.stage {
                 case .checking:
                     ProgressView()
@@ -54,10 +60,12 @@ struct XauXatWelcomeView: View {
                         }
                     }
                 case .create:
-                    // The original has no account transfer. Only an install that
-                    // was already interrupted mid-restore may finish it.
-                    if profile.transferPending {
-                        XauReceiveTransfer(profile: profile) {}
+                    // The original has no account transfer, so nothing starts
+                    // one. An install that already produced a code, or already
+                    // stored the copy, can still finish: the old iPhone may be
+                    // deactivated by now.
+                    if resumesTransfer {
+                        XauReceiveTransfer(profile: profile) { declinedTransfer = true }
                     } else if step == 3 {
                         notificationsStep(geometry)
                     } else {
