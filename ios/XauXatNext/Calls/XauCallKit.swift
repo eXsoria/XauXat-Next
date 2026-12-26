@@ -99,10 +99,11 @@ final class XauCallKit: NSObject {
         guard ledger.current == key, let native = ledger.native else { return }
         // The delegate closes the ledger and tells the engine.
         let transaction = CXTransaction(action: CXEndCallAction(call: native))
+        // The delegate may perform the action after the request completes.
         requested.insert(native)
-        defer { requested.remove(native) }
         guard await settled(nil, { [controller] in controller.request(transaction, completion: $0) }) else {
             // The system did not take the action: close it here.
+            requested.remove(native)
             if let key = ledger.hangUp(native) { end(key, .app) }
             provider.reportCall(with: native, endedAt: nil, reason: .failed)
             return
@@ -211,6 +212,7 @@ extension XauCallKit: CXProviderDelegate {
             if let key = ledger.hangUp(action.callUUID) {
                 end(key, requested.contains(action.callUUID) ? .app : .system)
             }
+            requested.remove(action.callUUID)
             // Ending a call that is already over still succeeds for the system.
             action.fulfill()
         }
