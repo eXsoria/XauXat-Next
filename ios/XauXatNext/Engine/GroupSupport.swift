@@ -79,6 +79,9 @@ extension GroupResponse {
 
         var date: Date? { timeMs.flatMap(Self.date) }
 
+        /// The same rule as a group message: see `GroupResponse.Row`.
+        var bubbleSent: Bool { GroupResponse.Row.bubbleSent(outgoing: outgoing, state: state) }
+
         var status: String? {
             switch state {
             case "queued", "sending": return "A enviar…"

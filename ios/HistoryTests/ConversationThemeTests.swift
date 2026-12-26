@@ -103,4 +103,18 @@ final class ConversationThemeTests: XCTestCase {
         XCTAssertTrue(Row.bubbleSent(outgoing: true, state: "accepted"))
         XCTAssertTrue(Row.bubbleSent(outgoing: true, state: nil))
     }
+
+    func testASupportMessageStillBeingSentKeepsThePendingColour() throws {
+        func message(_ state: String?, outgoing: Bool = true) throws -> GroupResponse.SupportMessage {
+            var fields: [String: Any] = ["id": "m", "outgoing": outgoing, "text": "A"]
+            if let state { fields["state"] = state }
+            return try JSONDecoder().decode(GroupResponse.SupportMessage.self,
+                                            from: JSONSerialization.data(withJSONObject: fields))
+        }
+        for state in ["queued", "sending", "uncertain", "cancelled"] {
+            XCTAssertFalse(try message(state).bubbleSent, state)
+        }
+        XCTAssertTrue(try message("accepted").bubbleSent)
+        XCTAssertTrue(try message(nil, outgoing: false).bubbleSent)
+    }
 }
