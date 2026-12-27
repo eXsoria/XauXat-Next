@@ -971,24 +971,25 @@ private struct ConversationTimeline: View {
                         Button {
                             restoreTop = nil
                             window.jumpToLatest(count: entries.count)
-                            reader.scrollTo("end", anchor: .bottom)
+                            withAnimation { reader.scrollTo("end", anchor: .bottom) }
                         } label: {
-                            Image(systemName: "arrow.down")
-                                .frame(width: 44, height: 44).background(.regularMaterial, in: Circle())
-                                .overlay(alignment: .topTrailing) {
-                                    if unread > 0 {
-                                        Text(verbatim: String(unread))
-                                            .font(.caption2.weight(.semibold))
-                                            .foregroundColor(.white)
-                                            .padding(.horizontal, 5).frame(minWidth: 18, minHeight: 18)
-                                            .background(Color.accentColor, in: Capsule())
-                                    }
+                            // FloatingButtons of the original: the count
+                            // takes the place of the arrow.
+                            Group {
+                                if let count = XauScrollToEnd.count(unread: unread) {
+                                    Text(verbatim: count).font(.callout)
+                                } else {
+                                    Image(systemName: "chevron.down")
                                 }
+                            }
+                            .foregroundColor(.accentColor)
+                            .frame(width: 44, height: 44)
+                            .background(Color(uiColor: .tertiarySystemGroupedBackground), in: Circle())
                         }
                         .accessibilityLabel("Ir para a última mensagem")
                         .accessibilityValue(unread > 0 ? "\(unread) por ler" : "")
                         .accessibilityIdentifier("message.latest")
-                        .padding(12)
+                        .padding()
                     }
                 }
             }
