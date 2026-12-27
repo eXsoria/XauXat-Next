@@ -32,7 +32,9 @@ final class XauCallKit: NSObject {
     var observe: ((CallLedger.Key, Origin) -> Void)?
     // End actions the app itself asked the system for.
     private var requested: Set<UUID> = []
-    private(set) var ledger = CallLedger()
+    /// Only this type changes it. Tests put a call in it that the
+    /// simulator's call service would drop.
+    var ledger = CallLedger()
     private let provider: CXProvider
     private let controller = CXCallController()
 
@@ -58,7 +60,7 @@ final class XauCallKit: NSObject {
         guard case .incoming(let native, let shown) = ledger.incoming(key, name: name) else { return false }
         let update = Self.update(native, name: shown)
         if await settled(native, { [provider] in provider.reportNewIncomingCall(with: native, update: update, completion: $0) }) {
-            return true
+            return stillCurrent(native, key)
         }
         _ = ledger.refused(native)
         return false
@@ -70,11 +72,21 @@ final class XauCallKit: NSObject {
         let action = CXStartCallAction(call: native, handle: CXHandle(type: .generic, value: native.uuidString))
         let transaction = CXTransaction(action: action)
         if await settled(native, { [controller] in controller.request(transaction, completion: $0) }) {
+            guard stillCurrent(native, key) else { return false }
             provider.reportCall(with: native, updated: Self.update(native, name: shown))
             return true
         }
         _ = ledger.refused(native)
         return false
+    }
+
+    // A lock or remote end can win while CallKit is deciding.
+    private func stillCurrent(_ native: UUID, _ key: CallLedger.Key) -> Bool {
+        guard ledger.native == native, ledger.current == key else {
+            provider.reportCall(with: native, endedAt: nil, reason: .failed)
+            return false
+        }
+        return true
     }
 
     func connected(_ key: CallLedger.Key, outgoing: Bool) {
@@ -108,6 +120,14 @@ final class XauCallKit: NSObject {
             provider.reportCall(with: native, endedAt: nil, reason: .failed)
             return
         }
+    }
+
+    /// The user answered inside the app. The system screen follows. Nothing
+    /// is asked for a call the system screen already answered.
+    func answer(_ key: CallLedger.Key) async {
+        guard let native = ledger.answerable(key) else { return }
+        let transaction = CXTransaction(action: CXAnswerCallAction(call: native))
+        _ = await settled(nil, { [controller] in controller.request(transaction, completion: $0) })
     }
 
     /// The system dropped every call of the app. The engine is told; the
@@ -193,6 +213,7 @@ extension XauCallKit: CXProviderDelegate {
 
     nonisolated func provider(_ provider: CXProvider, perform action: CXStartCallAction) {
         MainActor.assumeIsolated {
+            guard ledger.native == action.callUUID else { action.fail(); return }
             provider.reportOutgoingCall(with: action.callUUID, startedConnectingAt: nil)
             action.fulfill()
         }
@@ -202,8 +223,10 @@ extension XauCallKit: CXProviderDelegate {
         MainActor.assumeIsolated {
             guard let key = ledger.answer(action.callUUID) else { action.fail(); return }
             if handlers.answer(key) { action.fulfill() } else {
-                // The engine could not answer: nothing may stay "answered".
-                _ = ledger.hangUp(action.callUUID)
+                // The engine could not answer: nothing may stay "answered",
+                // here or in the app, whose call the system no longer shows.
+                // One the app closed by itself keeps its message on screen.
+                if ledger.hangUp(action.callUUID) != nil { end(key, .app) }
                 action.fail()
                 provider.reportCall(with: action.callUUID, endedAt: nil, reason: .failed)
             }

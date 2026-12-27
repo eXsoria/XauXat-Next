@@ -38,6 +38,24 @@ struct CallLedger {
     var current: Key? { live?.key }
     var native: UUID? { live?.native }
 
+    /// An incoming call nobody answered yet.
+    var ringing: Bool { live.map { !$0.outgoing && !$0.answered } ?? false }
+
+    /// The system screen shows this call as connected: an outgoing call,
+    /// or an incoming one whose answer went through the system. A call
+    /// the system refused to answer is live here but not held.
+    func holds(_ key: Key) -> Bool {
+        live.map { $0.key == key && $0.connected } ?? false
+    }
+
+    /// The system call to answer when the user answers inside the app.
+    /// `nil` once it was answered, on either screen: the system is asked
+    /// only once.
+    func answerable(_ key: Key) -> UUID? {
+        guard ringing, live?.key == key else { return nil }
+        return live?.native
+    }
+
     /// The name handed to the system. `nil` means protected.
     static func name(_ visible: String?) -> String {
         guard let visible, !visible.isEmpty else { return protectedName }

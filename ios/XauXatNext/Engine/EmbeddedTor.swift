@@ -12,6 +12,9 @@ final class EmbeddedTor: NSObject {
     private let subscribers = TorSubscribers()
     private let legacyID = UUID()
     private var scheduled: UUID?
+    /// Conversations with a call. Their signalling has to survive the
+    /// system call screen covering the app.
+    private var calls = Set<UUID>()
 
     private override init() {
         super.init()
@@ -19,7 +22,7 @@ final class EmbeddedTor: NSObject {
         for event in [UIApplication.willResignActiveNotification,
                       UIApplication.protectedDataWillBecomeUnavailableNotification,
                       UIApplication.didEnterBackgroundNotification] {
-            center.addObserver(self, selector: #selector(suspendRoute), name: event, object: nil)
+            center.addObserver(self, selector: #selector(left), name: event, object: nil)
         }
         for event in [UIApplication.didBecomeActiveNotification,
                       UIApplication.protectedDataDidBecomeAvailableNotification] {
@@ -65,10 +68,20 @@ final class EmbeddedTor: NSObject {
     }
 
     private var foreground: Bool {
-        UIApplication.shared.applicationState == .active && UIApplication.shared.isProtectedDataAvailable
+        XauCallPresence.open(UIApplication.shared.applicationState,
+                             protected: UIApplication.shared.isProtectedDataAvailable, call: !calls.isEmpty)
     }
 
-    @objc private func suspendRoute() {
+    func holdForCall(_ id: UUID, _ held: Bool) {
+        if held { calls.insert(id) } else { calls.remove(id) }
+        if !foreground { suspendRoute() }
+    }
+
+    @objc private func left(_ event: Notification) {
+        if XauCallPresence.closes(on: event.name, call: !calls.isEmpty) { suspendRoute() }
+    }
+
+    private func suspendRoute() {
         monitor?.cancel()
         monitor = nil
         reset(nil)

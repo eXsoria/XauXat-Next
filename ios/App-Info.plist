@@ -15,5 +15,9 @@
             </array>
         </dict>
     </array>
+    <key>UIBackgroundModes</key>
+    <array>
+        <string>voip</string>
+    </array>
 </dict>
 </plist>

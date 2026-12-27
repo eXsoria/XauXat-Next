@@ -99,7 +99,23 @@ final class PickedAttachmentTests: XCTestCase {
                 context.fill(CGRect(x: col * 4, y: 0, width: 4, height: 1024))
             }
         }
-        let picked = try XCTUnwrap(XauPickedAttachment.photo(image))
+        // Exercise real source metadata. Neither coordinates nor the original
+        // timestamp may survive in the attachment or its preview.
+        let original = NSMutableData()
+        let encoder = try XCTUnwrap(CGImageDestinationCreateWithData(original, "public.jpeg" as CFString, 1, nil))
+        let metadata: [CFString: Any] = [
+            kCGImagePropertyExifDictionary: [kCGImagePropertyExifDateTimeOriginal: "2020:01:02 03:04:05"],
+            kCGImagePropertyGPSDictionary: [kCGImagePropertyGPSLatitude: 38.7, kCGImagePropertyGPSLatitudeRef: "N"] as [CFString: Any]
+        ]
+        CGImageDestinationAddImage(encoder, try XCTUnwrap(image.cgImage), metadata as CFDictionary)
+        XCTAssertTrue(CGImageDestinationFinalize(encoder))
+        let input = try XCTUnwrap(CGImageSourceCreateWithData(original as Data as CFData, nil))
+        let inputInfo = try XCTUnwrap(CGImageSourceCopyPropertiesAtIndex(input, 0, nil) as? [CFString: Any])
+        XCTAssertNotNil(inputInfo[kCGImagePropertyGPSDictionary])
+        let sourceExif = try XCTUnwrap(inputInfo[kCGImagePropertyExifDictionary] as? [CFString: Any])
+        XCTAssertNotNil(sourceExif[kCGImagePropertyExifDateTimeOriginal])
+        let tagged = try XCTUnwrap(UIImage(data: original as Data))
+        let picked = try XCTUnwrap(XauPickedAttachment.photo(tagged))
         XCTAssertEqual(picked.kind, "image")
         XCTAssertTrue(picked.name.hasSuffix(".jpg"))
         XCTAssertLessThanOrEqual(picked.data.count, XauPickedAttachment.maxBytes)
@@ -116,7 +132,20 @@ final class PickedAttachmentTests: XCTestCase {
             let source = try XCTUnwrap(CGImageSourceCreateWithData(bytes as CFData, nil))
             let info = try XCTUnwrap(CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any])
             XCTAssertNil(info[kCGImagePropertyGPSDictionary])
-            XCTAssertNil(info[kCGImagePropertyExifDictionary])
+            // Some ImageIO versions add these three properties even for
+            // freshly rendered pixels. Reject every other EXIF field.
+            if let value = info[kCGImagePropertyExifDictionary] {
+                let exif = try XCTUnwrap(value as? [CFString: Any])
+                let allowed: [CFString: Int] = [
+                    kCGImagePropertyExifColorSpace: 1,
+                    kCGImagePropertyExifPixelXDimension: frame.width,
+                    kCGImagePropertyExifPixelYDimension: frame.height
+                ]
+                for (key, field) in exif {
+                    let expected = try XCTUnwrap(allowed[key], "Unexpected EXIF field: \(key)")
+                    XCTAssertEqual(field as? Int, expected)
+                }
+            }
         }
     }
 }

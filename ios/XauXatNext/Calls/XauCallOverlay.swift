@@ -5,10 +5,12 @@ import AudioToolbox
 @MainActor
 struct XauCallOverlay: View {
     @ObservedObject var calls: XauVoiceCalls
+    /// The account on screen. A call of another one is never shown.
+    let owner: UUID?
     @Environment(\.scenePhase) private var scene
 
     var body: some View {
-        if let call = calls.current, scene == .active {
+        if let call = calls.current, call.owner == owner, scene == .active {
             XauAudioScreen(call: call, chat: call.chat)
                 .id(call.id)
         }
@@ -50,6 +52,26 @@ private struct XauAudioScreen: View {
                         Label(call.voice.effect.name, systemImage: "waveform")
                             .font(.footnote)
                     }
+                    controls
+                    Spacer(minLength: 14)
+                }
+                .padding(.horizontal, 22)
+                .multilineTextAlignment(.center)
+                .foregroundColor(.white)
+            } else if call.audioOnly {
+                // The conversation is closed: nothing of it is shown.
+                VStack(spacing: 18) {
+                    Spacer(minLength: 12)
+                    Text("Chamada em curso")
+                        .font(.largeTitle.bold()).lineLimit(2).minimumScaleFactor(0.7)
+                    status
+                        .font(.title3)
+                        .accessibilityIdentifier("call.status")
+                    Spacer(minLength: 10)
+                    Text("A conversa volta a abrir quando a chamada terminar.")
+                        .font(.footnote)
+                        .foregroundColor(Color.white.opacity(0.78))
+                        .fixedSize(horizontal: false, vertical: true)
                     controls
                     Spacer(minLength: 14)
                 }
@@ -118,14 +140,14 @@ private struct XauAudioScreen: View {
             switch call.stage {
             case .incoming, .confirming:
                 action(call.outgoing ? "Cancelar" : "Recusar", "phone.down.fill", .red, call.hangUp)
-                action(call.outgoing ? "Ligar" : "Atender", "phone.fill", .green, call.confirm)
+                action(call.outgoing ? "Ligar" : "Atender", "phone.fill", .green) { call.confirm() }
                 maskButton("Stealth", selected: true, call.confirmMasked)
                     .accessibilityLabel(call.outgoing ? "Ligar com máscara de voz" : "Atender com máscara de voz")
                     .accessibilityIdentifier("call.stealth.answer")
             case .missingRelays:
                 action("Fechar", "xmark", .red, call.hangUp)
                 action("Definições", "gearshape.fill", .gray) { settings = true }
-                action("Tentar", "phone.fill", .green, call.confirm)
+                action("Tentar", "phone.fill", .green) { call.confirm() }
             case .error:
                 action("Fechar", "xmark", .gray, call.hangUp)
             default:

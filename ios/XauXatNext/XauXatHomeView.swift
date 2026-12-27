@@ -29,6 +29,7 @@ struct XauXatNextApp: App {
             }
             .onAppear {
                 DispatchQueue.global(qos: .utility).async { XauDocumentExport.cleanPreviousSession() }
+                profile.voiceCalls = directory.calls
                 notifications.coordinator = directory.notifications
                 XauXatPlusEntitlements.shared.start()
             }
@@ -36,11 +37,11 @@ struct XauXatNextApp: App {
             .onChange(of: phase) { phase in
                 if phase == .active { XauXatPlusEntitlements.shared.becameActive() }
                 if phase == .inactive { directory.groups.endProtectedAccess() }
-                if phase == .background { invitations = InvitationInbox(); directory.lock(); profile.lock() }
+                if phase == .background { invitations = InvitationInbox(); directory.suspend(); profile.lock() }
             }
             .onReceive(NotificationCenter.default.publisher(for: UIApplication.protectedDataWillBecomeUnavailableNotification)) { _ in
                 invitations = InvitationInbox()
-                directory.lock()
+                directory.suspend()
                 profile.lock()
             }
         }
@@ -110,7 +111,7 @@ private struct XauXatHomeView: View {
         .accessibilityHidden(directory.calls.current != nil)
         .allowsHitTesting(directory.calls.current == nil)
         .overlay {
-            XauCallOverlay(calls: directory.calls)
+            XauCallOverlay(calls: directory.calls, owner: profile.slotID)
         }
         .tint(palette.ink)
         .sheet(isPresented: $addingGroup) {

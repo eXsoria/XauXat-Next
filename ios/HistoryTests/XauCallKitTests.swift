@@ -34,10 +34,16 @@ final class XauCallKitTests: XCTestCase {
     private func ring(_ calls: XauCallKit, _ key: CallLedger.Key) async throws -> UUID {
         let shown = await calls.incoming(key, name: nil)
         if !shown {
-            // Only a call the system was asked about and refused is
-            // remembered as over. Anything else is the adapter's fault.
+            // The provider may reset during the asynchronous report. It must
+            // forget the native call and notify exactly once for this key.
+            XCTAssertNil(calls.ledger.current)
+            XCTAssertNil(calls.ledger.native)
             var asked = calls.ledger
             XCTAssertNil(asked.incoming(key, name: nil), "the adapter never asked the system")
+            try XCTSkipIf(origins == [Ended(key: key, origin: .system)],
+                          "The system ended the call before completing its report")
+            try XCTSkipIf(origins == [Ended(key: key, origin: .reset)],
+                          "CallKit reset the provider before completing its report")
             XCTAssertEqual(origins, [], "a refused call has no end to tell")
             throw XCTSkip("This runtime refused the incoming call")
         }
@@ -83,6 +89,21 @@ final class XauCallKitTests: XCTestCase {
         XCTAssertFalse(other)
         answer?(CocoaError(.userCancelled))
         XCTAssertEqual(dropped.calls, [native])
+    }
+
+    func testResetDuringPendingReportForgetsTheCallAndNotifiesOnce() {
+        let calls = fresh()
+        let key = CallLedger.Key(chat: UUID(), id: "waiting")
+        var ended: [CallLedger.Key] = []
+        calls.handlers.end = { ended.append($0) }
+        XCTAssertNotNil(calls.ledger.incoming(key, name: nil))
+        calls.reset()
+        calls.reset()
+        XCTAssertEqual(ended, [key])
+        XCTAssertEqual(origins, [Ended(key: key, origin: .reset)])
+        XCTAssertNil(calls.ledger.current)
+        XCTAssertNil(calls.ledger.native)
+        XCTAssertNil(calls.ledger.incoming(key, name: nil))
     }
 
     func testAResetOfTheSystemTellsTheEngineAndLeavesNoCall() async throws {
@@ -193,11 +214,14 @@ final class XauCallKitTests: XCTestCase {
         try await answerOnTheSystemScreen(native, key)
         _ = await eventually { !asked.isEmpty }
         XCTAssertEqual(asked, [key])
+        // Answering again inside the app reaches the engine no second time.
+        await calls.answer(key)
         // Measured on the iOS 26.3 simulator: 36 ms after the answer is
         // fulfilled the system sends an end action for the same call,
         // without ever activating the audio session. Where that happens
         // the rest cannot be checked; anywhere else it is.
         try await Task.sleep(nanoseconds: 300_000_000)
+        XCTAssertEqual(asked, [key], "one answer reaches the engine")
         defer { calls.ended(key) }
         // Only an end action the app never asked for excuses the rest:
         // the adapter ending the answered call fails here.
@@ -208,14 +232,34 @@ final class XauCallKitTests: XCTestCase {
         XCTAssertEqual(calls.ledger.current, key, "answered and still the app's call")
     }
 
+    func testAnAnswerTheAppAlreadyReportedIsNotEndedAgain() async throws {
+        let calls = fresh()
+        var ended: [CallLedger.Key] = []
+        let key = CallLedger.Key(chat: UUID(), id: "h")
+        // The app closes the call itself, with a message for the user.
+        var asked = false
+        calls.handlers.answer = { calls.ended($0, failed: true); asked = true; return false }
+        calls.handlers.end = { ended.append($0) }
+        let native = try await ring(calls, key)
+        try await answerOnTheSystemScreen(native, key)
+        let reached = await eventually { asked }
+        XCTAssertTrue(reached)
+        XCTAssertEqual(ended, [], "the message stays on screen")
+        XCTAssertNil(calls.ledger.current)
+    }
+
     func testAnAnswerTheEngineCannotHonourEndsTheCall() async throws {
         let calls = fresh()
+        var ended: [CallLedger.Key] = []
         calls.handlers.answer = { _ in false }
+        calls.handlers.end = { ended.append($0) }
         let key = CallLedger.Key(chat: UUID(), id: "e")
         let native = try await ring(calls, key)
         try await answerOnTheSystemScreen(native, key)
         let closed = await eventually { calls.ledger.current == nil }
         XCTAssertTrue(closed, "nothing stays answered without the engine")
+        XCTAssertEqual(ended, [key], "the app's own call ends with it: the system no longer shows it")
+        XCTAssertEqual(origins, [Ended(key: key, origin: .app)])
         let over = await eventually { self.observer.calls.allSatisfy(\.hasEnded) }
         XCTAssertTrue(over)
     }

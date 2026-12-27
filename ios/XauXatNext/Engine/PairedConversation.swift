@@ -317,7 +317,7 @@ final class PairedConversation: NSObject, ObservableObject {
     }
 
     func restore(required: Bool) async {
-        guard stage == .permission, let slot, foreground else { return }
+        guard stage == .permission, let slot, foreground, !waitsForCall else { return }
         let current = token
         verifiedEmptySlot = false
         if !required || access == nil {
@@ -545,14 +545,48 @@ final class PairedConversation: NSObject, ObservableObject {
         super.init()
         for event in [UIApplication.willResignActiveNotification, UIApplication.didEnterBackgroundNotification,
                       UIApplication.protectedDataWillBecomeUnavailableNotification] {
-            NotificationCenter.default.addObserver(self, selector: #selector(lock), name: event, object: nil)
+            NotificationCenter.default.addObserver(self, selector: #selector(left), name: event, object: nil)
         }
         NotificationCenter.default.addObserver(self, selector: #selector(timeChanged),
                                                name: UIApplication.significantTimeChangeNotification, object: nil)
     }
 
     private var foreground: Bool {
-        UIApplication.shared.applicationState == .active && UIApplication.shared.isProtectedDataAvailable
+        XauCallPresence.open(UIApplication.shared.applicationState,
+                             protected: UIApplication.shared.isProtectedDataAvailable, call: holdsCall)
+    }
+
+    /// A call is using this conversation. Its engine and route stay while
+    /// the app is only covered, so the call can be answered on the system
+    /// screen. Background and a locked iPhone still close it.
+    var heldCallID: UUID? {
+        didSet { holdsCall = heldCallID != nil }
+    }
+    private(set) var holdsCall = false {
+        didSet {
+            guard holdsCall != oldValue else { return }
+            EmbeddedTor.shared.holdForCall(subscriptionID, holdsCall)
+            if !holdsCall, !foreground { lock() }
+        }
+    }
+
+    /// A call kept only its audio when this position was closed. The engine
+    /// would end that call on opening, so the position waits for its end.
+    var waitsForCall = false
+
+    /// Told right before a lock closes the conversation of a call, so the
+    /// call never sees it closed without knowing why.
+    var callLocks: (() -> Void)?
+
+    @objc func left(_ event: Notification) {
+        guard XauCallPresence.closes(on: event.name, call: holdsCall) else {
+            // Nothing typed or revealed stays behind the system screen.
+            pauseLive()
+            cancelTimedReads()
+            return
+        }
+        if holdsCall { callLocks?() }
+        lock()
     }
 
     var canSend: Bool {
@@ -1585,7 +1619,7 @@ final class PairedConversation: NSObject, ObservableObject {
         revokeDeletedOnConnect = false
     }
 
-    @objc func lock() {
+    func lock() {
         pauseLive()
         transfers.reset()
         cancelTimedReads()
@@ -1905,7 +1939,7 @@ final class PairedConversation: NSObject, ObservableObject {
     }
 
     private func open(replacing previous: DirectIdentity? = nil) async {
-        guard let slot, let access = access, foreground, !Task.isCancelled else { return }
+        guard let slot, let access = access, foreground, !waitsForCall, !Task.isCancelled else { return }
         stage = .opening
         let generation = UUID()
         token = generation

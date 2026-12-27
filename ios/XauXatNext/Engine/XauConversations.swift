@@ -106,6 +106,15 @@ final class XauConversations: ObservableObject {
 
     func lock() {
         calls.lock()
+        clearSessions()
+    }
+
+    func suspend() {
+        calls.suspend()
+        clearSessions()
+    }
+
+    private func clearSessions() {
         shares.lock()
         notifications.lock()
         groups.lock()
@@ -120,6 +129,14 @@ final class XauConversations: ObservableObject {
         source = nil
         discovered = false
         restoring = true
+    }
+
+    /// The conversation of a call that kept only its audio opens now. The
+    /// engine then tells the other side that the call is over.
+    private func callEnded() {
+        guard members.contains(where: { $0.waitsForCall }) else { return }
+        members.forEach { $0.waitsForCall = false }
+        if let source { Task { await activate(source) } }
     }
 
     private func ready(_ profile: XauProfile) -> Bool {
@@ -137,16 +154,22 @@ final class XauConversations: ObservableObject {
     }
 
     func activate(_ profile: XauProfile) async {
+        // Before anything can stop this account from opening: a call of
+        // another one never goes on under it.
+        if let id = profile.slotID { calls.admit(id) }
         guard ready(profile), let id = profile.slotID else { return }
         if activeProfile != id || source !== profile {
-            lock()
+            suspend()
             activeProfile = id
             source = profile
             groups.$connected.removeDuplicates().dropFirst()
                 .sink { [weak self] _ in self?.objectWillChange.send() }
                 .store(in: &observations)
             calls.$current.map { $0?.id }.removeDuplicates().dropFirst()
-                .sink { [weak self] _ in self?.objectWillChange.send() }
+                .sink { [weak self] call in
+                    self?.objectWillChange.send()
+                    if call == nil { Task { @MainActor in self?.callEnded() } }
+                }
                 .store(in: &observations)
             groups.$rooms.map { $0.reduce(0) { $0 + $1.badge } }.removeDuplicates().dropFirst()
                 .sink { [weak self] _ in self?.objectWillChange.send() }
@@ -172,7 +195,7 @@ final class XauConversations: ObservableObject {
         // Serial opening avoids simultaneous large history buffers at unlock.
         for session in members {
             guard current == epoch, ready(profile) else { return }
-            if session.unused { continue }
+            if session.unused || session.waitsForCall { continue }
             if session.stage == .permission {
                 // Recheck the index. A gap must not create a new identity
                 // during restoration, even if it is the first position.
@@ -239,6 +262,7 @@ final class XauConversations: ObservableObject {
     private func session(at position: Int, owner: UUID, profile: XauProfile, unused: Bool) -> PairedConversation {
         let session = PairedConversation(access: access)
         session.bind(to: owner, position: position, source: profile, unused: unused)
+        session.waitsForCall = XauCallPresence.waits(position: session.localNumber, owner: owner, call: calls.kept)
         session.applyArchive(profile.archive)
         profile.$publication.removeDuplicates { $0?.revision == $1?.revision }
             .dropFirst().sink { [weak session] publication in
