@@ -47,8 +47,8 @@ struct XauTimedMessage: View {
         .textSelection(.disabled)
         .privacySensitive()
         .modifier(ChatBubbleFace(outgoing: outgoing))
-        .padding(outgoing ? .leading : .trailing, 46)
-        .frame(maxWidth: .infinity, alignment: outgoing ? .trailing : .leading)
+        .environment(\.xauBubbleSent, row.bubbleSent(outgoing: outgoing))
+        .modifier(XauBubbleRow(outgoing: outgoing))
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("message.timed")
         .background(GeometryReader { proxy in
@@ -119,8 +119,13 @@ struct XauTimedMessage: View {
                 Image(systemName: "timer")
                 Text(verbatim: TimedUnit.duration(timer.ttl, compact: true))
                     .accessibilityLabel(Text(verbatim: TimedUnit.duration(timer.ttl)))
-                if let created = row.createdAt { Text(created, style: .time).monospacedDigit() }
-                if outgoing { Text(verbatim: row.status) }
+                if let created = row.createdAt { Text(created, style: .time) }
+                // The same words as an ordinary sent bubble in this conversation.
+                // A failed or uncertain one gets the same glyph too.
+                if outgoing, let delivery = row.delivery {
+                    Text(verbatim: delivery.text)
+                    XauStatusMark(mark: delivery.mark)
+                }
             }
             .font(.caption2)
             .foregroundColor(.secondary)

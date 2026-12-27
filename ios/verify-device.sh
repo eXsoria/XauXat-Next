@@ -62,6 +62,7 @@ XAUXAT_NTF_SERVER="$push_server" XAUXAT_PUSH_ENVIRONMENT="$push_environment" XAU
     XAUXAT_SUPPORT_CONTACT_B64="$support_contact" XAUXAT_CALL_RELAYS_FILE="$call_relays_file" python3 -B ../ci/prepare_ios_push.py "$archive" \
     xcodebuild -project XauXatNext.xcodeproj -scheme XauXatNext -configuration Release \
     -destination 'generic/platform=iOS' -derivedDataPath "$out/DerivedData" \
+    -disableAutomaticPackageResolution -onlyUsePackageVersionsFromResolvedFile \
     -archivePath "$archive" "${flags[@]}" archive
 unset push_server push_environment share_group service_id call_relays_file support_contact
 app="$archive/Products/Applications/XauXatNext.app"

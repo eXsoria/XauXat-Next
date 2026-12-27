@@ -146,7 +146,7 @@ private struct XauSettingsLock: View {
             }
         } header: { Text("PIN de coação") } footer: {
             if profile.duressEnabled {
-                Text("Ativo. No desbloqueio da app, este PIN elimina a conta principal deste iPhone e promove o disfarce sem nova confirmação. A proteção mantém-se se o plano mudar. Desativa-a aqui para voltar a alterar PINs, criar ou proteger identidades principais, transferir a conta ou configurar notificações e partilha.")
+                Text("Ativo. No desbloqueio da app, este PIN elimina a conta principal deste iPhone e promove o disfarce sem nova confirmação. A proteção mantém-se se o plano mudar. Desativa-a aqui para voltar a alterar PINs, criar ou proteger identidades principais ou configurar notificações e partilha.")
             } else if !plus.isAuthorized(for: .duressPIN) {
                 Text("A ativação do PIN de coação faz parte do XauXat Plus.")
             } else if !profile.hasAlternate || profile.alternatePaused {

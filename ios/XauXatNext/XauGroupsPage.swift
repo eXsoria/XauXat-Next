@@ -1235,6 +1235,7 @@ private struct XauGroupConversation: View {
                 .modifier(XauStickerLabel(active: sticker))
         }
         .modifier(XauBubbleFrame(outgoing: row.outgoing, sticker: sticker))
+        .environment(\.xauBubbleSent, row.bubbleSent)
         .contextMenu {
             if let session, let account = profile.slotID, !groups.busy, !submitting {
                 let target = Target(account: account, room: id, session: session, row: row)

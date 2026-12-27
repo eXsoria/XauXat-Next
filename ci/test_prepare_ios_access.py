@@ -1,5 +1,6 @@
 """Offline release preparation with synthetic operators, Xcode and GitHub."""
 import base64
+import io
 import json
 from pathlib import Path
 import plistlib
@@ -142,6 +143,8 @@ class Settings(unittest.TestCase):
         run.return_value = json.dumps([dict(target="XauXatNext", buildSettings=settings)])
         self.assertEqual(prep.release_settings(Path.cwd(), "369"), ("2.0", "369"))
         self.assertIn("CURRENT_PROJECT_VERSION=369", run.call_args.args[0])
+        for flag in prep.PACKAGE_FLAGS:
+            self.assertIn(flag, run.call_args.args[0])
         self.assertEqual(prep.release_settings(Path.cwd(), None), ("2.0", "369"))
         self.assertNotIn("CURRENT_PROJECT_VERSION=369", run.call_args.args[0])
         for bad in ["370", "0", "001", "10000", "1.1", "-sdk"]:
@@ -151,6 +154,16 @@ class Settings(unittest.TestCase):
                                             buildSettings=dict(settings, CONFIGURATION="Debug"))])
         with self.assertRaises(ValueError):
             prep.release_settings(Path.cwd(), None)
+
+    @patch.object(subprocess, "check_output")
+    def test_a_refused_lock_file_says_why(self, run):
+        reason = b"x" * 3000 + b"error: Could not resolve package dependencies"
+        run.side_effect = subprocess.CalledProcessError(74, ["xcodebuild"], stderr=reason)
+        with patch("sys.stderr", new_callable=io.StringIO) as shown:
+            with self.assertRaises(subprocess.CalledProcessError):
+                prep.release_settings(Path.cwd(), None)
+        self.assertTrue(shown.getvalue().endswith(reason[-45:].decode()))
+        self.assertLessEqual(len(shown.getvalue()), 2000)
 
 
 class PushPackaging(unittest.TestCase):
@@ -179,6 +192,8 @@ class PushPackaging(unittest.TestCase):
             def build(args, *, check, env):
                 self.assertTrue(check)
                 self.assertEqual(args[args.index("-target")+1], "NotificationService")
+                for flag in push.PACKAGE_FLAGS:
+                    self.assertIn(flag, args)
                 self.assertIn("XAU_NSE_ID=" + bid, args)
                 self.assertFalse(any("ENTITLEMENTS=" in arg for arg in args))
                 (path / "NotificationProducts/NotificationService.appex").mkdir(parents=True)
@@ -350,6 +365,11 @@ class PushPackaging(unittest.TestCase):
                                  plistlib.loads(push.APP_TEMPLATE.read_bytes()))
 
             def interrupted(args, *, check, env):
+                # Whatever the caller passed, the archive resolves packages
+                # from the lock file only, and still ends in "archive".
+                for flag in push.PACKAGE_FLAGS:
+                    self.assertEqual(args.count(flag), 1)
+                self.assertEqual(args[-1], "archive")
                 build(args, check=check, env=env)
                 raise subprocess.CalledProcessError(1, args)
 

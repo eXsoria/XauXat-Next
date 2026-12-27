@@ -292,6 +292,16 @@ enum GroupResponse {
         var date: Date? {
             (createdMs ?? brokerMs).map { Date(timeIntervalSince1970: Double($0) / 1000) }
         }
+        /// Whether the bubble may take the settled colour: anything received,
+        /// and what a relay took. Pending, uncertain and cancelled do not.
+        static func bubbleSent(outgoing: Bool, state: String?) -> Bool {
+            guard outgoing else { return true }
+            switch state {
+            case "queued", "sending", "uncertain", "cancelled": return false
+            default: return true
+            }
+        }
+        var bubbleSent: Bool { Self.bubbleSent(outgoing: outgoing, state: state) }
         var status: String? {
             guard outgoing, !deleted else { return nil }
             switch state {

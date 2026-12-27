@@ -18,18 +18,25 @@ private extension EnvironmentValues {
 
 struct XauExportActions: View {
     let selection: ConversationExport?
+    enum Entry { case share, copy }
+    /// One of the two entries, for a menu that places them itself.
+    var only: Entry?
     @Environment(\.exportMessage) private var perform
 
     var body: some View {
         if let selection, let perform {
-            Button { perform(selection, .share) } label: {
-                Label("Partilhar", systemImage: "square.and.arrow.up")
+            if only != .copy {
+                Button { perform(selection, .share) } label: {
+                    Label("Partilhar", systemImage: "square.and.arrow.up")
+                }
+                .accessibilityIdentifier("message.share")
             }
-            .accessibilityIdentifier("message.share")
-            Button { perform(selection, .copy) } label: {
-                Label("Copiar", systemImage: "doc.on.doc")
+            if only != .share {
+                Button { perform(selection, .copy) } label: {
+                    Label("Copiar", systemImage: "doc.on.doc")
+                }
+                .accessibilityIdentifier("message.copy")
             }
-            .accessibilityIdentifier("message.copy")
         }
     }
 }

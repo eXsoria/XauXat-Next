@@ -25,7 +25,7 @@ struct XauMarkedMessage: View {
                 if open { Image(systemName: "trash") }
                 Text(verbatim: row.status).italic()
                 if let created = row.createdAt {
-                    Text(created, style: .time).monospacedDigit()
+                    Text(created, style: .time)
                 }
             }
             .font(.caption)
@@ -39,6 +39,7 @@ struct XauMarkedMessage: View {
         .modifier(ChatBubbleStyle(outgoing: row.rowID.outgoing, unavailable: unavailable, rowID: row.rowID,
                                   erasure: ConversationErasure(row),
                                   marked: Action(open: open, enabled: enabled, toggle: toggle)))
+        .environment(\.xauBubbleSent, row.bubbleSent(outgoing: row.rowID.outgoing))
         .onAppear { visible = true }
         .onDisappear {
             visible = false

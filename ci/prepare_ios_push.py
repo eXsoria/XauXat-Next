@@ -12,7 +12,7 @@ import sys
 import tempfile
 
 sys.dont_write_bytecode = True
-from check_ios_access import PUSH_ADDRESS as ADDRESS, check_alias, check_onion, check_pin, read, require
+from check_ios_access import PACKAGE_FLAGS, PUSH_ADDRESS as ADDRESS, check_alias, check_onion, check_pin, read, require
 
 SERVER = "XAUXAT_NTF_SERVER"
 ENVIRONMENT = "XAUXAT_PUSH_ENVIRONMENT"
@@ -160,7 +160,7 @@ def build_service(directory, command, service_id, env):
     product = products / "NotificationService.appex"
     subprocess.run([
         "xcodebuild", "-project", "XauXatNext.xcodeproj", "-target", "NotificationService",
-        "-configuration", "Release", "-sdk", "iphoneos",
+        "-configuration", "Release", "-sdk", "iphoneos", *PACKAGE_FLAGS,
         "CODE_SIGNING_ALLOWED=YES", "CODE_SIGNING_REQUIRED=YES",
         "DEVELOPMENT_TEAM=" + team, "CURRENT_PROJECT_VERSION=" + build,
         "XAU_NSE_ID=" + service_id, "CONFIGURATION_BUILD_DIR=" + str(products),
@@ -192,6 +192,7 @@ def verify_service(app, service_id, env):
 
 def archive(path, command, env):
     require(command[0] == "xcodebuild" and command[-1] == "archive")
+    command = [*command[:-1], *(flag for flag in PACKAGE_FLAGS if flag not in command), "archive"]
     signed = "CODE_SIGNING_ALLOWED=YES" in command
     info = configuration(env) if signed else {}
     service_id = env.get(SERVICE_ID) if signed else None
