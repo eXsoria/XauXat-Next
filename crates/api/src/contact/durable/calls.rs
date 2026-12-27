@@ -41,7 +41,7 @@ pub(super) struct Active {
     remote: Option<Session>,
     extra: Vec<Ice>,
     sent: u8,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     encrypted: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     peer_key: Option<String>,

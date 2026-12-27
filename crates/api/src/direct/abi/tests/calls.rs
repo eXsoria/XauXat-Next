@@ -242,6 +242,19 @@ fn encrypted_audio_379_binds_public_keys_to_the_invite_and_offer() {
     let a = "MCowBQYDK2VuAyEAE75P6uryBMf9M1j8nAByGIHRdCeBKCJ-xnTzf3_pe20=";
     let b = "MCowBQYDK2VuAyEAMdSras7slhE3kXA3k25gcW-sVzr-lNnahKgCBEjfwRI=";
     let (_handles, _first, second, h, k) = pair();
+    let incoming = json!({
+        "v":"1-19","msgId":URL_SAFE.encode(b"QUJDREVGR0hJSktM"),"event":"x.call.offer",
+        "params":{"callId":URL_SAFE.encode([247;16]),"offer":{
+            "callType":{"media":"audio","capabilities":{"encryption":true}},
+            "callDhPubKey":b,"rtcSession":{"rtcSession":"AA==","rtcIceCandidates":"B==="}
+        }}
+    });
+    let wire = crate::chat::control(&serde_json::to_vec(&incoming).unwrap());
+    assert!(
+        matches!(wire, Some(crate::chat::Control::Call(crate::chat::call::Event {
+        expires_at: None, signal: crate::chat::call::Signal::Offer(session, Some(key)), ..
+    })) if key == b && session.rtc_session == "AA==")
+    );
     let invite = json!({"op":"call_invite","call_dh_pub_key":a});
     assert_eq!(
         action(h, json!({"op":"call_invite","call_dh_pub_key":"invalid"})),

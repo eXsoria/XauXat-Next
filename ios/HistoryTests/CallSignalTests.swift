@@ -15,6 +15,13 @@ final class CallSignalTests: XCTestCase {
         let offer = try signal("offer_received", true)
         let answer = try signal("answered", false)
         let now = Date(timeIntervalSince1970: 990)
+        let key = XauCallKey().advertised
+        let invite = try CallSignal.Action.invite(key).command(id: nil, current: nil)
+        XCTAssertEqual(invite["call_dh_pub_key"], key)
+        let encrypted = try CallSignal.Action.offer("s", "c", key).command(id: id, current: invited, now: now)
+        XCTAssertEqual(encrypted["call_dh_pub_key"], key)
+        let data = try JSONSerialization.data(withJSONObject: ["extra": [], "call_dh_pub_key": key] as [String: Any])
+        XCTAssertEqual(try JSONDecoder().decode(CallSignal.Remote.self, from: data).publicKey, key)
         let propose = CallSignal.Action.offer("s", "c", nil)
         XCTAssertEqual(try propose.command(id: id, current: invited, now: now),
                        ["op":"call_offer", "id":id, "rtc_session":"s", "rtc_ice_candidates":"c"])
