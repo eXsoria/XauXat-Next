@@ -883,10 +883,13 @@ private struct ConversationTimeline: View {
 
     var body: some View {
         let visible = bookmark?.visible(entries: entries, window: window) ?? window.rows(in: entries)
+        let shown = Array(visible)
+        let closing = XauMessageGrouping.closing(shown)
+        let days = openResult == nil ? XauDateSeparators.starting(shown) : [:]
         return GeometryReader { area in
             ScrollViewReader { reader in
                 ScrollView {
-                    LazyVStack(spacing: 8) {
+                    LazyVStack(spacing: 0) {
                         if let first = visible.first, visible.startIndex > 0 {
                             Button("Mensagens anteriores") {
                                 restoreTop = first.id
@@ -894,6 +897,7 @@ private struct ConversationTimeline: View {
                             }
                             .font(.callout).padding(10).background(.thinMaterial, in: Capsule())
                             .accessibilityIdentifier("message.earlier")
+                            .padding(.bottom, 8)
                         }
                         if entries.isEmpty {
                             Text(query.isEmpty ? "Sem mensagens" : "Sem resultados")
@@ -901,7 +905,14 @@ private struct ConversationTimeline: View {
                                 .padding(.horizontal, 12).padding(.vertical, 6)
                                 .background(.thinMaterial, in: Capsule())
                         }
-                        ForEach(visible) { entry in timelineRow(entry, height: area.size.height) }
+                        ForEach(visible) { entry in
+                            let closes = closing.contains(entry.id)
+                            if let day = days[entry.id] { XauDateSeparator(date: day) }
+                            timelineRow(entry, height: area.size.height)
+                                .environment(\.xauBubbleTail, closes)
+                                .padding(.bottom, XauMessageGrouping.gap(closes: closes))
+                        }
+                        .environment(\.xauBubbleWidth, XauMessageGrouping.width(in: area.size.width))
                         // Following the timeline includes trailing notices.
                         // The read marker follows the last text row instead.
                         Color.clear.frame(height: 1).id("end")
@@ -960,24 +971,25 @@ private struct ConversationTimeline: View {
                         Button {
                             restoreTop = nil
                             window.jumpToLatest(count: entries.count)
-                            reader.scrollTo("end", anchor: .bottom)
+                            withAnimation { reader.scrollTo("end", anchor: .bottom) }
                         } label: {
-                            Image(systemName: "arrow.down")
-                                .frame(width: 44, height: 44).background(.regularMaterial, in: Circle())
-                                .overlay(alignment: .topTrailing) {
-                                    if unread > 0 {
-                                        Text(verbatim: String(unread))
-                                            .font(.caption2.weight(.semibold))
-                                            .foregroundColor(.white)
-                                            .padding(.horizontal, 5).frame(minWidth: 18, minHeight: 18)
-                                            .background(Color.accentColor, in: Capsule())
-                                    }
+                            // FloatingButtons of the original: the count
+                            // takes the place of the arrow.
+                            Group {
+                                if let count = XauScrollToEnd.count(unread: unread) {
+                                    Text(verbatim: count).font(.callout)
+                                } else {
+                                    Image(systemName: "chevron.down")
                                 }
+                            }
+                            .foregroundColor(.accentColor)
+                            .frame(width: 44, height: 44)
+                            .background(Color(uiColor: .tertiarySystemGroupedBackground), in: Circle())
                         }
                         .accessibilityLabel("Ir para a última mensagem")
                         .accessibilityValue(unread > 0 ? "\(unread) por ler" : "")
                         .accessibilityIdentifier("message.latest")
-                        .padding(12)
+                        .padding()
                     }
                 }
             }
@@ -1062,23 +1074,18 @@ private struct ConversationTimeline: View {
         let id = message.rowID
         let sticker = openResult == nil && !message.forwarded && message.quote == nil &&
             message.attachment?.inlineSticker(caption: message.text) == true
-        return VStack(alignment: .leading, spacing: 5) {
-            if message.forwarded {
-                Label("Reencaminhada", systemImage: "arrowshape.turn.up.forward")
-                    .font(.caption.italic()).foregroundColor(.secondary)
-            }
+        // As in the original, a quote takes the place of the forwarded line.
+        return Group {
             if let quote = message.quote {
-                XauQuotedText(quote: quote, open: { openQuote(id, $0) })
-            }
-            if let openResult {
-                messageText(message, sticker: sticker)
-                    .contentShape(Rectangle())
-                    .onTapGesture { openResult(id) }
-                    .accessibilityAddTraits(.isButton)
-                    .accessibilityHint("Abrir mensagem na conversa")
-                    .accessibilityAction { openResult(id) }
+                XauBubbleHeader(outgoing: id.outgoing) {
+                    XauQuotedText(quote: quote, open: { openQuote(id, $0) })
+                } content: { bubbleText(message, sticker: sticker) }
+            } else if message.forwarded {
+                XauBubbleHeader(outgoing: id.outgoing) { XauForwardedLine() } content: {
+                    bubbleText(message, sticker: sticker)
+                }
             } else {
-                messageText(message, sticker: sticker)
+                bubbleText(message, sticker: sticker)
             }
         }
         .modifier(ChatBubbleStyle(outgoing: id.outgoing, unavailable: unavailable, rowID: id,
@@ -1089,46 +1096,92 @@ private struct ConversationTimeline: View {
                                   erasure: ConversationErasure(message), sticker: sticker))
     }
 
-    private func messageText(_ message: XauHistory.Message, sticker: Bool) -> some View {
-        VStack(alignment: .trailing, spacing: 3) {
-            if message.live {
-                Label("Em direto", systemImage: "bolt.fill")
-                    .font(.caption.weight(.medium)).foregroundStyle(.secondary)
-                    .accessibilityIdentifier("message.live")
-            }
-            if let file = message.attachment, openResult == nil {
-                XauFileBubble(file: file, id: message.rowID, caption: message.text)
-            }
-            if openResult == nil, message.codeText != nil, let open = actions?.openCodeText {
-                XauCodeTextButton { open(message.rowID) }
-            } else if (message.attachment?.name != message.text && message.attachment?.code_lock == nil) || openResult != nil {
-                if openResult == nil, !message.live, !message.markedDeleted, message.timed == nil,
-                   message.attachment?.restricted != true {
-                    XauMessageLinks(text: message.displayText).fixedSize(horizontal: false, vertical: true)
-                    if let preview = message.webPreview {
-                        XauWebCard(value: preview).accessibilityIdentifier("linkPreview.message")
-                    }
-                } else {
-                    Text(verbatim: MessageFormatting.preview(message.displayText, truncated: message.live))
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            }
-            if message.edited || message.createdAt != nil || message.state != .received {
-                HStack(spacing: 4) {
-                    if message.edited && !message.live {
-                        Image(systemName: "pencil").accessibilityLabel("Editada")
-                    }
-                    if let created = message.createdAt {
-                        Text(created, style: .time).monospacedDigit()
-                    }
-                    if message.state != .received {
-                        Text(verbatim: message.status)
-                    }
-                }
-                .font(.caption2).foregroundColor(.secondary)
-                .modifier(XauStickerLabel(active: sticker))
-            }
+    @ViewBuilder private func bubbleText(_ message: XauHistory.Message, sticker: Bool) -> some View {
+        if let openResult {
+            let id = message.rowID
+            messageText(message, sticker: sticker)
+                .contentShape(Rectangle())
+                .onTapGesture { openResult(id) }
+                .accessibilityAddTraits(.isButton)
+                .accessibilityHint("Abrir mensagem na conversa")
+                .accessibilityAction { openResult(id) }
+        } else {
+            messageText(message, sticker: sticker)
         }
+    }
+
+    // Layout of FramedItemView in the original: a sent message has its
+    // metadata on a line of its own, a received one has it over the end of
+    // the last line of text, which keeps blank room for it.
+    private func messageText(_ message: XauHistory.Message, sticker: Bool) -> some View {
+        let meta = XauMessageMeta(message)
+        let code = openResult == nil && message.codeText != nil && actions?.openCodeText != nil
+        let text = !code && ((message.attachment?.name != message.text && message.attachment?.code_lock == nil)
+                             || openResult != nil)
+        let links = openResult == nil && !message.live && !message.markedDeleted && message.timed == nil &&
+            message.attachment?.restricted != true
+        let overlaid = XauMessageMeta.overlays(received: message.state == .received, sticker: sticker,
+                                               empty: meta.isEmpty, text: text ? message.displayText : nil,
+                                               card: links && message.webPreview != nil)
+        let reserve = overlaid ? meta.reserve : ""
+        return XauBubbleContent(meta: meta, overlaid: overlaid, sticker: sticker) {
+                if message.live {
+                    Label("Em direto", systemImage: "bolt.fill")
+                        .font(.caption.weight(.medium)).foregroundStyle(.secondary)
+                        .accessibilityIdentifier("message.live")
+                }
+                if let file = message.attachment, openResult == nil {
+                    XauFileBubble(file: file, id: message.rowID, caption: message.text)
+                }
+                if code, let open = actions?.openCodeText {
+                    XauCodeTextButton { open(message.rowID) }
+                } else if text {
+                    if links {
+                        XauMessageLinks(text: message.displayText, reserve: reserve)
+                            .fixedSize(horizontal: false, vertical: true)
+                        if let preview = message.webPreview {
+                            XauWebCard(value: preview).accessibilityIdentifier("linkPreview.message")
+                        }
+                    } else {
+                        (Text(verbatim: MessageFormatting.preview(message.displayText, truncated: message.live))
+                            + Text(verbatim: reserve).font(.caption))
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+        }
+    }
+}
+
+/// Content of a bubble with its metadata at the bottom trailing corner.
+/// Overlaid metadata sits on the last line of text, which must reserve room
+/// for it; otherwise it takes a line of its own.
+struct XauBubbleContent<Content: View>: View {
+    let meta: XauMessageMeta
+    let overlaid: Bool
+    let sticker: Bool
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        ZStack(alignment: .bottomTrailing) {
+            VStack(alignment: .leading, spacing: 2) {
+                content
+                // Keeps the line and the minimum width; the visible copy is aligned below.
+                if !meta.isEmpty, !overlaid { row.hidden() }
+            }
+            .padding(.bottom, overlaid ? 1 : 0)
+            if !meta.isEmpty { row }
+        }
+    }
+
+    private var row: some View {
+        HStack(spacing: 4) {
+            if let status = meta.status { Text(verbatim: status) }
+            if meta.edited { Image(systemName: "pencil").accessibilityLabel("Editada") }
+            XauStatusMark(mark: meta.mark)
+            if let time = meta.time { Text(verbatim: time) }
+        }
+        .font(.caption).foregroundColor(.secondary)
+        .modifier(XauStickerLabel(active: sticker))
     }
 }
 
@@ -1196,7 +1249,7 @@ struct ChatBubbleStyle: ViewModifier {
     func body(content: Content) -> some View {
         VStack(alignment: outgoing ? .trailing : .leading, spacing: 0) {
             content
-                .modifier(XauBubbleFrame(outgoing: outgoing, sticker: sticker))
+                .modifier(XauBubbleFrame(outgoing: outgoing, sticker: sticker, bottom: 5))
                 .contextMenu {
                     if let marked {
                         Button(action: marked.toggle) {
@@ -1229,19 +1282,69 @@ struct ChatBubbleStyle: ViewModifier {
             }
         }
         .modifier(XauReplyGesture(outgoing: outgoing, reply: replyAction))
-        .padding(outgoing ? .leading : .trailing, 46)
-        .frame(maxWidth: .infinity, alignment: outgoing ? .trailing : .leading)
+        .modifier(XauBubbleRow(outgoing: outgoing))
     }
 }
 
 /// Keep the same shape and colours for a disappearing text without
 /// attaching a contextual preview of its contents.
+/// DateSeparator of the original: the day, above the messages of that day.
+struct XauDateSeparator: View {
+    let date: Date
+
+    var body: some View {
+        Text(verbatim: XauDateSeparators.label(date))
+            .font(.callout.weight(.medium))
+            .foregroundStyle(.secondary)
+            .padding(8)
+            .frame(maxWidth: .infinity)
+            .accessibilityAddTraits(.isHeader)
+            .accessibilityIdentifier("message.day")
+    }
+}
+
+private struct XauBubbleTailKey: EnvironmentKey { static let defaultValue = true }
+private struct XauBubbleWidthKey: EnvironmentKey { static let defaultValue: CGFloat? = nil }
+
+extension EnvironmentValues {
+    /// Whether this row is the last of its group and draws the tail.
+    var xauBubbleTail: Bool {
+        get { self[XauBubbleTailKey.self] }
+        set { self[XauBubbleTailKey.self] = newValue }
+    }
+    /// The widest a bubble gets in this conversation, when it is known.
+    var xauBubbleWidth: CGFloat? {
+        get { self[XauBubbleWidthKey.self] }
+        set { self[XauBubbleWidthKey.self] = newValue }
+    }
+}
+
+/// A bubble on its side of the row, no wider than the conversation allows.
+struct XauBubbleRow: ViewModifier {
+    @Environment(\.xauBubbleWidth) private var width
+    let outgoing: Bool
+
+    @ViewBuilder func body(content: Content) -> some View {
+        let alignment: Alignment = outgoing ? .trailing : .leading
+        if let width {
+            content.frame(maxWidth: width, alignment: alignment)
+                .frame(maxWidth: .infinity, alignment: alignment)
+        } else {
+            content.padding(outgoing ? .leading : .trailing, 46)
+                .frame(maxWidth: .infinity, alignment: alignment)
+        }
+    }
+}
+
 struct ChatBubbleFace: ViewModifier {
+    @Environment(\.xauBubbleTail) private var last
     @Environment(\.colorScheme) private var scheme
     @Environment(\.xauChatStyle) private var style
     @AppStorage(XauChatShape.roundnessKey) private var roundness = XauChatShape.defaultRoundness
     @AppStorage(XauChatShape.tailKey) private var tail = true
     let outgoing: Bool
+    /// 6 below plain content, 5 below a metadata line, as in the original.
+    var bottom: CGFloat = 6
 
     func body(content: Content) -> some View {
         let custom = style.bubble(outgoing)
@@ -1250,8 +1353,26 @@ struct ChatBubbleFace: ViewModifier {
         content
             .environment(\.colorScheme, ink)
             .foregroundColor(XauXatPalette(ink).ink)
-            .padding(.horizontal, 12)
-            .padding(.vertical, 7)
-            .background(fill, in: XauChatBubbleShape(outgoing: outgoing, roundness: roundness, tail: tail))
+            .padding(.horizontal, XauBubbleHeaderInset.side)
+            .padding(.top, XauBubbleHeaderInset.top)
+            .padding(.bottom, bottom)
+            // A strip across the top follows the corners of the bubble.
+            .clipShape(XauChatBubbleShape(outgoing: outgoing, roundness: roundness, tail: tail, shown: last))
+            .background(fill, in: XauChatBubbleShape(outgoing: outgoing, roundness: roundness, tail: tail, shown: last))
+    }
+}
+
+/// The glyph after the status of a sent message that needs attention. The
+/// status text already says it; the glyph is decoration.
+struct XauStatusMark: View {
+    let mark: XauMessageMeta.Mark?
+
+    var body: some View {
+        switch mark {
+        case .warning:
+            Image(systemName: "exclamationmark.triangle.fill").foregroundColor(.orange).accessibilityHidden(true)
+        case .failed: Image(systemName: "multiply").foregroundColor(.red).accessibilityHidden(true)
+        case nil: EmptyView()
+        }
     }
 }
