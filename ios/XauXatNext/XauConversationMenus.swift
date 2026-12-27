@@ -17,36 +17,51 @@ struct XauMessageActions: View {
     let react: ((ConversationReactions.Change) -> Void)?
     let erase: (() -> Void)?
 
+    private var items: [XauMessageMenu.Item] {
+        XauMessageMenu.items(react: selection.map { !$0.available.isEmpty } == true && react != nil,
+                             reply: reply != nil, export: export != nil,
+                             edit: outgoing && edit != nil, forward: forward != nil,
+                             report: !outgoing && report != nil, select: select != nil)
+    }
+
     var body: some View {
-        if let selection, let react, !selection.available.isEmpty {
-            Self.reactionMenu(selection.available) { emoji in
-                if let change = selection.change(emoji), change.add { react(change) }
+        ForEach(items, id: \.self) { item in
+            switch item {
+            case .react:
+                if let selection, let react {
+                    Self.reactionMenu(selection.available) { emoji in
+                        if let change = selection.change(emoji), change.add { react(change) }
+                    }
+                }
+            case .reply:
+                Button { reply?() } label: { Label("Responder", systemImage: "arrowshape.turn.up.left") }
+                    .accessibilityIdentifier("message.reply")
+            case .share:
+                XauExportActions(selection: export, only: .share)
+            case .copy:
+                XauExportActions(selection: export, only: .copy)
+            case .edit:
+                Button { edit?() } label: { Label("Editar", systemImage: "square.and.pencil") }
+                    .accessibilityIdentifier("message.edit")
+            case .forward:
+                Button { forward?() } label: { Label("Reencaminhar", systemImage: "arrowshape.turn.up.forward") }
+                    .accessibilityIdentifier("message.forward")
+            case .information:
+                Button(action: information) { Label("Informação", systemImage: "info.circle") }
+            case .erase:
+                Button(role: .destructive) { erase?() } label: { Label("Apagar", systemImage: "trash") }
+                    .disabled(erase == nil)
+                    .accessibilityIdentifier("message.erase")
+            case .report:
+                Button { report?() } label: { Label("Denunciar", systemImage: "flag") }
+                    .accessibilityIdentifier("message.report")
+            case .separator:
+                Divider()
+            case .select:
+                Button { select?() } label: { Label("Selecionar", systemImage: "checkmark.circle") }
+                    .accessibilityIdentifier("message.select")
             }
         }
-        if let reply {
-            Button(action: reply) { Label("Responder", systemImage: "arrowshape.turn.up.left") }
-                .accessibilityIdentifier("message.reply")
-        }
-        XauExportActions(selection: export)
-        if outgoing, let edit {
-            Button(action: edit) { Label("Editar", systemImage: "square.and.pencil") }
-                .accessibilityIdentifier("message.edit")
-        }
-        if let forward {
-            Button(action: forward) { Label("Reencaminhar", systemImage: "arrowshape.turn.up.forward") }
-                .accessibilityIdentifier("message.forward")
-        }
-        Button(action: information) { Label("Informação", systemImage: "info.circle") }
-        Button(role: .destructive) { erase?() } label: { Label("Apagar", systemImage: "trash") }
-            .disabled(erase == nil)
-            .accessibilityIdentifier("message.erase")
-        if !outgoing, let report {
-            Button(action: report) { Label("Denunciar", systemImage: "flag") }
-                .accessibilityIdentifier("message.report")
-        }
-        Button { select?() } label: { Label("Selecionar", systemImage: "checkmark.circle") }
-            .disabled(select == nil)
-            .accessibilityIdentifier("message.select")
     }
 
     @ViewBuilder static func reactionMenu(_ emoji: [ConversationReactions.Emoji],

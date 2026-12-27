@@ -25,7 +25,7 @@ struct XauMarkedMessage: View {
                 if open { Image(systemName: "trash") }
                 Text(verbatim: row.status).italic()
                 if let created = row.createdAt {
-                    Text(created, style: .time).monospacedDigit()
+                    Text(created, style: .time)
                 }
             }
             .font(.caption)

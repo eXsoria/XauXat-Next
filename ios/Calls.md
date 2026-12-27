@@ -17,6 +17,8 @@ targets:
       - package: LZString
 ```
 
+Mudar uma revisão obriga a atualizar também `XauXatNext.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved`; `ci/test_ios_packages.py` falha se os dois divergirem.
+
 ## Servidores do perfil
 
 Em Definições → Chamadas → Servidores TURN, ativar a lista personalizada para o perfil atual. Introduzir um endereço por campo ou colar várias linhas. O formato aceite é `turns:utilizador:senha@relay.example.test:443?transport=tcp` ou `turn:utilizador:senha@relay.example.test:3478?transport=udp`. A porta é obrigatória. Codificar um `@` dentro das credenciais como `%40`, um `%` como `%25` e um `:` no utilizador como `%3A`.
@@ -47,7 +49,7 @@ Os testes de modelo cobrem a seleção, a rejeição de áudio desatualizado e a
 
 Em dois iPhones com Next, configurar os servidores em Definições → Chamadas → Servidores TURN, caso o distribuidor não os tenha incluído. Manter as duas aplicações abertas e os contactos desbloqueados. O ícone do telefone na conversa e o botão Áudio nos detalhes apresentam a mesma confirmação. Ligar não inicia a captura antes de o outro lado atender. O contador começa quando o WebRTC confirma a ligação por relay. Experimentar em ambos os sentidos, recusar o convite, silenciar, mudar para altifalante e desligar. Bloquear o dispositivo deve parar a captura.
 
-Esta interface é de primeiro plano e requer um contacto ativo. A integração com CallKit e a entrada por notificação com a app fechada ainda não estão disponíveis. O cliente da 370 anuncia a cifragem adicional de frames e essa negociação ainda é recusada. A sinalização de chamadas não muda a compatibilidade das mensagens de texto.
+Esta interface é de primeiro plano e requer um contacto ativo. A integração com CallKit e a entrada por notificação com a app fechada ainda não estão disponíveis. `XauCallKit` e `CallLedger` já existem e estão testados, mas **não estão ligados** às chamadas: o sistema recusa qualquer chamada de uma app sem o modo de segundo plano `voip`, que o Next não declara. Declará-lo, e com ele o PushKit, é uma decisão por rever (#35). O cliente da 370 anuncia a cifragem adicional de frames e essa negociação ainda é recusada. A sinalização de chamadas não muda a compatibilidade das mensagens de texto.
 
 O serviço aceita uma lista de `XauCallRelay` em memória. Em alternativa, `XauXatCallRelaysBase64` no Info.plist contém o JSON UTF-8 da lista em Base64. Cada registo tem `urls` (lista de URI TURN ou TURNS com porta explícita), `username` e `credential`. Uma configuração estática da app fica legível no pacote distribuído. Não guardar credenciais privadas no projeto. Sem uma configuração válida, o serviço recusa a chamada antes de pedir o microfone.
 

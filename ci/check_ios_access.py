@@ -11,6 +11,12 @@ import sys
 PUSH_ADDRESS = "XauXatNotificationServerBase64"
 
 
+# Every xcodebuild that can resolve Swift packages passes these, so a lock
+# file that no longer matches the project stops the build instead of being
+# rewritten in the checkout.
+PACKAGE_FLAGS = ("-disableAutomaticPackageResolution", "-onlyUsePackageVersionsFromResolvedFile")
+
+
 def require(condition):
     if not condition:
         raise ValueError("configuration mismatch")
