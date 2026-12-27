@@ -30,7 +30,7 @@ final class XauVoiceCalls: ObservableObject {
     }
 
     func activate(_ directory: XauConversations, owner: UUID) {
-        if self.owner != owner || self.directory !== directory { lock() }
+        if self.owner != owner || self.directory !== directory { suspend() }
         admit(owner)
         self.directory = directory
         self.owner = owner
@@ -38,9 +38,15 @@ final class XauVoiceCalls: ObservableObject {
         changed()
     }
 
+    /// Explicit sign-out and transfer also stop established audio.
+    func lock() {
+        end()
+        suspend()
+    }
+
     /// The account and its conversations close. A call whose audio already
     /// flows keeps only that audio: nothing of the conversation stays open.
-    func lock() {
+    func suspend() {
         owner = nil
         directory = nil
         dismissed.removeAll()
@@ -167,7 +173,7 @@ final class XauVoiceCall: ObservableObject, Identifiable {
         position = chat.localNumber
         outgoing = incoming == nil
         stage = incoming == nil ? .confirming : .incoming
-        chat.holdsCall = true
+        chat.heldCallID = id
         // Whichever closes first, the conversation or the account, the call
         // learns of the lock before its conversation is gone.
         chat.callLocks = { [weak self] in self?.keep() }
@@ -316,7 +322,7 @@ final class XauVoiceCall: ObservableObject, Identifiable {
             case .listen:
                 // No signal can arrive: the audio itself says when the
                 // other side left.
-                if chat.holdsCall { chat.holdsCall = false }
+                release()
                 guard follow(audio) else { center?.close(self); return }
             case .end:
                 // Nothing to read and nothing that lets the audio go on:
@@ -475,19 +481,37 @@ final class XauVoiceCall: ObservableObject, Identifiable {
         endRequested = true
         // With the app covered, letting go of the conversation closes it.
         // It waits until the end is written, or the other side never hears.
-        ending = true
-        Task { @MainActor [chat, owner, bookmark] in
+        finishSignal { [chat, owner, bookmark] in
             try? await chat.signalCall(.end, id: remoteID, owner: owner, in: bookmark, permit: ProfilePermit())
-            ending = false
-            release()
         }
+    }
+
+    /// The deadline is independent of the write. A cancelled write can
+    /// take arbitrarily long to return, even after its permit is revoked.
+    func finishSignal(timeout: UInt64 = 2_000_000_000, send: @escaping @MainActor () async -> Void) {
+        ending = true
+        let write = Task { @MainActor in
+            await send()
+            finishRelease()
+        }
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: timeout)
+            guard ending else { return }
+            finishRelease()
+            write.cancel()
+        }
+    }
+
+    private func finishRelease() {
+        guard ending else { return }
+        ending = false
+        release()
     }
 
     /// The conversation closes like any other again, unless a newer call
     /// already uses it.
     private func release() {
-        guard !ending else { return }
-        if let next = center?.current, next !== self, next.chat === chat { return }
-        chat.holdsCall = false
+        guard !ending, chat.heldCallID == id else { return }
+        chat.heldCallID = nil
     }
 }

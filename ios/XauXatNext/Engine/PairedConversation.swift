@@ -559,7 +559,10 @@ final class PairedConversation: NSObject, ObservableObject {
     /// A call is using this conversation. Its engine and route stay while
     /// the app is only covered, so the call can be answered on the system
     /// screen. Background and a locked iPhone still close it.
-    var holdsCall = false {
+    var heldCallID: UUID? {
+        didSet { holdsCall = heldCallID != nil }
+    }
+    private(set) var holdsCall = false {
         didSet {
             guard holdsCall != oldValue else { return }
             EmbeddedTor.shared.holdForCall(subscriptionID, holdsCall)

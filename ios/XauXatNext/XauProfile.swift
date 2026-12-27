@@ -75,7 +75,10 @@ final class XauProfile: ObservableObject {
     }
     #endif
 
+    weak var voiceCalls: XauVoiceCalls?
+
     func lock(automatic: Bool = true) {
+        if !automatic { voiceCalls?.lock() }
         generation = UUID()
         // Duplicate lifecycle notifications for an already locked profile
         // cannot undo a manual lock or a cancelled prompt. Only access to a
@@ -214,8 +217,11 @@ final class XauProfile: ObservableObject {
                 stage = .unlock
                 return
             }
+            // A different account must silence the old one before approval or I/O.
+            voiceCalls?.admit(session.user.slotID)
             pinStatus = .ready
             if let receipt = session.transferred {
+                voiceCalls?.lock()
                 savedTransfer = receipt
                 biometricID = nil
                 stage = .unlock

@@ -38,7 +38,7 @@ final class XauVoiceCallTests: XCTestCase {
         let call = incoming()
         call.established()
         XCTAssertFalse(call.audioOnly, "nothing was locked yet")
-        calls.lock()
+        calls.suspend()
         XCTAssertTrue(calls.current === call)
         XCTAssertTrue(call.audioOnly)
         XCTAssertEqual(calls.kept?.owner, owner)
@@ -49,7 +49,7 @@ final class XauVoiceCallTests: XCTestCase {
     func testALockEndsACallTheSystemDoesNotShow() {
         let call = incoming(answered: false)
         call.established()
-        calls.lock()
+        calls.suspend()
         XCTAssertNil(calls.current)
     }
 
@@ -66,11 +66,40 @@ final class XauVoiceCallTests: XCTestCase {
     func testAnotherAccountEndsAKeptCall() {
         let call = incoming()
         call.established()
-        calls.lock()
+        calls.suspend()
         calls.admit(owner)
         XCTAssertTrue(calls.current === call)
         calls.admit(UUID())
         XCTAssertNil(calls.current)
+    }
+
+    func testManualLockEndsEstablishedAudio() {
+        let call = incoming()
+        call.established()
+        calls.suspend()
+        let profile = XauProfile()
+        profile.voiceCalls = calls
+        profile.lock(automatic: false)
+        XCTAssertNil(calls.current)
+        XCTAssertFalse(chat.holdsCall)
+    }
+
+    func testEndTimeoutReleasesEvenIfWriteIgnoresCancellation() async {
+        let call = incoming()
+        var resume: CheckedContinuation<Void, Never>?
+        call.finishSignal(timeout: 20_000_000) {
+            await withCheckedContinuation { resume = $0 }
+        }
+        call.hangUp()
+        XCTAssertTrue(chat.holdsCall)
+        for _ in 0..<100 where chat.holdsCall { try? await Task.sleep(nanoseconds: 10_000_000) }
+        XCTAssertFalse(chat.holdsCall)
+        XCTAssertNotNil(resume)
+        let next = incoming()
+        resume?.resume()
+        await Task.yield()
+        XCTAssertEqual(chat.heldCallID, next.id)
+        calls.lock()
     }
 
     func testBeingCoveredIsNotALock() {
@@ -94,7 +123,7 @@ final class XauVoiceCallTests: XCTestCase {
         XCTAssertEqual(calls.system.ledger.answer(native), call.key)
         call.established()
         XCTAssertTrue(calls.system.ledger.holds(call.key!))
-        calls.lock()
+        calls.suspend()
         XCTAssertTrue(calls.current === call)
     }
 
@@ -111,7 +140,7 @@ final class XauVoiceCallTests: XCTestCase {
     func testAKeptCallEndsWhenTheSystemStopsShowingIt() async {
         let call = incoming()
         call.established()
-        calls.lock()
+        calls.suspend()
         let audio = call.makeAudio([])
         let loop = Task { try? await call.run(audio) }
         defer { loop.cancel() }

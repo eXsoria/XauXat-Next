@@ -106,6 +106,15 @@ final class XauConversations: ObservableObject {
 
     func lock() {
         calls.lock()
+        clearSessions()
+    }
+
+    func suspend() {
+        calls.suspend()
+        clearSessions()
+    }
+
+    private func clearSessions() {
         shares.lock()
         notifications.lock()
         groups.lock()
@@ -150,7 +159,7 @@ final class XauConversations: ObservableObject {
         if let id = profile.slotID { calls.admit(id) }
         guard ready(profile), let id = profile.slotID else { return }
         if activeProfile != id || source !== profile {
-            lock()
+            suspend()
             activeProfile = id
             source = profile
             groups.$connected.removeDuplicates().dropFirst()
