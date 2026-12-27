@@ -159,6 +159,8 @@ final class XauXatNextUITests: XCTestCase {
         capture("Criar grupo pelo separador")
         tap("Fechar")
         tab("contacts", "Contactos", destination: app.staticTexts["Ainda não tens contactos."])
+        // The lists offer no personal address. This is where the shortcut was.
+        XCTAssertFalse(app.buttons["address.open"].exists)
         capture("Contactos")
         tab("notes", "Cofre", destination: app.buttons["xauxat.vault.primary"])
         capture("Cofre")
@@ -183,6 +185,8 @@ final class XauXatNextUITests: XCTestCase {
         tap("vault.close", requireHittable: true)
         tab("settings", "Definições", destination: app.buttons["account.profile"])
         capture("Definições")
+        // The original exposes no personal address in settings or lists.
+        XCTAssertFalse(app.buttons["settings.address"].exists)
         checkReady("account.plus")
         tap("account.profile")
         // The name is an editable field now, no longer a button.

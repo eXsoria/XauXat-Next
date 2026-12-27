@@ -245,10 +245,6 @@ private struct XauThreadList: View {
             if searching {
                 searchBar.transition(.move(edge: .top).combined(with: .opacity))
             }
-            if !searching, selection == nil, !directory.restoring, page == .contacts || page == .chats {
-                XauAddressShortcut(inbox: directory.groups.address, onlyRequests: page == .chats)
-                    .padding(.horizontal, 22)
-            }
             if visible.isEmpty && term.isEmpty {
                 if directory.restoring && page != .groups {
                     ProgressView().padding()
