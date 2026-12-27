@@ -40,8 +40,10 @@ final class XauVoiceCalls: ObservableObject {
 
     /// Explicit sign-out and transfer also stop established audio.
     func lock() {
+        owner = nil
+        directory = nil
+        dismissed.removeAll()
         end()
-        suspend()
     }
 
     /// The account and its conversations close. A call whose audio already
@@ -106,7 +108,14 @@ final class XauVoiceCalls: ObservableObject {
                   signal.phase == .incoming, signal.valid(), dismissed[chat.subscriptionID] != signal.id else { continue }
             let call = XauVoiceCall(owner: owner, chat: chat, center: self, incoming: signal.id)
             present(call)
-            if let key = call.key { Task { await system.incoming(key, name: nil) } }
+            if let key = call.key {
+                Task { @MainActor in
+                    guard current === call, call.key == key, chat.mute == .audible,
+                          let invitation = call.view?.call, invitation.id == key.id,
+                          invitation.phase == .incoming, invitation.valid() else { return }
+                    await system.incoming(key, name: nil)
+                }
+            }
             break
         }
     }
@@ -305,6 +314,11 @@ final class XauVoiceCall: ObservableObject, Identifiable {
     func makeAudio(_ relays: [XauCallRelay]) -> XauCallAudio {
         let audio = XauCallAudio(relays: relays)
         audio.shown = { [weak self] in self?.shown ?? false }
+        audio.systemReady = { [weak self] in
+            guard let self, let key = self.key, let center = self.center, center.current === self else { return false }
+            let ledger = center.system.ledger
+            return ledger.current == key && !ledger.ringing
+        }
         return audio
     }
 

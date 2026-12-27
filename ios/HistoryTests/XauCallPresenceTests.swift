@@ -1,3 +1,4 @@
+import UIKit
 import XCTest
 @testable import XauXatNext
 
@@ -30,6 +31,15 @@ final class XauCallPresenceTests: XCTestCase {
         for event in [resign, background, sealed] {
             XCTAssertTrue(XauCallPresence.closes(on: event, call: false))
         }
+    }
+
+    func testMicrophoneNeedsVisibleAppOrSystemCall() {
+        XCTAssertTrue(XauCallPresence.canCapture(state: .active, protected: true, ready: false, held: false))
+        XCTAssertFalse(XauCallPresence.canCapture(state: .inactive, protected: true, ready: false, held: false))
+        XCTAssertTrue(XauCallPresence.canCapture(state: .inactive, protected: true, ready: true, held: false))
+        XCTAssertFalse(XauCallPresence.canCapture(state: .inactive, protected: false, ready: true, held: false))
+        XCTAssertFalse(XauCallPresence.canCapture(state: .background, protected: true, ready: true, held: false))
+        XCTAssertTrue(XauCallPresence.canCapture(state: .background, protected: false, ready: true, held: true))
     }
 
     func testOnlyFlowingAudioOutlivesTheLock() {

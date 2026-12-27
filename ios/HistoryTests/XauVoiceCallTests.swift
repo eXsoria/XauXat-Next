@@ -1,3 +1,4 @@
+import UIKit
 import XCTest
 @testable import XauXatNext
 
@@ -17,7 +18,12 @@ final class XauVoiceCallTests: XCTestCase {
         calls.system.observe = nil
     }
 
-    override func tearDown() async throws { calls.system.ledger = CallLedger() }
+    override func tearDown() async throws {
+        calls.system.ledger = CallLedger()
+        calls.lock()
+        calls.system.handlers = .init()
+        calls.system.observe = nil
+    }
 
     private func incoming(answered: Bool = true) -> XauVoiceCall {
         let call = XauVoiceCall(owner: owner, chat: chat, center: calls, incoming: "a")
@@ -90,6 +96,7 @@ final class XauVoiceCallTests: XCTestCase {
         call.finishSignal(timeout: 20_000_000) {
             await withCheckedContinuation { resume = $0 }
         }
+        calls.system.ledger = CallLedger()
         call.hangUp()
         XCTAssertTrue(chat.holdsCall)
         for _ in 0..<100 where chat.holdsCall { try? await Task.sleep(nanoseconds: 10_000_000) }
@@ -131,6 +138,7 @@ final class XauVoiceCallTests: XCTestCase {
         let call = incoming()
         let audio = call.makeAudio([])
         XCTAssertFalse(audio.shown())
+        XCTAssertTrue(audio.systemReady())
         call.established()
         XCTAssertTrue(audio.shown())
         calls.system.ledger = CallLedger()

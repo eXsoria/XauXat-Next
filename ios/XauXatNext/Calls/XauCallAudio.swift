@@ -161,6 +161,7 @@ final class XauCallAudio: NSObject, ObservableObject {
 
     private func applyVoice() {
         guard Self.owner === self, let route, connected, relayed, remoteReady, sent else { return }
+        guard canCapture else { end(); return }
         route.track.isEnabled = false
         XauCallDevice.shared.activate(voice, muted: muted) { [weak self] in
             guard let self, Self.owner === self else { return }
@@ -264,6 +265,13 @@ final class XauCallAudio: NSObject, ObservableObject {
     /// Whether the system call screen shows this call. Without it the
     /// audio never goes on behind a locked or hidden app.
     var shown: () -> Bool = { false }
+    var systemReady: () -> Bool = { false }
+
+    private var canCapture: Bool {
+        XauCallPresence.canCapture(state: UIApplication.shared.applicationState,
+                                   protected: UIApplication.shared.isProtectedDataAvailable,
+                                   ready: systemReady(), held: flowing && shown())
+    }
 
     /// Audio that already flows needs nothing from the conversation.
     private var flowing: Bool { state == .connected || state == .reconnecting }
@@ -273,6 +281,12 @@ final class XauCallAudio: NSObject, ObservableObject {
             NotificationCenter.default.publisher(for: name).receive(on: DispatchQueue.main)
                 .sink { [weak self] _ in self?.end() }.store(in: &observations)
         }
+        NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                guard let self, self.flowing, !self.systemReady() else { return }
+                self.end()
+            }.store(in: &observations)
         // Leaving the screen closes the conversation. A call that was still
         // being set up cannot finish without it. Flowing audio goes on.
         [UIApplication.didEnterBackgroundNotification,
@@ -306,6 +320,7 @@ final class XauCallAudio: NSObject, ObservableObject {
         guard let route, state != .connected, connected, relayed, sent, remoteReady else { return }
         do {
             try checkActive()
+            guard canCapture else { throw XauCallError.ended }
             try route.activate(speaker: speaker)
             applyVoice()
             timeout?.cancel()

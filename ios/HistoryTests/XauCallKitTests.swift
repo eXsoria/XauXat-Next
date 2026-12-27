@@ -34,6 +34,8 @@ final class XauCallKitTests: XCTestCase {
     private func ring(_ calls: XauCallKit, _ key: CallLedger.Key) async throws -> UUID {
         let shown = await calls.incoming(key, name: nil)
         if !shown {
+            try XCTSkipIf(origins == [Ended(key: key, origin: .system)],
+                          "The system ended the call before completing its report")
             // Only a call the system was asked about and refused is
             // remembered as over. Anything else is the adapter's fault.
             var asked = calls.ledger

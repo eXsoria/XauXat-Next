@@ -60,7 +60,7 @@ final class XauCallKit: NSObject {
         guard case .incoming(let native, let shown) = ledger.incoming(key, name: name) else { return false }
         let update = Self.update(native, name: shown)
         if await settled(native, { [provider] in provider.reportNewIncomingCall(with: native, update: update, completion: $0) }) {
-            return true
+            return stillCurrent(native, key)
         }
         _ = ledger.refused(native)
         return false
@@ -72,11 +72,21 @@ final class XauCallKit: NSObject {
         let action = CXStartCallAction(call: native, handle: CXHandle(type: .generic, value: native.uuidString))
         let transaction = CXTransaction(action: action)
         if await settled(native, { [controller] in controller.request(transaction, completion: $0) }) {
+            guard stillCurrent(native, key) else { return false }
             provider.reportCall(with: native, updated: Self.update(native, name: shown))
             return true
         }
         _ = ledger.refused(native)
         return false
+    }
+
+    // A lock or remote end can win while CallKit is deciding.
+    private func stillCurrent(_ native: UUID, _ key: CallLedger.Key) -> Bool {
+        guard ledger.native == native, ledger.current == key else {
+            provider.reportCall(with: native, endedAt: nil, reason: .failed)
+            return false
+        }
+        return true
     }
 
     func connected(_ key: CallLedger.Key, outgoing: Bool) {
@@ -203,6 +213,7 @@ extension XauCallKit: CXProviderDelegate {
 
     nonisolated func provider(_ provider: CXProvider, perform action: CXStartCallAction) {
         MainActor.assumeIsolated {
+            guard ledger.native == action.callUUID else { action.fail(); return }
             provider.reportOutgoingCall(with: action.callUUID, startedConnectingAt: nil)
             action.fulfill()
         }

@@ -44,6 +44,13 @@ enum XauCallPresence {
         (flowing && system) || (protected && state != .background)
     }
 
+    /// Negotiation may run while covered. Opening the microphone requires
+    /// either the visible app or a system call no longer waiting for an answer.
+    static func canCapture(state: UIApplication.State, protected: Bool, ready: Bool, held: Bool) -> Bool {
+        if held { return true }
+        return protected && (state == .active || (state == .inactive && ready))
+    }
+
     enum Step: Equatable { case signal, listen, end }
 
     /// What a running call does next. Asked several times a second, so a
