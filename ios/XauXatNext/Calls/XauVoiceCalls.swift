@@ -502,7 +502,8 @@ final class XauVoiceCall: ObservableObject, Identifiable {
 
     /// The deadline is independent of the write. A cancelled write can
     /// take arbitrarily long to return, even after its permit is revoked.
-    func finishSignal(timeout: UInt64 = 2_000_000_000, send: @escaping @MainActor () async -> Void) {
+    @discardableResult
+    func finishSignal(timeout: UInt64 = 2_000_000_000, send: @escaping @MainActor () async -> Void) -> Task<Void, Never> {
         ending = true
         let write = Task { @MainActor [weak self] in
             await send()
@@ -514,6 +515,7 @@ final class XauVoiceCall: ObservableObject, Identifiable {
             finishRelease()
             write.cancel()
         }
+        return write
     }
 
     private func finishRelease() {

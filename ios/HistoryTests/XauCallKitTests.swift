@@ -34,12 +34,16 @@ final class XauCallKitTests: XCTestCase {
     private func ring(_ calls: XauCallKit, _ key: CallLedger.Key) async throws -> UUID {
         let shown = await calls.incoming(key, name: nil)
         if !shown {
-            try XCTSkipIf(origins == [Ended(key: key, origin: .system)],
-                          "The system ended the call before completing its report")
-            // Only a call the system was asked about and refused is
-            // remembered as over. Anything else is the adapter's fault.
+            // The provider may reset during the asynchronous report. It must
+            // forget the native call and notify exactly once for this key.
+            XCTAssertNil(calls.ledger.current)
+            XCTAssertNil(calls.ledger.native)
             var asked = calls.ledger
             XCTAssertNil(asked.incoming(key, name: nil), "the adapter never asked the system")
+            try XCTSkipIf(origins == [Ended(key: key, origin: .system)],
+                          "The system ended the call before completing its report")
+            try XCTSkipIf(origins == [Ended(key: key, origin: .reset)],
+                          "CallKit reset the provider before completing its report")
             XCTAssertEqual(origins, [], "a refused call has no end to tell")
             throw XCTSkip("This runtime refused the incoming call")
         }
@@ -85,6 +89,21 @@ final class XauCallKitTests: XCTestCase {
         XCTAssertFalse(other)
         answer?(CocoaError(.userCancelled))
         XCTAssertEqual(dropped.calls, [native])
+    }
+
+    func testResetDuringPendingReportForgetsTheCallAndNotifiesOnce() {
+        let calls = fresh()
+        let key = CallLedger.Key(chat: UUID(), id: "waiting")
+        var ended: [CallLedger.Key] = []
+        calls.handlers.end = { ended.append($0) }
+        XCTAssertNotNil(calls.ledger.incoming(key, name: nil))
+        calls.reset()
+        calls.reset()
+        XCTAssertEqual(ended, [key])
+        XCTAssertEqual(origins, [Ended(key: key, origin: .reset)])
+        XCTAssertNil(calls.ledger.current)
+        XCTAssertNil(calls.ledger.native)
+        XCTAssertNil(calls.ledger.incoming(key, name: nil))
     }
 
     func testAResetOfTheSystemTellsTheEngineAndLeavesNoCall() async throws {

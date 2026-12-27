@@ -135,7 +135,7 @@ final class XauVoiceCallTests: XCTestCase {
     func testEndTimeoutReleasesEvenIfWriteIgnoresCancellation() async {
         let call = incoming()
         var resume: CheckedContinuation<Void, Never>?
-        call.finishSignal(timeout: 20_000_000) {
+        let write = call.finishSignal(timeout: 20_000_000) {
             await withCheckedContinuation { resume = $0 }
         }
         calls.system.ledger = CallLedger()
@@ -143,21 +143,21 @@ final class XauVoiceCallTests: XCTestCase {
         XCTAssertTrue(chat.holdsCall)
         for _ in 0..<100 where chat.holdsCall { try? await Task.sleep(nanoseconds: 10_000_000) }
         XCTAssertFalse(chat.holdsCall)
-        XCTAssertNotNil(resume)
+        guard let resume else { return XCTFail("write did not start") }
         let next = incoming()
-        resume?.resume()
-        await Task.yield()
+        resume.resume()
+        await write.value
         XCTAssertEqual(chat.heldCallID, next.id)
         calls.lock()
     }
 
     func testCompletionDoesNotReleaseANewerCallsHold() async {
         let old = incoming()
-        old.finishSignal {}
+        let write = old.finishSignal {}
         calls.system.ledger = CallLedger()
         old.hangUp()
         let next = incoming()
-        await Task.yield()
+        await write.value
         XCTAssertEqual(chat.heldCallID, next.id)
     }
 
