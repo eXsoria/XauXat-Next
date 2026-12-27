@@ -92,16 +92,6 @@ struct XauXatSettingsHome: View {
                 XauXatSettingsRow(palette: palette, symbol: "bell", title: "Notificações")
             }
             .accessibilityIdentifier("account.notifications")
-            if account.allowsExternalInbox, let owner = account.slotID {
-                NavigationLink {
-                    XauTransferAccount(profile: account, directory: directory, owner: owner)
-                        .id(account.identityGeneration)
-                } label: {
-                    XauXatSettingsRow(palette: palette, symbol: "arrow.left.arrow.right",
-                                      title: "Transferir para outro iPhone")
-                }
-                .accessibilityIdentifier("account.transfer")
-            }
             if let owner = account.slotID {
                 NavigationLink { XauCallSettings(owner: owner) } label: {
                     XauXatSettingsRow(palette: palette, symbol: "phone", title: "Chamadas")
@@ -120,10 +110,6 @@ struct XauXatSettingsHome: View {
     @ViewBuilder private var connection: some View {
         XauXatSectionTitle("LIGAÇÃO", palette: palette).padding(.top, 26)
         XauXatSettingsCard(palette: palette) {
-            NavigationLink { XauMyAddress(inbox: directory.groups.address) } label: {
-                XauXatSettingsRow(palette: palette, symbol: "at", title: "O meu endereço")
-            }
-            .accessibilityIdentifier("settings.address")
             NavigationLink { XauSettingsConnection(directory: directory) } label: {
                 XauXatSettingsRow(palette: palette, symbol: "network", title: "Ligação privada",
                                   value: directory.connected ? "Tor ativo" : "Sem ligação", showSeparator: false)

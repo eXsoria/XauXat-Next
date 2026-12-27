@@ -6,9 +6,11 @@ struct XauChatBubbleShape: Shape {
     let outgoing: Bool
     let roundness: Double
     let tail: Bool
+    /// Only the last bubble of a group draws its tail.
+    var shown = true
 
     func path(in rect: CGRect) -> Path {
-        let geometry = XauChatShape.Bubble(size: rect.size, roundness: roundness, tail: tail)
+        let geometry = XauChatShape.Bubble(size: rect.size, roundness: roundness, tail: tail, shown: shown)
         let x = geometry.radiusX, y = geometry.radiusY
         let w = rect.width, h = rect.height
         func point(_ a: CGFloat, _ b: CGFloat) -> CGPoint {
@@ -20,7 +22,7 @@ struct XauChatBubbleShape: Shape {
         path.addQuadCurve(to: point(w, y), control: point(w, 0))
         path.addLine(to: point(w, h - y))
         path.addQuadCurve(to: point(w - x, h), control: point(w, h))
-        if tail {
+        if tail && shown {
             let top = h - geometry.tailHeight
             path.addLine(to: point(-geometry.tailWidth, h))
             path.addQuadCurve(to: point(0, top), control: point(0, top + geometry.control))

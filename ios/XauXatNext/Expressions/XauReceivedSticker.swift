@@ -69,12 +69,13 @@ struct XauStickerLabel: ViewModifier {
 struct XauBubbleFrame: ViewModifier {
     let outgoing: Bool
     let sticker: Bool
+    var bottom: CGFloat = 6
 
     @ViewBuilder func body(content: Content) -> some View {
         if sticker {
             content.padding(.vertical, 4).contentShape(Rectangle())
         } else {
-            content.modifier(ChatBubbleFace(outgoing: outgoing))
+            content.modifier(ChatBubbleFace(outgoing: outgoing, bottom: bottom))
         }
     }
 }

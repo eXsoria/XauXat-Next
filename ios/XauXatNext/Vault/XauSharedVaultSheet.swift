@@ -219,6 +219,7 @@ private struct SharedVaultNotes: View {
                                 }.font(.caption2).foregroundStyle(.secondary)
                             }
                             .modifier(ChatBubbleFace(outgoing: row.outgoing))
+                            .environment(\.xauBubbleSent, row.bubbleSent)
                             .padding(row.outgoing ? .leading : .trailing, 46)
                             .frame(maxWidth: .infinity, alignment: row.outgoing ? .trailing : .leading)
                             .id(row.id)
