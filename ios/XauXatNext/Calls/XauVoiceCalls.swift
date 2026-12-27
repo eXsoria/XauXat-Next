@@ -504,9 +504,9 @@ final class XauVoiceCall: ObservableObject, Identifiable {
     /// take arbitrarily long to return, even after its permit is revoked.
     func finishSignal(timeout: UInt64 = 2_000_000_000, send: @escaping @MainActor () async -> Void) {
         ending = true
-        let write = Task { @MainActor in
+        let write = Task { @MainActor [weak self] in
             await send()
-            finishRelease()
+            self?.finishRelease()
         }
         Task { @MainActor in
             try? await Task.sleep(nanoseconds: timeout)

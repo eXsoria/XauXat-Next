@@ -1,3 +1,4 @@
+import Security
 import UIKit
 import XCTest
 @testable import XauXatNext
@@ -79,6 +80,47 @@ final class XauVoiceCallTests: XCTestCase {
         XCTAssertNil(calls.current)
     }
 
+    #if DEBUG
+    func testUnlockingAnotherProfileEndsAudioBeforeTermsAreAccepted() async throws {
+        let id = UUID()
+        defer {
+            let query: [String: Any] = [
+                kSecClass as String: kSecClassGenericPassword,
+                kSecAttrService as String: "pt.exsoria.xauxat.next.profile.v1",
+                kSecAttrAccount as String: "test-\(id.uuidString)",
+                kSecAttrSynchronizable as String: false
+            ]
+            SecItemDelete(query as CFDictionary)
+        }
+        let pin = String(Int.random(in: 100_000...899_999))
+        let profile = XauProfile(testProfile: id)
+        await profile.load()
+        await profile.submit(displayName: "Perfil de teste", pin: pin, access: nil, agreed: true)
+        XCTAssertNotNil(profile.name)
+        profile.lock()
+        let rules = try JSONEncoder().encode([
+            "version": "2.0", "build": "3", "terms": "https://simplex.chat/privacy/",
+            "source": "https://github.com/eXsoria/XauXat-Next/tree/" + String(repeating: "1", count: 40)
+        ])
+        let routers: [[String: Any]] = ["a", "b"].enumerated().map { index, letter in
+            ["onion": String(repeating: letter, count: 56) + ".onion", "port": 5223,
+             "pin": Data(repeating: UInt8(index + 1), count: 32).base64EncodedString()]
+        }
+        let config = try JSONSerialization.data(withJSONObject: ["enabled": true, "routers": routers])
+        let access = try XCTUnwrap(PairedAccess(config: config, policy: rules, version: "2.0", build: "3"))
+        let call = incoming()
+        call.established()
+        calls.suspend()
+        profile.voiceCalls = calls
+        XCTAssertTrue(call.audioOnly)
+        await profile.submit(displayName: "", pin: pin, access: access, agreed: false)
+        XCTAssertEqual(profile.stage, .approve)
+        XCTAssertNil(profile.slotID)
+        XCTAssertNil(calls.current)
+        XCTAssertFalse(chat.holdsCall)
+    }
+    #endif
+
     func testManualLockEndsEstablishedAudio() {
         let call = incoming()
         call.established()
@@ -107,6 +149,16 @@ final class XauVoiceCallTests: XCTestCase {
         await Task.yield()
         XCTAssertEqual(chat.heldCallID, next.id)
         calls.lock()
+    }
+
+    func testCompletionDoesNotReleaseANewerCallsHold() async {
+        let old = incoming()
+        old.finishSignal {}
+        calls.system.ledger = CallLedger()
+        old.hangUp()
+        let next = incoming()
+        await Task.yield()
+        XCTAssertEqual(chat.heldCallID, next.id)
     }
 
     func testBeingCoveredIsNotALock() {
