@@ -72,6 +72,8 @@ final class XauXatNextUITests: XCTestCase {
         app.launch()
         if app.buttons["onboarding.start"].waitForExistence(timeout: 6) {
             capture("Boas-vindas")
+            // The original has no account transfer on the first screen.
+            XCTAssertFalse(app.buttons["onboarding.transfer"].exists)
             tap("onboarding.start")
             let field = app.textFields["onboarding.name"]
             XCTAssertTrue(field.waitForExistence(timeout: 8))
@@ -171,6 +173,8 @@ final class XauXatNextUITests: XCTestCase {
         capture("Perfil")
         tap("Fechar")
         XCTAssertTrue(app.buttons["account.privacy"].waitForExistence(timeout: 10))
+        // Settings mirror the original: no transfer to another iPhone.
+        XCTAssertFalse(app.buttons["account.transfer"].exists)
         tap("account.privacy")
         XCTAssertTrue(app.buttons["account.appLock"].waitForExistence(timeout: 10))
         capture("Privacidade")
