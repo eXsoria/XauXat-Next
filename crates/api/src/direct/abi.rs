@@ -160,19 +160,33 @@ struct CallTarget {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct CallInvite {
+    call_dh_pub_key: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct CallDescription {
     id: String,
+    call_dh_pub_key: Option<String>,
     rtc_session: String,
     rtc_ice_candidates: String,
 }
 
 impl CallDescription {
-    fn stage(self, c: &Client, make: fn(RtcSession) -> Signal) -> Result<()> {
+    fn stage(self, c: &Client, offer: bool) -> Result<()> {
         let id = target_id(self.id)?.0;
-        let signal = make(RtcSession {
+        let session = RtcSession {
             rtc_session: self.rtc_session,
             rtc_ice_candidates: self.rtc_ice_candidates,
-        });
+        };
+        let signal = if offer {
+            Signal::Offer(session, self.call_dh_pub_key)
+        } else if self.call_dh_pub_key.is_none() {
+            Signal::Answer(session)
+        } else {
+            return Err(INVALID);
+        };
         c.db(|t| t.signal_call(id, signal).map_err(store))
     }
 }
@@ -585,7 +599,7 @@ enum Operation {
     #[serde(rename = "delivery_receipts")]
     DeliveryReceipts(crate::contact::durable::ReceiptUpdate),
     #[serde(rename = "call_invite")]
-    CallInvite(LocalQueue),
+    CallInvite(CallInvite),
     #[serde(rename = "call_offer")]
     CallOffer(CallDescription),
     #[serde(rename = "call_answer")]
@@ -821,7 +835,9 @@ pub unsafe extern "C" fn xau_v3_call(
             Operation::DeliveryReceipts(request) => {
                 c.db(|t| t.set_receipts(request).map_err(store))?
             }
-            Operation::CallInvite(_) => c.db(|t| t.invite_call().map_err(store))?,
+            Operation::CallInvite(data) => {
+                c.db(|t| t.invite_call(data.call_dh_pub_key).map_err(store))?
+            }
             Operation::CallState(CallTarget { id }) => {
                 let id = target_id(id)?.0;
                 return view(c.db(|t| t.call_state(id).map_err(store))?);
@@ -838,8 +854,8 @@ pub unsafe extern "C" fn xau_v3_call(
                 let signal = Signal::Extra(Ice { rtc_ice_candidates });
                 c.db(|t| t.signal_call(id, signal).map_err(store))?
             }
-            Operation::CallOffer(data) => data.stage(&c, Signal::Offer)?,
-            Operation::CallAnswer(data) => data.stage(&c, Signal::Answer)?,
+            Operation::CallOffer(data) => data.stage(&c, true)?,
+            Operation::CallAnswer(data) => data.stage(&c, false)?,
             Operation::LocalAlias(request) => c.db(|t| {
                 t.set_local_alias(&request.expected, &request.alias)
                     .map_err(store)

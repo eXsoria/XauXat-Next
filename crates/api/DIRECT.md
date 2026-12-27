@@ -172,7 +172,7 @@ No envio, `state=5` indica aceitação pelo servidor e `state=6` confirma a entr
 
 ### Sinalização de áudio · #35
 
-Este protótipo suporta dois Next. A referência define [os cinco eventos](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/src/Simplex/Chat/Protocol.hs#L1551-L1555) e [os campos de negociação](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/src/Simplex/Chat/Call.hs#L122-L178). O motor só aceita `media: audio` e `capabilities.encryption: false`, sem chave adicional de cifragem das tramas. Recusa ofertas ou convites com essa proteção adicional, incluindo os que a [370 iOS](https://github.com/eXsoria/XauXat/blob/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/apps/ios/Shared/Views/Call/WebRTCClient.swift) anuncia por omissão.
+O iOS envia convites de áudio com a cifragem adicional da 379. Em `call_invite` e `call_offer`, fornecer `call_dh_pub_key` (chave pública X25519 SPKI em Base64 URL com padding). A chave pública remota lê-se em `call_state` com o mesmo nome. As chaves privadas e as chaves de áudio nunca passam pelo motor. Os exemplos abaixo sem chave representam a sinalização antiga entre clientes Next. Uma oferta tem de preservar o modo de cifragem do convite.
 
 A sinalização usa exclusivamente a fila cifrada da conversa via Tor. O motor não abre microfone, ligação WebRTC, servidor STUN ou TURN. A app deve exigir ação explícita e consentimento antes de captar áudio, validar as descrições e candidatos, exigir transporte de áudio cifrado por relay e parar se a autorização, a sessão ou a rota deixar de ser válida. Nunca apresentar nem registar em diagnóstico o conteúdo de SDP ou ICE.
 
