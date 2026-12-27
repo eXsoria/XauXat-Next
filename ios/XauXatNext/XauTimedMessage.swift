@@ -47,6 +47,7 @@ struct XauTimedMessage: View {
         .textSelection(.disabled)
         .privacySensitive()
         .modifier(ChatBubbleFace(outgoing: outgoing))
+        .environment(\.xauBubbleSent, row.bubbleSent(outgoing: outgoing))
         .modifier(XauBubbleRow(outgoing: outgoing))
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("message.timed")

@@ -194,6 +194,7 @@ struct XauGroupMemberSupport: View {
             .font(.caption2).foregroundStyle(.secondary)
         }
         .modifier(ChatBubbleFace(outgoing: message.outgoing))
+        .environment(\.xauBubbleSent, message.bubbleSent)
         .padding(message.outgoing ? .leading : .trailing, 36)
         .frame(maxWidth: .infinity, alignment: message.outgoing ? .trailing : .leading)
     }

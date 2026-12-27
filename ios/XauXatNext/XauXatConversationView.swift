@@ -1094,6 +1094,7 @@ private struct ConversationTimeline: View {
                                   export: ConversationExport(message),
                                   attachmentForward: ConversationExport(message, part: .attachment),
                                   erasure: ConversationErasure(message), sticker: sticker))
+        .environment(\.xauBubbleSent, message.bubbleSent(outgoing: id.outgoing))
     }
 
     @ViewBuilder private func bubbleText(_ message: XauHistory.Message, sticker: Bool) -> some View {
@@ -1342,6 +1343,8 @@ struct ChatBubbleFace: ViewModifier {
     @Environment(\.xauChatStyle) private var style
     @AppStorage(XauChatShape.roundnessKey) private var roundness = XauChatShape.defaultRoundness
     @AppStorage(XauChatShape.tailKey) private var tail = true
+    @Environment(\.xauBubbleSent) private var sent
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let outgoing: Bool
     /// 6 below plain content, 5 below a metadata line, as in the original.
     var bottom: CGFloat = 6
@@ -1349,7 +1352,8 @@ struct ChatBubbleFace: ViewModifier {
     func body(content: Content) -> some View {
         let custom = style.bubble(outgoing)
         let ink = custom.map { $0.needsLightInk ? ColorScheme.dark : .light } ?? scheme
-        let fill = (custom ?? ConversationTheme.Style.bubble(dark: scheme == .dark, outgoing: outgoing)).color
+        let fill = (custom ?? ConversationTheme.Style.bubble(dark: scheme == .dark, outgoing: outgoing,
+                                                             sent: sent)).color
         content
             .environment(\.colorScheme, ink)
             .foregroundColor(XauXatPalette(ink).ink)
@@ -1358,7 +1362,12 @@ struct ChatBubbleFace: ViewModifier {
             .padding(.bottom, bottom)
             // A strip across the top follows the corners of the bubble.
             .clipShape(XauChatBubbleShape(outgoing: outgoing, roundness: roundness, tail: tail, shown: last))
-            .background(fill, in: XauChatBubbleShape(outgoing: outgoing, roundness: roundness, tail: tail, shown: last))
+            .background {
+                // Same curve as the original when a relay accepts the message.
+                // Only the fill animates, not the text or the bubble's size.
+                XauChatBubbleShape(outgoing: outgoing, roundness: roundness, tail: tail, shown: last).fill(fill)
+                    .animation(reduceMotion ? nil : .easeInOut(duration: 0.25), value: sent)
+            }
     }
 }
 

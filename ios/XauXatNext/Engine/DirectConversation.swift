@@ -21,6 +21,18 @@ extension XauHistory.Message {
 
     var rowID: RowID { RowID(outgoing: state != .received, bytes: id) }
 
+    /// The original's xauXatWasSent: a relay accepted the message. Until
+    /// then an outgoing bubble keeps its pending colour.
+    var wasSent: Bool {
+        switch state {
+        case .accepted, .delivered, .read: return true
+        case .received, .queued, .sending, .uncertain, .rejected: return false
+        }
+    }
+
+    /// The colour state of this message's bubble, whichever view draws it.
+    func bubbleSent(outgoing: Bool) -> Bool { !outgoing || wasSent }
+
     var status: String {
         if markedDeleted { return deletePending ? "A enviar marcação…" : "Marcada como eliminada" }
         if liveFinishing { return "A concluir…" }
