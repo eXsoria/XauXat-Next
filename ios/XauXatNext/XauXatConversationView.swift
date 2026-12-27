@@ -883,7 +883,9 @@ private struct ConversationTimeline: View {
 
     var body: some View {
         let visible = bookmark?.visible(entries: entries, window: window) ?? window.rows(in: entries)
-        let closing = XauMessageGrouping.closing(Array(visible))
+        let shown = Array(visible)
+        let closing = XauMessageGrouping.closing(shown)
+        let days = openResult == nil ? XauDateSeparators.starting(shown) : [:]
         return GeometryReader { area in
             ScrollViewReader { reader in
                 ScrollView {
@@ -905,6 +907,7 @@ private struct ConversationTimeline: View {
                         }
                         ForEach(visible) { entry in
                             let closes = closing.contains(entry.id)
+                            if let day = days[entry.id] { XauDateSeparator(date: day) }
                             timelineRow(entry, height: area.size.height)
                                 .environment(\.xauBubbleTail, closes)
                                 .padding(.bottom, XauMessageGrouping.gap(closes: closes))
@@ -1275,6 +1278,21 @@ struct ChatBubbleStyle: ViewModifier {
 
 /// Keep the same shape and colours for a disappearing text without
 /// attaching a contextual preview of its contents.
+/// DateSeparator of the original: the day, above the messages of that day.
+struct XauDateSeparator: View {
+    let date: Date
+
+    var body: some View {
+        Text(verbatim: XauDateSeparators.label(date))
+            .font(.callout.weight(.medium))
+            .foregroundStyle(.secondary)
+            .padding(8)
+            .frame(maxWidth: .infinity)
+            .accessibilityAddTraits(.isHeader)
+            .accessibilityIdentifier("message.day")
+    }
+}
+
 private struct XauBubbleTailKey: EnvironmentKey { static let defaultValue = true }
 private struct XauBubbleWidthKey: EnvironmentKey { static let defaultValue: CGFloat? = nil }
 
