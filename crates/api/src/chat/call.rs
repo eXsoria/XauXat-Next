@@ -1,5 +1,5 @@
-//! Direct XCall* controls from the 370 peer. Only an audio session with
-//! no extra frame encryption is supported. Never negotiate a downgrade.
+//! Direct audio XCall* controls. The 379 peer carries a per-call X25519
+//! public key. Only the media layer ever holds private keys.
 //! SDP and ICE are opaque, bounded LZString/base64 values. The iOS media
 //! service must validate them and enforce relay-only transport before use.
 use super::{Envelope, MessageId, RawValue, TextError, URL_SAFE, encode_id, fresh_id, object};
@@ -60,8 +60,8 @@ impl Drop for Ice {
 }
 
 pub(crate) enum Signal {
-    Invite,
-    Offer(Session),
+    Invite(Option<String>),
+    Offer(Session, Option<String>),
     Answer(Session),
     Extra(Ice),
     End,
@@ -98,23 +98,34 @@ struct Media {
     capabilities: Capabilities,
 }
 impl Media {
-    fn audio(self) -> bool {
-        self.media == "audio" && !self.capabilities.encryption
+    fn audio(self, key: &Option<String>) -> bool {
+        self.media == "audio" && self.capabilities.encryption == key.is_some() && valid_key(key)
     }
+}
+
+// SimpleX PublicKeyX25519 uses padded URL-safe Base64 of RFC 8410 SPKI.
+pub(crate) fn valid_key(key: &Option<String>) -> bool {
+    const PREFIX: &[u8] = &[48, 42, 48, 5, 6, 3, 43, 101, 110, 3, 33, 0];
+    key.as_ref().is_none_or(|s| {
+        s.len() == 60
+            && URL_SAFE.decode(s).is_ok_and(|der| {
+                der.len() == 44 && der.starts_with(PREFIX) && der[12..].iter().any(|&v| v != 0)
+            })
+    })
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct Invitation {
     #[serde(deserialize_with = "named")]
     call_type: Media,
-    call_dh_pub_key: Option<serde::de::IgnoredAny>,
+    call_dh_pub_key: Option<String>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct Offer {
     #[serde(deserialize_with = "named")]
     call_type: Media,
-    call_dh_pub_key: Option<serde::de::IgnoredAny>,
+    call_dh_pub_key: Option<String>,
     #[serde(deserialize_with = "named")]
     rtc_session: Session,
 }
@@ -147,12 +158,14 @@ pub(crate) fn read(tag: &str, event: MessageId, bytes: &[u8]) -> Option<Event> {
     let signal = match (tag, p.invitation, p.offer, p.answer, p.extra) {
         ("x.call.inv", Some(raw), None, None, None) => {
             let v: Invitation = object(raw.get().as_bytes()).ok()?;
-            (v.call_type.audio() && v.call_dh_pub_key.is_none()).then_some(Signal::Invite)?
+            v.call_type
+                .audio(&v.call_dh_pub_key)
+                .then_some(Signal::Invite(v.call_dh_pub_key))?
         }
         ("x.call.offer", None, Some(raw), None, None) => {
             let v: Offer = object(raw.get().as_bytes()).ok()?;
-            (v.call_type.audio() && v.call_dh_pub_key.is_none() && v.rtc_session.valid())
-                .then_some(Signal::Offer(v.rtc_session))?
+            (v.call_type.audio(&v.call_dh_pub_key) && v.rtc_session.valid())
+                .then_some(Signal::Offer(v.rtc_session, v.call_dh_pub_key))?
         }
         ("x.call.answer", None, None, Some(raw), None) => {
             let v: Answer = object(raw.get().as_bytes()).ok()?;
@@ -185,18 +198,19 @@ pub(crate) fn encode(
     deadline: u64,
 ) -> Result<Zeroizing<Vec<u8>>, TextError> {
     use serde_json::json;
-    let media = || json!({"media":"audio","capabilities":{"encryption":false}});
+    let media = |encrypted: bool| json!({"media":"audio","capabilities":{"encryption":encrypted}});
     let mut params = json!({"callId": URL_SAFE.encode(id)});
     if !matches!(signal, Signal::End) {
         params["expiresAt"] = deadline.into();
     }
     let tag = match signal {
-        Signal::Invite => {
-            params["invitation"] = json!({"callType":media()});
+        Signal::Invite(key) if valid_key(key) => {
+            params["invitation"] = json!({"callType":media(key.is_some()),"callDhPubKey":key});
             "x.call.inv"
         }
-        Signal::Offer(s) if s.valid() => {
-            params["offer"] = json!({"callType":media(), "rtcSession":s});
+        Signal::Offer(s, key) if s.valid() && valid_key(key) => {
+            params["offer"] =
+                json!({"callType":media(key.is_some()),"callDhPubKey":key, "rtcSession":s});
             "x.call.offer"
         }
         Signal::Answer(s) if s.valid() => {

@@ -7,8 +7,7 @@ struct XauCallSession: Codable, Sendable {
 }
 
 /// Interoperates with CustomRTCSessionDescription and RTCIceCandidate in 370.
-/// Only compressed JSON crosses the messaging engine. No call-specific key
-/// exchange or additional frame encryption is advertised by this audio client.
+/// Session descriptions and ICE are separate from the per-call key in CallSignal.
 enum XauCallWire {
     enum Kind: String, Codable { case offer, answer }
     struct Description: Codable {

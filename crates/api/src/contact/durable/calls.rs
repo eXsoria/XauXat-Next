@@ -41,6 +41,10 @@ pub(super) struct Active {
     remote: Option<Session>,
     extra: Vec<Ice>,
     sent: u8,
+    #[serde(default)]
+    encrypted: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    peer_key: Option<String>,
 }
 
 impl Active {
@@ -58,6 +62,8 @@ impl Active {
             remote: None,
             extra: vec![],
             sent: 0,
+            encrypted: false,
+            peer_key: None,
         }
     }
 
@@ -68,6 +74,9 @@ impl Active {
             Phase::Answered | Phase::Ending => true,
         };
         expected
+            && call::valid_key(&self.peer_key)
+            && (self.phase == Phase::Ending
+                || self.peer_key.is_some() == (self.encrypted && self.phase != Phase::Inviting))
             && self.owner.is_none() == matches!(self.phase, Phase::Incoming | Phase::Ending)
             && self.remote.is_some() == matches!(self.phase, Phase::OfferReceived | Phase::Answered)
             && self.remote.as_ref().is_none_or(Session::valid)
@@ -130,7 +139,7 @@ impl StateData {
         let body = call::encode(id, signal, deadline).map_err(|_| Failure::Invalid)?;
         let frame = agent::message(Some(self.peer.sent), &body).map_err(|_| Failure::Invalid)?;
         let (reference, bytes) = self.peer.seal(frame).map_err(|_| Failure::Rejected)?;
-        if matches!(signal, Signal::Invite) {
+        if matches!(signal, Signal::Invite(_)) {
             self.cleared.remember_control(reference)?;
         }
         self.pending.push(Packet {
@@ -203,7 +212,7 @@ impl StateData {
             }
             return false;
         }
-        if matches!(signal, Signal::Invite) {
+        if matches!(signal, Signal::Invite(_)) {
             let key = invitation(id);
             if self.seen.contains(&key) {
                 return false;
@@ -220,9 +229,12 @@ impl StateData {
         if now == 0 || broker == 0 || broker > now.saturating_add(CLOCK_SKEW) || deadline <= now {
             return false;
         }
-        if matches!(signal, Signal::Invite) {
+        if let Signal::Invite(key) = signal {
             if self.call.is_none() && self.calls_allowed(false) {
-                self.call = Some(Active::new(id, None, deadline));
+                let mut call = Active::new(id, None, deadline);
+                call.encrypted = key.is_some();
+                call.peer_key = key;
+                self.call = Some(call);
                 return true;
             }
             return false;
@@ -231,7 +243,10 @@ impl StateData {
             return false;
         };
         match signal {
-            Signal::Offer(remote) if current.phase == Phase::Inviting => {
+            Signal::Offer(remote, key)
+                if current.phase == Phase::Inviting && current.encrypted == key.is_some() =>
+            {
+                current.peer_key = key;
                 current.remote = Some(remote);
                 current.phase = Phase::OfferReceived;
                 current.expires_at = deadline;
@@ -285,6 +300,7 @@ mod mobile {
         pub(crate) fn call_state(&mut self, id: Id) -> Result<Secret> {
             #[derive(Serialize)]
             struct Remote<'a> {
+                call_dh_pub_key: Option<&'a str>,
                 rtc_session: Option<&'a str>,
                 rtc_ice_candidates: Option<&'a str>,
                 extra: Vec<&'a str>,
@@ -297,6 +313,7 @@ mod mobile {
                     .ok_or(Failure::Stale)?;
                 let peer = call.remote.as_ref();
                 let value = Remote {
+                    call_dh_pub_key: call.peer_key.as_deref(),
                     rtc_session: peer.map(|r| r.rtc_session.as_str()),
                     rtc_ice_candidates: peer.map(|r| r.rtc_ice_candidates.as_str()),
                     extra: call
@@ -311,7 +328,7 @@ mod mobile {
             })
         }
 
-        pub(crate) fn invite_call(&mut self) -> Result<()> {
+        pub(crate) fn invite_call(&mut self, key: Option<String>) -> Result<()> {
             let owner = self.call_owner.ok_or(Failure::Stale)?;
             self.transaction(true, |stored, _| {
                 if !stored.invite_policy.calls() {
@@ -334,9 +351,11 @@ mod mobile {
                     return Err(Failure::Invalid);
                 }
                 let expiry = now.saturating_add(WINDOW);
-                s.stage_call(id, &Signal::Invite, expiry)?;
+                let mut call = Active::new(id, Some(owner), expiry);
+                call.encrypted = key.is_some();
+                s.stage_call(id, &Signal::Invite(key), expiry)?;
                 s.seen.push(invitation(id));
-                s.call = Some(Active::new(id, Some(owner), expiry));
+                s.call = Some(call);
                 Ok(())
             })
         }
@@ -355,7 +374,9 @@ mod mobile {
                     Signal::End => return s.finish_call().map(|_| ()),
                     // Only the explicit callee action can accept an incoming
                     // invitation and bind it to the current iOS session.
-                    Signal::Offer(_) if c.phase == Phase::Incoming => {
+                    Signal::Offer(_, key)
+                        if c.phase == Phase::Incoming && c.encrypted == key.is_some() =>
+                    {
                         c.phase = Phase::Offered;
                         c.owner = Some(owner);
                         c.expires_at = deadline;

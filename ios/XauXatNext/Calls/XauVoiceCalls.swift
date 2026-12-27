@@ -281,7 +281,7 @@ final class XauVoiceCall: ObservableObject, Identifiable {
         }
         if outgoing {
             guard view?.preferences?.calls?.forUser == true, chat.connected else { throw PairedFailure.refused }
-            try await send(.invite)
+            try await send(.invite(try audio.publicKey()))
             // The motor assigns the id during the write. A simultaneous
             // history refresh may publish it slightly later.
             for _ in 0..<20 {
@@ -302,9 +302,19 @@ final class XauVoiceCall: ObservableObject, Identifiable {
             guard view?.call?.phase == .incoming, view?.preferences?.calls?.forContact == true,
                   chat.connected else { throw PairedFailure.refused }
             stage = .negotiating
+            guard let remoteID else { throw PairedFailure.closed }
+            let peer = try await chat.remoteCall(remoteID, owner: owner, in: bookmark)
+            try ensureCurrent()
+            // Older Next invites explicitly request DTLS-SRTP alone.
+            // Never omit a key when replying to an encrypted invitation.
+            let localKey = try peer.publicKey.map { remote -> String in
+                let local = try audio.publicKey()
+                try audio.configureFrames(peerKey: remote)
+                return local
+            }
             let session = try await audio.offer()
             try ensureCurrent()
-            try await send(.offer(session.rtcSession, session.rtcIceCandidates))
+            try await send(.offer(session.rtcSession, session.rtcIceCandidates, localKey))
             try ensureCurrent()
             audio.sentSession()
         }
@@ -404,6 +414,8 @@ final class XauVoiceCall: ObservableObject, Identifiable {
                 let description = XauCallSession(rtcSession: session, rtcIceCandidates: candidates)
                 stage = .negotiating
                 if outgoing {
+                    guard let key = peer.publicKey else { throw XauCallError.invalidSignal }
+                    try audio.configureFrames(peerKey: key)
                     let response = try await audio.answer(description)
                     try await send(.answer(response.rtcSession, response.rtcIceCandidates))
                     try ensureCurrent()

@@ -27,6 +27,19 @@ final class XauCallAudio: NSObject, ObservableObject {
 
     private var relays: [XauCallRelay]
     private var route: XauCallRoute?
+    private var exchange: XauCallKey? = XauCallKey()
+    private var frames: XauCallFrames?
+
+    func publicKey() throws -> String {
+        guard state == .idle, let exchange else { throw XauCallError.ended }
+        return exchange.advertised
+    }
+
+    func configureFrames(peerKey: String) throws {
+        guard state == .idle, let exchange else { throw XauCallError.ended }
+        frames = try XauCallFrames(exchange.agree(peerKey))
+        self.exchange = nil
+    }
     private var observations = Set<AnyCancellable>()
     private var timeout: Task<Void, Never>?
     private var local: [XauCallCandidate] = []
@@ -57,7 +70,8 @@ final class XauCallAudio: NSObject, ObservableObject {
     }
 
     func answer(_ offer: XauCallSession) async throws -> XauCallSession {
-        try await start(offer: offer)
+        guard frames != nil else { throw XauCallError.invalidSignal }
+        return try await start(offer: offer)
     }
 
     private func start(offer: XauCallSession?) async throws -> XauCallSession {
@@ -84,7 +98,15 @@ final class XauCallAudio: NSObject, ObservableObject {
                 guard let mic = pc.transceivers.first, mic.mediaType == .audio else {
                     throw XauCallError.negotiation
                 }
-                for other in pc.transceivers.dropFirst() { other.stopInternal() }
+                // 379 reads transceiver 2 after applying our answer. Preserve
+                // its reserved sections but send and receive nothing on them.
+                for other in pc.transceivers.dropFirst() {
+                    var error: NSError?
+                    other.sender.track = nil
+                    other.receiver.track?.isEnabled = false
+                    other.setDirection(.inactive, error: &error)
+                    guard error == nil, other.direction == .inactive else { throw XauCallError.negotiation }
+                }
                 mic.sender.track = route.track
                 mic.setDirection(.sendRecv, error: nil)
                 try await install(candidates, on: pc)
@@ -101,6 +123,10 @@ final class XauCallAudio: NSObject, ObservableObject {
             try checkActive()
             try await pc.setLocalDescription(description)
             try checkActive()
+            guard let mic = pc.transceivers.first, mic.mediaType == .audio else {
+                throw XauCallError.negotiation
+            }
+            frames?.install(mic)
             // Match 370's short wait. Slow relay allocations travel as extras.
             for _ in 0..<15 where local.isEmpty {
                 try await Task.sleep(nanoseconds: 50_000_000)
@@ -131,6 +157,10 @@ final class XauCallAudio: NSObject, ObservableObject {
             let (sdp, candidates) = try XauCallWire.unpack(answer, kind: .answer)
             try await pc.setRemoteDescription(RTCSessionDescription(type: .answer, sdp: sdp))
             try checkActive()
+            guard let mic = pc.transceivers.first, mic.mediaType == .audio else {
+                throw XauCallError.negotiation
+            }
+            frames?.install(mic)
             try await install(candidates, on: pc)
         } catch { throw fail(error) }
     }
@@ -372,6 +402,9 @@ final class XauCallAudio: NSObject, ObservableObject {
         pairCheck = nil
         if Self.owner === self { XauCallDevice.shared.suspend() }
         route?.close()
+        frames?.close()
+        frames = nil
+        exchange = nil
         route = nil
         onICE = nil
         local.removeAll()

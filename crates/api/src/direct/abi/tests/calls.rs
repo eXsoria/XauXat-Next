@@ -52,6 +52,12 @@ fn direct_audio_signals_bind_consent_order_deadlines_and_app_session() {
     invitation["params"]["invitation"]["callType"]["capabilities"]["encryption"] = true.into();
     assert!(matches!(wire(&invitation), Some(Control::Other)));
 
+    invitation["params"]["invitation"]["callDhPubKey"] =
+        "MCowBQYDK2VuAyEAE75P6uryBMf9M1j8nAByGIHRdCeBKCJ-xnTzf3_pe20=".into();
+    assert!(matches!(wire(&invitation), Some(Control::Call(_))));
+    invitation["params"]["invitation"]["callType"]["capabilities"]["encryption"] = false.into();
+    assert!(matches!(wire(&invitation), Some(Control::Other)));
+
     let (_handles, a, b, h, k) = pair();
     // Both optional records can be present in the same encrypted checkpoint.
     let local = snapshot(k)["local_retention"]["expected"].clone();
@@ -229,4 +235,41 @@ fn an_invitation_rings_for_three_minutes_after_the_relay_took_it() {
 
     deliver(181);
     assert!(snapshot(k).get("call").is_none());
+}
+
+#[test]
+fn encrypted_audio_379_binds_public_keys_to_the_invite_and_offer() {
+    let a = "MCowBQYDK2VuAyEAE75P6uryBMf9M1j8nAByGIHRdCeBKCJ-xnTzf3_pe20=";
+    let b = "MCowBQYDK2VuAyEAMdSras7slhE3kXA3k25gcW-sVzr-lNnahKgCBEjfwRI=";
+    let (_handles, _first, second, h, k) = pair();
+    let invite = json!({"op":"call_invite","call_dh_pub_key":a});
+    assert_eq!(
+        action(h, json!({"op":"call_invite","call_dh_pub_key":"invalid"})),
+        INVALID
+    );
+    assert_eq!(action(h, invite), 0);
+    let id = snapshot(h)["call"]["id"].clone();
+    transfer(h, k, false);
+    transfer(k, h, false); // receipt
+    assert_eq!(xau_v3_close(k), 0);
+    let k = second.open(2, &config());
+    assert_eq!(peer(k, &id)["call_dh_pub_key"], a);
+    assert!(!snapshot(k).to_string().contains(a));
+    let mut offer =
+        json!({"op":"call_offer","id":id,"rtc_session":"AA==","rtc_ice_candidates":"B==="});
+    assert_eq!(action(k, offer.clone()), INVALID);
+    offer["call_dh_pub_key"] = b.into();
+    assert_eq!(action(k, offer), 0);
+    transfer(k, h, false);
+    assert_eq!(peer(h, &id)["call_dh_pub_key"], b);
+    assert_eq!(
+        action(
+            h,
+            json!({"op":"call_answer","id":id,"rtc_session":"AA==","rtc_ice_candidates":"B==="})
+        ),
+        0
+    );
+    transfer(h, k, false);
+    assert_eq!(snapshot(k)["call"]["phase"], "answered");
+    assert_eq!(peer(k, &id)["call_dh_pub_key"], a);
 }
