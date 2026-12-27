@@ -17,6 +17,8 @@ targets:
       - package: LZString
 ```
 
+Mudar uma revisão obriga a atualizar também `XauXatNext.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved`; `ci/test_ios_packages.py` falha se os dois divergirem.
+
 ## Servidores do perfil
 
 Em Definições → Chamadas → Servidores TURN, ativar a lista personalizada para o perfil atual. Introduzir um endereço por campo ou colar várias linhas. O formato aceite é `turns:utilizador:senha@relay.example.test:443?transport=tcp` ou `turn:utilizador:senha@relay.example.test:3478?transport=udp`. A porta é obrigatória. Codificar um `@` dentro das credenciais como `%40`, um `%` como `%25` e um `:` no utilizador como `%3A`.
