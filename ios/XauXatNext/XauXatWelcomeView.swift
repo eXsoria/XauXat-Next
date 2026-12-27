@@ -15,7 +15,6 @@ struct XauXatWelcomeView: View {
     @State private var displayName = ""
     @State private var pin = ""
     @State private var document: AgreementDocument?
-    @State private var restoring = false
     @State private var notifications: XauPushMode = .off
     @State private var ageConfirmed = false
     @FocusState private var focusedField: Field?
@@ -30,7 +29,7 @@ struct XauXatWelcomeView: View {
     var body: some View {
         GeometryReader { geometry in
             VStack(spacing: 0) {
-                if profile.stage == .create && !restoring && !profile.transferPending { onboardingHeader }
+                if profile.stage == .create && !profile.transferPending { onboardingHeader }
                 switch profile.stage {
                 case .checking:
                     ProgressView()
@@ -55,8 +54,10 @@ struct XauXatWelcomeView: View {
                         }
                     }
                 case .create:
-                    if restoring || profile.transferPending {
-                        XauReceiveTransfer(profile: profile) { restoring = false }
+                    // The original has no account transfer. Only an install that
+                    // was already interrupted mid-restore may finish it.
+                    if profile.transferPending {
+                        XauReceiveTransfer(profile: profile) {}
                     } else if step == 3 {
                         notificationsStep(geometry)
                     } else {
@@ -197,11 +198,6 @@ struct XauXatWelcomeView: View {
                     }
                 }
                 .accessibilityIdentifier("onboarding.start")
-                Button("Transferir de outro iPhone") { restoring = true }
-                    .font(.subheadline.weight(.medium))
-                    .foregroundStyle(palette.ink)
-                    .frame(minHeight: 40)
-                    .accessibilityIdentifier("onboarding.transfer")
             }
         }
         .padding(.horizontal, 22)
