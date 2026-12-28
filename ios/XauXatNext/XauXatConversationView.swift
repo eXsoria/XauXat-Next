@@ -1264,6 +1264,8 @@ struct ConversationWallpaper: View {
                 .clipped()
         }
         .ignoresSafeArea()
+        // A scaled wallpaper can extend beyond its clipped frame.
+        .allowsHitTesting(false)
         .accessibilityHidden(true)
     }
 }

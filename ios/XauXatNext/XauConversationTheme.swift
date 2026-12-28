@@ -110,6 +110,8 @@ struct XauChatWallpaper: View {
             .frame(width: area.size.width, height: area.size.height)
             .clipped()
         }
+        // A scaled wallpaper can extend beyond its clipped frame.
+        .allowsHitTesting(false)
         .accessibilityHidden(true)
     }
 }
