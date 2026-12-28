@@ -6,7 +6,7 @@ import UIKit
 @MainActor
 struct XauStickerAccess {
     let scope: XauExpressionScope
-    let current: () -> Bool
+    let current: @MainActor () -> Bool
 }
 
 @MainActor

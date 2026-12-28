@@ -1129,7 +1129,7 @@ private struct XauGroupConversation: View {
     private func inlineMedia(_ row: GroupResponse.Row) -> XauInlineMedia? {
         guard let session, let file = row.file, file.offersInlineAction(caption: row.text) else { return nil }
         let target = Target(account: route.owner, room: id, session: session, row: row)
-        func valid() -> Bool {
+        @MainActor func valid() -> Bool {
             directory.calls.current == nil && !covered && !unavailable && !showingInfo && !inviting &&
                 fileSheet == nil && codeText == nil && protection == nil && confirmation == nil && deleting == nil && moderating == nil &&
                 reportSheet == nil && sharing == nil && forwarding == nil && information == nil &&
