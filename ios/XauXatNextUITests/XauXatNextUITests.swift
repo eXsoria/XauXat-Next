@@ -48,7 +48,6 @@ final class XauXatNextUITests: XCTestCase {
         drag(app.staticTexts["outgoing"].firstMatch, -92)
         XCTAssertTrue(app.staticTexts["replyOut"].waitForExistence(timeout: 5))
         XCTAssertFalse(app.staticTexts["opened"].exists)
-        shot("reply")
     }
 
     @MainActor

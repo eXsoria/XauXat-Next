@@ -14,8 +14,34 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - name: Run isolated gesture tests
-        working-directory: gesture-fixture
+      - name: Validar a assinatura original e imagens QR
+        run: |
+          bash ios/Tests/LegacyInvite/run.sh
+          bash ios/Tests/QR/run.sh
+      - name: Preparar o motor Rust para iOS
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal --target aarch64-apple-ios,aarch64-apple-ios-sim,x86_64-apple-ios
+          cargo +1.100.1 fetch --locked
+      - name: Compilar aplicação e testes
+        working-directory: ios
+        run: |
+          xcodebuild -version
+          xcodebuild -project XauXatNext.xcodeproj -scheme XauXatNext -configuration Debug \
+            -destination 'generic/platform=iOS Simulator' -derivedDataPath "$RUNNER_TEMP/DerivedData" \
+            -disableAutomaticPackageResolution -onlyUsePackageVersionsFromResolvedFile \
+            ARCHS="$(uname -m)" build-for-testing
+          set -x
+          plugin="$RUNNER_TEMP/DerivedData/Build/Products/Debug-iphonesimulator/XauXatNext.app/PlugIns/Share.appex"
+          test -x "$plugin/Share"
+          app="$RUNNER_TEMP/DerivedData/Build/Products/Debug-iphonesimulator/XauXatNext.app"
+          test -f "$app/Frameworks/TorRuntime.framework/TorRuntime"
+          test -s "$app/TorNotices.txt"
+          image="$app/XauXatNext"
+          if [ -f "$app/XauXatNext.debug.dylib" ]; then image="$app/XauXatNext.debug.dylib"; fi
+          xcrun otool -L "$image" | grep -F 'TorRuntime.framework/TorRuntime'
+          test "$(plutil -extract NSExtension.NSExtensionPrincipalClass raw -o - "$plugin/Info.plist")" = Share.ShareViewController
+      - name: Exercise synthetic chat gestures in the simulator
+        working-directory: ios
         run: |
           phone=$(xcrun simctl list devices available -j | python3 -c '
           import json, sys
@@ -25,10 +51,11 @@ jobs:
                      for d in rows if d["name"].startswith("iPhone")]
           print(max(options)[1])')
           xcrun simctl bootstatus "$phone" -b
-          xcodebuild -project HomeChatHarness.xcodeproj -scheme HomeChatHarness \
-            -destination "platform=iOS Simulator,id=$phone" -parallel-testing-enabled NO \
-            -derivedDataPath "$RUNNER_TEMP/DerivedData" -resultBundlePath "$RUNNER_TEMP/UI.xcresult" \
-            test CODE_SIGNING_ALLOWED=NO ONLY_ACTIVE_ARCH=YES
+          xcrun simctl install "$phone" "$RUNNER_TEMP/DerivedData/Build/Products/Debug-iphonesimulator/XauXatNext.app"
+          xcodebuild -project XauXatNext.xcodeproj -scheme XauXatNext -configuration Debug \
+            -destination "platform=iOS Simulator,id=$phone" -derivedDataPath "$RUNNER_TEMP/DerivedData" \
+            -disableAutomaticPackageResolution -onlyUsePackageVersionsFromResolvedFile \
+            -only-testing:XauXatNextUITests/XauXatNextUITests/testChatGestures -parallel-testing-enabled NO -resultBundlePath "$RUNNER_TEMP/UI.xcresult" test-without-building
       - name: Recolher capturas do teste
         if: always()
         run: |
