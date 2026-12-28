@@ -76,6 +76,10 @@ struct ConversationAttachment: Codable, Equatable, Sendable {
         XauXatExpression.sticker(name: name, kind: kind, caption: caption, available: available)
     }
 
+    func offersInlineAction(caption: String) -> Bool {
+        available && (kind == "voice" || sticker(caption: caption))
+    }
+
     func canPresent(_ id: XauHistory.Message.RowID) -> Bool {
         guard code_lock == nil else { return false }
         guard restricted else { return available }

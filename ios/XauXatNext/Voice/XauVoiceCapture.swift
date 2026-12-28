@@ -30,7 +30,6 @@ final class XauVoiceCapture: ObservableObject {
 
     func resumeAfterPreview() {
         guard hasRecording, submission == nil, !gesture.active, !processing else { return }
-        NotificationCenter.default.post(name: .xauVoiceWillRecord, object: nil)
         begin(locked: true)
     }
 
@@ -44,6 +43,7 @@ final class XauVoiceCapture: ObservableObject {
         gesture.reset()
         guard let id = gesture.begin(locked: locked) else { return }
         generation = id
+        NotificationCenter.default.post(name: .xauVoiceWillRecord, object: nil)
         problem = nil
         let session = AVAudioSession.sharedInstance()
         switch session.recordPermission {

@@ -5,6 +5,11 @@ import Foundation
 struct VoiceRecordingTouchTiming {
     let beganAt: TimeInterval
     let endedAt: TimeInterval
+
+    var isTap: Bool {
+        beganAt.isFinite && endedAt.isFinite && beganAt >= 0 && endedAt >= beganAt &&
+            endedAt - beganAt < VoiceRecordingInteraction.minimumRecordingDuration
+    }
 }
 
 // A request identifies one recording, including the microphone permission wait.

@@ -3,6 +3,33 @@ import XCTest
 @testable import XauXatNext
 
 final class ConversationAttachmentTests: XCTestCase {
+    func testInlineActionsRequireOrdinaryReadyMedia() {
+        func voice(_ name: String = "audio.m4a", ready: Bool = true, cancelled: Bool = false,
+                   seconds: Int = 3) -> ConversationAttachment {
+            .init(name: name, kind: "voice", size: 32, ready: ready, cancelled: cancelled,
+                  preview: nil, duration: seconds)
+        }
+        XCTAssertTrue(voice().offersInlineAction(caption: ""))
+        XCTAssertFalse(voice(ready: false).offersInlineAction(caption: ""))
+        XCTAssertFalse(voice(cancelled: true).offersInlineAction(caption: ""))
+        XCTAssertFalse(voice(seconds: 0).offersInlineAction(caption: ""))
+        XCTAssertFalse(voice(seconds: 301).offersInlineAction(caption: ""))
+        XCTAssertFalse(voice("xauxat-voice-once-123.m4a").offersInlineAction(caption: ""))
+        var restricted = voice()
+        restricted.mode = "listen_once"
+        XCTAssertFalse(restricted.offersInlineAction(caption: ""))
+        restricted.mode = nil
+        restricted.code_lock = "voice"
+        XCTAssertFalse(restricted.offersInlineAction(caption: ""))
+        let name = "sticker_\(UUID().uuidString).png"
+        var sticker = ConversationAttachment(name: name, kind: "image", size: 32, ready: true,
+                                             cancelled: false, preview: nil)
+        XCTAssertTrue(sticker.offersInlineAction(caption: name))
+        XCTAssertFalse(sticker.offersInlineAction(caption: "Foto"))
+        sticker.mode = "view_once"
+        XCTAssertFalse(sticker.offersInlineAction(caption: ""))
+    }
+
     func testUploadAndDownloadStaySeparateAcrossDirections() throws {
         let payload = Data([0, 0xff, 0x7f])
         let picked = XauPickedAttachment(name: "exemplo.txt", kind: "file", data: payload, preview: nil)

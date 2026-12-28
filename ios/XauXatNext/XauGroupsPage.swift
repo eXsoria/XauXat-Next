@@ -1126,6 +1126,29 @@ private struct XauGroupConversation: View {
         }
     }
 
+    private func inlineMedia(_ row: GroupResponse.Row) -> XauInlineMedia? {
+        guard let session, let file = row.file, file.offersInlineAction(caption: row.text) else { return nil }
+        let target = Target(account: route.owner, room: id, session: session, row: row)
+        @MainActor func valid() -> Bool {
+            directory.calls.current == nil && !covered && !unavailable && !showingInfo && !inviting &&
+                fileSheet == nil && codeText == nil && protection == nil && confirmation == nil && deleting == nil && moderating == nil &&
+                reportSheet == nil && sharing == nil && forwarding == nil && information == nil &&
+                groups.acceptsFiles(route, session: session) && current(target)?.file == file
+        }
+        guard valid() else { return nil }
+        let access = profile.expressions.map { scope in
+            XauStickerAccess(scope: scope) {
+                valid() && scope.owner == route.owner && profile.expressions === scope
+            }
+        }
+        return XauInlineMedia(sticker: access) {
+            guard valid() else { throw PairedFailure.closed }
+            let data = try await groups.download(target)
+            guard valid() else { throw PairedFailure.closed }
+            return data
+        }
+    }
+
     private func stickerAccess(_ item: XauRoomFileSelection) -> XauStickerAccess? {
         guard case let .open(row) = item.action, row.file?.sticker(caption: row.text) == true,
               let scope = profile.expressions, scope.owner == item.owner else { return nil }
@@ -1218,7 +1241,8 @@ private struct XauGroupConversation: View {
                     else { XauMessageLinks(text: revealedText, allowsLinks: false) }
                 }
             } else if row.attachment != nil {
-                XauRoomFileBubble(row: row, enabled: groups.filesEnabled && room?.phase.canReadFiles == true) {
+                XauRoomFileBubble(row: row, enabled: groups.filesEnabled && room?.phase.canReadFiles == true,
+                                  media: inlineMedia(row)) {
                     [session] in showFiles(.open(row), ticket: session)
                 }
                 .disabled(groups.busy || submitting)

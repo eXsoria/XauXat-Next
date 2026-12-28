@@ -13,6 +13,7 @@ struct MessageActionSet {
     let openTimed: ((RowID, ConversationTimed.ReadPermit) async -> ConversationTimed.Opened?)?
     let reactionContact: () -> XauReactionContact
     var openAttachment: ((RowID) -> Void)?
+    var inlineMedia: (@MainActor (RowID, ConversationAttachment, String) -> XauInlineMedia?)?
     var openCodeText: ((RowID) -> Void)?
     var report: (() -> Void)?
     var selected: Set<RowID>?

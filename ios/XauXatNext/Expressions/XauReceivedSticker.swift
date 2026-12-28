@@ -6,13 +6,14 @@ import UIKit
 @MainActor
 struct XauStickerAccess {
     let scope: XauExpressionScope
-    let current: () -> Bool
+    let current: @MainActor () -> Bool
 }
 
 @MainActor
 struct XauFavoriteStickerButton: View {
-    let data: Data
+    let data: Data?
     let access: XauStickerAccess
+    var fetch: (@MainActor () async throws -> Data)? = nil
     @Environment(\.scenePhase) private var scene
     @State private var saving = false
     @State private var saved = false
@@ -21,11 +22,22 @@ struct XauFavoriteStickerButton: View {
     var body: some View {
         VStack {
             Button { saving = true } label: {
-                Label(saved ? "Adicionado aos favoritos" : "Adicionar aos favoritos",
-                      systemImage: saved ? "star.fill" : "star")
+                if fetch != nil {
+                    Group {
+                        if saving { ProgressView() }
+                        else { Image(systemName: saved ? "star.fill" : "star") }
+                    }
+                    .frame(width: 44, height: 44)
+                    .background(.regularMaterial, in: Circle())
+                } else {
+                    Label(saved ? "Adicionado aos favoritos" : "Adicionar aos favoritos",
+                          systemImage: saved ? "star.fill" : "star")
+                        .padding(10).foregroundColor(.white).background(Color.accentColor, in: Capsule())
+                }
             }
             .accessibilityIdentifier("attachment.favoriteSticker")
-            .buttonStyle(.borderedProminent)
+            .buttonStyle(.plain)
+            .accessibilityLabel(saved ? "Adicionado aos favoritos" : "Adicionar aos favoritos")
             .disabled(saving || saved || scene != .active)
             if let error { Text(verbatim: error).foregroundStyle(.red).font(.footnote) }
         }
@@ -35,6 +47,11 @@ struct XauFavoriteStickerButton: View {
             guard scene == .active, access.current() else { return }
             error = nil
             do {
+                let data: Data
+                if let original = self.data { data = original }
+                else if let fetch { data = try await fetch() }
+                else { throw XauXatExpressionError.unavailable }
+                guard !Task.isCancelled, scene == .active, access.current() else { return }
                 let normalized = try await Task.detached(priority: .userInitiated) { [data] in
                     guard data.count <= XauPickedAttachment.maxBytes,
                           data.starts(with: [0x89, 0x50, 0x4e, 0x47, 13, 10, 26, 10])
@@ -45,6 +62,11 @@ struct XauFavoriteStickerButton: View {
                 try access.scope.open().favoriteSticker(normalized)
                 saved = true
                 UINotificationFeedbackGenerator().notificationOccurred(.success)
+                if fetch != nil {
+                    // This is a receipt, not a cached copy of the collection's favorite state.
+                    try? await Task.sleep(nanoseconds: 2_000_000_000)
+                    saved = false
+                }
             } catch {
                 guard !Task.isCancelled, scene == .active, access.current() else { return }
                 self.error = (error as? XauXatExpressionError)?.localizedDescription

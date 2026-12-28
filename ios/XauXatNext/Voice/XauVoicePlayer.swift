@@ -2,6 +2,7 @@ import AVFoundation
 import SwiftUI
 
 extension Notification.Name {
+    static let xauVoiceWillPlay = Notification.Name("XauVoiceWillPlay")
     static let xauVoiceWillRecord = Notification.Name("XauVoiceWillRecord")
 }
 
@@ -9,6 +10,9 @@ struct XauVoicePlayer: View {
     let data: Data
     let seconds: Int
     var speeds = true
+    var autoplay = false
+    @State private var playbackID = UUID()
+    @State private var started = false
     @Environment(\.scenePhase) private var scene
     @AppStorage("xauxat.voiceMessage.playbackSpeed") private var speed = "normal"
     @State private var player: AVAudioPlayer?
@@ -49,7 +53,16 @@ struct XauVoicePlayer: View {
             }
         }
         .buttonStyle(.plain)
+        .onAppear {
+            if autoplay && !started {
+                started = true
+                toggle()
+            }
+        }
         .onDisappear { stop() }
+        .onReceive(NotificationCenter.default.publisher(for: .xauVoiceWillPlay)) { notification in
+            if (notification.object as? UUID) != playbackID { stop() }
+        }
         .onReceive(NotificationCenter.default.publisher(for: .xauVoiceWillRecord)) { _ in stop() }
         .onChange(of: scene) { if $0 != .active { stop() } }
         .onChange(of: data) { _ in stop() }
@@ -82,6 +95,7 @@ struct XauVoicePlayer: View {
             let item = try AVAudioPlayer(data: data)
             guard item.duration.isFinite, item.duration >= max(0.1, Double(seconds) - 1),
                   item.duration <= 301 else { throw PairedFailure.invalid }
+            NotificationCenter.default.post(name: .xauVoiceWillPlay, object: playbackID)
             let audio = AVAudioSession.sharedInstance()
             try audio.setCategory(.playback, mode: .spokenAudio)
             try audio.setActive(true)
