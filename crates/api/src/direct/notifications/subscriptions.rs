@@ -17,6 +17,8 @@ pub(super) struct Queue {
     notifier: Vec<u8>,
     subscription: Vec<u8>,
     #[serde(default)]
+    confirmed: bool,
+    #[serde(default)]
     delete_requested: bool,
     removing: bool,
     detached: bool,
@@ -40,7 +42,30 @@ fn lookup(direct: &Client) -> [u8; 32] {
         .into()
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum SubscriptionAction {
+    Ready,
+    AwaitRelay,
+    Subscribe,
+    ReplaceNotifier,
+}
+
 impl Queue {
+    fn reconcile(&mut self, state: Option<ntf::SubscriptionStatus>) -> SubscriptionAction {
+        use ntf::SubscriptionStatus::*;
+        self.confirmed = state == Some(Active);
+        match state {
+            Some(Active) => SubscriptionAction::Ready,
+            // A missing SNEW can be replayed with the existing SMP notifier.
+            None => {
+                self.forget_subscription();
+                SubscriptionAction::Subscribe
+            }
+            Some(Auth | End | Deleted) => SubscriptionAction::ReplaceNotifier,
+            Some(New | Pending | Inactive | Service | Error) => SubscriptionAction::AwaitRelay,
+        }
+    }
+
     // The local contact slot survives a queue migration. Neither a stale
     // notice nor an existing subscription authorizes its replacement.
     fn current(&self, direct: &Client, data: &Credentials) -> Result<bool> {
@@ -73,6 +98,16 @@ impl Queue {
         !self.removing && !self.subscription.is_empty()
     }
 
+    pub(super) fn confirmed(&self) -> bool {
+        self.subscribed() && self.confirmed
+    }
+
+    pub(super) fn forget_subscription(&mut self) {
+        self.subscription.zeroize();
+        self.confirmed = false;
+        self.delete_requested = false;
+    }
+
     fn matches_removal(&self, pin: [u8; 32], binding: [u8; 32]) -> bool {
         self.removing && self.pin == pin && self.removing_queue == Some(binding)
     }
@@ -92,6 +127,32 @@ impl Queue {
         self.withdraw();
         self.subscription.zeroize();
     }
+}
+
+#[test]
+fn a_saved_subscription_id_does_not_prove_delivery() {
+    use SubscriptionAction::*;
+    use ntf::SubscriptionStatus::*;
+    // Existing journals have no confirmation field.
+    let mut q: Queue = serde_json::from_value(json!({
+        "key": vec![1; 32], "pin": vec![3; 32], "keys": vec![4; 124],
+        "notifier": vec![5; 53], "subscription": vec![6; 24],
+        "removing": false, "detached": false
+    }))
+    .unwrap();
+    assert!(q.valid(true) && q.subscribed() && !q.confirmed());
+    assert_eq!(q.reconcile(Some(Active)), Ready);
+    assert!(q.confirmed());
+    for transient in [New, Pending, Inactive, Service, Error] {
+        assert_eq!(q.reconcile(Some(transient)), AwaitRelay);
+        assert!(q.subscribed() && !q.confirmed());
+    }
+    for terminal in [End, Deleted, Auth] {
+        assert_eq!(q.reconcile(Some(terminal)), ReplaceNotifier);
+    }
+    assert_eq!(q.reconcile(None), Subscribe);
+    assert!(!q.subscribed() && !q.confirmed() && q.valid(true));
+    assert_eq!(q.notifier, vec![5; 53]);
 }
 
 #[test]
@@ -120,6 +181,7 @@ fn deferred_ndel_matches_the_original_queue_even_after_return_to_the_same_router
         removing_queue: None,
         notifier: vec![],
         subscription: vec![],
+        confirmed: false,
         delete_requested: false,
         removing: false,
         detached: false,
@@ -240,7 +302,7 @@ impl Journal {
         service: &mut impl Remote,
         direct: &Client,
         enabled: bool,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         let key = lookup(direct);
         let mut index = self.saved.queues.iter().position(|q| q.key == key);
         if let Some(i) = index
@@ -250,7 +312,7 @@ impl Journal {
             index = None;
         }
         if !enabled {
-            return Ok(());
+            return Ok(true);
         }
         let token = self.token()?;
         if token.mode != Mode::Instant || token.stage != Stage::Active {
@@ -271,14 +333,27 @@ impl Journal {
             self.remove(service, direct, i)?;
             index = None;
         }
+        if let Some(i) = index
+            && self.saved.queues[i].subscribed()
+        {
+            let state = service.subscription(self.token()?, &self.saved.queues[i].subscription)?;
+            let q = &mut self.saved.queues[i];
+            let was_confirmed = q.confirmed;
+            let action = q.reconcile(state);
+            if q.confirmed != was_confirmed || action == SubscriptionAction::Subscribe {
+                self.save()?;
+            }
+            match action {
+                SubscriptionAction::Ready => return Ok(true),
+                SubscriptionAction::AwaitRelay => return Ok(false),
+                SubscriptionAction::Subscribe => (),
+                SubscriptionAction::ReplaceNotifier => {
+                    self.remove(service, direct, i)?;
+                    index = None;
+                }
+            }
+        }
         let i = if let Some(i) = index {
-            let q = &self.saved.queues[i];
-            if q.pin != data.local {
-                return Err(REJECTED);
-            }
-            if q.subscribed() {
-                return Ok(());
-            }
             i
         } else {
             if self.saved.queues.len() >= 128 {
@@ -295,6 +370,7 @@ impl Journal {
                 keys: keys.to_vec(),
                 notifier: vec![],
                 subscription: vec![],
+                confirmed: false,
                 delete_requested: false,
                 removing: false,
                 detached: false,
@@ -326,6 +402,9 @@ impl Journal {
         })?;
         let id = service.subscribe(self.token()?, router, notifier.id(), &der)?;
         self.saved.queues[i].subscription = id;
-        self.save()
+        self.save()?;
+        // SNEW acknowledges creation before the relay confirms delivery.
+        // Leave this contact pending until the next pass observes ACTIVE.
+        Ok(false)
     }
 }

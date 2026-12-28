@@ -19,6 +19,11 @@ jobs:
           find ios/XauXatNext ios/XauXatNextUITests -name '*.swift' -print0 | xargs -0 swiftc -parse
           swiftc ios/Fixtures/Prototype/DemoInbox.swift ios/Fixtures/Prototype/DemoAccess.swift ios/Tests/main.swift -o "$RUNNER_TEMP/demo"
           swiftc -parse ios/Share/*.swift
+          swiftc -parse ios/NotificationService/*.swift
+          swiftc ios/NotificationService/ProtectedPreview.swift ios/Tests/ProtectedPreview/main.swift -o "$RUNNER_TEMP/preview"
+          "$RUNNER_TEMP/preview"
+          swiftc ios/XauXatNext/Engine/XauPush{Protocol,Delivery}.swift ios/Tests/PushRecovery/main.swift -o "$RUNNER_TEMP/push"
+          "$RUNNER_TEMP/push"
           swiftc ios/Fixtures/Share/ShareSelection.swift ios/ShareTests/main.swift -o "$RUNNER_TEMP/share"
           swiftc ios/XauXatNext/Engine/TorWorker.swift ios/Tests/TorRace/main.swift -o "$RUNNER_TEMP/tor-race"
           "$RUNNER_TEMP/tor-race"

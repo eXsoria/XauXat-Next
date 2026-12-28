@@ -5,6 +5,9 @@ import Foundation
 struct ProtectedPreview {
     let title = "XauXat"
     let body = "Abre o XauXat para ver as novidades."
+    // Use the system sound only for message-shaped pushes. Never copy
+    // an APNs sound, badge, sender or preview supplied by the service.
+    var playsSound: Bool { !userInfo.isEmpty }
     let userInfo: [AnyHashable: Any]
 
     init(_ raw: [AnyHashable: Any]) {

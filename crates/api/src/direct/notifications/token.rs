@@ -131,6 +131,26 @@ impl Journal {
             self.saved.token = Some(t);
             self.save()?;
         }
+        // The two iOS versions use the same APNs topic. Verifying a new
+        // registration for this device removes the old token and its NTF
+        // subscriptions. Recover only on an explicit, authenticated TCHK
+        // denial, and persist the retry before sending TNEW.
+        let remote = if self.token()?.id.is_empty() {
+            None
+        } else {
+            let state = service.check(self.token()?)?;
+            if state.is_none() {
+                let t = self.edit()?;
+                t.id.zeroize();
+                t.server.zeroize();
+                t.stage = Stage::Registering;
+                for row in &mut self.saved.queues {
+                    row.forget_subscription();
+                }
+                self.save()?;
+            }
+            state
+        };
         if mode == Mode::Periodic {
             self.stop_instant(service)?;
         }
@@ -154,7 +174,7 @@ impl Journal {
             t.stage = Stage::Verifying;
             return self.save();
         } else {
-            match service.check(self.token()?)? {
+            match remote.ok_or(REJECTED)? {
                 TokenStatus::Active => return self.activate(service),
                 TokenStatus::Invalid(_) | TokenStatus::Expired => {
                     self.edit()?.stage = Stage::Invalid;
