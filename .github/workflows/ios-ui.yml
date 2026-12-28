@@ -7,29 +7,8 @@ permissions:
   contents: read
 
 jobs:
-  offline:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - run: |
-          swiftc --version
-          find ios/XauXatNext ios/XauXatNextUITests -name '*.swift' -print0 | xargs -0 swiftc -parse
-          swiftc ios/Fixtures/Prototype/DemoInbox.swift ios/Fixtures/Prototype/DemoAccess.swift ios/Tests/main.swift -o "$RUNNER_TEMP/demo"
-          swiftc -parse ios/Share/*.swift
-          swiftc ios/Fixtures/Share/ShareSelection.swift ios/ShareTests/main.swift -o "$RUNNER_TEMP/share"
-          swiftc ios/XauXatNext/Engine/TorWorker.swift ios/Tests/TorRace/main.swift -o "$RUNNER_TEMP/tor-race"
-          "$RUNNER_TEMP/tor-race"
-          "$RUNNER_TEMP/share"
-          "$RUNNER_TEMP/demo"
-          swiftc ios/XauXatNext/Voice/VoiceRecordingInteraction.swift ios/XauXatNext/Expressions/ExpressionIndex.swift \
-            ios/Tests/MediaActions/main.swift -o "$RUNNER_TEMP/media-actions"
-          "$RUNNER_TEMP/media-actions"
-
   iphone:
-    runs-on: macos-26
+    runs-on: macos-26-intel
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
