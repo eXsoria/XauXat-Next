@@ -549,6 +549,25 @@ struct XauXatConversationView: View {
                 dismissKeyboard()
                 fileSheet = XauAttachmentSelection(route: route, bookmark: bookmark, action: .open(id))
             },
+            inlineMedia: { id, file, caption in
+                guard reading, file.offersInlineAction(caption: caption) else { return nil }
+                func current() -> Bool {
+                    reading && chat.fileInfo(id, for: route, in: bookmark) == file &&
+                        live?.rows.first(where: { $0.rowID == id })?.text == caption
+                }
+                guard current() else { return nil }
+                let access = chat.expressions(for: route).map { scope in
+                    XauStickerAccess(scope: scope) {
+                        current() && chat.expressions(for: route) === scope
+                    }
+                }
+                return XauInlineMedia(sticker: access) {
+                    guard current() else { throw PairedFailure.closed }
+                    let data = try await chat.readFile(id, for: route, in: bookmark)
+                    guard current() else { throw PairedFailure.closed }
+                    return data
+                }
+            },
             openCodeText: { id in
                 guard reading else { return }
                 showCodeText(in: bookmark, row: id)

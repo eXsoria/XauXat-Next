@@ -24,6 +24,9 @@ jobs:
           "$RUNNER_TEMP/tor-race"
           "$RUNNER_TEMP/share"
           "$RUNNER_TEMP/demo"
+          swiftc ios/XauXatNext/Voice/VoiceRecordingInteraction.swift ios/XauXatNext/Expressions/ExpressionIndex.swift \
+            ios/Tests/MediaActions/main.swift -o "$RUNNER_TEMP/media-actions"
+          "$RUNNER_TEMP/media-actions"
 
   iphone:
     runs-on: macos-26

@@ -60,6 +60,11 @@ struct XauAttachmentImage: View {
     }
 }
 
+struct XauInlineMedia {
+    let sticker: XauStickerAccess?
+    let fetch: @MainActor () async throws -> Data
+}
+
 struct XauFileBubble: View {
     let file: ConversationAttachment
     let id: XauHistory.Message.RowID
@@ -67,7 +72,8 @@ struct XauFileBubble: View {
     @Environment(\.messageActions) private var actions
 
     var body: some View {
-        XauFileButton(file: file, caption: caption, outgoing: id.outgoing, canOpen: canOpen) { actions?.openAttachment?(id) }
+        XauFileButton(file: file, caption: caption, outgoing: id.outgoing, canOpen: canOpen,
+                      media: actions?.inlineMedia?(id, file, caption)) { actions?.openAttachment?(id) }
             .disabled(actions?.openAttachment == nil)
     }
 
@@ -80,11 +86,12 @@ struct XauFileBubble: View {
 struct XauRoomFileBubble: View {
     let row: GroupResponse.Row
     let enabled: Bool
+    var media: XauInlineMedia? = nil
     let open: () -> Void
 
     var body: some View {
         if enabled, let file = row.file {
-            XauFileButton(file: file, caption: row.text, outgoing: row.outgoing, canOpen: file.available, open: open)
+            XauFileButton(file: file, caption: row.text, outgoing: row.outgoing, canOpen: file.available, media: media, open: open)
             if !row.text.isEmpty, row.text != file.name { XauMessageLinks(text: row.text, allowsLinks: false) }
         } else {
             Label("Anexo indisponível", systemImage: "doc").foregroundStyle(.secondary)
@@ -97,6 +104,7 @@ private struct XauFileButton: View {
     let caption: String
     let outgoing: Bool
     let canOpen: Bool
+    let media: XauInlineMedia?
     let open: () -> Void
 
     private var detail: String {
@@ -129,6 +137,25 @@ private struct XauFileButton: View {
     }
 
     var body: some View {
+        if canOpen, let media, file.offersInlineAction(caption: caption) {
+            if file.kind == "voice", let seconds = file.duration {
+                XauInlineVoice(seconds: seconds, media: media, open: open)
+                    .id(file.name)
+            } else {
+                HStack(alignment: .bottom, spacing: 4) {
+                    attachment
+                    if let access = media.sticker {
+                        XauFavoriteStickerButton(data: nil, access: access, fetch: media.fetch)
+                            .id(file.name)
+                    }
+                }
+            }
+        } else {
+            attachment
+        }
+    }
+
+    @ViewBuilder private var attachment: some View {
         if file.sticker(caption: caption), let data = ConversationAttachment.previewBytes(file.preview), !data.isEmpty {
             Button(action: open) {
                 XauAttachmentImage(data: data, pixels: 360)
@@ -170,5 +197,75 @@ private struct XauFileButton: View {
         .buttonStyle(.plain)
         .disabled(!canOpen)
         .accessibilityIdentifier("message.attachment")
+    }
+}
+
+private struct XauInlineVoice: View {
+    let seconds: Int
+    let media: XauInlineMedia
+    let open: () -> Void
+    @Environment(\.scenePhase) private var scene
+    @State private var data: Data?
+    @State private var loading = false
+    @State private var issue: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: 4) {
+                if data != nil {
+                    Label("Mensagem de voz", systemImage: "waveform").font(.subheadline)
+                } else if loading {
+                    ProgressView("A carregar…").font(.footnote)
+                } else {
+                    Button {
+                        issue = nil
+                        loading = true
+                    } label: {
+                        HStack(spacing: 8) {
+                            Image(systemName: "play.circle.fill").font(.title2)
+                            Text("Ouvir").font(.subheadline.weight(.medium))
+                            Text(verbatim: xauVoiceTime(seconds)).monospacedDigit().font(.footnote)
+                        }
+                        .frame(minHeight: 44).contentShape(Rectangle())
+                    }
+                    .disabled(scene != .active)
+                    .accessibilityIdentifier("message.voice.listen")
+                }
+                Spacer(minLength: 0)
+                Button(action: open) {
+                    Image(systemName: "ellipsis").frame(width: 44, height: 44).contentShape(Rectangle())
+                }
+                .accessibilityLabel("Abrir anexo de voz")
+                .disabled(loading)
+            }
+            if let data { XauVoicePlayer(data: data, seconds: seconds, autoplay: true) }
+            if let issue { Text(verbatim: issue).foregroundStyle(.secondary).font(.footnote) }
+        }
+        .frame(maxWidth: 250)
+        .buttonStyle(.plain)
+        .privacySensitive()
+        .task(id: loading) {
+            guard loading, scene == .active else { return }
+            defer { loading = false }
+            do {
+                let bytes = try await media.fetch()
+                guard !Task.isCancelled, scene == .active, loading else { return }
+                data = bytes
+            } catch {
+                guard !Task.isCancelled, scene == .active, loading else { return }
+                issue = attachmentIssue(error, sending: false)
+            }
+        }
+        .onDisappear { clear() }
+        .onChange(of: scene) { if $0 != .active { clear() } }
+        .onReceive(NotificationCenter.default.publisher(for: .xauVoiceWillRecord)) { _ in clear() }
+        .onReceive(NotificationCenter.default.publisher(for: .xauVoiceWillPlay)) { _ in
+            if loading && data == nil { clear() }
+        }
+    }
+
+    private func clear() {
+        loading = false
+        data = nil
     }
 }

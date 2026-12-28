@@ -35,6 +35,7 @@ struct XauConversationComposer: View {
     @StateObject private var voice = XauVoiceCapture()
     @AppStorage(XauVoiceEffect.enabledKey) private var maskEnabled = false
     @State private var voiceSettings = false
+    @State private var voiceOptions = false
     @State private var attaching = false
     @State private var selection: XauAttachmentPicker.Request?
     @State private var pickerReply: UUID?
@@ -47,7 +48,7 @@ struct XauConversationComposer: View {
     private var canPick: Bool { original == nil && (reply == nil || replySession != nil) && pickAttachment != nil }
 
     private var covered: Bool {
-        attaching || selection != nil || voice.visible || voiceSettings || collection != nil || chosenSound != nil
+        attaching || voiceOptions || selection != nil || voice.visible || voiceSettings || collection != nil || chosenSound != nil
     }
 
     private func showExpressions(_ kind: XauXatExpressionKind) {
@@ -129,14 +130,15 @@ struct XauConversationComposer: View {
                 if voice.gesture.active || (!voice.visible && canRecord) {
                     VoiceRecordingButton(
                         interaction: voice.gesture, color: champagne,
-                        begin: { locked in
-                            guard canRecord, scene == .active else { return }
-                            focus.wrappedValue = false
-                            voiceReply = replySession
-                            if !supportsListenOnce || voiceReply != nil { voice.listenOnce = false }
-                            voice.begin(locked: locked)
+                        begin: startRecording,
+                        move: { voice.move(x: $0, y: $1) },
+                        release: { timing in
+                            let offer = voice.gesture.phase == .holding && timing.isTap
+                            voice.release(timing)
+                            if offer && !voice.visible && voice.problem == nil && scene == .active {
+                                voiceOptions = true
+                            }
                         },
-                        move: { voice.move(x: $0, y: $1) }, release: voice.release,
                         cancelTouch: { _ in
                             if voice.gesture.phase == .holding { voice.cancelSegment() }
                         }, pause: { voice.finish(send: false) }
@@ -159,6 +161,13 @@ struct XauConversationComposer: View {
             }
         }
         .onChange(of: canPick) { if !$0 { selection = nil } }
+        .confirmationDialog("Mensagem de voz", isPresented: $voiceOptions, titleVisibility: .visible) {
+            Button("Gravar em mãos livres") { startRecording(true) }
+            Button("Efeitos de voz", action: showEffects)
+            Button("Cancelar", role: .cancel) {}
+        } message: {
+            Text("Em mãos livres, toca em pausa para ouvir antes de enviar. Também podes manter o microfone premido e soltar para enviar.")
+        }
         .sheet(isPresented: $voiceSettings, onDismiss: voice.updateEffect) { XauVoiceSettings() }
         .sheet(isPresented: showingCollection) { expressionTray }
         .alert("Não foi possível abrir a coleção neste dispositivo.", isPresented: $expressionProblem) {
@@ -174,12 +183,13 @@ struct XauConversationComposer: View {
         .onChange(of: replySession) { _ in
             selection = nil
             attaching = false
+            voiceOptions = false
             collection = nil
             chosenSound = nil
         }
         .onChange(of: covered) { covering($0) }
         .onChange(of: scene) {
-            if $0 != .active { voice.discard(); collection = nil; chosenSound = nil }
+            if $0 != .active { voiceOptions = false; voice.discard(); collection = nil; chosenSound = nil }
             if $0 == .background { voiceSettings = false }
         }
         .onDisappear {
@@ -213,6 +223,14 @@ struct XauConversationComposer: View {
                                                       set: { if !$0 { voice.problem = nil } })) {
             Button("OK") { voice.problem = nil }
         } message: { Text(verbatim: voice.problem ?? "") }
+    }
+
+    private func startRecording(_ locked: Bool) {
+        guard canRecord, !voice.visible, !voiceSettings, scene == .active else { return }
+        focus.wrappedValue = false
+        voiceReply = replySession
+        if !supportsListenOnce || voiceReply != nil { voice.listenOnce = false }
+        voice.begin(locked: locked)
     }
 
     private var canRecord: Bool {
@@ -275,14 +293,16 @@ struct XauConversationComposer: View {
         }
     }
 
+    private func showEffects() {
+        guard sendVoice != nil else { unavailable(); return }
+        guard !voice.gesture.active, !voice.processing, voice.submission == nil else { return }
+        NotificationCenter.default.post(name: .xauVoiceWillRecord, object: nil)
+        focus.wrappedValue = false
+        voiceSettings = true
+    }
+
     private var effectsButton: some View {
-        Button {
-            guard sendVoice != nil else { unavailable(); return }
-            guard !voice.gesture.active, !voice.processing, voice.submission == nil else { return }
-            NotificationCenter.default.post(name: .xauVoiceWillRecord, object: nil)
-            focus.wrappedValue = false
-            voiceSettings = true
-        } label: {
+        Button(action: showEffects) {
             Image("xauxat-mask").renderingMode(.template).resizable().scaledToFit()
                 .frame(width: 24, height: 24)
                 .frame(width: 38, height: 44)
@@ -307,6 +327,12 @@ struct XauConversationComposer: View {
                 .accessibilityLabel("Adicionar anexo")
                 .accessibilityIdentifier("composer.attach")
                 .confirmationDialog("Anexar", isPresented: $attaching, titleVisibility: .visible) {
+                    Button("Autocolantes") { showExpressions(.sticker) }
+                    if allowSounds {
+                        Button("Sons") { showExpressions(.sound) }
+                            .accessibilityIdentifier("composer.sounds")
+                    }
+                    if sendVoice != nil { Button("Efeitos de voz", action: showEffects) }
                     Button("Proteger conteúdo com código") {
                         guard original == nil, !writingLive, reply == nil, replySession == nil,
                               let protectText else { return }
@@ -314,7 +340,6 @@ struct XauConversationComposer: View {
                         protectText()
                     }
                     .disabled(protectText == nil || reply != nil || replySession != nil)
-                    Button(allowSounds ? "Autocolantes e sons" : "Autocolantes") { showExpressions(.sticker) }
                     Button("Tirar fotografia") { choose(.camera) }
                     Button("Escolher da fototeca") { choose(.library) }
                     Button("Escolher vídeo") { choose(.video) }
@@ -324,9 +349,6 @@ struct XauConversationComposer: View {
                 }
             }
 
-            if !textOnly && draft.isEmpty && original == nil && !writingLive {
-                effectsButton
-            }
             HStack(alignment: .bottom, spacing: 4) {
                 editor
                 if !textOnly && draft.isEmpty && original == nil && !writingLive {
@@ -347,16 +369,8 @@ struct XauConversationComposer: View {
         return HStack(alignment: .bottom, spacing: 0) {
             messageInput
             if !textOnly && original == nil && !writingLive {
-                if allowSounds {
-                    Button { showExpressions(.sound) } label: {
-                        Image(systemName: "waveform").font(.body).frame(width: 36, height: 44)
-                            .contentShape(Rectangle())
-                    }
-                    .accessibilityLabel("Autocolantes de áudio")
-                    .accessibilityIdentifier("composer.sounds")
-                }
                 Button { showExpressions(.sticker) } label: {
-                    Image(systemName: "face.smiling").font(.body).frame(width: 36, height: 44)
+                    Image(systemName: "face.smiling").font(.title3).frame(width: 44, height: 44)
                         .contentShape(Rectangle())
                 }
                 .accessibilityLabel("Autocolantes")

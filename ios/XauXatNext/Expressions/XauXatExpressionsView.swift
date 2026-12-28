@@ -201,8 +201,12 @@ struct XauXatExpressionsView: View {
 
     private func packButton(_ value: String, _ icon: String, _ title: LocalizedStringKey) -> some View {
         Button { pack = value } label: {
-            Image(systemName: icon).font(.body)
-                .frame(width: 44, height: 36)
+            HStack(spacing: 5) {
+                Image(systemName: icon).font(.body)
+                if value == "favorites" { Text(title).font(.subheadline) }
+            }
+                .padding(.horizontal, 8)
+                .frame(minWidth: 44, minHeight: 36)
                 .background(pack == value ? Color.accentColor.opacity(0.14) : .clear)
                 .cornerRadius(9)
         }
@@ -253,6 +257,14 @@ struct XauXatExpressionsView: View {
         } catch { self.error = XauXatExpressionError.unavailable.localizedDescription }
     }
 
+    private func toggleFavorite(_ item: XauXatExpression) {
+        guard !busy, !sending else { return }
+        do {
+            try library.toggleFavorite(item)
+            UISelectionFeedbackGenerator().selectionChanged()
+        } catch { self.error = XauXatExpressionError.unavailable.localizedDescription }
+    }
+
     private func tile(_ item: XauXatExpression) -> some View {
         VStack(spacing: 6) {
             Button {
@@ -282,7 +294,7 @@ struct XauXatExpressionsView: View {
             .disabled(busy || sending || send == nil)
             .contextMenu {
                 Button {
-                    do { try library.toggleFavorite(item) } catch { self.error = XauXatExpressionError.unavailable.localizedDescription }
+                    toggleFavorite(item)
                 } label: { Label(item.favorite ? "Remover dos favoritos" : "Adicionar aos favoritos", systemImage: "star") }
                 Button(role: .destructive) {
                     do {
@@ -292,14 +304,24 @@ struct XauXatExpressionsView: View {
                     } catch { self.error = XauXatExpressionError.unavailable.localizedDescription }
                 } label: { Label("Remover da coleção", systemImage: "trash") }
             }
-            if item.kind == .sound {
-                Button { preview(item) } label: {
-                    Label(playing == item.id && player?.isPlaying == true ? "Parar" : "Ouvir",
-                          systemImage: playing == item.id && player?.isPlaying == true ? "stop.fill" : "play.fill")
-                        .font(.caption).padding(.vertical, 6).frame(maxWidth: .infinity)
+            HStack(spacing: 4) {
+                Button { toggleFavorite(item) } label: {
+                    Image(systemName: item.favorite ? "star.fill" : "star")
+                        .frame(width: 44, height: 44).contentShape(Rectangle())
                 }
-                .accessibilityLabel("Ouvir \(item.title)")
-                .disabled(busy)
+                .accessibilityIdentifier("expression.favorite")
+                .accessibilityLabel(item.favorite ? "Remover dos favoritos" : "Adicionar aos favoritos")
+                .accessibilityValue(Text(verbatim: item.title))
+                .disabled(busy || sending)
+                if item.kind == .sound {
+                    Button { preview(item) } label: {
+                        Label(playing == item.id && player?.isPlaying == true ? "Parar" : "Ouvir",
+                              systemImage: playing == item.id && player?.isPlaying == true ? "stop.fill" : "play.fill")
+                            .font(.caption).padding(.vertical, 6).frame(maxWidth: .infinity)
+                    }
+                    .accessibilityLabel("Ouvir \(item.title)")
+                    .disabled(busy || sending)
+                }
             }
         }
     }
