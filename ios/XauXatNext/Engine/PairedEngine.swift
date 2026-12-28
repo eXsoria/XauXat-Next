@@ -686,12 +686,15 @@ final class PairedEngine: Sendable {
         return try JSONDecoder().decode(XauPushStatus.self, from: output.prefix(Int(size)))
     }
 
-    func push(_ request: XauPushCommand, with contact: PairedEngine? = nil) throws {
+    func push(_ request: XauPushCommand, with contact: PairedEngine? = nil) throws -> Bool {
         var operation = request
         operation.contact = contact?.handle
         var output = Data(count: 1)
-        guard try invoke(operation, output: &output) == 0 else { throw PairedFailure.uncertain }
+        let result = try invoke(operation, output: &output)
         try contact?.protectCurrent()
+        if request.op == "ntf_contact", result == 1 { return false }
+        guard result == 0 else { throw PairedFailure.uncertain }
+        return true
     }
 
     func notice(_ envelope: XauPushEnvelope, candidates: [PairedEngine]) throws -> Set<DirectIdentity> {

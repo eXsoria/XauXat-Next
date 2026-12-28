@@ -62,6 +62,39 @@ struct XauPushInbox {
     }
 }
 
+/// Only encrypted APNs fields survive a cold launch or screen lock, in
+/// memory. They cannot select a profile or authorize a network operation.
+struct XauPendingVerification {
+    private var value: XauPushChallenge?
+    private var expiry: TimeInterval = 0
+
+    mutating func receive(_ next: XauPushChallenge, now: TimeInterval = ProcessInfo.processInfo.systemUptime) {
+        value = next
+        expiry = now + 300
+    }
+
+    func current(now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> XauPushChallenge? {
+        now < expiry ? value : nil
+    }
+
+    mutating func consume(_ used: XauPushChallenge) {
+        if used == value { value = nil }
+    }
+}
+
+/// Match the original app's two bounded retries. Verification pushes can
+/// take longer than a Tor reconnect, so don't reissue TNEW immediately.
+struct XauPushRetries {
+    private var attempts = 0
+
+    mutating func next(waitingForApple: Bool = false) -> UInt64? {
+        guard attempts < 2 else { return nil }
+        defer { attempts += 1 }
+        let seconds: UInt64 = waitingForApple ? (attempts == 0 ? 20 : 60) : (attempts == 0 ? 2 : 8)
+        return seconds * 1_000_000_000
+    }
+}
+
 struct XauNoticeRequest: Encodable, Sendable {
     let op = "ntf_notice"
     let nonce: String

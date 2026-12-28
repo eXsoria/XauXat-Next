@@ -136,6 +136,7 @@ fn notification_enrollment_routes_each_authenticated_hint_once() {
         keys: vec![1; 124],
         notifier: [b"XNN1".as_slice(), &[24], &[6; 24], &[9; 32]].concat(),
         subscription: vec![7; 24],
+        confirmed: true,
         removing: false,
         detached: false,
         delete_requested: false,

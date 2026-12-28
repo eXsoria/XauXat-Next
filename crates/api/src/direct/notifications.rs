@@ -133,7 +133,7 @@ impl Account {
             endpoint.is_some_and(|r| self.token.as_ref().is_none_or(|t| t.pin == r.fingerprint));
         let mut result = if let Some(t) = &self.token {
             let state = if available { t.stage } else { Stage::Invalid };
-            let count = self.queues.iter().filter(|q| q.subscribed()).count();
+            let count = self.queues.iter().filter(|q| q.confirmed()).count();
             json!({"available":available,"mode":t.mode,"state":state,"subscriptions":count})
         } else {
             json!({"available":available,"mode":"off","state":"off","subscriptions":0})
@@ -248,7 +248,9 @@ impl Client {
             }
             Request::Contact { contact, enabled } => {
                 let direct = self.account_contact(contact)?;
-                j.contact(&mut service, &direct, enabled)?;
+                let confirmed = j.contact(&mut service, &direct, enabled)?;
+                self.live()?;
+                return Ok((i64::from(!confirmed), None));
             }
             Request::Status {} => unreachable!(),
         }

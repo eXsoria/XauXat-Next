@@ -30,6 +30,7 @@ final class NotificationService: UNNotificationServiceExtension {
         content.title = preview.title
         content.body = preview.body
         content.userInfo = preview.userInfo
+        if preview.playsSound { content.sound = .default }
         callback(content)
     }
 }
