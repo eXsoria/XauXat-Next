@@ -611,11 +611,11 @@ private struct SyntheticChatGestures: View {
             ScrollView {
                 LazyVStack(spacing: 0) {
                     ForEach(0..<40) { index in
-                        XauGroupRowActions(palette: XauXatPalette(.light), locked: false, archived: false) { action in
+                        XauGroupRowActions<AnyView>(palette: XauXatPalette(.light), locked: false, archived: false, action: { action in
                             if case .open = action { opened = true }
-                        } content: {
-                            Text(verbatim: "room-\(index)").frame(maxWidth: .infinity, minHeight: 65).contentShape(Rectangle())
-                        }
+                        }, content: {
+                            AnyView(Text(verbatim: "room-\(index)").frame(maxWidth: .infinity, minHeight: 65).contentShape(Rectangle()))
+                        })
                     }
                 }
             }
