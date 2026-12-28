@@ -41,6 +41,8 @@ struct XauGroupsPage: View {
     @State private var requests: [GroupRequestRow] = []
     @State private var issue: String?
     @State private var query = ""
+    @State private var searching = false
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
     @State private var prompt: GroupRequestRow?
     @State private var challenge: XauGroupChallenge?
     @State private var pendingRoute: GroupPrivacy.Route?
@@ -73,8 +75,10 @@ struct XauGroupsPage: View {
                 }
                 .padding(.horizontal, 22).foregroundStyle(palette.danger)
             }
-            if groups.owner == profile.slotID, groups.privacy != nil {
+            if groups.owner == profile.slotID, groups.privacy != nil,
+               searching || !query.isEmpty || voiceOver || archive != nil || groups.privacy?.archiveStamp != nil {
                 search.padding(.horizontal, 22).padding(.bottom, 8)
+                    .transition(.move(edge: .top).combined(with: .opacity))
             }
             if directory.restoring || groups.opening {
                 ProgressView().frame(maxHeight: .infinity)
@@ -82,9 +86,11 @@ struct XauGroupsPage: View {
                 XauXatEmptyState(palette: palette, title: "Ainda não tens grupos.",
                                  subtitle: "Usa o + para criar um grupo ou aceita o convite de um contacto.",
                                  actionTitle: "Novo grupo ou convite", action: create)
+                    .contentShape(Rectangle())
+                    .modifier(XauSearchPull(searching: $searching, query: query))
             } else {
                 ScrollView {
-                    LazyVStack(spacing: 8) {
+                    LazyVStack(spacing: 0) {
                         ForEach(visible) { row in
                             if let chat = source(row) {
                                 Button { prompt = row } label: {
@@ -102,6 +108,7 @@ struct XauGroupsPage: View {
                     }
                     .padding(.horizontal, 22)
                 }
+                .modifier(XauSearchPull(searching: $searching, query: query, enabled: archive == nil))
             }
         }
         .privacySensitive()
@@ -227,6 +234,7 @@ struct XauGroupsPage: View {
     }
 
     private func reset() {
+        searching = false
         closeArchive()
         prompt = nil
         challenge = nil
@@ -322,6 +330,7 @@ struct XauGroupsPage: View {
 }
 
 private struct GroupLabel: View {
+    @Environment(\.xauRowRevealed) private var revealed
     let name: String
     let description: String
     let palette: XauXatPalette
@@ -338,9 +347,9 @@ private struct GroupLabel: View {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     Text(verbatim: name).font(.system(size: 16, weight: .semibold)).foregroundStyle(palette.ink).lineLimit(1)
                     Spacer(minLength: 10)
-                    if let time {
+                    if !revealed, !locked, let time {
                         Text(time, style: Calendar.current.isDateInToday(time) ? .time : .date)
-                            .font(.system(size: 11)).foregroundStyle(palette.muted).lineLimit(1)
+                            .font(.system(size: 11)).foregroundStyle(palette.faint).lineLimit(1)
                     }
                 }
                 HStack(spacing: 7) {
@@ -354,7 +363,7 @@ private struct GroupLabel: View {
                 }
             }
         }
-        .padding(.vertical, 8)
+        .padding(.vertical, 12)
         .contentShape(Rectangle())
         .overlay(alignment: .bottom) {
             Rectangle().fill(palette.line.opacity(0.40)).frame(height: 0.5).padding(.leading, 64)
@@ -923,19 +932,26 @@ private struct XauGroupConversation: View {
         GeometryReader { bounds in
             ScrollViewReader { reader in
                 ScrollView {
-                    LazyVStack(spacing: 7) {
+                    LazyVStack(spacing: 0) {
                         if groups.selected == id {
-                            ForEach(groups.history) { row in
-                                bubble(row, reader: reader).id(row.id)
+                            ForEach(XauMessageGrouping.groupLines(groups.history)) { line in
+                                if let date = line.day { XauDateSeparator(date: date) }
+                                bubble(line, reader: reader)
+                                    .environment(\.xauBubbleTail, line.closes && !line.row.hidden &&
+                                        line.row.file?.hidesTail(caption: line.row.text) != true)
+                                    .environment(\.xauBubbleWidth, XauMessageGrouping.groupWidth(in: bounds.size.width))
                                     .background(GeometryReader { proxy in
                                         let bottom = proxy.frame(in: .named(viewport)).maxY
                                         Color.clear.preference(key: GroupReadEdge.self,
-                                            value: GroupReadEdge.value(row.id, bottom: bottom, height: bounds.size.height))
+                                            value: GroupReadEdge.value(line.id, bottom: bottom, height: bounds.size.height))
                                     })
+                                    .padding(.bottom, XauMessageGrouping.gap(closes: line.closes))
+                                    .id(line.id)
                             }
                         }
                     }
-                    .padding(.horizontal, 14).padding(.vertical, 10)
+                    .padding(.leading, 12).padding(.trailing, 16).padding(.top, 12)
+                    .frame(maxWidth: .infinity, minHeight: bounds.size.height, alignment: .bottom)
                 }
                 .coordinateSpace(name: viewport)
                 .onPreferenceChange(GroupReadEdge.self) { visibleID = $0?.id }
@@ -1026,8 +1042,6 @@ private struct XauGroupConversation: View {
                     Text(verbatim: MessageFormatting.preview(preview.text, truncated: true)).font(.subheadline).lineLimit(2)
                         .fixedSize(horizontal: false, vertical: true)
                 }
-                .padding(.horizontal, 12).padding(.vertical, 6)
-                .background(Color.secondary.opacity(0.13), in: RoundedRectangle(cornerRadius: 8))
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -1200,39 +1214,45 @@ private struct XauGroupConversation: View {
         codeText = request
     }
 
-    private func bubble(_ row: GroupResponse.Row, reader: ScrollViewProxy) -> some View {
+    private func bubble(_ line: XauMessageGrouping.GroupLine, reader: ScrollViewProxy) -> some View {
+        let row = line.row
         let reactions = GroupResponse.ReactionList(row)
-        return VStack(alignment: row.outgoing ? .trailing : .leading, spacing: 3) {
-            groupMessage(row, reader: reader)
-            if !reactions.badges.isEmpty || reactions.pending, let session, let account = profile.slotID {
-                let target = Target(account: account, room: id, session: session, row: row)
-                XauGroupReactionStrip(reactions: reactions, outgoing: row.outgoing) { emoji in
-                    perform(.react(emoji), on: target)
+        return VStack(alignment: .leading, spacing: 4) {
+            if line.showsAuthor {
+                Text(verbatim: row.name ?? "Membro").font(.caption).foregroundStyle(.secondary)
+                    .lineLimit(2).padding(.leading, 48).padding(.top, 3)
+            }
+            HStack(alignment: .top, spacing: 10) {
+                if !row.outgoing {
+                    if line.showsAuthor { XauXatAvatar(placement: .member, image: nil) }
+                    else { Color.clear.frame(width: 34, height: 1).accessibilityHidden(true) }
                 }
-                .disabled(groups.busy || submitting)
+                XauReplyGesture(outgoing: row.outgoing, reply: replyAction(row)) {
+                    groupMessage(row, reader: reader)
+                } reactions: {
+                    if !reactions.badges.isEmpty || reactions.pending, let session, let account = profile.slotID {
+                        let target = Target(account: account, room: id, session: session, row: row)
+                        XauGroupReactionStrip(reactions: reactions, outgoing: row.outgoing) { emoji in
+                            perform(.react(emoji), on: target)
+                        }
+                        .disabled(groups.busy || submitting)
+                        .padding(.bottom, 4)
+                    }
+                }
+                .modifier(XauBubbleRow(outgoing: row.outgoing))
             }
         }
-        .modifier(XauReplyGesture(outgoing: row.outgoing, reply: replyAction(row)))
-        .padding(row.outgoing ? .leading : .trailing, 46)
-        .frame(maxWidth: .infinity, alignment: row.outgoing ? .trailing : .leading)
     }
 
     private func groupMessage(_ row: GroupResponse.Row, reader: ScrollViewProxy) -> some View {
         let sticker = groups.filesEnabled && room?.phase.canReadFiles == true && row.quote == nil &&
             row.forwarded != true && row.file?.inlineSticker(caption: row.text) == true
-        return VStack(alignment: .leading, spacing: 4) {
-            if row.forwarded == true, row.normalText != nil {
-                Label("Reencaminhada", systemImage: "arrowshape.turn.up.forward")
-                    .font(.caption.italic()).foregroundColor(.secondary)
-            }
-            if !row.outgoing {
-                Text(verbatim: row.name ?? "Membro").font(.subheadline.weight(.semibold))
-                    .foregroundStyle(XauXatPalette(scheme).selectedTab).lineLimit(1)
-                    .modifier(XauStickerLabel(active: sticker))
-            }
-            if let quote = row.quote, row.normalText != nil {
-                quotePreview(quote, for: row, reader: reader)
-            }
+        let emoji = row.quote == nil && row.forwarded != true ? row.normalText.flatMap(XauEmojiText.init) : nil
+        let meta = XauMessageMeta(status: row.status, edited: row.edited,
+                                  time: row.date?.formatted(date: .omitted, time: .shortened))
+        let overlaid = XauMessageMeta.overlays(received: !row.outgoing, sticker: sticker, empty: meta.isEmpty,
+                                               text: row.normalText, card: false)
+        let message = XauBubbleContent(meta: meta, overlaid: overlaid, sticker: sticker, emoji: emoji) {
             if row.hidden {
                 Text(verbatim: row.placeholder).italic()
                 if row.revealable, let revealing, revealing.id == row.id,
@@ -1246,19 +1266,30 @@ private struct XauGroupConversation: View {
                     [session] in showFiles(.open(row), ticket: session)
                 }
                 .disabled(groups.busy || submitting)
-            } else if let text = row.normalText { XauMessageLinks(text: text) }
+            } else if let text = row.normalText {
+                XauMessageLinks(text: text, reserve: overlaid ? meta.reserve : "")
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             else if row.codeText != nil {
                 XauCodeTextButton { [session] in showCodeText(ticket: session, row: row) }
             }
             else { Text("Conteúdo protegido").italic() }
-            HStack(spacing: 5) {
-                if row.edited { Text("Editada") }
-                if let date = row.date { Text(date, style: .time) }
-                if let status = row.status { Text(verbatim: status) }
-            }.font(.caption2).foregroundStyle(.secondary)
-                .modifier(XauStickerLabel(active: sticker))
         }
-        .modifier(XauBubbleFrame(outgoing: row.outgoing, sticker: sticker))
+        return Group {
+            if let quote = row.quote, row.normalText != nil {
+                XauBubbleHeader(outgoing: row.outgoing) {
+                    quotePreview(quote, for: row, reader: reader)
+                } content: { message }
+            } else if row.forwarded == true, row.normalText != nil {
+                XauBubbleHeader(outgoing: row.outgoing) { XauForwardedLine() } content: { message }
+            } else {
+                message
+            }
+        }
+        .modifier(XauBubbleFrame(outgoing: row.outgoing, sticker: sticker, bottom: 5,
+                                 sending: row.outgoing && !row.hidden && (row.state == "queued" || row.state == "sending") &&
+                                    row.file?.hidesTail(caption: row.text) != true,
+                                 bareEmoji: !row.outgoing && emoji != nil))
         .environment(\.xauBubbleSent, row.bubbleSent)
         .contextMenu {
             if let session, let account = profile.slotID, !groups.busy, !submitting {

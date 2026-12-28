@@ -40,6 +40,14 @@ struct XauVoicePlayer: View {
                 player?.currentTime = $0
             }), in: 0...end)
             .accessibilityLabel("Posição da gravação")
+            .background {
+                if autoplay {
+                    GeometryReader { proxy in
+                        Color.clear.preference(key: XauSeekBarBounds.self,
+                                               value: proxy.frame(in: .global).insetBy(dx: -4, dy: -6))
+                    }
+                }
+            }
             Text(verbatim: xauVoiceTime(position > 0 ? Int(position) : seconds))
                 .monospacedDigit().font(.footnote)
             if speeds {

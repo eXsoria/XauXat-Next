@@ -7,12 +7,13 @@ import SwiftUI
 // Copyright © 2022 SimpleX Chat. Ver ios/NOTICE.md.
 struct XauXatAvatar: View {
     enum Placement: CaseIterable {
-        case row, title, more, details
+        case row, title, member, more, details
 
         var size: CGFloat {
             switch self {
             case .row: return 50
             case .title: return 32
+            case .member: return 34
             case .more: return 48
             case .details: return 192
             }
@@ -78,6 +79,7 @@ struct XauUnreadBadge: View {
 }
 
 struct XauXatChatRow: View {
+    @Environment(\.xauRowRevealed) private var revealed
     let localNumber: Int
     let snapshot: PairedSnapshot
     let unread: Int
@@ -111,12 +113,15 @@ struct XauXatChatRow: View {
                                 .font(.caption)
                                 .foregroundStyle(palette.muted)
                                 .accessibilityLabel("Contacto bloqueado")
-                        } else if !locked, !contactStyle, let last = snapshot.rows.last, last.state != .received,
-                           !last.markedDeleted || last.deletePending {
-                            Text(verbatim: last.status)
-                                .font(.system(size: 11))
-                                .foregroundStyle(palette.muted)
-                                .lineLimit(1)
+                        } else if !locked, !contactStyle, !revealed, let last = snapshot.rows.last {
+                            if last.deletePending || last.editPending || last.liveFinishing || last.state == .rejected ||
+                                last.state == .uncertain || last.state == .queued || last.state == .sending {
+                                Text(verbatim: last.status)
+                                    .font(.system(size: 11)).foregroundStyle(palette.muted).lineLimit(1)
+                            } else if let date = last.createdAt {
+                                Text(date, style: Calendar.current.isDateInToday(date) ? .time : .date)
+                                    .font(.system(size: 11)).foregroundStyle(palette.faint).lineLimit(1)
+                            }
                         }
                     }
                     HStack(spacing: 7) {
@@ -137,7 +142,11 @@ struct XauXatChatRow: View {
                         .font(.system(size: 13.5))
                         .foregroundStyle(palette.muted)
                         .lineLimit(1)
-                        if unread > 0 {
+                        if contactStyle {
+                            Spacer(minLength: 8)
+                            Image(systemName: "chevron.right").font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(palette.faint).accessibilityHidden(true)
+                        } else if unread > 0 {
                             Spacer(minLength: 8)
                             XauUnreadBadge(unread: unread, palette: palette)
                         }
