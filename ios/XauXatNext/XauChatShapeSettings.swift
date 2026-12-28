@@ -11,6 +11,9 @@ struct XauChatBubbleShape: Shape {
 
     func path(in rect: CGRect) -> Path {
         let geometry = XauChatShape.Bubble(size: rect.size, roundness: roundness, tail: tail, shown: shown)
+        if !tail {
+            return Path(roundedRect: rect, cornerRadius: 18 * CGFloat(XauChatShape.roundness(roundness)))
+        }
         let x = geometry.radiusX, y = geometry.radiusY
         let w = rect.width, h = rect.height
         func point(_ a: CGFloat, _ b: CGFloat) -> CGPoint {

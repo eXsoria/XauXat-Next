@@ -35,6 +35,43 @@ enum XauMessageGrouping {
         return result
     }
 
+    struct GroupLine: Identifiable {
+        let row: GroupResponse.Row
+        let day: Date?
+        let showsAuthor: Bool
+        let closes: Bool
+        var id: String { row.id }
+    }
+
+    /// The author header follows a change of speaker. A pause alone adds
+    /// space and a tail without repeating the name on the next message.
+    static func groupLines(_ rows: [GroupResponse.Row], calendar: Calendar = .current) -> [GroupLine] {
+        var day: Date?
+        return rows.indices.map { index in
+            let row = rows[index]
+            let previous = index > 0 ? rows[index - 1] : nil
+            let next = index + 1 < rows.count ? rows[index + 1] : nil
+            let first = row.date.flatMap { date in
+                day.map { calendar.isDate($0, inSameDayAs: date) } == true ? nil : date
+            }
+            if let first { day = first }
+            let showsAuthor = !row.outgoing && (first != nil || row.author.isEmpty ||
+                previous?.outgoing != false || previous?.author != row.author || previous?.name != row.name)
+            let ends = next.map { other in
+                if !row.outgoing && (row.author.isEmpty || row.author != other.author || row.name != other.name) {
+                    return true
+                }
+                if let date = row.date, let later = other.date, !calendar.isDate(date, inSameDayAs: later) {
+                    return true
+                }
+                return closes(outgoing: row.outgoing, at: row.date, next: (other.outgoing, other.date))
+            } ?? true
+            return GroupLine(row: row, day: first, showsAuthor: showsAuthor, closes: ends)
+        }
+    }
+
+    static func groupWidth(in container: CGFloat) -> CGFloat { max(0, (container - 28) * 0.84 - 42) }
+
     /// Room below a row.
     static func gap(closes: Bool) -> CGFloat { closes ? 10 : 2 }
 

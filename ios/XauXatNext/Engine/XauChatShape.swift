@@ -13,6 +13,17 @@ enum XauChatShape {
         value.isFinite ? min(1, max(0, value)) : defaultRoundness
     }
 
+    /// Short, unformatted emoji messages use the two sizes of EmojiItemView.
+    static func emojiSize(_ text: String) -> CGFloat? {
+        guard text.utf8.count <= 512 else { return nil }
+        let value = text.trimmingCharacters(in: .whitespaces)
+        guard (1...5).contains(value.count), value.allSatisfy({ character in
+            guard let first = character.unicodeScalars.first, first.properties.isEmoji else { return false }
+            return first.value > 0x238C || character.unicodeScalars.count > 1
+        }) else { return nil }
+        return value.count < 4 ? 48 : 36
+    }
+
     static func photo(_ value: Double) -> Double {
         value.isFinite ? min(50, max(0, value)) : defaultPhoto
     }

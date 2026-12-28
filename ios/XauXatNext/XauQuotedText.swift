@@ -97,39 +97,58 @@ enum XauBubbleHeaderInset {
     static let top: CGFloat = 6
 }
 
-struct XauReplyGesture: ViewModifier {
+/// The progress slider owns horizontal drags that begin inside it.
+struct XauSeekBarBounds: PreferenceKey {
+    static var defaultValue: CGRect? { nil }
+    static func reduce(value: inout CGRect?, nextValue: () -> CGRect?) {
+        if let frame = nextValue() { value = frame }
+    }
+}
+
+struct XauReplyGesture<Content: View, Reactions: View>: View {
     let outgoing: Bool
     let reply: (() -> Void)?
+    @ViewBuilder let content: () -> Content
+    @ViewBuilder let reactions: () -> Reactions
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @GestureState(resetTransaction: Transaction(animation: .spring(response: 0.25)))
     private var drag: CGSize = .zero
+    @State private var seekBar: CGRect?
 
-    @ViewBuilder func body(content: Content) -> some View {
-        if let reply {
-            let distance = ReplySwipe.offset(drag, outgoing: outgoing)
-            content
+    var body: some View {
+        let distance = reply == nil ? 0 : ReplySwipe.offset(drag, outgoing: outgoing)
+        VStack(alignment: outgoing ? .trailing : .leading, spacing: 3) {
+            content()
                 .contentShape(Rectangle())
                 .background(alignment: outgoing ? .trailing : .leading) {
                     Image(systemName: "arrowshape.turn.up.left")
                         .font(.system(size: 17, weight: .semibold))
-                        .foregroundColor(.secondary)
+                        .foregroundStyle(.secondary)
                         .opacity(min(1, Double(abs(distance)) / 40))
                         .offset(x: outgoing ? 28 : -28)
                         .allowsHitTesting(false)
                         .accessibilityHidden(true)
                 }
-                .offset(x: distance)
+                .onPreferenceChange(XauSeekBarBounds.self) { seekBar = $0 }
                 .simultaneousGesture(
                     DragGesture(minimumDistance: 12, coordinateSpace: .global)
-                        .updating($drag) { value, drag, _ in drag = value.translation }
-                        .onEnded { value in
-                            guard ReplySwipe.activates(value.translation, outgoing: outgoing) else { return }
-                            reply()
-                            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                        .updating($drag) { value, drag, _ in
+                            guard reply != nil, seekBar?.contains(value.startLocation) != true else { return }
+                            drag = value.translation
                         }
+                        .onEnded { value in
+                            guard let reply, seekBar?.contains(value.startLocation) != true,
+                                  ReplySwipe.activates(value.translation, outgoing: outgoing) else { return }
+                            withAnimation(reduceMotion ? nil : .default) { reply() }
+                            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                        },
+                    including: reply == nil ? .subviews : .all
                 )
-                .accessibilityAction(named: Text("Responder")) { reply() }
-        } else {
-            content
+                .accessibilityActions {
+                    if let reply { Button("Responder", action: reply) }
+                }
+            reactions()
         }
+        .offset(x: distance)
     }
 }

@@ -76,6 +76,10 @@ struct ConversationAttachment: Codable, Equatable, Sendable {
         XauXatExpression.sticker(name: name, kind: kind, caption: caption, available: available)
     }
 
+    func hidesTail(caption: String) -> Bool {
+        available && (kind == "image" || kind == "video") && (caption.isEmpty || caption == name)
+    }
+
     func offersInlineAction(caption: String) -> Bool {
         available && (kind == "voice" || sticker(caption: caption))
     }

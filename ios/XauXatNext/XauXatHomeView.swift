@@ -439,13 +439,8 @@ private struct XauThreadList: View {
         .padding(.top, 30)
     }
 
-    private var searchPull: XauXatListPan {
-        XauXatListPan(horizontal: false) { distance in
-            guard query.isEmpty else { return }
-            if !searching && distance >= 38 || searching && distance <= -28 {
-                withAnimation(.easeOut(duration: 0.20)) { searching = distance > 0 }
-            }
-        } ended: { _ in }
+    private var searchPull: XauSearchPull {
+        XauSearchPull(searching: $searching, query: query)
     }
 
     private var searchBar: some View {

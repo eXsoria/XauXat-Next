@@ -926,9 +926,12 @@ private struct ConversationTimeline: View {
                         }
                         ForEach(visible) { entry in
                             let closes = closing.contains(entry.id)
+                            let showTail = entry.message.map { message in
+                                !message.markedDeleted && message.attachment?.hidesTail(caption: message.text) != true
+                            } ?? false
                             if let day = days[entry.id] { XauDateSeparator(date: day) }
                             timelineRow(entry, height: area.size.height)
-                                .environment(\.xauBubbleTail, closes)
+                                .environment(\.xauBubbleTail, closes && showTail)
                                 .padding(.bottom, XauMessageGrouping.gap(closes: closes))
                         }
                         .environment(\.xauBubbleWidth, XauMessageGrouping.width(in: area.size.width))
@@ -1093,6 +1096,7 @@ private struct ConversationTimeline: View {
         let id = message.rowID
         let sticker = openResult == nil && !message.forwarded && message.quote == nil &&
             message.attachment?.inlineSticker(caption: message.text) == true
+        let ordinaryMedia = message.attachment?.hidesTail(caption: message.text) == true
         // As in the original, a quote takes the place of the forwarded line.
         return Group {
             if let quote = message.quote {
@@ -1112,7 +1116,10 @@ private struct ConversationTimeline: View {
                                   selection: ConversationReactions.Selection(message),
                                   export: ConversationExport(message),
                                   attachmentForward: ConversationExport(message, part: .attachment),
-                                  erasure: ConversationErasure(message), sticker: sticker))
+                                  erasure: ConversationErasure(message), sticker: sticker,
+                                  sending: id.outgoing && !ordinaryMedia && (message.state == .sending || message.state == .queued),
+                                  bareEmoji: !id.outgoing && emoji(message) != nil,
+                                  interactive: message.attachment != nil || message.quote != nil))
         .environment(\.xauBubbleSent, message.bubbleSent(outgoing: id.outgoing))
     }
 
@@ -1130,6 +1137,12 @@ private struct ConversationTimeline: View {
         }
     }
 
+    private func emoji(_ message: XauHistory.Message) -> XauEmojiText? {
+        guard message.attachment == nil, !message.live, !message.forwarded, message.quote == nil,
+              message.codeText == nil, message.webPreview == nil else { return nil }
+        return XauEmojiText(message.displayText)
+    }
+
     // Layout of FramedItemView in the original: a sent message has its
     // metadata on a line of its own, a received one has it over the end of
     // the last line of text, which keeps blank room for it.
@@ -1144,7 +1157,7 @@ private struct ConversationTimeline: View {
                                                empty: meta.isEmpty, text: text ? message.displayText : nil,
                                                card: links && message.webPreview != nil)
         let reserve = overlaid ? meta.reserve : ""
-        return XauBubbleContent(meta: meta, overlaid: overlaid, sticker: sticker) {
+        return XauBubbleContent(meta: meta, overlaid: overlaid, sticker: sticker, emoji: emoji(message)) {
                 if message.live {
                     Label("Em direto", systemImage: "bolt.fill")
                         .font(.caption.weight(.medium)).foregroundStyle(.secondary)
@@ -1175,13 +1188,46 @@ private struct ConversationTimeline: View {
 /// Content of a bubble with its metadata at the bottom trailing corner.
 /// Overlaid metadata sits on the last line of text, which must reserve room
 /// for it; otherwise it takes a line of its own.
+// EmojiItemView and Emoji.swift in XauXat 0.0.1. See ios/NOTICE.md.
+struct XauEmojiText: View {
+    private let value: String
+    private let size: CGFloat
+
+    init?(_ text: String) {
+        guard let size = XauChatShape.emojiSize(text) else { return nil }
+        self.size = size
+        self.value = text.trimmingCharacters(in: .whitespaces)
+    }
+
+    var body: some View {
+        Text(verbatim: value).font(.custom("Emoji", size: size, relativeTo: .largeTitle))
+            .padding(.horizontal, 6)
+    }
+}
+
 struct XauBubbleContent<Content: View>: View {
     let meta: XauMessageMeta
     let overlaid: Bool
     let sticker: Bool
+    var emoji: XauEmojiText? = nil
     @ViewBuilder let content: Content
 
     var body: some View {
+        if let emoji {
+            VStack(spacing: 1) {
+                emoji
+                if !meta.isEmpty { row.padding(.horizontal, 12) }
+            }
+            .padding(.vertical, 8)
+            .padding(.horizontal, -XauBubbleHeaderInset.side)
+            .padding(.top, -XauBubbleHeaderInset.top)
+            .padding(.bottom, -5)
+        } else {
+            regular
+        }
+    }
+
+    private var regular: some View {
         ZStack(alignment: .bottomTrailing) {
             VStack(alignment: .leading, spacing: 2) {
                 content
@@ -1235,6 +1281,9 @@ struct ChatBubbleStyle: ViewModifier {
     var erasure: ConversationErasure?
     var marked: XauMarkedMessage.Action?
     var sticker = false
+    var sending = false
+    var bareEmoji = false
+    var interactive = false
 
     private var eraseAction: (() -> Void)? {
         guard let erasure, let erase = actions?.erase else { return nil }
@@ -1267,9 +1316,10 @@ struct ChatBubbleStyle: ViewModifier {
     }
 
     func body(content: Content) -> some View {
-        VStack(alignment: outgoing ? .trailing : .leading, spacing: 0) {
+        XauReplyGesture(outgoing: outgoing, reply: replyAction) {
             content
-                .modifier(XauBubbleFrame(outgoing: outgoing, sticker: sticker, bottom: 5))
+                .modifier(XauBubbleFrame(outgoing: outgoing, sticker: sticker, bottom: 5,
+                                         sending: sending, bareEmoji: bareEmoji))
                 .contextMenu {
                     if let marked {
                         Button(action: marked.toggle) {
@@ -1294,14 +1344,14 @@ struct ChatBubbleStyle: ViewModifier {
                                           selection: selection, react: actions?.react, erase: eraseAction)
                     }
                 }
-                .accessibilityElement(children: .combine)
+                .accessibilityElement(children: interactive ? .contain : .combine)
                 .accessibilityIdentifier("message.bubble")
+        } reactions: {
             if let selection, !selection.reactions.entries.isEmpty || selection.reactions.pending {
                 XauReactionStrip(selection: selection)
                     .padding(.bottom, 4)
             }
         }
-        .modifier(XauReplyGesture(outgoing: outgoing, reply: replyAction))
         .modifier(XauBubbleRow(outgoing: outgoing))
     }
 }
@@ -1367,26 +1417,51 @@ struct ChatBubbleFace: ViewModifier {
     let outgoing: Bool
     /// 6 below plain content, 5 below a metadata line, as in the original.
     var bottom: CGFloat = 6
+    var sending = false
+    var bareEmoji = false
 
     func body(content: Content) -> some View {
+        let shape = XauChatBubbleShape(outgoing: outgoing, roundness: roundness, tail: tail, shown: last)
         let custom = style.bubble(outgoing)
         let ink = custom.map { $0.needsLightInk ? ColorScheme.dark : .light } ?? scheme
         let fill = (custom ?? ConversationTheme.Style.bubble(dark: scheme == .dark, outgoing: outgoing,
                                                              sent: sent)).color
         content
             .environment(\.colorScheme, ink)
-            .foregroundColor(XauXatPalette(ink).ink)
+            .foregroundColor(ink == .dark ? .white : .black)
             .padding(.horizontal, XauBubbleHeaderInset.side)
             .padding(.top, XauBubbleHeaderInset.top)
             .padding(.bottom, bottom)
             // A strip across the top follows the corners of the bubble.
-            .clipShape(XauChatBubbleShape(outgoing: outgoing, roundness: roundness, tail: tail, shown: last))
+            .contentShape(.dragPreview, shape)
+            .contentShape(.contextMenuPreview, shape)
+            .clipShape(shape)
             .background {
                 // Same curve as the original when a relay accepts the message.
                 // Only the fill animates, not the text or the bubble's size.
-                XauChatBubbleShape(outgoing: outgoing, roundness: roundness, tail: tail, shown: last).fill(fill)
+                shape.fill(bareEmoji ? Color.clear : fill)
                     .animation(reduceMotion ? nil : .easeInOut(duration: 0.25), value: sent)
+                if sending { XauDeliveryPulse(shape: shape) }
             }
+    }
+}
+
+// ChatDeliveryPulse from ChatItemClipShape.swift. See ios/NOTICE.md.
+private struct XauDeliveryPulse: View {
+    let shape: XauChatBubbleShape
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var phase
+    @State private var expanded = false
+
+    var body: some View {
+        let animate = !reduceMotion && phase == .active
+        shape.stroke(Color(red: 159 / 255, green: 123 / 255, blue: 66 / 255), lineWidth: 1.5)
+            .padding(animate && expanded ? -8 : -2)
+            .opacity(animate ? (expanded ? 0.04 : 0.5) : 0.36)
+            .animation(animate ? .easeOut(duration: 1.65).repeatForever(autoreverses: false) : nil, value: expanded)
+            .task(id: animate) { expanded = animate }
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
     }
 }
 
