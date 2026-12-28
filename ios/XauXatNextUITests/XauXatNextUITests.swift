@@ -2,6 +2,45 @@ import XCTest
 
 final class XauXatNextUITests: XCTestCase {
     @MainActor
+    func testChatGestures() {
+        let app = XCUIApplication()
+        app.launch()
+        func drag(_ element: XCUIElement, _ dx: CGFloat, _ dy: CGFloat = 0) {
+            XCTAssertTrue(element.waitForExistence(timeout: 12))
+            let start = element.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+            start.press(forDuration: 0.06, thenDragTo: start.withOffset(CGVector(dx: dx, dy: dy)))
+        }
+        func shot(_ name: String) {
+            let item = XCTAttachment(screenshot: app.screenshot())
+            item.name = name
+            item.lifetime = .keepAlways
+            add(item)
+        }
+        let room = app.buttons["room-2"].firstMatch
+        XCTAssertTrue(room.waitForExistence(timeout: 15))
+        shot("start")
+        drag(room, -125)
+        XCTAssertTrue(app.buttons["Trancar"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.staticTexts["searchShown"].exists)
+        XCTAssertFalse(app.staticTexts["opened"].exists)
+        shot("swipe")
+        drag(app.buttons["room-3"].firstMatch, 0, -155)
+        XCTAssertFalse(app.buttons["room-0"].firstMatch.isHittable)
+        app.scrollViews.firstMatch.swipeDown()
+        XCTAssertTrue(app.staticTexts["searchShown"].waitForExistence(timeout: 6))
+        drag(app.staticTexts["reaction"].firstMatch, 92)
+        XCTAssertTrue(app.staticTexts["neutral"].exists)
+        drag(app.staticTexts["incoming"].firstMatch, 92)
+        XCTAssertTrue(app.staticTexts["replyIn"].waitForExistence(timeout: 5))
+        drag(app.sliders["seek"].firstMatch, -91)
+        XCTAssertTrue(app.staticTexts["replyIn"].exists)
+        drag(app.staticTexts["outgoing"].firstMatch, -92)
+        XCTAssertTrue(app.staticTexts["replyOut"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.staticTexts["opened"].exists)
+        shot("reply")
+    }
+
+    @MainActor
     func testNativeEntryAndLock() {
         continueAfterFailure = false
         let app = XCUIApplication()

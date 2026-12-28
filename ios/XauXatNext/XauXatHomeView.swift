@@ -13,6 +13,9 @@ struct XauXatNextApp: App {
 
     var body: some Scene {
         WindowGroup {
+            #if targetEnvironment(simulator)
+            SyntheticChatGestures()
+            #else
             Group {
                 if let name = profile.name {
                     XauXatHomeView(name: name, profile: profile, directory: directory, shares: directory.shares,
@@ -44,6 +47,7 @@ struct XauXatNextApp: App {
                 directory.suspend()
                 profile.lock()
             }
+            #endif
         }
     }
 }
@@ -592,3 +596,57 @@ struct XauXatEmptyState: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }
+
+#if targetEnvironment(simulator)
+private struct SyntheticChatGestures: View {
+    @State private var searching = false
+    @State private var reply = "neutral"
+    @State private var value = 0.5
+    @State private var opened = false
+    var body: some View {
+        VStack {
+            Text(verbatim: reply)
+            if searching { Text("searchShown") }
+            if opened { Text("opened") }
+            ScrollView {
+                LazyVStack(spacing: 0) {
+                    ForEach(0..<40) { index in
+                        XauGroupRowActions(palette: XauXatPalette(.light), locked: false, archived: false) { action in
+                            if case .open = action { opened = true }
+                        } content: {
+                            Text(verbatim: "room-\(index)").frame(maxWidth: .infinity, minHeight: 65).contentShape(Rectangle())
+                        }
+                    }
+                }
+            }
+            .modifier(XauSearchPull(searching: $searching, query: ""))
+            ScrollView {
+                VStack(spacing: 16) {
+                    XauReplyGesture(outgoing: false, reply: { reply = "replyIn" }) {
+                        Text("incoming").frame(width: 188, height: 48).modifier(ChatBubbleFace(outgoing: false))
+                    } reactions: {
+                        Text("reaction").frame(width: 166, height: 40)
+                    }
+                    .modifier(XauBubbleRow(outgoing: false))
+                    XauReplyGesture(outgoing: true, reply: { reply = "replyOut" }) {
+                        VStack {
+                            Text("outgoing").frame(width: 188, height: 46)
+                            Slider(value: $value).accessibilityIdentifier("seek")
+                                .background(GeometryReader { proxy in
+                                    Color.clear.preference(key: XauSeekBarBounds.self,
+                                                           value: proxy.frame(in: .global).insetBy(dx: -4, dy: -6))
+                                })
+                        }
+                        .frame(width: 220)
+                        .modifier(ChatBubbleFace(outgoing: true))
+                    } reactions: { EmptyView() }
+                    .modifier(XauBubbleRow(outgoing: true))
+                }
+                .padding()
+            }
+            .background(ConversationWallpaper(scheme: .light))
+        }
+        .environment(\.colorScheme, .light)
+    }
+}
+#endif
