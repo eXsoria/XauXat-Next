@@ -551,7 +551,7 @@ struct XauXatConversationView: View {
             },
             inlineMedia: { id, file, caption in
                 guard reading, file.offersInlineAction(caption: caption) else { return nil }
-                func current() -> Bool {
+                @MainActor func current() -> Bool {
                     reading && chat.fileInfo(id, for: route, in: bookmark) == file &&
                         live?.rows.first(where: { $0.rowID == id })?.text == caption
                 }
