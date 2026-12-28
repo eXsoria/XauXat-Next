@@ -92,12 +92,14 @@ struct XauBubbleFrame: ViewModifier {
     let outgoing: Bool
     let sticker: Bool
     var bottom: CGFloat = 6
+    var sending = false
+    var bareEmoji = false
 
     @ViewBuilder func body(content: Content) -> some View {
         if sticker {
             content.padding(.vertical, 4).contentShape(Rectangle())
         } else {
-            content.modifier(ChatBubbleFace(outgoing: outgoing, bottom: bottom))
+            content.modifier(ChatBubbleFace(outgoing: outgoing, bottom: bottom, sending: sending, bareEmoji: bareEmoji))
         }
     }
 }

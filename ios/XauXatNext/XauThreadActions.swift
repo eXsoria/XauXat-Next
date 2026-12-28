@@ -2,25 +2,86 @@
 // Os gestos e a seleção usam apenas as conversas presentes no motor Next.
 import SwiftUI
 
+private struct XauRowRevealedKey: EnvironmentKey {
+    static let defaultValue = false
+}
+
+private struct XauSwipingRowKey: EnvironmentKey {
+    static let defaultValue: Binding<UUID?> = .constant(nil)
+}
+
+extension EnvironmentValues {
+    var xauRowRevealed: Bool {
+        get { self[XauRowRevealedKey.self] }
+        set { self[XauRowRevealedKey.self] = newValue }
+    }
+    var xauSwipingRow: Binding<UUID?> {
+        get { self[XauSwipingRowKey.self] }
+        set { self[XauSwipingRowKey.self] = newValue }
+    }
+}
+
+/// Search observes the list without taking over a row's horizontal gesture.
+struct XauSearchPull: ViewModifier {
+    @Binding var searching: Bool
+    let query: String
+    var enabled = true
+    @State private var activeRow: UUID?
+
+    nonisolated static func changesSearch(distance: CGFloat, visible: Bool, swiping: Bool, query: String) -> Bool {
+        guard !swiping, query.isEmpty else { return false }
+        return visible ? distance <= -28 : distance >= 38
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .environment(\.xauSwipingRow, $activeRow)
+            .modifier(XauXatListPan(horizontal: false) { distance in
+                if enabled && Self.changesSearch(distance: distance, visible: searching,
+                                                 swiping: activeRow != nil, query: query) {
+                    withAnimation(.easeOut(duration: 0.20)) { searching = distance > 0 }
+                }
+            } ended: { _ in })
+    }
+}
+
 // Reject the other axis before recognition. Filtering in DragGesture.onChanged
 // alone can leave a row holding a vertical pan that belongs to the scroll view.
 struct XauXatListPan: ViewModifier {
     let horizontal: Bool
     let changed: (CGFloat) -> Void
     let ended: (CGFloat) -> Void
+    @Environment(\.xauSwipingRow) private var activeRow
+    @State private var token = UUID()
+
+    private func move(_ distance: CGFloat) {
+        if horizontal && activeRow.wrappedValue != token { activeRow.wrappedValue = token }
+        changed(distance)
+    }
+
+    private func finish(_ projected: CGFloat) {
+        ended(projected)
+        if horizontal && activeRow.wrappedValue == token { activeRow.wrappedValue = nil }
+    }
 
     func body(content: Content) -> some View {
+        observed(content).onDisappear {
+            if horizontal && activeRow.wrappedValue == token { activeRow.wrappedValue = nil }
+        }
+    }
+
+    @ViewBuilder private func observed(_ content: Content) -> some View {
         if #available(iOS 18.0, *) {
-            content.gesture(DirectionalPan(horizontal: horizontal, changed: changed, ended: ended))
+            content.gesture(DirectionalPan(horizontal: horizontal, changed: move, ended: finish))
         } else {
             content.simultaneousGesture(
                 DragGesture(minimumDistance: horizontal ? 24 : 8)
                     .onChanged { value in
                         let delta = value.translation
                         guard horizontal == (abs(delta.width) > abs(delta.height) * 1.15) else { return }
-                        changed(horizontal ? delta.width : delta.height)
+                        move(horizontal ? delta.width : delta.height)
                     }
-                    .onEnded { value in ended(horizontal ? value.predictedEndTranslation.width : 0) }
+                    .onEnded { value in finish(horizontal ? value.predictedEndTranslation.width : 0) }
             )
         }
     }
@@ -129,6 +190,7 @@ struct XauThreadDestination: View {
 
     private var swipeableRow: some View {
         rowButton
+            .environment(\.xauRowRevealed, swipeOffset < -1)
             .background(palette.background)
             .offset(x: swipeOffset)
             .contentShape(Rectangle())
@@ -245,6 +307,7 @@ struct XauThreadDestination: View {
     }
 
     private func closeSwipe() {
+        isSwiping = false
         swipeStartOffset = 0
 
         withAnimation(.easeOut(duration: 0.16)) {

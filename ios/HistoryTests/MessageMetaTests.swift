@@ -139,6 +139,48 @@ final class MessageMetaTests: XCTestCase {
         add(picture)
     }
 
+    func testSequenceInLightAndDarkAtPhoneWidths() throws {
+        func sample(_ text: String, sent: Bool = false, last: Bool = true) -> some View {
+            let meta = XauMessageMeta(status: sent ? "Enviado" : nil, edited: false, time: "09:41")
+            let emoji = XauEmojiText(text)
+            return XauReplyGesture(outgoing: sent, reply: {}) {
+                XauBubbleContent(meta: meta, overlaid: !sent, sticker: false, emoji: emoji) {
+                    XauMessageLinks(text: text, allowsLinks: false, reserve: sent ? "" : meta.reserve)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .modifier(XauBubbleFrame(outgoing: sent, sticker: false, bottom: 5, bareEmoji: !sent && emoji != nil))
+            } reactions: { EmptyView() }
+            .modifier(XauBubbleRow(outgoing: sent))
+            .environment(\.xauBubbleTail, last)
+            .padding(.bottom, XauMessageGrouping.gap(closes: last))
+        }
+        for width: CGFloat in [320, 390] {
+            for mode in [ColorScheme.light, .dark] {
+                let conversation = VStack(spacing: 0) {
+                    sample("Bom dia!", last: false)
+                    sample("O café junto à estação abre às dez. Encontramo-nos lá?")
+                    sample("Sim, levo os bilhetes.", sent: true, last: false)
+                    sample("Até já!", sent: true)
+                    sample("🙌")
+                    sample("☕️", sent: true)
+                }
+                .environment(\.xauBubbleWidth, XauMessageGrouping.width(in: width))
+                .padding(16).frame(width: width)
+                .background(ConversationWallpaper(scheme: mode))
+                .environment(\.colorScheme, mode)
+                let renderer = ImageRenderer(content: conversation)
+                renderer.scale = 2
+                let image = try XCTUnwrap(renderer.uiImage)
+                XCTAssertEqual(image.size.width, width, accuracy: 1)
+                XCTAssertGreaterThan(image.size.height, 250)
+                let attachment = XCTAttachment(image: image)
+                attachment.name = "chat-\(Int(width))-\(mode == .dark ? "dark" : "light")"
+                attachment.lifetime = .keepAlways
+                add(attachment)
+            }
+        }
+    }
+
     // The decision the conversation view takes for every bubble.
     func testMetadataOnlyOverlaysPlainReceivedTextThatReadsLeftToRight() {
         func overlays(received: Bool = true, sticker: Bool = false, empty: Bool = false,

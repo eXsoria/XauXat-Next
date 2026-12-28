@@ -79,6 +79,7 @@ struct XauGroupRowActions<Content: View>: View {
             if offset < 0 { close() } else { action(.open) }
         } label: { content() }
         .buttonStyle(.plain)
+        .environment(\.xauRowRevealed, offset < -1)
         .background(palette.background)
         .offset(x: offset)
         .contentShape(Rectangle())
