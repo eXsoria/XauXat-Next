@@ -1,4 +1,5 @@
 import SwiftUI
+import AVFoundation
 import ImageIO
 import UniformTypeIdentifiers
 
@@ -206,7 +207,8 @@ private struct XauInlineVoice: View {
     let open: () -> Void
     @Environment(\.scenePhase) private var scene
     @State private var data: Data?
-    @State private var loading = false
+    @State private var request: UUID?
+    private var loading: Bool { request != nil }
     @State private var issue: String?
 
     var body: some View {
@@ -219,7 +221,7 @@ private struct XauInlineVoice: View {
                 } else {
                     Button {
                         issue = nil
-                        loading = true
+                        request = UUID()
                     } label: {
                         HStack(spacing: 8) {
                             Image(systemName: "play.circle.fill").font(.title2)
@@ -244,20 +246,29 @@ private struct XauInlineVoice: View {
         .frame(maxWidth: 250)
         .buttonStyle(.plain)
         .privacySensitive()
-        .task(id: loading) {
-            guard loading, scene == .active else { return }
-            defer { loading = false }
+        .task(id: request) { [request] in
+            guard let request, scene == .active, self.request == request else { return }
+            defer { if self.request == request { self.request = nil } }
             do {
                 let bytes = try await media.fetch()
-                guard !Task.isCancelled, scene == .active, loading else { return }
+                guard !Task.isCancelled, scene == .active, self.request == request else { return }
                 data = bytes
             } catch {
-                guard !Task.isCancelled, scene == .active, loading else { return }
+                guard !Task.isCancelled, scene == .active, self.request == request else { return }
                 issue = attachmentIssue(error, sending: false)
             }
         }
         .onDisappear { clear() }
         .onChange(of: scene) { if $0 != .active { clear() } }
+        // The player handles interruptions after it mounts. A pending
+        // download must also lose permission to start on a different route.
+        .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.interruptionNotification)) { _ in
+            if loading { clear() }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.routeChangeNotification)) { note in
+            if loading, (note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt)
+                == AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue { clear() }
+        }
         .onReceive(NotificationCenter.default.publisher(for: .xauVoiceWillRecord)) { _ in clear() }
         .onReceive(NotificationCenter.default.publisher(for: .xauVoiceWillPlay)) { _ in
             if loading && data == nil { clear() }
@@ -265,7 +276,7 @@ private struct XauInlineVoice: View {
     }
 
     private func clear() {
-        loading = false
+        request = nil
         data = nil
     }
 }
