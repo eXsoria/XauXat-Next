@@ -28,7 +28,8 @@ fn reconcile<T>(
 
 pub(super) trait Remote {
     fn register(&mut self, t: &Token) -> Result<(Vec<u8>, [u8; 44])>;
-    fn check(&mut self, t: &Token) -> Result<ntf::TokenStatus>;
+    fn check(&mut self, t: &Token) -> Result<Option<ntf::TokenStatus>>;
+    fn subscription(&mut self, t: &Token, id: &[u8]) -> Result<Option<ntf::SubscriptionStatus>>;
     fn replace(&mut self, t: &Token, device: &str) -> Result<()>;
     fn verify(&mut self, t: &Token, code: &[u8]) -> Result<()>;
     fn schedule(&mut self, t: &Token) -> Result<()>;
@@ -58,6 +59,16 @@ fn known(router: &Router) -> KnownRouter<'_> {
         onion: &router.onion,
         port: router.port,
         fingerprint: router.fingerprint,
+    }
+}
+
+// Only an explicit AUTH reply from the pinned service invalidates a
+// saved handle. Transport errors and malformed replies are not a reset.
+fn lookup_status<T>(reply: ntf::Result<T>) -> Result<Option<T>> {
+    match reply {
+        Ok(value) => Ok(Some(value)),
+        Err(ntf::Error::Auth) => Ok(None),
+        Err(e) => Err(status(e)),
     }
 }
 
@@ -109,8 +120,12 @@ impl Remote for Service<'_> {
             .map_err(status)
     }
 
-    fn check(&mut self, t: &Token) -> Result<ntf::TokenStatus> {
-        self.session()?.check(&t.auth, &t.id).map_err(status)
+    fn check(&mut self, t: &Token) -> Result<Option<ntf::TokenStatus>> {
+        lookup_status(self.session()?.check(&t.auth, &t.id))
+    }
+
+    fn subscription(&mut self, t: &Token, id: &[u8]) -> Result<Option<ntf::SubscriptionStatus>> {
+        lookup_status(self.session()?.check_subscription(&t.auth, id))
     }
 
     fn replace(&mut self, t: &Token, device: &str) -> Result<()> {
@@ -149,7 +164,7 @@ impl Remote for Service<'_> {
     fn unsubscribe(&mut self, t: &Token, id: &[u8], retry: bool) -> Result<Removal> {
         let response = self.session()?.delete_subscription(&t.auth, id);
         reconcile(response, retry, || {
-            self.check(t)?;
+            self.check(t)?.ok_or(REJECTED)?;
             Ok(self.session()?.check_subscription(&t.auth, id))
         })
     }
@@ -159,6 +174,15 @@ impl Remote for Service<'_> {
 #[test]
 fn notification_enrollment_distinguishes_auth_from_confirmation() {
     use ntf::Error::Auth;
+    assert_eq!(lookup_status::<()>(Err(Auth)), Ok(None));
+    assert_eq!(
+        lookup_status::<()>(Err(ntf::Error::Transport)),
+        Err(NETWORK)
+    );
+    assert_eq!(
+        lookup_status::<()>(Err(ntf::Error::Rejected)),
+        Err(REJECTED)
+    );
     assert!(matches!(
         reconcile(Err(Auth), false, || Ok(Ok(()))),
         Err(REJECTED)

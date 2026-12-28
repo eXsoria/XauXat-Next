@@ -8,6 +8,7 @@ struct DemoService {
     schedules: usize,
     replacements: usize,
     lost: bool,
+    missing: bool,
 }
 
 impl Remote for DemoService {
@@ -18,8 +19,11 @@ impl Remote for DemoService {
         }
         Ok((vec![7; 24], ntf::public_dh(&[22; 32]).unwrap()))
     }
-    fn check(&mut self, _: &Token) -> Result<ntf::TokenStatus> {
-        Ok(ntf::TokenStatus::Active)
+    fn check(&mut self, _: &Token) -> Result<Option<ntf::TokenStatus>> {
+        Ok((!self.missing).then_some(ntf::TokenStatus::Active))
+    }
+    fn subscription(&mut self, _: &Token, _: &[u8]) -> Result<Option<ntf::SubscriptionStatus>> {
+        panic!("no implicit queue check")
     }
     fn replace(&mut self, _: &Token, _: &str) -> Result<()> {
         self.replacements += 1;
@@ -152,7 +156,25 @@ fn notification_enrollment_survives_lost_replies_and_consent_revocation() {
     assert_eq!(server.schedules, 1);
     drop(j);
     assert_eq!(view(&client)["state"], "active");
+    // Another install using this same APNs token displaced our NTF id.
+    // Crash during re-enrollment, then resume with the original keys.
+    server.missing = true;
+    server.lost = true;
     let mut j = reopen();
+    assert_eq!(register(&mut j, &mut server), Err(NETWORK));
+    assert!(j.token().unwrap().id.is_empty());
+    drop(j);
+    assert_eq!(view(&client)["state"], "registering");
+    server.lost = false;
+    server.missing = false;
+    let mut j = reopen();
+    register(&mut j, &mut server).unwrap();
+    assert_eq!(j.token().unwrap().auth, auth);
+    assert_eq!(server.registrations, 4);
+    drop(j);
+    assert_eq!(view(&client)["state"], "verifying");
+    let mut j = reopen();
+    register(&mut j, &mut server).unwrap();
     j.register(
         &mut server,
         [3; 32],

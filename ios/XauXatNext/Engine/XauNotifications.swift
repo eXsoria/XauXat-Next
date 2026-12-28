@@ -6,9 +6,12 @@ import UserNotifications
 @MainActor
 final class XauNotificationDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDelegate {
     private var early = XauPushInbox()
+    private var earlyVerification = XauPendingVerification()
     weak var coordinator: XauNotifications? {
         didSet {
             guard let coordinator else { return }
+            if let value = earlyVerification.current() { coordinator.receive(.verification(value)) }
+            earlyVerification = XauPendingVerification()
             for envelope in early.envelopes { coordinator.receive(.notice(envelope)) }
             early = XauPushInbox()
         }
@@ -25,6 +28,7 @@ final class XauNotificationDelegate: NSObject, UIApplicationDelegate, UNUserNoti
     private func receive(_ event: XauPushEvent) {
         if let coordinator { coordinator.receive(event) }
         else if case let .notice(envelope) = event { early.append(envelope) }
+        else if case let .verification(value) = event { earlyVerification.receive(value) }
     }
 
     nonisolated private func receiveRemote(_ notification: UNNotification) {
@@ -84,7 +88,11 @@ final class XauNotifications: ObservableObject {
     private var requestedDevice = false
     private var device: String?
     private var registeredDevice: String?
-    private var challenge: XauPushChallenge?
+    private var verification = XauPendingVerification()
+    private var registrationRetries = XauPushRetries()
+    private var registrationTimer: Task<Void, Never>?
+    private var contactRetries = XauPushRetries()
+    private var contactTimer: Task<Void, Never>?
     private var contacts: Task<Void, Never>?
     private var contactPermit = ProfilePermit()
     private var receivedChanges = false
@@ -127,7 +135,9 @@ final class XauNotifications: ObservableObject {
         requestedDevice = false
         device = nil
         registeredDevice = nil
-        challenge = nil
+        registrationTimer?.cancel()
+        registrationTimer = nil
+        registrationRetries = XauPushRetries()
     }
 
     func activate(profile: XauProfile, directory: XauConversations) {
@@ -158,6 +168,7 @@ final class XauNotifications: ObservableObject {
         }
         mode = intent.mode
         if mode != .instant { inbox = XauPushInbox() }
+        if mode == .off { verification = XauPendingVerification() }
         schedule()
     }
 
@@ -171,10 +182,9 @@ final class XauNotifications: ObservableObject {
         guard !busy, available, foreground else { return }
         // A lost verification response may already have activated the token.
         // Rechecking registration recovers that case without replaying a code.
-        if status?.state != .active {
-            registeredDevice = nil
-            challenge = nil
-        }
+        resetContacts()
+        registeredDevice = nil
+        registrationRetries = XauPushRetries()
         if device == nil { requestedDevice = false }
         resume()
     }
@@ -184,23 +194,51 @@ final class XauNotifications: ObservableObject {
         let next = XauPushCommand.hex(token)
         if next != device {
             resetContacts()
+            if device != nil { verification = XauPendingVerification() }
             device = next
             registeredDevice = nil
-            challenge = nil
         }
         schedule()
     }
 
     func registrationFailed() {
         guard unlocked, mode != .off, requestedDevice else { return }
-        clearDevice()
+        requestedDevice = false
         message = "O iOS não conseguiu registar este dispositivo. Tenta novamente."
+        retryRegistration(waitingForApple: true)
     }
 
     private func verify(_ value: XauPushChallenge) {
-        guard unlocked, mode != .off, device != nil, status?.state != .active || registeredDevice == nil else { return }
-        challenge = value
+        guard !unlocked || (mode != .off && (status?.state != .active || registeredDevice == nil)) else { return }
+        verification.receive(value)
+        guard unlocked, device != nil else { return }
         schedule()
+    }
+
+    private func retryRegistration(waitingForApple: Bool = false) {
+        guard registrationTimer == nil, !denied, foreground,
+              let delay = registrationRetries.next(waitingForApple: waitingForApple) else { return }
+        let ticket = generation
+        registrationTimer = Task { @MainActor [weak self] in
+            do { try await Task.sleep(nanoseconds: delay) } catch { return }
+            guard let self, ticket == self.generation else { return }
+            self.registrationTimer = nil
+            guard self.foreground, !self.busy else { return }
+            if self.device == nil { self.requestedDevice = false }
+            self.registeredDevice = nil
+            self.resume()
+        }
+    }
+
+    private func retryContacts() {
+        guard contactTimer == nil, let delay = contactRetries.next() else { return }
+        let permit = contactPermit
+        contactTimer = Task { @MainActor [weak self] in
+            do { try await Task.sleep(nanoseconds: delay) } catch { return }
+            guard let self, permit === self.contactPermit else { return }
+            self.contactTimer = nil
+            self.contactsChanged()
+        }
     }
 
     /// Tor, APNs and a foreground transition can arrive during an exchange.
@@ -208,6 +246,8 @@ final class XauNotifications: ObservableObject {
     private func schedule(choice: XauPushMode? = nil) {
         guard available, foreground, let profile, let owner, let access = directory?.access else { return }
         if busy { refresh = true; return }
+        registrationTimer?.cancel()
+        registrationTimer = nil
         busy = true
         let ticket = generation
         worker = Task { @MainActor in
@@ -224,6 +264,7 @@ final class XauNotifications: ObservableObject {
                     try await profile.choosePush(intent, owner: owner)
                     try check(ticket)
                     mode = choice
+                    verification = XauPendingVerification()
                     if choice != .instant { inbox = XauPushInbox() }
                     clearDevice()
                     denied = false
@@ -238,6 +279,12 @@ final class XauNotifications: ObservableObject {
                     message = nil
                     try await sync(owner: owner, ticket: ticket)
                 } while refresh
+                if mode != .off && !denied && status?.available == true &&
+                    (device == nil || status?.state == .verifying) {
+                    retryRegistration(waitingForApple: true)
+                } else if status?.state == .active {
+                    registrationRetries = XauPushRetries()
+                }
             } catch is CancellationError {
                 return
             } catch {
@@ -246,9 +293,12 @@ final class XauNotifications: ObservableObject {
                 case .network, .blocked: message = "Sem ligação ao servidor de notificações pelo Tor. Tenta novamente."
                 case .full: message = "O serviço está ocupado. Tenta novamente."
                 case .refused, .invalid:
-                    challenge = nil
                     message = "O servidor recusou o pedido. Repete a verificação."
                 default: message = "Não foi possível confirmar a alteração. Verifica o estado e tenta novamente."
+                }
+                if let failure = error as? PairedFailure,
+                   [.network, .blocked, .full, .uncertain, .refused].contains(failure) {
+                    retryRegistration()
                 }
             }
         }
@@ -314,32 +364,45 @@ final class XauNotifications: ObservableObject {
             guard device == self.device else { return }
             registeredDevice = device
         }
-        if let challenge, status?.state == .verifying {
-            try await perform(XauPushCommand(op: "ntf_verify", device: device, nonce: challenge.nonce,
-                                            verification: challenge.verification), engine: engine, ticket: ticket)
-            if challenge == self.challenge { self.challenge = nil }
+        if let challenge = verification.current(), status?.state == .verifying {
+            // The engine authenticates this envelope against the opted-in
+            // profile and current device before any TVFY can leave via Tor.
+            do {
+                try await perform(XauPushCommand(op: "ntf_verify", device: device, nonce: challenge.nonce,
+                                                verification: challenge.verification), engine: engine, ticket: ticket)
+            } catch let failure as PairedFailure where failure == .refused || failure == .invalid {
+                verification.consume(challenge)
+                throw failure
+            }
+            verification.consume(challenge)
         }
-        if status?.state == .active { challenge = nil }
+        if status?.state == .active { verification = XauPendingVerification() }
     }
 
+    @discardableResult
     private func perform(_ command: XauPushCommand, engine: PairedEngine, ticket: UUID,
-                         contact: PairedEngine? = nil, permit: ProfilePermit? = nil) async throws {
+                         contact: PairedEngine? = nil, permit: ProfilePermit? = nil) async throws -> Bool {
         try check(ticket)
         // A failed exchange may already have advanced the durable state.
-        let (snapshot, failure) = try await lane.run { () -> (XauPushStatus, PairedFailure?) in
+        let (snapshot, failure, confirmed) = try await lane.run { () -> (XauPushStatus, PairedFailure?, Bool) in
             var failure: PairedFailure?
+            var confirmed = false
             try permit?.check()
-            do { try engine.push(command, with: contact) }
+            do { confirmed = try engine.push(command, with: contact) }
             catch { failure = (error as? PairedFailure) ?? .uncertain }
-            return (try engine.pushStatus(), failure)
+            return (try engine.pushStatus(), failure, confirmed)
         }
         try check(ticket)
         try permit?.check()
         status = snapshot
         if let failure { throw failure }
+        return confirmed
     }
 
     private func resetContacts() {
+        contactTimer?.cancel()
+        contactTimer = nil
+        contactRetries = XauPushRetries()
         contactPermit.revoke()
         contactPermit = ProfilePermit()
         delivery?.cancel()
@@ -371,7 +434,10 @@ final class XauNotifications: ObservableObject {
         let ticket = generation
         contacts = Task { @MainActor in
             defer { if permit === contactPermit { contacts = nil } }
-            guard let root = try? await directory.groups.notificationEngine(for: owner, create: false) else { return }
+            guard let root = try? await directory.groups.notificationEngine(for: owner, create: false) else {
+                if permit === contactPermit { contactIssue = true; retryContacts() }
+                return
+            }
             repeat {
                 receivedChanges = false
                 var failed = false
@@ -384,8 +450,12 @@ final class XauNotifications: ObservableObject {
                     if synchronized[identity] == enabled { continue }
                     do {
                         let command = XauPushCommand(op: "ntf_contact", enabled: enabled)
-                        try await perform(command, engine: root, ticket: ticket, contact: target.engine, permit: permit)
-                        synchronized[identity] = enabled
+                        if try await perform(command, engine: root, ticket: ticket, contact: target.engine, permit: permit) {
+                            synchronized[identity] = enabled
+                        } else {
+                            synchronized[identity] = nil
+                            failed = true
+                        }
                     } catch is CancellationError {
                         return
                     } catch {
@@ -394,7 +464,14 @@ final class XauNotifications: ObservableObject {
                         failed = true
                     }
                 }
-                if permit === contactPermit { contactIssue = failed }
+                guard permit === contactPermit else { return }
+                contactIssue = failed
+                if failed { retryContacts() }
+                else {
+                    contactTimer?.cancel()
+                    contactTimer = nil
+                    contactRetries = XauPushRetries()
+                }
             } while receivedChanges && !Task.isCancelled
         }
     }

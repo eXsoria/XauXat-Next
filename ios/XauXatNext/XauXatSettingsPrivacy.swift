@@ -247,8 +247,11 @@ struct XauSettingsNotifications: View {
         case .registering: return "O servidor está a registar o dispositivo."
         case .verifying: return "A aguardar a verificação da Apple. Mantém o XauXat aberto e desbloqueado."
         case .active where status.mode == push.mode:
+            if push.mode == .instant && status.subscriptions == 0 {
+                return "Dispositivo registado. Ainda não há conversas com notificações confirmadas."
+            }
             return push.mode == .instant
-                ? "Notificações instantâneas ativas. Conversas subscritas no servidor · \(status.subscriptions)"
+                ? "Notificações instantâneas · Conversas confirmadas no servidor · \(status.subscriptions)"
                 : "Registo periódico ativo. Abre o XauXat para sincronizar as mensagens."
         case .deleting: return "A remover o registo anterior."
         case .invalid: return "O registo expirou. Repete a verificação."

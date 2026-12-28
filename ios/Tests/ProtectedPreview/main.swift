@@ -10,7 +10,7 @@ let untrusted: [AnyHashable: Any] = [
 ]
 let preview = ProtectedPreview(untrusted)
 precondition(!preview.title.contains("private") && !preview.body.contains("private"))
-precondition(preview.userInfo.count == 1)
+precondition(preview.userInfo.count == 1 && preview.playsSound)
 precondition(preview.userInfo["notificationData"] as? [String: String] == fields)
 for bad in [
     ["nonce": nonce, "message": sealed, "verification": sealed],
@@ -19,6 +19,7 @@ for bad in [
     ["nonce": "x", "message": sealed],
     ["nonce": nonce, "verification": sealed]
 ] {
-    precondition(ProtectedPreview(["notificationData": bad]).userInfo.isEmpty)
+    let invalid = ProtectedPreview(["notificationData": bad])
+    precondition(invalid.userInfo.isEmpty && !invalid.playsSound)
 }
 print("protected-preview-ok")
