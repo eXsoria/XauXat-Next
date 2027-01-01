@@ -159,8 +159,13 @@ struct XauThreadDestination: View {
             if chat.isArchived || (contactStyle && chat.isConversationLocked) {
                 EmptyView()
             } else if contactStyle {
-                NavigationLink { XauXatConversationView(chat: chat) } label: { label }
-                    .buttonStyle(.plain)
+                rowButton
+                    .background {
+                        NavigationLink(isActive: $opened) {
+                            XauXatConversationView(chat: chat)
+                        } label: { EmptyView() }
+                        .hidden()
+                    }
             } else {
                 swipeableRow
                     .background {

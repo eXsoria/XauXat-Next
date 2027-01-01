@@ -89,6 +89,17 @@ struct XauXatChatRow: View {
     @Environment(\.colorScheme) private var scheme
     @Environment(\.scenePhase) private var phase
 
+    private var detail: String {
+        if locked { return "Conversa trancada" }
+        if contactStyle {
+            let bio = snapshot.details.bio.trimmingCharacters(in: .whitespacesAndNewlines)
+            return bio.isEmpty ? "Sem biografia" : bio
+        }
+        if snapshot.rows.last?.markedDeleted == true { return "Marcada como eliminada" }
+        return snapshot.rows.last.map { MessageFormatting.preview($0.displayText, truncated: $0.live) }
+            ?? "Ainda sem mensagens"
+    }
+
     var body: some View {
         let palette = XauXatPalette(scheme)
         if phase == .active, snapshot.phase.hasHistory {
@@ -101,7 +112,7 @@ struct XauXatChatRow: View {
                             .foregroundStyle(palette.ink)
                             .lineLimit(1)
                         if let localNumber { XauContactNumber(number: localNumber) }
-                        if muted && !locked {
+                        if muted && !locked && !contactStyle {
                             Image(systemName: "speaker.slash.fill")
                                 .font(.caption)
                                 .foregroundStyle(palette.muted)
@@ -125,24 +136,19 @@ struct XauXatChatRow: View {
                         }
                     }
                     HStack(spacing: 7) {
-                        Group {
-                            if locked {
-                                Image(systemName: "lock.fill")
-                                    .font(.system(size: 10, weight: .semibold))
-                                    .foregroundStyle(palette.faint)
-                                    .accessibilityHidden(true)
-                                Text("Conversa trancada")
-                            } else if !contactStyle, snapshot.rows.last?.markedDeleted == true {
-                                Text("Marcada como eliminada").italic()
-                            } else {
-                                Text(verbatim: contactStyle ? "Sem biografia" :
-                                    snapshot.rows.last.map { MessageFormatting.preview($0.displayText, truncated: $0.live) }
-                                        ?? "Ainda sem mensagens")
-                            }
+                        if locked {
+                            Image(systemName: "lock.fill")
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(palette.faint)
+                                .accessibilityHidden(true)
                         }
-                        .font(.system(size: 13.5))
-                        .foregroundStyle(palette.muted)
-                        .lineLimit(1)
+
+                        Text(verbatim: detail)
+                            .font(.system(size: 13.5, weight: .regular))
+                            .italic(!locked && !contactStyle && snapshot.rows.last?.markedDeleted == true)
+                            .foregroundStyle(palette.muted)
+                            .lineLimit(1)
+
                         Spacer(minLength: 8)
                         if contactStyle {
                             Image(systemName: "chevron.right").font(.system(size: 12, weight: .semibold))
