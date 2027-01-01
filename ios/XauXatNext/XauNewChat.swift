@@ -66,6 +66,7 @@ struct XauNewChat: View {
     @State private var copyFailed = false
     @State private var issue: String?
     @State private var confirmation: InvitationCancellation?
+    @State private var resumed: Bool
     private var palette: XauXatPalette { XauXatPalette(scheme) }
     private var available: Bool {
         !chat.isArchived && !chat.isConversationLocked && !directory.restoring &&
@@ -80,6 +81,7 @@ struct XauNewChat: View {
         self.directory = directory
         _section = State(initialValue: creating ? .create : scan ? .scan : .menu)
         _inbound = State(initialValue: invitation)
+        _resumed = State(initialValue: chat.snapshot != nil)
     }
 
     var body: some View {
@@ -99,6 +101,9 @@ struct XauNewChat: View {
                     ScrollView {
                         VStack(spacing: 24) {
                             if let thread = chat.snapshot {
+                                if resumed && (thread.phase == .inviting || thread.phase == .joining) {
+                                    pendingHeading(thread)
+                                }
                                 XauContactNumber(number: chat.localNumber)
                                 pending(thread)
                             } else if let issue {
@@ -327,6 +332,23 @@ struct XauNewChat: View {
 
     private var contactPrivacy: some View { XauContactPrivacy(chat: chat, palette: palette) }
 
+    // ContactConnectionInfo, eXsoria/XauXat 8d263036.
+    private func pendingHeading(_ thread: PairedSnapshot) -> some View {
+        VStack(alignment: .leading) {
+            Text(thread.phase == .inviting ? "Convidaste um contacto" :
+                    thread.contactRequest ? "Pediste uma ligação" : "Aceitaste uma ligação")
+                .font(.largeTitle)
+                .bold()
+                .padding(.bottom)
+            if thread.phase == .inviting {
+                Text(thread.inviteExpired ? "O convite expirou." : "A aguardar que o contacto aceite o teu convite.")
+            } else {
+                Text(verbatim: thread.joiningTitle)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
     @ViewBuilder private func pending(_ thread: PairedSnapshot) -> some View {
         if thread.phase == .inviting {
             XauXatSettingsCard(palette: palette) {
@@ -362,7 +384,7 @@ struct XauNewChat: View {
             }
             contactPrivacy
         case .joining:
-            Text(verbatim: thread.joiningTitle)
+            if !resumed { Text(verbatim: thread.joiningTitle) }
             if thread.contactRequest && thread.confirmationPending == false {
                 Text("Podes fechar este ecrã. Quando a pessoa aceitar, confirma a ligação na lista de conversas.")
                     .font(.footnote).foregroundStyle(palette.muted).multilineTextAlignment(.center)
@@ -423,9 +445,19 @@ struct XauNewChat: View {
             .accessibilityIdentifier("invite.reconnect")
             .accessibilityHint("Mantém o mesmo convite e volta a verificar se chegou uma resposta.")
         }
+        if resumed && (thread.phase == .inviting || thread.phase == .joining) {
+            Button { help = true } label: {
+                Label("Saber mais sobre os convites", systemImage: "info.circle")
+            }
+        }
         if let request = chat.cancellation(.cancel) {
-            Button(thread.contactRequest ? "Cancelar pedido" : "Cancelar convite", role: .destructive) { confirmation = request }
-                .accessibilityIdentifier("invite.cancel")
+            Button(role: .destructive) {
+                confirmation = request
+            } label: {
+                Label(thread.contactRequest ? "Cancelar pedido" : "Cancelar convite", systemImage: "trash")
+                    .foregroundColor(.red)
+            }
+            .accessibilityIdentifier("invite.cancel")
         }
     }
 
