@@ -90,7 +90,10 @@ struct XauGroupReportPresenter: ViewModifier {
     }
 }
 
+// GroupReportView + ContextItemView · eXsoria/XauXat 8d263036.
+// JRoberts, copyright © 2022 SimpleX Chat. AGPL-3.0-only.
 private struct XauGroupReportEditor: View {
+    @AppStorage("XauXatNext.showReportReceipt") private var showReceipt = true
     @ObservedObject var groups: XauGroups
     @ObservedObject var profile: XauProfile
     let request: XauGroupReportSheet
@@ -112,21 +115,22 @@ private struct XauGroupReportEditor: View {
         NavigationView {
             Form {
                 if active {
-                    Section("A tua denúncia") {
-                        VStack(alignment: .leading, spacing: 5) {
-                            Label(draft.target.row.quoteAuthor, systemImage: "flag")
-                                .font(.subheadline.bold()).foregroundStyle(.secondary)
-                            Text(verbatim: draft.target.row.text).lineLimit(5)
-                        }
+                    Section {
+                        contextItem
                         Text(verbatim: draft.reason.title)
+                    } header: {
+                        Text("A tua denúncia")
                     }
                     Section {
                         TextEditor(text: $comment)
-                            .frame(minHeight: 88)
+                            .frame(minHeight: 80)
                             .accessibilityLabel("Descrição")
                             .accessibilityIdentifier("group.report.comment")
                     } header: {
-                        Text(draft.reason == .other ? "Descrição obrigatória" : "Descrição")
+                        HStack {
+                            Text("Descrição")
+                            if draft.reason == .other { Text("Obrigatória") }
+                        }
                     } footer: {
                         VStack(alignment: .leading, spacing: 8) {
                             if comment.utf8.count > GroupResponse.ReportReason.limit {
@@ -153,6 +157,10 @@ private struct XauGroupReportEditor: View {
                 }
             }
             .alert("Denúncia guardada", isPresented: $saved) {
+                Button("Não voltar a mostrar") {
+                    showReceipt = false
+                    dismiss()
+                }
                 Button("OK") { dismiss() }
             } message: {
                 Text("Podes acompanhar o envio em «As minhas denúncias» nas opções do grupo.")
@@ -162,6 +170,34 @@ private struct XauGroupReportEditor: View {
         .privacySensitive()
         .interactiveDismissDisabled(sending)
         .onDisappear { request.permit.revoke(); comment = "" }
+    }
+
+    private var contextItem: some View {
+        HStack {
+            Image(systemName: "flag")
+                .resizable()
+                .aspectRatio(contentMode: .fit)
+                .frame(width: 16, height: 16)
+                .foregroundColor(.red)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(verbatim: draft.target.row.quoteAuthor)
+                    .font(.caption).foregroundColor(.secondary)
+                Text(verbatim: MessageFormatting.preview(draft.target.row.text, truncated: true))
+                    .lineLimit(2)
+            }
+            Spacer()
+            Button {
+                withAnimation { dismiss() }
+            } label: {
+                Image(systemName: "multiply")
+            }
+            .accessibilityLabel("Cancelar denúncia")
+            .buttonStyle(.borderless)
+        }
+        .padding(12)
+        .frame(minHeight: 54)
+        .frame(maxWidth: .infinity)
+        .background(Color(uiColor: .tertiarySystemBackground))
     }
 
     private func submit() {
@@ -175,7 +211,8 @@ private struct XauGroupReportEditor: View {
                 try await groups.sendReport(draft, comment: comment, permit: request.permit)
                 guard active else { return }
                 self.comment = ""
-                saved = true
+                if showReceipt { saved = true }
+                else { dismiss() }
             } catch {
                 guard active else { return }
                 switch error as? PairedFailure {
