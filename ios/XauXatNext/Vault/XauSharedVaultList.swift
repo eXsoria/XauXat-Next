@@ -231,36 +231,60 @@ private struct XauVaultInvitations: View {
 }
 
 @MainActor
+// XauXat 8d263036 · NewChat/AddGroupView.swift (AGPL-3.0).
 private struct XauCreateSharedVault: View {
     let owner: UUID
     @ObservedObject var profile: XauProfile
     @ObservedObject var vaults: XauSharedVaults
     let finish: (String?) -> Void
     @State private var title = ""
+    @State private var acknowledged = false
     @State private var issue: String?
     @State private var pending: PersonalVault.Scope?
     @FocusState private var focused: Bool
     private var name: String? { profile.name.flatMap(GroupResponse.cleanName) }
     private var enabled: Bool {
         profile.slotID == owner && vaults.current(owner) && !vaults.busy && pending == nil &&
-        name != nil && GroupResponse.cleanName(title) != nil
+        acknowledged && name != nil && GroupResponse.cleanName(title) != nil
     }
 
     var body: some View {
         NavigationView {
             XauXatSettingsList {
-                Image(systemName: "person.2.circle.fill").resizable().scaledToFit().frame(height: 124)
-                    .foregroundStyle(.secondary).frame(maxWidth: .infinity).listRowBackground(Color.clear)
+                Image(systemName: "person.2.circle.fill")
+                    .resizable().scaledToFit().frame(height: 128)
+                    .foregroundStyle(.secondary).frame(maxWidth: .infinity)
+                    .listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden)
+                    .listRowInsets(EdgeInsets(top: 8, leading: 0, bottom: 0, trailing: 0))
                 Section {
-                    TextField("Nome do cofre partilhado", text: $title).focused($focused)
-                        .accessibilityIdentifier("vault.shared.name")
+                    ZStack(alignment: .leading) {
+                        if !title.isEmpty && GroupResponse.cleanName(title) == nil {
+                            Image(systemName: "exclamationmark.circle").foregroundColor(.red)
+                                .accessibilityLabel("Nome inválido")
+                        } else {
+                            Image(systemName: "pencil").foregroundColor(.secondary)
+                        }
+                        TextField("Nome do cofre", text: $title)
+                            .padding(.leading, 36)
+                            .focused($focused)
+                            .submitLabel(.continue)
+                            .onSubmit { if enabled { create() } }
+                            .accessibilityIdentifier("vault.shared.name")
+                    }
+                    Text(verbatim: SharedVault.notice).font(.callout)
+                    Toggle("Compreendo", isOn: $acknowledged)
+                        .accessibilityIdentifier("vault.shared.acknowledge")
                 } footer: {
-                    VStack(alignment: .leading, spacing: 8) {
+                    VStack(alignment: .leading, spacing: 4) {
                         if let name { Text("Os membros vão ver o teu nome «\(name)».") }
                         else { Text("Define um nome de perfil válido com até 50 caracteres.") }
-                        Text(verbatim: SharedVault.notice)
+                        Text("Totalmente descentralizado e visível apenas para os membros.")
                         if let issue { Text(verbatim: issue).foregroundStyle(.red) }
                     }
+                    .foregroundColor(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .onTapGesture { focused = false }
                 }
             }
             .navigationTitle("Criar cofre partilhado")
@@ -270,16 +294,20 @@ private struct XauCreateSharedVault: View {
                     Button("Cancelar") { finish(nil) }.disabled(pending != nil)
                 }
             }
-            .safeAreaInset(edge: .bottom) {
+            .safeAreaInset(edge: .bottom, spacing: 0) {
                 XauXatPrimaryButton(label: "Criar cofre partilhado", enabled: enabled, action: create)
-                    .padding(.horizontal, 22).padding(.bottom, 12)
+                    .padding(.horizontal, 22).padding(.vertical, 12)
+                    .background(.regularMaterial)
                     .accessibilityIdentifier("vault.shared.create")
             }
         }
         .navigationViewStyle(.stack)
         .interactiveDismissDisabled(pending != nil)
         .privacySensitive()
-        .onAppear { focused = true }
+        .task {
+            do { try await Task.sleep(nanoseconds: 1_000_000_000) } catch { return }
+            if !Task.isCancelled && title.isEmpty { focused = true }
+        }
         .onDisappear { pending?.view.revoke(); pending = nil; title = "" }
     }
 
