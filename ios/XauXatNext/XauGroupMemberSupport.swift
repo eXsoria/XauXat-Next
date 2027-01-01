@@ -38,10 +38,17 @@ struct XauGroupMemberSupport: View {
         return chat?.audience(scope, topic: topic, members: groups.members)
     }
     private var editable: Bool { active && !writing && !uncertain && !groups.busy }
+    // MemberSupportView, eXsoria/XauXat 8d263036.
+    @Environment(\.colorScheme) private var scheme
+    @FocusState private var searchFocussed: Bool
     private var shown: [Topic] {
-        (topics ?? []).filter {
+        let term = query.trimmingCharacters(in: .whitespaces)
+        return (topics ?? []).filter {
             $0.matches(scope, members: groups.members) &&
-            (query.isEmpty || $0.title.localizedCaseInsensitiveContains(query))
+            (term.isEmpty || $0.title.localizedCaseInsensitiveContains(term))
+        }.sorted { a, b in
+            if (a.unreadCount > 0) != (b.unreadCount > 0) { return a.unreadCount > 0 }
+            return (a.date ?? .distantPast) > (b.date ?? .distantPast)
         }
     }
 
@@ -112,12 +119,12 @@ struct XauGroupMemberSupport: View {
     }
 
     private var inbox: some View {
-        List {
+        XauXatSettingsList {
             if topics == nil && issue == nil { ProgressView() }
             if let topics {
                 if !topics.isEmpty {
-                    TextField("Pesquisar membros", text: $query)
-                        .disableAutocorrection(true)
+                    xauMemberSearchField(text: $query, focussed: $searchFocussed, XauXatPalette(scheme).ink, .secondary)
+                        .padding(.leading, 8)
                 }
                 if shown.isEmpty {
                     Text(query.isEmpty ? "Sem conversas com membros" : "Sem resultados")
@@ -125,22 +132,42 @@ struct XauGroupMemberSupport: View {
                 }
                 ForEach(shown) { item in
                     Button { go(to: item.member) } label: {
-                        HStack(spacing: 10) {
-                            XauXatAvatar(placement: .title, image: nil)
-                            Text(verbatim: item.title).lineLimit(1)
+                        let member = groups.members.first { $0.id == item.member }
+                        HStack {
+                            Image(systemName: "person.crop.circle.fill")
+                                .resizable().scaledToFit().frame(width: 38, height: 38)
+                                .foregroundColor(.secondary).padding(.trailing, 2)
+                            VStack(alignment: .leading) {
+                                Text(verbatim: item.title).foregroundColor(XauXatPalette(scheme).ink)
+                                    .lineLimit(1)
+                                Text(verbatim: member?.status ?? member?.roleName ?? "")
+                                    .lineLimit(1)
+                                    .font(.caption)
+                                    .foregroundColor(.secondary)
+                            }
                             Spacer()
-                            if let date = item.date { Text(date, style: .time).font(.caption).foregroundStyle(.secondary) }
-                            if item.unreadCount > 0 { Text("\(item.unreadCount)").font(.caption.bold()) }
+                            if item.unreadCount > 0 {
+                                Text("\(item.unreadCount)").font(.caption).foregroundColor(.white)
+                                    .padding(.horizontal, 4)
+                                    .frame(minWidth: 21, minHeight: 21)
+                                    .background(Color.accentColor, in: Capsule())
+                            }
                         }
                     }
-                    .swipeActions(edge: .leading) {
+                    .swipeActions(edge: .leading, allowsFullSwipe: true) {
                         if item.unreadCount > 0 {
-                            Button("Lida") { change(item, delete: false) }.tint(.accentColor)
+                            Button { change(item, delete: false) } label: {
+                                Label("Lida", systemImage: "checkmark")
+                            }
+                            .tint(.accentColor)
                         }
                     }
-                    .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                    .swipeActions(edge: .trailing, allowsFullSwipe: true) {
                         if !item.isMe {
-                            Button("Apagar", role: .destructive) { prompt = .delete(item) }
+                            Button { prompt = .delete(item) } label: {
+                                Label("Apagar", systemImage: "trash")
+                            }
+                            .tint(.red)
                         }
                     }
                     .disabled(!editable)
