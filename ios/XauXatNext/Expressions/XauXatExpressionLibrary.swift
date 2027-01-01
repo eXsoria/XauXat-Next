@@ -221,7 +221,8 @@ final class XauXatExpressionLibrary: ObservableObject {
         try url.setResourceValues(values)
     }
 
-    nonisolated static func normalizeSticker(_ data: Data) throws -> Data {
+    // XauXat 8d263036 · the crop preview needs more detail than the saved sticker.
+    nonisolated static func stickerPhotoPixels(_ data: Data, maxPixelSize: Int) throws -> CGImage {
         guard let source = CGImageSourceCreateWithData(data as CFData, nil),
               let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
               let width = properties[kCGImagePropertyPixelWidth] as? Int,
@@ -231,8 +232,13 @@ final class XauXatExpressionLibrary: ObservableObject {
               let pixels = CGImageSourceCreateThumbnailAtIndex(source, 0, [
                 kCGImageSourceCreateThumbnailFromImageAlways: true,
                 kCGImageSourceCreateThumbnailWithTransform: true,
-                kCGImageSourceThumbnailMaxPixelSize: 512
+                kCGImageSourceThumbnailMaxPixelSize: maxPixelSize
               ] as CFDictionary) else { throw XauXatExpressionError.invalidFile }
+        return pixels
+    }
+
+    nonisolated static func normalizeSticker(_ data: Data) throws -> Data {
+        let pixels = try stickerPhotoPixels(data, maxPixelSize: 512)
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1
         format.opaque = false
