@@ -176,6 +176,7 @@ final class XauXatNextUITests: XCTestCase {
         // The lists offer no personal address. This is where the shortcut was.
         XCTAssertFalse(app.buttons["address.open"].exists)
         capture("Contactos")
+        checkListSearch("xauxat.search", "Contactos")
         tab("notes", "Cofre", destination: app.buttons["xauxat.vault.primary"])
         capture("Cofre")
         tap("xauxat.vault.primary", requireHittable: true)

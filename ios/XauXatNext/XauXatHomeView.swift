@@ -320,6 +320,7 @@ private struct XauThreadList: View {
         let eligible = visible.filter { !$0.isConversationLocked && $0.snapshot?.phase.hasHistory == true }.map(\.subscriptionID)
         VStack(spacing: 0) {
             if page == .contacts {
+                // XauXatContactsView places selection above the title.
                 selectionBar(eligible)
                 Text(page.title)
                     .accessibilityAddTraits(.isHeader)
@@ -539,6 +540,7 @@ private struct XauThreadList: View {
                 .font(.system(size: 15, weight: .regular))
                 .foregroundStyle(palette.ink)
                 .tint(palette.ink)
+                .textInputAutocapitalization(page == .contacts ? .never : .sentences)
                 .autocorrectionDisabled()
                 .privacySensitive()
                 .submitLabel(.search)
@@ -572,7 +574,7 @@ private struct XauThreadList: View {
         guard page != .groups else { return [] }
         let query = term
         let matches = directory.sessions.filter { chat in
-            if page == .contacts && chat.isConversationLocked { return false }
+            if page == .contacts && (chat.isConversationLocked || chat.snapshot?.phase != .active) { return false }
             guard let item = chat.snapshot else {
                 return query.isEmpty && [.missing, .unavailable, .uncertain].contains(chat.stage)
             }
@@ -582,8 +584,10 @@ private struct XauThreadList: View {
             return item.matchesContactName(query, contacts: page == .contacts)
         }
         guard page == .contacts else { return matches }
+        // The original contacts view follows the chat feed. Next keeps
+        // sessions in local slot order, so use visible activity as the key.
         return matches.sorted {
-            ($0.snapshot?.contactName ?? "").localizedStandardCompare($1.snapshot?.contactName ?? "") == .orderedAscending
+            ($0.snapshot?.rows.last?.createdAt ?? .distantPast) > ($1.snapshot?.rows.last?.createdAt ?? .distantPast)
         }
     }
 
@@ -591,7 +595,7 @@ private struct XauThreadList: View {
         if let thread = chat.snapshot {
             if thread.phase.hasHistory {
                 let id = chat.subscriptionID
-                let label = XauXatChatRow(localNumber: (duplicate || page == .contacts) ? chat.localNumber : nil,
+                let label = XauXatChatRow(localNumber: duplicate ? chat.localNumber : nil,
                                           snapshot: thread,
                                           unread: page == .chats ? chat.unreadCount : 0,
                                           contactStyle: page == .contacts, locked: chat.isConversationLocked,
