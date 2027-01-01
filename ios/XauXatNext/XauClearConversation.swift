@@ -1,3 +1,4 @@
+// UI from eXsoria/XauXat 8d263036, Chat/ChatInfoView.swift (SimpleX Chat). AGPL-3.0, see ios/NOTICE.md.
 // UI from eXsoria/XauXat 8d263036, LocalAuth/PasscodeView.swift (Evgeny, SimpleX Chat 2023) and XauXatHomeView.swift. AGPL-3.0, see ios/NOTICE.md.
 // Confirmation and owner PIN follow XauXatHomeView in 0.0.1 (370).
 import SwiftUI
@@ -85,7 +86,7 @@ struct ClearConversationButton<Label: View>: View {
         .alert(selection == nil ? "Limpar conversa" : "Limpar conversa?", isPresented: $confirm) {
             if let selection {
                 Button("Limpar", role: .destructive) {
-                    if scene == .active { challenge = selection }
+                    if scene == .active, chat.messages(in: bookmark) != nil { challenge = selection }
                     self.selection = nil
                 }
                 Button("Cancelar", role: .cancel) { self.selection = nil }
@@ -93,8 +94,9 @@ struct ClearConversationButton<Label: View>: View {
                 Button("OK", role: .cancel) {}
             }
         } message: {
-            if selection != nil {
-                Text("Todas as mensagens, incluindo as que ainda não foram enviadas, e os avisos de mudança de nome serão apagados apenas neste dispositivo. Esta ação é irreversível.")
+            if selection != nil, scene == .active, let current = chat.messages(in: bookmark) {
+                Text(verbatim: current.contactName + "\n\n") +
+                    Text("Todas as mensagens, incluindo as que ainda não foram enviadas, e os avisos de mudança de nome serão apagados apenas neste dispositivo. Esta ação é irreversível.")
             } else {
                 Text(verbatim: explanation)
             }
