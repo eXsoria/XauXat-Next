@@ -628,11 +628,7 @@ private struct XauThreadList: View {
                 }
             } else {
                 Button { resume(chat) } label: {
-                    HStack(spacing: 0) {
-                        XauContactNumber(number: chat.localNumber)
-                        XauXatSettingsRow(palette: palette, symbol: "qrcode", title: pendingTitle(thread),
-                                      value: thread.name.isEmpty ? nil : thread.name, showSeparator: false)
-                    }
+                    pendingContact(thread, number: chat.localNumber)
                 }
                 .buttonStyle(.plain)
             }
@@ -642,6 +638,59 @@ private struct XauThreadList: View {
                 XauConnectionStatus(chat: chat)
             }.padding()
         }
+    }
+
+    // ContactConnectionView and ContactRequestView, eXsoria/XauXat 8d263036.
+    private func pendingContact(_ thread: PairedSnapshot, number: Int) -> some View {
+        let request = thread.phase == .consent
+        return HStack(spacing: 8) {
+            Group {
+                if request {
+                    XauXatAvatar(placement: .row, image: thread.photo?.thumbnail)
+                } else {
+                    Image(systemName: thread.phase == .inviting ? "link.badge.plus" : "link")
+                        .resizable()
+                        .scaledToFill()
+                        .frame(width: 48, height: 48)
+                        .foregroundColor(palette.raised)
+                }
+            }
+            .frame(width: 63, height: 63)
+            .padding(.leading, 4)
+            VStack(alignment: .leading, spacing: 0) {
+                HStack(alignment: .top) {
+                    Group {
+                        if thread.name.isEmpty { Text(pendingTitle(thread)) }
+                        else { Text(verbatim: thread.name) }
+                    }
+                    .font(.title3)
+                    .bold()
+                    .allowsTightening(false)
+                    .lineLimit(1)
+                    .foregroundColor(request ? palette.ink : palette.muted)
+                    .padding(.horizontal, 8)
+                    .padding(.top, 1)
+                    .padding(.bottom, 0.5)
+                    Spacer()
+                    XauContactNumber(number: number)
+                        .padding(.trailing, 8)
+                        .padding(.vertical, 4)
+                }
+                .padding(.bottom, 2)
+                if !thread.name.isEmpty {
+                    Text(pendingTitle(thread))
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 8)
+                } else if thread.phase == .inviting {
+                    Text(thread.inviteExpired ? "Convite expirado" : "A aguardar uma ligação")
+                        .padding(.horizontal, 8)
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(.top, 6)
+        }
+        .frame(minHeight: 76)
+        .contentShape(Rectangle())
     }
 
     private func pendingTitle(_ thread: PairedSnapshot) -> LocalizedStringKey {
