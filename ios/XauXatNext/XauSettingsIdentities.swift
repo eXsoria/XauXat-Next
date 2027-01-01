@@ -270,7 +270,78 @@ private struct IdentityForm: View {
         pin.count == 6 && choice != nil
     }
 
-    var body: some View {
+    // Onboarding/CreateProfile.swift · 8d263036 · XauXat 0.0.1 · AGPLv3.
+    // Evgeny, copyright © 2022 SimpleX Chat.
+    @FocusState private var focusDisplayName: Bool
+
+    private var createProfile: some View {
+        NavigationView {
+            XauXatSettingsPage {
+                HStack {
+                    XauAvatarPicker(photo: $photo, size: 128) { selectingPhoto = $0 }
+                        .padding(.horizontal, 10)
+                    Spacer(minLength: 0)
+                }
+
+                XauXatSettingsSection {
+                    ZStack(alignment: .leading) {
+                        if !name.isEmpty && !ProfileName.valid(ProfileName.editing(name)) {
+                            Image(systemName: "exclamationmark.circle").foregroundColor(.red)
+                                .accessibilityLabel("Nome inválido")
+                        } else {
+                            Image(systemName: "pencil").foregroundColor(palette.muted)
+                        }
+                        TextField("Introduz o teu nome…", text: $name)
+                            .padding(.leading, 36)
+                            .focused($focusDisplayName)
+                            .disableAutocorrection(true)
+                            .accessibilityIdentifier("account.identities.name")
+                    }
+                    .xauXatSettingsField()
+                    XauXatSettingsDivider()
+                    pinField
+                } footer: {
+                    Text("A nova identidade começa com as suas próprias conversas, grupos e cofres.")
+                    if photo != nil {
+                        Text("A fotografia será usada apenas neste perfil e partilhada com os seus novos contactos.")
+                    }
+                }
+
+                if work == nil {
+                    XauXatPrimaryButton(label: "Criar perfil", enabled: ready, action: submit)
+                } else { ProgressView() }
+            }
+            .navigationTitle("Criar perfil")
+            .toolbar {
+                ToolbarItem(placement: .navigationBarLeading) {
+                    XauXatSettingsBackButton { dismiss() }
+                }
+            }
+            .disabled(work != nil)
+        }
+        .navigationViewStyle(.stack)
+        .task {
+            try? await Task.sleep(nanoseconds: 1_000_000_000)
+            guard !Task.isCancelled, active, !selectingPhoto, name.isEmpty, pin.isEmpty else { return }
+            focusDisplayName = true
+        }
+    }
+
+    @ViewBuilder private var pinField: some View {
+        SecureField("PIN da aplicação", text: Binding(get: { pin }, set: { value in
+            pin = String(value.filter { $0.isASCII && $0.isNumber }.prefix(6))
+            error = nil
+        }))
+        .keyboardType(.numberPad)
+        .disabled(profile.pinStatus.blocked)
+        .frame(minHeight: 44)
+        .accessibilityIdentifier("account.identities.pin")
+        if let warning = error ?? profile.pinStatus.message {
+            Text(verbatim: warning).foregroundStyle(palette.danger)
+        }
+    }
+
+    private var existingProfile: some View {
         ScrollView {
             VStack(spacing: 18) {
                 HStack {
@@ -281,17 +352,7 @@ private struct IdentityForm: View {
                 }
                 Text(purpose.title).font(.title2.bold())
                 fields
-                SecureField("PIN da aplicação", text: Binding(get: { pin }, set: { value in
-                    pin = String(value.filter { $0.isASCII && $0.isNumber }.prefix(6))
-                    error = nil
-                }))
-                .keyboardType(.numberPad)
-                .disabled(profile.pinStatus.blocked)
-                .frame(minHeight: 44)
-                .accessibilityIdentifier("account.identities.pin")
-                if let warning = error ?? profile.pinStatus.message {
-                    Text(verbatim: warning).foregroundStyle(palette.danger)
-                }
+                pinField
                 if work == nil {
                     XauXatPrimaryButton(label: purpose.title, enabled: ready, action: submit)
                 } else { ProgressView() }
@@ -303,6 +364,15 @@ private struct IdentityForm: View {
             .padding(.vertical, 16)
         }
         .background(palette.background.ignoresSafeArea())
+    }
+
+    var body: some View {
+        Group {
+            switch purpose {
+            case .create: createProfile
+            default: existingProfile
+            }
+        }
         .interactiveDismissDisabled(work != nil)
         .privacySensitive()
         .task(id: profile.busy ? nil : profile.pinStatus.blocked) {
@@ -321,18 +391,7 @@ private struct IdentityForm: View {
 
     @ViewBuilder private var fields: some View {
         switch purpose {
-        case .create:
-            XauAvatarPicker(photo: $photo, size: 128) { selectingPhoto = $0 }
-            TextField("Nome do perfil", text: $name)
-                .disableAutocorrection(true)
-                .frame(minHeight: 44)
-                .accessibilityIdentifier("account.identities.name")
-            Text("A nova identidade começa com as suas próprias conversas, grupos e cofres.")
-                .foregroundStyle(palette.muted)
-            if photo != nil {
-                Text("A fotografia será usada apenas neste perfil e partilhada com os seus novos contactos.")
-                    .font(.footnote).foregroundStyle(palette.muted)
-            }
+        case .create: EmptyView()
         case let .activate(row), let .unprotect(row), let .protect(row):
             XauAccountImage(photo: row.photo, size: 72)
             Text(verbatim: row.name).font(.headline)
