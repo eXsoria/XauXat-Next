@@ -191,13 +191,20 @@ struct XauNewChat: View {
                 ToolbarItem(placement: .navigationBarLeading) {
                     if section != .menu || chat.snapshot?.phase == .inviting {
                         Button { help = true } label: { Image(systemName: "info.circle") }
+                            .tint(Color(red: 222 / 255, green: 206 / 255, blue: 175 / 255))
                             .accessibilityLabel("Sobre os convites")
                             .accessibilityIdentifier("invite.info")
                     }
                 }
                 ToolbarItem(placement: .navigationBarTrailing) {
-                    Button { dismiss() } label: { Image(systemName: "xmark") }
-                        .accessibilityLabel("Fechar")
+                    Button { dismiss() } label: {
+                        Image(systemName: "xmark")
+                            .foregroundStyle(section == .menu ? palette.ink : scheme == .dark
+                                             ? Color(red: 222 / 255, green: 206 / 255, blue: 175 / 255)
+                                             : Color(red: 23 / 255, green: 19 / 255, blue: 14 / 255))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Fechar")
                 }
             }
         }
@@ -283,6 +290,13 @@ struct XauNewChat: View {
         }
     }
 
+    // NewChatView.swift · eXsoria/XauXat 8d263036, AGPL-3.0-only.
+    private var xauXatPageBackground: Color {
+        scheme == .dark
+            ? Color(red: 29 / 255, green: 29 / 255, blue: 30 / 255)
+            : Color(red: 244 / 255, green: 240 / 255, blue: 232 / 255)
+    }
+
     private var invitation: some View {
         VStack(alignment: .leading) {
             Picker("Nova conversa", selection: Binding(
@@ -295,34 +309,54 @@ struct XauNewChat: View {
             .pickerStyle(.segmented)
             .disabled(chat.busy)
             .padding()
-            if section != .create {
-                XauInviteReader(startsCamera: section == .scan, suspended: help) { raw in
-                    candidate = checked(raw)
-                }
-            } else {
-                ScrollView {
-                    contactPrivacy.padding(.horizontal, 22)
-                    XauInviteOptions(available: available) { expiresAt, draft, permissions in
-                        Task { @MainActor in
-                            guard scene == .active, section == .create, available, chat.snapshot == nil else { return }
-                            if let draft, draft.owner != profile.slotID { return }
-                            creatingCode = draft.map { (session: chat.bookmark, draft: $0) }
-                            await chat.invite(expiresAt: expiresAt, requiringCode: draft != nil, permissions: permissions)
-                            if chat.snapshot?.protectedLink == nil { creatingCode = nil }
+            VStack {
+                if section == .create {
+                    ScrollView {
+                        contactPrivacy.padding(.horizontal, 22)
+                        XauInviteOptions(available: available) { expiresAt, draft, permissions in
+                            Task { @MainActor in
+                                guard scene == .active, section == .create, available, chat.snapshot == nil else { return }
+                                if let draft, draft.owner != profile.slotID { return }
+                                creatingCode = draft.map { (session: chat.bookmark, draft: $0) }
+                                await chat.invite(expiresAt: expiresAt, requiringCode: draft != nil, permissions: permissions)
+                                if chat.snapshot?.protectedLink == nil { creatingCode = nil }
+                            }
                         }
+                        XauConnectionStatus(chat: chat).padding()
                     }
-                    XauConnectionStatus(chat: chat).padding()
+                    .transition(.move(edge: .leading))
+                }
+                if section != .create {
+                    XauInviteReader(startsCamera: section == .scan, suspended: help || section == .create) { raw in
+                        guard section != .create, scene == .active else { return }
+                        candidate = checked(raw)
+                    }
+                    .transition(.move(edge: .trailing))
                 }
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(xauXatPageBackground)
+            .animation(.easeInOut(duration: 0.3333), value: section)
+            .gesture(DragGesture(minimumDistance: 20.0, coordinateSpace: .local)
+                .onChanged { value in
+                    guard !help, !chat.busy, scene == .active else { return }
+                    switch(value.translation.width, value.translation.height) {
+                    case (...0, -30...30): // left swipe
+                        if section == .create {
+                            section = .scan
+                        }
+                    case (0..., -30...30): // right swipe
+                        if section != .create {
+                            section = .create
+                        }
+                    default: ()
+                    }
+                },
+                including: .all
+            )
         }
-        .simultaneousGesture(
-            DragGesture(minimumDistance: 20).onEnded { value in
-                guard !help, !chat.busy, abs(value.translation.height) <= 30 else { return }
-                if value.translation.width < -20 && section == .create { section = .scan }
-                if value.translation.width > 20 && section != .create { section = .create }
-            }
-        )
-        .background((scheme == .dark ? Color(white: 29 / 255) : palette.background).ignoresSafeArea())
+        .background(xauXatPageBackground.ignoresSafeArea())
+        .tint(Color(red: 222 / 255, green: 206 / 255, blue: 175 / 255))
     }
 
     private var contactPrivacy: some View { XauContactPrivacy(chat: chat, palette: palette) }
