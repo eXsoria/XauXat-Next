@@ -892,7 +892,7 @@ private struct ConversationHistory: View {
         ZStack {
             ConversationTimeline(rows: rows, nameChanges: nameChanges, query: "", composing: composing,
                                  covered: filtering, dismissKeyboard: dismissKeyboard,
-                                 tail: reading ? chat.unreadTail : nil, bookmark: bookmark,
+                                 allowQuoteMedia: reading && !filtering, tail: reading ? chat.unreadTail : nil, bookmark: bookmark,
                                  unread: chat.unreadCount, markRead: { tail in
                                      guard reading, !filtering else { return }
                                      chat.markVisible(tail, in: bookmark)
@@ -1035,6 +1035,7 @@ private struct ConversationTimeline: View {
     let query: String
     let composing: Bool
     let covered: Bool
+    let allowQuoteMedia: Bool
     let dismissKeyboard: () -> Void
     let bookmark: ConversationBookmark?
     let unread: Int
@@ -1051,7 +1052,8 @@ private struct ConversationTimeline: View {
 
     init(rows: [XauHistory.Message], nameChanges: [ContactNameChange] = [],
          query: String, composing: Bool, covered: Bool,
-         dismissKeyboard: @escaping () -> Void, tail: ConversationReadMarker.Tail? = nil,
+         dismissKeyboard: @escaping () -> Void, allowQuoteMedia: Bool = false,
+         tail: ConversationReadMarker.Tail? = nil,
          bookmark: ConversationBookmark? = nil, unread: Int = 0,
          markRead: ((ConversationReadMarker.Tail) -> Void)? = nil,
          openResult: ((XauHistory.Message.RowID) -> Void)? = nil,
@@ -1063,6 +1065,7 @@ private struct ConversationTimeline: View {
         self.query = query
         self.composing = composing
         self.covered = covered
+        self.allowQuoteMedia = allowQuoteMedia
         self.dismissKeyboard = dismissKeyboard
         self.bookmark = bookmark
         self.unread = unread
@@ -1250,7 +1253,9 @@ private struct ConversationTimeline: View {
         // As in the original, a quote takes the place of the forwarded line.
         return Group {
             if let quote = message.quote {
-                XauBubbleHeader(outgoing: id.outgoing) {
+                let media = XauQuoteMedia.resolve(id, in: entries.rows,
+                                                  reading: allowQuoteMedia && openResult == nil && !covered)
+                XauQuotedBubble(outgoing: id.outgoing, media: media) {
                     XauQuotedText(quote: quote) { target in
                         guard openQuote(id, target) else { return }
                         Task { @MainActor [weak scrollView] in

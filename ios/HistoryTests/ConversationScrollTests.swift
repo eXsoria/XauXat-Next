@@ -38,6 +38,66 @@ final class ConversationScrollTests: XCTestCase {
         XCTAssertFalse(XauDirectContentFilter.links.matches(row))
     }
 
+    func testQuoteMediaRequiresCurrentAuthorisedOriginalAndChangesIdentityWithBytes() throws {
+        typealias Row = XauHistory.Message
+        let image = ConversationAttachment(name: "foto.jpg", kind: "image", size: 12, ready: true,
+                                           cancelled: false, preview: "data:image/jpeg;base64,AQID")
+        var original = Row(id: Data(repeating: 1, count: 16), text: "", state: .received)
+        original.attachment = image
+        var reply = Row(id: Data(repeating: 2, count: 16), text: "Resposta", state: .delivered)
+        reply.quote = ConversationQuote(.init(id: original.id.base64EncodedString(), outgoing: false, version: 0),
+                                        earlier: [original.rowID: original])
+        func result(_ row: Row, reading: Bool = true) -> XauQuoteMedia? {
+            XauQuoteMedia.resolve(reply.rowID, in: [row, reply], reading: reading)
+        }
+        let first = try XCTUnwrap(result(original))
+        XCTAssertEqual(first, .thumbnail(original.rowID, Data([1, 2, 3])))
+        XCTAssertNil(result(original, reading: false))
+        XCTAssertNil(XauQuoteMedia.resolve(reply.rowID, in: [reply], reading: true))
+        XCTAssertNil(XauQuoteMedia.resolve(reply.rowID, in: [reply, original], reading: true))
+        var changed = original
+        changed.attachment = ConversationAttachment(name: "video.mp4", kind: "video", size: 10, ready: true,
+                                                   cancelled: false, preview: "data:image/png;base64,BAUG", duration: 1)
+        XCTAssertEqual(result(changed), .thumbnail(original.rowID, Data([4, 5, 6])))
+        XCTAssertNotEqual(first, result(changed))
+        changed.attachment = ConversationAttachment(name: "a.pdf", kind: "file", size: 12, ready: true,
+                                                   cancelled: false, preview: nil)
+        XCTAssertEqual(result(changed), .document)
+        changed.attachment = ConversationAttachment(name: "a.m4a", kind: "voice", size: 12, ready: true,
+                                                   cancelled: false, preview: nil, duration: 4)
+        XCTAssertEqual(result(changed), .voice)
+
+        for uri in [nil, "https://example.org/a.png", "data:image/jpeg;base64," + String(repeating: "A", count: 14_000)] {
+            changed.attachment = ConversationAttachment(name: "a.jpg", kind: "image", size: 12, ready: true,
+                                                       cancelled: false, preview: uri)
+            XCTAssertNil(result(changed))
+        }
+        changed.attachment = ConversationAttachment(name: "a.jpg", kind: "image", size: 12, ready: false,
+                                                   cancelled: false, preview: image.preview)
+        XCTAssertNil(result(changed))
+        changed.attachment = ConversationAttachment(name: "a.jpg", kind: "image", size: 12, ready: true,
+                                                   cancelled: true, preview: image.preview)
+        XCTAssertNil(result(changed))
+        changed = original
+        changed.attachment?.mode = "view_once"
+        XCTAssertNil(result(changed))
+        changed = original
+        changed.attachment?.code_lock = "image"
+        XCTAssertNil(result(changed))
+        changed = original
+        changed.markedDeleted = true
+        XCTAssertNil(result(changed))
+        changed = original
+        changed.timed = try JSONDecoder().decode(ConversationTimed.self, from: Data(
+            #"{"ttl":121,"expires_at":null}"#.utf8))
+        XCTAssertNil(result(changed))
+        var opposite = Row(id: original.id, text: "", state: .delivered)
+        opposite.attachment = image
+        XCTAssertNil(result(opposite))
+        reply.markedDeleted = true
+        XCTAssertNil(result(original))
+    }
+
     @MainActor func testQuotedFormattingNeverCarriesSecretsOrInteractiveLinks() {
         let quoted = XauMessageLinks.quotedText("*texto* #oculto# https://example.org #incompleto")
         XCTAssertEqual(String(quoted.characters), "texto •••••• https://example.org ••••••")
