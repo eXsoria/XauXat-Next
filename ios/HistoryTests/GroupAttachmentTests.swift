@@ -3,6 +3,34 @@ import XCTest
 @testable import XauXatNext
 
 final class GroupAttachmentTests: XCTestCase {
+    @MainActor func testGalleryRequiresLivePermissionAndExcludesHiddenOrRestrictedRows() async throws {
+        func photo(_ id: String, deleted: Bool = false, extra: String = "") throws -> GroupResponse.Row {
+            let raw = """
+            {"id":"\(id)","author":"a","text":"","outgoing":false,"deleted":\(deleted),"edited":false,
+             "attachment":{"name":"photo.jpg","kind":"image","ready":true,"size":10,"cancelled":false\(extra)}}
+            """
+            return try JSONDecoder().decode(GroupResponse.Row.self, from: Data(raw.utf8))
+        }
+        let first = try photo("first"), last = try photo("last")
+        let rows = [first, try photo("removed", deleted: true), try photo("single", extra: #","mode":"view_once""#), last]
+        var active = true
+        var fetched = 0
+        let gallery = XauRoomGallery(rows: { rows }, permits: { _ in active }) { _ in
+            fetched += 1
+            active = false
+            return Data([1])
+        }
+        XCTAssertEqual(gallery.adjacent(to: first, previous: false)?.id, last.id)
+        XCTAssertEqual(gallery.adjacent(to: last, previous: true)?.id, first.id)
+        XCTAssertEqual(fetched, 0)
+        do {
+            _ = try await gallery.read(last)
+            XCTFail("A revoked grant must not expose downloaded data.")
+        } catch { XCTAssertEqual(error as? PairedFailure, .closed) }
+        XCTAssertEqual(fetched, 1)
+        XCTAssertNil(gallery.adjacent(to: first, previous: false))
+    }
+
     func testRoomFileCommandsAndRestrictedSnapshot() throws {
         XCTAssertTrue(GroupResponse.Room.Phase.ready.canReadFiles)
         XCTAssertTrue(GroupResponse.Room.Phase.offering.canReadFiles)

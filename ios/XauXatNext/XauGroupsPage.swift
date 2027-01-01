@@ -1171,9 +1171,23 @@ private struct XauGroupConversation: View {
         }
     }
 
+    private func gallery(_ item: XauRoomFileSelection) -> XauRoomGallery? {
+        guard case .open = item.action else { return nil }
+        @MainActor func target(_ row: GroupResponse.Row) -> Target? {
+            guard fileSheet?.id == item.id, accepts(item) else { return nil }
+            let candidate = Target(account: item.owner, room: id, session: item.session, row: row)
+            guard current(candidate)?.file?.available == true else { return nil }
+            return candidate
+        }
+        return XauRoomGallery(rows: { groups.history }, permits: { target($0) != nil }) { row in
+            guard let request = target(row) else { throw PairedFailure.closed }
+            return try await groups.download(request)
+        }
+    }
+
     private func filePresentation(_ item: XauRoomFileSelection) -> some View {
         XauRoomFileSheet(store: groups, selection: item, recipient: room?.title ?? "Grupo",
-                         transfers: groups.files.transfers, sticker: stickerAccess(item), current: {
+                         transfers: groups.files.transfers, sticker: stickerAccess(item), gallery: gallery(item), current: {
             fileSheet?.id == item.id && accepts(item)
         }, upload: { file, caption in
             guard fileSheet?.id == item.id, accepts(item) else { throw PairedFailure.closed }
