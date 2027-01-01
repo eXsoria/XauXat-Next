@@ -1,6 +1,7 @@
 // Adaptado de NewChatView.swift, eXsoria/XauXat 141caa446 (368).
 // 2026-12-22 · Convites reais do Next. Ver ios/NOTICE.md.
 // 2026-12-23 · Cancelamento local e confirmação de remoção pelo servidor.
+// Interface de eXsoria/XauXat 8d263036, XauXatHomeView.swift (AGPL-3.0-only).
 import SwiftUI
 
 struct XauConnectionStatus: View {
@@ -55,6 +56,16 @@ struct XauNewChat: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var scheme
     @Environment(\.scenePhase) private var scene
+    @State private var destination: Destination?
+
+    private enum Destination: Int, Identifiable {
+        case conversation
+        case privateLink
+        case qrCode
+
+        var id: Int { rawValue }
+    }
+
     private enum Section: Hashable { case menu, connect, scan, create }
     @State private var section: Section
     @State private var unavailable = false
@@ -73,12 +84,13 @@ struct XauNewChat: View {
     }
 
     init(name: String, chat: PairedConversation, directory: XauConversations, scan: Bool,
-         invitation: String? = nil, creating: Bool = false, finishGroup: @escaping () -> Void) {
+         invitation: String? = nil, creating: Bool = false, connecting: Bool = false,
+         finishGroup: @escaping () -> Void) {
         self.finishGroup = finishGroup
         self.name = name
         self.chat = chat
         self.directory = directory
-        _section = State(initialValue: creating ? .create : scan ? .scan : .menu)
+        _section = State(initialValue: creating ? .create : scan ? .scan : connecting ? .connect : .menu)
         _inbound = State(initialValue: invitation)
     }
 
@@ -209,13 +221,23 @@ struct XauNewChat: View {
             inbound = nil
             candidate = checked(raw)
         }
+        .fullScreenCover(item: $destination, onDismiss: {
+            // With a real pending connection, the next entry point is its
+            // row in Chats. Do not prepare or reserve another contact slot.
+            if chat.snapshot != nil { dismiss() }
+        }) { destination in
+            XauNewChat(name: name, chat: chat, directory: directory,
+                       scan: destination == .qrCode, creating: destination == .privateLink,
+                       connecting: destination == .conversation, finishGroup: finishGroup)
+                .environmentObject(profile)
+        }
         .sheet(isPresented: $help) { XauInviteHelp() }
         .xauUnavailable($unavailable)
         .overlay { if scene != .active { palette.background.ignoresSafeArea() } }
         .onChange(of: chat.snapshot?.phase) { phase in
             if phase == nil || phase == .active { confirmation = nil }
             if phase != .inviting { creatingCode = nil }
-            if phase == .active { dismiss() }
+            if phase == .active && destination == nil { dismiss() }
             if phase != nil { candidate = nil; locked = nil; section = .menu }
         }
         .onChange(of: profile.slotID) { _ in
@@ -252,35 +274,73 @@ struct XauNewChat: View {
     }
 
     private var menu: some View {
-        ScrollView {
+        ViewThatFits(in: .vertical) {
+            menuContent
+            ScrollView { menuContent }
+        }
+    }
+
+    private var menuContent: some View {
+        VStack(spacing: 0) {
             XauXatSettingsCard(palette: palette) {
-                Button { section = .connect } label: {
-                    XauXatSettingsRow(palette: palette, symbol: "bubble.left", title: "Nova conversa",
-                                      value: "Conversa privada")
+                Button {
+                    destination = .conversation
+                } label: {
+                    XauXatSettingsRow(
+                        palette: palette,
+                        symbol: "bubble.left",
+                        title: "Nova conversa",
+                        value: String(localized: "Conversa privada")
+                    )
                 }
                 .accessibilityIdentifier("people.conversation")
+
                 NavigationLink {
                     XauCreateGroup(groups: directory.groups, directory: directory, profile: profile, finish: finishGroup)
+                        .navigationTitle("Criar grupo")
+                        .navigationBarTitleDisplayMode(.inline)
                 } label: {
-                    XauXatSettingsRow(palette: palette, symbol: "person.3", title: "Criar grupo",
-                                      value: "Convidar membros")
+                    XauXatSettingsRow(
+                        palette: palette,
+                        symbol: "person.3",
+                        title: "Criar grupo",
+                        value: String(localized: "Convidar membros")
+                    )
                 }
                 .accessibilityIdentifier("xauxat.newGroup")
-                Button { section = .create } label: {
-                    XauXatSettingsRow(palette: palette, symbol: "qrcode", title: "Criar código QR privado",
-                                      value: "Partilhar para estabelecer ligação")
+
+                Button {
+                    destination = .privateLink
+                } label: {
+                    XauXatSettingsRow(
+                        palette: palette,
+                        symbol: "qrcode",
+                        title: "Criar código QR privado",
+                        value: String(localized: "Partilhar para estabelecer ligação")
+                    )
                 }
                 .accessibilityIdentifier("people.privateQR")
-                Button { section = .scan } label: {
-                    XauXatSettingsRow(palette: palette, symbol: "qrcode.viewfinder", title: "Ler código QR",
-                                      value: "Ligar de imediato", showSeparator: false)
+
+                Button {
+                    destination = .qrCode
+                } label: {
+                    XauXatSettingsRow(
+                        palette: palette,
+                        symbol: "qrcode.viewfinder",
+                        title: "Ler código QR",
+                        value: String(localized: "Ligar de imediato"),
+                        showSeparator: false
+                    )
                 }
                 .accessibilityIdentifier("contact.scan")
             }
             .buttonStyle(.plain)
-            .padding(.top, 88)
-            .padding(.horizontal, 22)
+
+            Spacer()
         }
+        .padding(.top, 88)
+        .padding(.horizontal, 22)
+        .background(palette.background.ignoresSafeArea())
     }
 
     private var invitation: some View {
