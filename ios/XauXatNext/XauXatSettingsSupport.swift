@@ -4,6 +4,7 @@
 import SwiftUI
 import UIKit
 
+// XauXat 0.0.1 · 8d263036 · apps/ios/Shared/Views/XauXatHomeView.swift · AGPLv3.
 @MainActor
 struct XauSettingsConnection: View {
     @ObservedObject var directory: XauConversations
@@ -21,57 +22,70 @@ struct XauSettingsConnection: View {
     }
 
     var body: some View {
-        XauXatSettingsPage(spacing: 22) {
-            Text("O XauXat usa a ligação Tor integrada para contactar os servidores de mensagens.")
-                .font(.subheadline)
-                .foregroundStyle(palette.muted)
-                .fixedSize(horizontal: false, vertical: true)
-            XauXatSettingsCard(palette: palette) {
-                XauSettingsValue(title: "Tor integrado", value: directory.connected ? "Ligado" : "Sem ligação",
-                                 ready: directory.connected)
-                XauSettingsValue(title: "Configuração das mensagens",
-                                 value: directory.access == nil ? "Indisponível" : "Tor")
-                XauSettingsValue(title: "Última verificação", value: result.title, ready: result == .responded)
-            }
-            Button { result = .checking; copied = false; attempt = UUID() } label: {
-                HStack(spacing: 10) {
-                    if attempt != nil { ProgressView().tint(palette.ivoryInk) }
-                    Text(attempt == nil ? "Verificar ligação" : "A verificar…")
-                        .font(.subheadline.weight(.bold))
+        ScrollView {
+            VStack(alignment: .leading, spacing: 22) {
+                Text("O XauXat usa a ligação Tor integrada para contactar os servidores de mensagens.")
+                    .font(.system(size: 15, weight: .regular, design: .default))
+                    .foregroundStyle(palette.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+                XauXatSettingsCard(palette: palette) {
+                    statusRow("Tor integrado", value: directory.connected ? "Ligado" : "Sem ligação",
+                                     ready: directory.connected)
+                    statusRow("Configuração das mensagens",
+                                     value: directory.access == nil ? "Indisponível" : "Tor", ready: directory.access != nil)
+                    statusRow("Última verificação", value: result.title, ready: result == .responded)
+                }
+                Button { result = .checking; copied = false; attempt = UUID() } label: {
+                    HStack(spacing: 10) {
+                        if attempt != nil { ProgressView().tint(palette.ivoryInk) }
+                        Text(attempt == nil ? "Verificar ligação privada" : "A verificar ligação")
+                            .font(.system(size: 14, weight: .bold, design: .default))
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .foregroundStyle(palette.ivoryInk)
+                    .frame(maxWidth: .infinity, minHeight: 52)
+                    .background(palette.ivory)
+                    .clipShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
+                }
+                .disabled(attempt != nil || directory.restoring || directory.access == nil ||
+                          groups.owner == nil || groups.opening || scene != .active)
+                .accessibilityIdentifier("privateConnection.check")
+                if let message = result.message {
+                    Text(verbatim: message).font(.system(size: 12, weight: .regular, design: .default))
+                        .foregroundStyle(result == .responded || result == .checking ? palette.muted : palette.danger)
                         .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("privateConnection.result")
                 }
-                .foregroundStyle(palette.ivoryInk)
-                .padding(10)
-                .frame(maxWidth: .infinity, minHeight: 52)
-                .background(palette.ivory)
-                .clipShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
-            }
-            .disabled(attempt != nil || directory.restoring || directory.access == nil ||
-                      groups.owner == nil || groups.opening || scene != .active)
-            .accessibilityIdentifier("privateConnection.check")
-            if let message = result.message {
-                Text(verbatim: message).font(.footnote).foregroundStyle(palette.muted)
-                    .accessibilityIdentifier("privateConnection.result")
-            }
-            XauXatSettingsCard(palette: palette) {
-                NavigationLink {
-                    XauRelayDetails(access: directory.access)
-                } label: {
-                    XauXatSettingsRow(palette: palette, symbol: "point.3.connected.trianglepath.dotted",
-                                      title: "Servidor intermédio de mensagens", showSeparator: false)
+                XauXatSettingsCard(palette: palette) {
+                    NavigationLink {
+                        XauRelayDetails(access: directory.access)
+                    } label: {
+                        XauXatSettingsRow(palette: palette, symbol: "point.3.connected.trianglepath.dotted",
+                                          title: "Servidor intermédio de mensagens", showSeparator: false)
+                    }
+                    .accessibilityIdentifier("privateConnection.smpRelay")
                 }
-                .accessibilityIdentifier("privateConnection.smpRelay")
+                Text("As mensagens usam sempre um servidor intermédio através do Tor. Esta opção é fixa para todos os perfis nesta instalação.")
+                    .font(.system(size: 12, weight: .regular, design: .default))
+                    .foregroundStyle(palette.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                Text("A verificação pede uma resposta a um servidor de mensagens pelo Tor. Não confirma a entrega de mensagens nem testa o áudio das chamadas.")
+                    .font(.system(size: 12, weight: .regular, design: .default))
+                    .foregroundStyle(palette.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+                Button(copied ? "Diagnóstico copiado" : "Copiar diagnóstico da ligação", action: copy)
+                    .font(.system(size: 14, weight: .bold, design: .default)).foregroundStyle(palette.ink)
+                    .frame(minHeight: 44)
+                    .disabled(scene != .active)
+                Text("Copia apenas o estado da ligação e o resultado do teste, sem mensagens, contactos, endereços ou chaves.")
+                    .font(.system(size: 12, weight: .regular, design: .default))
+                    .foregroundStyle(palette.muted)
             }
-            Text("A verificação pede uma resposta a um servidor de mensagens pelo Tor. Não confirma a entrega de mensagens nem testa o áudio das chamadas.")
-                .font(.caption).foregroundStyle(palette.muted)
-                .fixedSize(horizontal: false, vertical: true)
-            Button(copied ? "Diagnóstico copiado" : "Copiar diagnóstico da ligação", action: copy)
-                .font(.subheadline.weight(.bold)).foregroundStyle(palette.ink)
-                .frame(minHeight: 44)
-                .disabled(scene != .active)
-            Text("Copia apenas o estado da ligação e o resultado do teste, sem mensagens, contactos, endereços ou chaves.")
-                .font(.caption).foregroundStyle(palette.muted)
+            .padding(22)
         }
+        .background(palette.background.ignoresSafeArea())
+        .navigationBarTitleDisplayMode(.inline)
         .buttonStyle(.plain)
         .navigationBarHidden(false)
         .navigationTitle("Ligação privada")
@@ -92,6 +106,24 @@ struct XauSettingsConnection: View {
         .onChange(of: scene) { if $0 != .active { reset() } }
         .onChange(of: groups.owner) { _ in reset() }
         .onDisappear { if attempt != nil { reset() } }
+    }
+
+    private func statusRow(_ title: LocalizedStringKey, value: String, ready: Bool) -> some View {
+        HStack(spacing: 12) {
+            Text(title)
+                .font(.system(size: 14, weight: .regular, design: .default))
+                .foregroundStyle(palette.ink)
+            Spacer()
+            Text(verbatim: value)
+                .font(.system(size: 12, weight: .bold, design: .default))
+                .foregroundStyle(ready ? palette.success : palette.muted)
+        }
+        .padding(.horizontal, 16)
+        .frame(minHeight: 59)
+        .overlay(alignment: .bottom) {
+            Rectangle().fill(palette.line).frame(height: 1).padding(.leading, 16)
+        }
+        .accessibilityElement(children: .combine)
     }
 
     private func reset() { attempt = nil; copied = false; result = .unverified }
