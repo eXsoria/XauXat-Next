@@ -32,7 +32,7 @@ struct XauXatWelcomeView: View {
                 if profile.stage == .create && !profile.transferPending { onboardingHeader }
                 switch profile.stage {
                 case .checking:
-                    ProgressView()
+                    XauXatOpeningView()
                 case .unavailable:
                     Text("Não foi possível aceder ao perfil.").padding()
                     Button("Tentar novamente") { Task { await profile.load() } }

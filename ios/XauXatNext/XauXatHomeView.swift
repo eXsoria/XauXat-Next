@@ -33,7 +33,7 @@ struct XauXatNextApp: App {
                 notifications.coordinator = directory.notifications
                 XauXatPlusEntitlements.shared.start()
             }
-            .overlay { if phase != .active { Color(uiColor: .systemBackground).ignoresSafeArea() } }
+            .overlay { if phase != .active { XauXatOpeningView(showsProgress: false) } }
             .onChange(of: phase) { phase in
                 if phase == .active { XauXatPlusEntitlements.shared.becameActive() }
                 if phase == .inactive { directory.groups.endProtectedAccess() }
