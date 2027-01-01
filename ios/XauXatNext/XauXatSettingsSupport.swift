@@ -204,7 +204,6 @@ private func color(_ s: String, _ c: Color) -> Text {
 }
 
 struct XauSettingsHelp: View {
-    @State private var support = false
     @Environment(\.colorScheme) private var colorScheme
 
     private var palette: XauXatPalette { XauXatPalette(colorScheme) }
@@ -257,7 +256,7 @@ struct XauSettingsHelp: View {
                 XauXatSectionTitle("APOIO E SEGURANÇA", palette: palette)
                     .padding(.top, 28)
                 XauXatSettingsCard(palette: palette) {
-                    Button { support = true } label: {
+                    NavigationLink { XauSupport(origin: .help) } label: {
                         XauXatSettingsRow(palette: palette, symbol: "bubble.left.and.bubble.right", title: "Contactar o apoio do XauXat", showSeparator: false)
                     }
                     .accessibilityIdentifier("account.support")
@@ -280,7 +279,6 @@ struct XauSettingsHelp: View {
         .navigationTitle("Apoio do XauXat")
         .navigationBarTitleDisplayMode(.inline)
         .buttonStyle(.plain)
-        .sheet(isPresented: $support) { XauSupport(origin: .help) }
     }
 }
 
