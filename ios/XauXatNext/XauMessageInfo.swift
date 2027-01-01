@@ -1,3 +1,4 @@
+// UI from eXsoria/XauXat 8d263036, Chat/ChatItemInfoView.swift (spaced4ndy, SimpleX Chat 2023). AGPL-3.0, see ios/NOTICE.md.
 // Visual reference: XauXat 0.0.1 ChatItemInfoView. See ios/NOTICE.md.
 import SwiftUI
 
@@ -41,6 +42,8 @@ struct MessageSelection: Identifiable {
 struct XauMessageInfo: View {
     @ObservedObject var chat: PairedConversation
     let selection: MessageSelection
+    private enum CIInfoTab { case history, quote }
+    @State private var tab: CIInfoTab = .history
     @State private var sharing: MessageShare?
     @Environment(\.scenePhase) private var scene
     @Environment(\.dismiss) private var dismiss
@@ -55,51 +58,18 @@ struct XauMessageInfo: View {
         NavigationView {
             Group {
                 if let row = message {
-                    List {
-                        Section("Estado da mensagem") {
-                            Text(verbatim: row.status)
-                            if row.forwarded {
-                                Label("Reencaminhada", systemImage: "arrowshape.turn.up.forward")
-                            }
-                            if let date = row.createdAt {
-                                HStack {
-                                    Text(date, style: .date)
-                                    Spacer()
-                                    Text(date, style: .time)
-                                }
-                                .foregroundColor(.secondary)
-                            }
-                        }
-                        if let timer = row.timed {
-                            Section("Mensagem temporária") {
-                                Label(TimedUnit.duration(timer.ttl), systemImage: "timer")
-                                if let deadline = timer.expiresAt {
-                                    Text("Desaparecerá a \(deadline.formatted(date: .abbreviated, time: .standard))")
-                                } else {
-                                    Text("O prazo começa quando a mensagem for lida.")
-                                }
-                            }
-                        }
-                        if row.timed == nil, !row.markedDeleted, let quote = row.quote {
-                            let export = ConversationExport(row, part: .quote)
-                            Section("Mensagem citada") {
-                                XauQuotedText(quote: quote)
-                                    .contextMenu { XauExportActions(selection: export) }
-                            }
-                        }
-                        if row.timed == nil, !row.markedDeleted { history(row) }
-                    }
+                    itemInfoView(row)
                     .accessibilityIdentifier("message.info")
                     .privacySensitive()
                 } else {
                     Color(uiColor: .systemBackground).ignoresSafeArea()
                 }
             }
-            .navigationTitle("Informação")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Fechar") { dismiss() }
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    Button { dismiss() } label: { Image(systemName: "xmark") }
+                        .accessibilityLabel("Fechar")
                 }
             }
         }
@@ -109,8 +79,77 @@ struct XauMessageInfo: View {
         .onChange(of: message?.rowID) { if $0 == nil { dismiss() } }
     }
 
+    @ViewBuilder private func itemInfoView(_ row: XauHistory.Message) -> some View {
+        if row.timed == nil, !row.markedDeleted, let quote = row.quote {
+            TabView(selection: $tab) {
+                historyTab(row)
+                    .tabItem { Label("Histórico", systemImage: "clock") }
+                    .tag(CIInfoTab.history)
+                page(row) {
+                    Text("Em resposta a").font(.title2).padding(.bottom, 4)
+                    XauQuotedText(quote: quote)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 18))
+                        .contextMenu { XauExportActions(selection: ConversationExport(row, part: .quote)) }
+                }
+                .tabItem { Label("Em resposta a", systemImage: "arrowshape.turn.up.left") }
+                .tag(CIInfoTab.quote)
+            }
+        } else {
+            historyTab(row)
+        }
+    }
+
+    private func page<Content: View>(_ row: XauHistory.Message, @ViewBuilder content: () -> Content) -> some View {
+        GeometryReader { g in
+            let maxWidth = (g.size.width - 32) * 0.84
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    Text(row.rowID.outgoing ? "Mensagem enviada" : "Mensagem recebida")
+                        .font(.largeTitle).bold().padding(.bottom)
+                    if let date = row.createdAt {
+                        HStack {
+                            Text(row.rowID.outgoing ? "Enviada em" : "Recebida em")
+                            Spacer()
+                            Text(verbatim: date.formatted(date: .abbreviated, time: .standard))
+                                .foregroundColor(.secondary)
+                        }
+                    }
+                    Text(verbatim: row.status).foregroundColor(.secondary)
+                    if row.forwarded {
+                        Label("Reencaminhada", systemImage: "arrowshape.turn.up.forward")
+                    }
+                    if let timer = row.timed {
+                        Label(TimedUnit.duration(timer.ttl), systemImage: "timer")
+                        if let deadline = timer.expiresAt {
+                            Text("Desaparecerá a \(deadline.formatted(date: .abbreviated, time: .standard))")
+                        } else {
+                            Text("O prazo começa quando a mensagem for lida.")
+                        }
+                    }
+                    Divider().padding(.vertical)
+                    content().frame(maxWidth: max(0, maxWidth), alignment: .leading)
+                }
+                .padding()
+            }
+            .frame(maxHeight: .infinity, alignment: .top)
+        }
+    }
+
+    private func historyTab(_ row: XauHistory.Message) -> some View {
+        page(row) {
+            if row.timed == nil, !row.markedDeleted {
+                Text("Histórico").font(.title2).padding(.bottom, 4)
+                history(row)
+            } else {
+                Text("Sem histórico").foregroundColor(.secondary)
+            }
+        }
+    }
+
     private func history(_ row: XauHistory.Message) -> some View {
-        Section("Histórico") {
+        LazyVStack(alignment: .leading, spacing: 16) {
             version(row.displayText, label: "Atual", export: ConversationExport(row))
             ForEach(row.previous.indices.reversed(), id: \.self) { index in
                 version(row.displayText(forVersionAt: index), label: "Versão anterior",
@@ -127,9 +166,13 @@ struct XauMessageInfo: View {
     }
 
     private func version(_ text: String, label: String, export: ConversationExport?) -> some View {
-        VStack(alignment: .leading, spacing: 5) {
+        VStack(alignment: .leading, spacing: 4) {
+            XauMessageLinks(text: text, allowsLinks: false)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+                .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 18))
             Text(verbatim: label).font(.caption).foregroundColor(.secondary)
-            XauMessageLinks(text: text, allowsLinks: false).fixedSize(horizontal: false, vertical: true)
         }
         .padding(.vertical, 4)
         .contextMenu { XauExportActions(selection: export) }
