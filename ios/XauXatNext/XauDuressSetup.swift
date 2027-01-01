@@ -1,3 +1,4 @@
+// XauXat 8d263036 · UserSettings/PrivacySettings.swift and LocalAuth/PasscodeView.swift · AGPL-3.0
 import SwiftUI
 
 // XauXat 370, PrivacySettings.selfDestructPasscodeAlert and LocalAuthView.
@@ -21,6 +22,20 @@ struct XauDuressSetup: View {
     let mode: Mode
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scene
+    private enum Input: String, Identifiable {
+        case primary, alternate, newPIN, repeatPIN
+        var id: String { rawValue }
+        var title: String {
+            switch self {
+            case .primary: return "PIN da aplicação"
+            case .alternate: return "PIN de disfarce"
+            case .newPIN: return "Novo PIN de coação"
+            case .repeatPIN: return "Repete o novo PIN de coação"
+            }
+        }
+    }
+    @State private var input: Input?
+    @State private var candidate = ""
     @State private var main = ""
     @State private var alternate = ""
     @State private var code = ""
@@ -43,7 +58,7 @@ struct XauDuressSetup: View {
 
     var body: some View {
         NavigationView {
-            Form {
+            XauXatSettingsList {
                 if arming {
                     Section {
                         Text("Ao introduzires este PIN no desbloqueio da app, a conta principal deste iPhone é eliminada sem nova confirmação. A ação é irreversível.")
@@ -58,11 +73,11 @@ struct XauDuressSetup: View {
                     } header: { Text("Antes de ativar") }
                 }
                 Section {
-                    field("PIN da aplicação", $main, "primary")
+                    field(.primary, $main, "primary")
                     if arming {
-                        field("PIN de disfarce", $alternate, "alternate")
-                        field("Novo PIN de coação", $code, "new")
-                        field("Repete o novo PIN de coação", $confirmation, "repeat")
+                        field(.alternate, $alternate, "alternate")
+                        field(.newPIN, $code, "new")
+                        field(.repeatPIN, $confirmation, "repeat")
                         if code.count == 6 && (code == main || code == alternate) {
                             Text("Escolhe um PIN diferente dos outros dois.").foregroundColor(.red)
                         } else if confirmation.count == 6 && confirmation != code {
@@ -97,6 +112,24 @@ struct XauDuressSetup: View {
                     Button("Cancelar") { dismiss() }.disabled(work != nil)
                 }
             }
+            .sheet(item: $input, onDismiss: { candidate = "" }) { target in
+                PasscodeView(passcode: $candidate, reason: profile.pinStatus.message,
+                             buttonsEnabled: available && !profile.busy && !profile.pinStatus.blocked,
+                             title: "\(target.title)", onCancel: { input = nil }, submitLabel: "Confirmar", submit: {
+                    guard available, !profile.busy, !profile.pinStatus.blocked, candidate.count == 6 else { return }
+                    switch target {
+                    case .primary: main = candidate
+                    case .alternate: alternate = candidate
+                    case .newPIN: code = candidate
+                    case .repeatPIN: confirmation = candidate
+                    }
+                    candidate = ""
+                    acknowledged = false
+                    issue = nil
+                    input = nil
+                })
+                .privacySensitive()
+            }
             .alert(mode.title, isPresented: $confirming) {
                 Button("Cancelar", role: .cancel) {}
                 Button(mode.title, role: arming ? .destructive : nil, action: submit)
@@ -116,13 +149,21 @@ struct XauDuressSetup: View {
         .onDisappear { clear() }
     }
 
-    private func field(_ title: LocalizedStringKey, _ binding: Binding<String>, _ id: String) -> some View {
-        SecureField(title, text: Binding(get: { binding.wrappedValue }, set: { input in
-            binding.wrappedValue = String(input.filter { $0.isASCII && $0.isNumber }.prefix(6))
-            issue = nil
-            acknowledged = false
-        }))
-        .keyboardType(.numberPad)
+    private func field(_ target: Input, _ value: Binding<String>, _ id: String) -> some View {
+        Button {
+            candidate = ""
+            input = target
+        } label: {
+            HStack {
+                Text(verbatim: target.title)
+                Spacer()
+                if !value.wrappedValue.isEmpty {
+                    Text(verbatim: "••••••").accessibilityLabel("Introduzido")
+                }
+                Image(systemName: "chevron.forward").font(.caption).foregroundStyle(.secondary)
+            }
+            .contentShape(Rectangle())
+        }
         .disabled(profile.pinStatus.blocked)
         .accessibilityIdentifier("duress." + id)
     }
@@ -144,6 +185,8 @@ struct XauDuressSetup: View {
     }
 
     private func clear() {
+        input = nil
+        candidate = ""
         work?.cancel()
         main = ""
         alternate = ""
