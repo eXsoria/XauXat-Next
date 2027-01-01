@@ -708,7 +708,6 @@ private struct XauGroupConversation: View {
     @State private var confirmation: GroupResponse.Departure?
     @State private var covered = false
     @State private var visibleID: String?
-    @Namespace private var viewport
     @State private var unavailable = false
     @State private var submitting = false
     @State private var session: UUID?
@@ -929,40 +928,15 @@ private struct XauGroupConversation: View {
     }
 
     private var messages: some View {
-        GeometryReader { bounds in
-            ScrollViewReader { reader in
-                ScrollView {
-                    LazyVStack(spacing: 0) {
-                        if groups.selected == id {
-                            ForEach(XauMessageGrouping.groupLines(groups.history)) { line in
-                                if let date = line.day { XauDateSeparator(date: date) }
-                                bubble(line, reader: reader)
-                                    .environment(\.xauBubbleTail, line.closes && !line.row.hidden &&
-                                        line.row.file?.hidesTail(caption: line.row.text) != true)
-                                    .environment(\.xauBubbleWidth, XauMessageGrouping.groupWidth(in: bounds.size.width))
-                                    .background(GeometryReader { proxy in
-                                        let bottom = proxy.frame(in: .named(viewport)).maxY
-                                        Color.clear.preference(key: GroupReadEdge.self,
-                                            value: GroupReadEdge.value(line.id, bottom: bottom, height: bounds.size.height))
-                                    })
-                                    .padding(.bottom, XauMessageGrouping.gap(closes: line.closes))
-                                    .id(line.id)
-                            }
-                        }
-                    }
-                    .padding(.leading, 12).padding(.trailing, 16).padding(.top, 12)
-                    .frame(maxWidth: .infinity, minHeight: bounds.size.height, alignment: .bottom)
-                }
-                .coordinateSpace(name: viewport)
-                .onPreferenceChange(GroupReadEdge.self) { visibleID = $0?.id }
-                .onChange(of: groups.history.last?.id) { latest in
-                    if let latest { reader.scrollTo(latest, anchor: .bottom) }
-                }
-                .onAppear {
-                    if let last = groups.history.last, groups.selected == id { reader.scrollTo(last.id, anchor: .bottom) }
-                }
-            }
-        }
+        XauGroupTimeline(
+            lines: groups.selected == id && scene == .active && room != nil
+                ? XauMessageGrouping.groupLines(groups.history) : [],
+            covered: covered || showingInfo || inviting || scene != .active,
+            visibleID: $visibleID,
+            dismissKeyboard: { composing = false },
+            row: { line, reader in bubble(line, reader: reader) }
+        )
+        .id(session)
         .task(id: readTarget) {
             guard let target = readTarget else { return }
             do { try await Task.sleep(nanoseconds: 160_000_000) } catch { return }
@@ -1030,12 +1004,14 @@ private struct XauGroupConversation: View {
     }
 
     @ViewBuilder
-    private func quotePreview(_ quote: GroupResponse.Quote, for row: GroupResponse.Row, reader: ScrollViewProxy) -> some View {
+    private func quotePreview(_ quote: GroupResponse.Quote, for row: GroupResponse.Row, reader: EndlessScrollView<XauGroupScrollItem>) -> some View {
         if let preview = quote.preview(in: groups.history, for: row) {
             Button {
                 guard scene == .active, groups.selected == id, groups.owner == profile.slotID,
                       groups.history.contains(where: { $0.id == preview.id && $0.normalText != nil }) else { return }
-                withAnimation { reader.scrollTo(preview.id, anchor: .center) }
+                guard let index = reader.listState.items.firstIndex(where: { $0.id == preview.id }) else { return }
+                if UIAccessibility.isReduceMotionEnabled { reader.scrollToItem(index) }
+                else { Task { await reader.scrollToItemAnimated(index) } }
             } label: {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(verbatim: preview.author).font(.caption).foregroundStyle(.secondary).lineLimit(1)
@@ -1214,7 +1190,7 @@ private struct XauGroupConversation: View {
         codeText = request
     }
 
-    private func bubble(_ line: XauMessageGrouping.GroupLine, reader: ScrollViewProxy) -> some View {
+    private func bubble(_ line: XauMessageGrouping.GroupLine, reader: EndlessScrollView<XauGroupScrollItem>) -> some View {
         let row = line.row
         let reactions = GroupResponse.ReactionList(row)
         return VStack(alignment: .leading, spacing: 4) {
@@ -1244,7 +1220,7 @@ private struct XauGroupConversation: View {
         }
     }
 
-    private func groupMessage(_ row: GroupResponse.Row, reader: ScrollViewProxy) -> some View {
+    private func groupMessage(_ row: GroupResponse.Row, reader: EndlessScrollView<XauGroupScrollItem>) -> some View {
         let sticker = groups.filesEnabled && room?.phase.canReadFiles == true && row.quote == nil &&
             row.forwarded != true && row.file?.inlineSticker(caption: row.text) == true
         let emoji = row.quote == nil && row.forwarded != true ? row.normalText.flatMap(XauEmojiText.init) : nil
