@@ -145,7 +145,7 @@ private struct SharedVaultNotes: View {
         }
         .sheet(item: $fileSheet) { item in
             XauRoomFileSheet(store: vaults, selection: item, recipient: room?.title ?? "Cofre partilhado",
-                             transfers: groups.files.transfers, current: { current(item) },
+                             transfers: groups.files.transfers, gallery: gallery(item), current: { current(item) },
                              upload: { file, caption in
                 guard current(item), case .send = item.action else { throw PairedFailure.closed }
                 do {
@@ -170,6 +170,22 @@ private struct SharedVaultNotes: View {
             picker = nil
             fileSheet = nil
         }
+    }
+
+    // eXsoria/XauXat 8d263036, Chat/ChatItem/FullScreenMediaView.swift
+    // (Evgeny, SimpleX Chat 2022). AGPL-3.0, see ios/NOTICE.md.
+    private func gallery(_ item: XauRoomFileSelection) -> XauRoomGallery? {
+        guard case .open = item.action else { return nil }
+        return XauRoomGallery(rows: { vaults.rows }, permits: { row in
+            guard current(item) else { return false }
+            // fileRow revalidates the live grant even during an active transfer.
+            let source = SharedVault.FileSource(account: item.owner, room: gate.room,
+                                               session: item.session, row: row)
+            return vaults.fileRow(source, gate: gate) != nil
+        }, fetch: { row in
+            guard current(item), let source = vaults.source(row, gate: gate) else { throw PairedFailure.closed }
+            return try await vaults.openFile(source, gate: gate)
+        })
     }
 
     private func showFile(_ action: XauRoomFileSelection.Action) {
