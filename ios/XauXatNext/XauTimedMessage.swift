@@ -7,6 +7,8 @@ struct XauTimedMessage: View {
     let timer: ConversationTimed
     let viewport: Namespace.ID
     let height: CGFloat
+    // nil until the hosting cell has a measured origin in the real viewport.
+    var cellOrigin: CGFloat? = 0
     @Environment(\.messageActions) private var actions
     @Environment(\.scenePhase) private var scene
     @State private var mounted = false
@@ -90,7 +92,9 @@ struct XauTimedMessage: View {
         }
     }
 
-    private func position(_ frame: CGRect) -> Visibility {
+    private func position(_ local: CGRect) -> Visibility {
+        guard let cellOrigin else { return .outside }
+        let frame = local.offsetBy(dx: 0, dy: cellOrigin)
         guard height > 0, frame.height > 0, frame.maxY > 0, frame.minY < height else { return .outside }
         return ConversationTimed.visible(minY: frame.minY, maxY: frame.maxY, height: height) ? .readable : .partial
     }
