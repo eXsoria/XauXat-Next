@@ -42,9 +42,17 @@ struct XauXatWelcomeView: View {
                     if let receipt = profile.savedTransfer {
                         XauSavedTransfer(profile: profile, receipt: receipt)
                     } else {
-                        ScrollView {
-                            pinStep(geometry).frame(minHeight: geometry.size.height)
+                        PasscodeView(
+                            passcode: $pin,
+                            reason: profile.pinStatus.message,
+                            buttonsEnabled: !waiting && !profile.busy && scenePhase == .active,
+                            biometrics: profile.biometricsEnabled && profile.pinStatus == .ready
+                                ? { unlockBiometrically(automatic: false) } : nil
+                        )
+                        .onChange(of: pin) { value in
+                            if value.count == 6 && unlocking && !waiting && !profile.busy { submit() }
                         }
+                        .onChange(of: waiting) { if $0 { pin = "" } }
                         .task(id: scenePhase == .active && !profile.busy ? waiting : nil) {
                             if scenePhase == .active && !profile.busy { await profile.watchPIN() }
                         }
@@ -314,7 +322,7 @@ struct XauXatWelcomeView: View {
                     .tint(.clear)
                     .frame(height: 44)
                     .accessibilityLabel("PIN de seis dígitos")
-                    .accessibilityIdentifier(unlocking ? "profile.pin" : "onboarding.pin")
+                    .accessibilityIdentifier("onboarding.pin")
             }
             .contentShape(Rectangle())
             .onTapGesture { if !waiting { focusedField = .pin } }
@@ -355,117 +363,6 @@ struct XauXatWelcomeView: View {
         .padding(.bottom, compact ? 24 : 71)
         .contentShape(Rectangle())
         .onTapGesture { focusedField = .pin }
-    }
-
-    private func pinStep(_ geometry: GeometryProxy) -> some View {
-        let compact = geometry.size.height < 700
-
-        return VStack(spacing: 0) {
-            Text(unlocking ? "Introduz o teu PIN" : "Cria o ***teu*** PIN")
-                .font(.system(size: compact ? 24 : 27, weight: .medium))
-                .foregroundStyle(palette.ink)
-                .padding(.top, compact ? 48 : 78)
-
-            Group {
-                if unlocking, let message = profile.pinStatus.message {
-                    Text(verbatim: message)
-                        .foregroundStyle(palette.danger)
-                        .monospacedDigit()
-                        .accessibilityIdentifier("profile.pinStatus")
-                } else {
-                    Text("Este PIN protege o teu **xauxat**\nneste dispositivo.")
-                        .foregroundStyle(palette.muted)
-                }
-            }
-            .font(.system(size: compact ? 13 : 14, weight: .regular))
-            .multilineTextAlignment(.center)
-            .padding(.top, compact ? 24 : 44)
-
-            ZStack {
-                HStack(spacing: compact ? 16 : 20) {
-                    ForEach(0..<6, id: \.self) { index in
-                        Circle()
-                            .fill(index < pin.count ? palette.ivory : Color.clear)
-                            .overlay {
-                                Circle().stroke(palette.ivory, lineWidth: 1)
-                            }
-                            .frame(width: 21, height: 21)
-                    }
-                }
-                .accessibilityHidden(true)
-
-                SecureField("", text: Binding(get: { pin }, set: { pin = Self.onboardingPIN($0) }))
-                    .keyboardType(.numberPad)
-                    .disabled(waiting)
-                    .focused($focusedField, equals: .pin)
-                    .foregroundColor(.clear)
-                    .tint(.clear)
-                    .frame(height: 44)
-                    .accessibilityLabel("PIN de seis dígitos")
-                    .accessibilityIdentifier(unlocking ? "profile.pin" : "onboarding.pin")
-            }
-            .contentShape(Rectangle())
-            .onTapGesture { if !waiting { focusedField = .pin } }
-            .padding(.top, compact ? 29 : 61)
-
-            if unlocking, profile.biometricsEnabled && !waiting {
-                if profile.pinStatus == .ready {
-                    Button("Usar \(DeviceBiometrics.label)") { unlockBiometrically(automatic: false) }
-                        .font(.subheadline.weight(.medium))
-                        .foregroundStyle(palette.ink)
-                        .frame(minHeight: 44)
-                        .accessibilityIdentifier("profile.biometric")
-                } else {
-                    Text("Confirma o PIN para voltar a usar a biometria.")
-                        .font(.footnote)
-                        .multilineTextAlignment(.center)
-                        .foregroundStyle(palette.muted)
-                        .padding(.top, 14)
-                }
-            }
-
-            VStack(spacing: 0) {
-                Image(systemName: "lock")
-                    .font(.system(size: 22, weight: .light))
-                    .foregroundStyle(palette.ink)
-
-                VStack(spacing: 5) {
-                    Text("O teu PIN é da tua responsabilidade.")
-                        .font(.system(size: compact ? 12 : 13, weight: .semibold))
-
-                    Text("Nunca sai do teu dispositivo.")
-                        .font(.system(size: compact ? 12 : 13, weight: .regular))
-
-                    Text("Não o podemos recuperar.")
-                        .font(.system(size: compact ? 12 : 13, weight: .regular))
-                }
-                .multilineTextAlignment(.center)
-                .foregroundStyle(palette.muted)
-                .padding(.top, compact ? 10 : 14)
-            }
-            .padding(.top, compact ? 31 : 48)
-
-            Spacer(minLength: 18)
-
-            XauXatPrimaryButton(
-                label: unlocking ? "Desbloquear" : "Continuar",
-                enabled: validPIN && !waiting,
-                action: unlocking ? submit : advanceToNotifications
-            )
-            .accessibilityIdentifier(unlocking ? "profile.unlock" : "onboarding.pinContinue")
-
-        }
-        .padding(.horizontal, 22)
-        .padding(.bottom, focusedField == nil ? 71 : 14)
-        .onAppear { if unlocking && !waiting && !profile.biometricsEnabled { focusedField = .pin } }
-        .onChange(of: waiting) { blocked in
-            if blocked {
-                focusedField = nil
-                pin = ""
-            } else if unlocking, scenePhase == .active {
-                focusedField = .pin
-            }
-        }
     }
 
     private func notificationsStep(_ geometry: GeometryProxy) -> some View {
@@ -553,8 +450,6 @@ struct XauXatWelcomeView: View {
             await profile.submit(displayName: compactName, pin: credential, access: access, agreed: accepted,
                                  notifications: selection)
             if profile.stage == .create, profile.name == nil { step = 2 }
-            if unlocking, !waiting, profile.name == nil, profile.savedTransfer == nil,
-               scenePhase == .active { focusedField = .pin }
         }
     }
 
