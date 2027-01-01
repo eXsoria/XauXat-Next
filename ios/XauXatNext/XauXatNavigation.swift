@@ -34,9 +34,9 @@ enum XauXatTab: String, CaseIterable, Identifiable {
     }
 }
 
+// XauXat 0.0.1 · 8d263036 · apps/ios/Shared/Views/XauXatHomeView.swift (AGPL-3.0).
 struct XauXatPrimaryButton: View {
     @Environment(\.colorScheme) private var colorScheme
-    @ScaledMetric(relativeTo: .body) var buttonSize: CGFloat = 16
     let label: LocalizedStringKey
     let enabled: Bool
     var compactLabel = false
@@ -46,13 +46,9 @@ struct XauXatPrimaryButton: View {
         let palette = XauXatPalette(colorScheme)
         Button(action: action) {
             Text(label)
-                .font(compactLabel ? .footnote.weight(.semibold) : .system(size: buttonSize, weight: .semibold))
+                .font(.system(size: compactLabel ? 13 : 16, weight: .semibold, design: .default))
                 .tracking(0.2)
                 .foregroundStyle(enabled ? palette.ivoryInk : palette.faint)
-                .fixedSize(horizontal: false, vertical: true)
-                .multilineTextAlignment(.center)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 8)
                 .frame(maxWidth: .infinity, minHeight: 52)
                 .background(enabled ? palette.ivory : palette.surface)
                 .clipShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
