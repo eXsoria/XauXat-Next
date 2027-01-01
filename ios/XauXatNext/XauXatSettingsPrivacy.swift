@@ -229,6 +229,7 @@ private struct XauSettingsLock: View {
     }
 }
 
+// XauXat 0.0.1 · 8d263036 · apps/ios/Shared/Views/XauXatHomeView.swift · AGPLv3.
 @MainActor
 struct XauSettingsNotifications: View {
     @ObservedObject var push: XauNotifications
@@ -259,42 +260,80 @@ struct XauSettingsNotifications: View {
         }
     }
 
+    private var palette: XauXatPalette { XauXatPalette(scheme) }
+
+    private var needsAttention: Bool {
+        push.message != nil || push.contactIssue || push.denied ||
+        push.status?.unconfirmed == true || push.status?.state == .invalid
+    }
+
     var body: some View {
         XauXatSettingsPage(spacing: 0) {
-            XauXatSectionTitle("ENTREGA", palette: XauXatPalette(scheme))
+            XauXatSectionTitle("ENTREGA", palette: palette)
             XauNotificationChoices(mode: push.mode, available: push.available, choose: push.choose)
                 .disabled(push.busy || !push.available)
-            VStack(alignment: .leading, spacing: 10) {
-                if push.busy { ProgressView("A atualizar…") }
-                Text(verbatim: push.message ?? state)
-                    .accessibilityIdentifier("notifications.status")
-                if push.status?.unconfirmed == true {
-                    Text("Não foi possível confirmar a remoção no servidor.")
-                        .accessibilityIdentifier("notifications.unconfirmed")
-                }
-                if push.contactIssue {
-                    Text("Há conversas com a atualização das notificações pendente. Tenta novamente com o Tor ligado.")
-                }
-                if push.denied, let url = URL(string: UIApplication.openSettingsURLString) {
-                    Button("Abrir Definições do iOS") { UIApplication.shared.open(url) }
-                        .buttonStyle(.bordered)
-                }
-                if push.available && (push.mode != .off || push.message != nil || push.contactIssue ||
-                                      push.status?.state == .deleting) {
-                    Button(push.mode == .off ? "Tentar novamente" : "Repetir verificação", action: push.retry)
-                        .buttonStyle(.bordered).disabled(push.busy)
-                        .accessibilityIdentifier("notifications.retry")
-                }
-                Text("A ativação usa o serviço de notificações da Apple. As mensagens só são sincronizadas com a aplicação aberta e desbloqueada.")
+
+            Text("As notificações estão desligadas por predefinição. Ativá-las usa o serviço de notificações da Apple. O conteúdo das mensagens continua cifrado.")
+                .font(.system(size: 11, weight: .regular, design: .default))
+                .foregroundStyle(palette.muted)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, 5)
+                .padding(.top, 18)
+
+            Text(verbatim: push.message ?? state)
+                .font(.system(size: 11, weight: .regular, design: .default))
+                .foregroundStyle(needsAttention ? palette.danger : palette.muted)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, 5)
+                .padding(.top, 10)
+                .accessibilityIdentifier("notifications.status")
+
+            if push.status?.unconfirmed == true {
+                Text("Não foi possível confirmar a remoção no servidor.")
+                    .font(.system(size: 11))
+                    .foregroundStyle(palette.danger)
+                    .padding(.horizontal, 5)
+                    .padding(.top, 10)
+                    .accessibilityIdentifier("notifications.unconfirmed")
             }
-            .font(.system(size: 11))
-            .foregroundStyle(XauXatPalette(scheme).muted)
-            .fixedSize(horizontal: false, vertical: true)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, 5)
-            .padding(.top, 18)
+            if push.contactIssue {
+                Text("Há conversas com a atualização das notificações pendente. Tenta novamente com o Tor ligado.")
+                    .font(.system(size: 11))
+                    .foregroundStyle(palette.danger)
+                    .padding(.horizontal, 5)
+                    .padding(.top, 10)
+            }
+            if push.denied, let url = URL(string: UIApplication.openSettingsURLString) {
+                Button("Abrir Definições do iOS") { UIApplication.shared.open(url) }
+                    .padding(.horizontal, 5)
+                    .padding(.top, 10)
+            }
+            if push.available && (push.mode != .off || push.message != nil || push.contactIssue ||
+                                  push.status?.state == .deleting) {
+                Button(push.mode == .off ? "Tentar novamente" : "Repetir verificação", action: push.retry)
+                    .padding(.horizontal, 5)
+                    .padding(.top, 10)
+                    .disabled(push.busy)
+                    .accessibilityIdentifier("notifications.retry")
+            }
+
+            Text("As mensagens só são sincronizadas com a aplicação aberta e desbloqueada.")
+                .font(.system(size: 11, weight: .regular, design: .default))
+                .foregroundStyle(palette.muted)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, 5)
+                .padding(.top, 10)
         }
         .navigationBarHidden(false)
         .navigationTitle("Notificações")
+        .buttonStyle(.plain)
+        .overlay {
+            if push.busy {
+                ProgressView()
+                    .tint(palette.ivory)
+                    .accessibilityLabel("A atualizar…")
+                    .allowsHitTesting(false)
+            }
+        }
     }
 }
