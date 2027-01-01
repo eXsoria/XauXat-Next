@@ -1,5 +1,6 @@
 // Group appearance follows XauXat 370, AddGroupView and XauXatHomeView.
 // The Next catalogue and the membership actions use the app's local account.
+// Interface de eXsoria/XauXat 8d263036, XauXatHomeView.swift (AGPL-3.0-only).
 import SwiftUI
 
 private struct GroupRequestRow: Identifiable {
@@ -49,6 +50,16 @@ struct XauGroupsPage: View {
     @State private var route: GroupPrivacy.Route?
     @State private var archive: GroupPrivacy.Grant?
 
+    private var relayNotice: XauXatRelayNotice.Level? {
+        guard archive == nil, scene == .active, groups.owner == profile.slotID,
+              !groups.rooms.isEmpty, !groups.connected, !groups.failed else { return nil }
+        return .connecting
+    }
+
+    private var showSearch: Bool {
+        searching || !query.isEmpty || voiceOver || archive != nil
+    }
+
     private func source(_ row: GroupRequestRow) -> PairedConversation? {
         guard let owner = profile.slotID, owner == groups.owner, scene == .active else { return nil }
         return directory.sessions.first {
@@ -57,32 +68,38 @@ struct XauGroupsPage: View {
     }
 
     var body: some View {
-        let visible = archive == nil ? requests.filter { source($0) != nil } : []
+        let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let visible = archive == nil ? requests.filter {
+            source($0) != nil && (term.isEmpty || ($0.offer.name ?? "Convite de grupo").localizedCaseInsensitiveContains(term))
+        } : []
         let visibleAccount = scene == .active && groups.owner != nil && groups.owner == profile.slotID
         let available = visibleAccount ? (archive.map { groups.protectedRooms($0) } ?? groups.rooms) : []
         let rooms = available
-            .filter { query.isEmpty || $0.title.localizedCaseInsensitiveContains(query) }
+            .filter { term.isEmpty || $0.title.localizedCaseInsensitiveContains(term) }
             .sorted { ($0.lastDate ?? .distantPast) > ($1.lastDate ?? .distantPast) }
         VStack(spacing: 0) {
-            Text("Grupos")
-                .accessibilityAddTraits(.isHeader)
-                .font(.system(size: 32, weight: .bold)).foregroundStyle(palette.ink)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, 22).padding(.top, 4).padding(.bottom, 18)
+            XauXatListTitle(title: "Grupos", palette: palette,
+                            searchRevealed: showSearch, relayNotice: relayNotice)
             if groups.failed {
                 Button("Não foi possível ler os grupos. Tentar novamente") {
                     Task { await groups.retry() }
                 }
                 .padding(.horizontal, 22).foregroundStyle(palette.danger)
             }
-            if groups.owner == profile.slotID, groups.privacy != nil,
-               searching || !query.isEmpty || voiceOver || archive != nil || groups.privacy?.archiveStamp != nil {
-                search.padding(.horizontal, 22).padding(.bottom, 8)
-                    .transition(.move(edge: .top).combined(with: .opacity))
+            if showSearch {
+                search
+                    .padding(.horizontal, 22)
+                    .padding(.bottom, 12)
+                    .transition(
+                        .asymmetric(
+                            insertion: .move(edge: .top).combined(with: .opacity),
+                            removal: .move(edge: .top).combined(with: .opacity)
+                        )
+                    )
             }
             if directory.restoring || groups.opening {
                 ProgressView().frame(maxHeight: .infinity)
-            } else if archive == nil && visible.isEmpty && available.isEmpty {
+            } else if archive == nil && visible.isEmpty && available.isEmpty && query.isEmpty {
                 XauXatEmptyState(palette: palette, title: "Ainda não tens grupos.",
                                  subtitle: "Usa o + para criar um grupo ou aceita o convite de um contacto.",
                                  actionTitle: "Novo grupo ou convite", action: create)
@@ -102,15 +119,36 @@ struct XauGroupsPage: View {
                             }
                         }
                         ForEach(rooms) { room in groupRow(room, viewing: archive) }
-                        if archive != nil && rooms.isEmpty { Text("Não há grupos arquivados.").foregroundStyle(palette.muted) }
-                        if rooms.isEmpty && !query.isEmpty { Text("Sem resultados").foregroundStyle(palette.muted) }
+                        if archive != nil && rooms.isEmpty {
+                            Text("Não há grupos arquivados.")
+                                .foregroundStyle(palette.muted)
+                                .padding(.top, 30)
+                        } else if visible.isEmpty && rooms.isEmpty && !query.isEmpty {
+                            VStack(spacing: 8) {
+                                Text("Sem resultados")
+                                    .font(.system(size: 16, weight: .semibold))
+                                    .foregroundStyle(palette.ink)
+
+                                Text("Não há grupos que correspondam à pesquisa.")
+                                    .font(.system(size: 14, weight: .regular))
+                                    .foregroundStyle(palette.muted)
+                            }
+                            .frame(maxWidth: .infinity)
+                            .padding(.top, 30)
+                        }
                         if let issue { Text(verbatim: issue).foregroundStyle(palette.danger).font(.footnote) }
                     }
                     .padding(.horizontal, 22)
                 }
                 .modifier(XauSearchPull(searching: $searching, query: query, enabled: archive == nil))
+                .refreshable {
+                    guard scene == .active, archive == nil, groups.owner == profile.slotID,
+                          directory.calls.current == nil, !directory.restoring else { return }
+                    await groups.retry()
+                }
             }
         }
+        .animation(.easeOut(duration: 0.20), value: relayNotice)
         .privacySensitive()
         .background {
             NavigationLink(isActive: Binding(
@@ -199,32 +237,47 @@ struct XauGroupsPage: View {
             .foregroundStyle(palette.ink)
         } else {
             HStack(spacing: 10) {
-                Image(systemName: "magnifyingglass").foregroundStyle(palette.muted)
+                Image(systemName: "magnifyingglass")
+                    .font(.system(size: 15, weight: .regular))
+                    .foregroundStyle(palette.muted)
+
                 TextField("Pesquisar grupos", text: $query)
-                    .disableAutocorrection(true)
+                    .font(.system(size: 15, weight: .regular))
+                    .foregroundStyle(palette.ink)
+                    .tint(palette.ink)
+                    .autocorrectionDisabled()
                     .textInputAutocapitalization(.never)
                     .submitLabel(.search)
                     .privacySensitive()
                     .accessibilityIdentifier("xauxat.search.groups")
-                if groups.privacy?.archiveStamp != nil {
+                if groups.owner == profile.slotID, groups.privacy?.archiveStamp != nil {
                     Button {
                         guard scene == .active, groups.owner == profile.slotID, challenge == nil else { return }
                         closeArchive()
                         challenge = XauGroupChallenge(.browse, groups: groups, profile: profile, finish: received)
                     } label: {
-                        Image(systemName: "archivebox").frame(width: 40, height: 40)
+                        Image(systemName: "archivebox")
+                            .frame(width: 40, height: 40)
+                            .contentShape(Rectangle())
                     }
+                    .buttonStyle(.plain)
                     .accessibilityLabel("Grupos arquivados")
                     .accessibilityHint("Abre o formulário seguro para confirmar o PIN.")
                     .accessibilityIdentifier("xauxat.search.archive")
                 }
                 if !query.isEmpty {
-                    Button { query = "" } label: { Image(systemName: "xmark.circle.fill") }
-                        .accessibilityLabel("Limpar pesquisa")
+                    Button { query = "" } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.system(size: 16))
+                            .foregroundStyle(palette.muted)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Limpar pesquisa")
                 }
             }
-            .padding(.horizontal, 14).frame(height: 40)
-            .background(palette.surface, in: RoundedRectangle(cornerRadius: 12))
+            .padding(.horizontal, 14)
+            .frame(height: 40)
+            .background(palette.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
         }
     }
 
@@ -345,30 +398,52 @@ private struct GroupLabel: View {
                 .resizable().scaledToFit().frame(width: 50, height: 50).foregroundStyle(palette.raised)
             VStack(alignment: .leading, spacing: 6) {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Text(verbatim: name).font(.system(size: 16, weight: .semibold)).foregroundStyle(palette.ink).lineLimit(1)
+                    Text(verbatim: name)
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(palette.ink)
+                        .lineLimit(1)
+
                     Spacer(minLength: 10)
+
                     if !revealed, !locked, let time {
-                        Text(time, style: Calendar.current.isDateInToday(time) ? .time : .date)
-                            .font(.system(size: 11)).foregroundStyle(palette.faint).lineLimit(1)
+                        xauListTimestamp(time)
+                            .font(.system(size: 11, weight: .regular))
+                            .foregroundStyle(palette.faint)
                     }
                 }
+
                 HStack(spacing: 7) {
-                    if locked { Image(systemName: "lock.fill").font(.caption2).foregroundStyle(palette.muted) }
-                    Text(verbatim: description).font(.system(size: 13.5))
-                        .foregroundStyle(invite ? palette.selectedTab : palette.muted).lineLimit(1)
-                    if unread > 0 {
-                        Spacer(minLength: 8)
+                    if locked {
+                        Image(systemName: "lock.fill")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(palette.faint)
+                    }
+
+                    Text(verbatim: description)
+                        .font(.system(size: 13.5, weight: .regular))
+                        .foregroundStyle(palette.muted)
+                        .lineLimit(1)
+                        .privacySensitive()
+
+                    Spacer(minLength: 8)
+
+                    if unread > 0 && !locked {
                         XauUnreadBadge(unread: unread, palette: palette)
                     }
                 }
             }
+            .offset(y: 1)
         }
         .padding(.vertical, 12)
         .contentShape(Rectangle())
         .overlay(alignment: .bottom) {
-            Rectangle().fill(palette.line.opacity(0.40)).frame(height: 0.5).padding(.leading, 64)
+            Rectangle()
+                .fill(palette.line.opacity(0.40))
+                .frame(height: 0.5)
+                .padding(.leading, 64)
         }
         .accessibilityElement(children: .combine)
+        .accessibilityHint(invite ? "Abre este convite" : "Abre esta conversa")
     }
 }
 
