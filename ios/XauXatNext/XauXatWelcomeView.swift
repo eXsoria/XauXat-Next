@@ -403,18 +403,25 @@ struct XauXatWelcomeView: View {
                     .fixedSize(horizontal: false, vertical: true)
                     XauNotificationChoices(mode: notifications, available: access?.notifications != nil,
                                            onboarding: true) { notifications = $0 }
-                    Text(access?.notifications == nil
-                         ? "As notificações push estão indisponíveis nesta versão."
-                         : "Depois de concluíres o registo, o iOS pede permissão se escolheres notificações. Podes mudar a opção nas Definições.")
+                    // XauXat 0.0.1 · 8d263036 · apps/ios/Shared/Views/XauXatHomeView.swift (AGPL-3.0).
+                    Text("Para receberes notificações imediatas ou periódicas, aceita o aviso de privacidade e autoriza-as no iOS. Se as desativares, abre o XauXat para veres as mensagens. Podes mudar esta opção nas Definições.")
                         .font(.system(size: 13))
                         .foregroundStyle(palette.muted)
                         .fixedSize(horizontal: false, vertical: true)
+
+                    if access?.notifications == nil {
+                        Text("As notificações push estão indisponíveis nesta versão. Escolhe «Desativado» para continuar.")
+                            .font(.system(size: 13))
+                            .foregroundStyle(palette.muted)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+
                 }
                 if let access {
                     agreement(access)
                 }
                 XauXatPrimaryButton(
-                    label: access == nil ? "Concluir" : "Aceitar os termos e concluir",
+                    label: profile.busy ? "A concluir…" : (access == nil ? "Concluir" : "Aceitar os termos e concluir"),
                     enabled: (access == nil || ageConfirmed) && !profile.busy,
                     action: submit
                 )
@@ -546,7 +553,7 @@ struct XauNotificationChoices: View {
         Button { choose(.off) } label: {
             NotificationRow(palette: palette, title: "Desligadas",
                             subtitle: "Abre o XauXat para receber mensagens",
-                            selected: mode == .off, showSeparator: !last)
+                            selected: mode == .off, showSeparator: onboarding || !last)
         }
         .accessibilityIdentifier(onboarding ? "onboarding.off" : "notifications.off")
         .accessibilityAddTraits(mode == .off ? .isSelected : [])
