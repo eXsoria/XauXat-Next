@@ -1,3 +1,4 @@
+// XauXat 8d263036 · Chat/ComposeMessage/SendMessageView.swift · AGPL-3.0
 import SwiftUI
 
 @MainActor
@@ -254,7 +255,7 @@ private struct SharedVaultNotes: View {
                 if groups.filesEnabled { choosing = true }
                 else { issue = "As transferências de ficheiros estão indisponíveis nesta versão." }
             } label: {
-                Image(systemName: "plus").font(.title2).frame(width: 40, height: 44)
+                Image(systemName: "plus").font(.title2.weight(.medium)).frame(width: 32, height: 44)
             }
             .accessibilityLabel("Adicionar ficheiro")
             .accessibilityIdentifier("vault.shared.addFile")
@@ -267,23 +268,23 @@ private struct SharedVaultNotes: View {
                 Button("Escolher ficheiro") { picker = .init(source: .document) }
                 Button("Cancelar", role: .cancel) {}
             }
-            Group {
-                if #available(iOS 16, *) {
-                    TextField("Nota", text: $draft, axis: .vertical).lineLimit(1...7)
-                } else { TextField("Nota", text: $draft) }
-            }
-            .autocorrectionDisabled()
-            .padding(.horizontal, 14).padding(.vertical, 11)
-            .background(palette.surface, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-            .accessibilityIdentifier("vault.shared.note")
+            NativeTextEditor(text: $draft, blocksInput: false)
+                .fixedSize(horizontal: false, vertical: true)
+                .layoutPriority(1)
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .background(scheme == .dark ? palette.background : Color.white, in: RoundedRectangle(cornerRadius: 21))
+                .overlay(RoundedRectangle(cornerRadius: 21).strokeBorder(Color.secondary.opacity(0.35), lineWidth: 0.5).allowsHitTesting(false))
+                .accessibilityLabel("Nota")
+                .accessibilityIdentifier("vault.shared.note")
             Button(action: save) {
-                Image(systemName: "arrow.up.circle.fill").font(.system(size: 34)).frame(width: 44, height: 44)
+                Image(systemName: "arrow.up.circle.fill").resizable().frame(width: 29, height: 29).frame(width: 44, height: 44)
             }
             .disabled(waiting || !SharedVault.valid(draft))
             .accessibilityLabel("Partilhar nota")
             .accessibilityIdentifier("vault.shared.saveNote")
         }
-        .padding(.horizontal, 12).padding(.vertical, 8)
+        .padding(.horizontal, 12).padding(.vertical, 4)
+        .background(.regularMaterial)
     }
 
     private func save() {
