@@ -20,6 +20,11 @@ struct XauGroupPolicyView: View {
     @State private var problem: String?
     @State private var saving = false
     @State private var unavailable = false
+    @State private var showSaveDialogue = false
+
+    private var needsSavePrompt: Bool {
+        page == .permissions && current && target.editable && draft != target.original
+    }
 
     init(_ page: Page, target: GroupResponse.PolicySelection, groups: XauGroups, profile: XauProfile) {
         self.page = page
@@ -79,16 +84,32 @@ struct XauGroupPolicyView: View {
         }
         .navigationTitle(page.rawValue)
         .navigationBarTitleDisplayMode(.inline)
+        .navigationBarBackButtonHidden(needsSavePrompt || saving)
         .toolbar {
+            if needsSavePrompt {
+                ToolbarItem(placement: .navigationBarLeading) {
+                    Button { showSaveDialogue = true } label: {
+                        Label("Voltar", systemImage: "chevron.left")
+                    }
+                    .disabled(saving)
+                }
+            }
             if target.editable {
                 ToolbarItem(placement: .navigationBarTrailing) {
                     if saving { ProgressView() }
-                    else { Button("Guardar", action: save).disabled(!maySave) }
+                    else if page != .permissions { Button("Guardar", action: save).disabled(!maySave) }
                 }
             }
         }
+        .confirmationDialog("Guardar preferências?", isPresented: $showSaveDialogue) {
+            Button("Guardar e notificar os membros", action: save).disabled(!maySave)
+            Button("Sair sem guardar") {
+                draft = target.original
+                dismiss()
+            }
+        }
         .privacySensitive()
-        .interactiveDismissDisabled(saving)
+        .interactiveDismissDisabled(saving || needsSavePrompt)
         .xauUnavailable($unavailable)
     }
 
@@ -96,23 +117,40 @@ struct XauGroupPolicyView: View {
         Section {
             Button { unavailable = true } label: { Label("Quem pode convidar", systemImage: "person.badge.plus") }
         } header: { Text("Convites de grupo") }
-        Section {
-            if target.editable {
-                Toggle(isOn: $draft.membersCanSend) {
-                    Label("Enviar mensagens", systemImage: draft.membersCanSend ? "paperplane.fill" : "paperplane")
-                }
-                .disabled(saving)
-                .accessibilityIdentifier("group.preferences.post")
-            } else {
-                HStack {
-                    Label("Enviar mensagens", systemImage: "paperplane")
-                    Spacer()
-                    Text(draft.membersCanSend ? "Sim" : "Não").foregroundStyle(.secondary)
+        sendMessagesSection
+        if target.editable {
+            Section {
+                Button("Repor") { draft = target.original }
+                    .disabled(saving || draft == target.original)
+                Button("Guardar e notificar os membros", action: save)
+                    .disabled(!maySave)
+                    .accessibilityIdentifier("group.preferences.save")
+            }
+        }
+    }
+
+    // GroupPreferencesView.swift · eXsoria/XauXat 8d263036, AGPL-3.0-only.
+    private var sendMessagesSection: some View {
+        let enabled = draft.membersCanSend
+        return Section {
+            HStack {
+                Image(systemName: enabled ? "paperplane.fill" : "paperplane")
+                    .foregroundColor(enabled ? .green : .secondary)
+                    .frame(width: 24)
+                if target.editable {
+                    Toggle("Enviar mensagens", isOn: $draft.membersCanSend)
+                        .disabled(saving)
+                        .accessibilityIdentifier("group.preferences.post")
+                } else {
+                    LabeledContent("Enviar mensagens", value: enabled ? "Sim" : "Não")
                 }
             }
         } footer: {
-            Text(draft.membersCanSend ? "Os membros podem enviar mensagens para este grupo." :
-                    "Só os administradores podem enviar mensagens para este grupo.")
+            if enabled {
+                Text("Os membros podem enviar mensagens para este grupo.")
+            } else {
+                Text("Só os administradores podem enviar mensagens para este grupo.")
+            }
         }
     }
 
