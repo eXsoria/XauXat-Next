@@ -1,3 +1,4 @@
+// eXsoria/XauXat 8d263036 · XauXatHomeView.swift · AGPL-3.0
 // Adapted for local Next notes from VaultPINView and XauXatHomeView,
 // eXsoria/XauXat 370 (b69f3e3b). See ios/NOTICE.md and LICENSE.reference.
 import SwiftUI
@@ -108,7 +109,7 @@ struct PersonalVaultView: View {
                     }
                 }
             }
-            .navigationTitle(Text(verbatim: session?.header.title ?? request.header?.title ?? "Cofre"))
+            .navigationTitle(Text(verbatim: step == .edit ? "Editar cofre" : (session?.header.title ?? request.header?.title ?? "Cofre")))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -242,29 +243,41 @@ struct PersonalVaultView: View {
     }
 
     private var editor: some View {
-        VStack(spacing: 18) {
-            Text("Editar cofre").font(.title2.bold())
-            XauXatSettingsCard(palette: palette) {
+        XauXatSettingsPage {
+            XauXatSettingsSection {
                 TextField("Nome do cofre", text: $title)
-                    .autocorrectionDisabled().padding()
+                    .autocorrectionDisabled()
                     .onChange(of: title) { title = String($0.prefix(40)) }
+                    .xauXatSettingsField()
                     .accessibilityIdentifier("vault.title")
-                Divider()
-                Picker("Cor do ícone", selection: $tint) {
-                    Text("Predefinida").tag(PersonalVault.Tint?.none)
-                    ForEach(PersonalVault.Tint.allCases, id: \.self) { option in
-                        Label { Text(option.label) } icon: {
-                            Image(systemName: "lock.square.fill").foregroundColor(option.color)
-                        }.tag(Optional(option))
+                XauXatSettingsDivider()
+                HStack {
+                    Text("Cor do ícone")
+                    Spacer()
+                    Picker("Cor do ícone", selection: $tint) {
+                        Text("Predefinida").tag(PersonalVault.Tint?.none)
+                        ForEach(PersonalVault.Tint.allCases, id: \.self) { choice in
+                            Label { Text(choice.label) } icon: {
+                                Image(systemName: "lock.square.fill").foregroundColor(choice.color)
+                            }
+                            .tag(Optional(choice))
+                        }
                     }
-                }.pickerStyle(.menu).padding()
+                    .pickerStyle(.menu)
+                    .labelsHidden()
+                }
+                .xauXatSettingsField()
             }
+            .disabled(working)
             if let feedback { Text(verbatim: feedback).foregroundStyle(palette.danger) }
-            Spacer()
-            XauXatPrimaryButton(label: "Guardar", enabled: !working && !title.isEmpty) { submit() }
-                .accessibilityIdentifier("vault.saveSettings")
         }
-        .padding(22)
+        .toolbar {
+            ToolbarItem(placement: .confirmationAction) {
+                Button("Guardar", action: submit)
+                    .disabled(working || title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .accessibilityIdentifier("vault.saveSettings")
+            }
+        }
     }
 
     private func clear(revoke: Bool = true) {
