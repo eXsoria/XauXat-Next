@@ -21,14 +21,14 @@ struct PasscodeView: View {
     let buttonsEnabled: Bool
     var biometrics: (() -> Void)?
 
-    var title: String = "Introduz o teu PIN"
-    var cancelEntry: (() -> Void)?
+    var title: LocalizedStringKey = "Introduz o teu PIN"
+    var onCancel: (() -> Void)?
     var submitLabel: LocalizedStringKey = "Continuar"
     var submit: (() -> Void)?
 
     private func cancel() {
         passcode = ""
-        cancelEntry?()
+        onCancel?()
     }
 
     var body: some View {
@@ -92,12 +92,14 @@ struct PasscodeView: View {
             VStack(spacing: 24) {
                 heading
                 passcodeIndicators
-                biometricAction
-                if submit != nil {
+                if onCancel != nil {
                     HStack(spacing: 36) {
                         Button("Cancelar", action: cancel).disabled(!buttonsEnabled)
-                        submitAction
+                        if submit != nil { submitAction }
                     }
+                    .frame(minHeight: 44)
+                } else {
+                    biometricAction
                 }
             }
             .frame(maxWidth: geometry.size.width * 0.34)
@@ -119,7 +121,7 @@ struct PasscodeView: View {
 
     private var heading: some View {
         VStack(spacing: 8) {
-            Text(verbatim: title)
+            Text(title)
                 .foregroundStyle(palette.ink)
                 .font(.system(.title2, design: .rounded).weight(.semibold))
                 .multilineTextAlignment(.center)

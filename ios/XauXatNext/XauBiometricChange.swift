@@ -26,7 +26,7 @@ struct XauBiometricChange: View {
             : "O XauXat vai voltar a pedir o PIN da aplicação sempre que o desbloqueares."
         return PasscodeView(passcode: $pin, reason: warning ?? profile.pinStatus.message ?? explanation,
                             buttonsEnabled: scene == .active && work == nil && !profile.busy && !profile.pinStatus.blocked,
-                            title: "Confirma o PIN da aplicação", cancelEntry: { dismiss() },
+                            title: "Confirma o PIN da aplicação", onCancel: { dismiss() },
                             submitLabel: enabling ? "Ativar biometria" : "Usar apenas o PIN", submit: submit)
         .onChange(of: pin) { if !$0.isEmpty { warning = nil } }
         .interactiveDismissDisabled(work != nil)
