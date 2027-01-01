@@ -129,96 +129,27 @@ private struct XauRelayDetails: View {
     }
 }
 
-struct XauSettingsHelp: View {
-    @Environment(\.colorScheme) private var scheme
-    @State private var support = false
-    private var palette: XauXatPalette { XauXatPalette(scheme) }
+// XauXat 0.0.1 · 8d263036 · apps/ios/Shared/Views/XauXatHomeView.swift · AGPLv3.
+private struct XauXatHelpStep: View {
+    let palette: XauXatPalette
+    let number: String
+    let title: LocalizedStringKey
+    let detail: LocalizedStringKey
 
     var body: some View {
-        XauXatSettingsPage(spacing: 0) {
-            Text("Ajuda com o XauXat")
-                .font(.title.weight(.bold))
-                .foregroundStyle(palette.ink)
-                .padding(.bottom, 8)
-                .accessibilityAddTraits(.isHeader)
-            Text("Cria ligações privadas, troca mensagens e mantém o controlo dos teus dados locais.")
-                .font(.footnote)
-                .foregroundStyle(palette.muted)
-                .fixedSize(horizontal: false, vertical: true)
-                .padding(.bottom, 30)
-            XauXatSectionTitle("INICIAR UMA CONVERSA", palette: palette)
-            XauXatSettingsCard(palette: palette) {
-                step("01", "Abre o menu +", "Usa o botão no topo de Conversas ou Contactos.")
-                step("02", "Escolhe como te ligar", "Cria um código QR privado, lê um código ou escolhe uma imagem QR da fototeca.")
-                step("03", "Partilha em privado", "Partilha convites QR apenas com quem queres contactar.")
-            }
-            XauXatSectionTitle("FORMATAÇÃO DE MENSAGENS", palette: palette).padding(.top, 28)
-            XauXatSettingsCard(palette: palette) {
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("Escreve os sinais como nos exemplos. Toca nos pontos para mostrar ou ocultar o texto.")
-                        .font(.subheadline.weight(.semibold))
-                        .fixedSize(horizontal: false, vertical: true)
-                        .padding(.bottom, 8)
-                    format("*negrito*", Text("negrito").bold(), "Negrito entre asteriscos")
-                    format("_itálico_", Text("itálico").italic(), "Itálico entre traços inferiores")
-                    format("~rasurado~", Text("rasurado").strikethrough(), "Rasurado entre sinais de til")
-                    format("`a + b`", Text("a + b").font(.body.monospaced()), "Código entre acentos graves")
-                    format("!1 cor!", Text("cor").foregroundColor(.red), "Vermelho com ponto de exclamação, 1, espaço, texto e ponto de exclamação")
-                    XauSettingsPair {
-                        Text(verbatim: "#segredo#").font(.body.monospaced())
-                            .accessibilityLabel("Texto oculto entre cardinais")
-                    } value: {
-                        XauMessageLinks(text: "#segredo#", allowsLinks: false)
-                    }
-                    Text("Ocultar texto só muda a apresentação. O texto original continua disponível ao copiar, editar ou reencaminhar. Para restringir o acesso, usa Proteger com código.")
-                        .font(.footnote).foregroundStyle(palette.muted)
-                }
-                .foregroundStyle(palette.ink)
-                .padding(16)
-                .frame(maxWidth: .infinity, alignment: .leading)
-            }
-            XauXatSectionTitle("APOIO E SEGURANÇA", palette: palette).padding(.top, 28)
-            XauXatSettingsCard(palette: palette) {
-                Button { support = true } label: {
-                    XauXatSettingsRow(palette: palette, symbol: "bubble.left.and.bubble.right",
-                                      title: "Contactar o apoio do XauXat", showSeparator: false)
-                }
-                .accessibilityIdentifier("account.support")
-            }
-            XauXatSectionTitle("APOIO À BETA", palette: palette).padding(.top, 28)
-            XauXatSettingsCard(palette: palette) {
-                Text("Para obteres apoio na beta, abre o XauXat no TestFlight e escolhe Enviar feedback da beta.")
-                    .font(.footnote)
-                    .foregroundStyle(palette.ink)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(16)
-            }
-        }
-        .navigationBarHidden(false)
-        .navigationTitle("Apoio do XauXat")
-        .buttonStyle(.plain)
-        .sheet(isPresented: $support) { XauSupport(origin: .help) }
-    }
-
-    private func format(_ syntax: String, _ example: Text, _ hint: LocalizedStringKey) -> some View {
-        XauSettingsPair {
-            Text(verbatim: syntax).font(.body.monospaced())
-        } value: {
-            example
-        }
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(hint)
-    }
-
-    private func step(_ number: String, _ title: LocalizedStringKey, _ detail: LocalizedStringKey) -> some View {
         HStack(alignment: .top, spacing: 14) {
-            Text(verbatim: number)
-                .font(.caption.weight(.bold)).foregroundStyle(palette.muted)
-                .fixedSize()
-                .frame(minWidth: 24, alignment: .leading)
+            Text(number)
+                .font(.system(size: 12, weight: .bold, design: .default))
+                .foregroundStyle(palette.muted)
+                .frame(width: 24, alignment: .leading)
+
             VStack(alignment: .leading, spacing: 5) {
-                Text(title).font(.subheadline.weight(.bold)).foregroundStyle(palette.ink)
-                Text(detail).font(.caption).foregroundStyle(palette.muted)
+                Text(title)
+                    .font(.system(size: 14, weight: .bold, design: .default))
+                    .foregroundStyle(palette.ink)
+                Text(detail)
+                    .font(.system(size: 12, weight: .regular, design: .default))
+                    .foregroundStyle(palette.muted)
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
@@ -226,6 +157,130 @@ struct XauSettingsHelp: View {
         .padding(.vertical, 15)
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .combine)
+    }
+}
+
+private struct XauMarkdownHelp: View {
+    @Environment(\.colorScheme) private var colorScheme
+
+    private var colorExample: Text {
+        let start = Text("cor").foregroundColor(.red) + Text(verbatim: " (")
+        let first = color("1", .red) + color("2", .green) + color("3", .blue)
+        let last = color("4", .yellow) + color("5", .cyan) + Text("6").foregroundColor(Color(uiColor: .magenta))
+        return start + first + last + Text(verbatim: ")")
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Podes usar Markdown para formatar mensagens.")
+                .padding(.bottom)
+            mdFormat("*negrito*", Text("negrito").bold())
+            mdFormat("_itálico_", Text("itálico").italic())
+            mdFormat("~rasurado~", Text("rasurado").strikethrough())
+            mdFormat("`a + b`", Text("`a + b`").font(.body.monospaced()))
+            mdFormat("!1 cor!", colorExample)
+            HStack {
+                Text(verbatim: "#segredo#").frame(width: 120, alignment: .leading)
+                XauMessageLinks(text: "#segredo#", allowsLinks: false)
+                Text("(pode ser copiado)")
+            }
+            .textSelection(.enabled)
+            Text("Ocultar texto só muda a apresentação. Para restringir o acesso, usa Proteger com código.")
+                .font(.footnote).foregroundStyle(XauXatPalette(colorScheme).muted)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+private func mdFormat(_ format: String, _ example: Text) -> some View {
+    HStack {
+        Text(verbatim: format).frame(width: 120, alignment: .leading)
+        example
+    }
+}
+
+private func color(_ s: String, _ c: Color) -> Text {
+    Text(s).foregroundColor(c) + Text(verbatim: ", ")
+}
+
+struct XauSettingsHelp: View {
+    @State private var support = false
+    @Environment(\.colorScheme) private var colorScheme
+
+    private var palette: XauXatPalette { XauXatPalette(colorScheme) }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 0) {
+                Text("Ajuda com o XauXat")
+                    .font(.system(size: 26, weight: .bold, design: .default))
+                    .foregroundStyle(palette.ink)
+                    .padding(.bottom, 8)
+                    .accessibilityAddTraits(.isHeader)
+
+                Text("Cria ligações privadas, troca mensagens e mantém o controlo dos teus dados locais.")
+                    .font(.system(size: 13, weight: .regular, design: .default))
+                    .foregroundStyle(palette.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.bottom, 30)
+
+                XauXatSectionTitle("INICIAR UMA CONVERSA", palette: palette)
+                XauXatSettingsCard(palette: palette) {
+                    XauXatHelpStep(
+                        palette: palette,
+                        number: "01",
+                        title: "Abre o menu +",
+                        detail: "Usa o botão no topo de Conversas ou Contactos."
+                    )
+                    XauXatHelpStep(
+                        palette: palette,
+                        number: "02",
+                        title: "Escolhe como te ligar",
+                        detail: "Cria um código QR privado, lê um código ou escolhe uma imagem QR da fototeca."
+                    )
+                    XauXatHelpStep(
+                        palette: palette,
+                        number: "03",
+                        title: "Partilha em privado",
+                        detail: "Partilha convites QR apenas com quem queres contactar."
+                    )
+                }
+
+                XauXatSectionTitle("FORMATAÇÃO DE MENSAGENS", palette: palette)
+                    .padding(.top, 28)
+                XauXatSettingsCard(palette: palette) {
+                    XauMarkdownHelp()
+                        .foregroundStyle(palette.ink)
+                        .padding(16)
+                }
+
+                XauXatSectionTitle("APOIO E SEGURANÇA", palette: palette)
+                    .padding(.top, 28)
+                XauXatSettingsCard(palette: palette) {
+                    Button { support = true } label: {
+                        XauXatSettingsRow(palette: palette, symbol: "bubble.left.and.bubble.right", title: "Contactar o apoio do XauXat", showSeparator: false)
+                    }
+                    .accessibilityIdentifier("account.support")
+                }
+
+                XauXatSectionTitle("APOIO À BETA", palette: palette)
+                    .padding(.top, 28)
+                XauXatSettingsCard(palette: palette) {
+                    Text("Para obteres apoio na beta, abre o XauXat no TestFlight e escolhe Enviar feedback da beta.")
+                        .font(.system(size: 13, weight: .regular, design: .default))
+                        .foregroundStyle(palette.ink)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(16)
+                }
+            }
+            .padding(22)
+        }
+        .background(palette.background.ignoresSafeArea())
+        .navigationBarHidden(false)
+        .navigationTitle("Apoio do XauXat")
+        .navigationBarTitleDisplayMode(.inline)
+        .buttonStyle(.plain)
+        .sheet(isPresented: $support) { XauSupport(origin: .help) }
     }
 }
 
