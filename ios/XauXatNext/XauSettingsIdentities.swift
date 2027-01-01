@@ -1,4 +1,4 @@
-// XauXat 370, Shared/Views/UserSettings/{UserProfilesView,HiddenProfileView}.swift.
+// XauXat 0.0.1 8d263036, Shared/Views/UserSettings/{UserProfilesView,HiddenProfileView}.swift.
 // The password prompt is kept separate from ordinary profile search. See ios/NOTICE.md.
 import SwiftUI
 
@@ -19,6 +19,7 @@ struct XauSettingsIdentities: View {
     @State private var work: Task<Void, Never>?
     @State private var request = UUID()
     private var palette: XauXatPalette { XauXatPalette(scheme) }
+    private var trimmedSearch: String { search.trimmingCharacters(in: .whitespaces) }
     private var canCreate: Bool { plus.isAuthorized(for: .multipleIdentities) }
     private var canProtect: Bool { plus.isAuthorized(for: .protectedProfiles) && profile.identityCount > 1 }
     private var active: Bool { scene == .active && profile.slotID != nil && profile.name != nil }
@@ -77,22 +78,31 @@ struct XauSettingsIdentities: View {
             Section {
                 if work != nil { ProgressView() }
                 if let error { Text(verbatim: error).foregroundStyle(palette.danger) }
-                ForEach(entries.filter { search.isEmpty || $0.name.localizedCaseInsensitiveContains(search) }) { row in
+                ForEach(entries.filter { trimmedSearch.isEmpty || $0.name.localizedCaseInsensitiveContains(trimmedSearch) }) { row in
                     identity(row)
                 }
-                if !protectedOnly && search.isEmpty && canCreate {
+                if !protectedOnly && trimmedSearch.isEmpty && canCreate {
                     Button { sheet = .create } label: {
                         Label("Adicionar perfil", systemImage: "plus")
-                            .frame(maxWidth: .infinity, minHeight: 38, alignment: .leading)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .frame(height: 38)
+                            .padding(.leading, 16).padding(.vertical, 8).padding(.trailing, 32)
+                            .contentShape(Rectangle())
+                            .padding(.leading, -16).padding(.vertical, -8).padding(.trailing, -32)
                     }
                     .disabled(!ready)
                     .accessibilityIdentifier("account.create")
                 }
             } footer: {
-                if !entries.isEmpty {
-                    Text("Toca numa identidade para a ativar.")
-                        .foregroundStyle(palette.muted).font(.system(size: 11))
+                VStack(alignment: .leading, spacing: 8) {
+                    if !entries.isEmpty { Text("Toca numa identidade para a ativar.") }
+                    if !protectedOnly && !canCreate {
+                        Text("Manténs acesso às tuas identidades. Para criar ou proteger outra, precisas do XauXat Plus.")
+                    }
                 }
+                .foregroundColor(palette.muted)
+                .font(.system(size: 11))
+                .padding(.top, 8)
             }
             if !protectedOnly {
                 Section {
@@ -105,9 +115,7 @@ struct XauSettingsIdentities: View {
                         }
                     }
                 } footer: {
-                    if !canCreate {
-                        Text("Manténs acesso às tuas identidades. Para criar ou proteger outra, precisas do XauXat Plus.")
-                    } else if profile.identityCount == 1 {
+                    if canCreate && profile.identityCount == 1 {
                         Text("Para proteger um perfil, mantém pelo menos outra identidade visível.")
                     }
                 }
@@ -118,13 +126,20 @@ struct XauSettingsIdentities: View {
     private func identity(_ row: XauIdentityPreview) -> some View {
         HStack(spacing: 12) {
             Button { activate(row) } label: {
-                HStack(spacing: 14) {
-                    XauAccountImage(photo: row.photo, size: 44)
-                    Text(verbatim: row.name).foregroundStyle(palette.ink).lineLimit(1)
+                HStack {
+                    XauAccountImage(photo: row.photo, size: 38)
+                        .padding(.trailing, 12)
+                    Text(verbatim: row.name).lineLimit(1)
                     Spacer()
-                    if row.protected { Image(systemName: "lock").foregroundStyle(palette.muted) }
-                    if row.active { Image(systemName: "checkmark.circle.fill").foregroundStyle(palette.success) }
+                    if row.active {
+                        Image(systemName: "checkmark").foregroundColor(palette.ink)
+                    } else if row.protected {
+                        Image(systemName: "lock").foregroundColor(palette.muted)
+                    } else {
+                        Image(systemName: "checkmark").foregroundColor(.clear).accessibilityHidden(true)
+                    }
                 }
+                .foregroundColor(palette.ink)
                 .contentShape(Rectangle())
             }
             .accessibilityAddTraits(row.active ? .isSelected : [])
@@ -138,8 +153,10 @@ struct XauSettingsIdentities: View {
                 .accessibilityLabel("Gerir identidade")
             }
         }
-        .swipeActions(edge: .leading, allowsFullSwipe: false) {
-            if row.protected || canProtect { protectionAction(row) }
+        .swipeActions(edge: .leading, allowsFullSwipe: true) {
+            if row.protected || canProtect {
+                protectionAction(row).tint(row.protected ? Color.green : Color.gray)
+            }
         }
         .disabled(!ready)
     }
