@@ -3,6 +3,7 @@
 import SwiftUI
 import UIKit
 
+// XauXat 0.0.1 · 8d263036 · apps/ios/Shared/Views/XauXatHomeView.swift · AGPLv3.
 @MainActor
 struct XauXatSettingsHome: View {
     let name: String
@@ -15,8 +16,9 @@ struct XauXatSettingsHome: View {
     private var palette: XauXatPalette { XauXatPalette(colorScheme) }
 
     @State private var showProfile = false
-    @ScaledMetric(relativeTo: .headline) var nameSize: CGFloat = 18
     @Environment(\.dynamicTypeSize) private var textSize
+    @ScaledMetric(relativeTo: .headline) private var nameSize: CGFloat = 18
+    @ScaledMetric(relativeTo: .footnote) private var bioSize: CGFloat = 13
 
     var body: some View {
         ScrollView {
@@ -38,22 +40,42 @@ struct XauXatSettingsHome: View {
         }
     }
 
+    private var plusStatusLabel: String {
+        if plus.access.includedInBuild { return "Incluído" }
+        switch plus.access.status {
+        case .active: return "Ativo"
+        case .checking: return "A verificar"
+        case .notPurchased, .expired, .revoked, .unverified, .unavailable: return "Free"
+        }
+    }
+
+    private var canCreateIdentities: Bool {
+        plus.isAuthorized(for: .multipleIdentities)
+    }
+
+    private var profileSubtitle: String {
+        guard let bio = account.publication?.details.trimmed.bio, !bio.isEmpty else {
+            return "A tua identidade privada"
+        }
+        return bio
+    }
+
     private var profile: some View {
         Button { showProfile = true } label: {
             HStack(spacing: 14) {
                 XauAccountImage(photo: account.publication?.photo, size: 64)
                 VStack(alignment: .leading, spacing: 5) {
                     Text(verbatim: name)
-                        .font(.system(size: nameSize, weight: .bold))
+                        .font(.system(size: textSize.isAccessibilitySize ? nameSize : 18, weight: .bold, design: .default))
                         .foregroundStyle(palette.ink)
                         .lineLimit(textSize.isAccessibilitySize ? nil : 1)
-                    Text("A tua identidade privada")
-                        .font(.footnote)
+                    Text(verbatim: profileSubtitle)
+                        .font(.system(size: textSize.isAccessibilitySize ? bioSize : 13, weight: .regular, design: .default))
                         .foregroundStyle(palette.muted)
-                        .fixedSize(horizontal: false, vertical: true)
+                        .lineLimit(textSize.isAccessibilitySize ? nil : 1)
                 }
                 .multilineTextAlignment(.leading)
-                Spacer(minLength: 0)
+                Spacer()
                 Image(systemName: "arrow.right").foregroundStyle(palette.faint)
             }
             .padding(16)
@@ -68,10 +90,15 @@ struct XauXatSettingsHome: View {
     @ViewBuilder private var plan: some View {
         XauXatSectionTitle("PLANO", palette: palette).padding(.top, 26)
         XauXatSettingsCard(palette: palette) {
-            NavigationLink { XauXatPlusView(plus: plus) } label: {
+            NavigationLink {
+                XauXatPlusView(plus: plus)
+                    .navigationTitle("XauXat Plus")
+                    .navigationBarTitleDisplayMode(.inline)
+            } label: {
                 XauXatSettingsRow(palette: palette, symbol: "plus.circle",
-                                  title: "XauXat Plus", value: plus.access.planName, showSeparator: false)
+                                  title: "XauXat Plus", value: plusStatusLabel, showSeparator: false)
             }
+            .accessibilityHint("Consulta a subscrição ou restaura compras")
             .accessibilityIdentifier("account.plus")
         }
     }
@@ -79,11 +106,35 @@ struct XauXatSettingsHome: View {
     @ViewBuilder private var application: some View {
         XauXatSectionTitle("APLICAÇÃO", palette: palette).padding(.top, 26)
         XauXatSettingsCard(palette: palette) {
-            NavigationLink { XauSettingsIdentities() } label: {
-                XauXatSettingsRow(palette: palette, symbol: "person.2", title: "Identidades",
-                                  value: plus.isAuthorized(for: .multipleIdentities) ? "\(account.identityCount)" : "Existentes")
+            if canCreateIdentities || account.identityCount > 1 {
+                NavigationLink { XauSettingsIdentities() } label: {
+                    XauXatSettingsRow(
+                        palette: palette,
+                        symbol: "person.2",
+                        title: "Identidades",
+                        value: canCreateIdentities ? "\(account.identityCount)" : "Existentes"
+                    )
+                }
+                .accessibilityHint(canCreateIdentities
+                    ? "Cria, alterna e protege identidades XauXat separadas"
+                    : "Gere identidades existentes. Para criar novas identidades precisas de XauXat Plus.")
+                .accessibilityIdentifier("account.identities")
+            } else {
+                NavigationLink {
+                    XauXatPlusView(plus: plus)
+                        .navigationTitle("XauXat Plus")
+                        .navigationBarTitleDisplayMode(.inline)
+                } label: {
+                    XauXatSettingsRow(
+                        palette: palette,
+                        symbol: "person.2",
+                        title: "Identidades",
+                        value: "Plus"
+                    )
+                }
+                .accessibilityHint("Desbloqueia várias identidades com o XauXat Plus")
+                .accessibilityIdentifier("account.identities")
             }
-            .accessibilityIdentifier("account.identities")
             NavigationLink { XauSettingsPrivacy(name: name, photo: account.publication?.photo) } label: {
                 XauXatSettingsRow(palette: palette, symbol: "lock", title: "Privacidade e segurança")
             }
@@ -121,7 +172,11 @@ struct XauXatSettingsHome: View {
     @ViewBuilder private var support: some View {
         XauXatSectionTitle("APOIO", palette: palette).padding(.top, 26)
         XauXatSettingsCard(palette: palette) {
-            NavigationLink { XauSettingsHelp() } label: {
+            NavigationLink {
+                XauSettingsHelp()
+                    .navigationTitle("Apoio do XauXat")
+                    .navigationBarTitleDisplayMode(.inline)
+            } label: {
                 XauXatSettingsRow(palette: palette, symbol: "questionmark.circle", title: "Ajuda e apoio")
             }
             .accessibilityIdentifier("account.help")
