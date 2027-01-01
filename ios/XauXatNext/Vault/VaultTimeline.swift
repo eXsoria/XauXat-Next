@@ -1,3 +1,4 @@
+// XauXat 8d263036 · Chat/ComposeMessage/SendMessageView.swift · AGPL-3.0
 import SwiftUI
 
 @MainActor
@@ -51,7 +52,7 @@ struct VaultTimeline: View {
                     }
                     .onAppear { if let id = notes.last?.id { proxy.scrollTo(id, anchor: .bottom) } }
                     .onChange(of: notes.last?.id) { id in
-                        if let id { proxy.scrollTo(id, anchor: .bottom) }
+                        if let id { withAnimation { proxy.scrollTo(id, anchor: .bottom) } }
                     }
                 }
             }
@@ -60,6 +61,7 @@ struct VaultTimeline: View {
             }
             if selection == nil { composer }
         }
+        .background(ConversationWallpaper(scheme: scheme))
         .foregroundStyle(palette.ink)
         .disabled(saving || picker != nil)
         .overlay {
@@ -122,8 +124,7 @@ struct VaultTimeline: View {
                     Text(note.date, style: .time)
                 }.font(.caption2).foregroundStyle(palette.muted)
             }
-            .padding(.horizontal, 14).padding(.vertical, 10)
-            .background(palette.surface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .modifier(ChatBubbleFace(outgoing: true, bottom: 5))
         }
         .contentShape(Rectangle())
         .onTapGesture {
@@ -163,7 +164,7 @@ struct VaultTimeline: View {
             }
             HStack(alignment: .bottom, spacing: 10) {
                 Button { choosing = true } label: {
-                    Image(systemName: "plus").frame(width: 40, height: 44)
+                    Image(systemName: "plus").font(.title2.weight(.medium)).frame(width: 32, height: 44)
                 }
                 .accessibilityLabel("Adicionar ficheiro")
                 .accessibilityIdentifier("vault.attach")
@@ -175,26 +176,24 @@ struct VaultTimeline: View {
                     Button("Escolher ficheiro") { picker = .init(source: .document) }
                     Button("Cancelar", role: .cancel) {}
                 }
-                Group {
-                    if #available(iOS 16, *) {
-                        TextField("Nota", text: $draft, axis: .vertical).lineLimit(1...7)
-                    } else {
-                        TextField("Nota", text: $draft)
-                    }
-                }
-                .autocorrectionDisabled()
-                .accessibilityIdentifier("vault.note")
-                .padding(.horizontal, 14).padding(.vertical, 11)
-                .background(palette.surface, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+                NativeTextEditor(text: $draft, blocksInput: false)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .layoutPriority(1)
+                    .frame(maxWidth: .infinity, minHeight: 44)
+                    .background(scheme == .dark ? palette.background : Color.white, in: RoundedRectangle(cornerRadius: 21))
+                    .overlay(RoundedRectangle(cornerRadius: 21).strokeBorder(Color.secondary.opacity(0.35), lineWidth: 0.5).allowsHitTesting(false))
+                    .accessibilityLabel("Nota")
+                    .accessibilityIdentifier("vault.note")
                 Button { change(.save(editing, draft)) } label: {
                     Image(systemName: editing == nil ? "arrow.up.circle.fill" : "checkmark.circle.fill")
-                        .font(.system(size: 34)).frame(width: 44, height: 44)
+                        .resizable().frame(width: 29, height: 29).frame(width: 44, height: 44)
                 }
                 .disabled(!Note.accepts(draft) && !(draft.isEmpty && editing?.attachment != nil))
                 .accessibilityIdentifier("vault.saveNote")
                 .accessibilityLabel("Guardar nota")
             }
-        }.padding(.horizontal, 12).padding(.vertical, 8)
+        }.padding(.horizontal, 12).padding(.vertical, 4)
+        .background(.regularMaterial)
     }
 
     private func show(_ action: VaultFileRequest.Action) {
