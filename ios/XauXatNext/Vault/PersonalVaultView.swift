@@ -256,7 +256,7 @@ struct PersonalVaultView: View {
                     Spacer()
                     Picker("Cor do ícone", selection: $tint) {
                         Text("Predefinida").tag(PersonalVault.Tint?.none)
-                    ForEach(PersonalVault.Tint.allCases, id: \.self) { choice in
+                        ForEach(PersonalVault.Tint.allCases, id: \.self) { choice in
                             Label { Text(choice.label) } icon: {
                                 Image(systemName: "lock.square.fill").foregroundColor(choice.color)
                             }
