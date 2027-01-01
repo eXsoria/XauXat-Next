@@ -169,7 +169,7 @@ final class XauXatNextUITests: XCTestCase {
         if app.buttons["vault.separate"].waitForExistence(timeout: 3) {
             tap("vault.separate", requireHittable: true)
         }
-        XCTAssertTrue(app.secureTextFields["vault.pin"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.buttons["profile.digit.0"].waitForExistence(timeout: 8))
         tap("vault.close", requireHittable: true)
         tap("xauxat.vault.add", requireHittable: true)
         XCTAssertTrue(app.buttons["vault.app"].waitForExistence(timeout: 8))
