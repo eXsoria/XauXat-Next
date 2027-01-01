@@ -115,7 +115,7 @@ struct XauDuressSetup: View {
             .sheet(item: $input, onDismiss: { candidate = "" }) { target in
                 PasscodeView(passcode: $candidate, reason: profile.pinStatus.message,
                              buttonsEnabled: available && !profile.busy && !profile.pinStatus.blocked,
-                             title: target.title, cancelEntry: { input = nil }, submitLabel: "Confirmar", submit: {
+                             title: "\(target.title)", onCancel: { input = nil }, submitLabel: "Confirmar", submit: {
                     guard available, !profile.busy, !profile.pinStatus.blocked, candidate.count == 6 else { return }
                     switch target {
                     case .primary: main = candidate

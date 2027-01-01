@@ -1,3 +1,4 @@
+// UI from eXsoria/XauXat 8d263036, LocalAuth/ConversationAccess.swift and PasscodeView.swift. AGPL-3.0, see ios/NOTICE.md.
 // Visual and interaction reference: XauXat 0.0.1 ConversationAccess.swift
 // at b69f3e3b. The PIN policy and history permissions belong to Next.
 import SwiftUI
@@ -71,7 +72,6 @@ struct XauConversationLock<Authority: XauLockAuthority>: View {
     @State private var errorText: String?
     @State private var work: Task<Void, Never>?
     @State private var unavailable = false
-    @FocusState private var focused: Bool
 
     init(chat: Authority, request: ConversationLock.Request, sharedVault: Bool = false,
          linkedArchivePIN: Bool = false) {
@@ -99,7 +99,7 @@ struct XauConversationLock<Authority: XauLockAuthority>: View {
         if sharedVault {
             switch step {
             case .choose: return "Proteger cofre partilhado"
-            case .app, .authorizeNew: return "Introduz o PIN da aplicação"
+            case .app, .authorizeNew: return "Introduz o PIN da app"
             case .create: return "Define o PIN deste cofre"
             case .confirm: return "Confirma o PIN deste cofre"
             case .separate: return "Introduz o PIN deste cofre"
@@ -108,7 +108,7 @@ struct XauConversationLock<Authority: XauLockAuthority>: View {
         if request.scope.archive {
             switch step {
             case .choose: return "PIN dos grupos arquivados"
-            case .app, .authorizeNew: return "Introduz o PIN da aplicação"
+            case .app, .authorizeNew: return "Introduz o PIN da app"
             case .create: return "Novo PIN dos grupos arquivados"
             case .confirm: return "Confirma o PIN dos grupos arquivados"
             case .separate: return "Introduz o PIN dos grupos arquivados"
@@ -116,7 +116,7 @@ struct XauConversationLock<Authority: XauLockAuthority>: View {
         }
         switch step {
         case .choose: return "Trancar conversa"
-        case .app, .authorizeNew: return "Introduz o PIN da aplicação"
+        case .app, .authorizeNew: return "Introduz o PIN da app"
         case .create: return "Define o PIN desta conversa"
         case .confirm: return "Confirma o PIN desta conversa"
         case .separate: return "Conversa trancada"
@@ -127,30 +127,13 @@ struct XauConversationLock<Authority: XauLockAuthority>: View {
         ZStack {
             palette.background.ignoresSafeArea()
             if active {
-                VStack(spacing: 0) {
-                    if chat.staysOpen(after: request) {
-                        EmptyView() // The navigation back button cancels opening.
-                    } else {
-                        HStack {
-                            Spacer()
-                            Button { dismiss() } label: {
-                                Image(systemName: "xmark").font(.title2).frame(width: 44, height: 44)
-                            }
-                            .disabled(waiting)
-                            .accessibilityLabel("Cancelar")
-                        }.padding(.horizontal, 22).padding(.top, 12)
+                if step == .choose {
+                    XauXatSettingsOptionsPage(title: title, close: { dismiss() }) {
+                        choices
                     }
-                    ScrollView {
-                        VStack(spacing: 20) {
-                            Image(systemName: "lock.fill").font(.largeTitle).padding(.top, 30)
-                            Text(title).font(.title2.bold())
-                            if step == .choose { choices } else { challenge }
-                        }
-                        .multilineTextAlignment(.center)
-                        .padding(.horizontal, 22)
-                    }
+                } else {
+                    challenge
                 }
-                .foregroundStyle(palette.ink)
             }
         }
         .interactiveDismissDisabled(waiting)
@@ -162,13 +145,14 @@ struct XauConversationLock<Authority: XauLockAuthority>: View {
     }
 
     private var choices: some View {
-        VStack(spacing: 12) {
-            Text(sharedVault ? "Como queres abrir este cofre?" :
-                    (request.scope.archive ? "Como queres abrir os grupos arquivados?" : "Como queres destrancar esta conversa?"))
-                .font(.subheadline).foregroundStyle(palette.muted)
+        VStack(alignment: .leading, spacing: 0) {
+            XauXatSectionTitle(sharedVault ? "Como queres abrir este cofre?" :
+                    (request.scope.archive ? "Como queres abrir os grupos arquivados?" : "Como queres destrancar esta conversa?"),
+                               palette: palette)
             if sharedVault {
                 Text("Este PIN só se aplica neste dispositivo. Cada membro escolhe o seu.")
                     .font(.footnote).foregroundStyle(palette.muted)
+                    .padding(.bottom, 8)
             }
             XauXatSettingsCard(palette: palette) {
                 Button { step = .app } label: {
@@ -198,55 +182,36 @@ struct XauConversationLock<Authority: XauLockAuthority>: View {
         }
     }
 
-    private var challenge: some View {
-        VStack(spacing: 20) {
-            if step == .create || step == .confirm {
-                Text("Escolhe um PIN próprio de 6 dígitos. Se o esqueceres, não o podes recuperar.")
-            } else if sharedVault {
-                Text("Autentica-te para aceder a este cofre partilhado.")
-            } else if request.scope.archive {
-                Text("Autentica-te para aceder aos grupos arquivados.")
-            } else if request.action == .remove {
-                Text("Confirma o PIN para remover a proteção desta conversa.")
-            } else if request.action == .setup {
-                Text("Autentica-te para proteger esta conversa.")
-            } else {
-                Text("Autentica-te para abrir esta conversa.")
-            }
-            ZStack {
-                HStack(spacing: 16) {
-                    ForEach(0..<6, id: \.self) { i in
-                        Circle()
-                            .fill(i < pin.count ? palette.ivory : Color.clear)
-                            .overlay(Circle().stroke(palette.ivory, lineWidth: 1))
-                            .frame(width: 21, height: 21)
-                    }
-                }
-                .accessibilityHidden(true)
-                SecureField("", text: Binding(get: { pin }, set: { value in
-                    pin = String(value.filter { $0.isASCII && $0.isNumber }.prefix(6))
-                    errorText = nil
-                }))
-                .keyboardType(.numberPad)
-                .focused($focused)
-                .foregroundColor(.clear).tint(.clear)
-                .frame(height: 44)
-                .disabled(waiting || pinStatus.blocked)
-                .accessibilityLabel("PIN de seis dígitos")
-                .accessibilityIdentifier("thread.lock.pin")
-            }
-            .contentShape(Rectangle())
-            .onTapGesture { focused = true }
-            if let message = errorText ?? pinStatus.message {
-                Text(verbatim: message).foregroundStyle(palette.danger)
-            }
-            XauXatPrimaryButton(label: request.action == .remove ? "Destrancar" : "Continuar",
-                                enabled: canSubmit, action: submit)
-                .accessibilityIdentifier("thread.lock.submit")
+    private var reason: String {
+        if let message = errorText ?? pinStatus.message { return message }
+        if step == .create || step == .confirm {
+            return "Escolhe um PIN próprio de 6 dígitos. Se o esqueceres, não o podes recuperar."
         }
-        .foregroundStyle(palette.muted)
-        .onAppear { focused = !pinStatus.blocked }
-        .task(id: waiting) { if !waiting { await watchAttempts() } }
+        if sharedVault { return "Autentica-te para aceder a este cofre partilhado." }
+        if request.scope.archive { return "Autentica-te para aceder aos grupos arquivados." }
+        if request.action == .remove { return "Confirma o PIN para remover a proteção desta conversa." }
+        if request.action == .setup { return "Autentica-te para proteger esta conversa." }
+        return "Autentica-te para abrir esta conversa."
+    }
+
+    private var challenge: some View {
+        PasscodeView(passcode: $pin, reason: reason,
+                     buttonsEnabled: !waiting && !pinStatus.blocked,
+                     title: title, onCancel: { dismiss() })
+            .accessibilityIdentifier("thread.lock.pin")
+            .overlay(alignment: .topLeading) {
+                if pinStatus.blocked && !waiting {
+                    XauXatSettingsBackButton { dismiss() }
+                }
+            }
+            .onChange(of: pin) { value in
+                if !value.isEmpty { errorText = nil }
+                if value.count == 6 { submit() }
+            }
+            .onChange(of: pinStatus.blocked) { blocked in
+                if blocked { pin = "" }
+            }
+            .task(id: waiting) { if !waiting { await watchAttempts() } }
     }
 
     private func watchAttempts() async {
@@ -337,6 +302,5 @@ struct XauConversationLock<Authority: XauLockAuthority>: View {
         first = ""
         owner = nil
         errorText = nil
-        focused = false
     }
 }

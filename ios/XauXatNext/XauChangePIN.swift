@@ -80,7 +80,7 @@ struct XauChangePIN: View {
             if mode != .createAlternate && step != .done && step != .review {
                 PasscodeView(passcode: $pin, reason: warning ?? status.message ?? explanation,
                              buttonsEnabled: work == nil && !profile.busy && !status.blocked && scene == .active,
-                             title: title, cancelEntry: { dismiss() }, submitLabel: action, submit: submit)
+                             title: "\(title)", onCancel: { dismiss() }, submitLabel: action, submit: submit)
                     .id(step)
                     .onChange(of: pin) { if !$0.isEmpty { warning = nil } }
             } else {
