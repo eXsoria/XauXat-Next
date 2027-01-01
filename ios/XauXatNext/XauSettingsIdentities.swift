@@ -341,6 +341,62 @@ private struct IdentityForm: View {
         }
     }
 
+    // UserSettings/HiddenProfileView.swift · 8d263036 · Evgeny, © 2023 SimpleX Chat (AGPLv3).
+    private func actionHeader(_ row: XauIdentityPreview) -> some View {
+        XauXatSettingsSection {
+            HStack {
+                XauAccountImage(photo: row.photo, size: 44)
+                    .padding(.trailing, 6)
+                Text(verbatim: row.name)
+                    .fontWeight(.semibold)
+                    .font(.title2)
+                    .lineLimit(1)
+            }
+            .xauXatSettingsField()
+        }
+    }
+
+    private func hideProfile(_ row: XauIdentityPreview) -> some View {
+        NavigationView {
+            XauXatSettingsPage {
+                actionHeader(row)
+                XauXatSettingsSection {
+                    SecureField("Palavra-passe para mostrar", text: $secret)
+                        .xauXatSettingsField()
+                    XauXatSettingsDivider()
+                    SecureField("Confirmar palavra-passe", text: $confirmation)
+                        .xauXatSettingsField()
+                    if !confirmation.isEmpty && !secret.utf8.elementsEqual(confirmation.utf8) {
+                        Text("As palavras-passe não coincidem.").foregroundStyle(palette.danger)
+                    }
+                    XauXatSettingsDivider()
+                    pinField
+                    XauXatSettingsDivider()
+                    if work == nil {
+                        Button(action: submit) {
+                            Label("Guardar palavra-passe do perfil", systemImage: "lock")
+                        }
+                        .buttonStyle(XauXatSettingsActionStyle())
+                        .disabled(!ready)
+                    } else { ProgressView() }
+                } header: {
+                    Text("Palavra-passe do perfil oculto")
+                } footer: {
+                    Text("Guarda a palavra-passe. Vais precisar dela para abrir este perfil em Perfis protegidos. Não há recuperação.")
+                    if row.active { Text("Ao ocultar, vais entrar noutra identidade visível.") }
+                }
+            }
+            .navigationTitle("Ocultar perfil")
+            .toolbar {
+                ToolbarItem(placement: .navigationBarLeading) {
+                    XauXatSettingsBackButton { dismiss() }
+                }
+            }
+            .disabled(work != nil)
+        }
+        .navigationViewStyle(.stack)
+    }
+
     private var existingProfile: some View {
         ScrollView {
             VStack(spacing: 18) {
@@ -370,6 +426,7 @@ private struct IdentityForm: View {
         Group {
             switch purpose {
             case .create: createProfile
+            case let .protect(row): hideProfile(row)
             default: existingProfile
             }
         }
@@ -391,20 +448,11 @@ private struct IdentityForm: View {
 
     @ViewBuilder private var fields: some View {
         switch purpose {
-        case .create: EmptyView()
-        case let .activate(row), let .unprotect(row), let .protect(row):
+        case .create, .protect: EmptyView()
+        case let .activate(row), let .unprotect(row):
             XauAccountImage(photo: row.photo, size: 72)
             Text(verbatim: row.name).font(.headline)
-            if case .protect = purpose {
-                SecureField("Palavra-passe para mostrar", text: $secret).frame(minHeight: 44)
-                SecureField("Confirmar palavra-passe", text: $confirmation).frame(minHeight: 44)
-                if !confirmation.isEmpty && !secret.utf8.elementsEqual(confirmation.utf8) {
-                    Text("As palavras-passe não coincidem.").foregroundStyle(palette.danger)
-                }
-                Text("Guarda a palavra-passe. Vais precisar dela para abrir este perfil em Perfis protegidos. Não há recuperação.")
-                    .foregroundStyle(palette.muted)
-                if row.active { Text("Ao ocultar, vais entrar noutra identidade visível.") }
-            } else if case .unprotect = purpose {
+            if case .unprotect = purpose {
                 Text("O perfil volta à lista de identidades e poderá ser aberto sem a palavra-passe do perfil.")
                     .foregroundStyle(palette.muted)
             }
