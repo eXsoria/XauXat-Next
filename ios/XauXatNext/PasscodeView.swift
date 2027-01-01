@@ -21,7 +21,13 @@ struct PasscodeView: View {
     let buttonsEnabled: Bool
     var biometrics: (() -> Void)?
 
-    private func cancel() { passcode = "" }
+    var title: LocalizedStringKey = "Introduz o teu PIN"
+    var onCancel: (() -> Void)?
+
+    private func cancel() {
+        passcode = ""
+        onCancel?()
+    }
 
     var body: some View {
         GeometryReader { geometry in
@@ -81,7 +87,13 @@ struct PasscodeView: View {
             VStack(spacing: 24) {
                 heading
                 passcodeIndicators
-                biometricAction
+                if onCancel != nil {
+                    Button("Cancelar", action: cancel)
+                        .disabled(!buttonsEnabled)
+                        .frame(minHeight: 44)
+                } else {
+                    biometricAction
+                }
             }
             .frame(maxWidth: geometry.size.width * 0.34)
 
@@ -102,7 +114,7 @@ struct PasscodeView: View {
 
     private var heading: some View {
         VStack(spacing: 8) {
-            Text("Introduz o teu PIN")
+            Text(title)
                 .foregroundStyle(palette.ink)
                 .font(.system(.title2, design: .rounded).weight(.semibold))
                 .multilineTextAlignment(.center)
