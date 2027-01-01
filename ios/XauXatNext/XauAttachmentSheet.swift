@@ -299,8 +299,8 @@ struct XauReceivedFile: View {
 
     var body: some View {
         Group {
-            if let data, file.kind == "image", sticker == nil {
-                imageView(data)
+            if let data, file.kind == "image" || file.kind == "video", sticker == nil {
+                mediaView(data)
             } else {
                 fileDetails
             }
@@ -319,16 +319,23 @@ struct XauReceivedFile: View {
         }
     }
 
-    private func imageView(_ bytes: Data) -> some View {
+    private func mediaView(_ bytes: Data) -> some View {
         ZStack {
             Color.black.ignoresSafeArea()
-            XauZoomableScrollView(zoomed: $zoomed) {
-                ZStack {
-                    Color.black
-                    XauAttachmentImage(data: bytes, pixels: 2560)
-                        .foregroundStyle(.white)
+            if file.kind == "video" {
+                // Keep the system playback controls clear of the viewer actions.
+                XauMoviePlayer(data: bytes)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .padding(.top, 52)
+            } else {
+                XauZoomableScrollView(zoomed: $zoomed) {
+                    ZStack {
+                        Color.black
+                        XauAttachmentImage(data: bytes, pixels: 2560)
+                            .foregroundStyle(.white)
+                    }
+                    .onTapGesture { if !exporting { dismiss() } }
                 }
-                .onTapGesture { if !exporting { dismiss() } }
             }
         }
         .toolbar(.hidden, for: .navigationBar)
@@ -378,9 +385,6 @@ struct XauReceivedFile: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if let data, file.kind == "voice", let seconds = file.duration {
                 XauVoicePlayer(data: data, seconds: seconds)
-            } else if let data, file.kind == "video" {
-                XauMoviePlayer(data: data)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 Image(systemName: "doc.fill").font(.system(size: 60)).foregroundStyle(.secondary)
             }
