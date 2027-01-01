@@ -464,7 +464,10 @@ struct XauCreateGroup: View {
     }
 }
 
+// AddGroupMembersView.swift, eXsoria/XauXat 8d263036. AGPL-3.0-only.
 struct XauInviteGroupMember: View {
+    @FocusState private var searchFocussed: Bool
+    @Environment(\.colorScheme) private var scheme
     private struct Choice {
         let subscription: UUID
         let identity: DirectIdentity
@@ -530,11 +533,25 @@ struct XauInviteGroupMember: View {
         let expiredOrReplaced = originalOffer != nil && originalOffer != currentOffer
         let pending = member.flatMap { GroupResponse.InviteRole(rawValue: $0.role) }
         let choice = pending ?? role
+        let term = query.trimmingCharacters(in: .whitespaces)
         let contacts = directory.sessions.filter { chat in
             guard let owner, chat.groupContact(for: owner) != nil else { return false }
-            return query.isEmpty || chat.snapshot?.contactName.localizedCaseInsensitiveContains(query) == true
+            return term.isEmpty || chat.snapshot?.contactName.localizedCaseInsensitiveContains(term) == true
         }
         XauXatSettingsList {
+            if scene == .active, owner == groups.owner, let room = groups.room(id) {
+                HStack(spacing: 10) {
+                    Image(systemName: "person.2.circle.fill")
+                        .resizable().scaledToFit()
+                        .frame(width: 48, height: 48)
+                        .foregroundStyle(XauXatPalette(scheme).raised)
+                    Text(verbatim: room.title)
+                        .font(.headline).lineLimit(1)
+                }
+                .frame(maxWidth: .infinity, alignment: .center)
+                .listRowBackground(Color.clear)
+                .listRowSeparator(.hidden)
+            }
             Section {
                 Button { unavailable = true } label: { Label("Criar ligação de grupo", systemImage: "link.badge.plus") }
                 if !classic, let owner, let room = groups.room(id), room.hasBatch || room.mayInvite {
@@ -556,11 +573,13 @@ struct XauInviteGroupMember: View {
                 if let pending {
                     HStack { Text("Papel"); Spacer(); Text(verbatim: pending.title).foregroundStyle(.secondary) }
                 } else {
-                    Picker("Papel", selection: $role) {
+                    Picker("Função do novo membro", selection: $role) {
                         ForEach(GroupResponse.InviteRole.allCases.filter { !classic || $0 == .member || $0 == .observer }) { role in
                             Text(verbatim: role.title).tag(role)
                         }
-                    }.disabled(groups.busy)
+                    }
+                    .frame(height: 36)
+                    .disabled(groups.busy)
                 }
             } footer: {
                 if pending != nil { Text("Retoma o convite com o mesmo contacto e papel.") }
@@ -569,6 +588,9 @@ struct XauInviteGroupMember: View {
             }
             if !classic { expiry(member) }
             Section {
+                xauMemberSearchField(text: $query, focussed: $searchFocussed, XauXatPalette(scheme).ink, .secondary)
+                    .padding(.leading, 2)
+                    .accessibilityIdentifier("group.invite.search")
                 if let owner {
                     ForEach(contacts, id: \.subscriptionID) { chat in
                         if let endpoint = chat.groupContact(for: owner), let snapshot = chat.snapshot {
@@ -587,19 +609,20 @@ struct XauInviteGroupMember: View {
                                 confirmation = Choice(subscription: chat.subscriptionID, identity: endpoint.identity,
                                                       invitation: invitation)
                             } label: {
-                                HStack {
-                                    Text(verbatim: snapshot.contactName)
-                                    Spacer()
-                                    XauContactNumber(number: chat.localNumber)
-                                    Image(systemName: "person.badge.plus")
-                                }
+                                recipient(chat, snapshot, contacts)
                             }
                             .disabled(groups.busy || !groups.connected || expiredOrReplaced ||
                                       (pending == nil && (groups.room(id)?.mayInvite != true || atCapacity)))
                         }
                     }
                 }
-                if contacts.isEmpty { Text("Não foram encontrados contactos disponíveis.").foregroundStyle(.secondary) }
+                if contacts.isEmpty {
+                    Text("Não foram encontrados contactos disponíveis.")
+                        .foregroundColor(.secondary)
+                        .padding()
+                        .frame(maxWidth: .infinity, alignment: .center)
+                        .listRowBackground(Color.clear)
+                }
             } header: {
                 Text(pending != nil ? "Seleciona o contacto do convite anterior" : "Convidar membros")
             } footer: {
@@ -616,7 +639,6 @@ struct XauInviteGroupMember: View {
                 if let issue { Text(verbatim: issue).foregroundStyle(.red) }
             }
         }
-        .searchable(text: $query, prompt: "Pesquisar contactos")
         .confirmationDialog("Convite de grupo", isPresented: Binding(
             get: { confirmation.flatMap(contact(for:)) != nil },
             set: { if !$0 { confirmation = nil } }
@@ -645,6 +667,27 @@ struct XauInviteGroupMember: View {
         }
         .xauUnavailable($unavailable)
         .privacySensitive()
+    }
+
+    private func recipient(_ chat: PairedConversation, _ snapshot: PairedSnapshot,
+                           _ contacts: [PairedConversation]) -> some View {
+        HStack {
+            XauXatAvatar(placement: .title, image: snapshot.photo?.thumbnail)
+                .scaleEffect(30.0 / 32.0)
+                .frame(width: 30, height: 30)
+                .padding(.trailing, 2)
+            Text(verbatim: snapshot.contactName)
+                .foregroundColor(XauXatPalette(scheme).ink)
+                .lineLimit(1)
+            Spacer()
+            if contacts.contains(where: { $0 !== chat && $0.snapshot?.contactName == snapshot.contactName }) {
+                XauContactNumber(number: chat.localNumber)
+            }
+            Image(systemName: confirmation?.subscription == chat.subscriptionID
+                ? "checkmark.circle.fill" : "circle")
+                .foregroundColor(confirmation?.subscription == chat.subscriptionID
+                    ? Color.accentColor : Color(uiColor: .tertiaryLabel))
+        }
     }
 
     private func expiry(_ pending: GroupResponse.Member?) -> some View {
