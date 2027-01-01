@@ -1,4 +1,4 @@
-// Adapted from eXsoria/XauXat b69f3e3b6, SimpleX SE/ShareView.swift.
+// Adapted from eXsoria/XauXat 8d263036, SimpleX SE/ShareView.swift.
 // Created by Levitating Pineapple on 09/07/2024.
 // Copyright © 2024 SimpleX Chat. All rights reserved.
 // 2026-12-23 · Local encrypted handoff. See ios/NOTICE.md and LICENSE.reference.
@@ -52,7 +52,7 @@ struct ShareView: View {
                         Text(verbatim: blocked).multilineTextAlignment(.center)
                             .accessibilityIdentifier("share.unavailable")
                     } else if let draft = state.draft {
-                        preview(draft)
+                        if draft.item.name == nil && draft.preview == nil { preview(draft) }
                         Label("Depois de guardar, abre o XauXat e desbloqueia o perfil para escolheres o destinatário e confirmares o envio.",
                               systemImage: "lock.fill")
                             .font(.footnote).foregroundStyle(.secondary)
@@ -69,14 +69,13 @@ struct ShareView: View {
             }
             .background(Color(uiColor: .systemGroupedBackground))
             .navigationTitle("Partilhar")
-            .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancelar", action: cancel)
                         .accessibilityIdentifier("share.cancel")
                 }
             }
-            .safeAreaInset(edge: .bottom, spacing: 0) {
+            .safeAreaInset(edge: .bottom) {
                 if let draft = state.draft { compose(draft) }
             }
             .alert("Guardar para o XauXat?", isPresented: $confirming) {
@@ -91,39 +90,13 @@ struct ShareView: View {
         .accessibilityAction(.escape) { cancel() }
     }
 
-    @ViewBuilder private func preview(_ draft: ShareDraft) -> some View {
+    private func preview(_ draft: ShareDraft) -> some View {
         VStack(spacing: 12) {
-            if let bitmap = draft.preview {
-                Image(decorative: bitmap, scale: 1)
-                    .resizable().scaledToFit().frame(maxHeight: 240)
-                    .clipShape(RoundedRectangle(cornerRadius: 12))
-                    .overlay {
-                        if draft.item.kind == .video {
-                            Image(systemName: "film").font(.title2).foregroundStyle(.white)
-                                .padding(10).background(.black.opacity(0.65), in: Circle())
-                        }
-                    }
+            if draft.item.kind == .link {
+                Label("Ligação", systemImage: "link").foregroundStyle(.secondary)
             }
-            if let name = draft.item.name {
-                HStack(spacing: 12) {
-                    if draft.preview == nil {
-                        Image(systemName: "doc.fill").font(.title).foregroundStyle(accent)
-                    }
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(verbatim: name).font(.headline)
-                        Text(verbatim: ByteCountFormatter.string(fromByteCount: Int64(draft.item.data.count),
-                                                                 countStyle: .file))
-                            .font(.subheadline).foregroundStyle(.secondary)
-                    }
-                    Spacer()
-                }
-            } else {
-                if draft.item.kind == .link {
-                    Label("Ligação", systemImage: "link").foregroundStyle(.secondary)
-                }
-                Text(verbatim: String(decoding: draft.item.data, as: UTF8.self))
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }
+            Text(verbatim: String(decoding: draft.item.data, as: UTF8.self))
+                .frame(maxWidth: .infinity, alignment: .leading)
         }
         .padding(16)
         .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
@@ -133,32 +106,80 @@ struct ShareView: View {
 
     private func compose(_ draft: ShareDraft) -> some View {
         let valid = (try? draft.withComment(state.comment)) != nil
-        return VStack(spacing: 8) {
+        return VStack(spacing: 0) {
             Divider()
+            if draft.item.name != nil || draft.preview != nil {
+                HStack(alignment: .center, spacing: 8) {
+                    if let bitmap = draft.preview {
+                        Image(decorative: bitmap, scale: 1)
+                            .resizable()
+                            .scaledToFit()
+                            .frame(minHeight: 40, maxHeight: 60)
+                            .overlay {
+                                if draft.item.kind == .video {
+                                    Image(systemName: "film").foregroundStyle(.white).shadow(radius: 2)
+                                }
+                            }
+                    } else {
+                        Image(systemName: "doc.fill")
+                            .resizable()
+                            .aspectRatio(contentMode: .fit)
+                            .frame(width: 30, height: 30)
+                            .foregroundColor(Color(uiColor: .tertiaryLabel))
+                            .padding(.leading, 4)
+                    }
+                    if let name = draft.item.name {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(verbatim: name).lineLimit(2)
+                            Text(verbatim: ByteCountFormatter.string(fromByteCount: Int64(draft.item.data.count),
+                                                                     countStyle: .file))
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                    Spacer()
+                }
+                .padding(.vertical, 1)
+                .frame(minHeight: 54)
+                .background(Color(.tertiarySystemBackground))
+                .accessibilityElement(children: .combine)
+                .accessibilityIdentifier("share.preview")
+                Divider()
+            }
             if !valid {
                 Text("Reduz o comentário para o conteúdo caber numa mensagem.")
                     .font(.footnote).foregroundStyle(.red)
             }
-            comment
-                .padding(.horizontal, 12).padding(.vertical, 4)
-                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                .background(Color(uiColor: .systemBackground), in: RoundedRectangle(cornerRadius: 20))
-                .overlay(RoundedRectangle(cornerRadius: 20).strokeBorder(.secondary, lineWidth: 0.5).opacity(0.7))
-                .disabled(state.saving)
-                .accessibilityIdentifier("share.comment")
-                .padding(.horizontal, 14)
-            if state.saving {
-                ProgressView("A guardar…").frame(minHeight: 44)
-            } else {
-                Button { confirming = true } label: {
-                    Label("Guardar para o XauXat", systemImage: "tray.and.arrow.down.fill")
-                        .font(.headline).frame(maxWidth: .infinity, minHeight: 44)
+            HStack {
+                comment
+                    .contentShape(Rectangle())
+                    .disabled(state.saving)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 4)
+                    .accessibilityIdentifier("share.comment")
+                Group {
+                    if state.saving {
+                        ProgressView().accessibilityLabel("A guardar…")
+                    } else {
+                        Button { confirming = true } label: {
+                            Image(systemName: "arrow.up.circle.fill")
+                                .resizable()
+                        }
+                        .disabled(!valid)
+                        .accessibilityLabel("Guardar para o XauXat")
+                        .accessibilityIdentifier("share.save")
+                    }
                 }
-                .accessibilityIdentifier("share.save")
-                .disabled(!valid)
+                .frame(width: 28, height: 28)
+                .padding(6)
             }
+            .background(Color(.systemBackground))
+            .clipShape(RoundedRectangle(cornerRadius: 20))
+            .overlay(
+                RoundedRectangle(cornerRadius: 20)
+                    .strokeBorder(.secondary, lineWidth: 0.5).opacity(0.7)
+            )
+            .padding(8)
         }
-        .padding(.bottom, 8)
         .background(.thinMaterial)
     }
 
