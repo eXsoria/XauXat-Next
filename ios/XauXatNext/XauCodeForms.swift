@@ -33,6 +33,7 @@ private struct XauCodeBoundary: ViewModifier {
 
 @MainActor
 struct XauCodeSetup: View {
+    // XauXat 0.0.1 8d263036 · Chat/ComposeMessage/ComposeView.swift · AGPLv3.
     let payload: XauCodePayload?
     let current: @MainActor () -> Bool
     let send: @MainActor (XauCodeEnvelope, ProfilePermit) async throws -> Void
@@ -69,7 +70,7 @@ struct XauCodeSetup: View {
                 if let problem { Text(verbatim: problem).foregroundColor(.red) }
             }
             .disabled(work != nil)
-            .navigationTitle("Proteger conteúdo")
+            .navigationTitle("Código do conteúdo")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -78,7 +79,7 @@ struct XauCodeSetup: View {
                 ToolbarItem(placement: .confirmationAction) {
                     if work != nil { ProgressView() }
                     else if !uncertain {
-                        Button("Enviar", action: submit)
+                        Button("Proteger e enviar", action: submit)
                             .disabled(form.code.isEmpty || form.confirmation.isEmpty || !active)
                             .accessibilityIdentifier("code.send")
                     }
@@ -92,11 +93,20 @@ struct XauCodeSetup: View {
 
     @ViewBuilder private var settings: some View {
         Section {
-            SecureField("Código", text: $form.code).accessibilityIdentifier("code.value")
-            SecureField("Confirmar código", text: $form.confirmation).accessibilityIdentifier("code.confirm")
-        } header: { Text("Código de acesso") } footer: {
+            SecureField("Código", text: $form.code)
+                .textContentType(.newPassword)
+                .privacySensitive()
+                .accessibilityIdentifier("code.value")
+            SecureField("Confirmar código", text: $form.confirmation)
+                .textContentType(.newPassword)
+                .privacySensitive()
+                .accessibilityIdentifier("code.confirm")
+        } header: {
+            Text("Proteger conteúdo")
+        } footer: {
             Text("Partilha o código por outro canal seguro. O XauXat não envia nem guarda o código.")
         }
+
         Section {
             Picker("Máximo de tentativas", selection: $form.limit) {
                 Text("3 tentativas").tag(Optional(3))
@@ -104,7 +114,7 @@ struct XauCodeSetup: View {
                 Text("10 tentativas").tag(Optional(10))
                 Text("Sem limite").tag(nil as Int?)
             }
-            .pickerStyle(.menu)
+            // XauCodeForm.limit resets destroy when the user selects unlimited.
             Toggle("Destruir após a última tentativa falhada", isOn: $form.destroy)
                 .disabled(form.limit == nil)
         } footer: {
