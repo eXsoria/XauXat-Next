@@ -189,6 +189,7 @@ private extension XauXatThemeMode {
     }
 }
 
+// XauXat 0.0.1 · 8d263036 · apps/ios/Shared/Views/XauXatHomeView.swift · AGPLv3.
 @MainActor
 struct XauXatAppearanceView: View {
     @EnvironmentObject private var profile: XauProfile
@@ -199,10 +200,10 @@ struct XauXatAppearanceView: View {
     @State private var updatingIcon = false
     @State private var failed = false
     @Environment(\.dynamicTypeSize) private var textSize
-    @ScaledMetric(relativeTo: .caption) var cardSize: CGFloat = 10
+    @ScaledMetric(relativeTo: .caption) private var accessibleCardSize: CGFloat = 10
 
-    private var columns: [GridItem] {
-        Array(repeating: GridItem(.flexible(), spacing: 8), count: textSize >= .xxxLarge ? 1 : 3)
+    private var choices: AnyLayout {
+        textSize >= .xxxLarge ? AnyLayout(VStackLayout(spacing: 8)) : AnyLayout(HStackLayout(spacing: 8))
     }
 
     private var palette: XauXatPalette { XauXatPalette(colorScheme) }
@@ -210,7 +211,7 @@ struct XauXatAppearanceView: View {
     var body: some View {
         XauXatSettingsPage(spacing: 0) {
             XauXatSectionTitle("TEMA", palette: palette)
-            LazyVGrid(columns: columns, spacing: 8) {
+            choices {
                 ForEach(XauXatThemeMode.allCases) { mode in
                     Button { selection = mode } label: {
                         themeCard(mode)
@@ -221,13 +222,15 @@ struct XauXatAppearanceView: View {
                 }
             }
 
-            XauXatSettingsFooter {
-                Text("O XauXat mantém a mesma paleta discreta e de baixo contraste nos modos claro e escuro.")
-            }
-            XauProfileThemeButton(profile: profile)
-                .id(profile.identityGeneration)
+            Text("O XauXat mantém a mesma paleta discreta e de baixo contraste nos modos claro e escuro.")
+                .font(.system(size: 11, weight: .regular, design: .default))
+                .foregroundStyle(palette.muted)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, 5)
+                .padding(.top, 18)
+
             XauXatSectionTitle("ÍCONE DA APLICAÇÃO", palette: palette).padding(.top, 34)
-            LazyVGrid(columns: columns, spacing: 8) {
+            choices {
                 ForEach(XauXatThemeMode.allCases) { mode in
                     Button { changeIcon(to: mode) } label: { iconCard(mode) }
                         .accessibilityLabel(mode == .system ? Text("Ícone automático") : Text("Ícone \(mode.label)"))
@@ -236,9 +239,15 @@ struct XauXatAppearanceView: View {
                         .disabled(updatingIcon || scene != .active)
                 }
             }
-            XauXatSettingsFooter {
-                Text("Ícones escuro, claro e automático, conforme o aspeto do sistema.")
-            }
+            Text("Escolhe se o ícone do XauXat fica escuro, claro ou acompanha o aspeto do sistema.")
+                .font(.system(size: 11, weight: .regular, design: .default))
+                .foregroundStyle(palette.muted)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, 5)
+                .padding(.top, 18)
+
+            XauProfileThemeButton(profile: profile)
+                .id(profile.identityGeneration)
             XauChatShapeSettings(palette: palette)
         }
         .onAppear { iconName = UIApplication.shared.alternateIconName }
@@ -291,9 +300,8 @@ struct XauXatAppearanceView: View {
             .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
 
             Text(mode.label)
-                .font(.system(size: cardSize))
+                .font(.system(size: textSize.isAccessibilitySize ? accessibleCardSize : 10, weight: .regular))
                 .foregroundStyle(palette.ink)
-                .fixedSize(horizontal: false, vertical: true)
         }
         .padding(7)
         .background(palette.surface)
@@ -328,17 +336,18 @@ struct XauXatAppearanceView: View {
             }
             .frame(maxWidth: .infinity, minHeight: 90, maxHeight: 90)
 
-            Text(mode == .system ? "Automático" : mode.label)
-                .font(.system(size: cardSize))
+            Text(mode.label)
+                .font(.system(size: textSize.isAccessibilitySize ? accessibleCardSize : 10, weight: .regular))
                 .foregroundStyle(palette.ink)
-                .fixedSize(horizontal: false, vertical: true)
         }
         .padding(7)
         .background(palette.surface)
         .overlay {
             RoundedRectangle(cornerRadius: 15, style: .continuous)
-                .stroke(iconName == mode.alternateIconName ? palette.ivory : palette.line,
-                        lineWidth: iconName == mode.alternateIconName ? 2 : 1)
+                .stroke(
+                    iconName == mode.alternateIconName ? palette.ivory : palette.line,
+                    lineWidth: iconName == mode.alternateIconName ? 2 : 1
+                )
         }
         .clipShape(RoundedRectangle(cornerRadius: 15, style: .continuous))
     }
@@ -361,8 +370,7 @@ struct XauXatAppearanceView: View {
                     ? Color.black
                     : Color(red: 222 / 255, green: 206 / 255, blue: 175 / 255)
                 )
-                .frame(maxWidth: 46, maxHeight: 46)
+                .frame(width: 46, height: 46)
         }
     }
-
 }
