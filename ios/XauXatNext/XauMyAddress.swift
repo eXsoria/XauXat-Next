@@ -309,6 +309,16 @@ struct XauMyAddress: View {
         } header: {
             Text("Ou para partilhar em privado").foregroundColor(palette.muted)
         }
+        Section {
+            NavigationLink {
+                XauAddressLearnMore()
+                    .navigationTitle("Endereço ou ligação única?")
+                    .navigationBarTitleDisplayMode(.inline)
+            } label: {
+                Label("Endereço XauXat ou ligação de utilização única?", systemImage: "info.circle")
+            }
+            .accessibilityIdentifier("address.learnMore")
+        }
     }
 
     @ViewBuilder private func requests(_ state: AddressInbox, owner: UUID) -> some View {
@@ -347,5 +357,38 @@ struct XauMyAddress: View {
             Text("A caixa está cheia. Aceita ou recusa um pedido para continuar a receber.")
                 .font(.footnote).foregroundStyle(palette.muted)
         }
+    }
+}
+
+// UserAddressLearnMore.swift · eXsoria/XauXat 8d263036, AGPL-3.0-only.
+// spaced4ndy, copyright © 2023 SimpleX Chat.
+private struct XauAddressLearnMore: View {
+    var body: some View {
+        VStack {
+            XauXatSettingsList {
+                VStack(alignment: .leading, spacing: 12) {
+                    (Text(Image(systemName: "envelope")).foregroundColor(.secondary) + Text(" ") +
+                        Text("Partilhar o endereço publicamente").bold().font(.title2))
+                    Text("Podes partilhar o teu endereço XauXat nas redes sociais.")
+                    Text("Se apagares o endereço mais tarde, manténs os contactos que já tens.")
+
+                    (Text(Image(systemName: "link.badge.plus")).foregroundColor(.secondary) + Text(" ") +
+                        Text("Partilhar uma ligação de utilização única").font(.title2).bold())
+                        .padding(.top)
+                    Text("Uma ligação de utilização única só permite criar um contacto. Partilha-a pessoalmente ou numa mensagem privada.")
+
+                    (Text(Image(systemName: "shield")).foregroundColor(.secondary) + Text(" ") +
+                        Text("Segurança da ligação").font(.title2).bold())
+                        .padding(.top)
+                    Text("Para confirmar que a ligação é com a pessoa certa, comparem os códigos de segurança do contacto.")
+                }
+                .listRowBackground(Color.clear)
+                .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0))
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            }
+            .frame(maxHeight: .infinity, alignment: .top)
+            Spacer()
+        }
+        .frame(maxHeight: .infinity, alignment: .top)
     }
 }
