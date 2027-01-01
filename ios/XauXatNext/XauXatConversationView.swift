@@ -925,11 +925,16 @@ private struct ConversationHistory: View {
         closeSearch()
     }
 
-    private func openQuote(_ source: XauHistory.Message.RowID, _ target: XauHistory.Message.RowID) {
+    private func openQuote(_ source: XauHistory.Message.RowID, _ target: XauHistory.Message.RowID) -> Bool {
         guard let snapshot = chat.messages(in: bookmark),
-              bookmark.openQuote(from: source, target: target, in: snapshot.rows) else { return }
-        navigation = UUID()
-        closeSearch()
+              bookmark.openQuote(from: source, target: target, in: snapshot.rows) else { return false }
+        dismissKeyboard()
+        if filtering {
+            navigation = UUID()
+            closeSearch()
+            return false
+        }
+        return true
     }
 }
 
@@ -1035,7 +1040,7 @@ private struct ConversationTimeline: View {
     let unread: Int
     let markRead: ((ConversationReadMarker.Tail) -> Void)?
     let openResult: ((XauHistory.Message.RowID) -> Void)?
-    let openQuote: (XauHistory.Message.RowID, XauHistory.Message.RowID) -> Void
+    let openQuote: (XauHistory.Message.RowID, XauHistory.Message.RowID) -> Bool
     let unavailable: () -> Void
     @Namespace private var viewport
     @State private var scrollView = EndlessScrollView<XauDirectTimelineItem>(frame: .zero)
@@ -1050,7 +1055,7 @@ private struct ConversationTimeline: View {
          bookmark: ConversationBookmark? = nil, unread: Int = 0,
          markRead: ((ConversationReadMarker.Tail) -> Void)? = nil,
          openResult: ((XauHistory.Message.RowID) -> Void)? = nil,
-         openQuote: @escaping (XauHistory.Message.RowID, XauHistory.Message.RowID) -> Void,
+         openQuote: @escaping (XauHistory.Message.RowID, XauHistory.Message.RowID) -> Bool,
          unavailable: @escaping () -> Void) {
         self.tail = tail
         let entries = ConversationEntry.ordered(rows, changes: nameChanges, query: query)
@@ -1246,7 +1251,16 @@ private struct ConversationTimeline: View {
         return Group {
             if let quote = message.quote {
                 XauBubbleHeader(outgoing: id.outgoing) {
-                    XauQuotedText(quote: quote, open: { openQuote(id, $0) })
+                    XauQuotedText(quote: quote) { target in
+                        guard openQuote(id, target) else { return }
+                        Task { @MainActor [weak scrollView] in
+                            guard let scrollView, let index = scrollView.listState.items.firstIndex(where: {
+                                $0.id == .text(target)
+                            }) else { return }
+                            if reduceMotion { scrollView.scrollToItem(index) }
+                            else { await scrollView.scrollToItemAnimated(index) }
+                        }
+                    }
                 } content: { bubbleText(message, sticker: sticker) }
             } else if message.forwarded {
                 XauBubbleHeader(outgoing: id.outgoing) { XauForwardedLine() } content: {

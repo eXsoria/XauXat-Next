@@ -38,6 +38,12 @@ final class ConversationScrollTests: XCTestCase {
         XCTAssertFalse(XauDirectContentFilter.links.matches(row))
     }
 
+    @MainActor func testQuotedFormattingNeverCarriesSecretsOrInteractiveLinks() {
+        let quoted = XauMessageLinks.quotedText("*texto* #oculto# https://example.org #incompleto")
+        XCTAssertEqual(String(quoted.characters), "texto •••••• https://example.org ••••••")
+        XCTAssertTrue(quoted.runs.allSatisfy { $0.link == nil })
+    }
+
     @MainActor func testDragSynchronisesComposerFocusOnlyWhileAttached() {
         let scroll = EndlessScrollView<XauDirectTimelineItem>(frame: .zero)
         var dismissals = 0
