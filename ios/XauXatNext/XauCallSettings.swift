@@ -37,6 +37,8 @@ struct XauCallSettings: View {
 
 @MainActor
 private struct XauCallServers: View {
+    // UserSettings/RTCServers.swift · XauXat 0.0.1 8d263036 · Evgeny, © 2022 SimpleX Chat.
+    private let serversFont = Font.custom("Menlo", size: 14)
     let owner: UUID
     @Environment(\.scenePhase) private var scene
     @State private var summary: XauCallOptions.Summary?
@@ -61,10 +63,10 @@ private struct XauCallServers: View {
     }
 
     var body: some View {
-        XauXatSettingsList(isForm: true) {
+        XauXatSettingsList {
             if let summary {
                 Section {
-                    Toggle("Usar servidores personalizados", isOn: Binding(
+                    Toggle("Configurar servidores TURN", isOn: Binding(
                         get: { editing || custom },
                         set: { enabled in
                             if enabled { beginEdit() }
@@ -85,16 +87,24 @@ private struct XauCallServers: View {
                 else if custom {
                     Section {
                         if case let .custom(endpoints) = summary {
-                            ForEach(endpoints, id: \.self) { endpoint in
-                                Text(verbatim: endpoint)
-                                    .font(.system(.footnote, design: .monospaced))
+                            ScrollView {
+                                Text(verbatim: endpoints.joined(separator: "\n"))
+                                    .font(serversFont)
+                                    .frame(minHeight: 0, alignment: .topLeading)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
                                     .privacySensitive()
                             }
+                            .frame(height: 160)
                         }
-                        Button("Substituir servidores", action: beginEdit)
-                        Button("Repor predefinição", role: .destructive) { confirmReset = true }
                     } header: {
-                        Text("Servidores deste perfil")
+                        Text("Servidores TURN (um por linha)")
+                    } footer: {
+                        HStack(spacing: 20) {
+                            Button("Editar", action: beginEdit)
+                            Button("Repor predefinição", role: .destructive) { confirmReset = true }
+                        }
+                        .buttonStyle(.borderless)
+                        .font(.body)
                     }
                 }
             }
@@ -137,7 +147,7 @@ private struct XauCallServers: View {
             ForEach($entries) { $entry in
                 HStack {
                     SecureField("Endereço com credenciais", text: $entry.uri)
-                        .font(.system(.footnote, design: .monospaced))
+                        .font(serversFont)
                         .keyboardType(.asciiCapable)
                         .textInputAutocapitalization(.never)
                         .disableAutocorrection(true)
@@ -157,14 +167,18 @@ private struct XauCallServers: View {
             if entries.count < 8 {
                 Button("Adicionar servidor") { entries.append(Entry()) }
             }
-            Button("Guardar") { action = .replace }
-                .disabled(entries.contains { $0.uri.isEmpty })
-                .accessibilityIdentifier("calls.servers.save")
-            Button("Cancelar", role: .cancel, action: cancelEdit)
         } header: {
-            Text(custom ? "Nova lista de servidores" : "Servidores personalizados")
+            Text("Servidores TURN (um por linha)")
         } footer: {
             VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 20) {
+                    Button("Cancelar", role: .cancel, action: cancelEdit)
+                    Button("Guardar") { action = .replace }
+                        .disabled(entries.contains { $0.uri.isEmpty })
+                        .accessibilityIdentifier("calls.servers.save")
+                }
+                .buttonStyle(.borderless)
+                .font(.body)
                 Text("Um endereço por campo, com a porta indicada. Podes colar a lista da versão anterior.")
                 Text(verbatim: "turns:utilizador:senha@relay.exemplo.pt:443?transport=tcp")
                     .font(.system(.caption, design: .monospaced))
