@@ -54,9 +54,10 @@ final class XauXatNextUITests: XCTestCase {
             field.tap()
             field.typeText(candidate ?? pin)
         }
-        func unlock() {
-            enterPIN("profile.pin")
-            tap("profile.unlock", requireHittable: true)
+        func unlock(_ candidate: String? = nil) {
+            for digit in candidate ?? pin {
+                tap("profile.digit.\(digit)", requireHittable: true)
+            }
         }
         // For an entry that is implemented and enabled on a fresh account:
         // it must be a button the user can press. The screen it opens is
@@ -214,8 +215,7 @@ final class XauXatNextUITests: XCTestCase {
         }
         capture("Apoio")
         tap("settings.lock")
-        enterPIN("profile.pin", candidate: "000000")
-        tap("profile.unlock")
+        unlock("000000")
         let feedback = app.staticTexts["profile.pinStatus"]
         XCTAssertTrue(feedback.waitForExistence(timeout: 10))
         XCTAssertEqual(feedback.label, "PIN incorreto. Restam 2 tentativas.")
@@ -223,7 +223,7 @@ final class XauXatNextUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Ainda não tens conversas."].waitForExistence(timeout: 10))
         app.terminate()
         app.launch()
-        XCTAssertTrue(app.secureTextFields["profile.pin"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["profile.digit.0"].waitForExistence(timeout: 10))
         XCTAssertFalse(feedback.exists)
         unlock()
         XCTAssertTrue(app.staticTexts["Ainda não tens conversas."].waitForExistence(timeout: 10))
