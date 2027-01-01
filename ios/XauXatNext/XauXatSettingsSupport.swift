@@ -230,6 +230,7 @@ struct XauSettingsHelp: View {
 }
 
 struct XauSettingsAbout: View {
+    // XauXat 0.0.1 · 8d263036 · apps/ios/Shared/Views/XauXatHomeView.swift · AGPLv3.
     @Environment(\.colorScheme) private var scheme
     @Environment(\.scenePhase) private var scene
     @State private var copied = false
@@ -238,39 +239,227 @@ struct XauSettingsAbout: View {
 
     var body: some View {
         let palette = XauXatPalette(scheme)
-        XauXatSettingsPage(spacing: 0) {
-            VStack(spacing: 8) {
-                XauXatMask(accent: palette.ivory, eyeColor: scheme == .dark ? .white : palette.ink)
-                Text(verbatim: "xauxat")
-                    .font(.custom("Courier", size: 25).weight(.bold))
-                    .tracking(2.7).foregroundStyle(palette.ivory).offset(x: 2)
-            }
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 34)
-            XauXatSettingsCard(palette: palette) {
-                XauSettingsValue(title: "Versão da aplicação", value: Self.version ?? "Desconhecida")
-                XauSettingsValue(title: "Compilação", value: Self.release.build ?? "Desconhecida")
-            }
-            if let summary = Self.release.summary {
-                Button {
-                    guard scene == .active else { return }
-                    UIPasteboard.general.setItems([["public.utf8-plain-text": summary]], options: [
-                        .localOnly: true, .expirationDate: Date().addingTimeInterval(120)
-                    ])
-                    copied = true
-                } label: {
-                    Label(copied ? "Versão copiada" : "Copiar versão e compilação", systemImage: "doc.on.doc")
-                        .frame(minHeight: 44)
-                        .fixedSize(horizontal: false, vertical: true)
+        ScrollView {
+            VStack(alignment: .leading, spacing: 0) {
+                XauXatAboutAnimatedLogo()
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 34)
+
+                XauXatSettingsCard(palette: palette) {
+                    XauXatValueRow(palette: palette, title: "Versão da aplicação", value: Self.version ?? "Desconhecida")
+                    XauXatValueRow(palette: palette, title: "Compilação", value: Self.release.build ?? "Desconhecida")
                 }
-                .padding(.top, 12)
-                .accessibilityValue(Text(verbatim: summary))
-                .accessibilityIdentifier("account.copyVersion")
-                .onChange(of: scene) { if $0 != .active { copied = false } }
+                if let summary = Self.release.summary {
+                    Button {
+                        guard scene == .active else { return }
+                        UIPasteboard.general.setItems([["public.utf8-plain-text": summary]], options: [
+                            .localOnly: true, .expirationDate: Date().addingTimeInterval(120)
+                        ])
+                        copied = true
+                    } label: {
+                        Label(copied ? "Versão copiada" : "Copiar versão e compilação", systemImage: "doc.on.doc")
+                            .frame(minHeight: 44)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .padding(.top, 12)
+                    .accessibilityValue(Text(verbatim: summary))
+                    .accessibilityIdentifier("account.copyVersion")
+                    .onChange(of: scene) { if $0 != .active { copied = false } }
+                }
             }
+            .padding(22)
         }
+        .background(palette.background.ignoresSafeArea())
         .navigationBarHidden(false)
         .navigationTitle("Acerca do XauXat")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+private struct XauXatAboutAnimatedLogo: View {
+    @Environment(\.colorScheme) private var colorScheme
+
+    @State private var gazeX: CGFloat = 0
+    @State private var gazeY: CGFloat = 0
+    @State private var blinking = false
+    @Environment(\.scenePhase) private var scene
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private let champagne = Color(
+        red: 222 / 255,
+        green: 206 / 255,
+        blue: 175 / 255
+    )
+
+    private var accent: Color {
+        colorScheme == .dark
+            ? champagne
+            : Color(
+                red: 23 / 255,
+                green: 19 / 255,
+                blue: 14 / 255
+            )
+    }
+
+    private var eyeColor: Color {
+        colorScheme == .dark
+            ? Color.white
+            : Color(
+                red: 23 / 255,
+                green: 19 / 255,
+                blue: 14 / 255
+            )
+    }
+
+    var body: some View {
+        VStack(spacing: 8) {
+            ZStack {
+                HStack(spacing: 39) {
+                    eye
+                        .offset(
+                            x: adjustedLeftEyeX,
+                            y: gazeY
+                        )
+
+                    eye
+                        .offset(
+                            x: adjustedRightEyeX,
+                            y: gazeY
+                        )
+                }
+                .offset(y: -2)
+
+                Image("xauxat-mask")
+                    .renderingMode(.template)
+                    .resizable()
+                    .scaledToFit()
+                    .foregroundStyle(accent)
+                    .frame(width: 132, height: 104)
+            }
+            .frame(width: 150, height: 116)
+
+            Text(verbatim: "xauxat")
+                .font(.custom("Courier", size: 25).weight(.bold))
+                .tracking(2.7)
+                .foregroundStyle(accent)
+                .offset(x: 2)
+        }
+        .allowsHitTesting(false)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("XauXat")
+        .task(id: scene == .active && !reduceMotion) {
+            await startEyeAnimation()
+        }
+    }
+
+    private var eye: some View {
+        Capsule()
+            .fill(eyeColor)
+            .frame(
+                width: 9,
+                height: blinking ? 2 : 9
+            )
+    }
+
+    private var adjustedLeftEyeX: CGFloat {
+        gazeX > 0 ? gazeX * 0.72 : gazeX
+    }
+
+    private var adjustedRightEyeX: CGFloat {
+        gazeX < 0 ? gazeX * 0.72 : gazeX
+    }
+
+    @MainActor
+    private func startEyeAnimation() async {
+        gazeX = 0
+        gazeY = 0
+        blinking = false
+        guard scene == .active, !reduceMotion else { return }
+        var startsLeft = true
+
+        while !Task.isCancelled {
+            try? await Task.sleep(nanoseconds: 900_000_000)
+            if Task.isCancelled { break }
+
+            await blink()
+            if Task.isCancelled { break }
+
+            try? await Task.sleep(nanoseconds: 1_250_000_000)
+            if Task.isCancelled { break }
+
+            let firstX: CGFloat = startsLeft ? -4.5 : 4.5
+            let secondX: CGFloat = startsLeft ? 4.5 : -4.5
+
+            withAnimation(.easeInOut(duration: 0.42)) {
+                gazeX = firstX
+                gazeY = 0
+            }
+
+            try? await Task.sleep(nanoseconds: 1_050_000_000)
+            if Task.isCancelled { break }
+
+            withAnimation(.easeInOut(duration: 0.50)) {
+                gazeX = secondX
+                gazeY = 0
+            }
+
+            try? await Task.sleep(nanoseconds: 1_150_000_000)
+            if Task.isCancelled { break }
+
+            withAnimation(.easeInOut(duration: 0.42)) {
+                gazeX = 0
+                gazeY = 0
+            }
+
+            try? await Task.sleep(nanoseconds: 650_000_000)
+            if Task.isCancelled { break }
+
+            await blink()
+            startsLeft.toggle()
+
+            try? await Task.sleep(nanoseconds: 1_600_000_000)
+        }
+    }
+
+    @MainActor
+    private func blink() async {
+        withAnimation(.easeIn(duration: 0.08)) {
+            blinking = true
+        }
+
+        try? await Task.sleep(nanoseconds: 115_000_000)
+        if Task.isCancelled { return }
+
+        withAnimation(.easeOut(duration: 0.10)) {
+            blinking = false
+        }
+    }
+}
+
+private struct XauXatValueRow: View {
+    let palette: XauXatPalette
+    let title: LocalizedStringKey
+    let value: String
+    var showSeparator: Bool = true
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Text(title)
+                .font(.system(size: 14, weight: .regular, design: .default))
+                .foregroundStyle(palette.ink)
+            Spacer(minLength: 12)
+            Text(value)
+                .font(.system(size: 12, weight: .bold, design: .default))
+                .foregroundStyle(palette.muted)
+                .lineLimit(1)
+        }
+        .padding(.horizontal, 16)
+        .frame(minHeight: 59)
+        .overlay(alignment: .bottom) {
+            if showSeparator {
+                Rectangle().fill(palette.line).frame(height: 1).padding(.leading, 16)
+            }
+        }
     }
 }
 
