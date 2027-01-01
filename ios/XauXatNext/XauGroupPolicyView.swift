@@ -10,6 +10,7 @@ struct XauGroupPolicyView: View {
         case permissions = "Preferências do grupo"
     }
 
+    @FocusState private var focusDisplayName: Bool
     private let page: Page
     @State private var target: GroupResponse.PolicySelection
     @ObservedObject private var groups: XauGroups
@@ -48,13 +49,7 @@ struct XauGroupPolicyView: View {
             if current {
                 switch page {
                 case .profile:
-                    Section {
-                        TextField("Nome do grupo", text: $draft.name)
-                            .accessibilityIdentifier("group.profile.name")
-                        TextField("Descrição curta", text: $draft.shortDescription)
-                            .accessibilityIdentifier("group.profile.description")
-                    }
-                    .disabled(!target.editable || saving)
+                    profileEditor
                 case .welcome:
                     Section {
                         if target.editable {
@@ -97,7 +92,7 @@ struct XauGroupPolicyView: View {
             if target.editable {
                 ToolbarItem(placement: .navigationBarTrailing) {
                     if saving { ProgressView() }
-                    else if page != .permissions { Button("Guardar", action: save).disabled(!maySave) }
+                    else if page == .welcome { Button("Guardar", action: save).disabled(!maySave) }
                 }
             }
         }
@@ -111,6 +106,54 @@ struct XauGroupPolicyView: View {
         .privacySensitive()
         .interactiveDismissDisabled(saving || needsSavePrompt)
         .xauUnavailable($unavailable)
+    }
+
+    // GroupProfileView.swift, eXsoria/XauXat 8d263036. AGPL-3.0-only.
+    @ViewBuilder private var profileEditor: some View {
+        Image(systemName: "person.2.circle.fill")
+            .resizable().scaledToFit()
+            .frame(width: 160, height: 160)
+            .foregroundColor(Color(uiColor: .tertiarySystemFill))
+            .frame(maxWidth: .infinity, alignment: .center)
+            .padding(.top, focusDisplayName ? 0 : 16)
+            .listRowBackground(Color.clear)
+            .listRowSeparator(.hidden)
+            .accessibilityHidden(true)
+        Section {
+            HStack {
+                TextField("Nome do grupo", text: $draft.name)
+                    .focused($focusDisplayName)
+                    .accessibilityIdentifier("group.profile.name")
+                if GroupResponse.cleanName(draft.name) == nil {
+                    Image(systemName: "exclamationmark.circle").foregroundColor(.red)
+                        .accessibilityLabel("Nome inválido")
+                }
+            }
+            HStack {
+                TextField("Descrição curta", text: $draft.shortDescription)
+                    .accessibilityIdentifier("group.profile.description")
+                if draft.shortDescription.unicodeScalars.count > 160 {
+                    Image(systemName: "exclamationmark.circle").foregroundColor(.red)
+                        .accessibilityLabel("Descrição demasiado longa")
+                }
+            }
+        } footer: {
+            Text("Os membros do grupo podem consultar o nome e a descrição.")
+        }
+        .disabled(!target.editable || saving)
+
+        if target.editable {
+            Section {
+                Button("Repor") {
+                    draft = target.original
+                    problem = nil
+                }
+                .disabled(saving || draft == target.original)
+                Button("Guardar perfil do grupo", action: save)
+                    .disabled(!maySave)
+                    .accessibilityIdentifier("group.profile.save")
+            }
+        }
     }
 
     @ViewBuilder private var permissions: some View {
