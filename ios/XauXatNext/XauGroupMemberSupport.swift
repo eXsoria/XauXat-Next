@@ -150,6 +150,9 @@ struct XauGroupMemberSupport: View {
         .refreshable { await load() }
     }
 
+    // SecondaryChatView uses the same bubbles and composer as ChatView (XauXat 8d263036).
+    @FocusState private var composing: Bool
+
     private func conversation(_ content: GroupResponse.SupportChat, topic: Topic) -> some View {
         VStack(spacing: 0) {
             Label("Esta conversa fica separada do grupo, dos contactos e do apoio da Exsoria. Os moderadores veem as mensagens.",
@@ -159,19 +162,20 @@ struct XauGroupMemberSupport: View {
             Divider()
             ScrollViewReader { reader in
                 ScrollView {
-                    LazyVStack(spacing: 6) {
+                    LazyVStack(spacing: 0) {
                         ForEach(content.messages) { message in
                             bubble(message).id(message.id)
                         }
                     }
-                    .padding(.horizontal, 18)
+                    .padding(.horizontal, 12)
                     .padding(.vertical, 12)
                 }
+                .onTapGesture { composing = false }
                 .onAppear {
                     if let id = content.messages.last?.id { reader.scrollTo(id, anchor: .bottom) }
                 }
                 .onChange(of: content.messages.last?.id) { id in
-                    if let id { reader.scrollTo(id, anchor: .bottom) }
+                    if let id { withAnimation { reader.scrollTo(id, anchor: .bottom) } }
                 }
             }
             if topic.unreadCount > 0 {
@@ -184,48 +188,48 @@ struct XauGroupMemberSupport: View {
     }
 
     private func bubble(_ message: GroupResponse.SupportMessage) -> some View {
-        VStack(alignment: .leading, spacing: 3) {
-            if !message.outgoing { Text(verbatim: message.name ?? "Membro").font(.caption.bold()) }
-            Text(verbatim: message.text)
-            HStack(spacing: 6) {
-                if let date = message.date { Text(date, style: .time) }
-                if let status = message.status { Text(verbatim: status) }
+        let meta = XauMessageMeta(status: message.status, edited: false,
+                                  time: message.date?.formatted(date: .omitted, time: .shortened))
+        return VStack(alignment: .leading, spacing: 4) {
+            if !message.outgoing {
+                Text(verbatim: message.name ?? "Membro").font(.caption).foregroundStyle(.secondary)
+                    .lineLimit(2).padding(.leading, 48).padding(.top, 3)
             }
-            .font(.caption2).foregroundStyle(.secondary)
+            HStack(alignment: .top, spacing: 10) {
+                if !message.outgoing { XauXatAvatar(placement: .member, image: nil) }
+                XauBubbleContent(meta: meta, overlaid: false, sticker: false) {
+                    Text(verbatim: message.text).fixedSize(horizontal: false, vertical: true)
+                }
+                .modifier(XauBubbleFrame(outgoing: message.outgoing, sticker: false, bottom: 5))
+                .environment(\.xauBubbleSent, message.bubbleSent)
+                .modifier(XauBubbleRow(outgoing: message.outgoing))
+            }
         }
-        .modifier(ChatBubbleFace(outgoing: message.outgoing))
-        .environment(\.xauBubbleSent, message.bubbleSent)
-        .padding(message.outgoing ? .leading : .trailing, 36)
-        .frame(maxWidth: .infinity, alignment: message.outgoing ? .trailing : .leading)
     }
 
     @ViewBuilder private var composer: some View {
         if let audience, !uncertain {
             VStack(alignment: .leading, spacing: 8) {
-                Text("Destinatários").font(.caption.bold())
-                Text(verbatim: audience.names).font(.caption).lineLimit(3)
-                HStack {
-                    TextEditor(text: $draft)
-                        .frame(minHeight: 40, maxHeight: 88)
-                        .disableAutocorrection(true)
-                        .accessibilityLabel("Mensagem de apoio")
-                        .accessibilityIdentifier("group.support.text")
-                    Button {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Destinatários").font(.caption.bold())
+                    Text(verbatim: audience.names).font(.caption).lineLimit(3)
+                }.padding(.horizontal, 12)
+                XauConversationComposer(
+                    draft: $draft, focus: $composing,
+                    canSend: editable && GroupResponse.SupportMessage.accepts(draft),
+                    submit: {
                         guard editable, self.audience == audience, GroupResponse.SupportMessage.accepts(draft) else { return }
                         prompt = .send(audience, draft)
-                    } label: {
-                        Image(systemName: "arrow.up.circle.fill").font(.title).frame(width: 44, height: 44)
-                    }
-                    .accessibilityLabel("Enviar mensagem de apoio")
-                    .accessibilityIdentifier("group.support.send")
-                    .disabled(!editable || !GroupResponse.SupportMessage.accepts(draft))
-                }
+                    },
+                    unavailable: {},
+                    textOnly: true
+                )
                 .disabled(writing)
                 if draft.utf8.count > 4096 {
                     Text("Encurta a mensagem. O limite é de 4096 bytes.").font(.footnote).foregroundStyle(.red)
                 }
             }
-            .padding(12)
+            .padding(.top, 8)
         } else if !uncertain {
             Text("De momento só podes ler esta conversa.").font(.footnote).foregroundStyle(.secondary).padding()
         }
