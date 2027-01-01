@@ -283,7 +283,11 @@ func attachmentIssue(_ error: Error, sending: Bool) -> String {
     }
 }
 
+// FullScreenMediaView.swift · Evgeny, copyright © 2022 SimpleX Chat.
+// XauXat 0.0.1 8d263036. This viewer never requests neighbouring files.
 struct XauReceivedFile: View {
+    @Environment(\.dismiss) private var dismiss
+    @State private var zoomed = false
     let file: ConversationAttachment
     let transfers: XauFileTransfers
     var sticker: XauStickerAccess? = nil
@@ -294,15 +298,93 @@ struct XauReceivedFile: View {
     @State private var exporting = false
 
     var body: some View {
+        Group {
+            if let data, file.kind == "image" || file.kind == "video", sticker == nil {
+                mediaView(data)
+            } else {
+                fileDetails
+            }
+        }
+        .task(id: retry) {
+            guard data == nil else { return }
+            problem = nil
+            do {
+                let result = try await fetch()
+                if !Task.isCancelled { data = result }
+            } catch { if !Task.isCancelled { problem = attachmentIssue(error, sending: false) } }
+        }
+        .fileExporter(isPresented: $exporting, document: data.map { XauAttachmentExport(bytes: $0) },
+                      contentType: .data, defaultFilename: file.name) { result in
+            if case .failure = result { problem = "Não foi possível guardar o ficheiro." }
+        }
+    }
+
+    private func mediaView(_ bytes: Data) -> some View {
+        ZStack {
+            Color.black.ignoresSafeArea()
+            if file.kind == "video" {
+                // Keep the system playback controls clear of the viewer actions.
+                XauMoviePlayer(data: bytes)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .padding(.top, 52)
+            } else {
+                XauZoomableScrollView(zoomed: $zoomed) {
+                    ZStack {
+                        Color.black
+                        XauAttachmentImage(data: bytes, pixels: 2560)
+                            .foregroundStyle(.white)
+                    }
+                    .onTapGesture { if !exporting { dismiss() } }
+                }
+            }
+        }
+        .toolbar(.hidden, for: .navigationBar)
+        .overlay(alignment: .topLeading) {
+            Button { dismiss() } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 18, weight: .semibold))
+                    .foregroundColor(.white)
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
+            }
+            .padding(.top, 8)
+            .padding(.leading, 8)
+            .accessibilityLabel("Fechar")
+        }
+        .overlay(alignment: .topTrailing) {
+            Button { exporting = true } label: {
+                Label("Guardar", systemImage: "square.and.arrow.down")
+                    .font(.body.weight(.semibold))
+                    .foregroundColor(.white)
+            }
+            .padding(.top, 18)
+            .padding(.trailing, 18)
+            .accessibilityLabel("Guardar em Ficheiros")
+        }
+        .overlay(alignment: .bottom) {
+            if let problem {
+                Text(verbatim: problem).font(.footnote).foregroundStyle(.white)
+                    .padding().background(.black.opacity(0.7))
+            }
+        }
+        .simultaneousGesture(
+            DragGesture(minimumDistance: 80)
+                .onEnded { gesture in
+                    let t = gesture.translation
+                    if !zoomed && !exporting && t.height > 60 && t.height > abs(t.width) * 2 {
+                        dismiss()
+                    }
+                }
+        )
+    }
+
+    private var fileDetails: some View {
         VStack(spacing: 16) {
             if let data, file.kind == "image" {
                 XauAttachmentImage(data: data, pixels: 2560)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if let data, file.kind == "voice", let seconds = file.duration {
                 XauVoicePlayer(data: data, seconds: seconds)
-            } else if let data, file.kind == "video" {
-                XauMoviePlayer(data: data)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 Image(systemName: "doc.fill").font(.system(size: 60)).foregroundStyle(.secondary)
             }
@@ -325,20 +407,77 @@ struct XauReceivedFile: View {
             }
         }
         .padding(22)
-        .task(id: retry) {
-            guard data == nil else { return }
-            problem = nil
-            do {
-                let result = try await fetch()
-                if !Task.isCancelled { data = result }
-            } catch { if !Task.isCancelled { problem = attachmentIssue(error, sending: false) } }
-        }
-        .fileExporter(isPresented: $exporting, document: data.map { XauAttachmentExport(bytes: $0) },
-                      contentType: .data, defaultFilename: file.name) { result in
-            if case .failure = result { problem = "Não foi possível guardar o ficheiro." }
-        }
+    }
+}
+
+//
+//  ZoomableScrollView.swift
+//  SimpleX
+//
+//  Created by Evgeny on 13/05/2022.
+//  Copyright © 2022 SimpleX Chat. All rights reserved.
+//
+
+// XauXat 0.0.1 8d263036 · adapted for the authorised attachment only.
+
+private struct XauZoomableScrollView<Content: View>: UIViewRepresentable {
+    private var content: Content
+    @Binding private var zoomed: Bool
+
+    init(zoomed: Binding<Bool>, @ViewBuilder content: () -> Content) {
+        _zoomed = zoomed
+        self.content = content()
     }
 
+    func makeUIView(context: Context) -> UIScrollView {
+        // set up the UIScrollView
+        let scrollView = UIScrollView()
+        scrollView.delegate = context.coordinator  // for viewForZooming(in:)
+        scrollView.maximumZoomScale = 20
+        scrollView.minimumZoomScale = 1
+        scrollView.bouncesZoom = true
+        scrollView.backgroundColor = .black
+        scrollView.insetsLayoutMarginsFromSafeArea = false
+
+        // create a UIHostingController to hold our SwiftUI content
+        let hostedView = context.coordinator.hostingController.view!
+        hostedView.translatesAutoresizingMaskIntoConstraints = true
+        hostedView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        hostedView.frame = scrollView.bounds
+        scrollView.addSubview(hostedView)
+
+        return scrollView
+    }
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(hostingController: UIHostingController(rootView: self.content), zoomed: $zoomed)
+    }
+
+    func updateUIView(_ uiView: UIScrollView, context: Context) {
+        // update the hosting controller's SwiftUI content
+        context.coordinator.hostingController.rootView = self.content
+        assert(context.coordinator.hostingController.view.superview == uiView)
+    }
+
+    // MARK: - Coordinator
+    @MainActor final class Coordinator: NSObject, UIScrollViewDelegate {
+        @Binding private var zoomed: Bool
+        var hostingController: UIHostingController<Content>
+
+        init(hostingController: UIHostingController<Content>, zoomed: Binding<Bool>) {
+            _zoomed = zoomed
+            self.hostingController = hostingController
+        }
+
+        func scrollViewDidZoom(_ scrollView: UIScrollView) {
+            let isZoomed = scrollView.zoomScale > scrollView.minimumZoomScale
+            if isZoomed != zoomed { zoomed = isZoomed }
+        }
+
+        func viewForZooming(in scrollView: UIScrollView) -> UIView? {
+            hostingController.view
+        }
+    }
 }
 
 // Only the explicit export action hands verified bytes to the system.
