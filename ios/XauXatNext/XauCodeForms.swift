@@ -163,6 +163,7 @@ struct XauCodeSetup: View {
 
 @MainActor
 struct XauCodeUnlock<Content: View>: View {
+    // XauXat 0.0.1 8d263036 · Chat/ChatItem/MsgContentView.swift · AGPLv3.
     let envelope: XauCodeEnvelope
     let owner: UUID
     let current: @MainActor () -> Bool
@@ -231,21 +232,35 @@ struct XauCodeUnlock<Content: View>: View {
             if unavailable {
                 Text("Não foi possível abrir o conteúdo protegido.").foregroundColor(.red)
             } else if let status {
-                if status.canUnlock {
-                    Section {
-                        SecureField("Código", text: $code).onSubmit(unlock)
-                            .disabled(work != nil)
-                            .accessibilityIdentifier("code.entry")
-                    } footer: {
+                Section {
+                    SecureField("Código", text: $code)
+                        .textContentType(.password)
+                        .privacySensitive()
+                        .disabled(work != nil || !status.canUnlock)
+                        .onSubmit(unlock)
+                        .accessibilityIdentifier("code.entry")
+                } footer: {
+                    if let remaining = status.remaining {
+                        Text("O código é verificado neste dispositivo e nunca é enviado. Tentativas restantes: \(remaining).")
+                    } else {
                         Text("O código é verificado neste dispositivo e nunca é enviado.")
-                        if let remaining = status.remaining { Text("Tentativas restantes: \(remaining)") }
                     }
                 }
+
                 switch status {
                 case .ready: EmptyView()
-                case .rejected: Text("Código incorreto.").foregroundColor(.red)
-                case .exhausted: Text("Sem tentativas disponíveis neste dispositivo.").foregroundColor(.red)
-                case .destroyed: Text("Conteúdo destruído neste dispositivo.").foregroundColor(.red)
+                case let .rejected(remaining):
+                    if let remaining {
+                        Text("Código incorreto. Tentativas restantes: \(remaining).")
+                            .foregroundColor(.red)
+                    } else {
+                        Text("Código incorreto.").foregroundColor(.red)
+                    }
+                case .exhausted:
+                    Text("Sem tentativas disponíveis. Já não podes desbloquear este conteúdo neste dispositivo.")
+                        .foregroundColor(.red)
+                case .destroyed:
+                    Text("Conteúdo destruído neste dispositivo.").foregroundColor(.red)
                 }
             } else { ProgressView() }
         }
