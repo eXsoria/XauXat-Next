@@ -38,16 +38,7 @@ struct XauXatExpressionsView: View {
         return [.mpeg4Audio, .mp3, .wav, .aiff] + [UTType(filenameExtension: "caf")].compactMap { $0 }
     }
 
-    @ViewBuilder
     var body: some View {
-        if #available(iOS 16, *) {
-            tray.presentationDetents([.medium, .large])
-        } else {
-            tray
-        }
-    }
-
-    private var tray: some View {
         VStack(spacing: 0) {
             HStack(spacing: 14) {
                 ScrollView(.horizontal, showsIndicators: false) {
