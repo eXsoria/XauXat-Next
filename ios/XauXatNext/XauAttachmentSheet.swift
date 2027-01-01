@@ -1,3 +1,4 @@
+// UI from eXsoria/XauXat 8d263036, Chat/ChatItem/FullScreenMediaView.swift (Evgeny, SimpleX Chat 2022). AGPL-3.0, see ios/NOTICE.md.
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -32,6 +33,9 @@ struct XauAttachmentSheet: View {
     @State private var protecting = false
     @State private var setup: XauProtectedFileDraft?
     @State private var sentProtected = false
+    @State private var page: XauHistory.Message.RowID?
+    @State private var previous = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var usesCode: Bool { selection.requiresCode || protecting }
 
@@ -65,9 +69,12 @@ struct XauAttachmentSheet: View {
                                                    files: files, task: $batchTask)
                                 .id(selection.id)
                         } else { unavailable }
-                    case let .open(id):
+                    case let .open(original):
+                        let id = page ?? original
                         if let file = chat.fileInfo(id, for: selection.route, in: selection.bookmark) {
-                            if let single = file.single, !id.outgoing, !file.cancelled {
+                            if page != nil && !XauMediaGallery.contains(id, in: live.rows) {
+                                unavailable
+                            } else if let single = file.single, !id.outgoing, !file.cancelled {
                                 XauSinglePreview(chat: chat, route: selection.route, bookmark: selection.bookmark,
                                                  row: id, mode: single, file: file)
                             } else if file.largeDocument, file.available, live.phase == .active {
@@ -76,9 +83,13 @@ struct XauAttachmentSheet: View {
                                                                 saving: saving)
                                 }.id(id)
                             } else if file.available, !file.largeDocument {
-                                XauReceivedFile(file: file, transfers: chat.transfers, sticker: sticker(id, file)) {
+                                XauReceivedFile(file: file, transfers: chat.transfers, sticker: sticker(id, file),
+                                                onPage: paging(from: id)) {
                                     try await chat.readFile(id, for: selection.route, in: selection.bookmark)
                                 }
+                                .id(id)
+                                .transition(.asymmetric(insertion: .move(edge: previous ? .leading : .trailing),
+                                                        removal: .move(edge: previous ? .trailing : .leading)))
                             } else { unavailable }
                         } else { unavailable }
                     }
@@ -120,6 +131,18 @@ struct XauAttachmentSheet: View {
         .interactiveDismissDisabled(loading || batchTask != nil)
         .onDisappear { batchTask?.cancel() }
         .privacySensitive()
+    }
+
+    private func paging(from id: XauHistory.Message.RowID) -> ((Bool) -> Void)? {
+        guard let rows = live?.rows, XauMediaGallery.contains(id, in: rows) else { return nil }
+        return { back in
+            guard !chat.busy, let current = live,
+                  let next = XauMediaGallery.adjacent(to: id, previous: back, in: current.rows),
+                  chat.fileInfo(next, for: selection.route, in: selection.bookmark)?.available == true
+            else { return }
+            previous = back
+            withAnimation(reduceMotion ? nil : .easeIn(duration: 0.2)) { page = next }
+        }
     }
 
     private func sticker(_ id: XauHistory.Message.RowID, _ file: ConversationAttachment) -> XauStickerAccess? {
@@ -283,14 +306,38 @@ func attachmentIssue(_ error: Error, sending: Bool) -> String {
     }
 }
 
+// Inspect only the active conversation's local descriptions. A swipe requests
+// one ordinary file through the same authorisation path as an explicit tap.
+enum XauMediaGallery {
+    typealias Row = XauHistory.Message
+
+    private static func eligible(_ row: Row) -> Bool {
+        guard !row.markedDeleted, row.timed == nil, !Row.protectedContent(row.text),
+              let file = row.attachment, file.available, !file.sticker(caption: row.text)
+        else { return false }
+        return file.kind == "image" || file.kind == "video"
+    }
+
+    static func contains(_ id: Row.RowID, in rows: [Row]) -> Bool {
+        rows.first { $0.rowID == id }.map(eligible) == true
+    }
+
+    static func adjacent(to id: Row.RowID, previous: Bool, in rows: [Row]) -> Row.RowID? {
+        guard let index = rows.firstIndex(where: { $0.rowID == id }), eligible(rows[index]) else { return nil }
+        if previous { return rows[..<index].last(where: eligible)?.rowID }
+        return rows[(index + 1)...].first(where: eligible)?.rowID
+    }
+}
+
 // FullScreenMediaView.swift · Evgeny, copyright © 2022 SimpleX Chat.
-// XauXat 0.0.1 8d263036. This viewer never requests neighbouring files.
+// XauXat 0.0.1 8d263036. Never prefetch neighbouring files.
 struct XauReceivedFile: View {
     @Environment(\.dismiss) private var dismiss
     @State private var zoomed = false
     let file: ConversationAttachment
     let transfers: XauFileTransfers
     var sticker: XauStickerAccess? = nil
+    var onPage: ((Bool) -> Void)? = nil
     let fetch: () async throws -> Data
     @State private var data: Data?
     @State private var problem: String?
@@ -371,11 +418,21 @@ struct XauReceivedFile: View {
             DragGesture(minimumDistance: 80)
                 .onEnded { gesture in
                     let t = gesture.translation
-                    if !zoomed && !exporting && t.height > 60 && t.height > abs(t.width) * 2 {
+                    guard !zoomed, !exporting else { return }
+                    let width = abs(t.width)
+                    if t.height > 60 && t.height > width * 2 {
                         dismiss()
+                    } else if width > 60 && width > abs(t.height) * 2 {
+                        onPage?(t.width > 0)
                     }
                 }
         )
+        .accessibilityActions {
+            if let onPage, !zoomed, !exporting {
+                Button("Anterior") { onPage(true) }
+                Button("Seguinte") { onPage(false) }
+            }
+        }
     }
 
     private var fileDetails: some View {
