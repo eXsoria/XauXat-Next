@@ -530,15 +530,17 @@ struct XauNotificationChoices: View {
             if onboarding { offRow(palette, last: true) }
         }
         .buttonStyle(.plain)
-        .alert("Antes de ativar as notificações", isPresented: Binding(
+        .sheet(isPresented: Binding(
             get: { proposed != nil }, set: { if !$0 { proposed = nil } }
-        ), presenting: proposed) { next in
-            Button("Compreendo e quero ativar") { choose(next) }
-            Button("Agora não", role: .cancel) {}
-        } message: { next in
-            Text(next == .instant
-                 ? "O servidor de notificações recebe o identificador Apple deste dispositivo e associa-o às filas das conversas com som. A Apple pode observar os horários dos avisos. As mensagens continuam cifradas e seguem pelo Tor."
-                 : "O servidor de notificações recebe o identificador Apple deste dispositivo para enviar avisos periódicos. A Apple pode observar os horários dos avisos. As mensagens continuam cifradas e seguem pelo Tor.")
+        )) {
+            if let next = proposed {
+                XauXatNotificationPrivacyNotice(mode: next, onCancel: { proposed = nil }) {
+                    guard available, proposed == next else { return }
+                    proposed = nil
+                    choose(next)
+                }
+                .id(next)
+            }
         }
     }
 
@@ -550,6 +552,94 @@ struct XauNotificationChoices: View {
         }
         .accessibilityIdentifier(onboarding ? "onboarding.off" : "notifications.off")
         .accessibilityAddTraits(mode == .off ? .isSelected : [])
+    }
+}
+
+// XauXat 0.0.1 · 8d263036 · apps/ios/Shared/Views/XauXatHomeView.swift (AGPL-3.0).
+private struct XauXatNotificationPrivacyNotice: View {
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var colorScheme
+
+    let mode: XauPushMode
+    let onCancel: () -> Void
+    let onEnable: () -> Void
+
+    private var palette: XauXatPalette { XauXatPalette(colorScheme) }
+
+    private func notificationPrivacyPoints(_ mode: XauPushMode) -> [String] {
+        [
+            mode == .instant
+                ? "O servidor de notificações recebe o identificador Apple deste dispositivo e associa-o às filas das conversas com som."
+                : "O servidor de notificações recebe o identificador Apple deste dispositivo para enviar avisos periódicos.",
+            "A entrega do aviso pela Apple ocorre fora do Tor. A Apple pode observar os horários dos avisos.",
+            "As mensagens continuam cifradas e seguem pelo Tor."
+        ]
+    }
+
+    var body: some View {
+        NavigationView {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 24) {
+                    Text("Antes de ativares as notificações")
+                        .font(.system(size: 30, weight: .bold))
+                        .foregroundStyle(palette.ink)
+                        .fixedSize(horizontal: false, vertical: true)
+
+                    Text(mode == .instant ? String(localized: "Os avisos mais rápidos acrescentam metadados e recorrem à infraestrutura da Apple para a entrega.") : String(localized: "As verificações periódicas partilham menos dados de atividade, mas continuam a depender da infraestrutura da Apple."))
+                        .font(.system(size: 17))
+                        .foregroundStyle(palette.muted)
+                        .fixedSize(horizontal: false, vertical: true)
+
+                    VStack(alignment: .leading, spacing: 20) {
+                        ForEach(Array(notificationPrivacyPoints(mode).enumerated()), id: \.offset) { index, point in
+                            HStack(alignment: .top, spacing: 14) {
+                                Text("\(index + 1)")
+                                    .font(.custom("Courier", size: 13).weight(.bold))
+                                    .foregroundStyle(palette.muted)
+                                    .frame(width: 20, alignment: .leading)
+
+                                Text(point)
+                                    .font(.system(size: 15))
+                                    .foregroundStyle(palette.ink)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
+                    }
+
+                    Text("Podes voltar a desligar as notificações a qualquer momento nas Definições.")
+                        .font(.custom("Courier", size: 11))
+                        .foregroundStyle(palette.muted)
+                        .fixedSize(horizontal: false, vertical: true)
+
+                    Button {
+                        onEnable()
+                        dismiss()
+                    } label: {
+                        Text(mode == .instant
+                            ? String(localized: "Compreendo e quero ativar as notificações imediatas")
+                            : String(localized: "Compreendo e quero ativar as notificações periódicas"))
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundStyle(palette.ivoryInk)
+                            .frame(maxWidth: .infinity, minHeight: 52)
+                            .background(palette.ivory)
+                            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                    .padding(.top, 4)
+                }
+                .padding(22)
+            }
+            .background(palette.background.ignoresSafeArea())
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Agora não") {
+                        onCancel()
+                        dismiss()
+                    }
+                    .foregroundStyle(palette.ink)
+                }
+            }
+        }
     }
 }
 
