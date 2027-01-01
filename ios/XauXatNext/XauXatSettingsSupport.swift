@@ -229,8 +229,8 @@ struct XauSettingsHelp: View {
     }
 }
 
-// XauXat 0.0.1 · 8d263036 · apps/ios/Shared/Views/XauXatHomeView.swift · AGPLv3.
 struct XauSettingsAbout: View {
+    // XauXat 0.0.1 · 8d263036 · apps/ios/Shared/Views/XauXatHomeView.swift · AGPLv3.
     @Environment(\.colorScheme) private var scheme
     @Environment(\.scenePhase) private var scene
     @State private var copied = false
