@@ -52,44 +52,81 @@ struct XauProfileTextFields: View {
     }
 }
 
+// XauXat 0.0.1 8d263036 · UserSettings/UserProfile.swift · AGPLv3.
 private struct XauProfileDescription: View {
+    @Environment(\.colorScheme) private var colorScheme
     @Binding var details: ProfileDetails
-    @Environment(\.colorScheme) private var scheme
-    @FocusState private var focused: Bool
+    @FocusState private var keyboardVisible: Bool
+
+    private var palette: XauXatPalette { XauXatPalette(colorScheme) }
 
     var body: some View {
-        let palette = XauXatPalette(scheme)
-        let text = details.trimmed
-        XauXatSettingsPage(spacing: 0) {
-            XauXatSectionTitle("DESCRIÇÃO", palette: palette)
-            XauXatSettingsCard(palette: palette) {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 10) {
+                Text("DESCRIÇÃO")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(palette.muted)
+                    .padding(.leading, 4)
+
                 Group {
                     if #available(iOS 16.0, *) {
-                        TextField("Introduz uma descrição (opcional)", text: $details.description, axis: .vertical)
-                            .lineLimit(6...12)
+                        TextField(
+                            "Introduz uma descrição (opcional)",
+                            text: $details.description,
+                            axis: .vertical
+                        )
+                        .lineLimit(6...12)
+                        .focused($keyboardVisible)
                     } else {
-                        TextEditor(text: $details.description)
-                            .frame(minHeight: 160)
+                        ZStack(alignment: .topLeading) {
+                            if details.description.isEmpty {
+                                Text("Introduz uma descrição (opcional)")
+                                    .foregroundStyle(palette.muted)
+                                    .padding(.horizontal, 5)
+                                    .padding(.vertical, 8)
+                            }
+
+                            TextEditor(text: $details.description)
+                                .focused($keyboardVisible)
+                                .background(Color.clear)
+                                .frame(minHeight: 130)
+                        }
                     }
                 }
-                .focused($focused)
-                .foregroundStyle(palette.ink)
-                .font(.subheadline)
-                .padding(16)
                 .accessibilityLabel("Descrição do perfil")
                 .accessibilityIdentifier("account.description.text")
-            }
-            XauXatSettingsFooter {
-                Text("\(text.descriptionBytes) de \(ProfileDetails.descriptionLimit) bytes")
-                if !text.validDescription {
-                    Text("Usa texto simples com até 2048 bytes.").foregroundStyle(palette.danger)
+                .font(.system(size: 14))
+                .foregroundStyle(palette.ink)
+                .tint(palette.ivory)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 14)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(
+                    palette.surface,
+                    in: RoundedRectangle(cornerRadius: 22, style: .continuous)
+                )
+                XauXatSettingsFooter {
+                    let text = details.trimmed
+                    Text("\(text.descriptionBytes) de \(ProfileDetails.descriptionLimit) bytes")
+                    if !text.validDescription {
+                        Text("Usa texto simples com até 2048 bytes.").foregroundStyle(palette.danger)
+                    }
+                    Text("Volta ao perfil para rever o que vais partilhar e guardar as alterações.")
                 }
-                Text("Volta ao perfil para rever o que vais partilhar e guardar as alterações.")
             }
+            .padding(.horizontal, 22)
+            .padding(.top, 18)
         }
-        .privacySensitive()
+        .background(palette.background.ignoresSafeArea())
+        .tint(palette.ivory)
         .navigationTitle("Descrição")
-        .onAppear { focused = true }
+        .navigationBarTitleDisplayMode(.inline)
+        .privacySensitive()
+        .task {
+            try? await Task.sleep(nanoseconds: 500_000_000)
+            guard !Task.isCancelled else { return }
+            keyboardVisible = true
+        }
     }
 }
 
