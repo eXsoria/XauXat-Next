@@ -28,6 +28,8 @@ struct XauAttachmentSheet: View {
     @State private var batchTask: Task<Void, Never>?
     @State private var problem: String?
     @State private var mode: XauSingleMode?
+    @State private var showingPlus = false
+    @ObservedObject private var plus = XauXatPlusEntitlements.shared
     @State private var allowSave = false
     @State private var protecting = false
     @State private var setup: XauProtectedFileDraft?
@@ -219,20 +221,63 @@ struct XauAttachmentSheet: View {
     }
 
     @ViewBuilder private var photoOptions: some View {
-        Picker("Visualização", selection: $mode) {
-            Text("Fotografia normal").tag(nil as XauSingleMode?)
-            Label("Ver uma vez", systemImage: "1.circle").tag(XauSingleMode?.some(.viewOnce))
-            if PersonalVault.Plan.current == .plus {
-                Label("Manter premido para ver", systemImage: "hand.tap").tag(XauSingleMode?.some(.pressToView))
+        // XauXat 0.0.1 8d263036 · Chat/ComposeMessage/ComposeImageView.swift · AGPLv3.
+        // JRoberts, copyright © 2022 SimpleX Chat.
+        VStack(spacing: 8) {
+            HStack(spacing: 12) {
+                Text("Modo de fotografia")
+                    .font(.subheadline.weight(.medium))
+                Spacer(minLength: 8)
+                Menu {
+                    ForEach([nil, .viewOnce, .pressToView] as [XauSingleMode?], id: \.self) { candidate in
+                        Button {
+                            select(candidate)
+                        } label: {
+                            if candidate == .pressToView && !plus.isAuthorized(for: .pressToPreview) {
+                                Label("Manter premido para ver · Plus", systemImage: "lock.fill")
+                            } else {
+                                Label(candidate?.label ?? "Normal", systemImage: candidate == mode ? "checkmark" : (candidate?.icon ?? "photo"))
+                            }
+                        }
+                    }
+                } label: {
+                    Label(mode?.label ?? "Normal", systemImage: mode?.icon ?? "photo")
+                        .font(.subheadline.weight(.semibold))
+                }
+            }
+
+            if mode == .viewOnce {
+                Toggle("Permitir guardar", isOn: $allowSave)
+                    .font(.subheadline)
             }
         }
-        .pickerStyle(.menu)
-        .onChange(of: mode) { _ in allowSave = false }
-        if mode == .viewOnce { Toggle("Permitir guardar", isOn: $allowSave) }
+        .foregroundColor(.secondary)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .sheet(isPresented: $showingPlus) {
+            NavigationView {
+                XauXatPlusView(plus: plus)
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button("Fechar") { showingPlus = false }
+                        }
+                    }
+            }
+            .navigationViewStyle(.stack)
+        }
         if mode != nil {
             Text("Usa esta opção com contactos que tenham o XauXat atualizado. Outros clientes podem não abrir a fotografia ou não respeitar o limite. A legenda fica na conversa.")
                 .font(.footnote).foregroundStyle(.secondary)
         }
+    }
+
+    private func select(_ candidate: XauSingleMode?) {
+        if candidate == .pressToView && !plus.isAuthorized(for: .pressToPreview) {
+            showingPlus = true
+            return
+        }
+        mode = candidate
+        if mode != .viewOnce { allowSave = false }
     }
 }
 
