@@ -3,6 +3,9 @@ import SwiftUI
 
 @MainActor
 struct XauGroupInviteBatch: View {
+    // AddGroupMembersView.swift, eXsoria/XauXat 8d263036. AGPL-3.0-only.
+    @FocusState private var searchFocussed: Bool
+    @Environment(\.colorScheme) private var scheme
     typealias Recipient = XauGroups.Recipient
     @ObservedObject var groups: XauGroups
     @ObservedObject var directory: XauConversations
@@ -58,6 +61,17 @@ struct XauGroupInviteBatch: View {
         Group {
             if let room {
                 XauXatSettingsList {
+                    HStack(spacing: 10) {
+                        Image(systemName: "person.2.circle.fill")
+                            .resizable().scaledToFit()
+                            .frame(width: 48, height: 48)
+                            .foregroundStyle(XauXatPalette(scheme).raised)
+                        Text(verbatim: room.title)
+                            .font(.headline).lineLimit(1)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .center)
+                    .listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden)
                     if let snapshot {
                         let queued = room.hasBatch || snapshot.plan.queuedCount > 0
                         if queued { progress(snapshot) }
@@ -82,7 +96,6 @@ struct XauGroupInviteBatch: View {
                 }
                 .disabled(operation != nil)
                 .overlay { if operation != nil { ProgressView() } }
-                .searchable(text: $query, prompt: "Pesquisar contactos")
                 .task(id: revision) { await observe() }
                 .alert(item: $confirm, content: prompt)
             } else { Color.clear }
@@ -96,11 +109,12 @@ struct XauGroupInviteBatch: View {
 
     private var options: some View {
         Section {
-            Picker("Papel", selection: $role) {
+            Picker("Função do novo membro", selection: $role) {
                 ForEach(GroupResponse.InviteRole.allCases) { role in
                     Text(verbatim: role.title).tag(role)
                 }
             }
+            .frame(height: 36)
             Picker("Prazo geral", selection: $lifetime) {
                 ForEach(XauInviteLifetime.allCases, id: \.self) { value in
                     Text(verbatim: value == .never ? "Sem limite geral" : value.title).tag(value)
@@ -127,11 +141,29 @@ struct XauGroupInviteBatch: View {
         }
     }
 
+    @ViewBuilder private func recipient(_ person: Recipient, visible: [Recipient]) -> some View {
+        let chat = directory.sessions.first { $0.subscriptionID == person.id }
+        XauXatAvatar(placement: .title, image: chat?.snapshot?.photo?.thumbnail)
+            .scaleEffect(30.0 / 32.0)
+            .frame(width: 30, height: 30)
+            .padding(.trailing, 2)
+        Text(verbatim: person.name)
+            .foregroundColor(XauXatPalette(scheme).ink)
+            .lineLimit(1)
+        if visible.contains(where: { $0.id != person.id && $0.name == person.name }) {
+            XauContactNumber(number: person.number)
+        }
+    }
+
     private func recipients(_ status: Status, queued: Bool) -> some View {
         let visible = groups.recipients(for: account)
+        let term = query.trimmingCharacters(in: .whitespaces)
         return Section {
+            xauMemberSearchField(text: $query, focussed: $searchFocussed, XauXatPalette(scheme).ink, .secondary)
+                .padding(.leading, 2)
+                .accessibilityIdentifier("group.batch.search")
             ForEach(status.people) { person in
-                if visible.contains(person), query.isEmpty || person.name.localizedCaseInsensitiveContains(query),
+                if visible.contains(person), term.isEmpty || person.name.localizedCaseInsensitiveContains(term),
                    let index = status.people.firstIndex(of: person) {
                     let state = status.plan.states[index]
                     let checked = selected.contains(person)
@@ -145,11 +177,11 @@ struct XauGroupInviteBatch: View {
                         }
                     } label: {
                         HStack {
-                            Text(verbatim: person.name)
-                            XauContactNumber(number: person.number)
+                            recipient(person, visible: visible)
                             Spacer()
                             if !queued && state == .eligible {
                                 Image(systemName: checked ? "checkmark.circle.fill" : "circle")
+                                    .foregroundColor(checked ? Color.accentColor : Color(uiColor: .tertiaryLabel))
                             } else {
                                 Text(verbatim: state.label).font(.footnote).foregroundStyle(.secondary)
                                 if state.cancellable { Image(systemName: "xmark.circle").foregroundColor(.red) }
@@ -165,6 +197,19 @@ struct XauGroupInviteBatch: View {
         } header: {
             Text(queued ? "Estado dos convites" : "Contactos · \(status.plan.remaining) vagas")
         } footer: {
+            if !queued {
+                if selected.isEmpty {
+                    Text("Nenhum contacto selecionado")
+                        .frame(maxWidth: .infinity, alignment: .trailing)
+                } else {
+                    HStack {
+                        Button { selected.removeAll() } label: { Text("Limpar").font(.caption) }
+                            .accessibilityIdentifier("group.batch.clear")
+                        Spacer()
+                        Text("\(selected.count) contactos selecionados")
+                    }
+                }
+            }
             if status.plan.occupied >= status.plan.memberLimit {
                 Text("O plano atual permite até \(status.plan.memberLimit) membros. Os membros atuais permanecem no grupo.")
                 if status.plan.queuedCount > 0 {
