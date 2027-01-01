@@ -204,17 +204,19 @@ struct XauXatWelcomeView: View {
         .padding(.bottom, 71)
     }
 
+    // XauXat 0.0.1 · 8d263036 · apps/ios/Shared/Views/XauXatHomeView.swift (AGPL-3.0).
     private func nameStep(_ geometry: GeometryProxy) -> some View {
         let compact = geometry.size.height < 700
 
         return VStack(spacing: 0) {
             Spacer()
-                .frame(height: compact ? 48 : 78)
+                .frame(height: compact ? 24 : 78)
 
             Text("Como queres que\n***te*** chamem?")
                 .font(.system(size: compact ? 24 : 27, weight: .medium))
                 .foregroundStyle(palette.ink)
                 .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
 
             TextField("Nome a apresentar", text: $displayName)
                 .textInputAutocapitalization(.words)
@@ -250,12 +252,13 @@ struct XauXatWelcomeView: View {
 
             Text(
                 validName || displayName.isEmpty
-                    ? String(localized: "Este nome não te identifica.")
-                    : String(localized: "Escolhe um nome apenas com carateres válidos.")
+                    ? String(localized: "Este nome não te identifica.\nPodes mudá-lo quando quiseres.")
+                    : String(localized: "Escolhe um nome apenas com caracteres válidos.")
             )
                 .font(.system(size: compact ? 12 : 13, weight: .regular))
                 .lineSpacing(4)
                 .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
                 .foregroundStyle(
                     validName || displayName.isEmpty
                         ? palette.muted
@@ -263,7 +266,7 @@ struct XauXatWelcomeView: View {
                 )
                 .padding(.top, compact ? 20 : 24)
 
-            Spacer(minLength: 24)
+            Spacer(minLength: 18)
 
             XauXatPrimaryButton(
                 label: "Continuar",
@@ -273,7 +276,12 @@ struct XauXatWelcomeView: View {
             .accessibilityIdentifier("onboarding.continue")
         }
         .padding(.horizontal, 22)
-        .padding(.bottom, focusedField == nil ? 71 : 14)
+        .padding(.bottom, compact ? 47 : 71)
+        .toolbar {
+            ToolbarItemGroup(placement: .keyboard) {
+                EmptyView()
+            }
+        }
     }
 
     private func pinStep(_ geometry: GeometryProxy) -> some View {
