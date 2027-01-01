@@ -397,7 +397,39 @@ private struct IdentityForm: View {
         .navigationViewStyle(.stack)
     }
 
-    private var existingProfile: some View {
+    // UserSettings/UserProfilesView.swift · 8d263036 · profileActionView(.unhideUser).
+    private func unhideProfile(_ row: XauIdentityPreview) -> some View {
+        NavigationView {
+            XauXatSettingsPage {
+                actionHeader(row)
+                XauXatSettingsSection {
+                    // The Next profile password was supplied in the protected list.
+                    // Confirm this operation with the app PIN as required by the engine.
+                    pinField
+                    XauXatSettingsDivider()
+                    if work == nil {
+                        Button(action: submit) {
+                            Label("Tornar o perfil visível", systemImage: "lock.open")
+                        }
+                        .buttonStyle(XauXatSettingsActionStyle())
+                        .disabled(!ready)
+                    } else { ProgressView() }
+                } footer: {
+                    Text("O perfil volta à lista de identidades e poderá ser aberto sem a palavra-passe do perfil.")
+                }
+            }
+            .navigationTitle("Tornar visível")
+            .toolbar {
+                ToolbarItem(placement: .navigationBarLeading) {
+                    XauXatSettingsBackButton { dismiss() }
+                }
+            }
+            .disabled(work != nil)
+        }
+        .navigationViewStyle(.stack)
+    }
+
+    private func activateProfile(_ row: XauIdentityPreview) -> some View {
         ScrollView {
             VStack(spacing: 18) {
                 HStack {
@@ -407,7 +439,8 @@ private struct IdentityForm: View {
                     }.accessibilityLabel("Cancelar")
                 }
                 Text(purpose.title).font(.title2.bold())
-                fields
+                XauAccountImage(photo: row.photo, size: 72)
+                Text(verbatim: row.name).font(.headline)
                 pinField
                 if work == nil {
                     XauXatPrimaryButton(label: purpose.title, enabled: ready, action: submit)
@@ -427,7 +460,8 @@ private struct IdentityForm: View {
             switch purpose {
             case .create: createProfile
             case let .protect(row): hideProfile(row)
-            default: existingProfile
+            case let .unprotect(row): unhideProfile(row)
+            case let .activate(row): activateProfile(row)
             }
         }
         .interactiveDismissDisabled(work != nil)
@@ -443,19 +477,6 @@ private struct IdentityForm: View {
             // A full-screen crop or camera must preserve the draft, never the PIN.
             if case .create = purpose, work == nil { pin = ""; return }
             clear()
-        }
-    }
-
-    @ViewBuilder private var fields: some View {
-        switch purpose {
-        case .create, .protect: EmptyView()
-        case let .activate(row), let .unprotect(row):
-            XauAccountImage(photo: row.photo, size: 72)
-            Text(verbatim: row.name).font(.headline)
-            if case .unprotect = purpose {
-                Text("O perfil volta à lista de identidades e poderá ser aberto sem a palavra-passe do perfil.")
-                    .foregroundStyle(palette.muted)
-            }
         }
     }
 
