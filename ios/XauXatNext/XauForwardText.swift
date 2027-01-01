@@ -1,3 +1,4 @@
+// UI from eXsoria/XauXat 8d263036, Chat/ChatItemForwardingView.swift (spaced4ndy, SimpleX Chat 2024). AGPL-3.0, see ios/NOTICE.md.
 // Visual reference: XauXat 0.0.1, ChatItemForwardingView. See ios/NOTICE.md.
 import SwiftUI
 
@@ -96,11 +97,13 @@ struct XauForwardPicker: View {
                 }
             }
             .privacySensitive()
-            .navigationTitle("Reencaminhar")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .navigationBarLeading) {
                     Button("Cancelar") { dismiss() }.disabled(submitting)
+                }
+                ToolbarItem(placement: .principal) {
+                    Text("Reencaminhar").bold()
                 }
             }
         }
@@ -120,52 +123,67 @@ struct XauForwardPicker: View {
             else { return nil }
             return groups.forwardRoom(row.id, owner: owner)
         }
-        return List {
-            if candidates.isEmpty && rooms.isEmpty {
-                Text("Nenhuma conversa encontrada.").foregroundColor(.secondary)
-            }
-            ForEach(candidates, id: \.subscriptionID) { destination in
-                if let view = destination.forwardCandidate(owner: owner) {
-                    Button {
-                        choice = .contact(destination, destination.bookmark)
-                    } label: {
-                        contact(destination, view)
+        return VStack(alignment: .leading) {
+            if search.isEmpty && candidates.isEmpty && rooms.isEmpty {
+                Text("Sem conversas filtradas")
+                    .foregroundColor(.secondary)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                List {
+                    ForEach(candidates, id: \.subscriptionID) { destination in
+                        if let view = destination.forwardCandidate(owner: owner) {
+                            Button {
+                                choice = .contact(destination, destination.bookmark)
+                            } label: {
+                                contact(destination, view)
+                            }
+                            .disabled(!destination.canSelectMessage || directory.restoring)
+                            .accessibilityIdentifier("message.forward.destination")
+                        }
                     }
-                    .disabled(!destination.canSelectMessage || directory.restoring)
-                    .accessibilityIdentifier("message.forward.destination")
-                }
-            }
-            if !rooms.isEmpty {
-                Section("Grupos") {
                     ForEach(rooms) { room in
                         Button { choice = .group(room) } label: { roomLabel(room) }
                             .disabled(groups.busy || directory.restoring)
                             .accessibilityIdentifier("message.forward.group")
                     }
                 }
+                .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always))
             }
         }
-        .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Pesquisar")
     }
 
     private func contact(_ destination: PairedConversation, _ view: PairedSnapshot) -> some View {
-        HStack(spacing: 10) {
+        HStack {
             XauXatAvatar(placement: .title, image: view.photo?.thumbnail)
+                .scaleEffect(30.0 / 32.0)
+                .frame(width: 30, height: 30)
+                .padding(.trailing, 2)
+            Text(verbatim: view.contactName).foregroundColor(.primary).lineLimit(1)
             XauContactNumber(number: destination.localNumber)
-            Text(verbatim: view.contactName).lineLimit(1)
-            Spacer()
+            if view.profilePrivate {
+                Spacer()
+                Image(systemName: "theatermasks")
+                    .resizable()
+                    .scaledToFit()
+                    .frame(width: 22, height: 22)
+                    .foregroundColor(.secondary)
+                    .accessibilityLabel("Anónimo")
+            }
         }
-        .foregroundColor(.primary)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .contentShape(Rectangle())
     }
 
     private func roomLabel(_ room: XauGroups.ForwardRoom) -> some View {
-        HStack(spacing: 10) {
-            Image(systemName: "person.2.fill").frame(width: 40, height: 40)
-            Text(verbatim: room.title).lineLimit(1)
-            Spacer()
+        HStack {
+            Image(systemName: "person.2.circle.fill")
+                .resizable().scaledToFit()
+                .frame(width: 30, height: 30)
+                .padding(.trailing, 2)
+                .foregroundColor(.secondary)
+            Text(verbatim: room.title).foregroundColor(.primary).lineLimit(1)
         }
-        .foregroundColor(.primary)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .contentShape(Rectangle())
     }
 
