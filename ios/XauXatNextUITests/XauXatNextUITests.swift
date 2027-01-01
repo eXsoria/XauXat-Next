@@ -115,8 +115,7 @@ final class XauXatNextUITests: XCTestCase {
         XCTAssertTrue(app.buttons["invite.camera"].waitForExistence(timeout: 10))
         capture("Nova conversa sem câmara")
         tap("Fechar")
-        tap("Iniciar conversa")
-        tap("people.privateQR")
+        tap("people.privateQR", requireHittable: true)
         XCTAssertTrue(app.buttons["invite.expiry"].waitForExistence(timeout: 8))
         capture("Convite")
         tap("invite.info")
@@ -124,8 +123,7 @@ final class XauXatNextUITests: XCTestCase {
         capture("Ajuda QR")
         tap("invite.info.close")
         tap("Fechar")
-        tap("Iniciar conversa")
-        tap("contact.scan")
+        tap("contact.scan", requireHittable: true)
         XCTAssertTrue(app.buttons["invite.paste"].waitForExistence(timeout: 8))
         capture("Leitor")
         // Present the real system photo picker twice, without granting
@@ -150,6 +148,8 @@ final class XauXatNextUITests: XCTestCase {
             XCTAssertTrue(reader.isHittable)
             XCTAssertEqual(app.state, .runningForeground)
         }
+        tap("Fechar")
+        checkReady("people.conversation")
         tap("Fechar")
         tab("groups", "Grupos", destination: app.staticTexts["Ainda não tens grupos."])
         capture("Grupos")
