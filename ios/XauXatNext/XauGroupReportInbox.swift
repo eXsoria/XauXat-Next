@@ -1,4 +1,6 @@
 // An inbox belongs to one open room and the role that opened it.
+// FramedItemView.swift + SecondaryChatView.swift, eXsoria/XauXat
+// 8d263036. Copyright © SimpleX Chat. AGPL-3.0-only. Ver ios/NOTICE.md.
 import SwiftUI
 
 struct XauGroupReportInbox: View {
@@ -19,6 +21,7 @@ struct XauGroupReportInbox: View {
     @State private var archived = false
     @State private var confirmation: Confirmation?
     @State private var changing = false
+    @State private var expanded: String?
     @State private var issue: String?
 
     private var active: Bool { scene == .active && request.valid(groups, profile) }
@@ -36,6 +39,9 @@ struct XauGroupReportInbox: View {
                         Text("Arquivadas").tag(true)
                     }
                     .pickerStyle(.segmented)
+                    .listRowSeparator(.hidden)
+                    .listRowBackground(Color.clear)
+                    .onChange(of: archived) { _ in expanded = nil }
                     if let issue {
                         Text(verbatim: issue).foregroundStyle(.red).font(.footnote)
                         Button("Atualizar") { Task { await load() } }
@@ -48,6 +54,7 @@ struct XauGroupReportInbox: View {
                     ForEach(visible) { report in card(report) }
                 }
             }
+            .listStyle(.plain)
             .navigationTitle(request.scope.title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -89,44 +96,87 @@ struct XauGroupReportInbox: View {
         }
     }
 
-    @ViewBuilder private func card(_ report: GroupResponse.Report) -> some View {
-        Section {
-            VStack(alignment: .leading, spacing: 6) {
-                Label(report.reason.title, systemImage: "flag").font(.headline)
-                if !report.comment.isEmpty { Text(verbatim: report.comment) }
-                if let status = report.status { Text(verbatim: status).font(.caption).foregroundStyle(.secondary) }
+    private func card(_ report: GroupResponse.Report) -> some View {
+        let meta = XauMessageMeta(status: report.status, edited: false,
+                                  time: report.date?.formatted(date: .numeric, time: .shortened))
+        return VStack(alignment: .leading, spacing: 4) {
+            if !report.outgoing {
+                Text(verbatim: report.name ?? "Membro")
+                    .font(.caption).foregroundStyle(.secondary)
+                    .lineLimit(2).padding(.leading, 48).padding(.top, 3)
             }
-            if let original = report.original(in: groups.history) {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text(verbatim: original.quoteAuthor).font(.subheadline.bold()).foregroundStyle(.secondary)
-                    Text(verbatim: original.text)
+            HStack(alignment: .top, spacing: 10) {
+                if !report.outgoing { XauXatAvatar(placement: .member, image: nil) }
+                XauBubbleHeader(outgoing: report.outgoing) {
+                    reportContext(report)
+                } content: {
+                    XauBubbleContent(meta: meta, overlaid: false, sticker: false) {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(verbatim: report.reason.title).fontWeight(.semibold)
+                            if !report.comment.isEmpty { Text(verbatim: report.comment) }
+                        }
+                    }
                 }
+                .modifier(XauBubbleFrame(outgoing: report.outgoing, sticker: false, bottom: 5))
+                .modifier(XauBubbleRow(outgoing: report.outgoing))
+                .contextMenu { actions(report) }
+            }
+            HStack(spacing: 12) { actions(report) }
+                .font(.footnote)
+                .buttonStyle(.borderless)
+                .frame(maxWidth: .infinity, alignment: report.outgoing ? .trailing : .leading)
+        }
+        .listRowBackground(Color.clear)
+        .listRowSeparator(.hidden)
+    }
+
+    private func reportContext(_ report: GroupResponse.Report) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                Image(systemName: "flag")
+                    .resizable()
+                    .aspectRatio(contentMode: .fit)
+                    .frame(width: 14, height: 14)
+                    .foregroundColor(report.archived ? .secondary : .red)
+                Text(report.archived ? "Denúncia arquivada" : report.outgoing
+                     ? "Só tu e os moderadores podem ver" : "Só o autor e os moderadores podem ver")
+                    .italic()
+                    .font(.caption)
+                    .lineLimit(1)
+            }
+            .foregroundColor(.secondary)
+            .padding(.top, 6)
+            if let original = report.original(in: groups.history) {
+                Button {
+                    withAnimation { expanded = expanded == report.id ? nil : report.id }
+                } label: {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(verbatim: original.quoteAuthor).font(.caption.bold()).foregroundStyle(.secondary)
+                        Text(verbatim: original.text).lineLimit(expanded == report.id ? nil : 3)
+                    }
+                }
+                .buttonStyle(.plain)
+                .accessibilityHint("Mostra ou recolhe a mensagem original")
             } else {
                 Text("Mensagem original indisponível").italic().foregroundStyle(.secondary)
             }
-            if let target = report.moderation(in: groups.history, scope: request.scope) {
-                Button(role: .destructive) {
-                    confirmation = .init(report: report, action: .moderate(target))
-                } label: { Label("Moderar mensagem", systemImage: "flag") }
-                .disabled(changing || groups.busy)
-                .accessibilityIdentifier("group.report.moderate")
+        }
+    }
+
+    @ViewBuilder private func actions(_ report: GroupResponse.Report) -> some View {
+        if let target = report.moderation(in: groups.history, scope: request.scope) {
+            Button(role: .destructive) {
+                confirmation = .init(report: report, action: .moderate(target))
+            } label: { Label("Moderar mensagem", systemImage: "flag") }
+            .disabled(changing || groups.busy)
+            .accessibilityIdentifier("group.report.moderate")
+        }
+        if !report.archived {
+            Button { confirmation = .init(report: report, action: .archive) } label: {
+                Label("Arquivar denúncia", systemImage: "archivebox")
             }
-            if !report.archived {
-                Button { confirmation = .init(report: report, action: .archive) } label: {
-                    Label("Arquivar denúncia", systemImage: "archivebox")
-                }
-                .disabled(changing || groups.busy)
-                .accessibilityIdentifier("group.report.archive")
-            }
-        } header: {
-            HStack {
-                Text(verbatim: report.outgoing ? "Tu" : (report.name ?? "Membro"))
-                Spacer()
-                if let date = report.date {
-                    Text(date, style: .date)
-                    Text(date, style: .time)
-                }
-            }
+            .disabled(changing || groups.busy)
+            .accessibilityIdentifier("group.report.archive")
         }
     }
 
