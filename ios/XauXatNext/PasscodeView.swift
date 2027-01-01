@@ -21,7 +21,15 @@ struct PasscodeView: View {
     let buttonsEnabled: Bool
     var biometrics: (() -> Void)?
 
-    private func cancel() { passcode = "" }
+    var title: String = "Introduz o teu PIN"
+    var cancelEntry: (() -> Void)?
+    var submitLabel: LocalizedStringKey = "Continuar"
+    var submit: (() -> Void)?
+
+    private func cancel() {
+        passcode = ""
+        cancelEntry?()
+    }
 
     var body: some View {
         GeometryReader { geometry in
@@ -72,6 +80,9 @@ struct PasscodeView: View {
             Spacer(minLength: 16)
 
             biometricAction
+            if submit != nil {
+                submitAction.padding(.bottom, 20)
+            }
         }
         .padding(.horizontal, 20)
     }
@@ -82,6 +93,12 @@ struct PasscodeView: View {
                 heading
                 passcodeIndicators
                 biometricAction
+                if submit != nil {
+                    HStack(spacing: 36) {
+                        Button("Cancelar", action: cancel).disabled(!buttonsEnabled)
+                        submitAction
+                    }
+                }
             }
             .frame(maxWidth: geometry.size.width * 0.34)
 
@@ -102,7 +119,7 @@ struct PasscodeView: View {
 
     private var heading: some View {
         VStack(spacing: 8) {
-            Text("Introduz o teu PIN")
+            Text(verbatim: title)
                 .foregroundStyle(palette.ink)
                 .font(.system(.title2, design: .rounded).weight(.semibold))
                 .multilineTextAlignment(.center)
@@ -132,6 +149,15 @@ struct PasscodeView: View {
                 .accessibilityIdentifier("profile.biometric")
                 .padding(.bottom, 20)
         }
+    }
+
+    private var submitAction: some View {
+        Button(submitLabel) { submit?() }
+            .font(.body.weight(.semibold))
+            .buttonStyle(.plain)
+            .foregroundColor(palette.ink)
+            .frame(minHeight: 44)
+            .disabled(passcode.count != 6 || !buttonsEnabled)
     }
 }
 
