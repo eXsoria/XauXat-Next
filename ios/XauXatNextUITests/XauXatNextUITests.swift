@@ -92,6 +92,20 @@ final class XauXatNextUITests: XCTestCase {
         XCTAssertFalse(app.staticTexts["Demonstração local"].exists)
         XCTAssertTrue(app.buttons["Ler código QR"].exists)
         capture("Conversas")
+        // Exercise the gesture in the empty list as well as the visible
+        // search field. Start clear of the primary action and tab bar.
+        func checkListSearch(_ id: String, _ screen: String) {
+            let field = app.textFields[id].firstMatch
+            let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.21, dy: 0.45))
+            let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.21, dy: 0.67))
+            XCTAssertFalse(field.exists)
+            start.press(forDuration: 0.1, thenDragTo: end)
+            assertTransition(field.waitForExistence(timeout: 5), "Revelar pesquisa em " + screen)
+            capture("Pesquisa em " + screen)
+            end.press(forDuration: 0.1, thenDragTo: start)
+            waitForDismissal(field, "Fechar pesquisa em " + screen, timeout: 5)
+        }
+        checkListSearch("xauxat.search", "Conversas")
         tap("Nova conversa", requireHittable: true)
         XCTAssertTrue(app.buttons["contact.scan"].waitForExistence(timeout: 8))
         XCTAssertTrue(app.buttons["people.conversation"].exists)
