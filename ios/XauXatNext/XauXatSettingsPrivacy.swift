@@ -3,50 +3,108 @@
 // 2026-12-22 · Os controlos não configuráveis não alteram a proteção do perfil.
 import SwiftUI
 
+// XauXat 0.0.1 · 8d263036 · apps/ios/Shared/Views/XauXatHomeView.swift · AGPLv3.
 struct XauSettingsPrivacy: View {
     let name: String
     var photo: ProfilePhoto?
     @Environment(\.colorScheme) private var scheme
-    @State private var unavailable = false
+    @Environment(\.scenePhase) private var scene
     @EnvironmentObject private var profile: XauProfile
     @EnvironmentObject private var directory: XauConversations
+    @State private var showHiddenConversations = false
     private var palette: XauXatPalette { XauXatPalette(scheme) }
 
     var body: some View {
         XauXatSettingsPage(spacing: 0) {
             XauXatSectionTitle("DISPOSITIVO", palette: palette)
             XauXatSettingsCard(palette: palette) {
-                NavigationLink { XauSettingsLock() } label: {
-                    XauXatSettingsRow(palette: palette, symbol: "lock.fill",
-                                      title: "Bloqueio da aplicação",
-                                      value: profile.biometricsEnabled ? DeviceBiometrics.label : "PIN")
+                NavigationLink {
+                    XauSettingsLock()
+                        .navigationTitle("Bloqueio da aplicação")
+                } label: {
+                    XauXatSettingsRow(
+                        palette: palette,
+                        symbol: "lock.fill",
+                        title: "Bloqueio da aplicação",
+                        value: profile.biometricsEnabled ? DeviceBiometrics.label : "PIN"
+                    )
                 }
                 .accessibilityIdentifier("account.appLock")
-                NavigationLink { XauArchivePage() } label: {
-                    XauXatSettingsRow(palette: palette, symbol: "archivebox", title: "Conversas arquivadas")
+                // XauArchivePage owns the Next authentication challenge and revocable grant.
+                NavigationLink(isActive: $showHiddenConversations) {
+                    XauArchivePage()
+                } label: {
+                    XauXatSettingsRow(
+                        palette: palette,
+                        symbol: "archivebox",
+                        title: "Conversas arquivadas"
+                    )
                 }
                 .accessibilityIdentifier("xauxat.settings.archive")
-                XauGroupArchiveSetting(groups: directory.groups)
-                if profile.allowsExternalInbox, XauShareInbox.isConfigured, directory.access != nil {
+                XauArchivePINRow(groups: directory.groups, palette: palette)
+                NavigationLink {
+                    XauSettingsIdentities(protectedOnly: true)
+                } label: {
+                    XauXatSettingsRow(
+                        palette: palette,
+                        symbol: "person.crop.circle.badge.checkmark",
+                        title: "Perfis protegidos",
+                        showSeparator: false
+                    )
+                }
+            }
+
+            Text("O XauXat oculta sempre o conteúdo no seletor de aplicações. As definições de segurança ficam neste dispositivo.")
+                .font(.system(size: 11, weight: .regular, design: .default))
+                .foregroundStyle(palette.muted)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, 5)
+                .padding(.top, 18)
+
+            if profile.allowsExternalInbox, XauShareInbox.isConfigured, directory.access != nil {
+                XauXatSectionTitle("PARTILHA", palette: palette).padding(.top, 26)
+                XauXatSettingsCard(palette: palette) {
                     NavigationLink { XauShareSettings(shares: directory.shares) } label: {
                         XauXatSettingsRow(palette: palette, symbol: "square.and.arrow.down",
-                                          title: "Partilha de outras apps")
+                                          title: "Partilha de outras apps", showSeparator: false)
                     }
                     .accessibilityIdentifier("account.incomingShares")
                 }
-                NavigationLink { XauSettingsIdentities(protectedOnly: true) } label: {
-                    XauXatSettingsRow(palette: palette, symbol: "person.crop.circle.badge.checkmark",
-                                      title: "Perfis protegidos", showSeparator: false)
-                }
-            }
-            XauXatSettingsFooter {
-                Text("As definições de segurança ficam neste dispositivo.")
             }
         }
         .navigationBarHidden(false)
         .navigationTitle("Privacidade e segurança")
         .buttonStyle(.plain)
-        .xauUnavailable($unavailable)
+        .onChange(of: profile.slotID) { _ in showHiddenConversations = false }
+        .onChange(of: scene) { if $0 == .background { showHiddenConversations = false } }
+    }
+}
+
+private struct XauArchivePINRow: View {
+    @ObservedObject var groups: XauGroups
+    let palette: XauXatPalette
+    @EnvironmentObject private var profile: XauProfile
+    @ObservedObject private var plus = XauXatPlusEntitlements.shared
+
+    var body: some View {
+        if plus.isAuthorized(for: .hiddenChats) ||
+            (groups.owner == profile.slotID && groups.privacy?.archiveStamp != nil) {
+            XauGroupArchiveSetting(groups: groups)
+        } else {
+            NavigationLink {
+                XauXatPlusView(plus: plus)
+                    .navigationTitle("XauXat Plus")
+                    .navigationBarTitleDisplayMode(.inline)
+            } label: {
+                XauXatSettingsRow(
+                    palette: palette,
+                    symbol: "number",
+                    title: "PIN dos grupos arquivados",
+                    value: "Plus"
+                )
+            }
+            .accessibilityIdentifier("xauxat.settings.archivePIN")
+        }
     }
 }
 
