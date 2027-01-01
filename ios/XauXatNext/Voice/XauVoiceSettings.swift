@@ -1,3 +1,4 @@
+// UI from eXsoria/XauXat 8d263036, Chat/ComposeMessage/ComposeView.swift and VoicePreview.swift. AGPL-3.0, see ios/NOTICE.md.
 // Adapted from ComposeView.swift of XauXat 370 on 2026-12-23.
 // See ios/NOTICE.md and LICENSE.reference.
 import AVFoundation
@@ -28,34 +29,51 @@ struct XauVoiceSettings: View {
         .selection(enabled: enabled, preset: preset, background: background, plus: XauVoiceEffect.plus)
     }
 
+    private var voiceMaskGlyph: UIImage? {
+        guard let mask = UIImage(named: "xauxat-mask"), mask.size.height > 0 else { return nil }
+        let height = UIFont.preferredFont(forTextStyle: .body).capHeight
+        let size = CGSize(width: height * mask.size.width / mask.size.height, height: height)
+        let canvas = CGSize(width: size.width + height * 0.4, height: height)
+        return UIGraphicsImageRenderer(size: canvas).image { _ in
+            mask.draw(in: CGRect(origin: .zero, size: size))
+        }.withRenderingMode(.alwaysTemplate)
+    }
+
     var body: some View {
         NavigationView {
             XauXatSettingsList(isForm: true) {
                 Section {
-                    Toggle("Máscara de voz", isOn: $enabled)
+                    Toggle("Mascarar voz", isOn: $enabled)
+                        .tint(XauXatPalette(.light).selectedTab)
                         .accessibilityIdentifier("voice.note.enabled")
                     if enabled {
-                        Menu {
-                            ForEach(XauVoiceEffect.filters(plus: XauVoiceEffect.plus), id: \.rawValue) { option in
-                                Button { preset = option.rawValue } label: {
-                                    if preset == option.rawValue { Label(option.name, systemImage: "checkmark") }
-                                    else { Text(verbatim: option.name) }
-                                }
+                        Picker("Filtro de voz", selection: $preset) {
+                            let options = XauVoiceEffect.filters(plus: XauVoiceEffect.plus)
+                            if !options.contains(where: { $0.rawValue == preset }) {
+                                Text("Indisponível").tag(preset)
                             }
-                        } label: {
-                            row("Filtro de voz", XauVoiceEffect(rawValue: preset)?.name ?? "Indisponível")
+                            ForEach(options, id: \.rawValue) { option in
+                                Group {
+                                    if option == .stealth, let mask = voiceMaskGlyph {
+                                        Label { Text(verbatim: option.name) } icon: { Image(uiImage: mask) }
+                                    } else {
+                                        Text(verbatim: option.name)
+                                    }
+                                }
+                                .tag(option.rawValue)
+                            }
                         }
+                        .pickerStyle(.menu)
                         .accessibilityIdentifier("voice.note.preset")
-                        Menu {
-                            ForEach(XauVoiceAmbience.allCases, id: \.rawValue) { option in
-                                Button { background = option.rawValue } label: {
-                                    if background == option.rawValue { Label(option.title, systemImage: "checkmark") }
-                                    else { Text(verbatim: option.title) }
-                                }
+                        Picker("Som de fundo", selection: $background) {
+                            if XauVoiceAmbience(rawValue: background) == nil {
+                                Text("Indisponível").tag(background)
                             }
-                        } label: {
-                            row("Som de fundo", XauVoiceAmbience(rawValue: background)?.title ?? "Indisponível")
+                            ForEach(XauVoiceAmbience.allCases, id: \.rawValue) { option in
+                                Text(verbatim: option.title).tag(option.rawValue)
+                            }
                         }
+                        .pickerStyle(.menu)
                         .accessibilityIdentifier("voice.note.ambience")
                     }
                 } footer: {
@@ -78,6 +96,9 @@ struct XauVoiceSettings: View {
         }
         .navigationViewStyle(.stack)
         .privacySensitive()
+        .onChange(of: sample.elapsed) { elapsed in
+            if elapsed >= 5, sample.gesture.ready { sample.finish(send: false) }
+        }
         .onChange(of: effect) { _ in
             if !enabled || effect == .unavailable { sample.discard() }
             else { sample.updateEffect() }
@@ -93,22 +114,14 @@ struct XauVoiceSettings: View {
         }
     }
 
-    private func row(_ title: String, _ description: String) -> some View {
-        HStack {
-            Text(verbatim: title).foregroundStyle(.primary)
-            Spacer()
-            Text(verbatim: description).foregroundStyle(.secondary)
-            Image(systemName: "chevron.up.chevron.down").font(.caption)
-        }
-    }
-
     private var testSection: some View {
         Section {
             if sample.gesture.active {
                 if sample.gesture.ready {
                     Button { sample.finish(send: false) } label: {
-                        Label("Parar gravação · \(xauVoiceTime(Int(sample.elapsed)))", systemImage: "stop.circle")
+                        Label("Parar e ouvir", systemImage: "stop.circle.fill").foregroundColor(.red)
                     }
+                    .accessibilityIdentifier("voice.test.finish")
                 } else {
                     ProgressView("A preparar…")
                 }
@@ -118,16 +131,22 @@ struct XauVoiceSettings: View {
                     XauVoicePlayer(data: clip.data, seconds: clip.duration ?? 1, speeds: false)
                 }
                 Button("Apagar gravação", role: .destructive, action: sample.discard)
-            } else {
-                Button { sample.begin(locked: true) } label: {
-                    Label("Testar a voz", systemImage: "mic.fill")
+            }
+            if !sample.gesture.active {
+                Button {
+                    if sample.hasRecording { sample.discard() }
+                    sample.begin(locked: true)
+                } label: {
+                    Label(sample.hasRecording ? "Gravar novamente" : "Gravar amostra", systemImage: "mic.fill")
                 }
+                .accessibilityIdentifier("voice.test.record")
+                .disabled(sample.processing)
             }
             if let message = sample.problem { Text(verbatim: message).font(.footnote).foregroundStyle(.red) }
         } header: {
-            Text("Experimentar")
+            Text("Testa a tua voz")
         } footer: {
-            Text("Esta gravação fica neste iPhone e é descartada ao sair.")
+            Text("Grava até 5 segundos para ouvires o filtro. A amostra fica neste dispositivo e é apagada ao sair.")
         }
     }
 }
