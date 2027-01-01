@@ -40,6 +40,8 @@ struct XauConversationComposer: View {
     @State private var selection: XauAttachmentPicker.Request?
     @State private var pickerReply: UUID?
     @State private var voiceReply: UUID?
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var collection: XauXatExpressionLibrary?
     @State private var expressionKind = XauXatExpressionKind.sticker
     @State private var expressionProblem = false
@@ -57,12 +59,11 @@ struct XauConversationComposer: View {
         guard scene == .active, !voice.visible, !voiceSettings, selection == nil, chosenSound == nil else { return }
         focus.wrappedValue = false
         expressionKind = kind
-        do { collection = try expressions.open() }
+        do {
+            let library = try expressions.open()
+            withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) { collection = library }
+        }
         catch { expressionProblem = true }
-    }
-
-    private var showingCollection: Binding<Bool> {
-        Binding(get: { collection != nil }, set: { if !$0 { collection = nil } })
     }
 
     @ViewBuilder private var expressionTray: some View {
@@ -85,6 +86,7 @@ struct XauConversationComposer: View {
         guard canPick else { unavailable(); return }
         guard selection == nil else { return }
         focus.wrappedValue = false
+        collection = nil
         pickerReply = replySession
         selection = .init(source: source)
     }
@@ -145,6 +147,12 @@ struct XauConversationComposer: View {
                     ).padding(.trailing, 12)
                 }
             }
+            if collection != nil {
+                Divider()
+                expressionTray
+                    .frame(height: verticalSizeClass == .compact ? 230 : 320)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
         }
         .background(.regularMaterial)
         .disabled(selection != nil)
@@ -169,7 +177,7 @@ struct XauConversationComposer: View {
             Text("Em mãos livres, toca em pausa para ouvir antes de enviar. Também podes manter o microfone premido e soltar para enviar.")
         }
         .sheet(isPresented: $voiceSettings, onDismiss: voice.updateEffect) { XauVoiceSettings() }
-        .sheet(isPresented: showingCollection) { expressionTray }
+        .onChange(of: focus.wrappedValue) { if $0 { collection = nil } }
         .alert("Não foi possível abrir a coleção neste dispositivo.", isPresented: $expressionProblem) {
             Button("OK") {}
         }
@@ -368,17 +376,41 @@ struct XauConversationComposer: View {
         .padding(.horizontal, 12)
     }
 
+    // ComposeView.swift · eXsoria/XauXat 8d263036
+    @ViewBuilder private var expressionButtons: some View {
+        HStack(spacing: 0) {
+            if allowSounds {
+                expressionButton(.sound, icon: "waveform", label: "Sons")
+            }
+            if expressions != nil {
+                expressionButton(.sticker, icon: "face.smiling", label: "Autocolantes")
+            }
+        }
+        .disabled(!canPick || expressions == nil)
+    }
+
+    private func expressionButton(_ kind: XauXatExpressionKind, icon: String, label: LocalizedStringKey) -> some View {
+        Button {
+            if collection != nil && expressionKind == kind {
+                collection = nil
+            } else {
+                showExpressions(kind)
+            }
+        } label: {
+            Image(systemName: icon).font(.body).frame(width: 36, height: 44)
+        }
+        .accessibilityLabel(Text(label))
+        .accessibilityIdentifier(kind == .sound ? "composer.sounds" : "composer.stickers")
+        .accessibilityAddTraits(collection != nil && expressionKind == kind ? .isSelected : [])
+        .foregroundColor(champagne)
+    }
+
     private var editor: some View {
         let outline = RoundedRectangle(cornerRadius: 21)
         return HStack(alignment: .bottom, spacing: 0) {
             messageInput
             if !textOnly && original == nil && !writingLive {
-                Button { showExpressions(.sticker) } label: {
-                    Image(systemName: "face.smiling").font(.title3).frame(width: 44, height: 44)
-                        .contentShape(Rectangle())
-                }
-                .accessibilityLabel("Autocolantes")
-                .accessibilityIdentifier("composer.stickers")
+                expressionButtons
             }
         }
         .frame(maxWidth: .infinity, minHeight: 44)
