@@ -934,7 +934,7 @@ private struct XauGroupConversation: View {
             covered: covered || showingInfo || inviting || scene != .active,
             visibleID: $visibleID,
             dismissKeyboard: { composing = false },
-            row: { line, reader in AnyView(bubble(line, reader: reader)) }
+            row: { line, reader in bubble(line, reader: reader) }
         )
         .id(session)
         .task(id: readTarget) {

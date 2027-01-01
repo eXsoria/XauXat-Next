@@ -7,13 +7,13 @@ struct XauGroupScrollItem: Identifiable, Hashable {
     let gap: CGFloat
 }
 
-struct XauGroupTimeline: View {
+struct XauGroupTimeline<Row: View>: View {
     typealias Scroll = EndlessScrollView<XauGroupScrollItem>
     let lines: [XauMessageGrouping.GroupLine]
     let covered: Bool
     @Binding var visibleID: String?
     let dismissKeyboard: () -> Void
-    let row: (XauMessageGrouping.GroupLine, Scroll) -> AnyView
+    let row: (XauMessageGrouping.GroupLine, Scroll) -> Row
     @Environment(\.self) private var environment
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var scroll = Scroll(frame: .zero)
