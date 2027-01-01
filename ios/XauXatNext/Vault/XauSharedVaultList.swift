@@ -1,3 +1,4 @@
+// eXsoria/XauXat 8d263036 · XauXatHomeView.swift · AGPL-3.0
 // SharedVaultRow, XauXatNotesView and AddGroupView (370). See ios/NOTICE.md.
 import Combine
 import SwiftUI
@@ -121,9 +122,9 @@ private struct SharedVaultLabel: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            Image(systemName: "person.2.fill").frame(width: 44, height: 44).background(palette.raised, in: Circle())
+            Image(systemName: "person.2.fill").foregroundStyle(palette.ink).frame(width: 44, height: 44).background(palette.raised, in: Circle())
             VStack(alignment: .leading, spacing: 4) {
-                Text(verbatim: title).font(.headline).lineLimit(1)
+                Text(verbatim: title).font(.headline).foregroundStyle(palette.ink).lineLimit(1)
                 Text(verbatim: detail).font(.caption).foregroundStyle(palette.muted)
             }
             Spacer()
