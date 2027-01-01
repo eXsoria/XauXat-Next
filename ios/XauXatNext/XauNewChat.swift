@@ -349,7 +349,7 @@ struct XauNewChat: View {
                         if section != .create {
                             section = .create
                         }
-                    default: ()
+                    default: break
                     }
                 },
                 including: .all
