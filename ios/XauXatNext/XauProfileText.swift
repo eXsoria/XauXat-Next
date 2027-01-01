@@ -1,46 +1,51 @@
-// Perfil e descrição adaptados de XauXat 370, Shared/Views/UserSettings/UserProfile.swift.
+// Perfil e descrição adaptados de XauXat 0.0.1 8d263036, Shared/Views/UserSettings/UserProfile.swift.
 // Copyright © 2022 SimpleX Chat, Evgeny Poberezkin. Ver ios/NOTICE.md e LICENSE.reference.
 import SwiftUI
 
 struct XauProfileTextFields: View {
     @Binding var details: ProfileDetails
     let palette: XauXatPalette
+    @State private var bioNotice = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            TextField("Bio", text: $details.bio)
-                .font(.subheadline)
-                .foregroundStyle(palette.ink)
-                .submitLabel(.done)
-                .frame(minHeight: 59)
-                .accessibilityIdentifier("account.bio")
-            if !details.trimmed.validBio {
+            HStack {
+                TextField("Bio", text: $details.bio)
+                    .foregroundStyle(palette.ink)
+                    .submitLabel(.done)
+                    .accessibilityIdentifier("account.bio")
+                if !details.trimmed.validBio {
+                    Button { bioNotice = true } label: {
+                        Image(systemName: "exclamationmark.circle")
+                            .foregroundColor(.red)
+                    }
+                    .accessibilityLabel("Biografia inválida")
+                }
+            }
+            .frame(minHeight: 59)
+            .alert("Biografia inválida", isPresented: $bioNotice) {
+                Button("OK", role: .cancel) {}
+            } message: {
                 Text("Usa apenas uma linha de texto simples com até 160 bytes.")
-                    .font(.footnote).foregroundStyle(palette.danger)
-                    .padding(.bottom, 12)
             }
             XauXatSettingsDivider()
             NavigationLink {
                 XauProfileDescription(details: $details)
             } label: {
                 HStack {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(details.trimmed.description.isEmpty ? "Adicionar descrição" : "Editar descrição")
-                            .font(.subheadline)
-                            .foregroundStyle(palette.ink)
-                        if !details.trimmed.validDescription {
-                            Text("Revê o texto antes de guardar.").font(.footnote).foregroundStyle(palette.danger)
-                        } else if !details.trimmed.description.isEmpty {
-                            Text(verbatim: details.trimmed.description)
-                                .font(.footnote).lineLimit(2).foregroundStyle(palette.muted)
-                        }
-                    }
+                    Text(details.trimmed.description.isEmpty ? "Adicionar descrição" : "Editar descrição")
+                        .foregroundStyle(palette.ink)
                     Spacer()
-                    Image(systemName: "chevron.forward")
-                        .foregroundStyle(palette.muted).accessibilityHidden(true)
+                    if !details.trimmed.validDescription {
+                        Image(systemName: "exclamationmark.circle")
+                            .foregroundColor(.red)
+                            .accessibilityLabel("Descrição inválida")
+                    }
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(palette.muted.opacity(0.45))
+                        .accessibilityHidden(true)
                 }
-                .multilineTextAlignment(.leading)
-                .padding(.vertical, 10)
                 .frame(minHeight: 59)
                 .contentShape(Rectangle())
             }

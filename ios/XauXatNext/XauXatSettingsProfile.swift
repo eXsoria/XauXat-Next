@@ -7,6 +7,7 @@ import UIKit
 
 @MainActor
 struct XauSettingsProfile: View {
+    // XauXat 0.0.1 8d263036 · UserSettings/UserProfile.swift · AGPLv3.
     @ObservedObject var account: XauProfile
     @ObservedObject var directory: XauConversations
     @Environment(\.dismiss) private var dismiss
@@ -90,7 +91,7 @@ struct XauSettingsProfile: View {
                             .font(.footnote).foregroundStyle(palette.danger)
                             .padding(.bottom, 8)
                     }
-                    XauXatSettingsCard(palette: palette) {
+                    VStack(spacing: 0) {
                         XauProfileNameField(name: $draftName, focus: $naming, invalid: invalidName, palette: palette)
                         if account.needsPreviousName {
                             divider
@@ -99,19 +100,23 @@ struct XauSettingsProfile: View {
                         divider
                         XauProfileTextFields(details: $draftDetails, palette: palette)
                     }
+                    .font(.system(size: 14))
+                    .background(palette.surface, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
                     Text("O perfil fica guardado neste dispositivo. Os contactos diretos recebem as alterações quando houver ligação. Os contactos incógnitos mantêm o perfil privado.")
                         .font(.caption2)
                         .foregroundStyle(palette.muted)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.horizontal, 5)
                         .padding(.top, 8)
-                    XauXatSettingsCard(palette: palette) {
+                    VStack(spacing: 0) {
                         action("Repor", enabled: changed) { reset() }
                             .accessibilityIdentifier("account.reset")
                         divider
                         action("Guardar", enabled: canSave) { confirm() }
                             .accessibilityIdentifier("account.save")
                     }
+                    .font(.system(size: 14))
+                    .background(palette.surface, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
                     .padding(.top, 30)
                     Spacer(minLength: 40)
                 }
@@ -225,12 +230,14 @@ struct XauSettingsProfile: View {
 
     private func action(_ label: LocalizedStringKey, enabled: Bool, perform: @escaping () -> Void) -> some View {
         Button(action: perform) {
-            Text(label)
-                .foregroundStyle(enabled ? palette.ivory : palette.muted)
-                .font(.system(size: 14))
-                .frame(maxWidth: .infinity, minHeight: 59, alignment: .leading)
-                .padding(.horizontal, 16)
-                .contentShape(Rectangle())
+            HStack {
+                Text(label)
+                    .foregroundStyle(enabled ? palette.ivory : palette.muted.opacity(0.45))
+                Spacer()
+            }
+            .frame(minHeight: 59)
+            .padding(.horizontal, 16)
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .disabled(!enabled)
