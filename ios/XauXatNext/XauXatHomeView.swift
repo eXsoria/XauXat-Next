@@ -88,9 +88,8 @@ private struct XauXatHomeView: View {
                 VStack(spacing: 0) {
                     XauXatHeader(
                         showsMask: page != .settings, palette: palette,
-                        action: page == .settings ? nil : { if page == .groups { addingGroup = true } else { add(scan: false) } },
-                        qrAction: page == .settings ? nil : { add(scan: true) },
-                        actionLabel: page == .groups ? "Criar grupo" : "Nova conversa"
+                        action: page == .settings ? nil : { add(scan: false, fromGroups: page == .groups) },
+                        qrAction: page == .settings ? nil : { add(scan: true) }
                     )
                     .disabled(directory.restoring)
                     if page == .notes { title(page) }
@@ -158,9 +157,13 @@ private struct XauXatHomeView: View {
         return invitations.pendingID
     }
 
-    private func add(scan: Bool) {
+    private func add(scan: Bool, fromGroups: Bool = false) {
         guard route == nil, !directory.restoring else { return }
-        guard let session = directory.available() else { atCapacity = true; return }
+        guard let session = directory.available() else {
+            // Group creation does not require a separate direct contact slot.
+            if fromGroups { addingGroup = true } else { atCapacity = true }
+            return
+        }
         route = NewChatRoute(chat: session, scan: scan)
     }
 
@@ -176,7 +179,7 @@ private struct XauXatHomeView: View {
             XauXatVaultView(directory: directory)
         case .groups:
             XauGroupsPage(groups: directory.groups, directory: directory, profile: profile,
-                          palette: palette, create: { addingGroup = true })
+                          palette: palette, create: { add(scan: false, fromGroups: true) })
         case .chats, .contacts:
             XauThreadList(page: page, directory: directory, palette: palette,
                           create: { add(scan: false) }, resume: { route = NewChatRoute(chat: $0, scan: false) })
