@@ -180,7 +180,7 @@ struct XauXatSettingsHome: View {
             .accessibilityIdentifier("account.help")
             NavigationLink { XauSettingsAbout() } label: {
                 XauXatSettingsRow(palette: palette, symbol: "info.circle", title: "Acerca do XauXat",
-                                  value: XauSettingsAbout.version.map { "v\($0)" }, showSeparator: false)
+                                  value: XauSettingsAbout.version, showSeparator: false)
             }
             .accessibilityIdentifier("account.about")
         }
