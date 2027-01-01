@@ -1,4 +1,4 @@
-// Adaptado do XauXat b69f3e3b (build 370), apps/ios/Shared/Views/Helpers/
+// Adaptado do XauXat 8d263036 (0.0.1), apps/ios/Shared/Views/Helpers/
 // XauXatAvatarEditor.swift. Ver ios/NOTICE.md e LICENSE.reference.
 // 2026-12-23 · A imagem chega já orientada e limitada pelo seletor do Next.
 import SwiftUI
@@ -10,7 +10,8 @@ struct XauXatAvatarEditor: View {
     let onConfirm: (UIImage) -> Void
 
     @State private var crop = XauAvatarCrop()
-    @State private var origin = XauAvatarCrop()
+    @State private var lastScale: CGFloat = 1
+    @State private var lastOffset: CGSize = .zero
 
     var body: some View {
         VStack(spacing: 0) {
@@ -49,23 +50,34 @@ struct XauXatAvatarEditor: View {
             .background(Color.black)
 
             GeometryReader { geometry in
-                let diameter = XauAvatarCrop.diameter(in: geometry.size)
-                let size = crop.display(image.size, diameter: diameter)
+                let cropSize = XauAvatarCrop.diameter(in: geometry.size)
+                let baseScale = max(cropSize / image.size.width, cropSize / image.size.height)
+
                 ZStack {
                     Color.black
+
                     Image(uiImage: image)
                         .resizable()
-                        .frame(width: size.width, height: size.height)
-                        .offset(x: crop.offset.width * diameter, y: crop.offset.height * diameter)
-                    avatarMask(diameter)
+                        .frame(
+                            width: image.size.width * baseScale,
+                            height: image.size.height * baseScale
+                        )
+                        .scaleEffect(crop.zoom)
+                        .offset(x: crop.offset.width * cropSize, y: crop.offset.height * cropSize)
+                        .contentShape(Rectangle())
+                        .gesture(dragGesture(cropSize))
+                        .simultaneousGesture(magnificationGesture)
+                        .onTapGesture(count: 2, perform: reset)
+
+                    cropMask(cropSize)
                         .allowsHitTesting(false)
                 }
-                .frame(width: geometry.size.width, height: geometry.size.height)
+                .frame(
+                    width: geometry.size.width,
+                    height: geometry.size.height
+                )
                 .contentShape(Rectangle())
                 .clipped()
-                .gesture(dragGesture(diameter))
-                .simultaneousGesture(magnificationGesture)
-                .onTapGesture(count: 2, perform: reset)
                 .accessibilityElement(children: .ignore)
                 .accessibilityIdentifier("avatar.crop")
                 .accessibilityLabel("Enquadramento da fotografia")
@@ -77,7 +89,8 @@ struct XauXatAvatarEditor: View {
                     case .decrement: crop.magnify(to: crop.zoom - 0.25, image: image.size)
                     @unknown default: return
                     }
-                    origin = crop
+                    lastOffset = crop.offset
+                    lastScale = crop.zoom
                 }
                 .accessibilityAction(named: Text("Deslocar para a esquerda")) { move(-0.1, 0) }
                 .accessibilityAction(named: Text("Deslocar para a direita")) { move(0.1, 0) }
@@ -90,43 +103,50 @@ struct XauXatAvatarEditor: View {
         .preferredColorScheme(.dark)
     }
 
-    private func avatarMask(_ diameter: CGFloat) -> some View {
+    private func cropMask(_ cropSize: CGFloat) -> some View {
         ZStack {
             Color.black.opacity(0.58)
+
             Circle()
-                .frame(width: diameter, height: diameter)
+                .frame(width: cropSize, height: cropSize)
                 .blendMode(.destinationOut)
+
             Circle()
                 .stroke(Color.white.opacity(0.9), lineWidth: 1)
-                .frame(width: diameter, height: diameter)
+                .frame(width: cropSize, height: cropSize)
         }
         .compositingGroup()
     }
 
     private func reset() {
         crop = XauAvatarCrop()
-        origin = crop
+        lastOffset = crop.offset
+        lastScale = crop.zoom
     }
 
     private func move(_ x: CGFloat, _ y: CGFloat) {
         crop.pan(to: CGSize(width: crop.offset.width + x, height: crop.offset.height + y), image: image.size)
-        origin = crop
+        lastOffset = crop.offset
+        lastScale = crop.zoom
     }
 
     private func dragGesture(_ diameter: CGFloat) -> some Gesture {
         DragGesture()
             .onChanged { value in
-                crop.pan(to: CGSize(width: origin.offset.width + value.translation.width / diameter,
-                                    height: origin.offset.height + value.translation.height / diameter),
+                crop.pan(to: CGSize(width: lastOffset.width + value.translation.width / diameter,
+                                    height: lastOffset.height + value.translation.height / diameter),
                          image: image.size)
             }
-            .onEnded { _ in origin = crop }
+            .onEnded { _ in lastOffset = crop.offset }
     }
 
     private var magnificationGesture: some Gesture {
         MagnificationGesture()
-            .onChanged { value in crop.magnify(to: origin.zoom * value, image: image.size) }
-            .onEnded { _ in origin = crop }
+            .onChanged { value in crop.magnify(to: lastScale * value, image: image.size) }
+            .onEnded { _ in
+                lastScale = crop.zoom
+                lastOffset = crop.offset
+            }
     }
 
     private func renderCrop() -> UIImage? {
