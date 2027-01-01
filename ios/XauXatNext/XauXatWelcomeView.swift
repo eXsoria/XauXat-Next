@@ -32,7 +32,7 @@ struct XauXatWelcomeView: View {
                 if profile.stage == .create && !profile.transferPending { onboardingHeader }
                 switch profile.stage {
                 case .checking:
-                    ProgressView()
+                    XauXatOpeningView()
                 case .unavailable:
                     Text("Não foi possível aceder ao perfil.").padding()
                     Button("Tentar novamente") { Task { await profile.load() } }
@@ -42,9 +42,17 @@ struct XauXatWelcomeView: View {
                     if let receipt = profile.savedTransfer {
                         XauSavedTransfer(profile: profile, receipt: receipt)
                     } else {
-                        ScrollView {
-                            pinStep(geometry).frame(minHeight: geometry.size.height)
+                        PasscodeView(
+                            passcode: $pin,
+                            reason: profile.pinStatus.message,
+                            buttonsEnabled: !waiting && !profile.busy && scenePhase == .active,
+                            biometrics: profile.biometricsEnabled && profile.pinStatus == .ready
+                                ? { unlockBiometrically(automatic: false) } : nil
+                        )
+                        .onChange(of: pin) { value in
+                            if value.count == 6 && unlocking && !waiting && !profile.busy { submit() }
                         }
+                        .onChange(of: waiting) { if $0 { pin = "" } }
                         .task(id: scenePhase == .active && !profile.busy ? waiting : nil) {
                             if scenePhase == .active && !profile.busy { await profile.watchPIN() }
                         }
@@ -66,7 +74,7 @@ struct XauXatWelcomeView: View {
                                 switch step {
                                 case 0: welcomeStep(geometry)
                                 case 1: nameStep(geometry)
-                                default: pinStep(geometry)
+                                default: createPINStep(geometry)
                                 }
                             }
                             .frame(minHeight: max(0, geometry.size.height - 58))
@@ -145,6 +153,7 @@ struct XauXatWelcomeView: View {
         .padding(.horizontal, 22)
     }
 
+    // XauXat 0.0.1 · 8d263036 · apps/ios/Shared/Views/XauXatHomeView.swift (AGPL-3.0).
     private func welcomeStep(_ geometry: GeometryProxy) -> some View {
         let compact = geometry.size.height < 700
 
@@ -153,14 +162,13 @@ struct XauXatWelcomeView: View {
                 .frame(height: compact ? 42 : 72)
 
             VStack(spacing: 14) {
-                Image("xauxat-mask")
-                    .renderingMode(.template)
-                    .resizable()
-                    .scaledToFit()
-                    .foregroundStyle(colorScheme == .dark ? palette.ivory : palette.ink)
-                    .frame(width: compact ? 96 : 112,
-                           height: compact ? 76 : 88)
-                    .accessibilityHidden(true)
+                XauXatMask(
+                    accent: colorScheme == .dark ? palette.ivory : palette.ink,
+                    eyeColor: colorScheme == .dark ? .white : palette.ink,
+                    width: compact ? 96 : 112
+                )
+                .frame(width: compact ? 96 : 112,
+                       height: compact ? 76 : 88)
 
                 Text(verbatim: "xauxat")
                     .font(.custom("Courier", size: compact ? 24 : 27).weight(.bold))
@@ -186,7 +194,7 @@ struct XauXatWelcomeView: View {
             Spacer(minLength: 26)
 
             VStack(spacing: compact ? 14 : 16) {
-                Text("PRIVACIDADE POR PREDEFINIÇÃO")
+                Text("PRIVADO POR PREDEFINIÇÃO")
                     .font(.system(size: 10, weight: .semibold, design: .default))
                     .tracking(1.2)
                     .foregroundStyle(palette.muted)
@@ -204,17 +212,19 @@ struct XauXatWelcomeView: View {
         .padding(.bottom, 71)
     }
 
+    // XauXat 0.0.1 · 8d263036 · apps/ios/Shared/Views/XauXatHomeView.swift (AGPL-3.0).
     private func nameStep(_ geometry: GeometryProxy) -> some View {
         let compact = geometry.size.height < 700
 
         return VStack(spacing: 0) {
             Spacer()
-                .frame(height: compact ? 48 : 78)
+                .frame(height: compact ? 24 : 78)
 
             Text("Como queres que\n***te*** chamem?")
                 .font(.system(size: compact ? 24 : 27, weight: .medium))
                 .foregroundStyle(palette.ink)
                 .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
 
             TextField("Nome a apresentar", text: $displayName)
                 .textInputAutocapitalization(.words)
@@ -250,12 +260,13 @@ struct XauXatWelcomeView: View {
 
             Text(
                 validName || displayName.isEmpty
-                    ? String(localized: "Este nome não te identifica.")
-                    : String(localized: "Escolhe um nome apenas com carateres válidos.")
+                    ? String(localized: "Este nome não te identifica.\nPodes mudá-lo quando quiseres.")
+                    : String(localized: "Escolhe um nome apenas com caracteres válidos.")
             )
                 .font(.system(size: compact ? 12 : 13, weight: .regular))
                 .lineSpacing(4)
                 .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
                 .foregroundStyle(
                     validName || displayName.isEmpty
                         ? palette.muted
@@ -263,7 +274,7 @@ struct XauXatWelcomeView: View {
                 )
                 .padding(.top, compact ? 20 : 24)
 
-            Spacer(minLength: 24)
+            Spacer(minLength: 18)
 
             XauXatPrimaryButton(
                 label: "Continuar",
@@ -273,32 +284,30 @@ struct XauXatWelcomeView: View {
             .accessibilityIdentifier("onboarding.continue")
         }
         .padding(.horizontal, 22)
-        .padding(.bottom, focusedField == nil ? 71 : 14)
+        .padding(.bottom, compact ? 47 : 71)
+        .toolbar {
+            ToolbarItemGroup(placement: .keyboard) {
+                EmptyView()
+            }
+        }
     }
 
-    private func pinStep(_ geometry: GeometryProxy) -> some View {
+    // XauXat 0.0.1 · 8d263036 · apps/ios/Shared/Views/XauXatHomeView.swift (AGPL-3.0).
+    private func createPINStep(_ geometry: GeometryProxy) -> some View {
         let compact = geometry.size.height < 700
 
         return VStack(spacing: 0) {
-            Text(unlocking ? "Introduz o teu PIN" : "Cria o ***teu*** PIN")
+            Text("Cria o ***teu*** PIN")
                 .font(.system(size: compact ? 24 : 27, weight: .medium))
                 .foregroundStyle(palette.ink)
                 .padding(.top, compact ? 48 : 78)
 
-            Group {
-                if unlocking, let message = profile.pinStatus.message {
-                    Text(verbatim: message)
-                        .foregroundStyle(palette.danger)
-                        .monospacedDigit()
-                        .accessibilityIdentifier("profile.pinStatus")
-                } else {
-                    Text("Este PIN protege o teu **xauxat**\nneste dispositivo.")
-                        .foregroundStyle(palette.muted)
-                }
-            }
-            .font(.system(size: compact ? 13 : 14, weight: .regular))
-            .multilineTextAlignment(.center)
-            .padding(.top, compact ? 24 : 44)
+            Text("Este PIN protege o teu **xauxat**\nneste dispositivo.")
+                .font(.system(size: compact ? 13 : 14, weight: .regular))
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+                .foregroundStyle(palette.muted)
+                .padding(.top, compact ? 24 : 44)
 
             ZStack {
                 HStack(spacing: compact ? 16 : 20) {
@@ -321,27 +330,11 @@ struct XauXatWelcomeView: View {
                     .tint(.clear)
                     .frame(height: 44)
                     .accessibilityLabel("PIN de seis dígitos")
-                    .accessibilityIdentifier(unlocking ? "profile.pin" : "onboarding.pin")
+                    .accessibilityIdentifier("onboarding.pin")
             }
             .contentShape(Rectangle())
             .onTapGesture { if !waiting { focusedField = .pin } }
             .padding(.top, compact ? 29 : 61)
-
-            if unlocking, profile.biometricsEnabled && !waiting {
-                if profile.pinStatus == .ready {
-                    Button("Usar \(DeviceBiometrics.label)") { unlockBiometrically(automatic: false) }
-                        .font(.subheadline.weight(.medium))
-                        .foregroundStyle(palette.ink)
-                        .frame(minHeight: 44)
-                        .accessibilityIdentifier("profile.biometric")
-                } else {
-                    Text("Confirma o PIN para voltar a usar a biometria.")
-                        .font(.footnote)
-                        .multilineTextAlignment(.center)
-                        .foregroundStyle(palette.muted)
-                        .padding(.top, 14)
-                }
-            }
 
             VStack(spacing: 0) {
                 Image(systemName: "lock")
@@ -367,24 +360,17 @@ struct XauXatWelcomeView: View {
             Spacer(minLength: 18)
 
             XauXatPrimaryButton(
-                label: unlocking ? "Desbloquear" : "Continuar",
-                enabled: validPIN && !waiting,
-                action: unlocking ? submit : advanceToNotifications
+                label: "Continuar",
+                enabled: validPIN,
+                action: advanceToNotifications
             )
-            .accessibilityIdentifier(unlocking ? "profile.unlock" : "onboarding.pinContinue")
+            .accessibilityIdentifier("onboarding.pinContinue")
 
         }
         .padding(.horizontal, 22)
-        .padding(.bottom, focusedField == nil ? 71 : 14)
-        .onAppear { if unlocking && !waiting && !profile.biometricsEnabled { focusedField = .pin } }
-        .onChange(of: waiting) { blocked in
-            if blocked {
-                focusedField = nil
-                pin = ""
-            } else if unlocking, scenePhase == .active {
-                focusedField = .pin
-            }
-        }
+        .padding(.bottom, compact ? 24 : 71)
+        .contentShape(Rectangle())
+        .onTapGesture { focusedField = .pin }
     }
 
     private func notificationsStep(_ geometry: GeometryProxy) -> some View {
@@ -403,18 +389,25 @@ struct XauXatWelcomeView: View {
                     .fixedSize(horizontal: false, vertical: true)
                     XauNotificationChoices(mode: notifications, available: access?.notifications != nil,
                                            onboarding: true) { notifications = $0 }
-                    Text(access?.notifications == nil
-                         ? "As notificações push estão indisponíveis nesta versão."
-                         : "Depois de concluíres o registo, o iOS pede permissão se escolheres notificações. Podes mudar a opção nas Definições.")
+                    // XauXat 0.0.1 · 8d263036 · apps/ios/Shared/Views/XauXatHomeView.swift (AGPL-3.0).
+                    Text("Para receberes notificações imediatas ou periódicas, aceita o aviso de privacidade e autoriza-as no iOS. Se as desativares, abre o XauXat para veres as mensagens. Podes mudar esta opção nas Definições.")
                         .font(.system(size: 13))
                         .foregroundStyle(palette.muted)
                         .fixedSize(horizontal: false, vertical: true)
+
+                    if access?.notifications == nil {
+                        Text("As notificações push estão indisponíveis nesta versão. Escolhe «Desativado» para continuar.")
+                            .font(.system(size: 13))
+                            .foregroundStyle(palette.muted)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+
                 }
                 if let access {
                     agreement(access)
                 }
                 XauXatPrimaryButton(
-                    label: access == nil ? "Concluir" : "Aceitar os termos e concluir",
+                    label: profile.busy ? "A concluir…" : (access == nil ? "Concluir" : "Aceitar os termos e concluir"),
                     enabled: (access == nil || ageConfirmed) && !profile.busy,
                     action: submit
                 )
@@ -472,8 +465,6 @@ struct XauXatWelcomeView: View {
             await profile.submit(displayName: compactName, pin: credential, access: access, agreed: accepted,
                                  notifications: selection)
             if profile.stage == .create, profile.name == nil { step = 2 }
-            if unlocking, !waiting, profile.name == nil, profile.savedTransfer == nil,
-               scenePhase == .active { focusedField = .pin }
         }
     }
 
@@ -530,15 +521,17 @@ struct XauNotificationChoices: View {
             if onboarding { offRow(palette, last: true) }
         }
         .buttonStyle(.plain)
-        .alert("Antes de ativar as notificações", isPresented: Binding(
+        .sheet(isPresented: Binding(
             get: { proposed != nil }, set: { if !$0 { proposed = nil } }
-        ), presenting: proposed) { next in
-            Button("Compreendo e quero ativar") { choose(next) }
-            Button("Agora não", role: .cancel) {}
-        } message: { next in
-            Text(next == .instant
-                 ? "O servidor de notificações recebe o identificador Apple deste dispositivo e associa-o às filas das conversas com som. A Apple pode observar os horários dos avisos. As mensagens continuam cifradas e seguem pelo Tor."
-                 : "O servidor de notificações recebe o identificador Apple deste dispositivo para enviar avisos periódicos. A Apple pode observar os horários dos avisos. As mensagens continuam cifradas e seguem pelo Tor.")
+        )) {
+            if let next = proposed {
+                XauXatNotificationPrivacyNotice(mode: next, onCancel: { proposed = nil }) {
+                    guard available, proposed == next else { return }
+                    proposed = nil
+                    choose(next)
+                }
+                .id(next)
+            }
         }
     }
 
@@ -546,10 +539,98 @@ struct XauNotificationChoices: View {
         Button { choose(.off) } label: {
             NotificationRow(palette: palette, title: "Desligadas",
                             subtitle: "Abre o XauXat para receber mensagens",
-                            selected: mode == .off, showSeparator: !last)
+                            selected: mode == .off, showSeparator: onboarding || !last)
         }
         .accessibilityIdentifier(onboarding ? "onboarding.off" : "notifications.off")
         .accessibilityAddTraits(mode == .off ? .isSelected : [])
+    }
+}
+
+// XauXat 0.0.1 · 8d263036 · apps/ios/Shared/Views/XauXatHomeView.swift (AGPL-3.0).
+private struct XauXatNotificationPrivacyNotice: View {
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var colorScheme
+
+    let mode: XauPushMode
+    let onCancel: () -> Void
+    let onEnable: () -> Void
+
+    private var palette: XauXatPalette { XauXatPalette(colorScheme) }
+
+    private func notificationPrivacyPoints(_ mode: XauPushMode) -> [String] {
+        [
+            mode == .instant
+                ? "O servidor de notificações recebe o identificador Apple deste dispositivo e associa-o às filas das conversas com som."
+                : "O servidor de notificações recebe o identificador Apple deste dispositivo para enviar avisos periódicos.",
+            "A entrega do aviso pela Apple ocorre fora do Tor. A Apple pode observar os horários dos avisos.",
+            "As mensagens continuam cifradas e seguem pelo Tor."
+        ]
+    }
+
+    var body: some View {
+        NavigationView {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 24) {
+                    Text("Antes de ativares as notificações")
+                        .font(.system(size: 30, weight: .bold))
+                        .foregroundStyle(palette.ink)
+                        .fixedSize(horizontal: false, vertical: true)
+
+                    Text(mode == .instant ? String(localized: "Os avisos mais rápidos acrescentam metadados e recorrem à infraestrutura da Apple para a entrega.") : String(localized: "As verificações periódicas partilham menos dados de atividade, mas continuam a depender da infraestrutura da Apple."))
+                        .font(.system(size: 17))
+                        .foregroundStyle(palette.muted)
+                        .fixedSize(horizontal: false, vertical: true)
+
+                    VStack(alignment: .leading, spacing: 20) {
+                        ForEach(Array(notificationPrivacyPoints(mode).enumerated()), id: \.offset) { index, point in
+                            HStack(alignment: .top, spacing: 14) {
+                                Text("\(index + 1)")
+                                    .font(.custom("Courier", size: 13).weight(.bold))
+                                    .foregroundStyle(palette.muted)
+                                    .frame(width: 20, alignment: .leading)
+
+                                Text(point)
+                                    .font(.system(size: 15))
+                                    .foregroundStyle(palette.ink)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
+                    }
+
+                    Text("Podes voltar a desligar as notificações a qualquer momento nas Definições.")
+                        .font(.custom("Courier", size: 11))
+                        .foregroundStyle(palette.muted)
+                        .fixedSize(horizontal: false, vertical: true)
+
+                    Button {
+                        onEnable()
+                        dismiss()
+                    } label: {
+                        Text(mode == .instant
+                            ? String(localized: "Compreendo e quero ativar as notificações imediatas")
+                            : String(localized: "Compreendo e quero ativar as notificações periódicas"))
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundStyle(palette.ivoryInk)
+                            .frame(maxWidth: .infinity, minHeight: 52)
+                            .background(palette.ivory)
+                            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                    .padding(.top, 4)
+                }
+                .padding(22)
+            }
+            .background(palette.background.ignoresSafeArea())
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Agora não") {
+                        onCancel()
+                        dismiss()
+                    }
+                    .foregroundStyle(palette.ink)
+                }
+            }
+        }
     }
 }
 

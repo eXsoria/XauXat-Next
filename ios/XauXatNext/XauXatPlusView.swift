@@ -1,4 +1,4 @@
-// XauXat 370, SettingsView.swift. See ios/NOTICE.md and LICENSE.reference.
+// XauXat 0.0.1, 8d263036, UserSettings/SettingsView.swift. See ios/NOTICE.md and LICENSE.reference.
 import SwiftUI
 
 extension XauPlusAccess {
@@ -23,16 +23,25 @@ struct XauXatPlusView: View {
             VStack(spacing: 0) {
                 VStack(spacing: 12) {
                     Image("xauxat-mask")
-                        .renderingMode(.template).resizable().scaledToFit()
-                        .foregroundStyle(palette.ivory).frame(width: 62)
-                        .accessibilityHidden(true)
+                        .renderingMode(.template)
+                        .resizable()
+                        .scaledToFit()
+                        .foregroundStyle(palette.ivory)
+                        .frame(width: 62)
+                    .accessibilityHidden(true)
+
                     Text("XauXat Plus")
-                        .font(.system(size: 28, weight: .bold)).foregroundStyle(palette.ink)
+                        .font(.system(size: 28, weight: .bold))
+                        .foregroundStyle(palette.ink)
+
                     Text("Mais privacidade. Mais controlo.")
-                        .font(.system(size: 13)).foregroundStyle(palette.muted)
+                        .font(.system(size: 13, weight: .regular))
+                        .foregroundStyle(palette.muted)
                 }
                 .frame(maxWidth: .infinity)
-                .padding(.vertical, 30)
+                .padding(.top, 30)
+                .padding(.bottom, 30)
+
                 XauXatSettingsCard(palette: palette) {
                     if let price = plus.displayPrice {
                         row("Plano mensal", "\(price) / mês")
@@ -46,27 +55,42 @@ struct XauXatPlusView: View {
                     row("App Store", storeStatus)
                         .accessibilityIdentifier("plus.store")
                 }
-                VStack(alignment: .leading, spacing: 12) {
-                    Label("Cofres partilhados", systemImage: "person.2.fill")
-                        .foregroundStyle(palette.ink)
+                Label("Cofres partilhados", systemImage: "person.2.fill")
+                    .foregroundStyle(palette.ink)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 6)
+                    .padding(.top, 20)
+
+                Group {
                     if plus.access.includedInBuild {
-                        Text("O Plus está incluído nesta beta. Não precisas de uma subscrição para o usar.")
+                        Text("O XauXat Plus está incluído automaticamente nesta versão.")
+                    } else {
+                        Text("A App Store fornece o preço local e verifica o acesso ao XauXat Plus.")
                     }
                     Text("Se o acesso ao Plus terminar, os teus dados e as proteções existentes ficam guardados.")
                 }
-                .foregroundStyle(palette.muted).font(.footnote)
+                .font(.system(size: 13, weight: .regular))
+                .foregroundStyle(palette.muted)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, 6).padding(.vertical, 22)
+                .padding(.horizontal, 6)
+                .padding(.top, 12)
+
                 Button { confirming = true } label: {
-                    HStack {
-                        if plus.isRestoring { ProgressView() }
-                        Text(plus.isRestoring ? "A restaurar…" : "Restaurar compras")
-                            .font(.body.weight(.semibold))
+                    HStack(spacing: 8) {
+                        if plus.isRestoring {
+                            ProgressView()
+                                .tint(palette.ink)
+                        }
+
+                        Text("Restaurar compras")
+                            .font(.system(size: 15, weight: .semibold))
                     }
-                    .frame(maxWidth: .infinity, minHeight: 50)
-                    .foregroundStyle(palette.ivoryInk)
-                    .background(palette.ivory, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                    .foregroundStyle(palette.ink)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 50)
                 }
+                .padding(.top, 26)
+                .buttonStyle(.plain)
                 .disabled(plus.isRestoring || scene != .active)
                 .accessibilityIdentifier("plus.restore")
                 .alert("Restaurar compras?", isPresented: $confirming) {
@@ -97,13 +121,19 @@ struct XauXatPlusView: View {
     }
 
     private func row(_ title: LocalizedStringKey, _ value: String) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 12) {
-            Text(title).font(.subheadline).foregroundStyle(palette.ink)
-            Spacer(minLength: 0)
-            Text(verbatim: value).font(.footnote).foregroundStyle(palette.muted)
+        HStack(spacing: 16) {
+            Text(title)
+                .font(.system(size: 14, weight: .regular))
+                .foregroundStyle(palette.ink)
+
+            Spacer(minLength: 12)
+
+            Text(value)
+                .font(.system(size: 13, weight: .regular))
+                .foregroundStyle(palette.muted)
                 .multilineTextAlignment(.trailing)
         }
-        .padding(.horizontal, 16).padding(.vertical, 8)
+        .padding(.horizontal, 16)
         .frame(minHeight: 59)
         .accessibilityElement(children: .combine)
     }

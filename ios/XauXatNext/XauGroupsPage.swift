@@ -1,5 +1,6 @@
 // Group appearance follows XauXat 370, AddGroupView and XauXatHomeView.
 // The Next catalogue and the membership actions use the app's local account.
+// Interface de eXsoria/XauXat 8d263036, XauXatHomeView.swift (AGPL-3.0-only).
 import SwiftUI
 
 private struct GroupRequestRow: Identifiable {
@@ -49,6 +50,16 @@ struct XauGroupsPage: View {
     @State private var route: GroupPrivacy.Route?
     @State private var archive: GroupPrivacy.Grant?
 
+    private var relayNotice: XauXatRelayNotice.Level? {
+        guard archive == nil, scene == .active, groups.owner == profile.slotID,
+              !groups.rooms.isEmpty, !groups.connected, !groups.failed else { return nil }
+        return .connecting
+    }
+
+    private var showSearch: Bool {
+        searching || !query.isEmpty || voiceOver || archive != nil
+    }
+
     private func source(_ row: GroupRequestRow) -> PairedConversation? {
         guard let owner = profile.slotID, owner == groups.owner, scene == .active else { return nil }
         return directory.sessions.first {
@@ -57,32 +68,38 @@ struct XauGroupsPage: View {
     }
 
     var body: some View {
-        let visible = archive == nil ? requests.filter { source($0) != nil } : []
+        let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let visible = archive == nil ? requests.filter {
+            source($0) != nil && (term.isEmpty || ($0.offer.name ?? "Convite de grupo").localizedCaseInsensitiveContains(term))
+        } : []
         let visibleAccount = scene == .active && groups.owner != nil && groups.owner == profile.slotID
         let available = visibleAccount ? (archive.map { groups.protectedRooms($0) } ?? groups.rooms) : []
         let rooms = available
-            .filter { query.isEmpty || $0.title.localizedCaseInsensitiveContains(query) }
+            .filter { term.isEmpty || $0.title.localizedCaseInsensitiveContains(term) }
             .sorted { ($0.lastDate ?? .distantPast) > ($1.lastDate ?? .distantPast) }
         VStack(spacing: 0) {
-            Text("Grupos")
-                .accessibilityAddTraits(.isHeader)
-                .font(.system(size: 32, weight: .bold)).foregroundStyle(palette.ink)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, 22).padding(.top, 4).padding(.bottom, 18)
+            XauXatListTitle(title: "Grupos", palette: palette,
+                            searchRevealed: showSearch, relayNotice: relayNotice)
             if groups.failed {
                 Button("Não foi possível ler os grupos. Tentar novamente") {
                     Task { await groups.retry() }
                 }
                 .padding(.horizontal, 22).foregroundStyle(palette.danger)
             }
-            if groups.owner == profile.slotID, groups.privacy != nil,
-               searching || !query.isEmpty || voiceOver || archive != nil || groups.privacy?.archiveStamp != nil {
-                search.padding(.horizontal, 22).padding(.bottom, 8)
-                    .transition(.move(edge: .top).combined(with: .opacity))
+            if showSearch {
+                search
+                    .padding(.horizontal, 22)
+                    .padding(.bottom, 12)
+                    .transition(
+                        .asymmetric(
+                            insertion: .move(edge: .top).combined(with: .opacity),
+                            removal: .move(edge: .top).combined(with: .opacity)
+                        )
+                    )
             }
             if directory.restoring || groups.opening {
                 ProgressView().frame(maxHeight: .infinity)
-            } else if archive == nil && visible.isEmpty && available.isEmpty {
+            } else if archive == nil && visible.isEmpty && available.isEmpty && query.isEmpty {
                 XauXatEmptyState(palette: palette, title: "Ainda não tens grupos.",
                                  subtitle: "Usa o + para criar um grupo ou aceita o convite de um contacto.",
                                  actionTitle: "Novo grupo ou convite", action: create)
@@ -102,15 +119,36 @@ struct XauGroupsPage: View {
                             }
                         }
                         ForEach(rooms) { room in groupRow(room, viewing: archive) }
-                        if archive != nil && rooms.isEmpty { Text("Não há grupos arquivados.").foregroundStyle(palette.muted) }
-                        if rooms.isEmpty && !query.isEmpty { Text("Sem resultados").foregroundStyle(palette.muted) }
+                        if archive != nil && rooms.isEmpty {
+                            Text("Não há grupos arquivados.")
+                                .foregroundStyle(palette.muted)
+                                .padding(.top, 30)
+                        } else if visible.isEmpty && rooms.isEmpty && !query.isEmpty {
+                            VStack(spacing: 8) {
+                                Text("Sem resultados")
+                                    .font(.system(size: 16, weight: .semibold))
+                                    .foregroundStyle(palette.ink)
+
+                                Text("Não há grupos que correspondam à pesquisa.")
+                                    .font(.system(size: 14, weight: .regular))
+                                    .foregroundStyle(palette.muted)
+                            }
+                            .frame(maxWidth: .infinity)
+                            .padding(.top, 30)
+                        }
                         if let issue { Text(verbatim: issue).foregroundStyle(palette.danger).font(.footnote) }
                     }
                     .padding(.horizontal, 22)
                 }
                 .modifier(XauSearchPull(searching: $searching, query: query, enabled: archive == nil))
+                .refreshable {
+                    guard scene == .active, archive == nil, groups.owner == profile.slotID,
+                          directory.calls.current == nil, !directory.restoring else { return }
+                    await groups.retry()
+                }
             }
         }
+        .animation(.easeOut(duration: 0.20), value: relayNotice)
         .privacySensitive()
         .background {
             NavigationLink(isActive: Binding(
@@ -199,32 +237,47 @@ struct XauGroupsPage: View {
             .foregroundStyle(palette.ink)
         } else {
             HStack(spacing: 10) {
-                Image(systemName: "magnifyingglass").foregroundStyle(palette.muted)
+                Image(systemName: "magnifyingglass")
+                    .font(.system(size: 15, weight: .regular))
+                    .foregroundStyle(palette.muted)
+
                 TextField("Pesquisar grupos", text: $query)
-                    .disableAutocorrection(true)
+                    .font(.system(size: 15, weight: .regular))
+                    .foregroundStyle(palette.ink)
+                    .tint(palette.ink)
+                    .autocorrectionDisabled()
                     .textInputAutocapitalization(.never)
                     .submitLabel(.search)
                     .privacySensitive()
                     .accessibilityIdentifier("xauxat.search.groups")
-                if groups.privacy?.archiveStamp != nil {
+                if groups.owner == profile.slotID, groups.privacy?.archiveStamp != nil {
                     Button {
                         guard scene == .active, groups.owner == profile.slotID, challenge == nil else { return }
                         closeArchive()
                         challenge = XauGroupChallenge(.browse, groups: groups, profile: profile, finish: received)
                     } label: {
-                        Image(systemName: "archivebox").frame(width: 40, height: 40)
+                        Image(systemName: "archivebox")
+                            .frame(width: 40, height: 40)
+                            .contentShape(Rectangle())
                     }
+                    .buttonStyle(.plain)
                     .accessibilityLabel("Grupos arquivados")
                     .accessibilityHint("Abre o formulário seguro para confirmar o PIN.")
                     .accessibilityIdentifier("xauxat.search.archive")
                 }
                 if !query.isEmpty {
-                    Button { query = "" } label: { Image(systemName: "xmark.circle.fill") }
-                        .accessibilityLabel("Limpar pesquisa")
+                    Button { query = "" } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.system(size: 16))
+                            .foregroundStyle(palette.muted)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Limpar pesquisa")
                 }
             }
-            .padding(.horizontal, 14).frame(height: 40)
-            .background(palette.surface, in: RoundedRectangle(cornerRadius: 12))
+            .padding(.horizontal, 14)
+            .frame(height: 40)
+            .background(palette.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
         }
     }
 
@@ -345,30 +398,52 @@ private struct GroupLabel: View {
                 .resizable().scaledToFit().frame(width: 50, height: 50).foregroundStyle(palette.raised)
             VStack(alignment: .leading, spacing: 6) {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Text(verbatim: name).font(.system(size: 16, weight: .semibold)).foregroundStyle(palette.ink).lineLimit(1)
+                    Text(verbatim: name)
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(palette.ink)
+                        .lineLimit(1)
+
                     Spacer(minLength: 10)
+
                     if !revealed, !locked, let time {
-                        Text(time, style: Calendar.current.isDateInToday(time) ? .time : .date)
-                            .font(.system(size: 11)).foregroundStyle(palette.faint).lineLimit(1)
+                        xauListTimestamp(time)
+                            .font(.system(size: 11, weight: .regular))
+                            .foregroundStyle(palette.faint)
                     }
                 }
+
                 HStack(spacing: 7) {
-                    if locked { Image(systemName: "lock.fill").font(.caption2).foregroundStyle(palette.muted) }
-                    Text(verbatim: description).font(.system(size: 13.5))
-                        .foregroundStyle(invite ? palette.selectedTab : palette.muted).lineLimit(1)
-                    if unread > 0 {
-                        Spacer(minLength: 8)
+                    if locked {
+                        Image(systemName: "lock.fill")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(palette.faint)
+                    }
+
+                    Text(verbatim: description)
+                        .font(.system(size: 13.5, weight: .regular))
+                        .foregroundStyle(palette.muted)
+                        .lineLimit(1)
+                        .privacySensitive()
+
+                    Spacer(minLength: 8)
+
+                    if unread > 0 && !locked {
                         XauUnreadBadge(unread: unread, palette: palette)
                     }
                 }
             }
+            .offset(y: 1)
         }
         .padding(.vertical, 12)
         .contentShape(Rectangle())
         .overlay(alignment: .bottom) {
-            Rectangle().fill(palette.line.opacity(0.40)).frame(height: 0.5).padding(.leading, 64)
+            Rectangle()
+                .fill(palette.line.opacity(0.40))
+                .frame(height: 0.5)
+                .padding(.leading, 64)
         }
         .accessibilityElement(children: .combine)
+        .accessibilityHint(invite ? "Abre este convite" : "Abre esta conversa")
     }
 }
 
@@ -385,8 +460,28 @@ struct XauCreateGroup: View {
     @State private var issue: String?
     @FocusState private var focus: Bool
 
+    // XauXat 8d263036 · NewChat/AddGroupView.swift (AGPL-3.0).
+    private var ownerName: String? { profile.name.flatMap(GroupResponse.cleanName) }
+    private var canCreate: Bool {
+        ownerName != nil && GroupResponse.cleanName(name) != nil && groups.owner != nil
+            && groups.owner == profile.slotID && !groups.busy && !groups.opening
+    }
+
+    private func createGroup() {
+        guard canCreate else { return }
+        guard let owner = profile.slotID, let ownerName else { return }
+        let title = name
+        let compatible = classic
+        issue = nil
+        Task {
+            guard owner == profile.slotID, compatible == classic, title == name,
+                  ownerName == profile.name.flatMap(GroupResponse.cleanName) else { return }
+            do { room = try await groups.create(title, ownerName: ownerName, as: owner, classic: compatible) }
+            catch { if owner == profile.slotID { issue = groupFailure(error) } }
+        }
+    }
+
     var body: some View {
-        let ownerName = profile.name.flatMap(GroupResponse.cleanName)
         Group {
             if let room {
                 XauInviteGroupMember(id: room, groups: groups, directory: directory, profile: profile, finish: finish)
@@ -400,10 +495,31 @@ struct XauCreateGroup: View {
                             .overlay(alignment: .bottomTrailing) { Image(systemName: "camera.circle.fill").font(.largeTitle) }
                             .frame(maxWidth: .infinity)
                     }
+                    .buttonStyle(.borderless)
+                    .padding(.horizontal, 10)
                     .accessibilityLabel("Imagem do grupo")
                     .listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden)
+                    .listRowInsets(EdgeInsets(top: 8, leading: 0, bottom: 0, trailing: 0))
                     Section {
-                        TextField("Nome do grupo", text: $name).focused($focus).accessibilityIdentifier("group.name")
+                        ZStack(alignment: .leading) {
+                            if !name.isEmpty && GroupResponse.cleanName(name) == nil {
+                                Button { issue = "Escolhe um nome válido com até 50 caracteres." } label: {
+                                    Image(systemName: "exclamationmark.circle").foregroundColor(.red)
+                                }
+                                .accessibilityLabel("Nome inválido")
+                                .buttonStyle(.borderless)
+                            } else {
+                                Image(systemName: "pencil").foregroundColor(.secondary)
+                            }
+                            TextField("Nome do grupo", text: $name)
+                                .padding(.leading, 36)
+                                .focused($focus)
+                                .submitLabel(.continue)
+                                .onSubmit { createGroup() }
+                                .onChange(of: name) { _ in issue = nil }
+                                .accessibilityIdentifier("group.name")
+                        }
                         Toggle("Incógnito", isOn: Binding(get: { false }, set: { _ in unavailable = true }))
                     } footer: {
                         VStack(alignment: .leading, spacing: 4) {
@@ -416,6 +532,9 @@ struct XauCreateGroup: View {
                             if groups.owner == nil && !directory.restoring { Text("A ligação aos servidores está indisponível nesta versão.") }
                             if let issue { Text(verbatim: issue).foregroundStyle(.red) }
                         }
+                        .foregroundColor(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .onTapGesture { focus = false }
                     }
                     Section {
                         Toggle("Compatível com a 0.0.1", isOn: $classic)
@@ -431,28 +550,18 @@ struct XauCreateGroup: View {
                 }
                 .navigationTitle("Criar grupo")
                 .navigationBarTitleDisplayMode(.inline)
-                .onAppear { focus = true }
+                .task {
+                    do { try await Task.sleep(nanoseconds: 1_000_000_000) } catch { return }
+                    if !Task.isCancelled, room == nil, name.isEmpty { focus = true }
+                }
                 .toolbar {
                     ToolbarItem(placement: .navigationBarTrailing) {
                         Button(action: finish) { Image(systemName: "xmark") }.accessibilityLabel("Fechar")
                             .disabled(groups.busy)
                     }
                 }
-                .safeAreaInset(edge: .bottom) {
-                    XauXatPrimaryButton(label: "Criar grupo",
-                                        enabled: ownerName != nil && GroupResponse.cleanName(name) != nil && groups.owner != nil
-                                            && groups.owner == profile.slotID && !groups.busy && !groups.opening) {
-                        guard let owner = profile.slotID, let ownerName else { return }
-                        let title = name
-                        let compatible = classic
-                        issue = nil
-                        Task {
-                            guard owner == profile.slotID, compatible == classic, title == name,
-                                  ownerName == profile.name.flatMap(GroupResponse.cleanName) else { return }
-                            do { room = try await groups.create(title, ownerName: ownerName, as: owner, classic: compatible) }
-                            catch { if owner == profile.slotID { issue = groupFailure(error) } }
-                        }
-                    }
+                .safeAreaInset(edge: .bottom, spacing: 0) {
+                    XauXatPrimaryButton(label: "Criar grupo", enabled: canCreate, action: createGroup)
                     .accessibilityIdentifier("group.create")
                     .padding(.horizontal, 22).padding(.vertical, 12).background(.regularMaterial)
                 }
@@ -464,7 +573,10 @@ struct XauCreateGroup: View {
     }
 }
 
+// AddGroupMembersView.swift, eXsoria/XauXat 8d263036. AGPL-3.0-only.
 struct XauInviteGroupMember: View {
+    @FocusState private var searchFocussed: Bool
+    @Environment(\.colorScheme) private var scheme
     private struct Choice {
         let subscription: UUID
         let identity: DirectIdentity
@@ -530,11 +642,25 @@ struct XauInviteGroupMember: View {
         let expiredOrReplaced = originalOffer != nil && originalOffer != currentOffer
         let pending = member.flatMap { GroupResponse.InviteRole(rawValue: $0.role) }
         let choice = pending ?? role
+        let term = query.trimmingCharacters(in: .whitespaces)
         let contacts = directory.sessions.filter { chat in
             guard let owner, chat.groupContact(for: owner) != nil else { return false }
-            return query.isEmpty || chat.snapshot?.contactName.localizedCaseInsensitiveContains(query) == true
+            return term.isEmpty || chat.snapshot?.contactName.localizedCaseInsensitiveContains(term) == true
         }
         XauXatSettingsList {
+            if scene == .active, owner == groups.owner, let room = groups.room(id) {
+                HStack(spacing: 10) {
+                    Image(systemName: "person.2.circle.fill")
+                        .resizable().scaledToFit()
+                        .frame(width: 48, height: 48)
+                        .foregroundStyle(XauXatPalette(scheme).raised)
+                    Text(verbatim: room.title)
+                        .font(.headline).lineLimit(1)
+                }
+                .frame(maxWidth: .infinity, alignment: .center)
+                .listRowBackground(Color.clear)
+                .listRowSeparator(.hidden)
+            }
             Section {
                 Button { unavailable = true } label: { Label("Criar ligação de grupo", systemImage: "link.badge.plus") }
                 if !classic, let owner, let room = groups.room(id), room.hasBatch || room.mayInvite {
@@ -556,11 +682,13 @@ struct XauInviteGroupMember: View {
                 if let pending {
                     HStack { Text("Papel"); Spacer(); Text(verbatim: pending.title).foregroundStyle(.secondary) }
                 } else {
-                    Picker("Papel", selection: $role) {
+                    Picker("Função do novo membro", selection: $role) {
                         ForEach(GroupResponse.InviteRole.allCases.filter { !classic || $0 == .member || $0 == .observer }) { role in
                             Text(verbatim: role.title).tag(role)
                         }
-                    }.disabled(groups.busy)
+                    }
+                    .frame(height: 36)
+                    .disabled(groups.busy)
                 }
             } footer: {
                 if pending != nil { Text("Retoma o convite com o mesmo contacto e papel.") }
@@ -569,6 +697,9 @@ struct XauInviteGroupMember: View {
             }
             if !classic { expiry(member) }
             Section {
+                xauMemberSearchField(text: $query, focussed: $searchFocussed, XauXatPalette(scheme).ink, .secondary)
+                    .padding(.leading, 2)
+                    .accessibilityIdentifier("group.invite.search")
                 if let owner {
                     ForEach(contacts, id: \.subscriptionID) { chat in
                         if let endpoint = chat.groupContact(for: owner), let snapshot = chat.snapshot {
@@ -587,19 +718,20 @@ struct XauInviteGroupMember: View {
                                 confirmation = Choice(subscription: chat.subscriptionID, identity: endpoint.identity,
                                                       invitation: invitation)
                             } label: {
-                                HStack {
-                                    Text(verbatim: snapshot.contactName)
-                                    Spacer()
-                                    XauContactNumber(number: chat.localNumber)
-                                    Image(systemName: "person.badge.plus")
-                                }
+                                recipient(chat, snapshot, contacts)
                             }
                             .disabled(groups.busy || !groups.connected || expiredOrReplaced ||
                                       (pending == nil && (groups.room(id)?.mayInvite != true || atCapacity)))
                         }
                     }
                 }
-                if contacts.isEmpty { Text("Não foram encontrados contactos disponíveis.").foregroundStyle(.secondary) }
+                if contacts.isEmpty {
+                    Text("Não foram encontrados contactos disponíveis.")
+                        .foregroundColor(.secondary)
+                        .padding()
+                        .frame(maxWidth: .infinity, alignment: .center)
+                        .listRowBackground(Color.clear)
+                }
             } header: {
                 Text(pending != nil ? "Seleciona o contacto do convite anterior" : "Convidar membros")
             } footer: {
@@ -616,7 +748,6 @@ struct XauInviteGroupMember: View {
                 if let issue { Text(verbatim: issue).foregroundStyle(.red) }
             }
         }
-        .searchable(text: $query, prompt: "Pesquisar contactos")
         .confirmationDialog("Convite de grupo", isPresented: Binding(
             get: { confirmation.flatMap(contact(for:)) != nil },
             set: { if !$0 { confirmation = nil } }
@@ -645,6 +776,27 @@ struct XauInviteGroupMember: View {
         }
         .xauUnavailable($unavailable)
         .privacySensitive()
+    }
+
+    private func recipient(_ chat: PairedConversation, _ snapshot: PairedSnapshot,
+                           _ contacts: [PairedConversation]) -> some View {
+        HStack {
+            XauXatAvatar(placement: .title, image: snapshot.photo?.thumbnail)
+                .scaleEffect(30.0 / 32.0)
+                .frame(width: 30, height: 30)
+                .padding(.trailing, 2)
+            Text(verbatim: snapshot.contactName)
+                .foregroundColor(XauXatPalette(scheme).ink)
+                .lineLimit(1)
+            Spacer()
+            if contacts.contains(where: { $0 !== chat && $0.snapshot?.contactName == snapshot.contactName }) {
+                XauContactNumber(number: chat.localNumber)
+            }
+            Image(systemName: confirmation?.subscription == chat.subscriptionID
+                ? "checkmark.circle.fill" : "circle")
+                .foregroundColor(confirmation?.subscription == chat.subscriptionID
+                    ? Color.accentColor : Color(uiColor: .tertiaryLabel))
+        }
     }
 
     private func expiry(_ pending: GroupResponse.Member?) -> some View {
@@ -708,7 +860,6 @@ private struct XauGroupConversation: View {
     @State private var confirmation: GroupResponse.Departure?
     @State private var covered = false
     @State private var visibleID: String?
-    @Namespace private var viewport
     @State private var unavailable = false
     @State private var submitting = false
     @State private var session: UUID?
@@ -929,40 +1080,15 @@ private struct XauGroupConversation: View {
     }
 
     private var messages: some View {
-        GeometryReader { bounds in
-            ScrollViewReader { reader in
-                ScrollView {
-                    LazyVStack(spacing: 0) {
-                        if groups.selected == id {
-                            ForEach(XauMessageGrouping.groupLines(groups.history)) { line in
-                                if let date = line.day { XauDateSeparator(date: date) }
-                                bubble(line, reader: reader)
-                                    .environment(\.xauBubbleTail, line.closes && !line.row.hidden &&
-                                        line.row.file?.hidesTail(caption: line.row.text) != true)
-                                    .environment(\.xauBubbleWidth, XauMessageGrouping.groupWidth(in: bounds.size.width))
-                                    .background(GeometryReader { proxy in
-                                        let bottom = proxy.frame(in: .named(viewport)).maxY
-                                        Color.clear.preference(key: GroupReadEdge.self,
-                                            value: GroupReadEdge.value(line.id, bottom: bottom, height: bounds.size.height))
-                                    })
-                                    .padding(.bottom, XauMessageGrouping.gap(closes: line.closes))
-                                    .id(line.id)
-                            }
-                        }
-                    }
-                    .padding(.leading, 12).padding(.trailing, 16).padding(.top, 12)
-                    .frame(maxWidth: .infinity, minHeight: bounds.size.height, alignment: .bottom)
-                }
-                .coordinateSpace(name: viewport)
-                .onPreferenceChange(GroupReadEdge.self) { visibleID = $0?.id }
-                .onChange(of: groups.history.last?.id) { latest in
-                    if let latest { reader.scrollTo(latest, anchor: .bottom) }
-                }
-                .onAppear {
-                    if let last = groups.history.last, groups.selected == id { reader.scrollTo(last.id, anchor: .bottom) }
-                }
-            }
-        }
+        XauGroupTimeline(
+            lines: groups.selected == id && scene == .active && room != nil
+                ? XauMessageGrouping.groupLines(groups.history) : [],
+            covered: covered || showingInfo || inviting || scene != .active,
+            visibleID: $visibleID,
+            dismissKeyboard: { composing = false },
+            row: { line, reader in bubble(line, reader: reader) }
+        )
+        .id(session)
         .task(id: readTarget) {
             guard let target = readTarget else { return }
             do { try await Task.sleep(nanoseconds: 160_000_000) } catch { return }
@@ -1030,12 +1156,14 @@ private struct XauGroupConversation: View {
     }
 
     @ViewBuilder
-    private func quotePreview(_ quote: GroupResponse.Quote, for row: GroupResponse.Row, reader: ScrollViewProxy) -> some View {
+    private func quotePreview(_ quote: GroupResponse.Quote, for row: GroupResponse.Row, reader: EndlessScrollView<XauGroupScrollItem>) -> some View {
         if let preview = quote.preview(in: groups.history, for: row) {
             Button {
                 guard scene == .active, groups.selected == id, groups.owner == profile.slotID,
                       groups.history.contains(where: { $0.id == preview.id && $0.normalText != nil }) else { return }
-                withAnimation { reader.scrollTo(preview.id, anchor: .center) }
+                guard let index = reader.listState.items.firstIndex(where: { $0.id == preview.id }) else { return }
+                if UIAccessibility.isReduceMotionEnabled { reader.scrollToItem(index) }
+                else { Task { await reader.scrollToItemAnimated(index) } }
             } label: {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(verbatim: preview.author).font(.caption).foregroundStyle(.secondary).lineLimit(1)
@@ -1171,9 +1299,23 @@ private struct XauGroupConversation: View {
         }
     }
 
+    private func gallery(_ item: XauRoomFileSelection) -> XauRoomGallery? {
+        guard case .open = item.action else { return nil }
+        @MainActor func target(_ row: GroupResponse.Row) -> Target? {
+            guard fileSheet?.id == item.id, accepts(item) else { return nil }
+            let candidate = Target(account: item.owner, room: id, session: item.session, row: row)
+            guard current(candidate)?.file?.available == true else { return nil }
+            return candidate
+        }
+        return XauRoomGallery(rows: { groups.history }, permits: { target($0) != nil }) { row in
+            guard let request = target(row) else { throw PairedFailure.closed }
+            return try await groups.download(request)
+        }
+    }
+
     private func filePresentation(_ item: XauRoomFileSelection) -> some View {
         XauRoomFileSheet(store: groups, selection: item, recipient: room?.title ?? "Grupo",
-                         transfers: groups.files.transfers, sticker: stickerAccess(item), current: {
+                         transfers: groups.files.transfers, sticker: stickerAccess(item), gallery: gallery(item), current: {
             fileSheet?.id == item.id && accepts(item)
         }, upload: { file, caption in
             guard fileSheet?.id == item.id, accepts(item) else { throw PairedFailure.closed }
@@ -1214,7 +1356,7 @@ private struct XauGroupConversation: View {
         codeText = request
     }
 
-    private func bubble(_ line: XauMessageGrouping.GroupLine, reader: ScrollViewProxy) -> some View {
+    private func bubble(_ line: XauMessageGrouping.GroupLine, reader: EndlessScrollView<XauGroupScrollItem>) -> some View {
         let row = line.row
         let reactions = GroupResponse.ReactionList(row)
         return VStack(alignment: .leading, spacing: 4) {
@@ -1244,7 +1386,7 @@ private struct XauGroupConversation: View {
         }
     }
 
-    private func groupMessage(_ row: GroupResponse.Row, reader: ScrollViewProxy) -> some View {
+    private func groupMessage(_ row: GroupResponse.Row, reader: EndlessScrollView<XauGroupScrollItem>) -> some View {
         let sticker = groups.filesEnabled && room?.phase.canReadFiles == true && row.quote == nil &&
             row.forwarded != true && row.file?.inlineSticker(caption: row.text) == true
         let emoji = row.quote == nil && row.forwarded != true ? row.normalText.flatMap(XauEmojiText.init) : nil

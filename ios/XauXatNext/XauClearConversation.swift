@@ -1,3 +1,5 @@
+// UI from eXsoria/XauXat 8d263036, Chat/ChatInfoView.swift (SimpleX Chat). AGPL-3.0, see ios/NOTICE.md.
+// UI from eXsoria/XauXat 8d263036, LocalAuth/PasscodeView.swift (Evgeny, SimpleX Chat 2023) and XauXatHomeView.swift. AGPL-3.0, see ios/NOTICE.md.
 // Confirmation and owner PIN follow XauXatHomeView in 0.0.1 (370).
 import SwiftUI
 
@@ -84,7 +86,7 @@ struct ClearConversationButton<Label: View>: View {
         .alert(selection == nil ? "Limpar conversa" : "Limpar conversa?", isPresented: $confirm) {
             if let selection {
                 Button("Limpar", role: .destructive) {
-                    if scene == .active { challenge = selection }
+                    if scene == .active, chat.messages(in: bookmark) != nil { challenge = selection }
                     self.selection = nil
                 }
                 Button("Cancelar", role: .cancel) { self.selection = nil }
@@ -92,8 +94,9 @@ struct ClearConversationButton<Label: View>: View {
                 Button("OK", role: .cancel) {}
             }
         } message: {
-            if selection != nil {
-                Text("Todas as mensagens, incluindo as que ainda não foram enviadas, e os avisos de mudança de nome serão apagados apenas neste dispositivo. Esta ação é irreversível.")
+            if selection != nil, scene == .active, let current = chat.messages(in: bookmark) {
+                Text(verbatim: current.contactName + "\n\n") +
+                    Text("Todas as mensagens, incluindo as que ainda não foram enviadas, e os avisos de mudança de nome serão apagados apenas neste dispositivo. Esta ação é irreversível.")
             } else {
                 Text(verbatim: explanation)
             }
@@ -139,7 +142,6 @@ struct XauDeletionPIN: View {
     @State private var pin = ""
     @State private var work: Task<Void, Never>?
     @State private var failure: String?
-    @FocusState private var focused: Bool
 
     private var palette: XauXatPalette { XauXatPalette(scheme) }
     private var active: Bool {
@@ -154,75 +156,41 @@ struct XauDeletionPIN: View {
         ZStack {
             palette.background.ignoresSafeArea()
             if active {
-                ScrollView {
+                if let failure {
                     VStack(spacing: 20) {
-                        HStack {
-                            Spacer()
-                            Button { dismiss() } label: {
-                                Image(systemName: "xmark").font(.title2).frame(width: 44, height: 44)
-                            }
-                            .accessibilityLabel("Cancelar")
-                            .disabled(work != nil)
-                        }
-                        Image(systemName: "lock.fill").font(.largeTitle).padding(.top, 30)
-                        Text("Introduz o PIN para \(action.lowercased())").font(.title2.bold())
-                        if let failure {
-                            Text(verbatim: failure).foregroundStyle(palette.danger)
-                            XauXatPrimaryButton(label: "Fechar", enabled: true) { dismiss() }
-                        } else {
-                            Text("Confirma com o PIN da aplicação.").foregroundStyle(palette.muted)
-                            pinField
-                            if let message = profile.pinStatus.message {
-                                Text(verbatim: message).monospacedDigit().foregroundStyle(palette.danger)
-                            }
-                            XauXatPrimaryButton(label: LocalizedStringKey(action), enabled: canEnter && pin.count == 6, action: submit)
-                                .accessibilityIdentifier("thread.clear.submit")
-                        }
+                        Text(verbatim: failure).foregroundStyle(palette.danger)
+                        XauXatPrimaryButton(label: "Fechar", enabled: true) { dismiss() }
                     }
-                    .padding(.horizontal, 22)
-                    .padding(.top, 12)
                     .multilineTextAlignment(.center)
-                    .foregroundStyle(palette.ink)
+                    .padding(.horizontal, 22)
+                } else {
+                    VStack(spacing: 0) {
+                        PasscodeView(passcode: $pin,
+                                     reason: profile.pinStatus.message ?? "Confirma com o PIN da aplicação.",
+                                     buttonsEnabled: canEnter,
+                                     title: "Introduz o PIN para \(action.lowercased())",
+                                     onCancel: { cancel(); dismiss() })
+                            .accessibilityIdentifier("thread.clear.pin")
+
+                        // Deletion requires explicit confirmation, even with all six digits.
+                        XauXatPrimaryButton(label: LocalizedStringKey(action),
+                                           enabled: canEnter && pin.count == 6, action: submit)
+                            .accessibilityIdentifier("thread.clear.submit")
+                            .padding(.horizontal, 22)
+                            .padding(.bottom, 8)
+                    }
                 }
             }
         }
         .privacySensitive()
         .interactiveDismissDisabled(work != nil)
         .task(id: profile.busy) { if !profile.busy { await profile.watchPIN() } }
-        .onChange(of: canEnter) { focused = $0 }
         .onChange(of: active) { if !$0 { cancel(); dismiss() } }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.protectedDataWillBecomeUnavailableNotification)) { _ in
             cancel()
             dismiss()
         }
         .onDisappear(perform: cancel)
-    }
-
-    private var pinField: some View {
-        ZStack {
-            HStack(spacing: 16) {
-                ForEach(0..<6, id: \.self) { i in
-                    Circle()
-                        .fill(i < pin.count ? palette.ivory : Color.clear)
-                        .overlay(Circle().stroke(palette.ivory, lineWidth: 1))
-                        .frame(width: 21, height: 21)
-                }
-            }
-            .accessibilityHidden(true)
-            SecureField("", text: Binding(get: { pin }, set: {
-                pin = String($0.filter { $0.isASCII && $0.isNumber }.prefix(6))
-            }))
-            .keyboardType(.numberPad)
-            .focused($focused)
-            .foregroundColor(.clear).tint(.clear)
-            .frame(height: 44)
-            .disabled(!canEnter)
-            .accessibilityLabel("PIN de seis dígitos")
-            .accessibilityIdentifier("thread.clear.pin")
-        }
-        .contentShape(Rectangle())
-        .onTapGesture { if canEnter { focused = true } }
-        .onAppear { focused = canEnter }
     }
 
     private func submit() {

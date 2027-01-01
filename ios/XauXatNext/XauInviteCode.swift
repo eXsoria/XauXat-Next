@@ -58,3 +58,30 @@ private struct XauShareInviteImage: UIViewControllerRepresentable {
 
     func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}
 }
+
+// InviteView.qrCodeView · NewChatView.swift, eXsoria/XauXat 8d263036.
+// AGPL-3.0-only. The caller supplies only the approved share URL.
+struct XauInvitationImage: View {
+    let link: String
+    let palette: XauXatPalette
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Partilha este código QR de utilização única")
+                .font(.footnote)
+                .foregroundColor(palette.muted)
+                .textCase(.uppercase)
+            XauInviteCode(link: link)
+                .padding()
+                .background(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .fill(Color(uiColor: .secondarySystemGroupedBackground))
+                )
+                .padding(.horizontal)
+            Text("Toca no código QR para partilhar a imagem em privado. Também podes mostrá-lo pessoalmente ou numa videochamada.")
+                .font(.footnote)
+                .foregroundColor(palette.muted)
+        }
+        .multilineTextAlignment(.leading)
+    }
+}

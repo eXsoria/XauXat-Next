@@ -1,3 +1,4 @@
+// UI from eXsoria/XauXat 8d263036, Chat/ChatInfoView.swift (ChatAutoDeleteSheet). AGPL-3.0, see ios/NOTICE.md.
 // ChatAutoDeleteSheet, XauXat 370. See ios/NOTICE.md.
 import SwiftUI
 
@@ -33,9 +34,9 @@ struct XauContactRetention: View {
 
     private var form: some View {
         NavigationView {
-            XauXatSettingsList {
-                Section {
-                    Picker("Apagar mensagens ao fim de", selection: $selected) {
+            XauXatSettingsPage {
+                XauXatSettingsSection {
+                    Picker("Apagar mensagens após", selection: $selected) {
                         ForEach(ContactRetention.Choice.allCases, id: \.self) { value in
                             Text(verbatim: value.title).tag(value)
                         }
@@ -44,19 +45,19 @@ struct XauContactRetention: View {
                     .pickerStyle(.wheel)
                     .disabled(saving != nil || approved != nil)
                 } header: {
-                    Text("Apagar mensagens ao fim de")
+                    Text("Apagar mensagens após")
                 } footer: {
-                    Text("Aplica-se só a este dispositivo. As mensagens temporárias mantêm o prazo partilhado.")
+                    Text("Apaga apenas as mensagens desta conversa guardadas neste dispositivo.")
                 }
             }
-            .navigationTitle("Apagar automaticamente")
+            .navigationTitle("Eliminação automática")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancelar") { dismiss() }.disabled(saving != nil)
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("OK") {
+                    Button("Concluído") {
                         guard let current, selected != current.choice else { return }
                         proposed = selected
                         approved = current

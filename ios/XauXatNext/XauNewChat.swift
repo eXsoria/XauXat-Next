@@ -1,6 +1,7 @@
 // Adaptado de NewChatView.swift, eXsoria/XauXat 141caa446 (368).
 // 2026-12-22 · Convites reais do Next. Ver ios/NOTICE.md.
 // 2026-12-23 · Cancelamento local e confirmação de remoção pelo servidor.
+// Interface de eXsoria/XauXat 8d263036, XauXatHomeView.swift (AGPL-3.0-only).
 import SwiftUI
 
 struct XauConnectionStatus: View {
@@ -55,6 +56,16 @@ struct XauNewChat: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var scheme
     @Environment(\.scenePhase) private var scene
+    @State private var destination: Destination?
+
+    private enum Destination: Int, Identifiable {
+        case conversation
+        case privateLink
+        case qrCode
+
+        var id: Int { rawValue }
+    }
+
     private enum Section: Hashable { case menu, connect, scan, create }
     @State private var section: Section
     @State private var unavailable = false
@@ -66,6 +77,7 @@ struct XauNewChat: View {
     @State private var copyFailed = false
     @State private var issue: String?
     @State private var confirmation: InvitationCancellation?
+    @State private var resumed: Bool
     private var palette: XauXatPalette { XauXatPalette(scheme) }
     private var available: Bool {
         !chat.isArchived && !chat.isConversationLocked && !directory.restoring &&
@@ -73,13 +85,15 @@ struct XauNewChat: View {
     }
 
     init(name: String, chat: PairedConversation, directory: XauConversations, scan: Bool,
-         invitation: String? = nil, creating: Bool = false, finishGroup: @escaping () -> Void) {
+         invitation: String? = nil, creating: Bool = false, connecting: Bool = false,
+         finishGroup: @escaping () -> Void) {
         self.finishGroup = finishGroup
         self.name = name
         self.chat = chat
         self.directory = directory
-        _section = State(initialValue: creating ? .create : scan ? .scan : .menu)
+        _section = State(initialValue: creating ? .create : scan ? .scan : connecting ? .connect : .menu)
         _inbound = State(initialValue: invitation)
+        _resumed = State(initialValue: chat.snapshot != nil)
     }
 
     var body: some View {
@@ -99,6 +113,9 @@ struct XauNewChat: View {
                     ScrollView {
                         VStack(spacing: 24) {
                             if let thread = chat.snapshot {
+                                if resumed && (thread.phase == .inviting || thread.phase == .joining) {
+                                    pendingHeading(thread)
+                                }
                                 XauContactNumber(number: chat.localNumber)
                                 pending(thread)
                             } else if let issue {
@@ -191,13 +208,20 @@ struct XauNewChat: View {
                 ToolbarItem(placement: .navigationBarLeading) {
                     if section != .menu || chat.snapshot?.phase == .inviting {
                         Button { help = true } label: { Image(systemName: "info.circle") }
+                            .tint(Color(red: 222 / 255, green: 206 / 255, blue: 175 / 255))
                             .accessibilityLabel("Sobre os convites")
                             .accessibilityIdentifier("invite.info")
                     }
                 }
                 ToolbarItem(placement: .navigationBarTrailing) {
-                    Button { dismiss() } label: { Image(systemName: "xmark") }
-                        .accessibilityLabel("Fechar")
+                    Button { dismiss() } label: {
+                        Image(systemName: "xmark")
+                            .foregroundStyle(section == .menu ? palette.ink : scheme == .dark
+                                             ? Color(red: 222 / 255, green: 206 / 255, blue: 175 / 255)
+                                             : Color(red: 23 / 255, green: 19 / 255, blue: 14 / 255))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Fechar")
                 }
             }
         }
@@ -209,13 +233,23 @@ struct XauNewChat: View {
             inbound = nil
             candidate = checked(raw)
         }
+        .fullScreenCover(item: $destination, onDismiss: {
+            // With a real pending connection, the next entry point is its
+            // row in Chats. Do not prepare or reserve another contact slot.
+            if chat.snapshot != nil { dismiss() }
+        }) { destination in
+            XauNewChat(name: name, chat: chat, directory: directory,
+                       scan: destination == .qrCode, creating: destination == .privateLink,
+                       connecting: destination == .conversation, finishGroup: finishGroup)
+                .environmentObject(profile)
+        }
         .sheet(isPresented: $help) { XauInviteHelp() }
         .xauUnavailable($unavailable)
         .overlay { if scene != .active { palette.background.ignoresSafeArea() } }
         .onChange(of: chat.snapshot?.phase) { phase in
             if phase == nil || phase == .active { confirmation = nil }
             if phase != .inviting { creatingCode = nil }
-            if phase == .active { dismiss() }
+            if phase == .active && destination == nil { dismiss() }
             if phase != nil { candidate = nil; locked = nil; section = .menu }
         }
         .onChange(of: profile.slotID) { _ in
@@ -252,35 +286,80 @@ struct XauNewChat: View {
     }
 
     private var menu: some View {
-        ScrollView {
+        ViewThatFits(in: .vertical) {
+            menuContent
+            ScrollView { menuContent }
+        }
+    }
+
+    private var menuContent: some View {
+        VStack(spacing: 0) {
             XauXatSettingsCard(palette: palette) {
-                Button { section = .connect } label: {
-                    XauXatSettingsRow(palette: palette, symbol: "bubble.left", title: "Nova conversa",
-                                      value: "Conversa privada")
+                Button {
+                    destination = .conversation
+                } label: {
+                    XauXatSettingsRow(
+                        palette: palette,
+                        symbol: "bubble.left",
+                        title: "Nova conversa",
+                        value: String(localized: "Conversa privada")
+                    )
                 }
                 .accessibilityIdentifier("people.conversation")
+
                 NavigationLink {
                     XauCreateGroup(groups: directory.groups, directory: directory, profile: profile, finish: finishGroup)
+                        .navigationTitle("Criar grupo")
+                        .navigationBarTitleDisplayMode(.inline)
                 } label: {
-                    XauXatSettingsRow(palette: palette, symbol: "person.3", title: "Criar grupo",
-                                      value: "Convidar membros")
+                    XauXatSettingsRow(
+                        palette: palette,
+                        symbol: "person.3",
+                        title: "Criar grupo",
+                        value: String(localized: "Convidar membros")
+                    )
                 }
                 .accessibilityIdentifier("xauxat.newGroup")
-                Button { section = .create } label: {
-                    XauXatSettingsRow(palette: palette, symbol: "qrcode", title: "Criar código QR privado",
-                                      value: "Partilhar para estabelecer ligação")
+
+                Button {
+                    destination = .privateLink
+                } label: {
+                    XauXatSettingsRow(
+                        palette: palette,
+                        symbol: "qrcode",
+                        title: "Criar código QR privado",
+                        value: String(localized: "Partilhar para estabelecer ligação")
+                    )
                 }
                 .accessibilityIdentifier("people.privateQR")
-                Button { section = .scan } label: {
-                    XauXatSettingsRow(palette: palette, symbol: "qrcode.viewfinder", title: "Ler código QR",
-                                      value: "Ligar de imediato", showSeparator: false)
+
+                Button {
+                    destination = .qrCode
+                } label: {
+                    XauXatSettingsRow(
+                        palette: palette,
+                        symbol: "qrcode.viewfinder",
+                        title: "Ler código QR",
+                        value: String(localized: "Ligar de imediato"),
+                        showSeparator: false
+                    )
                 }
                 .accessibilityIdentifier("contact.scan")
             }
             .buttonStyle(.plain)
-            .padding(.top, 88)
-            .padding(.horizontal, 22)
+
+            Spacer()
         }
+        .padding(.top, 88)
+        .padding(.horizontal, 22)
+        .background(palette.background.ignoresSafeArea())
+    }
+
+    // NewChatView.swift · eXsoria/XauXat 8d263036, AGPL-3.0-only.
+    private var xauXatPageBackground: Color {
+        scheme == .dark
+            ? Color(red: 29 / 255, green: 29 / 255, blue: 30 / 255)
+            : Color(red: 244 / 255, green: 240 / 255, blue: 232 / 255)
     }
 
     private var invitation: some View {
@@ -295,42 +374,94 @@ struct XauNewChat: View {
             .pickerStyle(.segmented)
             .disabled(chat.busy)
             .padding()
-            if section != .create {
-                XauInviteReader(startsCamera: section == .scan, suspended: help) { raw in
-                    candidate = checked(raw)
-                }
-            } else {
-                ScrollView {
-                    contactPrivacy.padding(.horizontal, 22)
-                    XauInviteOptions(available: available) { expiresAt, draft, permissions in
-                        Task { @MainActor in
-                            guard scene == .active, section == .create, available, chat.snapshot == nil else { return }
-                            if let draft, draft.owner != profile.slotID { return }
-                            creatingCode = draft.map { (session: chat.bookmark, draft: $0) }
-                            await chat.invite(expiresAt: expiresAt, requiringCode: draft != nil, permissions: permissions)
-                            if chat.snapshot?.protectedLink == nil { creatingCode = nil }
+            VStack {
+                if section == .create {
+                    ScrollView {
+                        contactPrivacy.padding(.horizontal, 22)
+                        XauInviteOptions(available: available) { expiresAt, draft, permissions in
+                            Task { @MainActor in
+                                guard scene == .active, section == .create, available, chat.snapshot == nil else { return }
+                                if let draft, draft.owner != profile.slotID { return }
+                                creatingCode = draft.map { (session: chat.bookmark, draft: $0) }
+                                await chat.invite(expiresAt: expiresAt, requiringCode: draft != nil, permissions: permissions)
+                                if chat.snapshot?.protectedLink == nil { creatingCode = nil }
+                            }
                         }
+                        XauConnectionStatus(chat: chat).padding()
                     }
-                    XauConnectionStatus(chat: chat).padding()
+                    .transition(.move(edge: .leading))
+                }
+                if section != .create {
+                    XauInviteReader(startsCamera: section == .scan, suspended: help || section == .create) { raw in
+                        guard section != .create, scene == .active else { return }
+                        candidate = checked(raw)
+                    }
+                    .transition(.move(edge: .trailing))
                 }
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(xauXatPageBackground)
+            .animation(.easeInOut(duration: 0.3333), value: section)
+            .gesture(DragGesture(minimumDistance: 20.0, coordinateSpace: .local)
+                .onChanged { value in
+                    guard !help, !chat.busy, scene == .active else { return }
+                    switch(value.translation.width, value.translation.height) {
+                    case (...0, -30...30): // left swipe
+                        if section == .create {
+                            section = .scan
+                        }
+                    case (0..., -30...30): // right swipe
+                        if section != .create {
+                            section = .create
+                        }
+                    default: break
+                    }
+                },
+                including: .all
+            )
         }
-        .simultaneousGesture(
-            DragGesture(minimumDistance: 20).onEnded { value in
-                guard !help, !chat.busy, abs(value.translation.height) <= 30 else { return }
-                if value.translation.width < -20 && section == .create { section = .scan }
-                if value.translation.width > 20 && section != .create { section = .create }
-            }
-        )
-        .background((scheme == .dark ? Color(white: 29 / 255) : palette.background).ignoresSafeArea())
+        .background(xauXatPageBackground.ignoresSafeArea())
+        .tint(Color(red: 222 / 255, green: 206 / 255, blue: 175 / 255))
     }
 
     private var contactPrivacy: some View { XauContactPrivacy(chat: chat, palette: palette) }
 
+    // ContactConnectionInfo, eXsoria/XauXat 8d263036.
+    private func pendingHeading(_ thread: PairedSnapshot) -> some View {
+        VStack(alignment: .leading) {
+            Text(thread.phase == .inviting ? "Convidaste um contacto" :
+                    thread.contactRequest ? "Pediste uma ligação" : "Aceitaste uma ligação")
+                .font(.largeTitle)
+                .bold()
+                .padding(.bottom)
+            if thread.phase == .inviting {
+                Text(thread.inviteExpired ? "O convite expirou." : "A aguardar que o contacto aceite o teu convite.")
+            } else {
+                Text(verbatim: thread.joiningTitle)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
     @ViewBuilder private func pending(_ thread: PairedSnapshot) -> some View {
-        if let end = thread.inviteExpiresAt { expiryLabel(end) }
-        if thread.inviteAccess != .both && thread.phase != .invalidated {
-            Text(verbatim: thread.inviteAccess.label).font(.headline)
+        if thread.phase == .inviting {
+            XauXatSettingsCard(palette: palette) {
+                VStack(spacing: 12) {
+                    LabeledContent("Estado do convite", value: thread.inviteExpired ? "Expirado" : "Ativo")
+                    if let end = thread.inviteExpiresAt {
+                        LabeledContent("Expira", value: end.formatted(date: .abbreviated, time: .shortened))
+                            .accessibilityIdentifier("invite.deadline")
+                    }
+                    LabeledContent("Mensagens", value: thread.inviteAccess.canMessage ? "Sim" : "Não")
+                    LabeledContent("Chamadas de áudio", value: thread.inviteAccess.canCall ? "Sim" : "Não")
+                }
+                .padding(16)
+            }
+        } else {
+            if let end = thread.inviteExpiresAt { expiryLabel(end) }
+            if thread.inviteAccess != .both && thread.phase != .invalidated {
+                Text(verbatim: thread.inviteAccess.label).font(.headline)
+            }
         }
         switch thread.phase {
         case .inviting:
@@ -347,7 +478,7 @@ struct XauNewChat: View {
             }
             contactPrivacy
         case .joining:
-            Text(verbatim: thread.joiningTitle)
+            if !resumed { Text(verbatim: thread.joiningTitle) }
             if thread.contactRequest && thread.confirmationPending == false {
                 Text("Podes fechar este ecrã. Quando a pessoa aceitar, confirma a ligação na lista de conversas.")
                     .font(.footnote).foregroundStyle(palette.muted).multilineTextAlignment(.center)
@@ -408,9 +539,19 @@ struct XauNewChat: View {
             .accessibilityIdentifier("invite.reconnect")
             .accessibilityHint("Mantém o mesmo convite e volta a verificar se chegou uma resposta.")
         }
+        if resumed && (thread.phase == .inviting || thread.phase == .joining) {
+            Button { help = true } label: {
+                Label("Saber mais sobre os convites", systemImage: "info.circle")
+            }
+        }
         if let request = chat.cancellation(.cancel) {
-            Button(thread.contactRequest ? "Cancelar pedido" : "Cancelar convite", role: .destructive) { confirmation = request }
-                .accessibilityIdentifier("invite.cancel")
+            Button(role: .destructive) {
+                confirmation = request
+            } label: {
+                Label(thread.contactRequest ? "Cancelar pedido" : "Cancelar convite", systemImage: "trash")
+                    .foregroundColor(.red)
+            }
+            .accessibilityIdentifier("invite.cancel")
         }
     }
 
@@ -443,19 +584,8 @@ struct XauNewChat: View {
     }
 
     @ViewBuilder private func shareCode(_ link: String, until end: Date?) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("Partilha este código QR de utilização única")
-                .font(.footnote).foregroundStyle(palette.muted).textCase(.uppercase)
-            // The full Next link fits a single QR, while a v3 envelope
-            // repeats that link and exceeds the byte limit. The issuer
-            // always enforces the deadline, even when reading this QR.
-            XauInviteCode(link: link)
-                .padding()
-                .background(Color(uiColor: .secondarySystemGroupedBackground),
-                            in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-            Text("Toca no código QR para partilhar a imagem em privado. Também podes mostrá-lo pessoalmente ou numa videochamada.")
-                .font(.footnote).foregroundStyle(palette.muted)
-        }
+        // The issuer enforces the deadline even when reading this QR.
+        XauInvitationImage(link: link, palette: palette)
         Button("Copiar link") {
             guard scene == .active, chat.snapshot?.phase == .inviting,
                   chat.snapshot?.link == link, chat.snapshot?.inviteExpiresAt == end else { return }

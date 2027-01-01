@@ -1,3 +1,4 @@
+// UI from eXsoria/XauXat 8d263036, Chat/ChatItem/FramedItemView.swift and Chat/ChatView.swift (SimpleX Chat). AGPL-3.0, see ios/NOTICE.md.
 // Visual reference: XauXat 0.0.1 ChatView and FramedItemView. See ios/NOTICE.md.
 import SwiftUI
 import UIKit
@@ -24,7 +25,7 @@ struct XauQuotedText: View {
             if quote.target?.outgoing == true {
                 Text(verbatim: Self.own).font(.caption).foregroundColor(.secondary).lineLimit(1)
             }
-            Text(verbatim: MessageFormatting.preview(quote.displayText, truncated: true))
+            Text(XauMessageLinks.quotedText(quote.displayText))
                 .font(.subheadline)
                 .lineLimit(Self.lines(own: quote.target?.outgoing == true))
                 .fixedSize(horizontal: false, vertical: true)

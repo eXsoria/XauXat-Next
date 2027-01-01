@@ -1,3 +1,4 @@
+// eXsoria/XauXat 8d263036 · XauXatHomeView.swift · AGPL-3.0
 // Adaptado de XauXatNotesView, apps/ios/Shared/Views/XauXatHomeView.swift,
 // eXsoria/XauXat 141caa446 (build 368). Ver ios/NOTICE.md e LICENSE.reference.
 import SwiftUI
@@ -39,6 +40,8 @@ struct XauXatVaultView: View {
                             let checked = selected.contains(header.id)
                             HStack {
                                 Image(systemName: checked ? "checkmark.circle.fill" : "circle")
+                                    .font(.system(size: 22))
+                                    .foregroundStyle(checked ? palette.ink : palette.muted)
                                 row(header, primary: primary).allowsHitTesting(false)
                             }
                             .contentShape(Rectangle())
@@ -70,18 +73,20 @@ struct XauXatVaultView: View {
                         .padding(.vertical, 16)
                 }
                 .accessibilityIdentifier("xauxat.vault.add")
-                .disabled(headers == nil || selected != nil)
+                .disabled(headers == nil || selected != nil || phase != .active || owner != profile.slotID)
 
-                Divider().padding(.vertical, 10)
-                Text("Cofres partilhados")
-                    .font(.headline)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .accessibilityAddTraits(.isHeader)
-                if phase == .active, let account = profile.slotID {
-                    XauSharedVaultList(owner: account, profile: profile, directory: directory,
-                                       groups: directory.groups, vaults: directory.groups.vaults, palette: palette)
-                        .id(account)
-                        .disabled(selected != nil)
+                if selected == nil {
+                    Divider().padding(.vertical, 10)
+                    Text("Cofres partilhados")
+                        .font(.headline)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .accessibilityAddTraits(.isHeader)
+                    if phase == .active, let account = profile.slotID {
+                        XauSharedVaultList(owner: account, profile: profile, directory: directory,
+                                           groups: directory.groups, vaults: directory.groups.vaults, palette: palette)
+                            .id(account)
+                            .disabled(selected != nil)
+                    }
                 }
             }
             .buttonStyle(.plain)
@@ -192,6 +197,7 @@ struct XauXatVaultView: View {
                     VStack(alignment: .leading, spacing: 5) {
                         Text(verbatim: header?.title ?? "Cofre")
                             .font(.headline)
+                            .foregroundStyle(palette.ink)
                             .lineLimit(1)
                         if primary && (headers?.count ?? 0) > 1 {
                             Text("Cofre principal").font(.subheadline).foregroundStyle(palette.muted)
@@ -237,7 +243,7 @@ struct XauXatVaultView: View {
                 .accessibilityIdentifier("vault.clear")
             }
         } label: {
-            Image(systemName: "ellipsis").frame(width: 44, height: 44)
+            Image(systemName: "ellipsis").foregroundStyle(palette.ink).frame(width: 44, height: 44)
         }
         .accessibilityLabel("Opções do cofre")
         .accessibilityIdentifier(primary ? "xauxat.vault.options" : "xauxat.vault.additional.options")

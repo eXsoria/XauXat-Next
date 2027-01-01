@@ -52,88 +52,243 @@ struct XauInviteOptions: View {
     @State private var lifetime = XauInviteLifetime.never
     @State private var custom = Date().addingTimeInterval(86_400)
 
-    private var palette: XauXatPalette { XauXatPalette(scheme) }
-    private var surface: Color { scheme == .dark ? Color(white: 44 / 255) : .white }
-    private var primary: Color { scheme == .dark ? .white : palette.ink }
+    private var canCreate: Bool {
+        available && (!(requireCode || !messages || !calls) || plus.isAuthorized(for: .advancedContactInvites))
+    }
 
+    // inviteSetupView · NewChatView.swift, eXsoria/XauXat 8d263036, AGPL-3.0-only.
+    // The parent owns the scroll view and the Next contact privacy controls.
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            heading("VALIDADE DO CONVITE")
-            card {
+        let surface = scheme == .dark
+            ? Color(red: 44 / 255, green: 44 / 255, blue: 46 / 255)
+            : Color.white
+
+        let primary = scheme == .dark
+            ? Color.white
+            : Color(red: 23 / 255, green: 19 / 255, blue: 14 / 255)
+
+        let secondary = scheme == .dark
+            ? Color(red: 139 / 255, green: 135 / 255, blue: 127 / 255)
+            : Color(red: 105 / 255, green: 97 / 255, blue: 88 / 255)
+
+        let line = scheme == .dark
+            ? Color.white.opacity(0.09)
+            : Color.black.opacity(0.10)
+
+        let champagne = Color(
+            red: 222 / 255,
+            green: 206 / 255,
+            blue: 175 / 255
+        )
+
+        let ctaBackground = scheme == .dark
+            ? champagne
+            : Color(red: 23 / 255, green: 19 / 255, blue: 14 / 255)
+
+        let ctaForeground = scheme == .dark
+            ? Color(red: 23 / 255, green: 19 / 255, blue: 14 / 255)
+            : Color.white
+
+        return VStack(alignment: .leading, spacing: 0) {
+            // MARK: Invite lifetime
+
+            Text("VALIDADE DO CONVITE")
+                .font(.system(size: 13, weight: .regular))
+                .foregroundStyle(secondary)
+                .padding(.horizontal, 40)
+
+            VStack(spacing: 0) {
+                // Outside a Form, a menu picker hides its label and shrinks to its value.
                 HStack {
                     Text("Expira")
+                        .foregroundStyle(primary)
+                        .accessibilityHidden(true)
                     Spacer()
                     Picker("Expira", selection: $lifetime) {
-                        ForEach(XauInviteLifetime.allCases, id: \.self) { choice in
-                            Text(verbatim: choice.title).tag(choice)
+                        ForEach(XauInviteLifetime.allCases, id: \.self) { lifetime in
+                            Text(verbatim: lifetime.title).tag(lifetime)
                         }
                     }
                     .labelsHidden()
-                    .pickerStyle(.menu)
-                    .tint(primary)
                     .accessibilityIdentifier("invite.expiry")
+                    .tint(scheme == .dark ? champagne : primary)
                 }
+                .padding(.leading, 20)
+                .padding(.trailing, 8)
                 .frame(minHeight: 50)
+
                 if lifetime == .custom {
-                    Divider()
-                    DatePicker("Data de validade", selection: $custom, in: Date()...,
-                               displayedComponents: [.date, .hourAndMinute])
-                        .tint(primary)
-                        .frame(minHeight: 50)
-                        .accessibilityIdentifier("invite.customExpiry")
+                    Rectangle()
+                        .fill(line)
+                        .frame(height: 0.5)
+                        .padding(.leading, 20)
+
+                    DatePicker(
+                        "Data de validade",
+                        selection: $custom,
+                        in: Date.now...,
+                        displayedComponents: [.date, .hourAndMinute]
+                    )
+                    .accessibilityIdentifier("invite.customExpiry")
+                    .foregroundStyle(primary)
+                    .tint(scheme == .dark ? champagne : primary)
+                    .padding(.horizontal, 20)
+                    .frame(minHeight: 50)
                 }
             }
-            if lifetime == .never {
-                note("O convite permanece válido até ser usado ou revogado.")
-            } else {
-                note("O convite expira no fim do prazo. Aceita o pedido antes dessa hora.")
+            .background(
+                surface,
+                in: RoundedRectangle(
+                    cornerRadius: 12,
+                    style: .continuous
+                )
+            )
+            .padding(.horizontal, 20)
+            .padding(.top, 7)
+
+            Group {
+                if lifetime == .never {
+                    Text("O convite permanece válido até ser usado ou revogado.")
+                } else if lifetime == .custom {
+                    Text("O convite expira na data escolhida. Aceita o pedido antes dessa hora.")
+                } else {
+                    Text("O convite expira no fim deste prazo. Aceita o pedido antes dessa hora.")
+                }
             }
-            heading("PERMISSÕES DE CONTACTO")
-            card {
-                option("Mensagens", value: $messages, other: calls)
-                Divider()
-                option("Chamadas de áudio", value: $calls, other: messages)
-            }
-            if !messages || !calls {
-                note("A escolha fica associada a este contacto. Outros clientes podem ignorar as permissões do convite.")
-            }
-            if calls {
-                note("As chamadas dependem da compatibilidade do contacto e da configuração do servidor de chamadas.")
-            }
-            card {
-                Toggle("Exigir código de convite", isOn: $requireCode)
-                    .tint(Color(red: 222 / 255, green: 206 / 255, blue: 175 / 255))
+            .font(.system(size: 13))
+            .foregroundStyle(secondary)
+            .padding(.horizontal, 40)
+            .padding(.top, 7)
+
+            // MARK: Contact permissions
+
+            Text("PERMISSÕES DE CONTACTO")
+                .font(.system(size: 13, weight: .regular))
+                .foregroundStyle(secondary)
+                .padding(.horizontal, 40)
+                .padding(.top, 30)
+
+            VStack(spacing: 0) {
+                Toggle("Mensagens", isOn: $messages)
+                    .disabled(!calls || (messages && !plus.isAuthorized(for: .advancedContactInvites)))
+                    .foregroundStyle(primary)
+                    .tint(champagne)
+                    .padding(.horizontal, 20)
                     .frame(minHeight: 50)
-                    .disabled(!requireCode && !plus.isAuthorized(for: .advancedContactInvites))
-                    .accessibilityIdentifier("invite.code.require")
+
+                Rectangle()
+                    .fill(line)
+                    .frame(height: 0.5)
+                    .padding(.leading, 20)
+
+                Toggle("Chamadas de áudio", isOn: $calls)
+                    .disabled(!messages || (calls && !plus.isAuthorized(for: .advancedContactInvites)))
+                    .foregroundStyle(primary)
+                    .tint(champagne)
+                    .padding(.horizontal, 20)
+                    .frame(minHeight: 50)
             }
-            .padding(.top, 17)
+            .background(
+                surface,
+                in: RoundedRectangle(
+                    cornerRadius: 12,
+                    style: .continuous
+                )
+            )
+            .padding(.horizontal, 20)
+            .padding(.top, 7)
+
+            Text("A escolha fica associada a este contacto. Outros clientes podem ignorar as permissões do convite.")
+                .font(.system(size: 13))
+                .foregroundStyle(secondary)
+                .padding(.horizontal, 40)
+                .padding(.top, 7)
+
+            Toggle("Exigir código de convite", isOn: $requireCode)
+                .foregroundStyle(primary)
+                .tint(champagne)
+                .padding(.horizontal, 20)
+                .frame(minHeight: 50)
+                .background(surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .padding(.horizontal, 20)
+                .padding(.top, 24)
+                .disabled(!requireCode && !plus.isAuthorized(for: .advancedContactInvites))
+                .accessibilityIdentifier("invite.code.require")
             if !plus.isAuthorized(for: .advancedContactInvites) {
-                note("O código e as permissões do convite requerem XauXat Plus.")
+                Text("O código e as permissões do convite requerem XauXat Plus.")
+                    .font(.system(size: 13))
+                    .foregroundStyle(secondary)
+                    .padding(.horizontal, 40)
+                    .padding(.top, 7)
             } else if requireCode {
-                note("Vais receber um código de 12 caracteres. Partilha-o por outro canal.")
+                Text("Uma única utilização. Envia o código de 12 caracteres em separado da imagem QR. Quem tiver ambos pode aceitar o convite, mesmo sem Plus.")
+                    .font(.system(size: 13))
+                    .foregroundStyle(secondary)
+                    .padding(.horizontal, 40)
+                    .padding(.top, 7)
             }
-            heading("LIMITE DE USO")
-            card {
-                Stepper("Máximo de utilizações: 1", onIncrement: { unavailable = true },
-                        onDecrement: { unavailable = true })
-            }
-            Button(action: prepare) {
-                Text("Criar convite")
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(scheme == .dark ? palette.ivoryInk : Color.white)
-                    .frame(maxWidth: .infinity, minHeight: 54)
-                    .background(scheme == .dark ? palette.ivory : primary,
-                                in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+
+            // MARK: Usage limit
+
+            Text("LIMITE DE UTILIZAÇÕES")
+                .font(.system(size: 13, weight: .regular))
+                .foregroundStyle(secondary)
+                .padding(.horizontal, 40)
+                .padding(.top, 30)
+
+            Stepper("Máximo de utilizações: 1", onIncrement: { unavailable = true },
+                    onDecrement: { unavailable = true })
+            .disabled(requireCode)
+            .foregroundStyle(primary)
+            .tint(scheme == .dark ? champagne : primary)
+            .padding(.horizontal, 20)
+            .frame(minHeight: 50)
+            .background(
+                surface,
+                in: RoundedRectangle(
+                    cornerRadius: 12,
+                    style: .continuous
+                )
+            )
+            .padding(.horizontal, 20)
+            .padding(.top, 7)
+
+            Text("O convite permite criar um contacto.")
+            .font(.system(size: 13))
+            .foregroundStyle(secondary)
+            .padding(.horizontal, 40)
+            .padding(.top, 7)
+
+            // MARK: CTA
+
+            Button {
+                prepare()
+            } label: {
+                Text(
+                    lifetime == .never
+                        ? "Criar convite"
+                        : "Criar convite com validade"
+                )
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundStyle(ctaForeground)
+                .frame(maxWidth: .infinity)
+                .frame(height: 54)
+                .background(
+                    ctaBackground,
+                    in: RoundedRectangle(
+                        cornerRadius: 18,
+                        style: .continuous
+                    )
+                )
             }
             .buttonStyle(.plain)
-            .disabled(!available || ((requireCode || !messages || !calls) && !plus.isAuthorized(for: .advancedContactInvites)))
-            .opacity(available ? 1 : 0.5)
-            .padding(.top, 24)
+            .padding(.horizontal, 20)
+            .padding(.top, 34)
+            .disabled(!canCreate)
+            .opacity(canCreate ? 1 : 0.5)
             .accessibilityIdentifier("invite.create")
         }
-        .padding(.horizontal, 20)
-        .foregroundStyle(primary)
+        .padding(.top, 25)
         .xauUnavailable($unavailable)
         .alert(item: $draft) { value in
             Alert(title: Text("Código de convite"),
@@ -166,42 +321,18 @@ struct XauInviteOptions: View {
         }
     }
 
-    private func option(_ title: LocalizedStringKey, value: Binding<Bool>, other: Bool) -> some View {
-        Toggle(title, isOn: value)
-            .disabled(!other || (value.wrappedValue && !plus.isAuthorized(for: .advancedContactInvites)))
-            .tint(Color(red: 222 / 255, green: 206 / 255, blue: 175 / 255))
-            .frame(minHeight: 50)
-    }
-
-    private func heading(_ title: LocalizedStringKey) -> some View {
-        note(title).padding(.top, 23)
-    }
-
-    private func note(_ text: LocalizedStringKey) -> some View {
-        Text(text)
-            .font(.system(size: 13))
-            .foregroundStyle(palette.muted)
-            .padding(.horizontal, 20)
-            .padding(.top, 7)
-    }
-
-    private func card<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
-        VStack(spacing: 0, content: content)
-            .frame(minHeight: 50)
-            .padding(.horizontal, 20)
-            .background(surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-            .padding(.top, 7)
-    }
 }
 
 // Adaptado de AddContactLearnMore.swift, © 2023 SimpleX Chat.
+// AddContactLearnMore.swift, eXsoria/XauXat 8d263036, AGPL-3.0-only.
 struct XauInviteHelp: View {
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         XauXatSettingsList {
             Text("Código QR de convite")
-                .font(.largeTitle.bold())
+                .font(.largeTitle)
+                .bold()
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.vertical)
                 .padding(.trailing, 44)
@@ -219,9 +350,18 @@ struct XauInviteHelp: View {
             .listRowInsets(EdgeInsets())
         }
         .overlay(alignment: .topTrailing) {
-            Button { dismiss() } label: {
+            Button {
+                dismiss()
+            } label: {
                 Image(systemName: "xmark")
                     .font(.system(size: 15, weight: .semibold))
+                    .foregroundColor(
+                        Color(
+                            red: 222 / 255,
+                            green: 206 / 255,
+                            blue: 175 / 255
+                        )
+                    )
                     .frame(width: 44, height: 44)
                     .contentShape(Rectangle())
             }
@@ -230,6 +370,7 @@ struct XauInviteHelp: View {
             .padding(.trailing, 16)
             .accessibilityLabel("Fechar")
             .accessibilityIdentifier("invite.info.close")
+            .zIndex(100)
         }
     }
 }

@@ -1,3 +1,4 @@
+// UI from eXsoria/XauXat 8d263036, Helpers/CustomTimePicker.swift (spaced4ndy, SimpleX Chat 2023) and Chat/ComposeMessage/SendMessageView.swift. AGPL-3.0, see ios/NOTICE.md.
 // XauXat 0.0.1 (370) SendMessageView and CustomTimePicker.
 // See ios/NOTICE.md for provenance. Only a duration is persisted here.
 import SwiftUI
@@ -31,7 +32,7 @@ struct XauTimedOptions: ViewModifier {
                 Button("30 segundos") { send(selection, 30) }.disabled(!enabled)
                 Button("1 minuto") { send(selection, 60) }.disabled(!enabled)
                 Button("5 minutos") { send(selection, 300) }.disabled(!enabled)
-                Button("Horário personalizado") { custom = selection }.disabled(!enabled)
+                Button("Tempo personalizado") { custom = selection }.disabled(!enabled)
                 Button("Cancelar", role: .cancel) {}
             }
             .sheet(item: $custom) { selection in
@@ -41,7 +42,7 @@ struct XauTimedOptions: ViewModifier {
                     send(selection, seconds)
                 }
                 if #available(iOS 16, *) {
-                    picker.presentationDetents([.medium, .large])
+                    picker.presentationDetents([.medium])
                 } else {
                     picker
                 }
@@ -76,14 +77,14 @@ struct XauTimedPicker: View {
     var body: some View {
         NavigationView {
             List {
-                Section("Eliminar após") {
+                Section("Apagar após") {
                     HStack(spacing: 0) {
-                        Picker("Quantidade", selection: $count) {
+                        Picker("Duração", selection: $count) {
                             ForEach(unit.choices(suggestion: suggestion), id: \.self) { value in
                                 Text(verbatim: String(value)).tag(value)
                             }
                         }
-                        .accessibilityLabel("Quantidade")
+                        .accessibilityLabel("Duração")
                         .accessibilityIdentifier("composer.timed.count")
                         .id(unit)
                         .frame(minWidth: 0, maxWidth: .infinity)
@@ -102,21 +103,23 @@ struct XauTimedPicker: View {
                     }
                     .pickerStyle(.wheel)
                     .labelsHidden()
-                    .listRowInsets(EdgeInsets(top: 0, leading: 8, bottom: 0, trailing: 8))
+                    .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16))
                 }
             }
             .listStyle(.insetGrouped)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
+                ToolbarItem(placement: .navigationBarLeading) {
                     Button("Cancelar") { dismiss() }
                 }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Enviar") {
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    Button {
                         guard enabled, unit.choices(suggestion: suggestion).contains(count) else { return }
                         let seconds = count * unit.rawValue
                         send(seconds)
                         dismiss()
+                    } label: {
+                        Text("Enviar").fontWeight(.medium)
                     }
                     .disabled(!enabled || !unit.choices(suggestion: suggestion).contains(count))
                     .accessibilityIdentifier("composer.timed.send")

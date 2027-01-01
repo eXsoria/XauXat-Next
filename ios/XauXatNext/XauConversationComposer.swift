@@ -19,6 +19,7 @@ struct XauConversationComposer: View {
     var startLive: (() -> Void)?
     var protectText: (() -> Void)?
     var writingLive = false
+    var pulseLiveButton = false
     var expressions: XauExpressionScope?
     var transfers: XauFileTransfers?
     var sendExpression: ((XauPickedAttachment) async throws -> Void)? = nil
@@ -40,6 +41,8 @@ struct XauConversationComposer: View {
     @State private var selection: XauAttachmentPicker.Request?
     @State private var pickerReply: UUID?
     @State private var voiceReply: UUID?
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var collection: XauXatExpressionLibrary?
     @State private var expressionKind = XauXatExpressionKind.sticker
     @State private var expressionProblem = false
@@ -57,12 +60,11 @@ struct XauConversationComposer: View {
         guard scene == .active, !voice.visible, !voiceSettings, selection == nil, chosenSound == nil else { return }
         focus.wrappedValue = false
         expressionKind = kind
-        do { collection = try expressions.open() }
+        do {
+            let library = try expressions.open()
+            withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) { collection = library }
+        }
         catch { expressionProblem = true }
-    }
-
-    private var showingCollection: Binding<Bool> {
-        Binding(get: { collection != nil }, set: { if !$0 { collection = nil } })
     }
 
     @ViewBuilder private var expressionTray: some View {
@@ -85,6 +87,7 @@ struct XauConversationComposer: View {
         guard canPick else { unavailable(); return }
         guard selection == nil else { return }
         focus.wrappedValue = false
+        collection = nil
         pickerReply = replySession
         selection = .init(source: source)
     }
@@ -145,6 +148,12 @@ struct XauConversationComposer: View {
                     ).padding(.trailing, 12)
                 }
             }
+            if collection != nil {
+                Divider()
+                expressionTray
+                    .frame(height: verticalSizeClass == .compact ? 230 : 320)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
         }
         .background(.regularMaterial)
         .disabled(selection != nil)
@@ -169,7 +178,7 @@ struct XauConversationComposer: View {
             Text("Em mãos livres, toca em pausa para ouvir antes de enviar. Também podes manter o microfone premido e soltar para enviar.")
         }
         .sheet(isPresented: $voiceSettings, onDismiss: voice.updateEffect) { XauVoiceSettings() }
-        .sheet(isPresented: showingCollection) { expressionTray }
+        .onChange(of: focus.wrappedValue) { if $0 { collection = nil } }
         .alert("Não foi possível abrir a coleção neste dispositivo.", isPresented: $expressionProblem) {
             Button("OK") {}
         }
@@ -327,6 +336,10 @@ struct XauConversationComposer: View {
                 .accessibilityLabel("Adicionar anexo")
                 .accessibilityIdentifier("composer.attach")
                 .confirmationDialog("Anexar", isPresented: $attaching, titleVisibility: .visible) {
+                    if let startLive, reply == nil, draft.isEmpty {
+                        Button("Enviar mensagem em direto", action: startLive)
+                            .accessibilityIdentifier("composer.live")
+                    }
                     Button("Autocolantes") { showExpressions(.sticker) }
                     if allowSounds {
                         Button("Sons") { showExpressions(.sound) }
@@ -364,17 +377,41 @@ struct XauConversationComposer: View {
         .padding(.horizontal, 12)
     }
 
+    // ComposeView.swift · eXsoria/XauXat 8d263036
+    @ViewBuilder private var expressionButtons: some View {
+        HStack(spacing: 0) {
+            if allowSounds {
+                expressionButton(.sound, icon: "waveform", label: "Sons")
+            }
+            if expressions != nil {
+                expressionButton(.sticker, icon: "face.smiling", label: "Autocolantes")
+            }
+        }
+        .disabled(!canPick || expressions == nil)
+    }
+
+    private func expressionButton(_ kind: XauXatExpressionKind, icon: String, label: LocalizedStringKey) -> some View {
+        Button {
+            if collection != nil && expressionKind == kind {
+                collection = nil
+            } else {
+                showExpressions(kind)
+            }
+        } label: {
+            Image(systemName: icon).font(.body).frame(width: 36, height: 44)
+        }
+        .accessibilityLabel(Text(label))
+        .accessibilityIdentifier(kind == .sound ? "composer.sounds" : "composer.stickers")
+        .accessibilityAddTraits(collection != nil && expressionKind == kind ? .isSelected : [])
+        .foregroundColor(champagne)
+    }
+
     private var editor: some View {
         let outline = RoundedRectangle(cornerRadius: 21)
         return HStack(alignment: .bottom, spacing: 0) {
             messageInput
             if !textOnly && original == nil && !writingLive {
-                Button { showExpressions(.sticker) } label: {
-                    Image(systemName: "face.smiling").font(.title3).frame(width: 44, height: 44)
-                        .contentShape(Rectangle())
-                }
-                .accessibilityLabel("Autocolantes")
-                .accessibilityIdentifier("composer.stickers")
+                expressionButtons
             }
         }
         .frame(maxWidth: .infinity, minHeight: 44)
@@ -399,67 +436,27 @@ struct XauConversationComposer: View {
         .layoutPriority(1)
     }
 
-    // TextEditor scrolls internally. Only its sizing label is line-limited.
-    // The invisible character gives a final empty paragraph its own line.
+    // SendMessageView and NativeTextEditor · eXsoria/XauXat 8d263036.
     private var messageInput: some View {
-        Text(verbatim: draft + "\u{200B}")
-            .font(.body)
-            .lineLimit(12)
-            .padding(.horizontal, 10)
-            .padding(.vertical, 8)
-            .frame(maxWidth: .infinity, minHeight: 44, maxHeight: 360)
+        NativeTextEditor(text: $draft, blocksInput: voice.visible)
             .fixedSize(horizontal: false, vertical: true)
-            .hidden()
-            .accessibilityHidden(true)
-            // Only the hidden label requests its ideal height. This outer
-            // frame accepts smaller keyboard/layout proposals before the
-            // editor is overlaid, so scrolling stays inside the visible area.
-            .frame(minHeight: 44)
-            .overlay(alignment: .topLeading) {
-                textEditor
-                    .font(.body)
-                    .focused(focus)
-                    .accessibilityLabel("Mensagem")
-                    .accessibilityIdentifier("composer")
-                    .foregroundColor(.primary)
-                    .tint(champagne)
-                    .padding(.horizontal, 5)
-                if draft.isEmpty {
-                    Text("Mensagem")
-                        .font(.body)
-                        .foregroundColor(Color(uiColor: .placeholderText))
-                        .lineLimit(1)
-                        .padding(.leading, 10)
-                        .padding(.top, 8)
-                        .allowsHitTesting(false)
-                        .accessibilityHidden(true)
-                }
-            }
-    }
-
-    @ViewBuilder private var textEditor: some View {
-        if #available(iOS 16, *) {
-            TextEditor(text: $draft).scrollContentBackground(.hidden)
-        } else {
-            TextEditor(text: $draft)
-        }
+            .layoutPriority(1)
+            .focused(focus)
+            .tint(champagne)
+            .accessibilityLabel("Mensagem")
+            .accessibilityIdentifier("composer")
     }
 
     @ViewBuilder private var idleControls: some View {
-        if let startLive, reply == nil {
-            Button(action: startLive) {
-                Image(systemName: "bolt.fill").font(.body).frame(width: 32, height: 44)
+        if sendVoice != nil && replySession == nil { effectsButton }
+        if UIImagePickerController.isSourceTypeAvailable(.camera), canPick {
+            Button { choose(.camera) } label: {
+                Image(systemName: "camera").font(.title3).frame(width: 40, height: 44)
                     .contentShape(Rectangle())
             }
-            .accessibilityLabel("Enviar mensagem em direto")
-            .accessibilityIdentifier("composer.live")
+            .accessibilityLabel("Câmara")
+            .accessibilityIdentifier("composer.camera")
         }
-        Button { choose(.camera) } label: {
-            Image(systemName: "camera").font(.title3).frame(width: 40, height: 44)
-                .contentShape(Rectangle())
-        }
-        .accessibilityLabel("Câmara")
-        .accessibilityIdentifier("composer.camera")
         if canRecord || voice.visible {
             Color.clear.frame(width: 44, height: 44).allowsHitTesting(false).accessibilityHidden(true)
         } else {
@@ -494,8 +491,10 @@ struct XauConversationComposer: View {
     private var sendControl: some View {
         Button(action: submit) {
             Image(systemName: original == nil && !writingLive ? "arrow.up.circle.fill" : "checkmark.circle.fill")
-                .resizable().frame(width: 29, height: 29)
-                .frame(width: 44, height: 44)
+                .resizable().modifier(XauLiveSendPulse(enabled: writingLive && pulseLiveButton))
+                .frame(width: 31, height: 31)
+                .padding([.bottom, .trailing], 4)
+                .frame(minWidth: 44, minHeight: 44, alignment: .bottomTrailing)
                 .contentShape(Rectangle())
         }
         .disabled(!canSend)

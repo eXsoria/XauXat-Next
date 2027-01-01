@@ -1,5 +1,6 @@
 // Direct chats follow ConversationAccess and XauXatHiddenChatsView in the
 // 0.0.1 reference (b69f3e3b). No dependency on the old model or engine.
+// Interface de eXsoria/XauXat 8d263036, XauXatHomeView.swift (AGPL-3.0-only).
 import SwiftUI
 
 extension View {
@@ -25,7 +26,8 @@ struct XauArchivePage: View {
     @State private var warning: String?
     @State private var grant: UUID?
     @State private var work: Task<Void, Never>?
-    @FocusState private var focused: Bool
+    @AppStorage(XauXatPINKeypadSession.shufflePreferenceKey) private var shufflePIN = false
+    @State private var keypadSession = XauXatPINKeypadSession()
 
     private var palette: XauXatPalette { XauXatPalette(scheme) }
     private var active: Bool {
@@ -57,72 +59,140 @@ struct XauArchivePage: View {
         .onDisappear(perform: clear)
     }
 
+    // ConversationAccessView + PasscodeView, eXsoria/XauXat 8d263036.
+    // The existing Next account challenge still authorizes each operation.
+    private var buttonsEnabled: Bool {
+        active && work == nil && !profile.busy && !profile.pinStatus.blocked
+    }
+
+    private func cancel() {
+        guard work == nil else { return }
+        clear()
+        dismiss()
+    }
+
+    private var cancelButton: some View {
+        Button("Cancelar", action: cancel)
+            .frame(minHeight: 44)
+            .disabled(work != nil)
+    }
+
     private var challenge: some View {
-        ScrollView {
-            VStack(spacing: 20) {
-                if hiding != nil {
-                    HStack {
-                        Spacer()
-                        Button { dismiss() } label: {
-                            Image(systemName: "xmark").font(.title2).frame(width: 44, height: 44)
-                        }
-                        .disabled(work != nil)
-                        .accessibilityLabel("Cancelar")
-                    }
+        GeometryReader { geometry in
+            if geometry.size.width < geometry.size.height * 2 / 3 {
+                ScrollView {
+                    portraitLayout(geometry)
+                        .frame(minHeight: geometry.size.height)
                 }
-                Image(systemName: "archivebox").font(.largeTitle).padding(.top, 30)
-                Text("Introduz o PIN da aplicação")
-                    .font(.title2.bold())
-                Text(hiding == nil ? "Autentica-te para gerir as conversas arquivadas."
-                     : "Autentica-te para arquivar esta conversa.")
-                    .foregroundStyle(palette.muted)
-                ZStack {
-                    HStack(spacing: 16) {
-                        ForEach(0..<6, id: \.self) { i in
-                            Circle()
-                                .fill(i < pin.count ? palette.ivory : Color.clear)
-                                .overlay(Circle().stroke(palette.ivory, lineWidth: 1))
-                                .frame(width: 21, height: 21)
-                        }
-                    }
-                    .accessibilityHidden(true)
-                    SecureField("", text: Binding(get: { pin }, set: { value in
-                        pin = String(value.filter { $0.isASCII && $0.isNumber }.prefix(6))
-                        warning = nil
-                    }))
-                    .keyboardType(.numberPad)
-                    .focused($focused)
-                    .foregroundColor(.clear).tint(.clear)
-                    .frame(height: 44)
-                    .disabled(work != nil || profile.pinStatus.blocked)
-                    .accessibilityLabel("PIN de seis dígitos")
-                    .accessibilityIdentifier("archive.pin")
-                }
-                .contentShape(Rectangle())
-                .onTapGesture { if !profile.pinStatus.blocked { focused = true } }
-                if let message = warning ?? profile.pinStatus.message {
-                    Text(verbatim: message)
-                        .monospacedDigit()
-                        .foregroundStyle(palette.danger)
-                        .accessibilityIdentifier("archive.pinStatus")
-                }
-                XauXatPrimaryButton(label: hiding == nil ? "Continuar" : "Arquivar",
-                                    enabled: canSubmit, action: submit)
-                    .accessibilityIdentifier("archive.submit")
+            } else {
+                landscapeLayout(geometry)
             }
-            .padding(.horizontal, 22)
-            .padding(.top, 16)
-            .multilineTextAlignment(.center)
-            .foregroundStyle(palette.ink)
         }
-        .onAppear { focused = !profile.pinStatus.blocked }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(palette.background.ignoresSafeArea())
+        .tint(palette.ivory)
+        .onChange(of: pin) { value in
+            if value.count == 6 { submit() }
+        }
         .onChange(of: profile.pinStatus.blocked) { blocked in
             if blocked { pin = "" }
-            focused = !blocked && active
+        }
+        .task {
+            guard shufflePIN, pin.isEmpty, XauXatPlusEntitlements.shared.hasAccess else { return }
+            keypadSession.prepareShuffle()
         }
         .task(id: profile.busy ? nil : profile.pinStatus.blocked) {
             if !profile.busy { await profile.watchPIN() }
         }
+    }
+
+    private var keypadPasscode: Binding<String> {
+        Binding(get: { pin }, set: { next in
+            keypadSession.beginTyping()
+            pin = String(next.prefix(6))
+            warning = nil
+        })
+    }
+
+    private func portraitLayout(_ geometry: GeometryProxy) -> some View {
+        VStack(spacing: 0) {
+            heading
+                .padding(.top, 32)
+
+            passcodeIndicators
+                .padding(.top, 30)
+
+            Spacer(minLength: 28)
+
+            PasscodeEntry(
+                width: min(geometry.size.width - 40, 390),
+                height: min(geometry.size.height * 0.52, 375),
+                password: keypadPasscode,
+                layout: .portrait,
+                showsIndicators: false,
+                buttonsEnabled: buttonsEnabled,
+                cancel: cancel,
+                digitOrder: keypadSession.digits
+            )
+
+            Spacer(minLength: 16)
+
+            if !buttonsEnabled {
+                cancelButton
+            }
+        }
+        .padding(.horizontal, 20)
+    }
+
+    private func landscapeLayout(_ geometry: GeometryProxy) -> some View {
+        HStack(spacing: 28) {
+            VStack(spacing: 24) {
+                heading
+                passcodeIndicators
+                cancelButton
+            }
+            .frame(maxWidth: geometry.size.width * 0.34)
+
+            PasscodeEntry(
+                width: geometry.size.width * 0.58,
+                height: geometry.size.height - 28,
+                password: keypadPasscode,
+                layout: .landscape,
+                expectedPasscodeLength: nil,
+                showsIndicators: false,
+                buttonsEnabled: buttonsEnabled,
+                digitOrder: keypadSession.digits
+            )
+        }
+        .padding(.horizontal, 28)
+        .padding(.vertical, 14)
+    }
+
+    private var heading: some View {
+        VStack(spacing: 8) {
+            Text("Introduz o PIN da aplicação")
+                .foregroundStyle(palette.ink)
+                .font(.system(.title2, design: .rounded).weight(.semibold))
+                .multilineTextAlignment(.center)
+            if let message = warning ?? profile.pinStatus.message {
+                Text(verbatim: message)
+                    .accessibilityIdentifier("archive.pinStatus")
+                    .font(.subheadline)
+                    .foregroundStyle(palette.danger)
+                    .multilineTextAlignment(.center)
+            } else {
+                let reason = hiding == nil ? "Autentica-te para gerir as conversas arquivadas." : "Autentica-te para arquivar esta conversa."
+                Text(reason)
+                    .font(.subheadline)
+                    .foregroundColor(palette.muted)
+                    .multilineTextAlignment(.center)
+            }
+        }
+
+    }
+
+    private var passcodeIndicators: some View {
+        PasscodeIndicators(passwordLength: pin.count, expectedLength: 6)
     }
 
     private func submit() {
@@ -144,11 +214,9 @@ struct XauArchivePage: View {
             switch result {
             case .archived: dismiss()
             case let .management(token):
-                focused = false
                 grant = token
             case let .failure(message):
                 warning = message == profile.pinStatus.message ? nil : message
-                focused = !profile.pinStatus.blocked
             }
         }
     }
@@ -176,6 +244,8 @@ struct XauArchivePage: View {
                         Button { show(entry, token) } label: {
                             HStack(spacing: 13) {
                                 XauXatAvatar(placement: .more, image: contact?.photo?.thumbnail)
+                                    .scaleEffect(42.0 / 48.0)
+                                    .frame(width: 42, height: 42)
                                 if let contact {
                                     Text(verbatim: contact.contactName)
                                         .font(.system(size: 14, weight: .bold)).lineLimit(1)
@@ -196,9 +266,12 @@ struct XauArchivePage: View {
                         .accessibilityIdentifier("archive.show")
                     }
                 }
-                XauXatSettingsFooter {
-                    Text("Mostrar uma conversa devolve-a à lista sem apagar mensagens nem alterar o contacto.")
-                }
+                Text("Mostrar uma conversa devolve-a à lista sem apagar mensagens nem alterar o contacto.")
+                    .font(.system(size: 11, weight: .regular, design: .default))
+                    .foregroundStyle(palette.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 5)
+                    .padding(.top, 18)
             }
             if let warning { Text(verbatim: warning).foregroundStyle(palette.danger).padding() }
         }

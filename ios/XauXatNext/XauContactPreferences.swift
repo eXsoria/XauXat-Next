@@ -1,3 +1,4 @@
+// UI from eXsoria/XauXat 8d263036, Chat/ContactPreferencesView.swift. AGPL-3.0, see ios/NOTICE.md.
 // ContactPreferencesView, XauXat 370. See ios/NOTICE.md.
 import SwiftUI
 
@@ -43,7 +44,7 @@ struct XauContactPreferences: View {
             }
             .confirmationDialog("Guardar preferências?", isPresented: $discard, titleVisibility: .visible) {
                 if let approved = chat.preferenceProfile(in: bookmark), view?.preferences == draft.original {
-                    Button("Guardar e avisar o contacto") { save(approved) }
+                    Button("Guardar e notificar contacto") { save(approved) }
                 }
                 Button("Sair sem guardar", role: .destructive) { dismiss() }
                 Button("Cancelar", role: .cancel) {}
@@ -61,9 +62,8 @@ struct XauContactPreferences: View {
         let approval = chat.preferenceProfile(in: bookmark)
         let stale = draft.original != saved
         let enabled = approval != nil && !stale && task == nil
-        return List {
-            Section {
-                Text(verbatim: view.contactName).font(.headline)
+        return XauXatSettingsList {
+            if stale || view.profilePrivate || approval == nil {
                 if stale {
                     Text("As preferências mudaram. Repõe as opções antes de editar.")
                 } else if view.profilePrivate {
@@ -73,21 +73,21 @@ struct XauContactPreferences: View {
                 }
             }
             feature("Mensagens temporárias", icon: "timer", saved: saved.timedMessages,
-                    choices: Edit.toggles, selected: $draft.timedMessages, enabled: enabled)
+                    choices: Edit.toggles, selected: $draft.timedMessages, enabled: enabled, timed: true)
             if let value = saved.fullDelete {
-                feature("Eliminação completa", icon: "trash", saved: value, choices: Edit.asymmetric,
+                feature("Eliminação completa", icon: "trash.fill", saved: value, choices: Edit.asymmetric,
                         selected: $draft.fullDelete, enabled: enabled, defaultOff: true)
-            } else { pending("Eliminação completa", icon: "trash") }
-            feature("Reações", icon: "face.smiling", saved: saved.reactions,
+            } else { pending("Eliminação completa", icon: "trash.fill") }
+            feature("Reações", icon: "face.smiling.fill", saved: saved.reactions,
                     choices: Edit.asymmetric, selected: $draft.reactions, enabled: enabled)
             if let value = saved.voice {
-                feature("Mensagens de voz", icon: "mic", saved: value, choices: Edit.asymmetric,
+                feature("Mensagens de voz", icon: "mic.fill", saved: value, choices: Edit.asymmetric,
                         selected: $draft.voice, enabled: enabled)
-            } else { pending("Mensagens de voz", icon: "mic") }
+            } else { pending("Mensagens de voz", icon: "mic.fill") }
             if let value = saved.calls {
-                feature("Chamadas", icon: "phone", saved: value, choices: Edit.asymmetric,
+                feature("Chamadas", icon: "phone.fill", saved: value, choices: Edit.asymmetric,
                         selected: $draft.calls, enabled: enabled)
-            } else { pending("Chamadas", icon: "phone") }
+            } else { pending("Chamadas", icon: "phone.fill") }
             Section {
                 if let issue { Text(verbatim: issue).font(.footnote).foregroundStyle(.secondary) }
                 Button("Repor") { draft = Edit(saved); issue = nil }
@@ -95,7 +95,7 @@ struct XauContactPreferences: View {
                 Button {
                     if let approval { save(approval) }
                 } label: {
-                    if task != nil { ProgressView() } else { Text("Guardar e avisar o contacto") }
+                    if task != nil { ProgressView() } else { Text("Guardar e notificar contacto") }
                 }
                 .disabled(!enabled || !draft.changed || !chat.canSelectMessage)
                 .accessibilityIdentifier("people.preferences.save")
@@ -110,22 +110,40 @@ struct XauContactPreferences: View {
 
     private func feature(_ title: LocalizedStringKey, icon: String, saved: ContactPreferences.Feature,
                          choices: [ContactPreferences.Choice], selected: Binding<ContactPreferences.Choice>,
-                         enabled: Bool, defaultOff: Bool = false) -> some View {
+                         enabled: Bool, defaultOff: Bool = false, timed: Bool = false) -> some View {
         Section {
-            Picker("Permites", selection: selected) {
-                ForEach(choices) { option in
-                    Text(verbatim: defaultOff && option == .inherited ? "Predefinição (Não)" : option.label)
-                        .tag(option)
+            if timed {
+                Toggle("Tu permites", isOn: Binding(
+                    get: { selected.wrappedValue == .yes || selected.wrappedValue == .inherited },
+                    set: { selected.wrappedValue = $0 ? .yes : .no }
+                ))
+                .disabled(!enabled)
+                if selected.wrappedValue != .inherited {
+                    Button("Usar predefinição") { selected.wrappedValue = .inherited }
+                        .disabled(!enabled)
                 }
+            } else {
+                Picker("Tu permites", selection: selected) {
+                    ForEach(choices) { option in
+                        Text(verbatim: defaultOff && option == .inherited ? "Predefinição (Não)" : option.label)
+                            .tag(option)
+                    }
+                }
+                .frame(height: 36)
+                .disabled(!enabled)
             }
-            .disabled(!enabled)
             HStack {
                 Text("O contacto permite")
                 Spacer()
                 Text(verbatim: saved.peer.label).foregroundColor(.secondary)
             }
         } header: {
-            Label(title, systemImage: icon)
+            HStack {
+                Image(systemName: icon)
+                    .foregroundColor(saved.forUser ? .green : saved.forContact ? .yellow : .red)
+                Text(title)
+            }
+            .foregroundColor(.secondary)
         } footer: {
             Text(verbatim: "Estado atual · " + saved.availability)
             if defaultOff {

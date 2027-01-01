@@ -1,4 +1,5 @@
 // Group search and swipe actions follow XauXatHomeView (370).
+// Interface de eXsoria/XauXat 8d263036, XauXatHomeView.swift (AGPL-3.0-only).
 import SwiftUI
 
 @MainActor
@@ -66,24 +67,35 @@ struct XauGroupRowActions<Content: View>: View {
     let archived: Bool
     let action: (Action) -> Void
     @ViewBuilder let content: () -> Content
-    @State private var offset: CGFloat = 0
-    @State private var start: CGFloat?
-    @State private var ignoreTap = false
-    private var width: CGFloat { archived ? 78 : 156 }
+    @State private var swipeOffset: CGFloat = 0
+    @State private var swipeStartOffset: CGFloat = 0
+    @State private var isSwiping = false
+    @State private var suppressNextOpen = false
+    private let actionWidth: CGFloat = 68
+    private var actionsWidth: CGFloat { archived ? actionWidth : actionWidth * 2 }
     private var lockTitle: String { locked ? "Destrancar" : "Trancar" }
     private var archiveTitle: String { archived ? "Mostrar" : "Arquivar" }
 
     var body: some View {
         Button {
-            guard !ignoreTap, start == nil else { return }
-            if offset < 0 { close() } else { action(.open) }
+            if isSwiping || suppressNextOpen {
+                suppressNextOpen = false
+                return
+            }
+
+            if swipeOffset < -1 {
+                closeSwipe()
+                return
+            }
+
+            action(.open)
         } label: { content() }
         .buttonStyle(.plain)
-        .environment(\.xauRowRevealed, offset < -1)
+        .environment(\.xauRowRevealed, swipeOffset < -1)
         .background(palette.background)
-        .offset(x: offset)
+        .offset(x: swipeOffset)
         .contentShape(Rectangle())
-        .modifier(XauXatListPan(horizontal: true, changed: move, ended: end))
+        .modifier(XauXatListPan(horizontal: true, changed: trackSwipe, ended: finishSwipe))
         .contextMenu {
             Button { perform(.archive) } label: { Label(archiveTitle, systemImage: "archivebox") }
             if !archived {
@@ -92,57 +104,109 @@ struct XauGroupRowActions<Content: View>: View {
         }
         .accessibilityAction(named: Text(archiveTitle)) { perform(.archive) }
         .overlay(alignment: .trailing) {
-            if offset < -1 {
-                HStack(spacing: 0) {
-                    item(archiveTitle, symbol: "archivebox.fill", option: .archive)
-                        .foregroundStyle(palette.ink).background(palette.surface)
-                    if !archived {
-                        item(lockTitle, symbol: locked ? "lock.open.fill" : "lock.fill", option: .lock)
-                            .foregroundStyle(palette.ivoryInk).background(palette.ivory)
-                    }
-                }
-                .frame(width: width)
-                .frame(width: -offset, alignment: .leading).clipped()
-                .allowsHitTesting(offset <= -width * 0.85)
+            if swipeOffset < -1 {
+                swipeActions
+                    .frame(width: min(actionsWidth, abs(swipeOffset)))
+                    .clipped()
+                    .allowsHitTesting(swipeOffset <= -(actionsWidth * 0.85))
             }
         }
         .clipped()
-        .onDisappear(perform: close)
+        .onDisappear { isSwiping = false; closeSwipe() }
     }
 
-    private func item(_ title: String, symbol: String, option: Action) -> some View {
-        Button { perform(option) } label: {
-            VStack(spacing: 6) {
-                Image(systemName: symbol).font(.system(size: 17, weight: .semibold))
-                Text(verbatim: title).font(.system(size: 11, weight: .semibold)).lineLimit(1).minimumScaleFactor(0.75)
+    private var swipeActions: some View {
+        HStack(spacing: 0) {
+            swipeAction(title: LocalizedStringKey(archiveTitle), systemImage: "archivebox.fill",
+                        foreground: palette.ink, background: palette.surface) {
+                perform(.archive)
             }
-            .frame(width: 78).frame(maxHeight: .infinity).contentShape(Rectangle())
+            if !archived {
+                swipeAction(title: LocalizedStringKey(lockTitle), systemImage: locked ? "lock.open.fill" : "lock.fill",
+                            foreground: palette.ivoryInk, background: palette.ivory) {
+                    perform(.lock)
+                }
+            }
         }
-        .buttonStyle(.plain)
+        .frame(width: actionsWidth)
+        .frame(maxHeight: .infinity)
     }
 
     private func perform(_ option: Action) {
-        close()
+        closeSwipe()
         action(option)
     }
 
-    private func move(_ distance: CGFloat) {
-        if start == nil { start = offset }
-        offset = min(0, max(-width, (start ?? 0) + distance))
+    private func swipeAction(
+        title: LocalizedStringKey,
+        systemImage: String,
+        foreground: Color,
+        background: Color,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            VStack(spacing: 6) {
+                Image(systemName: systemImage)
+                    .font(.system(size: 17, weight: .semibold))
+
+                Text(title)
+                    .font(.system(size: 11, weight: .semibold))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.75)
+            }
+            .foregroundStyle(foreground)
+            .frame(width: actionWidth)
+            .frame(maxHeight: .infinity)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .background(background)
     }
 
-    private func end(_ projected: CGFloat) {
-        guard let start else { return }
-        let show = start < 0 ? start + projected < -width * 0.65 :
-            offset < -width * 0.30 || projected < -width * 0.45
-        self.start = nil
-        ignoreTap = true
-        withAnimation(.easeOut(duration: 0.18)) { offset = show ? -width : 0 }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { ignoreTap = false }
+    private func trackSwipe(_ horizontal: CGFloat) {
+        if !isSwiping {
+            isSwiping = true
+        }
+        swipeOffset = min(0, max(-actionsWidth, swipeStartOffset + horizontal))
     }
 
-    private func close() {
-        start = nil
-        withAnimation(.easeOut(duration: 0.18)) { offset = 0 }
+    private func finishSwipe(_ projected: CGFloat) {
+        guard isSwiping else { return }
+        let predicted = swipeStartOffset + projected
+        let shouldOpen: Bool
+        if swipeStartOffset < 0 {
+            shouldOpen = predicted < -(actionsWidth * 0.65)
+        } else {
+            shouldOpen =
+                swipeOffset < -(actionsWidth * 0.30) ||
+                predicted < -(actionsWidth * 0.45)
+        }
+
+        let target: CGFloat = shouldOpen ? -actionsWidth : 0
+
+        swipeStartOffset = target
+        suppressNextOpen = isSwiping
+
+        withAnimation(.easeOut(duration: 0.18)) {
+            swipeOffset = target
+        }
+
+        DispatchQueue.main.async {
+            isSwiping = false
+        }
+
+        if suppressNextOpen {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.20) {
+                suppressNextOpen = false
+            }
+        }
+    }
+
+    private func closeSwipe() {
+        swipeStartOffset = 0
+
+        withAnimation(.easeOut(duration: 0.16)) {
+            swipeOffset = 0
+        }
     }
 }

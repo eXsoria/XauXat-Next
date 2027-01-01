@@ -1,3 +1,4 @@
+// eXsoria/XauXat 8d263036 · XauXatHomeView.swift · AGPL-3.0
 // Adapted for local Next notes from VaultPINView and XauXatHomeView,
 // eXsoria/XauXat 370 (b69f3e3b). See ios/NOTICE.md and LICENSE.reference.
 import SwiftUI
@@ -50,7 +51,6 @@ struct PersonalVaultView: View {
     @State private var feedback: String?
     @State private var separateStatus = PINStatus.ready
     @State private var updated = false
-    @FocusState private var focused: Bool
 
     init(request: VaultRequest, profile: XauProfile, batch: PersonalVault.Selection? = nil,
          approved: (@MainActor (PersonalVault.ClearAuthorization) -> Void)? = nil) {
@@ -108,7 +108,7 @@ struct PersonalVaultView: View {
                     }
                 }
             }
-            .navigationTitle(Text(verbatim: session?.header.title ?? request.header?.title ?? "Cofre"))
+            .navigationTitle(Text(verbatim: step == .edit ? "Editar cofre" : (session?.header.title ?? request.header?.title ?? "Cofre")))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -151,70 +151,47 @@ struct PersonalVaultView: View {
         .padding(22)
     }
 
-    private var challenge: some View {
-        ScrollView {
-            VStack(spacing: 20) {
-                Image(systemName: "lock.fill").font(.largeTitle).padding(.top, 30)
+    // eXsoria/XauXat 8d263036 · LocalAuth/VaultPINView.swift (AGPL-3.0).
+    private var reason: String? {
+        if let message = pinStatus.message ?? feedback { return message }
+        if let batch, let header = request.header, let i = batch.targets.firstIndex(of: header) {
+            return "Limpar cofre \(i + 1) de \(batch.targets.count) · \(header.title)"
+        }
+        if step == .create { return "Escolhe um PIN próprio de 6 dígitos. Se o esqueceres, não o podes recuperar." }
+        return nil
+    }
+
+    @ViewBuilder private var challenge: some View {
+        if step == .choose {
+            XauXatSettingsPage {
                 Text(prompt).font(.title2.bold())
-                if let batch, let header = request.header, let i = batch.targets.firstIndex(of: header) {
-                    Text("Limpar cofre \(i + 1) de \(batch.targets.count) · \(header.title)")
-                        .font(.subheadline).foregroundStyle(palette.muted)
+                XauXatSettingsCard(palette: palette) {
+                    Button { method = .separate; step = .app } label: {
+                        XauXatSettingsRow(palette: palette, symbol: "number", title: "PIN próprio do cofre")
+                    }
+                    .accessibilityIdentifier("vault.separate")
+                    Button { method = .app; step = .app } label: {
+                        XauXatSettingsRow(palette: palette, symbol: "lock", title: "Usar o PIN da aplicação")
+                    }
+                    .accessibilityIdentifier("vault.app")
+                    Button { unavailable = true } label: {
+                        XauXatSettingsRow(palette: palette, symbol: "faceid", title: "Usar Face ID",
+                                          showSeparator: false)
+                    }
                 }
-                if step == .choose {
-                    XauXatSettingsCard(palette: palette) {
-                        Button { method = .separate; step = .app } label: {
-                            XauXatSettingsRow(palette: palette, symbol: "number", title: "PIN próprio do cofre")
-                        }
-                        .accessibilityIdentifier("vault.separate")
-                        Button { method = .app; step = .app } label: {
-                            XauXatSettingsRow(palette: palette, symbol: "lock", title: "Usar o PIN da aplicação")
-                        }
-                        .accessibilityIdentifier("vault.app")
-                        Button { unavailable = true } label: {
-                            XauXatSettingsRow(palette: palette, symbol: "faceid", title: "Usar Face ID",
-                                              showSeparator: false)
-                        }
-                    }
-                    .buttonStyle(.plain)
-                } else {
-                    if step == .create {
-                        Text("Escolhe um PIN próprio de 6 dígitos. Se o esqueceres, não o podes recuperar.")
-                            .foregroundStyle(palette.muted)
-                    }
-                    ZStack {
-                        HStack(spacing: 16) {
-                            ForEach(0..<6, id: \.self) { i in
-                                Circle().fill(i < pin.count ? palette.ivory : Color.clear)
-                                    .overlay(Circle().stroke(palette.ivory, lineWidth: 1))
-                                    .frame(width: 21, height: 21)
-                            }
-                        }.accessibilityHidden(true)
-                        SecureField("", text: Binding(get: { pin }, set: { value in
-                            pin = String(value.filter { $0.isASCII && $0.isNumber }.prefix(6))
-                            feedback = nil
-                        }))
-                        .focused($focused)
-                        .keyboardType(.numberPad)
-                        .foregroundColor(.clear).tint(.clear)
-                        .frame(height: 44)
-                        .disabled(working || pinStatus.blocked || updated)
-                        .accessibilityLabel("PIN de seis dígitos")
-                        .accessibilityIdentifier("vault.pin")
-                    }
-                    .contentShape(Rectangle())
-                    .onTapGesture { focused = !pinStatus.blocked }
-                    .onAppear { focused = !pinStatus.blocked }
-                    .task(id: working ? nil : step) { if !working && !updated { await watchPIN() } }
-                    if let message = pinStatus.message ?? feedback {
-                        Text(verbatim: message).monospacedDigit().foregroundStyle(palette.danger)
-                    }
-                    XauXatPrimaryButton(label: "Continuar", enabled: pin.count == 6 && !working &&
-                                        !pinStatus.blocked && !updated, action: submit)
-                        .accessibilityIdentifier("vault.submit")
-                    if working { ProgressView() }
-                }
+                .buttonStyle(.plain)
             }
-            .foregroundStyle(palette.ink).multilineTextAlignment(.center).padding(.horizontal, 22)
+        } else {
+            PasscodeView(passcode: $pin, reason: reason,
+                         buttonsEnabled: !working && !pinStatus.blocked && !updated && current,
+                         title: prompt, onCancel: close)
+                .task(id: working ? nil : step) { if !working && !updated { await watchPIN() } }
+                .onChange(of: pin) { value in
+                    guard current, !working, !updated, !pinStatus.blocked else { return }
+                    if !value.isEmpty { feedback = nil }
+                    if value.count == 6 { submit() }
+                }
+                .overlay { if working { ProgressView() } }
         }
     }
 
@@ -242,34 +219,45 @@ struct PersonalVaultView: View {
     }
 
     private var editor: some View {
-        VStack(spacing: 18) {
-            Text("Editar cofre").font(.title2.bold())
-            XauXatSettingsCard(palette: palette) {
+        XauXatSettingsPage {
+            XauXatSettingsSection {
                 TextField("Nome do cofre", text: $title)
-                    .autocorrectionDisabled().padding()
+                    .autocorrectionDisabled()
                     .onChange(of: title) { title = String($0.prefix(40)) }
+                    .xauXatSettingsField()
                     .accessibilityIdentifier("vault.title")
-                Divider()
-                Picker("Cor do ícone", selection: $tint) {
-                    Text("Predefinida").tag(PersonalVault.Tint?.none)
-                    ForEach(PersonalVault.Tint.allCases, id: \.self) { option in
-                        Label { Text(option.label) } icon: {
-                            Image(systemName: "lock.square.fill").foregroundColor(option.color)
-                        }.tag(Optional(option))
+                XauXatSettingsDivider()
+                HStack {
+                    Text("Cor do ícone")
+                    Spacer()
+                    Picker("Cor do ícone", selection: $tint) {
+                        Text("Predefinida").tag(PersonalVault.Tint?.none)
+                        ForEach(PersonalVault.Tint.allCases, id: \.self) { choice in
+                            Label { Text(choice.label) } icon: {
+                                Image(systemName: "lock.square.fill").foregroundColor(choice.color)
+                            }
+                            .tag(Optional(choice))
+                        }
                     }
-                }.pickerStyle(.menu).padding()
+                    .pickerStyle(.menu)
+                    .labelsHidden()
+                }
+                .xauXatSettingsField()
             }
+            .disabled(working)
             if let feedback { Text(verbatim: feedback).foregroundStyle(palette.danger) }
-            Spacer()
-            XauXatPrimaryButton(label: "Guardar", enabled: !working && !title.isEmpty) { submit() }
-                .accessibilityIdentifier("vault.saveSettings")
         }
-        .padding(22)
+        .toolbar {
+            ToolbarItem(placement: .confirmationAction) {
+                Button("Guardar", action: submit)
+                    .disabled(working || title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .accessibilityIdentifier("vault.saveSettings")
+            }
+        }
     }
 
     private func clear(revoke: Bool = true) {
         if revoke { request.scope.view.revoke() }
-        focused = false
         pin = ""
         first = ""
         title = ""
@@ -391,7 +379,6 @@ struct PersonalVaultView: View {
 
     private func saved() {
         guard current else { return }
-        focused = false
         authority = nil
         proof = nil
         updated = true

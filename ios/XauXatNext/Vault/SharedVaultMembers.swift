@@ -18,6 +18,8 @@ struct SharedVaultMembers: View {
     @Environment(\.scenePhase) private var scene
     @State private var invitation: Invitation?
     @State private var removal: GroupResponse.MemberChange?
+    @FocusState private var searching: Bool
+    @Environment(\.colorScheme) private var scheme
     @State private var query = ""
     @State private var issue: String?
 
@@ -57,12 +59,15 @@ struct SharedVaultMembers: View {
                             }
                         }
                     } header: { Text("Membros do cofre") } footer: { Text(verbatim: SharedVault.notice) }
-                    if mayInvite { inviteSection }
+                    if mayInvite {
+                        let palette = XauXatPalette(scheme)
+                        vaultSearchField(text: $query, focussed: $searching, palette.ink, palette.muted)
+                        inviteSection
+                    }
                     if let issue { Text(verbatim: issue).font(.footnote).foregroundStyle(.red) }
                     if vaults.busy { ProgressView() }
                 }
             }
-            .searchable(text: $query, prompt: "Pesquisar contactos")
             .navigationTitle("Cofre partilhado")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Concluir") { dismiss() } } }
@@ -153,4 +158,31 @@ struct SharedVaultMembers: View {
             catch { if active { issue = sharedVaultIssue(error) } }
         }
     }
+}
+
+// eXsoria/XauXat 8d263036 · Chat/Group/AddGroupMembersView.swift · AGPL-3.0
+private func vaultSearchField(text: Binding<String>, focussed: FocusState<Bool>.Binding, _ onBackgroundColor: Color, _ secondaryColor: Color) -> some View {
+    HStack {
+        Image(systemName: "magnifyingglass")
+            .resizable()
+            .scaledToFit()
+            .frame(height: 20)
+            .padding(.trailing, 10)
+        TextField("Pesquisar", text: text)
+            .focused(focussed)
+            .foregroundColor(onBackgroundColor)
+            .frame(maxWidth: .infinity)
+            .autocorrectionDisabled(true)
+        Image(systemName: "xmark.circle.fill")
+            .resizable()
+            .scaledToFit()
+            .opacity(text.wrappedValue == "" ? 0 : 1)
+            .frame(height: 20)
+            .onTapGesture {
+                text.wrappedValue = ""
+                focussed.wrappedValue = false
+            }
+    }
+    .foregroundColor(secondaryColor)
+    .frame(height: 36)
 }

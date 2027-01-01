@@ -96,54 +96,63 @@ struct XauInviteReader: View {
     }
     private var active: Bool { ready && !photo.pending && photo.decoded == nil }
 
+    // ConnectView e ScannerInView de NewChatView.swift, eXsoria/XauXat
+    // 8d263036 (AGPL-3.0-only). Mantém a aquisição de imagem do Next.
+    private var xauXatAccent: Color {
+        scheme == .dark
+            ? Color(red: 222 / 255, green: 206 / 255, blue: 175 / 255)
+            : Color(red: 23 / 255, green: 19 / 255, blue: 14 / 255)
+    }
+
+    private var xauXatSecondary: Color {
+        scheme == .dark
+            ? Color(red: 139 / 255, green: 135 / 255, blue: 127 / 255)
+            : Color(red: 105 / 255, green: 97 / 255, blue: 88 / 255)
+    }
+
+    private var xauXatBackground: Color {
+        scheme == .dark
+            ? Color(red: 29 / 255, green: 29 / 255, blue: 30 / 255)
+            : Color(red: 244 / 255, green: 240 / 255, blue: 232 / 255)
+    }
+
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 0) {
-                Text("Lê um código QR ou escolhe uma imagem")
-                    .font(.system(size: 13))
-                    .textCase(.uppercase)
-                    .foregroundStyle(palette.muted)
-                    .padding(.horizontal, 5)
-                    .padding(.bottom, 8)
-                Color.clear.aspectRatio(1, contentMode: .fit)
-                    .overlay { camera }
-                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                VStack(spacing: 4) {
-                    Button {
-                        guard active, let ticket = photo.begin() else { return }
-                        generation = ticket
-                        problem = nil
-                    } label: {
-                        Label("Escolher imagem QR da fototeca", systemImage: "photo.on.rectangle")
-                            .frame(maxWidth: .infinity, minHeight: 44)
-                    }
-                    .accessibilityIdentifier("invite.photo")
-                    Button {
-                        // Never inspect the pasteboard on opening the scanner.
-                        read([UIPasteboard.general.string ?? ""])
-                    } label: {
-                        Label(purpose == .verification ? "Colar código" : "Colar link", systemImage: "doc.on.clipboard")
-                            .frame(maxWidth: .infinity, minHeight: 44)
-                    }
-                    .accessibilityIdentifier("invite.paste")
-                }
-                .disabled(!active)
-                .padding(.top, 16)
-                if let problem {
-                    Text(purpose == .verification && problem == .invalid
-                         ? "O código de segurança é inválido." : problem.message)
-                        .font(.footnote).foregroundStyle(palette.danger)
-                        .multilineTextAlignment(.center)
+        GeometryReader { geometry in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 0) {
+                    Text("Lê um código QR ou escolhe uma imagem")
+                        .font(.system(size: 13, weight: .regular))
+                        .textCase(.uppercase)
+                        .foregroundStyle(xauXatSecondary)
+                        .padding(.horizontal, 25)
+
+                    scanner
                         .frame(maxWidth: .infinity)
+                        .padding(.horizontal, 20)
                         .padding(.top, 8)
+
+                    if let problem {
+                        Text(purpose == .verification && problem == .invalid
+                             ? "O código de segurança é inválido." : problem.message)
+                            .font(.footnote).foregroundStyle(palette.danger)
+                            .multilineTextAlignment(.center)
+                            .frame(maxWidth: .infinity)
+                            .padding(.horizontal, 20)
+                            .padding(.top, 16)
+                    }
+
+                    Spacer(minLength: 24)
                 }
+                .frame(width: geometry.size.width, alignment: .leading)
+                .padding(.top, 25)
             }
-            .padding(.horizontal, 20)
-            .padding(.vertical, 25)
+            .frame(width: geometry.size.width)
         }
-        .foregroundStyle(palette.ivory)
-        .tint(palette.ivory)
-        .background((scheme == .dark ? Color(white: 0.115) : palette.background).ignoresSafeArea())
+        .background(
+            xauXatBackground
+                .ignoresSafeArea()
+        )
+        .tint(xauXatAccent)
         .sheet(item: $photo.picker, onDismiss: {
             photo.dismissed()
             readSelectedImage()
@@ -178,10 +187,46 @@ struct XauInviteReader: View {
         }
     }
 
+    private var scanner: some View {
+        VStack(spacing: 16) {
+            Color.clear.aspectRatio(1, contentMode: .fit)
+                .overlay { camera }
+                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+
+            Button {
+                guard active, let ticket = photo.begin() else { return }
+                generation = ticket
+                problem = nil
+            } label: {
+                Label("Escolher imagem QR da fototeca", systemImage: "photo.on.rectangle")
+                    .frame(maxWidth: .infinity, minHeight: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.borderless)
+            .disabled(!active)
+            .accessibilityIdentifier("invite.photo")
+
+            if loading != nil {
+                ProgressView("A ler código QR…")
+            }
+
+            Button {
+                // Paste remains explicit, even after returning from Photos.
+                guard active else { return }
+                read([UIPasteboard.general.string ?? ""])
+            } label: {
+                Label(purpose == .verification ? "Colar código" : "Colar link", systemImage: "doc.on.clipboard")
+                    .frame(maxWidth: .infinity, minHeight: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.borderless)
+            .disabled(!active)
+            .accessibilityIdentifier("invite.paste")
+        }
+    }
+
     @ViewBuilder private var camera: some View {
-        if loading != nil {
-            ProgressView("A ler código QR…")
-        } else if active, startsCamera || cameraRequested, permission == .authorized, problem == nil {
+        if active, startsCamera || cameraRequested, permission == .authorized, problem == nil {
             let ticket = generation
             XauInviteCamera(purpose: purpose) { result in
                 guard ticket == generation, active else { return }
@@ -195,7 +240,8 @@ struct XauInviteReader: View {
                     switch permission {
                     case .denied: Label("Ativar acesso à câmara", systemImage: "camera")
                     case .restricted: Text("Câmara indisponível")
-                    default: Label("Toca para ler", systemImage: "qrcode.viewfinder")
+                    case .authorized: Label("Toca para ler", systemImage: "qrcode.viewfinder")
+                    default: Label("Toca para ler", systemImage: "qrcode")
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)

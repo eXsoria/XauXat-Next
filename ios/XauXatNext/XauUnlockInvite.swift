@@ -1,4 +1,5 @@
 // Contact access sheet adapted from NewChatView of XauXat 370.
+// NewChatView.swift, eXsoria/XauXat 8d263036, AGPL-3.0-only.
 import SwiftUI
 
 struct XauUnlockInvite: View {
@@ -10,33 +11,40 @@ struct XauUnlockInvite: View {
     @State private var entered = ""
     @State private var error: String?
     @State private var permit: ProfilePermit?
-    @FocusState private var focused: Bool
+    @State private var prompting = false
 
     var body: some View {
-        VStack(spacing: 18) {
-            Image(systemName: "lock.fill").font(.largeTitle).accessibilityHidden(true)
-            Text("Código de convite").font(.title2.bold())
-            Text("Introduz o código de 12 caracteres que recebeste em separado.")
-                .multilineTextAlignment(.center)
-            SecureField("Código", text: $entered)
-                .textInputAutocapitalization(.characters)
-                .disableAutocorrection(true)
-                .keyboardType(.asciiCapable)
-                .textFieldStyle(.roundedBorder)
-                .focused($focused)
-                .disabled(permit != nil)
-                .accessibilityIdentifier("invite.code.input")
-                .onSubmit(unlock)
-            if let error { Text(verbatim: error).foregroundStyle(.red).font(.footnote) }
-            if permit != nil { ProgressView() }
-            XauXatPrimaryButton(label: "Desbloquear", enabled: ready, action: unlock)
-                .accessibilityIdentifier("invite.code.unlock")
+        VStack(spacing: 16) {
+            if permit != nil {
+                ProgressView("A verificar o convite…")
+            } else if !prompting {
+                if let error {
+                    Text(verbatim: error).foregroundStyle(.red).font(.footnote)
+                        .multilineTextAlignment(.center)
+                }
+                Button("Introduzir código de convite") { prompting = true }
+            }
             Button("Ler outro código QR") { reset(); cancel() }
         }
         .privacySensitive()
-        .onAppear { focused = true }
+        .alert("Código de convite", isPresented: $prompting) {
+            SecureField("XXXX-XXXX-XXXX", text: $entered)
+                .textContentType(.oneTimeCode)
+                .textInputAutocapitalization(.characters)
+                .autocorrectionDisabled()
+                .accessibilityIdentifier("invite.code.input")
+            Button("Cancelar", role: .cancel) { reset(); cancel() }
+            Button("Desbloquear", action: unlock)
+                .accessibilityIdentifier("invite.code.unlock")
+        } message: {
+            Text("Introduz o código que recebeste em separado. O código é verificado neste dispositivo e nunca é enviado.")
+        }
+        .onAppear { prompting = scene == .active && profile.slotID == request.owner }
         .onDisappear(perform: reset)
-        .onChange(of: scene) { if $0 != .active { reset() } }
+        .onChange(of: scene) { next in
+            if next != .active { reset() }
+            else if profile.slotID == request.owner { prompting = true }
+        }
         .onChange(of: profile.slotID) { if $0 != request.owner { reset(); cancel() } }
     }
 
@@ -46,6 +54,7 @@ struct XauUnlockInvite: View {
     }
 
     private func reset() {
+        prompting = false
         permit?.revoke()
         permit = nil
         entered = ""
@@ -53,13 +62,18 @@ struct XauUnlockInvite: View {
     }
 
     private func unlock() {
-        guard ready else { return }
+        guard ready else {
+            entered = ""
+            if scene == .active, profile.slotID == request.owner, permit == nil {
+                error = "Introduz os 12 caracteres do código de convite."
+            }
+            return
+        }
         let current = ProfilePermit()
         let input = entered
         entered = ""
         error = nil
         permit = current
-        focused = false
         Task { @MainActor in
             defer { if permit === current { permit = nil } }
             do {
@@ -80,7 +94,6 @@ struct XauUnlockInvite: View {
                 default:
                     self.error = "Este convite não é válido."
                 }
-                focused = true
             }
         }
     }

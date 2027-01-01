@@ -1,3 +1,4 @@
+// UI from eXsoria/XauXat 8d263036, Chat/ChatItem/FullScreenMediaView.swift (Evgeny, SimpleX Chat 2022). AGPL-3.0, see ios/NOTICE.md.
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -28,10 +29,15 @@ struct XauAttachmentSheet: View {
     @State private var batchTask: Task<Void, Never>?
     @State private var problem: String?
     @State private var mode: XauSingleMode?
+    @State private var showingPlus = false
+    @ObservedObject private var plus = XauXatPlusEntitlements.shared
     @State private var allowSave = false
     @State private var protecting = false
     @State private var setup: XauProtectedFileDraft?
     @State private var sentProtected = false
+    @State private var page: XauHistory.Message.RowID?
+    @State private var previous = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var usesCode: Bool { selection.requiresCode || protecting }
 
@@ -65,9 +71,12 @@ struct XauAttachmentSheet: View {
                                                    files: files, task: $batchTask)
                                 .id(selection.id)
                         } else { unavailable }
-                    case let .open(id):
+                    case let .open(original):
+                        let id = page ?? original
                         if let file = chat.fileInfo(id, for: selection.route, in: selection.bookmark) {
-                            if let single = file.single, !id.outgoing, !file.cancelled {
+                            if page != nil && !XauMediaGallery.contains(id, in: live.rows) {
+                                unavailable
+                            } else if let single = file.single, !id.outgoing, !file.cancelled {
                                 XauSinglePreview(chat: chat, route: selection.route, bookmark: selection.bookmark,
                                                  row: id, mode: single, file: file)
                             } else if file.largeDocument, file.available, live.phase == .active {
@@ -76,9 +85,13 @@ struct XauAttachmentSheet: View {
                                                                 saving: saving)
                                 }.id(id)
                             } else if file.available, !file.largeDocument {
-                                XauReceivedFile(file: file, transfers: chat.transfers, sticker: sticker(id, file)) {
+                                XauReceivedFile(file: file, transfers: chat.transfers, sticker: sticker(id, file),
+                                                onPage: paging(from: id)) {
                                     try await chat.readFile(id, for: selection.route, in: selection.bookmark)
                                 }
+                                .id(id)
+                                .transition(.asymmetric(insertion: .move(edge: previous ? .leading : .trailing),
+                                                        removal: .move(edge: previous ? .trailing : .leading)))
                             } else { unavailable }
                         } else { unavailable }
                     }
@@ -120,6 +133,18 @@ struct XauAttachmentSheet: View {
         .interactiveDismissDisabled(loading || batchTask != nil)
         .onDisappear { batchTask?.cancel() }
         .privacySensitive()
+    }
+
+    private func paging(from id: XauHistory.Message.RowID) -> ((Bool) -> Void)? {
+        guard let rows = live?.rows, XauMediaGallery.contains(id, in: rows) else { return nil }
+        return { back in
+            guard !chat.busy, let current = live,
+                  let next = XauMediaGallery.adjacent(to: id, previous: back, in: current.rows),
+                  chat.fileInfo(next, for: selection.route, in: selection.bookmark)?.available == true
+            else { return }
+            previous = back
+            withAnimation(reduceMotion ? nil : .easeIn(duration: 0.2)) { page = next }
+        }
     }
 
     private func sticker(_ id: XauHistory.Message.RowID, _ file: ConversationAttachment) -> XauStickerAccess? {
@@ -219,20 +244,63 @@ struct XauAttachmentSheet: View {
     }
 
     @ViewBuilder private var photoOptions: some View {
-        Picker("Visualização", selection: $mode) {
-            Text("Fotografia normal").tag(nil as XauSingleMode?)
-            Label("Ver uma vez", systemImage: "1.circle").tag(XauSingleMode?.some(.viewOnce))
-            if PersonalVault.Plan.current == .plus {
-                Label("Manter premido para ver", systemImage: "hand.tap").tag(XauSingleMode?.some(.pressToView))
+        // XauXat 0.0.1 8d263036 · Chat/ComposeMessage/ComposeImageView.swift · AGPLv3.
+        // JRoberts, copyright © 2022 SimpleX Chat.
+        VStack(spacing: 8) {
+            HStack(spacing: 12) {
+                Text("Modo de fotografia")
+                    .font(.subheadline.weight(.medium))
+                Spacer(minLength: 8)
+                Menu {
+                    ForEach([nil, .viewOnce, .pressToView] as [XauSingleMode?], id: \.self) { candidate in
+                        Button {
+                            select(candidate)
+                        } label: {
+                            if candidate == .pressToView && !plus.isAuthorized(for: .pressToPreview) {
+                                Label("Manter premido para ver · Plus", systemImage: "lock.fill")
+                            } else {
+                                Label(candidate?.label ?? "Normal", systemImage: candidate == mode ? "checkmark" : (candidate?.icon ?? "photo"))
+                            }
+                        }
+                    }
+                } label: {
+                    Label(mode?.label ?? "Normal", systemImage: mode?.icon ?? "photo")
+                        .font(.subheadline.weight(.semibold))
+                }
+            }
+
+            if mode == .viewOnce {
+                Toggle("Permitir guardar", isOn: $allowSave)
+                    .font(.subheadline)
             }
         }
-        .pickerStyle(.menu)
-        .onChange(of: mode) { _ in allowSave = false }
-        if mode == .viewOnce { Toggle("Permitir guardar", isOn: $allowSave) }
+        .foregroundColor(.secondary)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .sheet(isPresented: $showingPlus) {
+            NavigationView {
+                XauXatPlusView(plus: plus)
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button("Fechar") { showingPlus = false }
+                        }
+                    }
+            }
+            .navigationViewStyle(.stack)
+        }
         if mode != nil {
             Text("Usa esta opção com contactos que tenham o XauXat atualizado. Outros clientes podem não abrir a fotografia ou não respeitar o limite. A legenda fica na conversa.")
                 .font(.footnote).foregroundStyle(.secondary)
         }
+    }
+
+    private func select(_ candidate: XauSingleMode?) {
+        if candidate == .pressToView && !plus.isAuthorized(for: .pressToPreview) {
+            showingPlus = true
+            return
+        }
+        mode = candidate
+        if mode != .viewOnce { allowSave = false }
     }
 }
 
@@ -283,10 +351,38 @@ func attachmentIssue(_ error: Error, sending: Bool) -> String {
     }
 }
 
+// Inspect only the active conversation's local descriptions. A swipe requests
+// one ordinary file through the same authorisation path as an explicit tap.
+enum XauMediaGallery {
+    typealias Row = XauHistory.Message
+
+    private static func eligible(_ row: Row) -> Bool {
+        guard !row.markedDeleted, row.timed == nil, !Row.protectedContent(row.text),
+              let file = row.attachment, file.available, !file.sticker(caption: row.text)
+        else { return false }
+        return file.kind == "image" || file.kind == "video"
+    }
+
+    static func contains(_ id: Row.RowID, in rows: [Row]) -> Bool {
+        rows.first { $0.rowID == id }.map(eligible) == true
+    }
+
+    static func adjacent(to id: Row.RowID, previous: Bool, in rows: [Row]) -> Row.RowID? {
+        guard let index = rows.firstIndex(where: { $0.rowID == id }), eligible(rows[index]) else { return nil }
+        if previous { return rows[..<index].last(where: eligible)?.rowID }
+        return rows[(index + 1)...].first(where: eligible)?.rowID
+    }
+}
+
+// FullScreenMediaView.swift · Evgeny, copyright © 2022 SimpleX Chat.
+// XauXat 0.0.1 8d263036. Never prefetch neighbouring files.
 struct XauReceivedFile: View {
+    @Environment(\.dismiss) private var dismiss
+    @State private var zoomed = false
     let file: ConversationAttachment
     let transfers: XauFileTransfers
     var sticker: XauStickerAccess? = nil
+    var onPage: ((Bool) -> Void)? = nil
     let fetch: () async throws -> Data
     @State private var data: Data?
     @State private var problem: String?
@@ -294,15 +390,103 @@ struct XauReceivedFile: View {
     @State private var exporting = false
 
     var body: some View {
+        Group {
+            if let data, file.kind == "image" || file.kind == "video", sticker == nil {
+                mediaView(data)
+            } else {
+                fileDetails
+            }
+        }
+        .task(id: retry) {
+            guard data == nil else { return }
+            problem = nil
+            do {
+                let result = try await fetch()
+                if !Task.isCancelled { data = result }
+            } catch { if !Task.isCancelled { problem = attachmentIssue(error, sending: false) } }
+        }
+        .fileExporter(isPresented: $exporting, document: data.map { XauAttachmentExport(bytes: $0) },
+                      contentType: .data, defaultFilename: file.name) { result in
+            if case .failure = result { problem = "Não foi possível guardar o ficheiro." }
+        }
+    }
+
+    private func mediaView(_ bytes: Data) -> some View {
+        ZStack {
+            Color.black.ignoresSafeArea()
+            if file.kind == "video" {
+                // Keep the system playback controls clear of the viewer actions.
+                XauMoviePlayer(data: bytes)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .padding(.top, 52)
+            } else {
+                XauZoomableScrollView(zoomed: $zoomed) {
+                    ZStack {
+                        Color.black
+                        XauAttachmentImage(data: bytes, pixels: 2560)
+                            .foregroundStyle(.white)
+                    }
+                    .onTapGesture { if !exporting { dismiss() } }
+                }
+            }
+        }
+        .toolbar(.hidden, for: .navigationBar)
+        .overlay(alignment: .topLeading) {
+            Button { dismiss() } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 18, weight: .semibold))
+                    .foregroundColor(.white)
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
+            }
+            .padding(.top, 8)
+            .padding(.leading, 8)
+            .accessibilityLabel("Fechar")
+        }
+        .overlay(alignment: .topTrailing) {
+            Button { exporting = true } label: {
+                Label("Guardar", systemImage: "square.and.arrow.down")
+                    .font(.body.weight(.semibold))
+                    .foregroundColor(.white)
+            }
+            .padding(.top, 18)
+            .padding(.trailing, 18)
+            .accessibilityLabel("Guardar em Ficheiros")
+        }
+        .overlay(alignment: .bottom) {
+            if let problem {
+                Text(verbatim: problem).font(.footnote).foregroundStyle(.white)
+                    .padding().background(.black.opacity(0.7))
+            }
+        }
+        .simultaneousGesture(
+            DragGesture(minimumDistance: 80)
+                .onEnded { gesture in
+                    let t = gesture.translation
+                    guard !zoomed, !exporting else { return }
+                    let width = abs(t.width)
+                    if t.height > 60 && t.height > width * 2 {
+                        dismiss()
+                    } else if width > 60 && width > abs(t.height) * 2 {
+                        onPage?(t.width > 0)
+                    }
+                }
+        )
+        .accessibilityActions {
+            if let onPage, !zoomed, !exporting {
+                Button("Anterior") { onPage(true) }
+                Button("Seguinte") { onPage(false) }
+            }
+        }
+    }
+
+    private var fileDetails: some View {
         VStack(spacing: 16) {
             if let data, file.kind == "image" {
                 XauAttachmentImage(data: data, pixels: 2560)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if let data, file.kind == "voice", let seconds = file.duration {
                 XauVoicePlayer(data: data, seconds: seconds)
-            } else if let data, file.kind == "video" {
-                XauMoviePlayer(data: data)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 Image(systemName: "doc.fill").font(.system(size: 60)).foregroundStyle(.secondary)
             }
@@ -325,20 +509,77 @@ struct XauReceivedFile: View {
             }
         }
         .padding(22)
-        .task(id: retry) {
-            guard data == nil else { return }
-            problem = nil
-            do {
-                let result = try await fetch()
-                if !Task.isCancelled { data = result }
-            } catch { if !Task.isCancelled { problem = attachmentIssue(error, sending: false) } }
-        }
-        .fileExporter(isPresented: $exporting, document: data.map { XauAttachmentExport(bytes: $0) },
-                      contentType: .data, defaultFilename: file.name) { result in
-            if case .failure = result { problem = "Não foi possível guardar o ficheiro." }
-        }
+    }
+}
+
+//
+//  ZoomableScrollView.swift
+//  SimpleX
+//
+//  Created by Evgeny on 13/05/2022.
+//  Copyright © 2022 SimpleX Chat. All rights reserved.
+//
+
+// XauXat 0.0.1 8d263036 · adapted for the authorised attachment only.
+
+private struct XauZoomableScrollView<Content: View>: UIViewRepresentable {
+    private var content: Content
+    @Binding private var zoomed: Bool
+
+    init(zoomed: Binding<Bool>, @ViewBuilder content: () -> Content) {
+        _zoomed = zoomed
+        self.content = content()
     }
 
+    func makeUIView(context: Context) -> UIScrollView {
+        // set up the UIScrollView
+        let scrollView = UIScrollView()
+        scrollView.delegate = context.coordinator  // for viewForZooming(in:)
+        scrollView.maximumZoomScale = 20
+        scrollView.minimumZoomScale = 1
+        scrollView.bouncesZoom = true
+        scrollView.backgroundColor = .black
+        scrollView.insetsLayoutMarginsFromSafeArea = false
+
+        // create a UIHostingController to hold our SwiftUI content
+        let hostedView = context.coordinator.hostingController.view!
+        hostedView.translatesAutoresizingMaskIntoConstraints = true
+        hostedView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        hostedView.frame = scrollView.bounds
+        scrollView.addSubview(hostedView)
+
+        return scrollView
+    }
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(hostingController: UIHostingController(rootView: self.content), zoomed: $zoomed)
+    }
+
+    func updateUIView(_ uiView: UIScrollView, context: Context) {
+        // update the hosting controller's SwiftUI content
+        context.coordinator.hostingController.rootView = self.content
+        assert(context.coordinator.hostingController.view.superview == uiView)
+    }
+
+    // MARK: - Coordinator
+    @MainActor final class Coordinator: NSObject, UIScrollViewDelegate {
+        @Binding private var zoomed: Bool
+        var hostingController: UIHostingController<Content>
+
+        init(hostingController: UIHostingController<Content>, zoomed: Binding<Bool>) {
+            _zoomed = zoomed
+            self.hostingController = hostingController
+        }
+
+        func scrollViewDidZoom(_ scrollView: UIScrollView) {
+            let isZoomed = scrollView.zoomScale > scrollView.minimumZoomScale
+            if isZoomed != zoomed { zoomed = isZoomed }
+        }
+
+        func viewForZooming(in scrollView: UIScrollView) -> UIView? {
+            hostingController.view
+        }
+    }
 }
 
 // Only the explicit export action hands verified bytes to the system.
