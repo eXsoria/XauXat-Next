@@ -17,6 +17,8 @@ struct XauXatSettingsHome: View {
 
     @State private var showProfile = false
     @Environment(\.dynamicTypeSize) private var textSize
+    @ScaledMetric(relativeTo: .headline) private var nameSize: CGFloat = 18
+    @ScaledMetric(relativeTo: .footnote) private var bioSize: CGFloat = 13
 
     var body: some View {
         ScrollView {
@@ -64,11 +66,11 @@ struct XauXatSettingsHome: View {
                 XauAccountImage(photo: account.publication?.photo, size: 64)
                 VStack(alignment: .leading, spacing: 5) {
                     Text(verbatim: name)
-                        .font(.system(size: 18, weight: .bold, design: .default))
+                        .font(.system(size: textSize.isAccessibilitySize ? nameSize : 18, weight: .bold, design: .default))
                         .foregroundStyle(palette.ink)
                         .lineLimit(textSize.isAccessibilitySize ? nil : 1)
                     Text(verbatim: profileSubtitle)
-                        .font(.system(size: 13, weight: .regular, design: .default))
+                        .font(.system(size: textSize.isAccessibilitySize ? bioSize : 13, weight: .regular, design: .default))
                         .foregroundStyle(palette.muted)
                         .lineLimit(textSize.isAccessibilitySize ? nil : 1)
                 }
@@ -96,7 +98,7 @@ struct XauXatSettingsHome: View {
                 XauXatSettingsRow(palette: palette, symbol: "plus.circle",
                                   title: "XauXat Plus", value: plusStatusLabel, showSeparator: false)
             }
-            .accessibilityHint("Consulta a subscrição, subscreve ou restaura compras")
+            .accessibilityHint("Consulta a subscrição ou restaura compras")
             .accessibilityIdentifier("account.plus")
         }
     }

@@ -192,6 +192,12 @@ final class XauXatNextUITests: XCTestCase {
         // The name is an editable field now, no longer a button.
         XCTAssertTrue(app.textFields["account.name"].waitForExistence(timeout: 10))
         capture("Perfil")
+        tap("account.description")
+        let editor = app.descendants(matching: .any)["account.description.text"].firstMatch
+        assertTransition(editor.waitForExistence(timeout: 10), "Editar a descrição")
+        capture("Descrição do perfil")
+        app.navigationBars.buttons.firstMatch.tap()
+        waitForDismissal(editor, "Regressar ao perfil", timeout: 10)
         tap("Fechar")
         XCTAssertTrue(app.buttons["account.privacy"].waitForExistence(timeout: 10))
         // Settings mirror the original: no transfer to another iPhone.
@@ -207,6 +213,31 @@ final class XauXatNextUITests: XCTestCase {
         XCTAssertFalse(archive.isEnabled, "groups are not active in this build")
         app.navigationBars.buttons.firstMatch.tap()
         XCTAssertTrue(app.buttons["account.profile"].waitForExistence(timeout: 10))
+        // Exercise the real routes without starting a purchase, a network
+        // check, a notification request, or an external support conversation.
+        func visitSettings(_ entryID: String, _ destinationID: String, _ title: String) {
+            let item = app.buttons[entryID].firstMatch
+            for _ in 0..<3 {
+                if item.exists && item.isHittable { break }
+                app.swipeUp()
+            }
+            tap(entryID, requireHittable: true)
+            let marker = app.descendants(matching: .any)[destinationID].firstMatch
+            assertTransition(marker.waitForExistence(timeout: 10), title)
+            let back = app.navigationBars.buttons.firstMatch
+            waitForInteraction(back, title)
+            capture(title)
+            back.tap()
+            waitForDismissal(marker, "Voltar de " + title, timeout: 10)
+            assertTransition(item.waitForExistence(timeout: 10), "Regressar às definições")
+        }
+        visitSettings("account.identities", "account.create", "Identidades")
+        visitSettings("account.notifications", "notifications.off", "Entrega de notificações")
+        visitSettings("account.calls", "calls.servers", "Chamadas")
+        visitSettings("xauxat.settings.appearance", "xauxat.settings.theme.system", "Aspeto")
+        visitSettings("settings.tor", "privateConnection.check", "Ligação privada")
+        visitSettings("account.help", "account.support", "Ajuda")
+        visitSettings("account.about", "account.copyVersion", "Acerca do XauXat")
         let lock = app.buttons["settings.lock"]
         for _ in 0..<3 {
             if lock.isHittable { break }
