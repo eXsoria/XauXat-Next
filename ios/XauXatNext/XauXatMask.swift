@@ -5,19 +5,22 @@ import SwiftUI
 
 // ContentView.swift · Created by Evgeny Poberezkin on 17/01/2022.
 // Apenas a vista da máscara acrescentada no XauXat.
+// ContentView.swift · 8d263036
 struct XauXatMask: View {
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let accent: Color
     let eyeColor: Color
     var compact = false
+    // Drawn width of the mask, when it is neither the opening nor the compact size.
+    var width: CGFloat?
 
     @State private var gazeX: CGFloat = 0
     @State private var gazeY: CGFloat = 0
     @State private var blinking = false
 
     var body: some View {
-        let scale: CGFloat = compact ? 0.30 : 1
+        let scale: CGFloat = width.map { $0 / 132 } ?? (compact ? 0.30 : 1)
         let animate = scenePhase == .active && !reduceMotion
         ZStack {
             // Os olhos são desenhados primeiro para ficarem

@@ -145,6 +145,7 @@ struct XauXatWelcomeView: View {
         .padding(.horizontal, 22)
     }
 
+    // XauXat 0.0.1 · 8d263036 · apps/ios/Shared/Views/XauXatHomeView.swift (AGPL-3.0).
     private func welcomeStep(_ geometry: GeometryProxy) -> some View {
         let compact = geometry.size.height < 700
 
@@ -153,14 +154,13 @@ struct XauXatWelcomeView: View {
                 .frame(height: compact ? 42 : 72)
 
             VStack(spacing: 14) {
-                Image("xauxat-mask")
-                    .renderingMode(.template)
-                    .resizable()
-                    .scaledToFit()
-                    .foregroundStyle(colorScheme == .dark ? palette.ivory : palette.ink)
-                    .frame(width: compact ? 96 : 112,
-                           height: compact ? 76 : 88)
-                    .accessibilityHidden(true)
+                XauXatMask(
+                    accent: colorScheme == .dark ? palette.ivory : palette.ink,
+                    eyeColor: colorScheme == .dark ? .white : palette.ink,
+                    width: compact ? 96 : 112
+                )
+                .frame(width: compact ? 96 : 112,
+                       height: compact ? 76 : 88)
 
                 Text(verbatim: "xauxat")
                     .font(.custom("Courier", size: compact ? 24 : 27).weight(.bold))
@@ -186,7 +186,7 @@ struct XauXatWelcomeView: View {
             Spacer(minLength: 26)
 
             VStack(spacing: compact ? 14 : 16) {
-                Text("PRIVACIDADE POR PREDEFINIÇÃO")
+                Text("PRIVADO POR PREDEFINIÇÃO")
                     .font(.system(size: 10, weight: .semibold, design: .default))
                     .tracking(1.2)
                     .foregroundStyle(palette.muted)
