@@ -1,4 +1,5 @@
-// Adapted from CallSettings and RTCServers in XauXat 370.
+// CallSettings.swift, XauXat 0.0.1 8d263036. Evgeny, copyright © 2022 SimpleX Chat.
+// RTCServers from XauXat 370.
 // See ios/NOTICE.md and LICENSE.reference.
 import SwiftUI
 
@@ -6,32 +7,58 @@ import SwiftUI
 struct XauCallSettings: View {
     let owner: UUID
 
+    @Environment(\.colorScheme) private var colorScheme
+    private var palette: XauXatPalette { XauXatPalette(colorScheme) }
+
     var body: some View {
-        XauXatSettingsList {
-            Section {
-                NavigationLink { XauCallServers(owner: owner).id(owner) } label: {
-                    Text("Servidores TURN")
+        VStack {
+            XauXatSettingsList {
+                Section {
+                    NavigationLink {
+                        XauCallServers(owner: owner).id(owner)
+                    } label: {
+                        Text("Servidores TURN do WebRTC")
+                    }
+                    .accessibilityIdentifier("calls.servers")
+                    Toggle("Usar sempre um relay", isOn: .constant(true))
+                        .disabled(true)
+                } header: {
+                    Text("Definições")
+                        .foregroundColor(palette.muted)
+                } footer: {
+                    Text("O áudio passa pelo relay fora do Tor. O relay pode ver o teu endereço IP e a duração da chamada. O contacto recebe apenas os endereços dos relays.")
+                        .foregroundColor(palette.muted)
                 }
-                .accessibilityIdentifier("calls.servers")
-                HStack {
-                    Text("Usar sempre um relay")
-                    Spacer()
-                    Image(systemName: "checkmark").accessibilityLabel("Ativo")
+
+                Section {
+                    Toggle("Mostrar chamadas no histórico do telefone", isOn: .constant(false))
+                        .disabled(true)
+                } header: {
+                    Text("Interface")
+                        .foregroundColor(palette.muted)
+                } footer: {
+                    Text("O XauXat mantém as chamadas fora do histórico do iPhone.")
                 }
-            } header: {
-                Text("Definições")
-            } footer: {
-                Text("O áudio passa pelo relay fora do Tor. O relay pode ver o teu endereço IP e a duração da chamada. O contacto recebe apenas os endereços dos relays.")
-            }
-            Section {
-                Text("Mantém o XauXat aberto durante a chamada.")
-                Text("Não uses o XauXat para chamadas de emergência.")
-            } header: {
-                Text("Limitações")
+
+                Section(header: Text("Limitações").foregroundColor(palette.muted)) {
+                    VStack(alignment: .leading, spacing: 8) {
+                        textListItem("1.", "Não uses o XauXat para chamadas de emergência.")
+                        textListItem("2.", "Mantém o XauXat aberto durante a chamada.")
+                    }
+                    .font(.callout)
+                    .padding(.vertical, 8)
+                }
             }
         }
         .navigationBarHidden(false)
         .navigationTitle("Chamadas")
+    }
+}
+
+private func textListItem(_ n: String, _ text: LocalizedStringKey) -> some View {
+    ZStack(alignment: .topLeading) {
+        Text(n)
+        Text(text).frame(maxWidth: .infinity, alignment: .leading).padding(.leading, 20)
     }
 }
 
