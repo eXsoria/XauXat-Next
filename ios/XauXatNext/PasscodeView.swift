@@ -23,6 +23,8 @@ struct PasscodeView: View {
 
     var title: LocalizedStringKey = "Introduz o teu PIN"
     var onCancel: (() -> Void)?
+    var submitLabel: LocalizedStringKey = "Continuar"
+    var submit: (() -> Void)?
 
     private func cancel() {
         passcode = ""
@@ -78,6 +80,9 @@ struct PasscodeView: View {
             Spacer(minLength: 16)
 
             biometricAction
+            if submit != nil {
+                submitAction.padding(.bottom, 20)
+            }
         }
         .padding(.horizontal, 20)
     }
@@ -88,9 +93,11 @@ struct PasscodeView: View {
                 heading
                 passcodeIndicators
                 if onCancel != nil {
-                    Button("Cancelar", action: cancel)
-                        .disabled(!buttonsEnabled)
-                        .frame(minHeight: 44)
+                    HStack(spacing: 36) {
+                        Button("Cancelar", action: cancel).disabled(!buttonsEnabled)
+                        if submit != nil { submitAction }
+                    }
+                    .frame(minHeight: 44)
                 } else {
                     biometricAction
                 }
@@ -144,6 +151,15 @@ struct PasscodeView: View {
                 .accessibilityIdentifier("profile.biometric")
                 .padding(.bottom, 20)
         }
+    }
+
+    private var submitAction: some View {
+        Button(submitLabel) { submit?() }
+            .font(.body.weight(.semibold))
+            .buttonStyle(.plain)
+            .foregroundColor(palette.ink)
+            .frame(minHeight: 44)
+            .disabled(passcode.count != 6 || !buttonsEnabled)
     }
 }
 

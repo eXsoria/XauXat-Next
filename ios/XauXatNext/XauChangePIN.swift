@@ -63,46 +63,68 @@ struct XauChangePIN: View {
         (mode != .createAlternate || step == .current || PairedConversation.validName(displayName))
     }
 
+    // SetAppPasscodeView and PasscodeView · eXsoria/XauXat 8d263036.
+    private var explanation: String {
+        if step == .confirm, profile.biometricsEnabled {
+            return "Confirma também com \(DeviceBiometrics.label) para manter o desbloqueio biométrico."
+        }
+        switch mode {
+        case .app: return "Os PINs próprios de conversas e cofres mantêm-se."
+        case .pauseAlternate: return "Só o titular do perfil principal pode pôr o perfil de disfarce em pausa."
+        default: return "Confirma os dois PINs para aceder a esta opção. O PIN da aplicação mantém-se."
+        }
+    }
+
     var body: some View {
-        ScrollView {
-            VStack(spacing: 20) {
-                HStack {
-                    Spacer()
-                    Button { dismiss() } label: {
-                        Image(systemName: "xmark").font(.title2).frame(width: 44, height: 44)
+        Group {
+            if mode != .createAlternate && step != .done && step != .review {
+                PasscodeView(passcode: $pin, reason: warning ?? status.message ?? explanation,
+                             buttonsEnabled: work == nil && !profile.busy && !status.blocked && scene == .active,
+                             title: "\(title)", onCancel: { dismiss() }, submitLabel: action, submit: submit)
+                    .id(step)
+                    .onChange(of: pin) { if !$0.isEmpty { warning = nil } }
+            } else {
+                ScrollView {
+                    VStack(spacing: 20) {
+                        HStack {
+                            Spacer()
+                            Button { dismiss() } label: {
+                                Image(systemName: "xmark").font(.title2).frame(width: 44, height: 44)
+                            }
+                            .disabled(work != nil)
+                            .accessibilityLabel("Fechar")
+                        }
+                        Image(systemName: step == .done ? "checkmark.circle" : "lock")
+                            .font(.largeTitle).padding(.top, 22)
+                        Text(verbatim: title).font(.title2.bold())
+                        if step == .done {
+                            if mode == .app {
+                                Text("Usa o novo PIN para abrir a aplicação e tudo o que protegeste com o PIN da aplicação.")
+                            } else if profile.alternatePaused {
+                                Text("As conversas e os cofres estão guardados. Para voltar a usar este perfil, reativa-o nestas definições.")
+                            } else {
+                                Text("Tranca a aplicação e introduz o PIN de disfarce para abrir o perfil separado. Usa o PIN habitual para regressar a este perfil.")
+                            }
+                            XauXatPrimaryButton(label: "Concluído", enabled: true) { dismiss() }
+                        } else if step == .review {
+                            if mode == .pauseAlternate {
+                                Text("O PIN de disfarce deixa de abrir a aplicação. As conversas e os cofres ficam guardados. Para reativar o perfil vais precisar dos dois PINs.")
+                            } else {
+                                Text("O PIN de disfarce volta a abrir o perfil com as conversas e os cofres que lá guardaste.")
+                            }
+                            XauXatPrimaryButton(label: action, enabled: ready, action: submit)
+                                .accessibilityIdentifier("appLock.alternate.confirm")
+                            Button("Cancelar") { dismiss() }.disabled(work != nil)
+                        } else {
+                            fields
+                        }
                     }
-                    .disabled(work != nil)
-                    .accessibilityLabel("Fechar")
-                }
-                Image(systemName: step == .done ? "checkmark.circle" : "lock")
-                    .font(.largeTitle).padding(.top, 22)
-                Text(verbatim: title).font(.title2.bold())
-                if step == .done {
-                    if mode == .app {
-                        Text("Usa o novo PIN para abrir a aplicação e tudo o que protegeste com o PIN da aplicação.")
-                    } else if profile.alternatePaused {
-                        Text("As conversas e os cofres estão guardados. Para voltar a usar este perfil, reativa-o nestas definições.")
-                    } else {
-                        Text("Tranca a aplicação e introduz o PIN de disfarce para abrir o perfil separado. Usa o PIN habitual para regressar a este perfil.")
-                    }
-                    XauXatPrimaryButton(label: "Concluído", enabled: true) { dismiss() }
-                } else if step == .review {
-                    if mode == .pauseAlternate {
-                        Text("O PIN de disfarce deixa de abrir a aplicação. As conversas e os cofres ficam guardados. Para reativar o perfil vais precisar dos dois PINs.")
-                    } else {
-                        Text("O PIN de disfarce volta a abrir o perfil com as conversas e os cofres que lá guardaste.")
-                    }
-                    XauXatPrimaryButton(label: action, enabled: ready, action: submit)
-                        .accessibilityIdentifier("appLock.alternate.confirm")
-                    Button("Cancelar") { dismiss() }.disabled(work != nil)
-                } else {
-                    fields
+                    .padding(.horizontal, 22)
+                    .padding(.vertical, 16)
+                    .foregroundStyle(palette.ink)
+                    .multilineTextAlignment(.center)
                 }
             }
-            .padding(.horizontal, 22)
-            .padding(.vertical, 16)
-            .foregroundStyle(palette.ink)
-            .multilineTextAlignment(.center)
         }
         .background(palette.background.ignoresSafeArea())
         .overlay { if scene != .active { palette.background.ignoresSafeArea() } }
