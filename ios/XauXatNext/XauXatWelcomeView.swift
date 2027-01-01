@@ -66,7 +66,7 @@ struct XauXatWelcomeView: View {
                                 switch step {
                                 case 0: welcomeStep(geometry)
                                 case 1: nameStep(geometry)
-                                default: pinStep(geometry)
+                                default: createPINStep(geometry)
                                 }
                             }
                             .frame(minHeight: max(0, geometry.size.height - 58))
@@ -274,6 +274,87 @@ struct XauXatWelcomeView: View {
         }
         .padding(.horizontal, 22)
         .padding(.bottom, focusedField == nil ? 71 : 14)
+    }
+
+    // XauXat 0.0.1 · 8d263036 · apps/ios/Shared/Views/XauXatHomeView.swift (AGPL-3.0).
+    private func createPINStep(_ geometry: GeometryProxy) -> some View {
+        let compact = geometry.size.height < 700
+
+        return VStack(spacing: 0) {
+            Text("Cria o ***teu*** PIN")
+                .font(.system(size: compact ? 24 : 27, weight: .medium))
+                .foregroundStyle(palette.ink)
+                .padding(.top, compact ? 48 : 78)
+
+            Text("Este PIN protege o teu **xauxat**\nneste dispositivo.")
+                .font(.system(size: compact ? 13 : 14, weight: .regular))
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+                .foregroundStyle(palette.muted)
+                .padding(.top, compact ? 24 : 44)
+
+            ZStack {
+                HStack(spacing: compact ? 16 : 20) {
+                    ForEach(0..<6, id: \.self) { index in
+                        Circle()
+                            .fill(index < pin.count ? palette.ivory : Color.clear)
+                            .overlay {
+                                Circle().stroke(palette.ivory, lineWidth: 1)
+                            }
+                            .frame(width: 21, height: 21)
+                    }
+                }
+                .accessibilityHidden(true)
+
+                SecureField("", text: Binding(get: { pin }, set: { pin = Self.onboardingPIN($0) }))
+                    .keyboardType(.numberPad)
+                    .disabled(waiting)
+                    .focused($focusedField, equals: .pin)
+                    .foregroundColor(.clear)
+                    .tint(.clear)
+                    .frame(height: 44)
+                    .accessibilityLabel("PIN de seis dígitos")
+                    .accessibilityIdentifier(unlocking ? "profile.pin" : "onboarding.pin")
+            }
+            .contentShape(Rectangle())
+            .onTapGesture { if !waiting { focusedField = .pin } }
+            .padding(.top, compact ? 29 : 61)
+
+            VStack(spacing: 0) {
+                Image(systemName: "lock")
+                    .font(.system(size: 22, weight: .light))
+                    .foregroundStyle(palette.ink)
+
+                VStack(spacing: 5) {
+                    Text("O teu PIN é da tua responsabilidade.")
+                        .font(.system(size: compact ? 12 : 13, weight: .semibold))
+
+                    Text("Nunca sai do teu dispositivo.")
+                        .font(.system(size: compact ? 12 : 13, weight: .regular))
+
+                    Text("Não o podemos recuperar.")
+                        .font(.system(size: compact ? 12 : 13, weight: .regular))
+                }
+                .multilineTextAlignment(.center)
+                .foregroundStyle(palette.muted)
+                .padding(.top, compact ? 10 : 14)
+            }
+            .padding(.top, compact ? 31 : 48)
+
+            Spacer(minLength: 18)
+
+            XauXatPrimaryButton(
+                label: "Continuar",
+                enabled: validPIN,
+                action: advanceToNotifications
+            )
+            .accessibilityIdentifier("onboarding.pinContinue")
+
+        }
+        .padding(.horizontal, 22)
+        .padding(.bottom, compact ? 24 : 71)
+        .contentShape(Rectangle())
+        .onTapGesture { focusedField = .pin }
     }
 
     private func pinStep(_ geometry: GeometryProxy) -> some View {
