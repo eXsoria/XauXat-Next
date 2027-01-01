@@ -328,9 +328,24 @@ struct XauNewChat: View {
     private var contactPrivacy: some View { XauContactPrivacy(chat: chat, palette: palette) }
 
     @ViewBuilder private func pending(_ thread: PairedSnapshot) -> some View {
-        if let end = thread.inviteExpiresAt { expiryLabel(end) }
-        if thread.inviteAccess != .both && thread.phase != .invalidated {
-            Text(verbatim: thread.inviteAccess.label).font(.headline)
+        if thread.phase == .inviting {
+            XauXatSettingsCard(palette: palette) {
+                VStack(spacing: 12) {
+                    LabeledContent("Estado do convite", value: thread.inviteExpired ? "Expirado" : "Ativo")
+                    if let end = thread.inviteExpiresAt {
+                        LabeledContent("Expira", value: end.formatted(date: .abbreviated, time: .shortened))
+                            .accessibilityIdentifier("invite.deadline")
+                    }
+                    LabeledContent("Mensagens", value: thread.inviteAccess.canMessage ? "Sim" : "Não")
+                    LabeledContent("Chamadas de áudio", value: thread.inviteAccess.canCall ? "Sim" : "Não")
+                }
+                .padding(16)
+            }
+        } else {
+            if let end = thread.inviteExpiresAt { expiryLabel(end) }
+            if thread.inviteAccess != .both && thread.phase != .invalidated {
+                Text(verbatim: thread.inviteAccess.label).font(.headline)
+            }
         }
         switch thread.phase {
         case .inviting:
@@ -443,19 +458,8 @@ struct XauNewChat: View {
     }
 
     @ViewBuilder private func shareCode(_ link: String, until end: Date?) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("Partilha este código QR de utilização única")
-                .font(.footnote).foregroundStyle(palette.muted).textCase(.uppercase)
-            // The full Next link fits a single QR, while a v3 envelope
-            // repeats that link and exceeds the byte limit. The issuer
-            // always enforces the deadline, even when reading this QR.
-            XauInviteCode(link: link)
-                .padding()
-                .background(Color(uiColor: .secondarySystemGroupedBackground),
-                            in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-            Text("Toca no código QR para partilhar a imagem em privado. Também podes mostrá-lo pessoalmente ou numa videochamada.")
-                .font(.footnote).foregroundStyle(palette.muted)
-        }
+        // The issuer enforces the deadline even when reading this QR.
+        XauInvitationImage(link: link, palette: palette)
         Button("Copiar link") {
             guard scene == .active, chat.snapshot?.phase == .inviting,
                   chat.snapshot?.link == link, chat.snapshot?.inviteExpiresAt == end else { return }

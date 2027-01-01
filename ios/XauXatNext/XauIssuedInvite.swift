@@ -1,5 +1,6 @@
 // Protected one-use invitation of XauXat 370, NewChatView.swift.
 // Only the sealed outer URL can reach the renderer and share sheet.
+// InviteView, NewChatView.swift, eXsoria/XauXat 8d263036. AGPL-3.0-only.
 import SwiftUI
 
 @MainActor
@@ -9,6 +10,8 @@ struct XauIssuedInvite: View {
     let code: String?
     @EnvironmentObject private var profile: XauProfile
     @Environment(\.scenePhase) private var scene
+    @Environment(\.colorScheme) private var scheme
+    private var palette: XauXatPalette { XauXatPalette(scheme) }
     @State private var share: XauInviteGuard.Share?
     @State private var failed = false
     @State private var permit: ProfilePermit?
@@ -23,35 +26,38 @@ struct XauIssuedInvite: View {
     var body: some View {
         VStack(spacing: 16) {
             if current, let share {
-                if request.requiresCode {
-                    Label("Convite com código", systemImage: "lock.fill").font(.headline)
-                } else {
-                    Text("Partilha este código QR de utilização única").font(.footnote)
-                }
-                if showingCode, let code {
-                    Text("Partilha o código em separado. Só aparece durante a criação.")
-                        .font(.footnote).foregroundStyle(.secondary)
-                    Text(verbatim: code).font(.title3.monospaced().bold())
-                    Button(copied == "code" ? "Código copiado" : "Copiar código") {
-                        copy(code, kind: "code")
-                    }.accessibilityIdentifier("invite.code.copyCode")
-                    Button("Voltar ao QR") { showingCode = false }
-                } else {
-                    XauInviteCode(link: share.link)
-                        .padding()
-                        .background(Color(uiColor: .secondarySystemGroupedBackground),
-                                    in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                    Button(copied == "link" ? "Link copiado" : "Copiar link") {
-                        copy(share.link, kind: "link")
-                    }.accessibilityIdentifier("invite.code.copyLink")
-                    if code != nil {
-                        Button("Mostrar código de convite") { showingCode = true }
-                            .accessibilityIdentifier("invite.code.reveal")
-                    } else if request.requiresCode {
-                        Text("Usa o código que guardaste ao criar este convite. Se o perdeste, cancela o convite e cria outro.")
-                            .font(.footnote).foregroundStyle(.secondary)
+                if let code, request.requiresCode {
+                    XauXatSettingsCard(palette: palette) {
+                        Button {
+                            showingCode = true
+                        } label: {
+                            Label("Mostrar código de convite", systemImage: "key")
+                                .frame(maxWidth: .infinity, minHeight: 50, alignment: .leading)
+                                .padding(.horizontal, 16)
+                        }
+                        .accessibilityIdentifier("invite.code.reveal")
+                        .alert("Código de convite", isPresented: $showingCode) {
+                            Button("Copiar código") {
+                                copy(code, kind: "code")
+                            }
+                            .accessibilityIdentifier("invite.code.copyCode")
+                            Button("Concluído", role: .cancel) {}
+                        } message: {
+                            if current { Text(verbatim: code) }
+                        }
                     }
+                    XauXatSettingsFooter {
+                        Text(copied == "code" ? "Código copiado. Partilha-o em separado."
+                             : "Partilha o código em separado. Só fica disponível até fechares este ecrã.")
+                    }
+                } else if request.requiresCode {
+                    Text("Usa o código que guardaste ao criar este convite. Se o perdeste, cancela o convite e cria outro.")
+                        .font(.footnote).foregroundStyle(.secondary)
                 }
+                XauInvitationImage(link: share.link, palette: palette)
+                Button(copied == "link" ? "Link copiado" : "Copiar link") {
+                    copy(share.link, kind: "link")
+                }.accessibilityIdentifier("invite.code.copyLink")
             } else if failed {
                 Text("Não foi possível abrir o QR protegido. Cancela este convite e cria outro.")
                     .foregroundStyle(.secondary)
