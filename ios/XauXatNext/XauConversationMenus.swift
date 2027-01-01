@@ -2,7 +2,9 @@
 // See ios/NOTICE.md. Resolve actions against live rows, without caching text.
 import SwiftUI
 
+// UI from eXsoria/XauXat 8d263036, Chat/ChatView.swift (SimpleX Chat 2022). AGPL-3.0, see ios/NOTICE.md.
 struct XauMessageActions: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let outgoing: Bool
     let unavailable: () -> Void
     let report: (() -> Void)?
@@ -34,14 +36,14 @@ struct XauMessageActions: View {
                     }
                 }
             case .reply:
-                Button { reply?() } label: { Label("Responder", systemImage: "arrowshape.turn.up.left") }
+                Button { withAnimation(reduceMotion ? nil : .default) { reply?() } } label: { Label("Responder", systemImage: "arrowshape.turn.up.left") }
                     .accessibilityIdentifier("message.reply")
             case .share:
                 XauExportActions(selection: export, only: .share)
             case .copy:
                 XauExportActions(selection: export, only: .copy)
             case .edit:
-                Button { edit?() } label: { Label("Editar", systemImage: "square.and.pencil") }
+                Button { withAnimation(reduceMotion ? nil : .default) { edit?() } } label: { Label("Editar", systemImage: "square.and.pencil") }
                     .accessibilityIdentifier("message.edit")
             case .forward:
                 Button { forward?() } label: { Label("Reencaminhar", systemImage: "arrowshape.turn.up.forward") }
@@ -53,12 +55,12 @@ struct XauMessageActions: View {
                     .disabled(erase == nil)
                     .accessibilityIdentifier("message.erase")
             case .report:
-                Button { report?() } label: { Label("Denunciar", systemImage: "flag") }
+                Button(role: .destructive) { report?() } label: { Label("Denunciar", systemImage: "flag") }
                     .accessibilityIdentifier("message.report")
             case .separator:
                 Divider()
             case .select:
-                Button { select?() } label: { Label("Selecionar", systemImage: "checkmark.circle") }
+                Button { withAnimation(reduceMotion ? nil : .default) { select?() } } label: { Label("Selecionar", systemImage: "checkmark.circle") }
                     .accessibilityIdentifier("message.select")
             }
         }
@@ -68,14 +70,21 @@ struct XauMessageActions: View {
                                           add: @escaping (ConversationReactions.Emoji) -> Void) -> some View {
         if #available(iOS 16.4, *) {
             ControlGroup {
-                ForEach(emoji.prefix(3), id: \.self) { icon in
-                    Button(icon.glyph) { add(icon) }
-                }
-                Menu {
-                    ForEach(emoji.dropFirst(3), id: \.self) { icon in
+                if emoji.count > 4 {
+                    ForEach(emoji.prefix(3), id: \.self) { icon in
                         Button(icon.glyph) { add(icon) }
                     }
-                } label: { Image(systemName: "ellipsis") }
+                    Menu {
+                        ForEach(emoji.dropFirst(3), id: \.self) { icon in
+                            Button(icon.glyph) { add(icon) }
+                        }
+                    } label: { Image(systemName: "ellipsis") }
+                    .accessibilityLabel("Mais reações")
+                } else {
+                    ForEach(emoji, id: \.self) { icon in
+                        Button(icon.glyph) { add(icon) }
+                    }
+                }
             }
             .controlGroupStyle(.compactMenu)
         } else {
