@@ -52,6 +52,8 @@ struct XauSettingsPrivacy: View {
 
 @MainActor
 private struct XauSettingsLock: View {
+    // XauXat 0.0.1 · 8d263036 · UserSettings/PrivacySettings.swift · AGPLv3.
+    @AppStorage(XauXatPINKeypadSession.shufflePreferenceKey) private var shufflePIN = false
     @State private var unavailable = false
     @State private var modeChange: XauBiometricChange.Mode?
     @State private var changingPIN: XauChangePIN.Mode?
@@ -64,6 +66,16 @@ private struct XauSettingsLock: View {
     var body: some View {
         XauXatSettingsPage {
             appLock
+            if plus.hasAccess {
+                XauXatSettingsSection {
+                    Toggle("Baralhar o teclado do PIN", isOn: $shufflePIN)
+                        .xauXatSettingsField()
+                        .accessibilityIdentifier("xauxat.settings.shufflePIN")
+                } footer: {
+                    Text("Os algarismos aparecem por uma ordem aleatória sempre que introduzes o PIN de desbloqueio.")
+                }
+            }
+
             XauVaultLockSection()
             XauXatSettingsSection {
                 lockOption("Apagar todos os dados do XauXat neste dispositivo")
@@ -161,31 +173,28 @@ private struct XauSettingsLock: View {
         XauXatSettingsSection {
             lockOption("Ativar bloqueio", active: true)
             XauXatSettingsDivider()
-            Menu {
-                Button {
-                    if profile.biometricsEnabled { modeChange = .pin }
-                } label: {
-                    if !profile.biometricsEnabled { Label("PIN", systemImage: "checkmark") }
-                    else { Text("PIN") }
+            HStack {
+                Text("Modo de bloqueio")
+                Spacer()
+                // A menu choice requests authentication. Only the verified profile
+                // can change the selected mode or enable biometric unlock.
+                Picker("Modo de bloqueio", selection: Binding(
+                    get: { profile.biometricsEnabled },
+                    set: { enabled in
+                        guard enabled != profile.biometricsEnabled, !profile.hasAlternate else { return }
+                        modeChange = enabled ? .biometric : .pin
+                    }
+                )) {
+                    Text("PIN").tag(false)
+                    Text(DeviceBiometrics.label).tag(true)
+                        .accessibilityIdentifier("appLock.biometric")
                 }
-                Button {
-                    if !profile.biometricsEnabled { modeChange = .biometric }
-                } label: {
-                    if profile.biometricsEnabled { Label(DeviceBiometrics.label, systemImage: "checkmark") }
-                    else { Text(DeviceBiometrics.label) }
-                }
-                .accessibilityIdentifier("appLock.biometric")
-            } label: {
-                HStack {
-                    Text("Modo de bloqueio")
-                    Spacer()
-                    Text(profile.biometricsEnabled ? DeviceBiometrics.label : "PIN").foregroundStyle(palette.ivory)
-                    Image(systemName: "chevron.up.chevron.down").font(.caption2).foregroundStyle(palette.muted)
-                }
+                .pickerStyle(.menu)
+                .labelsHidden()
+                .accessibilityIdentifier("appLock.mode")
             }
-            .buttonStyle(XauXatSettingsActionStyle())
-            .accessibilityIdentifier("appLock.mode")
-            .disabled(profile.hasAlternate)
+            .xauXatSettingsField()
+            .disabled(profile.hasAlternate || profile.busy || modeChange != nil)
             XauXatSettingsDivider()
             lockChoice("Bloquear após", value: "Imediatamente")
             if !profile.isAlternate {
