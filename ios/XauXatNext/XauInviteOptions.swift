@@ -324,13 +324,15 @@ struct XauInviteOptions: View {
 }
 
 // Adaptado de AddContactLearnMore.swift, © 2023 SimpleX Chat.
+// AddContactLearnMore.swift, eXsoria/XauXat 8d263036, AGPL-3.0-only.
 struct XauInviteHelp: View {
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         XauXatSettingsList {
             Text("Código QR de convite")
-                .font(.largeTitle.bold())
+                .font(.largeTitle)
+                .bold()
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.vertical)
                 .padding(.trailing, 44)
@@ -348,9 +350,18 @@ struct XauInviteHelp: View {
             .listRowInsets(EdgeInsets())
         }
         .overlay(alignment: .topTrailing) {
-            Button { dismiss() } label: {
+            Button {
+                dismiss()
+            } label: {
                 Image(systemName: "xmark")
                     .font(.system(size: 15, weight: .semibold))
+                    .foregroundColor(
+                        Color(
+                            red: 222 / 255,
+                            green: 206 / 255,
+                            blue: 175 / 255
+                        )
+                    )
                     .frame(width: 44, height: 44)
                     .contentShape(Rectangle())
             }
@@ -359,6 +370,7 @@ struct XauInviteHelp: View {
             .padding(.trailing, 16)
             .accessibilityLabel("Fechar")
             .accessibilityIdentifier("invite.info.close")
+            .zIndex(100)
         }
     }
 }
