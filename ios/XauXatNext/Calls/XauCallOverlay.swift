@@ -1,3 +1,4 @@
+// UI from eXsoria/XauXat 8d263036, Call/IncomingCallView.swift (Evgeny, SimpleX Chat 2022). AGPL-3.0, see ios/NOTICE.md.
 // UI from eXsoria/XauXat 8d263036, Call/ActiveCallView.swift (Evgeny, SimpleX Chat 2022). AGPL-3.0, see ios/NOTICE.md.
 // IncomingCallView and ActiveCallView, XauXat 370. See ios/NOTICE.md.
 import SwiftUI
@@ -57,7 +58,11 @@ private struct XauAudioScreen: View {
                 .accessibilityLabel("Voltar à chamada")
                 .accessibilityIdentifier("call.restore")
             } else if let snapshot = call.view {
-                activeCall(snapshot)
+                if call.stage == .incoming {
+                    incomingCall(snapshot)
+                } else {
+                    activeCall(snapshot)
+                }
             } else if call.audioOnly {
                 // A suspended conversation never exposes a name or avatar.
                 VStack(spacing: 18) {
@@ -106,6 +111,103 @@ private struct XauAudioScreen: View {
                     }
             }.navigationViewStyle(.stack)
         }
+    }
+
+    private func incomingCall(_ invitation: PairedSnapshot) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if sizeCategory.isAccessibilityCategory {
+                VStack(alignment: .leading, spacing: 12) {
+                    caller(invitation)
+                    incomingActions
+                }
+            } else {
+                HStack(spacing: 10) {
+                    caller(invitation)
+                    Spacer(minLength: 0)
+                    incomingActions
+                }
+            }
+            // The Next caller must still know the relay exception before answering.
+            Text("O áudio passa fora do Tor por um relay, que pode ver o teu endereço IP. As mensagens continuam pelo Tor.")
+                .font(.caption2)
+                .foregroundColor(.white.opacity(0.82))
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .frame(maxWidth: 460)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 32, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 32, style: .continuous)
+            .strokeBorder(.white.opacity(0.15), lineWidth: 1).allowsHitTesting(false))
+        .environment(\.colorScheme, .dark)
+        .privacySensitive()
+        .shadow(color: .black.opacity(0.24), radius: 12, y: 5)
+        .padding(.horizontal, 10)
+        .padding(.top, 4)
+        .gesture(DragGesture(minimumDistance: 24).onEnded { drag in
+            if drag.translation.height < -24, abs(drag.translation.height) > abs(drag.translation.width) {
+                minimized = call.id
+            }
+        })
+        .accessibilityAction(named: Text("Minimizar chamada")) { minimized = call.id }
+    }
+
+    private func caller(_ invitation: PairedSnapshot) -> some View {
+        HStack(spacing: 8) {
+            XauXatAvatar(placement: .row, image: invitation.photo?.thumbnail)
+                .scaleEffect(42.0 / 50.0)
+                .frame(width: 42, height: 42)
+                .background(Color(white: 0.24), in: Circle())
+                .clipShape(Circle())
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Chamada de áudio recebida")
+                    .font(.caption)
+                    .foregroundColor(.white.opacity(0.72))
+                    .accessibilityIdentifier("call.status")
+                Text(verbatim: invitation.contactName)
+                    .font(.body.weight(.semibold))
+                    .foregroundColor(.white)
+            }
+            .lineLimit(sizeCategory.isAccessibilityCategory ? 2 : 1)
+            .accessibilityElement(children: .combine)
+        }
+    }
+
+    private var incomingActions: some View {
+        HStack(spacing: 8) {
+            incomingButton("Recusar", Image(systemName: "phone.down.fill"), Color(uiColor: .systemRed)) {
+                guard call.stage == .incoming else { return }
+                call.hangUp()
+            }
+            incomingButton("Atender", Image(systemName: "phone.fill"), Color(uiColor: .systemGreen)) {
+                guard call.stage == .incoming else { return }
+                _ = call.confirm()
+            }
+            incomingButton("Atender com máscara de voz", Image("xauxat-mask"),
+                           Color(red: 0.87, green: 0.81, blue: 0.69), foreground: .black) {
+                guard call.stage == .incoming else { return }
+                call.confirmMasked()
+            }
+            .accessibilityIdentifier("call.stealth.answer")
+        }
+        .fixedSize()
+    }
+
+    private func incomingButton(_ text: LocalizedStringKey, _ image: Image, _ color: Color,
+                            foreground: Color = .white, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            image
+                .resizable()
+                .renderingMode(.template)
+                .scaledToFit()
+                .frame(width: 21, height: 21)
+                .foregroundColor(foreground)
+                .frame(width: 44, height: 44)
+                .background(color, in: Circle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(Text(text))
     }
 
     private func activeCall(_ snapshot: PairedSnapshot) -> some View {
