@@ -18,6 +18,7 @@ struct ScrollRepresentable<Content: View, ScrollItem>: UIViewControllerRepresent
     let covered: Bool
     let query: String
     let onLayout: (EndlessScrollView<ScrollItem>) -> Void
+    var onBeginDragging: (() -> Void)? = nil
     let content: (Int, ScrollItem) -> Content
 
     func makeUIViewController(context: Context) -> ScrollController {
@@ -26,6 +27,7 @@ struct ScrollRepresentable<Content: View, ScrollItem>: UIViewControllerRepresent
 
     func updateUIViewController(_ controller: ScrollController, context: Context) {
         controller.content = content
+        scrollView.onBeginDragging = onBeginDragging
         let first = controller.query == nil
         let reset = !first && controller.query != query
         controller.query = query
@@ -145,6 +147,7 @@ class EndlessScrollView<ScrollItem>: UIScrollView, UIScrollViewDelegate, UIGestu
     var updateCell: (UIView, Int, [ScrollItem]) -> Void = { cell, _, _ in }
 
 
+    var onBeginDragging: (() -> Void)?
     private var viewportUpdate: DispatchWorkItem?
     private var detached = false
     private var remeasure = false
@@ -168,6 +171,7 @@ class EndlessScrollView<ScrollItem>: UIScrollView, UIScrollViewDelegate, UIGestu
 
     func detach() {
         detached = true
+        onBeginDragging = nil
         viewportUpdate?.cancel()
         viewportUpdate = nil
         listState.onUpdateListener = {}
@@ -729,6 +733,12 @@ class EndlessScrollView<ScrollItem>: UIScrollView, UIScrollViewDelegate, UIGestu
     /// Synchronizing both scrollViews
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
         true
+    }
+
+    func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
+        // UIKit dismisses the keyboard. Synchronise the parent FocusState
+        // too, since the hosted rows live in separate SwiftUI trees.
+        onBeginDragging?()
     }
 
     func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {

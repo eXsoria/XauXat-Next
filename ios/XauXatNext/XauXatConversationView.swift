@@ -1071,10 +1071,11 @@ private struct ConversationTimeline: View {
         let items = XauDirectTimelineItem.newestFirst(entries, unread: unread, showDates: openResult == nil)
         let opening = (bookmark?.opening(entries: entries, unread: unread)).map { entries.count - 1 - $0 }
         return GeometryReader { area in
+            let size = area.size
             ZStack(alignment: .bottomTrailing) {
                 ScrollRepresentable(scrollView: scrollView, items: items, opening: opening,
                                     following: following, covered: covered, query: query,
-                                    onLayout: updateViewport) { index, item in
+                                    onLayout: updateViewport, onBeginDragging: dismissKeyboard) { index, item in
                     let entry = entries[entries.count - 1 - index]
                     let showTail = entry.message.map { message in
                         !message.markedDeleted && message.attachment?.hidesTail(caption: message.text) != true
@@ -1085,17 +1086,17 @@ private struct ConversationTimeline: View {
                         }
                         Group {
                             switch entry {
-                            case .text(let message): bubble(message, height: area.size.height)
+                            case .text(let message): bubble(message, height: size.height)
                             case .rename(let change): XauContactNameChange(change: change)
                             }
                         }
                         .padding(.bottom, XauMessageGrouping.gap(closes: item.closes))
                     }
                     .padding(.horizontal, 16)
-                    .frame(width: area.size.width)
+                    .frame(width: size.width)
                     .coordinateSpace(name: viewport)
                     .environment(\.xauBubbleTail, item.closes && showTail)
-                    .environment(\.xauBubbleWidth, XauMessageGrouping.width(in: area.size.width))
+                    .environment(\.xauBubbleWidth, XauMessageGrouping.width(in: size.width))
                     // Hosting cells are separate SwiftUI trees. Forward the current
                     // actions, export capability, link handler, theme and scene.
                     .environment(\.self, environment)

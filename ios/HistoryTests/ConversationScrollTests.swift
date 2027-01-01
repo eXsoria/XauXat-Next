@@ -38,6 +38,18 @@ final class ConversationScrollTests: XCTestCase {
         XCTAssertFalse(XauDirectContentFilter.links.matches(row))
     }
 
+    @MainActor func testDragSynchronisesComposerFocusOnlyWhileAttached() {
+        let scroll = EndlessScrollView<XauDirectTimelineItem>(frame: .zero)
+        var dismissals = 0
+        scroll.onBeginDragging = { dismissals += 1 }
+        XCTAssertEqual(scroll.keyboardDismissMode, .onDrag)
+        scroll.scrollViewWillBeginDragging(scroll)
+        XCTAssertEqual(dismissals, 1)
+        scroll.detach()
+        scroll.scrollViewWillBeginDragging(scroll)
+        XCTAssertEqual(dismissals, 1)
+    }
+
     @MainActor func testScrollingAcrossManyCellsAndDetachingClearsAllIdentifiers() {
         let host = UIView(frame: CGRect(x: 0, y: 0, width: 320, height: 640))
         let scroll = EndlessScrollView<XauDirectTimelineItem>(frame: host.bounds)
