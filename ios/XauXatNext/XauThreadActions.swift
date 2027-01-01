@@ -1,5 +1,6 @@
 // Adaptado do XauXat 141caa446, XauXatHomeView.swift. Ver ios/NOTICE.md.
 // Os gestos e a seleção usam apenas as conversas presentes no motor Next.
+// Interface de eXsoria/XauXat 8d263036, XauXatHomeView.swift (AGPL-3.0-only).
 import SwiftUI
 
 private struct XauRowRevealedKey: EnvironmentKey {
@@ -181,9 +182,17 @@ struct XauThreadDestination: View {
 
     private var rowButton: some View {
         Button {
-            guard !isSwiping && !suppressNextOpen else { return }
-            if swipeOffset < -1 { closeSwipe() }
-            else { opened = true }
+            if isSwiping || suppressNextOpen {
+                suppressNextOpen = false
+                return
+            }
+
+            if swipeOffset < -1 {
+                closeSwipe()
+                return
+            }
+
+            opened = true
         } label: { label }
         .buttonStyle(.plain)
     }
