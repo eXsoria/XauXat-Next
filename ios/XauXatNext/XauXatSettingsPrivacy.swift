@@ -3,55 +3,115 @@
 // 2026-12-22 · Os controlos não configuráveis não alteram a proteção do perfil.
 import SwiftUI
 
+// XauXat 0.0.1 · 8d263036 · apps/ios/Shared/Views/XauXatHomeView.swift · AGPLv3.
 struct XauSettingsPrivacy: View {
     let name: String
     var photo: ProfilePhoto?
     @Environment(\.colorScheme) private var scheme
-    @State private var unavailable = false
+    @Environment(\.scenePhase) private var scene
     @EnvironmentObject private var profile: XauProfile
     @EnvironmentObject private var directory: XauConversations
+    @State private var showHiddenConversations = false
     private var palette: XauXatPalette { XauXatPalette(scheme) }
 
     var body: some View {
         XauXatSettingsPage(spacing: 0) {
             XauXatSectionTitle("DISPOSITIVO", palette: palette)
             XauXatSettingsCard(palette: palette) {
-                NavigationLink { XauSettingsLock() } label: {
-                    XauXatSettingsRow(palette: palette, symbol: "lock.fill",
-                                      title: "Bloqueio da aplicação",
-                                      value: profile.biometricsEnabled ? DeviceBiometrics.label : "PIN")
+                NavigationLink {
+                    XauSettingsLock()
+                        .navigationTitle("Bloqueio da aplicação")
+                } label: {
+                    XauXatSettingsRow(
+                        palette: palette,
+                        symbol: "lock.fill",
+                        title: "Bloqueio da aplicação",
+                        value: profile.biometricsEnabled ? DeviceBiometrics.label : "PIN"
+                    )
                 }
                 .accessibilityIdentifier("account.appLock")
-                NavigationLink { XauArchivePage() } label: {
-                    XauXatSettingsRow(palette: palette, symbol: "archivebox", title: "Conversas arquivadas")
+                // XauArchivePage owns the Next authentication challenge and revocable grant.
+                NavigationLink(isActive: $showHiddenConversations) {
+                    XauArchivePage()
+                } label: {
+                    XauXatSettingsRow(
+                        palette: palette,
+                        symbol: "archivebox",
+                        title: "Conversas arquivadas"
+                    )
                 }
                 .accessibilityIdentifier("xauxat.settings.archive")
-                XauGroupArchiveSetting(groups: directory.groups)
-                if profile.allowsExternalInbox, XauShareInbox.isConfigured, directory.access != nil {
+                XauArchivePINRow(groups: directory.groups, palette: palette)
+                NavigationLink {
+                    XauSettingsIdentities(protectedOnly: true)
+                } label: {
+                    XauXatSettingsRow(
+                        palette: palette,
+                        symbol: "person.crop.circle.badge.checkmark",
+                        title: "Perfis protegidos",
+                        showSeparator: false
+                    )
+                }
+            }
+
+            Text("O XauXat oculta sempre o conteúdo no seletor de aplicações. As definições de segurança ficam neste dispositivo.")
+                .font(.system(size: 11, weight: .regular, design: .default))
+                .foregroundStyle(palette.muted)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, 5)
+                .padding(.top, 18)
+
+            if profile.allowsExternalInbox, XauShareInbox.isConfigured, directory.access != nil {
+                XauXatSectionTitle("PARTILHA", palette: palette).padding(.top, 26)
+                XauXatSettingsCard(palette: palette) {
                     NavigationLink { XauShareSettings(shares: directory.shares) } label: {
                         XauXatSettingsRow(palette: palette, symbol: "square.and.arrow.down",
-                                          title: "Partilha de outras apps")
+                                          title: "Partilha de outras apps", showSeparator: false)
                     }
                     .accessibilityIdentifier("account.incomingShares")
                 }
-                NavigationLink { XauSettingsIdentities(protectedOnly: true) } label: {
-                    XauXatSettingsRow(palette: palette, symbol: "person.crop.circle.badge.checkmark",
-                                      title: "Perfis protegidos", showSeparator: false)
-                }
-            }
-            XauXatSettingsFooter {
-                Text("As definições de segurança ficam neste dispositivo.")
             }
         }
         .navigationBarHidden(false)
         .navigationTitle("Privacidade e segurança")
         .buttonStyle(.plain)
-        .xauUnavailable($unavailable)
+        .onChange(of: profile.slotID) { _ in showHiddenConversations = false }
+        .onChange(of: scene) { if $0 == .background { showHiddenConversations = false } }
+    }
+}
+
+private struct XauArchivePINRow: View {
+    @ObservedObject var groups: XauGroups
+    let palette: XauXatPalette
+    @EnvironmentObject private var profile: XauProfile
+    @ObservedObject private var plus = XauXatPlusEntitlements.shared
+
+    var body: some View {
+        if plus.isAuthorized(for: .hiddenChats) ||
+            (groups.owner == profile.slotID && groups.privacy?.archiveStamp != nil) {
+            XauGroupArchiveSetting(groups: groups)
+        } else {
+            NavigationLink {
+                XauXatPlusView(plus: plus)
+                    .navigationTitle("XauXat Plus")
+                    .navigationBarTitleDisplayMode(.inline)
+            } label: {
+                XauXatSettingsRow(
+                    palette: palette,
+                    symbol: "number",
+                    title: "PIN dos grupos arquivados",
+                    value: "Plus"
+                )
+            }
+            .accessibilityIdentifier("xauxat.settings.archivePIN")
+        }
     }
 }
 
 @MainActor
 private struct XauSettingsLock: View {
+    // XauXat 0.0.1 · 8d263036 · UserSettings/PrivacySettings.swift · AGPLv3.
+    @AppStorage(XauXatPINKeypadSession.shufflePreferenceKey) private var shufflePIN = false
     @State private var unavailable = false
     @State private var modeChange: XauBiometricChange.Mode?
     @State private var changingPIN: XauChangePIN.Mode?
@@ -64,6 +124,16 @@ private struct XauSettingsLock: View {
     var body: some View {
         XauXatSettingsPage {
             appLock
+            if plus.hasAccess {
+                XauXatSettingsSection {
+                    Toggle("Baralhar o teclado do PIN", isOn: $shufflePIN)
+                        .xauXatSettingsField()
+                        .accessibilityIdentifier("xauxat.settings.shufflePIN")
+                } footer: {
+                    Text("Os algarismos aparecem por uma ordem aleatória sempre que introduzes o PIN de desbloqueio.")
+                }
+            }
+
             XauVaultLockSection()
             XauXatSettingsSection {
                 lockOption("Apagar todos os dados do XauXat neste dispositivo")
@@ -161,31 +231,28 @@ private struct XauSettingsLock: View {
         XauXatSettingsSection {
             lockOption("Ativar bloqueio", active: true)
             XauXatSettingsDivider()
-            Menu {
-                Button {
-                    if profile.biometricsEnabled { modeChange = .pin }
-                } label: {
-                    if !profile.biometricsEnabled { Label("PIN", systemImage: "checkmark") }
-                    else { Text("PIN") }
+            HStack {
+                Text("Modo de bloqueio")
+                Spacer()
+                // A menu choice requests authentication. Only the verified profile
+                // can change the selected mode or enable biometric unlock.
+                Picker("Modo de bloqueio", selection: Binding(
+                    get: { profile.biometricsEnabled },
+                    set: { enabled in
+                        guard enabled != profile.biometricsEnabled, !profile.hasAlternate else { return }
+                        modeChange = enabled ? .biometric : .pin
+                    }
+                )) {
+                    Text("PIN").tag(false)
+                    Text(DeviceBiometrics.label).tag(true)
+                        .accessibilityIdentifier("appLock.biometric")
                 }
-                Button {
-                    if !profile.biometricsEnabled { modeChange = .biometric }
-                } label: {
-                    if profile.biometricsEnabled { Label(DeviceBiometrics.label, systemImage: "checkmark") }
-                    else { Text(DeviceBiometrics.label) }
-                }
-                .accessibilityIdentifier("appLock.biometric")
-            } label: {
-                HStack {
-                    Text("Modo de bloqueio")
-                    Spacer()
-                    Text(profile.biometricsEnabled ? DeviceBiometrics.label : "PIN").foregroundStyle(palette.ivory)
-                    Image(systemName: "chevron.up.chevron.down").font(.caption2).foregroundStyle(palette.muted)
-                }
+                .pickerStyle(.menu)
+                .labelsHidden()
+                .accessibilityIdentifier("appLock.mode")
             }
-            .buttonStyle(XauXatSettingsActionStyle())
-            .accessibilityIdentifier("appLock.mode")
-            .disabled(profile.hasAlternate)
+            .xauXatSettingsField()
+            .disabled(profile.hasAlternate || profile.busy || modeChange != nil)
             XauXatSettingsDivider()
             lockChoice("Bloquear após", value: "Imediatamente")
             if !profile.isAlternate {
@@ -229,6 +296,7 @@ private struct XauSettingsLock: View {
     }
 }
 
+// XauXat 0.0.1 · 8d263036 · apps/ios/Shared/Views/XauXatHomeView.swift · AGPLv3.
 @MainActor
 struct XauSettingsNotifications: View {
     @ObservedObject var push: XauNotifications
@@ -259,42 +327,80 @@ struct XauSettingsNotifications: View {
         }
     }
 
+    private var palette: XauXatPalette { XauXatPalette(scheme) }
+
+    private var needsAttention: Bool {
+        push.message != nil || push.contactIssue || push.denied ||
+        push.status?.unconfirmed == true || push.status?.state == .invalid
+    }
+
     var body: some View {
         XauXatSettingsPage(spacing: 0) {
-            XauXatSectionTitle("ENTREGA", palette: XauXatPalette(scheme))
+            XauXatSectionTitle("ENTREGA", palette: palette)
             XauNotificationChoices(mode: push.mode, available: push.available, choose: push.choose)
                 .disabled(push.busy || !push.available)
-            VStack(alignment: .leading, spacing: 10) {
-                if push.busy { ProgressView("A atualizar…") }
-                Text(verbatim: push.message ?? state)
-                    .accessibilityIdentifier("notifications.status")
-                if push.status?.unconfirmed == true {
-                    Text("Não foi possível confirmar a remoção no servidor.")
-                        .accessibilityIdentifier("notifications.unconfirmed")
-                }
-                if push.contactIssue {
-                    Text("Há conversas com a atualização das notificações pendente. Tenta novamente com o Tor ligado.")
-                }
-                if push.denied, let url = URL(string: UIApplication.openSettingsURLString) {
-                    Button("Abrir Definições do iOS") { UIApplication.shared.open(url) }
-                        .buttonStyle(.bordered)
-                }
-                if push.available && (push.mode != .off || push.message != nil || push.contactIssue ||
-                                      push.status?.state == .deleting) {
-                    Button(push.mode == .off ? "Tentar novamente" : "Repetir verificação", action: push.retry)
-                        .buttonStyle(.bordered).disabled(push.busy)
-                        .accessibilityIdentifier("notifications.retry")
-                }
-                Text("A ativação usa o serviço de notificações da Apple. As mensagens só são sincronizadas com a aplicação aberta e desbloqueada.")
+
+            Text("As notificações estão desligadas por predefinição. Ativá-las usa o serviço de notificações da Apple. O conteúdo das mensagens continua cifrado.")
+                .font(.system(size: 11, weight: .regular, design: .default))
+                .foregroundStyle(palette.muted)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, 5)
+                .padding(.top, 18)
+
+            Text(verbatim: push.message ?? state)
+                .font(.system(size: 11, weight: .regular, design: .default))
+                .foregroundStyle(needsAttention ? palette.danger : palette.muted)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, 5)
+                .padding(.top, 10)
+                .accessibilityIdentifier("notifications.status")
+
+            if push.status?.unconfirmed == true {
+                Text("Não foi possível confirmar a remoção no servidor.")
+                    .font(.system(size: 11))
+                    .foregroundStyle(palette.danger)
+                    .padding(.horizontal, 5)
+                    .padding(.top, 10)
+                    .accessibilityIdentifier("notifications.unconfirmed")
             }
-            .font(.system(size: 11))
-            .foregroundStyle(XauXatPalette(scheme).muted)
-            .fixedSize(horizontal: false, vertical: true)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, 5)
-            .padding(.top, 18)
+            if push.contactIssue {
+                Text("Há conversas com a atualização das notificações pendente. Tenta novamente com o Tor ligado.")
+                    .font(.system(size: 11))
+                    .foregroundStyle(palette.danger)
+                    .padding(.horizontal, 5)
+                    .padding(.top, 10)
+            }
+            if push.denied, let url = URL(string: UIApplication.openSettingsURLString) {
+                Button("Abrir Definições do iOS") { UIApplication.shared.open(url) }
+                    .padding(.horizontal, 5)
+                    .padding(.top, 10)
+            }
+            if push.available && (push.mode != .off || push.message != nil || push.contactIssue ||
+                                  push.status?.state == .deleting) {
+                Button(push.mode == .off ? "Tentar novamente" : "Repetir verificação", action: push.retry)
+                    .padding(.horizontal, 5)
+                    .padding(.top, 10)
+                    .disabled(push.busy)
+                    .accessibilityIdentifier("notifications.retry")
+            }
+
+            Text("As mensagens só são sincronizadas com a aplicação aberta e desbloqueada.")
+                .font(.system(size: 11, weight: .regular, design: .default))
+                .foregroundStyle(palette.muted)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, 5)
+                .padding(.top, 10)
         }
         .navigationBarHidden(false)
         .navigationTitle("Notificações")
+        .buttonStyle(.plain)
+        .overlay {
+            if push.busy {
+                ProgressView()
+                    .tint(palette.ivory)
+                    .accessibilityLabel("A atualizar…")
+                    .allowsHitTesting(false)
+            }
+        }
     }
 }

@@ -53,6 +53,8 @@ struct XauReceiveShares: ViewModifier {
 
 @MainActor
 private struct XauShareReview: View {
+    // SimpleX SE/ShareView.swift · 8d263036 · Levitating Pineapple, © 2024 SimpleX Chat (AGPLv3).
+    @State private var search = ""
     struct Choice {
         let contact: UUID
         let session: ConversationBookmark
@@ -96,8 +98,10 @@ private struct XauShareReview: View {
                 }
             }
             .privacySensitive()
-            .navigationTitle("Partilhar no XauXat")
-            .navigationBarTitleDisplayMode(.inline)
+            .navigationTitle("Partilhar")
+            .searchable(text: $search, placement: .navigationBarDrawer(displayMode: .always), prompt: "Pesquisar")
+            .disableAutocorrection(true)
+            .textInputAutocapitalization(.never)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button(shares.pendingID == nil ? "Fechar" : "Mais tarde") { shares.later() }
@@ -118,17 +122,23 @@ private struct XauShareReview: View {
         }
         .navigationViewStyle(.stack)
         .interactiveDismissDisabled(shares.busy)
-        .onChange(of: shares.pendingID) { _ in choice = nil; deleting = false }
+        .onChange(of: shares.pendingID) { _ in choice = nil; deleting = false; search = "" }
+        .onChange(of: scene) { if $0 != .active { search = "" } }
     }
 
     private var destinations: some View {
-        let targets = directory.sessions.filter { $0.shareCandidate(owner: selection.owner) != nil }
+        let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
+        let targets = directory.sessions.filter { chat in
+            guard let view = chat.shareCandidate(owner: selection.owner) else { return false }
+            return query.isEmpty || view.contactName.localizedCaseInsensitiveContains(query)
+        }
         return Section("Escolhe uma conversa") {
-            if targets.isEmpty { Text("Não há conversas disponíveis.").foregroundStyle(.secondary) }
+            if targets.isEmpty { Text(query.isEmpty ? "Não há conversas disponíveis." : "Sem resultados.").foregroundStyle(.secondary) }
             ForEach(targets, id: \.subscriptionID) { chat in
                 if let view = chat.shareCandidate(owner: selection.owner) {
                     Button {
                         choice = Choice(contact: chat.subscriptionID, session: chat.bookmark)
+                        search = ""
                     } label: {
                         row(chat, view)
                     }
@@ -140,19 +150,34 @@ private struct XauShareReview: View {
     }
 
     private func row(_ chat: PairedConversation, _ view: PairedSnapshot) -> some View {
-        HStack(spacing: 10) {
-            XauXatAvatar(placement: .title, image: view.photo?.thumbnail)
+        HStack {
+            if let photo = view.photo?.thumbnail {
+                Image(decorative: photo, scale: 1)
+                    .resizable().scaledToFill()
+                    .modifier(XauProfileImageFrame(size: 30, fallback: 50))
+            } else {
+                Image(systemName: "person.crop.circle.fill")
+                    .resizable()
+                    .foregroundColor(Color(uiColor: .tertiaryLabel))
+                    .frame(width: 30, height: 30)
+            }
             XauContactNumber(number: chat.localNumber)
             Text(verbatim: view.contactName).lineLimit(1)
             Spacer()
-        }.foregroundColor(.primary).contentShape(Rectangle())
+            radioButton(selected: choice?.contact == chat.subscriptionID)
+        }
+        .foregroundColor(.primary)
+        .contentShape(Rectangle())
     }
 
     private func confirmation(_ preview: XauSharePreview, _ selected: Choice) -> some View {
         let chat = directory.sessions.first { $0.subscriptionID == selected.contact }
         return Section("Enviar para") {
             if let chat, chat.bookmark === selected.session, let view = chat.shareCandidate(owner: selection.owner) {
-                row(chat, view)
+                Button { choice = nil } label: { row(chat, view) }
+                    .buttonStyle(.plain)
+                    .disabled(shares.busy)
+                    .accessibilityAddTraits(.isSelected)
                 if shares.busy {
                     if preview.file != nil {
                         XauTransferStatus(transfers: chat.transfers, pending: "A preparar…")
@@ -180,5 +205,11 @@ private struct XauShareReview: View {
             }
             Button("Escolher outra conversa") { choice = nil }.disabled(shares.busy)
         }
+    }
+
+    private func radioButton(selected: Bool) -> some View {
+        Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+            .imageScale(.large)
+            .foregroundStyle(selected ? Color.accentColor : Color(.tertiaryLabel))
     }
 }

@@ -20,6 +20,8 @@ struct XauXatExpressionsView: View {
     @State private var query = ""
     @State private var importing = false
     @State private var pickingStickers = false
+    @State private var croppingStickers = false
+    @State private var pickedPhotos: [NSItemProvider] = []
     @State private var sending = false
     @State private var importTask: Task<Void, Never>?
     @State private var busy = false
@@ -38,16 +40,7 @@ struct XauXatExpressionsView: View {
         return [.mpeg4Audio, .mp3, .wav, .aiff] + [UTType(filenameExtension: "caf")].compactMap { $0 }
     }
 
-    @ViewBuilder
     var body: some View {
-        if #available(iOS 16, *) {
-            tray.presentationDetents([.medium, .large])
-        } else {
-            tray
-        }
-    }
-
-    private var tray: some View {
         VStack(spacing: 0) {
             HStack(spacing: 14) {
                 ScrollView(.horizontal, showsIndicators: false) {
@@ -118,21 +111,29 @@ struct XauXatExpressionsView: View {
         .interactiveDismissDisabled(sending)
         .privacySensitive()
         .background(Color(uiColor: .secondarySystemBackground))
-        .sheet(isPresented: $pickingStickers) {
+        .sheet(isPresented: $pickingStickers, onDismiss: { croppingStickers = !pickedPhotos.isEmpty }) {
             StickerPhotoPicker(limit: max(1, XauXatExpressionLibrary.maxItems - library.items.count)) { providers in
-                pickingStickers = false
-                guard !providers.isEmpty else { return }
-                importMedia {
-                    for provider in providers {
-                        try Task.checkCancellation()
-                        let data = try await Self.loadStickerPhoto(provider)
-                        try Task.checkCancellation()
-                        try await library.importSticker(data)
-                        pack = "mine"
-                        query = ""
-                    }
+                if !providers.isEmpty, scene == .active {
+                    stop()
+                    pickedPhotos = providers
                 }
+                pickingStickers = false
             }
+        }
+        // Replacing the photo picker inside its own sheet left the editor
+        // without safe areas, with its buttons behind the Dynamic Island.
+        .fullScreenCover(isPresented: $croppingStickers, onDismiss: { pickedPhotos = [] }) {
+            StickerCropSequence(
+                providers: pickedPhotos,
+                library: library,
+                canSave: { scene == .active && UIApplication.shared.applicationState == .active },
+                onSaved: {
+                    query = ""
+                    pack = "mine"
+                    refreshThumbnails()
+                },
+                onDone: { croppingStickers = false }
+            )
         }
         .fileImporter(isPresented: $importing,
                       allowedContentTypes: allowedTypes,
@@ -177,25 +178,6 @@ struct XauXatExpressionsView: View {
             do { try await work() }
             catch is CancellationError { }
             catch { self.error = ((error as? XauXatExpressionError) ?? .invalidFile).localizedDescription }
-        }
-    }
-
-    private static func loadStickerPhoto(_ provider: NSItemProvider) async throws -> Data {
-        try await withCheckedThrowingContinuation { continuation in
-            provider.loadFileRepresentation(forTypeIdentifier: UTType.image.identifier) { url, error in
-                continuation.resume(with: Result {
-                    if let error { throw error }
-                    guard let url else { throw XauXatExpressionError.invalidFile }
-                    let maxBytes = XauXatExpressionLibrary.maxInputBytes
-                    let file = try FileHandle(forReadingFrom: url)
-                    defer { try? file.close() }
-                    guard let data = try file.read(upToCount: maxBytes + 1), !data.isEmpty else {
-                        throw XauXatExpressionError.invalidFile
-                    }
-                    guard data.count <= maxBytes else { throw XauXatExpressionError.tooLarge }
-                    return data
-                })
-            }
         }
     }
 
@@ -377,6 +359,102 @@ struct XauXatExpressionsView: View {
         }
         playing = nil
     }
+}
+
+// XauXat 8d263036 · Chat/ComposeMessage/XauXatExpressionsView.swift
+private struct StickerCropSequence: View {
+    let providers: [NSItemProvider]
+    let library: XauXatExpressionLibrary
+    let canSave: () -> Bool
+    let onSaved: () -> Void
+    let onDone: () -> Void
+
+    @State private var saving = false
+    @State private var saveTask: Task<Void, Never>?
+    @State private var index = 0
+    @State private var image: UIImage?
+    @State private var error: String?
+
+    var body: some View {
+        ZStack {
+            if let image {
+                XauXatStickerEditor(image: image, onCancel: advance) { cropped in
+                    guard canSave() else { onDone(); return }
+                    guard !saving, let data = cropped.pngData() else { return }
+                    saving = true
+                    saveTask = Task { @MainActor in
+                        defer { saving = false }
+                        guard !Task.isCancelled, canSave() else { return }
+                        do {
+                            try await library.importSticker(data)
+                            guard !Task.isCancelled, canSave() else { return }
+                            onSaved()
+                            advance()
+                        } catch is CancellationError {
+                        } catch { self.error = XauXatExpressionError.invalidFile.localizedDescription }
+                    }
+                }
+                .id(index)
+                .disabled(saving)
+            } else {
+                VStack(spacing: 20) {
+                    ProgressView("A preparar o conteúdo…")
+                    Button("Cancelar", action: onDone)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(Color.black.ignoresSafeArea())
+                .preferredColorScheme(.dark)
+            }
+        }
+        .onDisappear { saveTask?.cancel() }
+        .task(id: index) {
+            guard providers.indices.contains(index), canSave() else { onDone(); return }
+            do {
+                let data = try await Self.loadStickerPhoto(providers[index])
+                let pixels = try await Task.detached(priority: .userInitiated) {
+                    try XauXatExpressionLibrary.stickerPhotoPixels(data, maxPixelSize: 2048)
+                }.value
+                try Task.checkCancellation()
+                guard canSave() else { onDone(); return }
+                image = UIImage(cgImage: pixels)
+            } catch is CancellationError {
+            } catch {
+                if !Task.isCancelled { self.error = XauXatExpressionError.invalidFile.localizedDescription }
+            }
+        }
+        .alert("Não foi possível preparar o conteúdo", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {
+            Button("OK") { advance() }
+        } message: { Text(error ?? "") }
+    }
+
+    private func advance() {
+        if index + 1 == providers.count {
+            onDone()
+        } else {
+            image = nil
+            index += 1
+        }
+    }
+
+    private static func loadStickerPhoto(_ provider: NSItemProvider) async throws -> Data {
+        try await withCheckedThrowingContinuation { continuation in
+            provider.loadFileRepresentation(forTypeIdentifier: UTType.image.identifier) { url, error in
+                continuation.resume(with: Result {
+                    if let error { throw error }
+                    guard let url else { throw XauXatExpressionError.invalidFile }
+                    let maxBytes = XauXatExpressionLibrary.maxInputBytes
+                    let file = try FileHandle(forReadingFrom: url)
+                    defer { try? file.close() }
+                    guard let data = try file.read(upToCount: maxBytes + 1), !data.isEmpty else {
+                        throw XauXatExpressionError.invalidFile
+                    }
+                    guard data.count <= maxBytes else { throw XauXatExpressionError.tooLarge }
+                    return data
+                })
+            }
+        }
+    }
+
 }
 
 private struct StickerPhotoPicker: UIViewControllerRepresentable {

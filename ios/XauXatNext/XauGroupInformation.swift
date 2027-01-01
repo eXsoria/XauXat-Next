@@ -1,6 +1,7 @@
 // 2026-12-23 · GroupChatInfoView and AddGroupMembersView, XauXat 370.
 // https://github.com/eXsoria/XauXat/tree/b69f3e3b6e8fda140dc2ffae0548fd6814c68ddf/apps/ios/Shared/Views/Chat/Group
 // JRoberts, copyright © 2022 SimpleX Chat. AGPLv3. See ios/NOTICE.md and LICENSE.reference.
+// GroupChatInfoView + AddGroupMembersView, eXsoria/XauXat 8d263036.
 import SwiftUI
 
 struct XauGroupInformation: View {
@@ -11,12 +12,14 @@ struct XauGroupInformation: View {
     let finish: () -> Void
     @Environment(\.scenePhase) private var scene
     @Environment(\.colorScheme) private var scheme
+    @FocusState private var searchFocussed: Bool
     @State private var query = ""
     @State private var inbox: XauGroupReportSheet?
 
     private var members: [GroupResponse.Member] {
-        groups.members
-            .filter { query.isEmpty || $0.displayName.localizedCaseInsensitiveContains(query) }
+        let term = query.trimmingCharacters(in: .whitespaces)
+        return groups.members
+            .filter { $0.isMe || term.isEmpty || $0.displayName.localizedCaseInsensitiveContains(term) }
             .sorted {
                 if $0.isMe != $1.isMe { return $0.isMe }
                 if $0.isCreator != $1.isCreator { return $0.isCreator }
@@ -72,24 +75,28 @@ struct XauGroupInformation: View {
                         Button {
                             guard scene == .active, groups.reportScope == scope else { return }
                             inbox = .init(scope: scope, kind: .inbox)
-                        } label: { Label(scope.title, systemImage: "flag") }
+                        } label: {
+                            Label {
+                                Text(scope.title)
+                            } icon: {
+                                Image(systemName: "flag").foregroundColor(.red)
+                            }
+                        }
                     }
                 }
-                if room.mayInvite || room.hasBatch || groups.pendingInvite(in: id) != nil {
-                    Section {
+                Section {
+                    if room.mayInvite || room.hasBatch || groups.pendingInvite(in: id) != nil {
                         NavigationLink {
                             XauInviteGroupMember(id: id, groups: groups, directory: directory,
                                                  profile: profile, finish: finish)
                         } label: {
                             Label(room.hasBatch ? "Convites em espera" : groups.pendingInvite(in: id) != nil ? "Retomar convite" : "Adicionar membros",
-                                  systemImage: "person.badge.plus")
+                                  systemImage: "plus")
                         }
                     }
-                }
-                Section {
-                    if groups.members.count > 6 {
-                        TextField("Pesquisar membros", text: $query)
-                    }
+                    xauMemberSearchField(text: $query, focussed: $searchFocussed, XauXatPalette(scheme).ink, .secondary)
+                        .padding(.leading, 8)
+                        .accessibilityIdentifier("group.info.search")
                     ForEach(members) { member in
                         if member.isMe {
                             memberRow(member)
@@ -105,7 +112,7 @@ struct XauGroupInformation: View {
                             .foregroundStyle(.secondary)
                     }
                 } header: {
-                    Text("Membros")
+                    Text("\(groups.members.count) membros").foregroundColor(.secondary)
                 } footer: {
                     if let count = room.pendingCount, count > 0 {
                         Text(count == 1 ? "1 ligação pendente" : "\(count) ligações pendentes")
@@ -127,16 +134,26 @@ struct XauGroupInformation: View {
     }
 
     private func header(_ room: GroupResponse.Room) -> some View {
-        VStack(spacing: 10) {
+        VStack {
             Image(systemName: "person.2.circle.fill")
-                .resizable().scaledToFit().frame(width: 128, height: 128)
-                .foregroundStyle(XauXatPalette(scheme).raised)
+                .resizable().scaledToFit().frame(width: 192, height: 192)
+                .foregroundStyle(Color(uiColor: .tertiarySystemFill))
                 .accessibilityHidden(true)
-            Text(verbatim: room.title).font(.title2.bold()).multilineTextAlignment(.center)
-            Text(verbatim: room.detail).foregroundStyle(.secondary)
+                .padding(.top, 12)
+                .padding()
+            Text(verbatim: room.title.trimmingCharacters(in: .whitespacesAndNewlines))
+                .font(.largeTitle)
+                .multilineTextAlignment(.center)
+                .lineLimit(4)
+                .padding(.bottom, 2)
+            Text(verbatim: room.detail).font(.subheadline).foregroundStyle(.secondary)
             if let target = groups.policy, target.room == id, target.account == profile.slotID {
                 if !target.original.shortDescription.isEmpty {
-                    Text(verbatim: target.original.shortDescription).multilineTextAlignment(.center)
+                    Text(verbatim: target.original.shortDescription)
+                        .font(.subheadline)
+                        .multilineTextAlignment(.center)
+                        .lineLimit(4)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
                 if !room.textOnly && room.role == "owner" && !room.departing {
                     NavigationLink {
@@ -148,17 +165,24 @@ struct XauGroupInformation: View {
                 }
             }
         }
-        .frame(maxWidth: .infinity).padding(.bottom, 8)
+        .frame(maxWidth: .infinity, alignment: .center)
         .listRowBackground(Color.clear)
     }
 
     private func memberRow(_ member: GroupResponse.Member) -> some View {
-        HStack(spacing: 12) {
-            XauXatAvatar(placement: .title, image: nil)
-            VStack(alignment: .leading, spacing: 3) {
+        HStack {
+            Image(systemName: "person.crop.circle.fill")
+                .resizable().scaledToFit().frame(width: 38, height: 38)
+                .foregroundStyle(XauXatPalette(scheme).raised)
+                .padding(.trailing, 2)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading) {
                 Text(verbatim: member.displayName).lineLimit(1)
                 if let status = member.status {
-                    Text(verbatim: status).font(.caption).foregroundStyle(.secondary)
+                    Text(verbatim: member.isMe ? "Tu · " + status : status)
+                        .lineLimit(1)
+                        .font(.caption)
+                        .foregroundColor(.secondary)
                 }
             }
             Spacer()
@@ -168,4 +192,33 @@ struct XauGroupInformation: View {
             }.foregroundStyle(.secondary)
         }.accessibilityElement(children: .combine)
     }
+}
+
+func xauMemberSearchField(text: Binding<String>, focussed: FocusState<Bool>.Binding, _ onBackgroundColor: Color, _ secondaryColor: Color) -> some View {
+    HStack {
+        Image(systemName: "magnifyingglass")
+            .resizable()
+            .scaledToFit()
+            .frame(height: 20)
+            .padding(.trailing, 10)
+        TextField("Pesquisar", text: text)
+            .focused(focussed)
+            .foregroundColor(onBackgroundColor)
+            .frame(maxWidth: .infinity)
+            .autocorrectionDisabled(true)
+        Image(systemName: "xmark.circle.fill")
+            .resizable()
+            .scaledToFit()
+            .opacity(text.wrappedValue == "" ? 0 : 1)
+            .frame(height: 20)
+            .accessibilityLabel("Limpar pesquisa")
+            .accessibilityAddTraits(.isButton)
+            .accessibilityHidden(text.wrappedValue.isEmpty)
+            .onTapGesture {
+                text.wrappedValue = ""
+                focussed.wrappedValue = false
+            }
+    }
+    .foregroundColor(secondaryColor)
+    .frame(height: 36)
 }

@@ -23,6 +23,8 @@ struct XauMultipleAttachments: View {
 
 @MainActor
 struct XauAttachmentBatchView: View {
+    // ComposeImageView.swift · 8d263036 · JRoberts, © 2022 SimpleX Chat (AGPLv3).
+    @Environment(\.colorScheme) private var colorScheme
     private let recipient: String
     private let transfers: XauFileTransfers
     private let direct: Bool
@@ -64,18 +66,10 @@ struct XauAttachmentBatchView: View {
             VStack(spacing: 16) {
                 Text("Enviar a \(recipient)").font(.headline)
                 if let current = queue.current, let index = queue.pending.firstIndex(where: { $0.id == current.id }) {
-                    if queue.total > 1 { strip(current) }
-                    HStack {
-                        Text("Anexo \(queue.committed + index + 1) de \(queue.total)").font(.subheadline)
-                        Spacer()
-                        if queue.phase == .editing {
-                            Button(role: .destructive) {
-                                queue.remove(current.id)
-                                problem = nil
-                                if queue.pending.isEmpty { dismiss() }
-                            } label: { Label("Remover", systemImage: "trash") }
-                        }
-                    }
+                    strip(current)
+                    Text("Anexo \(queue.committed + index + 1) de \(queue.total)")
+                        .font(.subheadline)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                     XauSendingFilePreview(file: current.file).id(current.id)
                     caption(Binding(
                         get: { queue.pending.first(where: { $0.id == current.id })?.caption ?? "" },
@@ -105,35 +99,51 @@ struct XauAttachmentBatchView: View {
     }
 
     private func strip(_ current: XauAttachmentQueue.Item) -> some View {
-        ScrollViewReader { reader in
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 8) {
-                    ForEach(Array(queue.pending.enumerated()), id: \.element.id) { index, item in
-                        let number = queue.committed + index + 1
-                        Button { queue.select(item.id) } label: {
-                            VStack(spacing: 3) {
-                                thumbnail(item.file).frame(width: 72, height: 56)
-                                Text("\(number)").font(.caption.monospacedDigit())
+        HStack(alignment: .center, spacing: 8) {
+            ScrollViewReader { reader in
+                ScrollView(.horizontal) {
+                    HStack {
+                        ForEach(Array(queue.pending.enumerated()), id: \.element.id) { index, item in
+                            let number = queue.committed + index + 1
+                            Button { queue.select(item.id) } label: {
+                                thumbnail(item.file)
+                                    .frame(maxWidth: 80, minHeight: 40, maxHeight: 60)
+                                    .overlay {
+                                        if current.id == item.id {
+                                            Rectangle().strokeBorder(Color.accentColor, lineWidth: 2)
+                                        }
+                                    }
                             }
-                            .padding(3)
-                            .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 10))
-                            .overlay {
-                                if current.id == item.id {
-                                    RoundedRectangle(cornerRadius: 10).strokeBorder(Color.accentColor, lineWidth: 2)
-                                }
-                            }
+                            .id(item.id)
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("Anexo \(number), \(item.file.name)")
+                            .accessibilityAddTraits(current.id == item.id ? .isSelected : [])
                         }
-                        .id(item.id)
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("Anexo \(number), \(item.file.name)")
-                        .accessibilityAddTraits(current.id == item.id ? .isSelected : [])
                     }
                 }
+                .disabled(queue.phase != .editing)
+                .onAppear { reader.scrollTo(current.id, anchor: .center) }
+                .onChange(of: current.id) { reader.scrollTo($0, anchor: .center) }
             }
-            .disabled(queue.phase != .editing)
-            .onAppear { reader.scrollTo(current.id, anchor: .center) }
-            .onChange(of: current.id) { reader.scrollTo($0, anchor: .center) }
+            Spacer()
+            if queue.phase == .editing {
+                Button {
+                    queue.remove(current.id)
+                    problem = nil
+                    if queue.pending.isEmpty { dismiss() }
+                } label: {
+                    Image(systemName: "multiply")
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
+                }
+                .accessibilityLabel("Remover anexo")
+            }
         }
+        .padding(.vertical, 1)
+        .padding(.trailing, 12)
+        .background(XauXatPalette(colorScheme).surface)
+        .frame(minHeight: 54)
+        .frame(maxWidth: .infinity)
     }
 
     @ViewBuilder private func thumbnail(_ file: XauPickedAttachment) -> some View {

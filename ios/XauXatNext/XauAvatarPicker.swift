@@ -57,28 +57,49 @@ struct XauAvatarPicker: View {
         progress != nil || editor != nil
     }
 
+    private func overlayButton(_ symbol: String, atTop: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .resizable()
+                .aspectRatio(contentMode: .fit)
+                .frame(height: 12)
+                .foregroundColor(palette.ivory)
+                .padding(6)
+                .frame(width: 36, height: 36, alignment: .center)
+                .clipShape(Circle())
+                .frame(width: 44, height: 44)
+                .contentShape(Circle())
+        }
+        .frame(width: size, height: size, alignment: atTop ? .topTrailing : .bottomTrailing)
+        .offset(x: 12, y: atTop ? -12 : 12)
+        .disabled(progress != nil)
+    }
+
     var body: some View {
         ZStack {
+            // Profile image controls from UserProfile.swift, XauXat 0.0.1 8d263036.
             Button { menu = true } label: {
                 XauAccountImage(photo: photo, size: size)
-                    .overlay(alignment: photo == nil ? .center : .bottomTrailing) {
-                        Image(systemName: "camera")
-                            .resizable().scaledToFit().frame(width: photo == nil ? 48 : 17)
-                            .foregroundStyle(palette.ivory)
+                    .overlay {
+                        if photo == nil {
+                            Image(systemName: "camera")
+                                .resizable()
+                                .aspectRatio(contentMode: .fit)
+                                .frame(width: min(size * 0.3, 48))
+                                .foregroundColor(palette.ivory)
+                        }
                     }
             }
             .accessibilityLabel("Imagem de perfil")
             .accessibilityIdentifier("account.photo")
             .disabled(progress != nil)
             if photo != nil {
-                Button { photo = nil } label: {
-                    Image(systemName: "multiply").frame(width: 44, height: 44)
-                }
-                .accessibilityLabel("Remover fotografia")
-                .accessibilityIdentifier("account.removePhoto")
-                .frame(width: size, height: size, alignment: .topTrailing)
-                .offset(x: 12, y: -12)
-                .disabled(progress != nil)
+                overlayButton("multiply", atTop: true) { photo = nil }
+                    .accessibilityLabel("Remover fotografia")
+                    .accessibilityIdentifier("account.removePhoto")
+                overlayButton("camera", atTop: false) { menu = true }
+                    .accessibilityLabel("Alterar fotografia")
+                    .accessibilityIdentifier("account.changePhoto")
             }
             if progress != nil {
                 ProgressView().padding(12).background(.regularMaterial, in: Circle())

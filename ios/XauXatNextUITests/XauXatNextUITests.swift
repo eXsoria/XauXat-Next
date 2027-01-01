@@ -54,9 +54,10 @@ final class XauXatNextUITests: XCTestCase {
             field.tap()
             field.typeText(candidate ?? pin)
         }
-        func unlock() {
-            enterPIN("profile.pin")
-            tap("profile.unlock", requireHittable: true)
+        func unlock(_ candidate: String? = nil) {
+            for digit in candidate ?? pin {
+                tap("profile.digit.\(digit)", requireHittable: true)
+            }
         }
         // For an entry that is implemented and enabled on a fresh account:
         // it must be a button the user can press. The screen it opens is
@@ -92,6 +93,20 @@ final class XauXatNextUITests: XCTestCase {
         XCTAssertFalse(app.staticTexts["Demonstração local"].exists)
         XCTAssertTrue(app.buttons["Ler código QR"].exists)
         capture("Conversas")
+        // Exercise the gesture in the empty list as well as the visible
+        // search field. Start clear of the primary action and tab bar.
+        func checkListSearch(_ id: String, _ screen: String) {
+            let field = app.textFields[id].firstMatch
+            let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.21, dy: 0.45))
+            let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.21, dy: 0.67))
+            XCTAssertFalse(field.exists)
+            start.press(forDuration: 0.1, thenDragTo: end)
+            assertTransition(field.waitForExistence(timeout: 5), "Revelar pesquisa em " + screen)
+            capture("Pesquisa em " + screen)
+            end.press(forDuration: 0.1, thenDragTo: start)
+            waitForDismissal(field, "Fechar pesquisa em " + screen, timeout: 5)
+        }
+        checkListSearch("xauxat.search", "Conversas")
         tap("Nova conversa", requireHittable: true)
         XCTAssertTrue(app.buttons["contact.scan"].waitForExistence(timeout: 8))
         XCTAssertTrue(app.buttons["people.conversation"].exists)
@@ -115,17 +130,22 @@ final class XauXatNextUITests: XCTestCase {
         XCTAssertTrue(app.buttons["invite.camera"].waitForExistence(timeout: 10))
         capture("Nova conversa sem câmara")
         tap("Fechar")
-        tap("Iniciar conversa")
-        tap("people.privateQR")
+        tap("people.privateQR", requireHittable: true)
         XCTAssertTrue(app.buttons["invite.expiry"].waitForExistence(timeout: 8))
         capture("Convite")
-        tap("invite.info")
+        let right = app.coordinate(withNormalizedOffset: CGVector(dx: 0.82, dy: 0.45))
+        let left = app.coordinate(withNormalizedOffset: CGVector(dx: 0.18, dy: 0.45))
+        right.press(forDuration: 0.1, thenDragTo: left)
+        XCTAssertTrue(app.buttons["invite.photo"].waitForExistence(timeout: 8))
+        waitForDismissal(app.buttons["invite.expiry"].firstMatch, "Sair de Criar QR", timeout: 5)
+        left.press(forDuration: 0.1, thenDragTo: right)
+        XCTAssertTrue(app.buttons["invite.expiry"].waitForExistence(timeout: 8))
+        tap("invite.info", requireHittable: true)
         XCTAssertTrue(app.buttons["invite.info.close"].waitForExistence(timeout: 10))
         capture("Ajuda QR")
         tap("invite.info.close")
         tap("Fechar")
-        tap("Iniciar conversa")
-        tap("contact.scan")
+        tap("contact.scan", requireHittable: true)
         XCTAssertTrue(app.buttons["invite.paste"].waitForExistence(timeout: 8))
         capture("Leitor")
         // Present the real system photo picker twice, without granting
@@ -151,24 +171,32 @@ final class XauXatNextUITests: XCTestCase {
             XCTAssertEqual(app.state, .runningForeground)
         }
         tap("Fechar")
+        checkReady("people.conversation")
+        tap("Fechar")
         tab("groups", "Grupos", destination: app.staticTexts["Ainda não tens grupos."])
         capture("Grupos")
+        checkListSearch("xauxat.search.groups", "Grupos")
         tap("Novo grupo ou convite")
+        XCTAssertTrue(app.buttons["people.privateQR"].waitForExistence(timeout: 8))
+        tap("xauxat.newGroup", requireHittable: true)
         XCTAssertTrue(app.textFields["group.name"].waitForExistence(timeout: 8))
         XCTAssertFalse(app.buttons["group.create"].isEnabled)
         capture("Criar grupo pelo separador")
+        app.navigationBars.buttons.firstMatch.tap()
+        XCTAssertTrue(app.buttons["people.conversation"].waitForExistence(timeout: 8))
         tap("Fechar")
         tab("contacts", "Contactos", destination: app.staticTexts["Ainda não tens contactos."])
         // The lists offer no personal address. This is where the shortcut was.
         XCTAssertFalse(app.buttons["address.open"].exists)
         capture("Contactos")
+        checkListSearch("xauxat.search", "Contactos")
         tab("notes", "Cofre", destination: app.buttons["xauxat.vault.primary"])
         capture("Cofre")
         tap("xauxat.vault.primary", requireHittable: true)
         if app.buttons["vault.separate"].waitForExistence(timeout: 3) {
             tap("vault.separate", requireHittable: true)
         }
-        XCTAssertTrue(app.secureTextFields["vault.pin"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.buttons["profile.digit.0"].waitForExistence(timeout: 8))
         tap("vault.close", requireHittable: true)
         tap("xauxat.vault.add", requireHittable: true)
         XCTAssertTrue(app.buttons["vault.app"].waitForExistence(timeout: 8))
@@ -192,6 +220,12 @@ final class XauXatNextUITests: XCTestCase {
         // The name is an editable field now, no longer a button.
         XCTAssertTrue(app.textFields["account.name"].waitForExistence(timeout: 10))
         capture("Perfil")
+        tap("account.description")
+        let editor = app.descendants(matching: .any)["account.description.text"].firstMatch
+        assertTransition(editor.waitForExistence(timeout: 10), "Editar a descrição")
+        capture("Descrição do perfil")
+        app.navigationBars.buttons.firstMatch.tap()
+        waitForDismissal(editor, "Regressar ao perfil", timeout: 10)
         tap("Fechar")
         XCTAssertTrue(app.buttons["account.privacy"].waitForExistence(timeout: 10))
         // Settings mirror the original: no transfer to another iPhone.
@@ -207,6 +241,31 @@ final class XauXatNextUITests: XCTestCase {
         XCTAssertFalse(archive.isEnabled, "groups are not active in this build")
         app.navigationBars.buttons.firstMatch.tap()
         XCTAssertTrue(app.buttons["account.profile"].waitForExistence(timeout: 10))
+        // Exercise the real routes without starting a purchase, a network
+        // check, a notification request, or an external support conversation.
+        func visitSettings(_ entryID: String, _ destinationID: String, _ title: String) {
+            let item = app.buttons[entryID].firstMatch
+            for _ in 0..<3 {
+                if item.exists && item.isHittable { break }
+                app.swipeUp()
+            }
+            tap(entryID, requireHittable: true)
+            let marker = app.descendants(matching: .any)[destinationID].firstMatch
+            assertTransition(marker.waitForExistence(timeout: 10), title)
+            let back = app.navigationBars.buttons.firstMatch
+            waitForInteraction(back, title)
+            capture(title)
+            back.tap()
+            waitForDismissal(marker, "Voltar de " + title, timeout: 10)
+            assertTransition(item.waitForExistence(timeout: 10), "Regressar às definições")
+        }
+        visitSettings("account.identities", "account.create", "Identidades")
+        visitSettings("account.notifications", "notifications.off", "Entrega de notificações")
+        visitSettings("account.calls", "calls.servers", "Chamadas")
+        visitSettings("xauxat.settings.appearance", "xauxat.settings.theme.system", "Aspeto")
+        visitSettings("settings.tor", "privateConnection.check", "Ligação privada")
+        visitSettings("account.help", "account.support", "Ajuda")
+        visitSettings("account.about", "account.copyVersion", "Acerca do XauXat")
         let lock = app.buttons["settings.lock"]
         for _ in 0..<3 {
             if lock.isHittable { break }
@@ -214,8 +273,7 @@ final class XauXatNextUITests: XCTestCase {
         }
         capture("Apoio")
         tap("settings.lock")
-        enterPIN("profile.pin", candidate: "000000")
-        tap("profile.unlock")
+        unlock("000000")
         let feedback = app.staticTexts["profile.pinStatus"]
         XCTAssertTrue(feedback.waitForExistence(timeout: 10))
         XCTAssertEqual(feedback.label, "PIN incorreto. Restam 2 tentativas.")
@@ -223,7 +281,7 @@ final class XauXatNextUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Ainda não tens conversas."].waitForExistence(timeout: 10))
         app.terminate()
         app.launch()
-        XCTAssertTrue(app.secureTextFields["profile.pin"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["profile.digit.0"].waitForExistence(timeout: 10))
         XCTAssertFalse(feedback.exists)
         unlock()
         XCTAssertTrue(app.staticTexts["Ainda não tens conversas."].waitForExistence(timeout: 10))

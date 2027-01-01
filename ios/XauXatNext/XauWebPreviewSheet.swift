@@ -1,22 +1,25 @@
+// UI from eXsoria/XauXat 8d263036, Chat/ChatItem/CILinkView.swift (Ian Davies, SimpleX Chat 2022). AGPL-3.0, see ios/NOTICE.md.
 import SwiftUI
 
 struct XauWebCard: View {
     let value: XauWebPreview
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 5) {
-            if let site = XauWebPreview.Target(value.uri) {
-                Label(site.host, systemImage: "link").font(.caption).foregroundStyle(.secondary)
-                Text(verbatim: value.title).font(.headline).lineLimit(4)
-                if !value.description.isEmpty {
-                    Text(verbatim: value.description).font(.subheadline).lineLimit(5)
+        VStack(alignment: .center, spacing: 6) {
+            if XauWebPreview.Target(value.uri) != nil {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(verbatim: value.title)
+                        .lineLimit(3)
+                    Text(verbatim: value.uri)
+                        .font(.caption)
+                        .lineLimit(1)
+                        .foregroundColor(.secondary)
                 }
+                .padding(.horizontal, 12)
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
         .fixedSize(horizontal: false, vertical: true)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(12)
-        .background(Color.secondary.opacity(0.12), in: RoundedRectangle(cornerRadius: 12))
         .accessibilityElement(children: .combine)
     }
 }
@@ -44,14 +47,16 @@ struct XauWebPreviewSheet: View {
                         Text(verbatim: target.id).font(.footnote).foregroundStyle(.secondary)
                         if let value {
                             XauWebCard(value: value)
+                            if !value.description.isEmpty {
+                                Text(verbatim: value.description).font(.subheadline)
+                            }
                             Text("O título e a descrição são fornecidos pelo site.").font(.footnote)
                             if let use {
-                                Button("Incluir na mensagem") {
+                                XauXatPrimaryButton(label: "Incluir na mensagem", enabled: true) {
                                     guard scene == .active, owner == profile.slotID else { return }
                                     use(value)
                                     dismiss()
                                 }
-                                .buttonStyle(.borderedProminent)
                                 .accessibilityIdentifier("linkPreview.include")
                             }
                         } else if failed {

@@ -1,8 +1,11 @@
+// UI from eXsoria/XauXat 8d263036, Chat/ChatInfoView.swift (Evgeny, SimpleX Chat 2022). AGPL-3.0, see ios/NOTICE.md.
 // Adapted from eXsoria/XauXat 141caa446 (368), ChatView and ChatInfoView.
 // See ios/NOTICE.md. Resolve actions against live rows, without caching text.
 import SwiftUI
 
+// UI from eXsoria/XauXat 8d263036, Chat/ChatView.swift (SimpleX Chat 2022). AGPL-3.0, see ios/NOTICE.md.
 struct XauMessageActions: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let outgoing: Bool
     let unavailable: () -> Void
     let report: (() -> Void)?
@@ -34,14 +37,14 @@ struct XauMessageActions: View {
                     }
                 }
             case .reply:
-                Button { reply?() } label: { Label("Responder", systemImage: "arrowshape.turn.up.left") }
+                Button { withAnimation(reduceMotion ? nil : .default) { reply?() } } label: { Label("Responder", systemImage: "arrowshape.turn.up.left") }
                     .accessibilityIdentifier("message.reply")
             case .share:
                 XauExportActions(selection: export, only: .share)
             case .copy:
                 XauExportActions(selection: export, only: .copy)
             case .edit:
-                Button { edit?() } label: { Label("Editar", systemImage: "square.and.pencil") }
+                Button { withAnimation(reduceMotion ? nil : .default) { edit?() } } label: { Label("Editar", systemImage: "square.and.pencil") }
                     .accessibilityIdentifier("message.edit")
             case .forward:
                 Button { forward?() } label: { Label("Reencaminhar", systemImage: "arrowshape.turn.up.forward") }
@@ -53,12 +56,12 @@ struct XauMessageActions: View {
                     .disabled(erase == nil)
                     .accessibilityIdentifier("message.erase")
             case .report:
-                Button { report?() } label: { Label("Denunciar", systemImage: "flag") }
+                Button(role: .destructive) { report?() } label: { Label("Denunciar", systemImage: "flag") }
                     .accessibilityIdentifier("message.report")
             case .separator:
                 Divider()
             case .select:
-                Button { select?() } label: { Label("Selecionar", systemImage: "checkmark.circle") }
+                Button { withAnimation(reduceMotion ? nil : .default) { select?() } } label: { Label("Selecionar", systemImage: "checkmark.circle") }
                     .accessibilityIdentifier("message.select")
             }
         }
@@ -68,14 +71,21 @@ struct XauMessageActions: View {
                                           add: @escaping (ConversationReactions.Emoji) -> Void) -> some View {
         if #available(iOS 16.4, *) {
             ControlGroup {
-                ForEach(emoji.prefix(3), id: \.self) { icon in
-                    Button(icon.glyph) { add(icon) }
-                }
-                Menu {
-                    ForEach(emoji.dropFirst(3), id: \.self) { icon in
+                if emoji.count > 4 {
+                    ForEach(emoji.prefix(3), id: \.self) { icon in
                         Button(icon.glyph) { add(icon) }
                     }
-                } label: { Image(systemName: "ellipsis") }
+                    Menu {
+                        ForEach(emoji.dropFirst(3), id: \.self) { icon in
+                            Button(icon.glyph) { add(icon) }
+                        }
+                    } label: { Image(systemName: "ellipsis") }
+                    .accessibilityLabel("Mais reações")
+                } else {
+                    ForEach(emoji, id: \.self) { icon in
+                        Button(icon.glyph) { add(icon) }
+                    }
+                }
             }
             .controlGroupStyle(.compactMenu)
         } else {
@@ -165,24 +175,40 @@ struct XauConversationDetails: View {
                 .padding(.bottom, 18)
                 .listRowBackground(Color.clear)
                 .listRowSeparator(.hidden)
-            HStack(spacing: 8) {
-                quickAction("Pesquisar", icon: "magnifyingglass") {
-                    dismiss()
-                    search()
+            GeometryReader { g in
+                let width = g.size.width / 3
+                HStack(alignment: .center, spacing: 8) {
+                    quickAction(width, "Pesquisar", icon: "magnifyingglass") {
+                        dismiss()
+                        search()
+                    }
+                    quickAction(width, "Áudio", icon: "phone.fill") {
+                        guard live?.phase == .active else { unavailable = true; return }
+                        startCall()
+                    }
+                    .disabled(live?.inviteAccess.canCall != true)
+                    quickAction(width, LocalizedStringKey(chat.mute.title), icon: chat.mute.icon + ".fill",
+                                action: chat.toggleMute)
+                        .disabled(chat.changingMute)
+                        .accessibilityIdentifier("people.mute")
                 }
-                quickAction("Áudio", icon: "phone.fill") {
-                    guard live?.phase == .active else { unavailable = true; return }
-                    startCall()
-                }
-                .disabled(live?.inviteAccess.canCall != true)
-                quickAction(LocalizedStringKey(chat.mute.title), icon: chat.mute.icon + ".fill",
-                            action: chat.toggleMute)
-                    .disabled(chat.changingMute)
-                    .accessibilityIdentifier("people.mute")
             }
+            .padding(.trailing)
+            .frame(maxWidth: .infinity)
+            .frame(height: 60)
             .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 8))
             .listRowBackground(Color.clear)
             .listRowSeparator(.hidden)
+            if live?.profilePrivate == true, let identity = chat.incognito {
+                Section(header: Text("Anónimo").foregroundColor(.secondary)) {
+                    HStack {
+                        Text("O teu perfil aleatório")
+                        Spacer()
+                        Text(verbatim: identity.name).foregroundStyle(.brown)
+                    }
+                    .privacySensitive()
+                }
+            }
             settings
             controls
         }
@@ -192,28 +218,24 @@ struct XauConversationDetails: View {
     private func header(_ name: String, image: CGImage?) -> some View {
         VStack(spacing: 8) {
             XauXatAvatar(placement: .details, image: image).padding(.vertical, 12)
-            HStack(spacing: 8) {
-                if live?.verified == true {
-                    Image(systemName: "checkmark.shield").font(.title2)
-                        .foregroundColor(palette.muted)
-                        .accessibilityLabel("Contacto verificado")
-                }
-                Text(verbatim: name)
-                    .font(.largeTitle).multilineTextAlignment(.center).lineLimit(2)
-            }
-            .padding(.bottom, 2)
+            let shieldRaise = (UIFont.preferredFont(forTextStyle: .largeTitle).capHeight -
+                               UIFont.preferredFont(forTextStyle: .title2).capHeight) / 2
+            let displayName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+            let nameText = live?.verified == true
+                ? Text(Image(systemName: "checkmark.shield")).foregroundColor(palette.muted)
+                    .font(.title2).baselineOffset(shieldRaise) + Text(" ") + Text(verbatim: displayName).font(.largeTitle)
+                : Text(verbatim: displayName).font(.largeTitle)
+            nameText
+                .multilineTextAlignment(.center)
+                .lineLimit(2)
+                .padding(.bottom, 2)
+                .accessibilityLabel(Text(verbatim: displayName + (live?.verified == true ? ", contacto verificado" : "")))
             XauContactNumber(number: chat.localNumber)
             if let access = live?.inviteAccess, access != .both {
                 Text(verbatim: access.label).font(.footnote).foregroundStyle(palette.muted)
                     .accessibilityIdentifier("people.inviteAccess")
             }
             if let current = live { XauProfileText(details: current.details) }
-            if live?.profilePrivate == true, let identity = chat.incognito {
-                Label("Incógnito · \(identity.name)", systemImage: "theatermasks")
-                    .font(.footnote)
-                    .foregroundStyle(palette.muted)
-                    .privacySensitive()
-            }
         }
         .frame(maxWidth: .infinity)
     }
@@ -233,15 +255,17 @@ struct XauConversationDetails: View {
         aliasFocused = false
     }
 
-    private func quickAction(_ label: LocalizedStringKey, icon: String, action: @escaping () -> Void) -> some View {
+    private func quickAction(_ width: CGFloat, _ label: LocalizedStringKey, icon: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             VStack(spacing: 4) {
                 Image(systemName: icon).resizable().scaledToFit().frame(width: 20, height: 20)
                 Text(label).font(.caption)
             }
-            .frame(maxWidth: .infinity, minHeight: 60)
-            .foregroundColor(palette.ivory)
-            .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 10))
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .foregroundColor(.accentColor)
+            .background(Color(.secondarySystemGroupedBackground))
+            .cornerRadius(10.0)
+            .frame(width: width, height: 60)
         }
         .buttonStyle(.plain)
     }

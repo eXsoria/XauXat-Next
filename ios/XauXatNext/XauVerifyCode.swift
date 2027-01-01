@@ -1,3 +1,4 @@
+// UI from eXsoria/XauXat 8d263036, Chat/VerifyCodeView.swift and NewChat/QRCode.swift. AGPL-3.0, see ios/NOTICE.md.
 // Adapted from the 0.0.1 VerifyCodeView by Evgeny, © 2022 SimpleX Chat.
 // The comparison belongs to the current authorized conversation only.
 // See ios/NOTICE.md for provenance and license.
@@ -81,31 +82,34 @@ struct XauVerifyCode: View {
     }
 
     private func comparison(_ snapshot: PairedSnapshot, _ value: ContactVerification) -> some View {
-        XauXatSettingsList {
+        List {
             Section {
-                VStack(spacing: 16) {
-                    if let symbol {
-                        Image(decorative: symbol, scale: 1)
-                            .interpolation(.none).resizable().scaledToFit()
-                            .frame(maxWidth: 216)
-                            .accessibilityHidden(true)
-                    }
-                    Text(verbatim: value.lines)
-                        .font(.body.monospaced())
-                        .multilineTextAlignment(.leading)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .accessibilityIdentifier("verification.code")
+                if let symbol {
+                    // Same 63% small-QR layout. Keep the Next symbol unobstructed.
+                    Color.clear.aspectRatio(1 / 0.63, contentMode: .fit)
+                        .overlay {
+                            Image(decorative: symbol, scale: 1)
+                                .interpolation(.none).resizable().scaledToFit()
+                                .accessibilityHidden(true)
+                        }
                 }
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 12)
+                Text(verbatim: value.lines)
+                    .multilineTextAlignment(.leading)
+                    .font(.body.monospaced())
+                    .lineLimit(20)
+                    .frame(maxWidth: .infinity, alignment: .center)
+                    .accessibilityIdentifier("verification.code")
             } header: {
-                HStack {
-                    if snapshot.verified { Image(systemName: "checkmark.shield") }
-                    Text(verbatim: snapshot.name + (snapshot.verified ? " está verificado" : " não está verificado"))
+                if snapshot.verified {
+                    HStack {
+                        Image(systemName: "checkmark.shield").foregroundColor(.secondary)
+                        Text(verbatim: snapshot.name + " está verificado").textCase(nil)
+                    }
+                } else {
+                    Text(verbatim: snapshot.name + " não está verificado").textCase(nil)
                 }
-                .textCase(nil)
             } footer: {
-                Text("Para verificar a cifragem ponto a ponto com o teu contacto, comparem os códigos noutro canal de confiança ou leiam o código no outro dispositivo.")
+                Text("Para verificares a encriptação de ponta a ponta com o teu contacto, compara (ou lê) o código nos vossos dispositivos.")
             }
             Section {
                 if snapshot.verified {
@@ -133,6 +137,7 @@ struct XauVerifyCode: View {
                 scanned = digits
                 scan = false
             }
+            .navigationBarTitleDisplayMode(.large)
             .navigationTitle("Ler código")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {

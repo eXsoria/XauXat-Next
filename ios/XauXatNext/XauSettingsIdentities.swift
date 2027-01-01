@@ -1,4 +1,4 @@
-// XauXat 370, Shared/Views/UserSettings/{UserProfilesView,HiddenProfileView}.swift.
+// XauXat 0.0.1 8d263036, Shared/Views/UserSettings/{UserProfilesView,HiddenProfileView}.swift.
 // The password prompt is kept separate from ordinary profile search. See ios/NOTICE.md.
 import SwiftUI
 
@@ -19,6 +19,7 @@ struct XauSettingsIdentities: View {
     @State private var work: Task<Void, Never>?
     @State private var request = UUID()
     private var palette: XauXatPalette { XauXatPalette(scheme) }
+    private var trimmedSearch: String { search.trimmingCharacters(in: .whitespaces) }
     private var canCreate: Bool { plus.isAuthorized(for: .multipleIdentities) }
     private var canProtect: Bool { plus.isAuthorized(for: .protectedProfiles) && profile.identityCount > 1 }
     private var active: Bool { scene == .active && profile.slotID != nil && profile.name != nil }
@@ -77,22 +78,31 @@ struct XauSettingsIdentities: View {
             Section {
                 if work != nil { ProgressView() }
                 if let error { Text(verbatim: error).foregroundStyle(palette.danger) }
-                ForEach(entries.filter { search.isEmpty || $0.name.localizedCaseInsensitiveContains(search) }) { row in
+                ForEach(entries.filter { trimmedSearch.isEmpty || $0.name.localizedCaseInsensitiveContains(trimmedSearch) }) { row in
                     identity(row)
                 }
-                if !protectedOnly && search.isEmpty && canCreate {
+                if !protectedOnly && trimmedSearch.isEmpty && canCreate {
                     Button { sheet = .create } label: {
                         Label("Adicionar perfil", systemImage: "plus")
-                            .frame(maxWidth: .infinity, minHeight: 38, alignment: .leading)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .frame(height: 38)
+                            .padding(.leading, 16).padding(.vertical, 8).padding(.trailing, 32)
+                            .contentShape(Rectangle())
+                            .padding(.leading, -16).padding(.vertical, -8).padding(.trailing, -32)
                     }
                     .disabled(!ready)
                     .accessibilityIdentifier("account.create")
                 }
             } footer: {
-                if !entries.isEmpty {
-                    Text("Toca numa identidade para a ativar.")
-                        .foregroundStyle(palette.muted).font(.system(size: 11))
+                VStack(alignment: .leading, spacing: 8) {
+                    if !entries.isEmpty { Text("Toca numa identidade para a ativar.") }
+                    if !protectedOnly && !canCreate {
+                        Text("Manténs acesso às tuas identidades. Para criar ou proteger outra, precisas do XauXat Plus.")
+                    }
                 }
+                .foregroundColor(palette.muted)
+                .font(.system(size: 11))
+                .padding(.top, 8)
             }
             if !protectedOnly {
                 Section {
@@ -105,9 +115,7 @@ struct XauSettingsIdentities: View {
                         }
                     }
                 } footer: {
-                    if !canCreate {
-                        Text("Manténs acesso às tuas identidades. Para criar ou proteger outra, precisas do XauXat Plus.")
-                    } else if profile.identityCount == 1 {
+                    if canCreate && profile.identityCount == 1 {
                         Text("Para proteger um perfil, mantém pelo menos outra identidade visível.")
                     }
                 }
@@ -118,13 +126,20 @@ struct XauSettingsIdentities: View {
     private func identity(_ row: XauIdentityPreview) -> some View {
         HStack(spacing: 12) {
             Button { activate(row) } label: {
-                HStack(spacing: 14) {
-                    XauAccountImage(photo: row.photo, size: 44)
-                    Text(verbatim: row.name).foregroundStyle(palette.ink).lineLimit(1)
+                HStack {
+                    XauAccountImage(photo: row.photo, size: 38)
+                        .padding(.trailing, 12)
+                    Text(verbatim: row.name).lineLimit(1)
                     Spacer()
-                    if row.protected { Image(systemName: "lock").foregroundStyle(palette.muted) }
-                    if row.active { Image(systemName: "checkmark.circle.fill").foregroundStyle(palette.success) }
+                    if row.active {
+                        Image(systemName: "checkmark").foregroundColor(palette.ink)
+                    } else if row.protected {
+                        Image(systemName: "lock").foregroundColor(palette.muted)
+                    } else {
+                        Image(systemName: "checkmark").foregroundColor(.clear).accessibilityHidden(true)
+                    }
                 }
+                .foregroundColor(palette.ink)
                 .contentShape(Rectangle())
             }
             .accessibilityAddTraits(row.active ? .isSelected : [])
@@ -138,8 +153,10 @@ struct XauSettingsIdentities: View {
                 .accessibilityLabel("Gerir identidade")
             }
         }
-        .swipeActions(edge: .leading, allowsFullSwipe: false) {
-            if row.protected || canProtect { protectionAction(row) }
+        .swipeActions(edge: .leading, allowsFullSwipe: true) {
+            if row.protected || canProtect {
+                protectionAction(row).tint(row.protected ? Color.green : Color.gray)
+            }
         }
         .disabled(!ready)
     }
@@ -270,7 +287,166 @@ private struct IdentityForm: View {
         pin.count == 6 && choice != nil
     }
 
-    var body: some View {
+    // Onboarding/CreateProfile.swift · 8d263036 · XauXat 0.0.1 · AGPLv3.
+    // Evgeny, copyright © 2022 SimpleX Chat.
+    @FocusState private var focusDisplayName: Bool
+
+    private var createProfile: some View {
+        NavigationView {
+            XauXatSettingsPage {
+                HStack {
+                    XauAvatarPicker(photo: $photo, size: 128) { selectingPhoto = $0 }
+                        .padding(.horizontal, 10)
+                    Spacer(minLength: 0)
+                }
+
+                XauXatSettingsSection {
+                    ZStack(alignment: .leading) {
+                        if !name.isEmpty && !ProfileName.valid(ProfileName.editing(name)) {
+                            Image(systemName: "exclamationmark.circle").foregroundColor(.red)
+                                .accessibilityLabel("Nome inválido")
+                        } else {
+                            Image(systemName: "pencil").foregroundColor(palette.muted)
+                        }
+                        TextField("Introduz o teu nome…", text: $name)
+                            .padding(.leading, 36)
+                            .focused($focusDisplayName)
+                            .disableAutocorrection(true)
+                            .accessibilityIdentifier("account.identities.name")
+                    }
+                    .xauXatSettingsField()
+                    XauXatSettingsDivider()
+                    pinField
+                } footer: {
+                    Text("A nova identidade começa com as suas próprias conversas, grupos e cofres.")
+                    if photo != nil {
+                        Text("A fotografia será usada apenas neste perfil e partilhada com os seus novos contactos.")
+                    }
+                }
+
+                if work == nil {
+                    XauXatPrimaryButton(label: "Criar perfil", enabled: ready, action: submit)
+                } else { ProgressView() }
+            }
+            .navigationTitle("Criar perfil")
+            .toolbar {
+                ToolbarItem(placement: .navigationBarLeading) {
+                    XauXatSettingsBackButton { dismiss() }
+                }
+            }
+            .disabled(work != nil)
+        }
+        .navigationViewStyle(.stack)
+        .task {
+            try? await Task.sleep(nanoseconds: 1_000_000_000)
+            guard !Task.isCancelled, active, !selectingPhoto, name.isEmpty, pin.isEmpty else { return }
+            focusDisplayName = true
+        }
+    }
+
+    @ViewBuilder private var pinField: some View {
+        SecureField("PIN da aplicação", text: Binding(get: { pin }, set: { value in
+            pin = String(value.filter { $0.isASCII && $0.isNumber }.prefix(6))
+            error = nil
+        }))
+        .keyboardType(.numberPad)
+        .disabled(profile.pinStatus.blocked)
+        .frame(minHeight: 44)
+        .accessibilityIdentifier("account.identities.pin")
+        if let warning = error ?? profile.pinStatus.message {
+            Text(verbatim: warning).foregroundStyle(palette.danger)
+        }
+    }
+
+    // UserSettings/HiddenProfileView.swift · 8d263036 · Evgeny, © 2023 SimpleX Chat (AGPLv3).
+    private func actionHeader(_ row: XauIdentityPreview) -> some View {
+        XauXatSettingsSection {
+            HStack {
+                XauAccountImage(photo: row.photo, size: 44)
+                    .padding(.trailing, 6)
+                Text(verbatim: row.name)
+                    .fontWeight(.semibold)
+                    .font(.title2)
+                    .lineLimit(1)
+            }
+            .xauXatSettingsField()
+        }
+    }
+
+    private func hideProfile(_ row: XauIdentityPreview) -> some View {
+        NavigationView {
+            XauXatSettingsPage {
+                actionHeader(row)
+                XauXatSettingsSection {
+                    SecureField("Palavra-passe para mostrar", text: $secret)
+                        .xauXatSettingsField()
+                    XauXatSettingsDivider()
+                    SecureField("Confirmar palavra-passe", text: $confirmation)
+                        .xauXatSettingsField()
+                    if !confirmation.isEmpty && !secret.utf8.elementsEqual(confirmation.utf8) {
+                        Text("As palavras-passe não coincidem.").foregroundStyle(palette.danger)
+                    }
+                    XauXatSettingsDivider()
+                    pinField
+                    XauXatSettingsDivider()
+                    if work == nil {
+                        Button(action: submit) {
+                            Label("Guardar palavra-passe do perfil", systemImage: "lock")
+                        }
+                        .buttonStyle(XauXatSettingsActionStyle())
+                        .disabled(!ready)
+                    } else { ProgressView() }
+                } header: {
+                    Text("Palavra-passe do perfil oculto")
+                } footer: {
+                    Text("Guarda a palavra-passe. Vais precisar dela para abrir este perfil em Perfis protegidos. Não há recuperação.")
+                    if row.active { Text("Ao ocultar, vais entrar noutra identidade visível.") }
+                }
+            }
+            .navigationTitle("Ocultar perfil")
+            .toolbar {
+                ToolbarItem(placement: .navigationBarLeading) {
+                    XauXatSettingsBackButton { dismiss() }
+                }
+            }
+            .disabled(work != nil)
+        }
+        .navigationViewStyle(.stack)
+    }
+
+    // UserSettings/UserProfilesView.swift · 8d263036 · profileActionView(.unhideUser).
+    private func unhideProfile(_ row: XauIdentityPreview) -> some View {
+        NavigationView {
+            XauXatSettingsPage {
+                actionHeader(row)
+                XauXatSettingsSection {
+                    // The Next profile password was supplied in the protected list.
+                    // Confirm this operation with the app PIN as required by the engine.
+                    pinField
+                    XauXatSettingsDivider()
+                    if work == nil {
+                        Button(action: submit) {
+                            Label("Tornar o perfil visível", systemImage: "lock.open")
+                        }
+                        .buttonStyle(XauXatSettingsActionStyle())
+                        .disabled(!ready)
+                    } else { ProgressView() }
+                } footer: {
+                    Text("O perfil volta à lista de identidades e poderá ser aberto sem a palavra-passe do perfil.")
+                }
+            }
+            .navigationTitle("Tornar visível")
+            .toolbar {
+                ToolbarItem(placement: .navigationBarLeading) {
+                    XauXatSettingsBackButton { dismiss() }
+                }
+            }
+            .disabled(work != nil)
+        }
+        .navigationViewStyle(.stack)
+    }
+
+    private func activateProfile(_ row: XauIdentityPreview) -> some View {
         ScrollView {
             VStack(spacing: 18) {
                 HStack {
@@ -280,18 +456,9 @@ private struct IdentityForm: View {
                     }.accessibilityLabel("Cancelar")
                 }
                 Text(purpose.title).font(.title2.bold())
-                fields
-                SecureField("PIN da aplicação", text: Binding(get: { pin }, set: { value in
-                    pin = String(value.filter { $0.isASCII && $0.isNumber }.prefix(6))
-                    error = nil
-                }))
-                .keyboardType(.numberPad)
-                .disabled(profile.pinStatus.blocked)
-                .frame(minHeight: 44)
-                .accessibilityIdentifier("account.identities.pin")
-                if let warning = error ?? profile.pinStatus.message {
-                    Text(verbatim: warning).foregroundStyle(palette.danger)
-                }
+                XauAccountImage(photo: row.photo, size: 72)
+                Text(verbatim: row.name).font(.headline)
+                pinField
                 if work == nil {
                     XauXatPrimaryButton(label: purpose.title, enabled: ready, action: submit)
                 } else { ProgressView() }
@@ -303,6 +470,17 @@ private struct IdentityForm: View {
             .padding(.vertical, 16)
         }
         .background(palette.background.ignoresSafeArea())
+    }
+
+    var body: some View {
+        Group {
+            switch purpose {
+            case .create: createProfile
+            case let .protect(row): hideProfile(row)
+            case let .unprotect(row): unhideProfile(row)
+            case let .activate(row): activateProfile(row)
+            }
+        }
         .interactiveDismissDisabled(work != nil)
         .privacySensitive()
         .task(id: profile.busy ? nil : profile.pinStatus.blocked) {
@@ -316,39 +494,6 @@ private struct IdentityForm: View {
             // A full-screen crop or camera must preserve the draft, never the PIN.
             if case .create = purpose, work == nil { pin = ""; return }
             clear()
-        }
-    }
-
-    @ViewBuilder private var fields: some View {
-        switch purpose {
-        case .create:
-            XauAvatarPicker(photo: $photo, size: 128) { selectingPhoto = $0 }
-            TextField("Nome do perfil", text: $name)
-                .disableAutocorrection(true)
-                .frame(minHeight: 44)
-                .accessibilityIdentifier("account.identities.name")
-            Text("A nova identidade começa com as suas próprias conversas, grupos e cofres.")
-                .foregroundStyle(palette.muted)
-            if photo != nil {
-                Text("A fotografia será usada apenas neste perfil e partilhada com os seus novos contactos.")
-                    .font(.footnote).foregroundStyle(palette.muted)
-            }
-        case let .activate(row), let .unprotect(row), let .protect(row):
-            XauAccountImage(photo: row.photo, size: 72)
-            Text(verbatim: row.name).font(.headline)
-            if case .protect = purpose {
-                SecureField("Palavra-passe para mostrar", text: $secret).frame(minHeight: 44)
-                SecureField("Confirmar palavra-passe", text: $confirmation).frame(minHeight: 44)
-                if !confirmation.isEmpty && !secret.utf8.elementsEqual(confirmation.utf8) {
-                    Text("As palavras-passe não coincidem.").foregroundStyle(palette.danger)
-                }
-                Text("Guarda a palavra-passe. Vais precisar dela para abrir este perfil em Perfis protegidos. Não há recuperação.")
-                    .foregroundStyle(palette.muted)
-                if row.active { Text("Ao ocultar, vais entrar noutra identidade visível.") }
-            } else if case .unprotect = purpose {
-                Text("O perfil volta à lista de identidades e poderá ser aberto sem a palavra-passe do perfil.")
-                    .foregroundStyle(palette.muted)
-            }
         }
     }
 

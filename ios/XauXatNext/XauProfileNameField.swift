@@ -1,4 +1,4 @@
-// XauXat 370, Shared/Views/UserSettings/UserProfile.swift.
+// XauXat 0.0.1 8d263036, Shared/Views/UserSettings/UserProfile.swift.
 // Evgeny Poberezkin, copyright © 2022 SimpleX Chat. See ios/NOTICE.md.
 import SwiftUI
 
@@ -7,6 +7,7 @@ struct XauProfileNameField: View {
     let focus: FocusState<Bool>.Binding
     let invalid: Bool
     let palette: XauXatPalette
+    @State private var invalidNotice = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -22,20 +23,21 @@ struct XauProfileNameField: View {
                     .accessibilityLabel("Nome do perfil")
                     .accessibilityIdentifier("account.name")
                 if invalid {
-                    Image(systemName: "exclamationmark.circle")
-                        .foregroundStyle(palette.danger)
-                        .accessibilityHidden(true)
+                    Button { invalidNotice = true } label: {
+                        Image(systemName: "exclamationmark.circle")
+                            .foregroundColor(.red)
+                    }
+                    .accessibilityLabel("Nome inválido")
+                    .accessibilityIdentifier("account.name.invalid")
                 }
             }
             .font(.system(size: 14))
             .frame(minHeight: 59)
-            if invalid {
-                Text("Confirma o teu nome antes de guardar. Usa um nome mais curto, numa só linha e sem caracteres de controlo.")
-                    .font(.footnote)
-                    .foregroundStyle(palette.danger)
-                    .padding(.bottom, 12)
-                    .accessibilityIdentifier("account.name.invalid")
-            }
+        }
+        .alert("Nome inválido", isPresented: $invalidNotice) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text("Usa um nome mais curto, numa só linha e sem caracteres de controlo.")
         }
         .padding(.horizontal, 16)
     }

@@ -1,5 +1,6 @@
 // Adaptado de XauXatHomeView.swift, eXsoria/XauXat 141caa446 (build 368).
 // 2026-12-22 · Perfil local e conversa persistente do motor Next. Ver ios/NOTICE.md.
+// Interface de eXsoria/XauXat 8d263036, XauXatHomeView.swift (AGPL-3.0-only).
 import SwiftUI
 
 @main
@@ -33,7 +34,7 @@ struct XauXatNextApp: App {
                 notifications.coordinator = directory.notifications
                 XauXatPlusEntitlements.shared.start()
             }
-            .overlay { if phase != .active { Color(uiColor: .systemBackground).ignoresSafeArea() } }
+            .overlay { if phase != .active { XauXatOpeningView(showsProgress: false) } }
             .onChange(of: phase) { phase in
                 if phase == .active { XauXatPlusEntitlements.shared.becameActive() }
                 if phase == .inactive { directory.groups.endProtectedAccess() }
@@ -87,9 +88,8 @@ private struct XauXatHomeView: View {
                 VStack(spacing: 0) {
                     XauXatHeader(
                         showsMask: page != .settings, palette: palette,
-                        action: page == .settings ? nil : { if page == .groups { addingGroup = true } else { add(scan: false) } },
-                        qrAction: page == .settings ? nil : { add(scan: true) },
-                        actionLabel: page == .groups ? "Criar grupo" : "Nova conversa"
+                        action: page == .settings ? nil : { add(scan: false, fromGroups: page == .groups) },
+                        qrAction: page == .settings ? nil : { add(scan: true) }
                     )
                     .disabled(directory.restoring)
                     if page == .notes { title(page) }
@@ -108,11 +108,7 @@ private struct XauXatHomeView: View {
             invitations.receiveFromChat(raw, owner: owner)
         }
         .modifier(XauReceiveShares(shares: directory.shares, directory: directory))
-        .accessibilityHidden(directory.calls.current != nil)
-        .allowsHitTesting(directory.calls.current == nil)
-        .overlay {
-            XauCallOverlay(calls: directory.calls, owner: profile.slotID)
-        }
+        .modifier(XauCallOverlay(calls: directory.calls, owner: profile.slotID))
         .tint(palette.ink)
         .sheet(isPresented: $addingGroup) {
             NavigationView {
@@ -157,9 +153,13 @@ private struct XauXatHomeView: View {
         return invitations.pendingID
     }
 
-    private func add(scan: Bool) {
+    private func add(scan: Bool, fromGroups: Bool = false) {
         guard route == nil, !directory.restoring else { return }
-        guard let session = directory.available() else { atCapacity = true; return }
+        guard let session = directory.available() else {
+            // Group creation does not require a separate direct contact slot.
+            if fromGroups { addingGroup = true } else { atCapacity = true }
+            return
+        }
         route = NewChatRoute(chat: session, scan: scan)
     }
 
@@ -175,7 +175,7 @@ private struct XauXatHomeView: View {
             XauXatVaultView(directory: directory)
         case .groups:
             XauGroupsPage(groups: directory.groups, directory: directory, profile: profile,
-                          palette: palette, create: { addingGroup = true })
+                          palette: palette, create: { add(scan: false, fromGroups: true) })
         case .chats, .contacts:
             XauThreadList(page: page, directory: directory, palette: palette,
                           create: { add(scan: false) }, resume: { route = NewChatRoute(chat: $0, scan: false) })
@@ -191,6 +191,84 @@ private struct XauXatHomeView: View {
             .padding(.horizontal, 22)
             .padding(.top, 4)
             .padding(.bottom, 18)
+    }
+}
+
+struct XauXatListTitle: View {
+    let title: LocalizedStringKey
+    let palette: XauXatPalette
+    let searchRevealed: Bool
+    let relayNotice: XauXatRelayNotice.Level?
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Text(title)
+                .accessibilityAddTraits(.isHeader)
+                .font(.system(size: 32, weight: .bold))
+                .foregroundStyle(palette.ink)
+                .lineLimit(1)
+                .layoutPriority(1)
+            Spacer(minLength: 0)
+            // Beside the title, so the rows do not move when relays connect.
+            if relayNotice == .connecting {
+                XauXatRelayNotice(level: .connecting, palette: palette)
+                    .transition(.opacity)
+            }
+        }
+        .padding(.horizontal, 22)
+        .padding(.top, 4)
+        .padding(.bottom, searchRevealed || relayNotice == .unstable ? 18 : 6)
+    }
+}
+
+struct XauXatRelayNotice: View {
+    enum Level { case connecting, unstable }
+    let level: Level
+    let palette: XauXatPalette
+
+    var body: some View {
+        switch level {
+        case .connecting:
+            HStack(spacing: 8) {
+                ProgressView()
+                    .controlSize(.small)
+                    .tint(palette.muted)
+                Text("A ligar aos servidores…")
+                    .font(.system(size: 13, weight: .regular))
+                    .foregroundStyle(palette.muted)
+                    .lineLimit(2)
+                    .minimumScaleFactor(0.8)
+            }
+            .frame(maxHeight: 38)
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier("xauxat.relayNotice.connecting")
+        case .unstable:
+            HStack(alignment: .top, spacing: 10) {
+                Image(systemName: "exclamationmark.triangle")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(palette.ink)
+                    .padding(.top, 1)
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("A restabelecer a ligação aos servidores")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(palette.ink)
+                    Text("As mensagens podem chegar com atraso. Mantém o XauXat aberto durante a ligação.")
+                        .font(.system(size: 13, weight: .regular))
+                        .foregroundStyle(palette.muted)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 12)
+            .background(
+                palette.surface,
+                in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+            )
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier("xauxat.relayNotice.unstable")
+        }
     }
 }
 
@@ -214,15 +292,25 @@ private struct XauThreadList: View {
         return snapshot.phase.runsWorkers
     }
 
-    private var relayIssue: Bool {
-        page != .contacts && directory.sessions.contains {
-            needsRelay($0) && ($0.receivingIssue || $0.sendingIssue)
-        }
+    private var relayNotice: XauXatRelayNotice.Level? {
+        guard page == .chats else { return nil }
+        let relays = directory.sessions.filter { needsRelay($0) }
+        if relays.contains(where: { $0.receivingIssue || $0.sendingIssue }) { return .unstable }
+        return relays.contains(where: { !$0.connected }) ? .connecting : nil
     }
 
-    private var connecting: Bool {
-        page != .contacts && directory.sessions.contains {
-            needsRelay($0) && !$0.connected
+    @MainActor private func reconnect() {
+        guard scene == .active, !directory.restoring, let owner = profile.slotID,
+              directory.calls.current == nil, !Task.isCancelled else { return }
+        // Reuse the current account's existing Tor subscriptions.
+        // Leave healthy conversations and in-flight calls alone.
+        for chat in directory.notificationContacts(for: owner)
+            where !chat.isArchived && !chat.busy && needsRelay(chat) {
+            if !chat.connected || chat.sendingIssue || chat.receivingIssue {
+                EmbeddedTor.shared.retry(chat.subscriptionID)
+            } else if chat.snapshot?.awaitingPeer == true {
+                chat.checkInvitation()
+            }
         }
     }
 
@@ -230,22 +318,38 @@ private struct XauThreadList: View {
         let visible = entries(page)
         let eligible = visible.filter { !$0.isConversationLocked && $0.snapshot?.phase.hasHistory == true }.map(\.subscriptionID)
         VStack(spacing: 0) {
-            if page == .contacts { selectionBar(eligible) }
-            Text(page.title)
-                .accessibilityAddTraits(.isHeader)
-                .font(.system(size: 32, weight: .bold))
-                .foregroundStyle(palette.ink)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, 22)
-                .padding(.top, 4)
-                .padding(.bottom, searching || relayIssue || connecting ? 18 : 6)
-            if page == .chats { selectionBar(eligible) }
-            if relayIssue || connecting {
-                relayNotice.padding(.horizontal, 22).padding(.bottom, 12)
+            if page == .contacts {
+                // XauXatContactsView places selection above the title.
+                selectionBar(eligible)
+                Text(page.title)
+                    .accessibilityAddTraits(.isHeader)
+                    .font(.system(size: 32, weight: .bold))
+                    .foregroundStyle(palette.ink)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 22)
+                    .padding(.top, 4)
+                    .padding(.bottom, searching ? 18 : 6)
+            } else {
+                XauXatListTitle(title: page.title, palette: palette,
+                                searchRevealed: searching, relayNotice: relayNotice)
+                selectionBar(eligible)
+                if relayNotice == .unstable {
+                    XauXatRelayNotice(level: .unstable, palette: palette)
+                        .padding(.horizontal, 22)
+                        .padding(.bottom, 12)
+                        .transition(.opacity)
+                }
             }
             if searching {
-                searchBar.transition(.move(edge: .top).combined(with: .opacity))
+                searchBar
+                    .transition(
+                        .asymmetric(
+                            insertion: .move(edge: .top).combined(with: .opacity),
+                            removal: .move(edge: .top).combined(with: .opacity)
+                        )
+                    )
             }
+
             if visible.isEmpty && term.isEmpty {
                 if directory.restoring && page != .groups {
                     ProgressView().padding()
@@ -256,20 +360,15 @@ private struct XauThreadList: View {
                         .modifier(searchPull)
                 }
             } else {
-                ScrollView {
-                    LazyVStack(spacing: 0) {
-                        if visible.isEmpty {
-                            noResults
-                        }
-                        ForEach(visible, id: \.subscriptionID) { chat in
-                            row(chat, in: page)
-                        }
-                    }
-                    .padding(.horizontal, 22)
+                if page == .chats {
+                    list(visible)
+                        .refreshable { await reconnect() }
+                } else {
+                    list(visible)
                 }
-                .modifier(searchPull)
             }
         }
+        .animation(.easeOut(duration: 0.20), value: relayNotice)
         .onChange(of: eligible) { ids in
             // A successful checkpoint can remove its row before the operation
             // returns. Only completion advances an authorized selection.
@@ -303,6 +402,26 @@ private struct XauThreadList: View {
                 try await submit(batch, pin: pin)
             }
         }
+    }
+
+    private func list(_ visible: [PairedConversation]) -> some View {
+        // Keep the local disambiguator when two peers share a display name.
+        let names = visible.compactMap { $0.snapshot?.contactName.localizedLowercase }
+        let counts = Dictionary(names.map { ($0, 1) }, uniquingKeysWith: +)
+        return ScrollView {
+            LazyVStack(spacing: 0) {
+                if visible.isEmpty {
+                    noResults
+                } else {
+                    ForEach(visible, id: \.subscriptionID) { chat in
+                        let name = chat.snapshot?.contactName.localizedLowercase ?? ""
+                        row(chat, in: page, duplicate: counts[name, default: 0] > 1)
+                    }
+                }
+            }
+            .padding(.horizontal, 22)
+        }
+        .modifier(searchPull)
     }
 
     private func reconcileSelection() {
@@ -394,39 +513,6 @@ private struct XauThreadList: View {
         }
     }
 
-    @ViewBuilder private var relayNotice: some View {
-        if relayIssue {
-            HStack(alignment: .top, spacing: 10) {
-                Image(systemName: "exclamationmark.triangle")
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(palette.ink)
-                    .padding(.top, 1)
-                    .accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("A restabelecer a ligação aos servidores")
-                        .font(.system(size: 14, weight: .semibold)).foregroundStyle(palette.ink)
-                    Text("As mensagens podem chegar com atraso. Mantém o XauXat aberto durante a ligação.")
-                        .font(.system(size: 13)).foregroundStyle(palette.muted)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                Spacer(minLength: 0)
-            }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 12)
-            .background(palette.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-            .accessibilityElement(children: .combine)
-            .accessibilityIdentifier("xauxat.relayNotice.unstable")
-        } else {
-            HStack(spacing: 8) {
-                ProgressView().controlSize(.small).tint(palette.muted)
-                Text("A ligar ao Tor…").font(.system(size: 13)).foregroundStyle(palette.muted)
-                Spacer(minLength: 0)
-            }
-            .accessibilityElement(children: .combine)
-            .accessibilityIdentifier("xauxat.relayNotice.connecting")
-        }
-    }
-
     private var noResults: some View {
         VStack(spacing: 8) {
             Text(page == .contacts ? "Nenhum contacto encontrado." : "Sem resultados")
@@ -445,25 +531,38 @@ private struct XauThreadList: View {
 
     private var searchBar: some View {
         HStack(spacing: 10) {
-            Image(systemName: "magnifyingglass").foregroundStyle(palette.muted)
-            TextField(page == .contacts ? "Pesquisar contactos" : page == .groups
-                      ? "Pesquisar grupos" : "Pesquisar conversas", text: $query)
-                .font(.system(size: 15))
+            Image(systemName: "magnifyingglass")
+                .font(.system(size: 15, weight: .regular))
+                .foregroundStyle(palette.muted)
+
+            TextField(page == .contacts ? "Pesquisar contactos" : "Pesquisar conversas", text: $query)
+                .font(.system(size: 15, weight: .regular))
                 .foregroundStyle(palette.ink)
+                .tint(palette.ink)
+                .textInputAutocapitalization(page == .contacts ? .never : .sentences)
                 .autocorrectionDisabled()
                 .privacySensitive()
                 .submitLabel(.search)
                 .accessibilityIdentifier("xauxat.search")
+
             if !query.isEmpty {
-                Button { query = "" } label: {
-                    Image(systemName: "xmark.circle.fill").foregroundStyle(palette.muted)
+                Button {
+                    query = ""
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 16))
+                        .foregroundStyle(palette.muted)
                 }
+                .buttonStyle(.plain)
                 .accessibilityLabel("Limpar pesquisa")
             }
         }
         .padding(.horizontal, 14)
         .frame(height: 40)
-        .background(palette.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .background(
+            palette.surface,
+            in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+        )
         .padding(.horizontal, 22)
         .padding(.bottom, 12)
     }
@@ -474,7 +573,7 @@ private struct XauThreadList: View {
         guard page != .groups else { return [] }
         let query = term
         let matches = directory.sessions.filter { chat in
-            if page == .contacts && chat.isConversationLocked { return false }
+            if page == .contacts && (chat.isConversationLocked || chat.snapshot?.phase != .active) { return false }
             guard let item = chat.snapshot else {
                 return query.isEmpty && [.missing, .unavailable, .uncertain].contains(chat.stage)
             }
@@ -484,34 +583,39 @@ private struct XauThreadList: View {
             return item.matchesContactName(query, contacts: page == .contacts)
         }
         guard page == .contacts else { return matches }
+        // The original contacts view follows the chat feed. Next keeps
+        // sessions in local slot order, so use visible activity as the key.
         return matches.sorted {
-            ($0.snapshot?.contactName ?? "").localizedStandardCompare($1.snapshot?.contactName ?? "") == .orderedAscending
+            ($0.snapshot?.rows.last?.createdAt ?? .distantPast) > ($1.snapshot?.rows.last?.createdAt ?? .distantPast)
         }
     }
 
-    @ViewBuilder private func row(_ chat: PairedConversation, in page: XauXatTab) -> some View {
+    @ViewBuilder private func row(_ chat: PairedConversation, in page: XauXatTab, duplicate: Bool) -> some View {
         if let thread = chat.snapshot {
             if thread.phase.hasHistory {
                 let id = chat.subscriptionID
-                let label = XauXatChatRow(localNumber: chat.localNumber, snapshot: thread,
+                let label = XauXatChatRow(localNumber: duplicate ? chat.localNumber : nil,
+                                          snapshot: thread,
                                           unread: page == .chats ? chat.unreadCount : 0,
                                           contactStyle: page == .contacts, locked: chat.isConversationLocked,
                                           muted: chat.mute == .muted)
                 if selection != nil && chat.isConversationLocked {
                     label.disabled(true)
                 } else if let selected = selection {
-                    Button {
-                        guard !chat.isConversationLocked else { return }
-                        if selected.contains(id) { selection?.remove(id) }
-                        else { selection?.insert(id) }
-                    } label: {
-                        HStack(spacing: 8) {
-                            Image(systemName: selected.contains(id) ? "checkmark.circle.fill" : "circle")
-                            label
-                        }
+                    let checked = selected.contains(id)
+                    HStack(spacing: 8) {
+                        Image(systemName: checked ? "checkmark.circle.fill" : "circle")
+                        label.allowsHitTesting(false)
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityAddTraits(selected.contains(id) ? .isSelected : [])
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        guard !chat.isConversationLocked, !chat.isArchived else { return }
+                        if checked { selection?.remove(id) }
+                        else { selection?.insert(id) }
+                    }
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(Text(verbatim: duplicate ? "\(thread.contactName) #\(chat.localNumber)" : thread.contactName))
+                    .accessibilityAddTraits(checked ? [.isButton, .isSelected] : [.isButton])
                 } else {
                     XauThreadDestination(chat: chat, palette: palette,
                                          contactStyle: page == .contacts, label: label)
@@ -527,11 +631,7 @@ private struct XauThreadList: View {
                 }
             } else {
                 Button { resume(chat) } label: {
-                    HStack(spacing: 0) {
-                        XauContactNumber(number: chat.localNumber)
-                        XauXatSettingsRow(palette: palette, symbol: "qrcode", title: pendingTitle(thread),
-                                      value: thread.name.isEmpty ? nil : thread.name, showSeparator: false)
-                    }
+                    pendingContact(thread, number: chat.localNumber)
                 }
                 .buttonStyle(.plain)
             }
@@ -541,6 +641,59 @@ private struct XauThreadList: View {
                 XauConnectionStatus(chat: chat)
             }.padding()
         }
+    }
+
+    // ContactConnectionView and ContactRequestView, eXsoria/XauXat 8d263036.
+    private func pendingContact(_ thread: PairedSnapshot, number: Int) -> some View {
+        let request = thread.phase == .consent
+        return HStack(spacing: 8) {
+            Group {
+                if request {
+                    XauXatAvatar(placement: .row, image: thread.photo?.thumbnail)
+                } else {
+                    Image(systemName: thread.phase == .inviting ? "link.badge.plus" : "link")
+                        .resizable()
+                        .scaledToFill()
+                        .frame(width: 48, height: 48)
+                        .foregroundColor(palette.raised)
+                }
+            }
+            .frame(width: 63, height: 63)
+            .padding(.leading, 4)
+            VStack(alignment: .leading, spacing: 0) {
+                HStack(alignment: .top) {
+                    Group {
+                        if thread.name.isEmpty { Text(pendingTitle(thread)) }
+                        else { Text(verbatim: thread.name) }
+                    }
+                    .font(.title3)
+                    .bold()
+                    .allowsTightening(false)
+                    .lineLimit(1)
+                    .foregroundColor(request ? palette.ink : palette.muted)
+                    .padding(.horizontal, 8)
+                    .padding(.top, 1)
+                    .padding(.bottom, 0.5)
+                    Spacer()
+                    XauContactNumber(number: number)
+                        .padding(.trailing, 8)
+                        .padding(.vertical, 4)
+                }
+                .padding(.bottom, 2)
+                if !thread.name.isEmpty {
+                    Text(pendingTitle(thread))
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 8)
+                } else if thread.phase == .inviting {
+                    Text(thread.inviteExpired ? "Convite expirado" : "A aguardar uma ligação")
+                        .padding(.horizontal, 8)
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(.top, 6)
+        }
+        .frame(minHeight: 76)
+        .contentShape(Rectangle())
     }
 
     private func pendingTitle(_ thread: PairedSnapshot) -> LocalizedStringKey {

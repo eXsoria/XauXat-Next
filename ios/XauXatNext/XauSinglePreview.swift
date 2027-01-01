@@ -1,4 +1,5 @@
-// XauXat 370, CIImageView and CIVoiceView. See ios/NOTICE.md.
+// XauXat 0.0.1 8d263036 · FullScreenMediaView.swift and Helpers/AppSheet.swift.
+// Evgeny, copyright © 2022 SimpleX Chat. See ios/NOTICE.md and LICENSE.reference.
 import AVFoundation
 import SwiftUI
 import UniformTypeIdentifiers
@@ -24,7 +25,12 @@ struct XauSinglePreview: View {
     @State private var image: Data?
     @State private var player: AVAudioPlayer?
     @State private var exporting = false
-    @GestureState private var pressed = false
+    @State private var pressed = false
+
+    private var displayingPhoto: Bool {
+        authorized && !preparing && problem == nil &&
+        (mode == .pressToView || (mode == .viewOnce && image != nil))
+    }
 
     private var authorized: Bool {
         guard active, !UIScreen.main.isCaptured, scene == .active, !row.outgoing,
@@ -43,15 +49,23 @@ struct XauSinglePreview: View {
                 holdSurface
             } else if let image, mode == .viewOnce {
                 XauAttachmentImage(data: image, pixels: 2560)
-                if file.allow_save == true {
-                    Button { if authorized { exporting = true } } label: {
-                        Label("Guardar em Ficheiros", systemImage: "square.and.arrow.up")
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .overlay(alignment: .topTrailing) {
+                        if file.allow_save == true {
+                            Button { if authorized { exporting = true } } label: {
+                                Label("Guardar", systemImage: "square.and.arrow.down")
+                                    .font(.body.weight(.semibold))
+                                    .foregroundColor(.white)
+                            }
+                            .accessibilityLabel("Guardar em Ficheiros")
+                            .padding(.top, 18)
+                            .padding(.trailing, 18)
+                            .fileExporter(isPresented: $exporting, document: XauAttachmentExport(bytes: image),
+                                          contentType: .data, defaultFilename: "Imagem." + suffix(image)) { _ in
+                                close()
+                            }
+                        }
                     }
-                    .fileExporter(isPresented: $exporting, document: XauAttachmentExport(bytes: image),
-                                  contentType: .data, defaultFilename: "Imagem." + suffix(image)) { _ in
-                        close()
-                    }
-                }
             } else if player != nil {
                 Image(systemName: "waveform").font(.largeTitle)
                 Text("A reproduzir…")
@@ -73,8 +87,27 @@ struct XauSinglePreview: View {
             }
         }
         .multilineTextAlignment(.center)
-        .padding(22)
+        .padding(displayingPhoto ? 0 : 22)
+        .background { if displayingPhoto { Color.black.ignoresSafeArea() } }
+        .toolbar(displayingPhoto ? .hidden : .automatic, for: .navigationBar)
+        .overlay(alignment: .topLeading) {
+            if displayingPhoto {
+                Button(action: close) {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 18, weight: .semibold))
+                        .foregroundColor(.white)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .padding(.top, 8)
+                .padding(.leading, 8)
+                .accessibilityLabel("Fechar fotografia protegida")
+            }
+        }
         .privacySensitive()
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.userDidTakeScreenshotNotification)) { _ in
+            if displayingPhoto { close() }
+        }
         .task(id: retry) {
             guard authorized, !spent else { preparing = false; return }
             preparing = true
@@ -110,13 +143,30 @@ struct XauSinglePreview: View {
             } else if opening {
                 ProgressView()
             } else {
-                Label("Mantém premido para ver. Ao soltares, a fotografia fecha.", systemImage: mode.icon)
-                    .font(.headline)
+                VStack(spacing: 14) {
+                    Image(systemName: "hand.tap.fill")
+                        .font(.system(size: 34, weight: .medium))
+                    Text("Mantém premido para ver")
+                        .font(.headline)
+                    Text("Solta para fechar")
+                        .font(.subheadline)
+                        .foregroundColor(.white.opacity(0.7))
+                }
+                .foregroundColor(.white)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .accessibilityElement(children: .combine)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .contentShape(Rectangle())
-        .gesture(DragGesture(minimumDistance: 0).updating($pressed) { _, value, _ in value = true })
+        .onLongPressGesture(
+            minimumDuration: .infinity,
+            maximumDistance: 36,
+            perform: {},
+            onPressingChanged: { pressing in
+                pressed = pressing && authorized
+            }
+        )
         .task(id: pressed) {
             guard pressed else { return }
             do { try await Task.sleep(nanoseconds: 200_000_000) } catch { return }
@@ -168,6 +218,7 @@ struct XauSinglePreview: View {
 
     private func clear() {
         active = false
+        pressed = false
         if let player {
             player.stop()
             self.player = nil

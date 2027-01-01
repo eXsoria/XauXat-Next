@@ -1,3 +1,4 @@
+// UI from eXsoria/XauXat 8d263036, Chat/ComposeMessage/VoiceRecordingControls.swift. AGPL-3.0, see ios/NOTICE.md.
 // XauXat 141caa446 · Shared/Views/Chat/ComposeMessage/VoiceRecordingControls.swift
 // 2026-12-23 · Gravação de voz no Next. Ver ios/NOTICE.md e LICENSE.reference.
 import SwiftUI
@@ -64,7 +65,7 @@ struct VoiceRecordingStatus: View {
             } else {
                 VoiceRecordingWaveform(levels: levels)
                 if interaction.phase == .locked, let listenOnce {
-                    XauListenOnceButton(enabled: listenOnce)
+                    XauListenOnceButton(enabled: listenOnce, color: color)
                 }
             }
             Spacer(minLength: 0)
@@ -79,15 +80,22 @@ struct VoiceRecordingStatus: View {
 
 struct XauListenOnceButton: View {
     @Binding var enabled: Bool
+    var color: Color = .accentColor
     @AppStorage("xauxatVoiceOnceCompatibilityNotice.next") private var seen = false
     @State private var warning = false
 
     var body: some View {
         Button {
-            if enabled || seen { enabled.toggle() } else { warning = true }
+            if !enabled && !seen {
+                warning = true
+            } else {
+                enabled.toggle()
+            }
         } label: {
             Image(systemName: enabled ? "1.circle.fill" : "1.circle")
-                .font(.title2).frame(width: 36, height: 44)
+                .font(.title2)
+                .foregroundColor(enabled ? color : .secondary)
+                .frame(width: 44, height: 44)
         }
         .accessibilityLabel("Ouvir uma vez")
         .accessibilityValue(enabled ? "Ativado" : "Desativado")

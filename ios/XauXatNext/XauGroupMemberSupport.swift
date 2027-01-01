@@ -38,10 +38,17 @@ struct XauGroupMemberSupport: View {
         return chat?.audience(scope, topic: topic, members: groups.members)
     }
     private var editable: Bool { active && !writing && !uncertain && !groups.busy }
+    // MemberSupportView, eXsoria/XauXat 8d263036.
+    @Environment(\.colorScheme) private var scheme
+    @FocusState private var searchFocussed: Bool
     private var shown: [Topic] {
-        (topics ?? []).filter {
+        let term = query.trimmingCharacters(in: .whitespaces)
+        return (topics ?? []).filter {
             $0.matches(scope, members: groups.members) &&
-            (query.isEmpty || $0.title.localizedCaseInsensitiveContains(query))
+            (term.isEmpty || $0.title.localizedCaseInsensitiveContains(term))
+        }.sorted { a, b in
+            if (a.unreadCount > 0) != (b.unreadCount > 0) { return a.unreadCount > 0 }
+            return (a.date ?? .distantPast) > (b.date ?? .distantPast)
         }
     }
 
@@ -112,12 +119,12 @@ struct XauGroupMemberSupport: View {
     }
 
     private var inbox: some View {
-        List {
+        XauXatSettingsList {
             if topics == nil && issue == nil { ProgressView() }
             if let topics {
                 if !topics.isEmpty {
-                    TextField("Pesquisar membros", text: $query)
-                        .disableAutocorrection(true)
+                    xauMemberSearchField(text: $query, focussed: $searchFocussed, XauXatPalette(scheme).ink, .secondary)
+                        .padding(.leading, 8)
                 }
                 if shown.isEmpty {
                     Text(query.isEmpty ? "Sem conversas com membros" : "Sem resultados")
@@ -125,22 +132,42 @@ struct XauGroupMemberSupport: View {
                 }
                 ForEach(shown) { item in
                     Button { go(to: item.member) } label: {
-                        HStack(spacing: 10) {
-                            XauXatAvatar(placement: .title, image: nil)
-                            Text(verbatim: item.title).lineLimit(1)
+                        let member = groups.members.first { $0.id == item.member }
+                        HStack {
+                            Image(systemName: "person.crop.circle.fill")
+                                .resizable().scaledToFit().frame(width: 38, height: 38)
+                                .foregroundColor(.secondary).padding(.trailing, 2)
+                            VStack(alignment: .leading) {
+                                Text(verbatim: item.title).foregroundColor(XauXatPalette(scheme).ink)
+                                    .lineLimit(1)
+                                Text(verbatim: member?.status ?? member?.roleName ?? "")
+                                    .lineLimit(1)
+                                    .font(.caption)
+                                    .foregroundColor(.secondary)
+                            }
                             Spacer()
-                            if let date = item.date { Text(date, style: .time).font(.caption).foregroundStyle(.secondary) }
-                            if item.unreadCount > 0 { Text("\(item.unreadCount)").font(.caption.bold()) }
+                            if item.unreadCount > 0 {
+                                Text("\(item.unreadCount)").font(.caption).foregroundColor(.white)
+                                    .padding(.horizontal, 4)
+                                    .frame(minWidth: 21, minHeight: 21)
+                                    .background(Color.accentColor, in: Capsule())
+                            }
                         }
                     }
-                    .swipeActions(edge: .leading) {
+                    .swipeActions(edge: .leading, allowsFullSwipe: true) {
                         if item.unreadCount > 0 {
-                            Button("Lida") { change(item, delete: false) }.tint(.accentColor)
+                            Button { change(item, delete: false) } label: {
+                                Label("Lida", systemImage: "checkmark")
+                            }
+                            .tint(.accentColor)
                         }
                     }
-                    .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                    .swipeActions(edge: .trailing, allowsFullSwipe: true) {
                         if !item.isMe {
-                            Button("Apagar", role: .destructive) { prompt = .delete(item) }
+                            Button { prompt = .delete(item) } label: {
+                                Label("Apagar", systemImage: "trash")
+                            }
+                            .tint(.red)
                         }
                     }
                     .disabled(!editable)
@@ -149,6 +176,9 @@ struct XauGroupMemberSupport: View {
         }
         .refreshable { await load() }
     }
+
+    // SecondaryChatView uses the same bubbles and composer as ChatView (XauXat 8d263036).
+    @FocusState private var composing: Bool
 
     private func conversation(_ content: GroupResponse.SupportChat, topic: Topic) -> some View {
         VStack(spacing: 0) {
@@ -159,19 +189,20 @@ struct XauGroupMemberSupport: View {
             Divider()
             ScrollViewReader { reader in
                 ScrollView {
-                    LazyVStack(spacing: 6) {
+                    LazyVStack(spacing: 0) {
                         ForEach(content.messages) { message in
                             bubble(message).id(message.id)
                         }
                     }
-                    .padding(.horizontal, 18)
+                    .padding(.horizontal, 12)
                     .padding(.vertical, 12)
                 }
+                .onTapGesture { composing = false }
                 .onAppear {
                     if let id = content.messages.last?.id { reader.scrollTo(id, anchor: .bottom) }
                 }
                 .onChange(of: content.messages.last?.id) { id in
-                    if let id { reader.scrollTo(id, anchor: .bottom) }
+                    if let id { withAnimation { reader.scrollTo(id, anchor: .bottom) } }
                 }
             }
             if topic.unreadCount > 0 {
@@ -184,48 +215,48 @@ struct XauGroupMemberSupport: View {
     }
 
     private func bubble(_ message: GroupResponse.SupportMessage) -> some View {
-        VStack(alignment: .leading, spacing: 3) {
-            if !message.outgoing { Text(verbatim: message.name ?? "Membro").font(.caption.bold()) }
-            Text(verbatim: message.text)
-            HStack(spacing: 6) {
-                if let date = message.date { Text(date, style: .time) }
-                if let status = message.status { Text(verbatim: status) }
+        let meta = XauMessageMeta(status: message.status, edited: false,
+                                  time: message.date?.formatted(date: .omitted, time: .shortened))
+        return VStack(alignment: .leading, spacing: 4) {
+            if !message.outgoing {
+                Text(verbatim: message.name ?? "Membro").font(.caption).foregroundStyle(.secondary)
+                    .lineLimit(2).padding(.leading, 48).padding(.top, 3)
             }
-            .font(.caption2).foregroundStyle(.secondary)
+            HStack(alignment: .top, spacing: 10) {
+                if !message.outgoing { XauXatAvatar(placement: .member, image: nil) }
+                XauBubbleContent(meta: meta, overlaid: false, sticker: false) {
+                    Text(verbatim: message.text).fixedSize(horizontal: false, vertical: true)
+                }
+                .modifier(XauBubbleFrame(outgoing: message.outgoing, sticker: false, bottom: 5))
+                .environment(\.xauBubbleSent, message.bubbleSent)
+                .modifier(XauBubbleRow(outgoing: message.outgoing))
+            }
         }
-        .modifier(ChatBubbleFace(outgoing: message.outgoing))
-        .environment(\.xauBubbleSent, message.bubbleSent)
-        .padding(message.outgoing ? .leading : .trailing, 36)
-        .frame(maxWidth: .infinity, alignment: message.outgoing ? .trailing : .leading)
     }
 
     @ViewBuilder private var composer: some View {
         if let audience, !uncertain {
             VStack(alignment: .leading, spacing: 8) {
-                Text("Destinatários").font(.caption.bold())
-                Text(verbatim: audience.names).font(.caption).lineLimit(3)
-                HStack {
-                    TextEditor(text: $draft)
-                        .frame(minHeight: 40, maxHeight: 88)
-                        .disableAutocorrection(true)
-                        .accessibilityLabel("Mensagem de apoio")
-                        .accessibilityIdentifier("group.support.text")
-                    Button {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Destinatários").font(.caption.bold())
+                    Text(verbatim: audience.names).font(.caption).lineLimit(3)
+                }.padding(.horizontal, 12)
+                XauConversationComposer(
+                    draft: $draft, focus: $composing,
+                    canSend: editable && GroupResponse.SupportMessage.accepts(draft),
+                    submit: {
                         guard editable, self.audience == audience, GroupResponse.SupportMessage.accepts(draft) else { return }
                         prompt = .send(audience, draft)
-                    } label: {
-                        Image(systemName: "arrow.up.circle.fill").font(.title).frame(width: 44, height: 44)
-                    }
-                    .accessibilityLabel("Enviar mensagem de apoio")
-                    .accessibilityIdentifier("group.support.send")
-                    .disabled(!editable || !GroupResponse.SupportMessage.accepts(draft))
-                }
+                    },
+                    unavailable: {},
+                    textOnly: true
+                )
                 .disabled(writing)
                 if draft.utf8.count > 4096 {
                     Text("Encurta a mensagem. O limite é de 4096 bytes.").font(.footnote).foregroundStyle(.red)
                 }
             }
-            .padding(12)
+            .padding(.top, 8)
         } else if !uncertain {
             Text("De momento só podes ler esta conversa.").font(.footnote).foregroundStyle(.secondary).padding()
         }

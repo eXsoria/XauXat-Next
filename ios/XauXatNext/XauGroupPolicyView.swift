@@ -10,6 +10,9 @@ struct XauGroupPolicyView: View {
         case permissions = "Preferências do grupo"
     }
 
+    @State private var editingWelcome = true
+    @FocusState private var keyboardVisible: Bool
+    @FocusState private var focusDisplayName: Bool
     private let page: Page
     @State private var target: GroupResponse.PolicySelection
     @ObservedObject private var groups: XauGroups
@@ -20,6 +23,11 @@ struct XauGroupPolicyView: View {
     @State private var problem: String?
     @State private var saving = false
     @State private var unavailable = false
+    @State private var showSaveDialogue = false
+
+    private var needsSavePrompt: Bool {
+        page != .profile && current && target.editable && draft != target.original
+    }
 
     init(_ page: Page, target: GroupResponse.PolicySelection, groups: XauGroups, profile: XauProfile) {
         self.page = page
@@ -43,26 +51,9 @@ struct XauGroupPolicyView: View {
             if current {
                 switch page {
                 case .profile:
-                    Section {
-                        TextField("Nome do grupo", text: $draft.name)
-                            .accessibilityIdentifier("group.profile.name")
-                        TextField("Descrição curta", text: $draft.shortDescription)
-                            .accessibilityIdentifier("group.profile.description")
-                    }
-                    .disabled(!target.editable || saving)
+                    profileEditor
                 case .welcome:
-                    Section {
-                        if target.editable {
-                            TextEditor(text: $draft.welcome)
-                                .frame(minHeight: 180)
-                                .disabled(saving)
-                                .accessibilityIdentifier("group.profile.welcome")
-                        } else {
-                            Text(verbatim: draft.welcome).textSelection(.enabled)
-                        }
-                    } footer: {
-                        Text("Os membros podem consultar esta mensagem na informação do grupo.")
-                    }
+                    welcomeEditor
                 case .permissions:
                     permissions
                 }
@@ -79,40 +70,186 @@ struct XauGroupPolicyView: View {
         }
         .navigationTitle(page.rawValue)
         .navigationBarTitleDisplayMode(.inline)
+        .navigationBarBackButtonHidden(needsSavePrompt || saving)
         .toolbar {
-            if target.editable {
-                ToolbarItem(placement: .navigationBarTrailing) {
-                    if saving { ProgressView() }
-                    else { Button("Guardar", action: save).disabled(!maySave) }
+            if needsSavePrompt {
+                ToolbarItem(placement: .navigationBarLeading) {
+                    Button { showSaveDialogue = true } label: {
+                        Label("Voltar", systemImage: "chevron.left")
+                    }
+                    .disabled(saving)
                 }
+            }
+            if saving {
+                ToolbarItem(placement: .navigationBarTrailing) { ProgressView() }
+            }
+        }
+        .confirmationDialog(page == .welcome ? "Guardar mensagem de boas-vindas?" : "Guardar preferências?",
+                            isPresented: $showSaveDialogue) {
+            Button(page == .welcome ? "Guardar e atualizar o perfil do grupo" : "Guardar e notificar os membros",
+                   action: save).disabled(!maySave)
+            Button("Sair sem guardar") {
+                draft = target.original
+                dismiss()
             }
         }
         .privacySensitive()
-        .interactiveDismissDisabled(saving)
+        .interactiveDismissDisabled(saving || needsSavePrompt)
         .xauUnavailable($unavailable)
+    }
+
+    // GroupWelcomeView.swift, eXsoria/XauXat 8d263036. Avently,
+    // copyright © 2023 SimpleX Chat. AGPL-3.0-only.
+    @ViewBuilder private var welcomeEditor: some View {
+        Section {
+            if target.editable && editingWelcome {
+                ZStack {
+                    Group {
+                        if draft.welcome.isEmpty {
+                            TextEditor(text: .constant("Introduz a mensagem de boas-vindas…"))
+                                .foregroundColor(.secondary)
+                                .disabled(true)
+                                .accessibilityHidden(true)
+                        }
+                        TextEditor(text: $draft.welcome)
+                            .scrollContentBackground(.hidden)
+                            .focused($keyboardVisible)
+                            .disabled(saving)
+                            .accessibilityIdentifier("group.profile.welcome")
+                    }
+                    .padding(.horizontal, -5)
+                    .padding(.top, -8)
+                    .frame(height: 130, alignment: .topLeading)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .task {
+                    try? await Task.sleep(nanoseconds: 1_000_000_000)
+                    if !Task.isCancelled && current && editingWelcome { keyboardVisible = true }
+                }
+            } else {
+                XauMessageLinks(text: draft.welcome, allowsLinks: false)
+                    .textSelection(.enabled)
+                    .frame(minHeight: 130, alignment: .topLeading)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            if target.editable {
+                Button {
+                    editingWelcome.toggle()
+                    keyboardVisible = editingWelcome
+                } label: {
+                    if editingWelcome {
+                        Label("Pré-visualizar", systemImage: "character")
+                    } else {
+                        Label("Editar", systemImage: "pencil")
+                    }
+                }
+                .disabled(draft.welcome.isEmpty || saving)
+                .accessibilityIdentifier("group.welcome.preview")
+            }
+            Button {
+                guard current else { return }
+                UIPasteboard.general.setItems([["public.utf8-plain-text": draft.welcome]],
+                    options: [.localOnly: true, .expirationDate: Date().addingTimeInterval(300)])
+            } label: {
+                Label("Copiar", systemImage: "doc.on.doc")
+            }
+            .disabled(draft.welcome.isEmpty)
+        }
+        if target.editable {
+            Section {
+                Button("Guardar e atualizar o perfil do grupo", action: save)
+                    .disabled(!maySave)
+                    .accessibilityIdentifier("group.welcome.save")
+            }
+        }
+    }
+
+    // GroupProfileView.swift, eXsoria/XauXat 8d263036. AGPL-3.0-only.
+    @ViewBuilder private var profileEditor: some View {
+        Image(systemName: "person.2.circle.fill")
+            .resizable().scaledToFit()
+            .frame(width: 160, height: 160)
+            .foregroundColor(Color(uiColor: .tertiarySystemFill))
+            .frame(maxWidth: .infinity, alignment: .center)
+            .padding(.top, focusDisplayName ? 0 : 16)
+            .listRowBackground(Color.clear)
+            .listRowSeparator(.hidden)
+            .accessibilityHidden(true)
+        Section {
+            HStack {
+                TextField("Nome do grupo", text: $draft.name)
+                    .focused($focusDisplayName)
+                    .accessibilityIdentifier("group.profile.name")
+                if GroupResponse.cleanName(draft.name) == nil {
+                    Image(systemName: "exclamationmark.circle").foregroundColor(.red)
+                        .accessibilityLabel("Nome inválido")
+                }
+            }
+            HStack {
+                TextField("Descrição curta", text: $draft.shortDescription)
+                    .accessibilityIdentifier("group.profile.description")
+                if draft.shortDescription.unicodeScalars.count > 160 {
+                    Image(systemName: "exclamationmark.circle").foregroundColor(.red)
+                        .accessibilityLabel("Descrição demasiado longa")
+                }
+            }
+        } footer: {
+            Text("Os membros do grupo podem consultar o nome e a descrição.")
+        }
+        .disabled(!target.editable || saving)
+
+        if target.editable {
+            Section {
+                Button("Repor") {
+                    draft = target.original
+                    problem = nil
+                }
+                .disabled(saving || draft == target.original)
+                Button("Guardar perfil do grupo", action: save)
+                    .disabled(!maySave)
+                    .accessibilityIdentifier("group.profile.save")
+            }
+        }
     }
 
     @ViewBuilder private var permissions: some View {
         Section {
             Button { unavailable = true } label: { Label("Quem pode convidar", systemImage: "person.badge.plus") }
         } header: { Text("Convites de grupo") }
-        Section {
-            if target.editable {
-                Toggle(isOn: $draft.membersCanSend) {
-                    Label("Enviar mensagens", systemImage: draft.membersCanSend ? "paperplane.fill" : "paperplane")
-                }
-                .disabled(saving)
-                .accessibilityIdentifier("group.preferences.post")
-            } else {
-                HStack {
-                    Label("Enviar mensagens", systemImage: "paperplane")
-                    Spacer()
-                    Text(draft.membersCanSend ? "Sim" : "Não").foregroundStyle(.secondary)
+        sendMessagesSection
+        if target.editable {
+            Section {
+                Button("Repor") { draft = target.original }
+                    .disabled(saving || draft == target.original)
+                Button("Guardar e notificar os membros", action: save)
+                    .disabled(!maySave)
+                    .accessibilityIdentifier("group.preferences.save")
+            }
+        }
+    }
+
+    // GroupPreferencesView.swift · eXsoria/XauXat 8d263036, AGPL-3.0-only.
+    private var sendMessagesSection: some View {
+        let enabled = draft.membersCanSend
+        return Section {
+            HStack {
+                Image(systemName: enabled ? "paperplane.fill" : "paperplane")
+                    .foregroundColor(enabled ? .green : .secondary)
+                    .frame(width: 24)
+                if target.editable {
+                    Toggle("Enviar mensagens", isOn: $draft.membersCanSend)
+                        .disabled(saving)
+                        .accessibilityIdentifier("group.preferences.post")
+                } else {
+                    LabeledContent("Enviar mensagens", value: enabled ? "Sim" : "Não")
                 }
             }
         } footer: {
-            Text(draft.membersCanSend ? "Os membros podem enviar mensagens para este grupo." :
-                    "Só os administradores podem enviar mensagens para este grupo.")
+            if enabled {
+                Text("Os membros podem enviar mensagens para este grupo.")
+            } else {
+                Text("Só os administradores podem enviar mensagens para este grupo.")
+            }
         }
     }
 

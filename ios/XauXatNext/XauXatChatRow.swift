@@ -1,6 +1,7 @@
 // Adaptado do XauXat 141caa446 (build 368), apps/ios/Shared.
 // 2026-12-22 · Lista ligada ao histórico do contacto. Ver ios/NOTICE.md.
 
+// Interface de eXsoria/XauXat 8d263036, XauXatHomeView.swift (AGPL-3.0-only).
 import SwiftUI
 
 // Recortes da 0.0.1 adaptados de ProfileImage e ImageUtils.swift.
@@ -70,9 +71,8 @@ struct XauUnreadBadge: View {
         Text(verbatim: "\(unread)")
             .font(.system(size: 11, weight: .semibold))
             .foregroundStyle(palette.ivoryInk)
-            .padding(.horizontal, 4)
             .frame(minWidth: 21, minHeight: 21)
-            .background(palette.ivory, in: Capsule())
+            .background(palette.ivory, in: Circle())
             .fixedSize()
             .accessibilityLabel(unread == 1 ? Text("1 mensagem não lida") : Text("\(unread) mensagens não lidas"))
     }
@@ -80,7 +80,7 @@ struct XauUnreadBadge: View {
 
 struct XauXatChatRow: View {
     @Environment(\.xauRowRevealed) private var revealed
-    let localNumber: Int
+    let localNumber: Int?
     let snapshot: PairedSnapshot
     let unread: Int
     var contactStyle = false
@@ -88,6 +88,17 @@ struct XauXatChatRow: View {
     var muted = false
     @Environment(\.colorScheme) private var scheme
     @Environment(\.scenePhase) private var phase
+
+    private var detail: String {
+        if locked { return "Conversa trancada" }
+        if contactStyle {
+            let bio = snapshot.details.bio.trimmingCharacters(in: .whitespacesAndNewlines)
+            return bio.isEmpty ? "Sem biografia" : bio
+        }
+        if snapshot.rows.last?.markedDeleted == true { return "Marcada como eliminada" }
+        return snapshot.rows.last.map { MessageFormatting.preview($0.displayText, truncated: $0.live) }
+            ?? "Ainda sem mensagens"
+    }
 
     var body: some View {
         let palette = XauXatPalette(scheme)
@@ -100,8 +111,8 @@ struct XauXatChatRow: View {
                             .font(.system(size: 16, weight: .semibold))
                             .foregroundStyle(palette.ink)
                             .lineLimit(1)
-                        XauContactNumber(number: localNumber)
-                        if muted && !locked {
+                        if let localNumber { XauContactNumber(number: localNumber) }
+                        if muted && !locked && !contactStyle {
                             Image(systemName: "speaker.slash.fill")
                                 .font(.caption)
                                 .foregroundStyle(palette.muted)
@@ -119,35 +130,30 @@ struct XauXatChatRow: View {
                                 Text(verbatim: last.status)
                                     .font(.system(size: 11)).foregroundStyle(palette.muted).lineLimit(1)
                             } else if let date = last.createdAt {
-                                Text(date, style: Calendar.current.isDateInToday(date) ? .time : .date)
+                                xauListTimestamp(date)
                                     .font(.system(size: 11)).foregroundStyle(palette.faint).lineLimit(1)
                             }
                         }
                     }
                     HStack(spacing: 7) {
-                        Group {
-                            if locked {
-                                Image(systemName: "lock.fill")
-                                    .font(.system(size: 10, weight: .semibold))
-                                    .accessibilityHidden(true)
-                                Text("Conversa trancada")
-                            } else if !contactStyle, snapshot.rows.last?.markedDeleted == true {
-                                Text("Marcada como eliminada").italic()
-                            } else {
-                                Text(verbatim: contactStyle ? "Sem biografia" :
-                                    snapshot.rows.last.map { MessageFormatting.preview($0.displayText, truncated: $0.live) }
-                                        ?? "Ainda sem mensagens")
-                            }
+                        if locked {
+                            Image(systemName: "lock.fill")
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(palette.faint)
+                                .accessibilityHidden(true)
                         }
-                        .font(.system(size: 13.5))
-                        .foregroundStyle(palette.muted)
-                        .lineLimit(1)
+
+                        Text(verbatim: detail)
+                            .font(.system(size: 13.5, weight: .regular))
+                            .italic(!locked && !contactStyle && snapshot.rows.last?.markedDeleted == true)
+                            .foregroundStyle(palette.muted)
+                            .lineLimit(1)
+
+                        Spacer(minLength: 8)
                         if contactStyle {
-                            Spacer(minLength: 8)
                             Image(systemName: "chevron.right").font(.system(size: 12, weight: .semibold))
                                 .foregroundStyle(palette.faint).accessibilityHidden(true)
-                        } else if unread > 0 {
-                            Spacer(minLength: 8)
+                        } else if unread > 0 && !locked {
                             XauUnreadBadge(unread: unread, palette: palette)
                         }
                     }
@@ -157,7 +163,10 @@ struct XauXatChatRow: View {
             .padding(.vertical, 12)
             .contentShape(Rectangle())
             .overlay(alignment: .bottom) {
-                Rectangle().fill(palette.line.opacity(0.40)).frame(height: 0.5).padding(.leading, 64)
+                Rectangle()
+                    .fill(palette.line.opacity(0.40))
+                    .frame(height: 0.5)
+                    .padding(.leading, 64)
             }
             .accessibilityElement(children: .combine)
             .accessibilityHint("Abre esta conversa")
@@ -165,4 +174,35 @@ struct XauXatChatRow: View {
             .privacySensitive()
         }
     }
+}
+
+// ChatTypes.swift, eXsoria/XauXat 8d263036. Copyright © 2022 SimpleX Chat.
+// AGPL-3.0-only. Ver ios/NOTICE.md.
+private let msgTimeFormat = Date.FormatStyle.dateTime.hour().minute()
+private let msgDateFormat = Date.FormatStyle.dateTime.day(.twoDigits).month(.twoDigits)
+private let msgDateYearFormat = Date.FormatStyle.dateTime.day(.twoDigits).month(.twoDigits).year(.twoDigits)
+
+func xauListTimestamp(_ date: Date) -> Text {
+    Text(verbatim: date.formatted(
+        xauListRecent(date)
+        ? msgTimeFormat
+        : Calendar.current.isDate(date, equalTo: .now, toGranularity: .year)
+        ? msgDateFormat
+        : msgDateYearFormat
+    ))
+}
+
+private func xauListRecent(_ date: Date) -> Bool {
+    let now = Date()
+    let calendar = Calendar.current
+
+    guard let previousDay = calendar.date(byAdding: DateComponents(day: -1), to: now),
+          let previousDay18 = calendar.date(bySettingHour: 18, minute: 0, second: 0, of: previousDay),
+          let currentDay00 = calendar.date(bySettingHour: 0, minute: 0, second: 0, of: now),
+          let currentDay12 = calendar.date(bySettingHour: 12, minute: 0, second: 0, of: now) else {
+        return false
+    }
+
+    let isSameDay = calendar.isDate(date, inSameDayAs: now)
+    return isSameDay || (now < currentDay12 && date >= previousDay18 && date < currentDay00)
 }

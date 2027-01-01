@@ -26,6 +26,28 @@ final class SharedVaultTests: XCTestCase {
         XCTAssertNil(source.resolve(account: account, room: "A", session: session, rows: []))
     }
 
+    @MainActor func testSharedGalleryCannotCrossVaultSessions() throws {
+        func photo(_ id: String) throws -> GroupResponse.Row {
+            let raw = """
+            {"id":"\(id)","author":"A","text":"Foto","outgoing":false,"deleted":false,"edited":false,
+             "attachment":{"name":"foto.jpg","kind":"image","size":3,"ready":true,"cancelled":false}}
+            """
+            return try JSONDecoder().decode(GroupResponse.Row.self, from: Data(raw.utf8))
+        }
+        let first = try photo("first"), last = try photo("last")
+        let rows = [first, last]
+        let owner = UUID(), session = UUID()
+        var active = session
+        let gallery = XauRoomGallery(rows: { rows }, permits: { row in
+            let source = SharedVault.FileSource(account: owner, room: "A", session: session, row: row)
+            return source.resolve(account: owner, room: "A", session: active, rows: rows) != nil
+        }, fetch: { _ in throw PairedFailure.closed })
+        XCTAssertEqual(gallery.adjacent(to: first, previous: false)?.id, last.id)
+        active = UUID()
+        XCTAssertFalse(gallery.accepts(last))
+        XCTAssertNil(gallery.adjacent(to: first, previous: false))
+    }
+
     func testSharedVaultQueuesInvitationsAndNotesAreSeparate() throws {
         let queue = XauCatalogueQueue.vault("A")
         let group = XauCatalogueQueue.group("A")

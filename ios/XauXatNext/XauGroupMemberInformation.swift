@@ -1,5 +1,6 @@
 // GroupMemberInfoView, XauXat 370. JRoberts, © 2022 SimpleX Chat.
 // AGPLv3. See ios/NOTICE.md and LICENSE.reference.
+// GroupMemberInfoView, eXsoria/XauXat 8d263036.
 import SwiftUI
 
 @MainActor
@@ -27,12 +28,27 @@ struct XauGroupMemberInformation: View {
         XauXatSettingsList {
             if let member = current, let group = groups.room(room) {
                 Section {
-                    VStack(spacing: 12) {
-                        XauXatAvatar(placement: .title, image: nil)
-                        Text(verbatim: member.displayName).font(.title2.bold()).multilineTextAlignment(.center)
-                        if let status = member.status { Text(verbatim: status).foregroundStyle(.secondary) }
+                    VStack {
+                        Image(systemName: "person.crop.circle.fill")
+                            .resizable().scaledToFit()
+                            .frame(width: 192, height: 192)
+                            .foregroundColor(Color(uiColor: .tertiarySystemFill))
+                            .accessibilityHidden(true)
+                            .padding(.top, 12)
+                            .padding()
+                        Text(verbatim: member.displayName.trimmingCharacters(in: .whitespacesAndNewlines))
+                            .font(.largeTitle)
+                            .multilineTextAlignment(.center)
+                            .lineLimit(2)
+                            .padding(.bottom, 2)
+                        if let status = member.status {
+                            Text(verbatim: status)
+                                .font(.subheadline)
+                                .multilineTextAlignment(.center)
+                                .lineLimit(4)
+                        }
                     }
-                    .frame(maxWidth: .infinity).padding(.bottom, 8)
+                    .frame(maxWidth: .infinity, alignment: .center)
                     .listRowBackground(Color.clear)
                 }
                 Section {
@@ -74,6 +90,7 @@ struct XauGroupMemberInformation: View {
                     Section {
                         Button(role: .destructive) { ask(.remove, member) } label: {
                             Label("Remover membro", systemImage: "trash")
+                                .foregroundColor(.red)
                         }
                         .accessibilityIdentifier("group.member.remove")
                         .disabled(groups.busy || groups.failed || submitting)

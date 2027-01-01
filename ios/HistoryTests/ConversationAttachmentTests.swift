@@ -3,6 +3,31 @@ import XCTest
 @testable import XauXatNext
 
 final class ConversationAttachmentTests: XCTestCase {
+    func testGalleryOnlyPagesBetweenOrdinaryAccessibleImagesAndVideos() {
+        func photo(_ id: UInt8) -> XauHistory.Message {
+            var row = XauHistory.Message(id: Data(repeating: id, count: 16), text: "", state: .received)
+            row.attachment = ConversationAttachment(name: "foto.jpg", kind: "image", size: 32, ready: true,
+                                                     cancelled: false, preview: nil)
+            return row
+        }
+        let first = photo(1)
+        var hidden = photo(2)
+        hidden.markedDeleted = true
+        var once = photo(3)
+        once.attachment?.mode = "view_once"
+        var locked = photo(4)
+        locked.attachment?.code_lock = "image"
+        var clip = photo(5)
+        clip.attachment = ConversationAttachment(name: "video.mp4", kind: "video", size: 32, ready: true,
+                                                 cancelled: false, preview: nil, duration: 10)
+        let rows = [first, hidden, once, locked, clip]
+        XCTAssertEqual(XauMediaGallery.adjacent(to: first.rowID, previous: false, in: rows), clip.rowID)
+        XCTAssertEqual(XauMediaGallery.adjacent(to: clip.rowID, previous: true, in: rows), first.rowID)
+        XCTAssertNil(XauMediaGallery.adjacent(to: locked.rowID, previous: true, in: rows))
+        XCTAssertNil(XauMediaGallery.adjacent(to: clip.rowID, previous: false, in: rows))
+        XCTAssertNil(XauMediaGallery.adjacent(to: first.rowID, previous: true, in: rows))
+    }
+
     func testInlineActionsRequireOrdinaryReadyMedia() {
         func voice(_ name: String = "audio.m4a", ready: Bool = true, cancelled: Bool = false,
                    seconds: Int = 3) -> ConversationAttachment {

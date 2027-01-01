@@ -101,6 +101,8 @@ private struct XauAddressConsent: View {
     }
 }
 
+// UserAddressView.swift, eXsoria/XauXat 8d263036, AGPL-3.0-only.
+// spaced4ndy, copyright © 2023 SimpleX Chat. Ver ios/NOTICE.md.
 struct XauMyAddress: View {
     @ObservedObject var inbox: XauAddressInbox
     @EnvironmentObject private var profile: XauProfile
@@ -111,6 +113,13 @@ struct XauMyAddress: View {
     @State private var problem: String?
     @State private var confirmation: Removal?
     @State private var selected: Selection?
+    @State private var privateLink: PrivateLink?
+
+    private struct PrivateLink: Identifiable {
+        let id = UUID()
+        let owner: UUID
+        let chat: PairedConversation
+    }
     private var palette: XauXatPalette { XauXatPalette(scheme) }
 
     private struct Selection: Identifiable {
@@ -126,7 +135,7 @@ struct XauMyAddress: View {
     }
 
     var body: some View {
-        XauXatSettingsPage(spacing: 16) {
+        XauXatSettingsList {
             if scene == .active, let owner = profile.slotID {
                 if directory.access == nil {
                     Text("A ligação aos servidores está indisponível nesta versão.")
@@ -140,7 +149,7 @@ struct XauMyAddress: View {
                             Button("Voltar a ligar") { Task { await directory.groups.retry() } }
                         }
                     }
-                    if inbox.busy { ProgressView() }
+
                 } else if problem == nil && inbox.warning == nil {
                     ProgressView("A abrir o endereço…")
                 }
@@ -153,12 +162,36 @@ struct XauMyAddress: View {
         .privacySensitive()
         .buttonStyle(.plain)
         .foregroundStyle(palette.ink)
+        .overlay {
+            if inbox.busy, scene == .active, profile.slotID == inbox.owner {
+                ZStack {
+                    if inbox.status?.link != nil {
+                        Circle()
+                            .fill(.white)
+                            .opacity(0.7)
+                            .frame(width: 56, height: 56)
+                    }
+                    ProgressView().scaleEffect(2)
+                }
+            }
+        }
         .navigationBarHidden(false)
         .navigationTitle("O meu endereço")
         .navigationBarTitleDisplayMode(.inline)
         .task(id: scene) { await prepare() }
-        .onChange(of: profile.slotID) { _ in selected = nil; confirmation = nil; dismiss() }
+        .onChange(of: profile.slotID) { _ in selected = nil; privateLink = nil; confirmation = nil; dismiss() }
         .onChange(of: scene) { if $0 != .active { confirmation = nil } }
+        .sheet(item: $privateLink) { target in
+            if let name = profile.name, target.owner == profile.slotID {
+                XauNewChat(name: name, chat: target.chat, directory: directory, scan: false, creating: true) {
+                    privateLink = nil
+                }
+                .task(id: scene) {
+                    guard scene == .active, profile.slotID == target.owner else { return }
+                    await directory.prepare(target.chat, profile: profile)
+                }
+            }
+        }
         .sheet(item: $selected) { choice in
             XauAddressConsent(inbox: inbox, chat: choice.chat, request: choice.id, owner: choice.owner)
         }
@@ -196,35 +229,57 @@ struct XauMyAddress: View {
     @ViewBuilder private func address(_ state: AddressInbox, owner: UUID) -> some View {
         switch state.phase {
         case .absent:
-            Text("Um endereço permite que várias pessoas te peçam uma ligação. Cada pessoa só recebe o teu perfil se aceitares o pedido.")
-                .fixedSize(horizontal: false, vertical: true)
-            XauXatPrimaryButton(label: "Criar endereço", enabled: inbox.connected && !inbox.busy) {
-                apply(.create, owner: owner)
+            Section {
+                Button {
+                    apply(.create, owner: owner)
+                } label: {
+                    Label("Criar endereço XauXat", systemImage: "qrcode")
+                }
+                .disabled(!inbox.connected || inbox.busy)
+                .accessibilityIdentifier("address.create")
+            } header: {
+                Text("Para as redes sociais").foregroundColor(palette.muted)
+            } footer: {
+                Text("Cada pessoa só recebe o teu perfil se aceitares o pedido.")
             }
-            .accessibilityIdentifier("address.create")
-            Text("Para uma única pessoa, podes continuar a usar o código QR privado em Nova conversa.")
-                .font(.footnote).foregroundStyle(palette.muted)
+            oneTimeLink(owner)
         case .active:
             if let link = state.link, let id = state.id {
-                XauXatSectionTitle("ENDEREÇO DE CONTACTO", palette: palette)
-                XauInviteCode(link: link)
-                    .frame(maxWidth: 360).padding(10).background(.white, in: RoundedRectangle(cornerRadius: 16))
-                    .frame(maxWidth: .infinity)
-                    .accessibilityIdentifier("address.code")
-                Text("Podes partilhar este QR várias vezes. Toca no código para enviar a imagem.")
-                    .font(.footnote).foregroundStyle(palette.muted)
-                XauXatPrimaryButton(label: "Copiar link", enabled: !inbox.busy) {
-                    guard scene == .active, profile.slotID == owner, inbox.owner == owner,
-                          inbox.status?.id == id, inbox.status?.link == link else { return }
-                    UIPasteboard.general.setItems([["public.utf8-plain-text": link]],
-                          options: [.localOnly: true, .expirationDate: Date().addingTimeInterval(300)])
+                Section {
+                    XauInviteCode(link: link)
+                        .padding()
+                        .accessibilityIdentifier("address.code")
+                    ShareLink(item: link) {
+                        Label("Partilhar endereço", systemImage: "square.and.arrow.up")
+                    }
+                    .disabled(inbox.busy)
+                    .accessibilityIdentifier("address.share")
+                    Button {
+                        guard scene == .active, profile.slotID == owner, inbox.owner == owner,
+                              inbox.status?.id == id, inbox.status?.link == link else { return }
+                        UIPasteboard.general.setItems([["public.utf8-plain-text": link]],
+                            options: [.localOnly: true, .expirationDate: Date().addingTimeInterval(300)])
+                    } label: {
+                        Label("Copiar link", systemImage: "doc.on.doc")
+                    }
+                    .disabled(inbox.busy)
+                    .accessibilityIdentifier("address.copy")
+                } header: {
+                    Text("Para as redes sociais").foregroundColor(palette.muted)
+                } footer: {
+                    Text("Podes partilhar este QR várias vezes. Toca no código para enviar a imagem.")
                 }
-                .accessibilityIdentifier("address.copy")
-                Button("Apagar endereço", role: .destructive) {
-                    confirmation = Removal(id: id, owner: owner, address: true)
+                oneTimeLink(owner)
+                Section {
+                    Button(role: .destructive) {
+                        confirmation = Removal(id: id, owner: owner, address: true)
+                    } label: {
+                        Label("Apagar endereço", systemImage: "trash")
+                            .foregroundColor(.red)
+                    }
+                    .disabled(inbox.busy)
+                    .accessibilityIdentifier("address.delete")
                 }
-                .foregroundStyle(palette.danger).frame(maxWidth: .infinity)
-                .disabled(inbox.busy).accessibilityIdentifier("address.delete")
             }
         case .revoking:
             Text("O endereço já foi desativado aqui. Falta confirmar a remoção no servidor.")
@@ -233,6 +288,36 @@ struct XauMyAddress: View {
                     apply(.revoke(id), owner: owner)
                 }
             }
+        }
+    }
+
+    private func oneTimeLink(_ owner: UUID) -> some View {
+        Section {
+            Button {
+                guard scene == .active, profile.slotID == owner, inbox.owner == owner,
+                      !directory.restoring, !inbox.busy else { return }
+                guard let chat = directory.available() else {
+                    problem = "Atingiste o limite de conversas. Cancela um convite para libertar espaço."
+                    return
+                }
+                privateLink = PrivateLink(owner: owner, chat: chat)
+            } label: {
+                Label("Criar ligação de utilização única", systemImage: "link.badge.plus")
+            }
+            .disabled(inbox.busy || directory.restoring)
+            .accessibilityIdentifier("address.privateLink")
+        } header: {
+            Text("Ou para partilhar em privado").foregroundColor(palette.muted)
+        }
+        Section {
+            NavigationLink {
+                XauAddressLearnMore()
+                    .navigationTitle("Endereço ou ligação única?")
+                    .navigationBarTitleDisplayMode(.inline)
+            } label: {
+                Label("Endereço XauXat ou ligação de utilização única?", systemImage: "info.circle")
+            }
+            .accessibilityIdentifier("address.learnMore")
         }
     }
 
@@ -272,5 +357,38 @@ struct XauMyAddress: View {
             Text("A caixa está cheia. Aceita ou recusa um pedido para continuar a receber.")
                 .font(.footnote).foregroundStyle(palette.muted)
         }
+    }
+}
+
+// UserAddressLearnMore.swift · eXsoria/XauXat 8d263036, AGPL-3.0-only.
+// spaced4ndy, copyright © 2023 SimpleX Chat.
+private struct XauAddressLearnMore: View {
+    var body: some View {
+        VStack {
+            XauXatSettingsList {
+                VStack(alignment: .leading, spacing: 12) {
+                    (Text(Image(systemName: "envelope")).foregroundColor(.secondary) + Text(" ") +
+                        Text("Partilhar o endereço publicamente").bold().font(.title2))
+                    Text("Podes partilhar o teu endereço XauXat nas redes sociais.")
+                    Text("Se apagares o endereço mais tarde, manténs os contactos que já tens.")
+
+                    (Text(Image(systemName: "link.badge.plus")).foregroundColor(.secondary) + Text(" ") +
+                        Text("Partilhar uma ligação de utilização única").font(.title2).bold())
+                        .padding(.top)
+                    Text("Uma ligação de utilização única só permite criar um contacto. Partilha-a pessoalmente ou numa mensagem privada.")
+
+                    (Text(Image(systemName: "shield")).foregroundColor(.secondary) + Text(" ") +
+                        Text("Segurança da ligação").font(.title2).bold())
+                        .padding(.top)
+                    Text("Para confirmar que a ligação é com a pessoa certa, comparem os códigos de segurança do contacto.")
+                }
+                .listRowBackground(Color.clear)
+                .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0))
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            }
+            .frame(maxHeight: .infinity, alignment: .top)
+            Spacer()
+        }
+        .frame(maxHeight: .infinity, alignment: .top)
     }
 }

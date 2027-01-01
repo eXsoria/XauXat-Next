@@ -32,13 +32,18 @@ struct XauMessageLinks: View {
 
     // Text receives short, opaque action URLs only. iOS never sees a tap
     // target containing an invitation or a site it could preview on its own.
+    // Quoted previews share formatting but never carry interactive URLs.
+    static func quotedText(_ text: String) -> AttributedString {
+        Rendering(text, shown: [], allowsLinks: false, quoted: true).value
+    }
+
     private struct Rendering {
         var value = AttributedString()
         var actions: [URL: Action] = [:]
         var hasSecrets = false
 
         init(_ text: String, shown: Set<Int>, allowsLinks: Bool, reserve: String = "") {
-            self.init(text, shown: shown, allowsLinks: allowsLinks)
+            self.init(text, shown: shown, allowsLinks: allowsLinks, quoted: false)
             guard !reserve.isEmpty else { return }
             var space = AttributedString(reserve)
             space.font = .caption
@@ -46,10 +51,10 @@ struct XauMessageLinks: View {
             value += space
         }
 
-        private init(_ text: String, shown: Set<Int>, allowsLinks: Bool) {
-            let parts = MessageFormatting.parse(text)
+        init(_ text: String, shown: Set<Int>, allowsLinks: Bool, quoted: Bool) {
+            let parts = MessageFormatting.parse(text, truncated: quoted)
             guard parts.count <= 512 else {
-                value = AttributedString(MessageFormatting.preview(text))
+                value = AttributedString(MessageFormatting.preview(text, truncated: quoted))
                 return
             }
             for (index, part) in parts.enumerated() {
@@ -60,7 +65,7 @@ struct XauMessageLinks: View {
                 case .secret:
                     hasSecrets = true
                     if !shown.contains(index) { span = AttributedString(MessageFormatting.mask) }
-                    if let key = URL(string: "xau-message-action:/\(UUID().uuidString)") {
+                    if !quoted, let key = URL(string: "xau-message-action:/\(UUID().uuidString)") {
                         span.link = key
                         span.underlineStyle = .single
                         actions[key] = .toggle(index)

@@ -1,3 +1,4 @@
+// UI from eXsoria/XauXat 8d263036, UserSettings/AppearanceSettings.swift (WallpaperPresetSelector) and Helpers/ThemeModeEditor.swift. AGPL-3.0, see ios/NOTICE.md.
 // ChatWallpaperEditorSheet and ChatWallpaperEditor, XauXat 370.
 // Adapted for local direct conversations. See ios/NOTICE.md.
 import SwiftUI
@@ -140,8 +141,21 @@ private struct XauConversationThemeEditor<Source: ObservableObject>: View {
         NavigationView {
             XauXatSettingsList {
                 if active {
-                    Section {
+                    VStack {
                         preview
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack {
+                                solidButton
+                                artworkButton
+                                photographButton
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(.bottom, 10)
+                    .listRowInsets(.init())
+                    .listRowBackground(Color.clear)
+                    Section {
                         Picker("Aplicar a", selection: $mode) {
                             Text("Ambos").tag(ConversationTheme.Mode.both)
                             Text("Claro").tag(ConversationTheme.Mode.light)
@@ -217,47 +231,69 @@ private struct XauConversationThemeEditor<Source: ObservableObject>: View {
         .accessibilityIdentifier("theme.preview")
     }
 
-    private var wallpaper: some View {
-        Section {
-            Button {
-                draft.apply(to: mode) {
-                    $0.wallpaper = .artwork
-                    $0.explicitArtwork = profileWide ? nil : true
-                    $0.background = nil
-                    $0.layout = .fill
-                    $0.tint = 0
-                    $0.scale = 100
-                }
-            } label: {
-                option("XauXat", icon: "photo", selected: style.wallpaper == .artwork &&
-                       (profileWide || style != .init() || inherited?.style(dark: dark).wallpaper == .artwork))
+    private var solidButton: some View {
+        Button {
+            draft.apply(to: mode) {
+                $0.wallpaper = .solid
+                $0.explicitArtwork = nil
+                $0.layout = .fill
+                $0.tint = 0
+                $0.scale = 100
             }
-            Button {
-                draft.apply(to: mode) {
-                    $0.wallpaper = .solid
-                    $0.explicitArtwork = nil
-                    $0.layout = .fill
-                    $0.tint = 0
-                    $0.scale = 100
-                }
-            } label: { option("Cor lisa", icon: "square.fill", selected: style.wallpaper == .solid) }
-            Button { picker = Selection(mode: mode) } label: {
-                option("Escolher da fototeca", icon: "photo.on.rectangle", selected: hasPhoto)
+        } label: {
+            option("Cor lisa", selected: style.wallpaper == .solid) {
+                Rectangle().fill(style.background?.color ?? XauXatPalette(previewScheme).background)
             }
-            .accessibilityIdentifier("theme.photo")
-            if hasPhoto {
-                Picker("Imagem", selection: field(\.layout)) {
-                    Text("Preencher").tag(ConversationTheme.Layout.fill)
-                    Text("Ajustar").tag(ConversationTheme.Layout.fit)
-                    Text("Mosaico").tag(ConversationTheme.Layout.tile)
-                }
-                .pickerStyle(.segmented)
+        }
+    }
+
+    private var artworkButton: some View {
+        let checked = style.wallpaper == .artwork &&
+            (profileWide || style != .init() || inherited?.style(dark: dark).wallpaper == .artwork)
+        return Button {
+            draft.apply(to: mode) {
+                $0.wallpaper = .artwork
+                $0.explicitArtwork = profileWide ? nil : true
+                $0.background = nil
+                $0.layout = .fill
+                $0.tint = 0
+                $0.scale = 100
             }
-            if style.wallpaper != .solid {
+        } label: {
+            option("XauXat", selected: checked) {
+                XauChatWallpaper(scheme: previewScheme, style: checked ? style : .init())
+            }
+        }
+    }
+
+    private var photographButton: some View {
+        Button { picker = Selection(mode: mode) } label: {
+            option("Escolher da fototeca", selected: hasPhoto) {
+                if hasPhoto {
+                    XauChatWallpaper(scheme: previewScheme, style: style)
+                } else {
+                    Image(systemName: "plus").foregroundColor(.accentColor).frame(width: 25, height: 25)
+                }
+            }
+        }
+        .accessibilityIdentifier("theme.photo")
+    }
+
+    @ViewBuilder private var wallpaper: some View {
+        if style.wallpaper != .solid {
+            Section {
+                if hasPhoto {
+                    Picker("Imagem", selection: field(\.layout)) {
+                        Text("Preencher").tag(ConversationTheme.Layout.fill)
+                        Text("Ajustar").tag(ConversationTheme.Layout.fit)
+                        Text("Mosaico").tag(ConversationTheme.Layout.tile)
+                    }
+                    .pickerStyle(.segmented)
+                }
                 slider("Escala", field: \.scale, range: 50...200)
                 slider("Intensidade da cor", field: \.tint, range: 0...100)
-            }
-        } header: { Text("Fundo") }
+            } header: { Text("Fundo") }
+        }
     }
 
     private var hasPhoto: Bool {
@@ -265,12 +301,19 @@ private struct XauConversationThemeEditor<Source: ObservableObject>: View {
         return false
     }
 
-    private func option(_ title: LocalizedStringKey, icon: String, selected: Bool) -> some View {
-        HStack {
-            Label(title, systemImage: icon)
-            Spacer()
-            if selected { Image(systemName: "checkmark").accessibilityLabel("Selecionado") }
-        }
+    private func option<Content: View>(_ title: LocalizedStringKey, selected: Bool,
+                                       @ViewBuilder content: () -> Content) -> some View {
+        let width: CGFloat = 80
+        let radius = width / 100 * 22.5
+        let border = selected ? Color.accentColor.opacity(0.8) : Color.primary.opacity(dark ? 0.2 : 0.1)
+        return ZStack { content() }
+            .frame(width: width, height: width)
+            .clipShape(RoundedRectangle(cornerRadius: radius))
+            .overlay(RoundedRectangle(cornerRadius: radius).strokeBorder(border, lineWidth: 1))
+            .contentShape(RoundedRectangle(cornerRadius: radius))
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(Text(title))
+            .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
     private func field<Value>(_ path: WritableKeyPath<ConversationTheme.Style, Value>) -> Binding<Value> {

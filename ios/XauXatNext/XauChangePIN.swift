@@ -19,6 +19,7 @@ struct XauChangePIN: View {
     @State private var pin = ""
     @State private var chosen = ""
     @State private var displayName = ""
+    @State private var nameConfirmed = false
     @State private var grant: UUID?
     @State private var warning: String?
     @State private var work: Task<Void, Never>?
@@ -63,46 +64,71 @@ struct XauChangePIN: View {
         (mode != .createAlternate || step == .current || PairedConversation.validName(displayName))
     }
 
+    // SetAppPasscodeView and PasscodeView · eXsoria/XauXat 8d263036.
+    private var explanation: String {
+        if step == .confirm, profile.biometricsEnabled {
+            return "Confirma também com \(DeviceBiometrics.label) para manter o desbloqueio biométrico."
+        }
+        switch mode {
+        case .createAlternate:
+            if step == .current { return "Confirma o PIN da aplicação para criar o perfil separado." }
+            return "Perfil de disfarce «\(displayName)». Guarda o PIN, não é possível recuperá-lo."
+        case .app: return "Os PINs próprios de conversas e cofres mantêm-se."
+        case .pauseAlternate: return "Só o titular do perfil principal pode pôr o perfil de disfarce em pausa."
+        default: return "Confirma os dois PINs para aceder a esta opção. O PIN da aplicação mantém-se."
+        }
+    }
+
     var body: some View {
-        ScrollView {
-            VStack(spacing: 20) {
-                HStack {
-                    Spacer()
-                    Button { dismiss() } label: {
-                        Image(systemName: "xmark").font(.title2).frame(width: 44, height: 44)
+        Group {
+            if mode == .createAlternate && step == .create && !nameConfirmed {
+                alternateName
+            } else if step != .done && step != .review {
+                PasscodeView(passcode: $pin, reason: warning ?? status.message ?? explanation,
+                             buttonsEnabled: work == nil && !profile.busy && !status.blocked && scene == .active,
+                             title: "\(title)", onCancel: { dismiss() }, submitLabel: action, submit: submit)
+                    .id(step)
+                    .onChange(of: pin) { if !$0.isEmpty { warning = nil } }
+            } else {
+                ScrollView {
+                    VStack(spacing: 20) {
+                        HStack {
+                            Spacer()
+                            Button { dismiss() } label: {
+                                Image(systemName: "xmark").font(.title2).frame(width: 44, height: 44)
+                            }
+                            .disabled(work != nil)
+                            .accessibilityLabel("Fechar")
+                        }
+                        Image(systemName: step == .done ? "checkmark.circle" : "lock")
+                            .font(.largeTitle).padding(.top, 22)
+                        Text(verbatim: title).font(.title2.bold())
+                        if step == .done {
+                            if mode == .app {
+                                Text("Usa o novo PIN para abrir a aplicação e tudo o que protegeste com o PIN da aplicação.")
+                            } else if profile.alternatePaused {
+                                Text("As conversas e os cofres estão guardados. Para voltar a usar este perfil, reativa-o nestas definições.")
+                            } else {
+                                Text("Tranca a aplicação e introduz o PIN de disfarce para abrir o perfil separado. Usa o PIN habitual para regressar a este perfil.")
+                            }
+                            XauXatPrimaryButton(label: "Concluído", enabled: true) { dismiss() }
+                        } else if step == .review {
+                            if mode == .pauseAlternate {
+                                Text("O PIN de disfarce deixa de abrir a aplicação. As conversas e os cofres ficam guardados. Para reativar o perfil vais precisar dos dois PINs.")
+                            } else {
+                                Text("O PIN de disfarce volta a abrir o perfil com as conversas e os cofres que lá guardaste.")
+                            }
+                            XauXatPrimaryButton(label: action, enabled: ready, action: submit)
+                                .accessibilityIdentifier("appLock.alternate.confirm")
+                            Button("Cancelar") { dismiss() }.disabled(work != nil)
+                        }
                     }
-                    .disabled(work != nil)
-                    .accessibilityLabel("Fechar")
-                }
-                Image(systemName: step == .done ? "checkmark.circle" : "lock")
-                    .font(.largeTitle).padding(.top, 22)
-                Text(verbatim: title).font(.title2.bold())
-                if step == .done {
-                    if mode == .app {
-                        Text("Usa o novo PIN para abrir a aplicação e tudo o que protegeste com o PIN da aplicação.")
-                    } else if profile.alternatePaused {
-                        Text("As conversas e os cofres estão guardados. Para voltar a usar este perfil, reativa-o nestas definições.")
-                    } else {
-                        Text("Tranca a aplicação e introduz o PIN de disfarce para abrir o perfil separado. Usa o PIN habitual para regressar a este perfil.")
-                    }
-                    XauXatPrimaryButton(label: "Concluído", enabled: true) { dismiss() }
-                } else if step == .review {
-                    if mode == .pauseAlternate {
-                        Text("O PIN de disfarce deixa de abrir a aplicação. As conversas e os cofres ficam guardados. Para reativar o perfil vais precisar dos dois PINs.")
-                    } else {
-                        Text("O PIN de disfarce volta a abrir o perfil com as conversas e os cofres que lá guardaste.")
-                    }
-                    XauXatPrimaryButton(label: action, enabled: ready, action: submit)
-                        .accessibilityIdentifier("appLock.alternate.confirm")
-                    Button("Cancelar") { dismiss() }.disabled(work != nil)
-                } else {
-                    fields
+                    .padding(.horizontal, 22)
+                    .padding(.vertical, 16)
+                    .foregroundStyle(palette.ink)
+                    .multilineTextAlignment(.center)
                 }
             }
-            .padding(.horizontal, 22)
-            .padding(.vertical, 16)
-            .foregroundStyle(palette.ink)
-            .multilineTextAlignment(.center)
         }
         .background(palette.background.ignoresSafeArea())
         .overlay { if scene != .active { palette.background.ignoresSafeArea() } }
@@ -126,57 +152,36 @@ struct XauChangePIN: View {
         .onDisappear(perform: clear)
     }
 
-    @ViewBuilder private var fields: some View {
-        if mode == .createAlternate {
-            if step == .create {
-                TextField("Nome do novo perfil", text: $displayName)
-                    .disableAutocorrection(true)
-                    .textInputAutocapitalization(.never)
-                    .frame(minHeight: 44)
-                    .accessibilityIdentifier("appLock.alternate.name")
-                if !displayName.isEmpty, !PairedConversation.validName(displayName) {
-                    Text("Escolhe um nome válido para o perfil.").foregroundStyle(palette.danger)
+    // XauXat 8d263036 · UserSettings/PrivacySettings.swift · Decoy environment.
+    private var alternateName: some View {
+        NavigationView {
+            XauXatSettingsPage {
+                XauXatSettingsSection {
+                    TextField("Nome do novo perfil", text: $displayName)
+                        .autocorrectionDisabled()
+                        .textInputAutocapitalization(.never)
+                        .focused($focused)
+                        .xauXatSettingsField()
+                        .accessibilityIdentifier("appLock.alternate.name")
+                    if !displayName.isEmpty && !PairedConversation.validName(displayName) {
+                        Text("Escolhe um nome válido para o perfil.").foregroundStyle(palette.danger)
+                    }
+                } header: {
+                    Text("Perfil de disfarce")
+                } footer: {
+                    Text("O novo perfil começa sem conversas, contactos ou cofres. O acesso à aplicação será sempre por PIN.")
                 }
-            } else if step == .confirm {
-                Text(verbatim: displayName).font(.headline)
+                XauXatPrimaryButton(label: "Definir PIN de disfarce",
+                                    enabled: PairedConversation.validName(displayName) && !profile.busy && work == nil) {
+                    focused = false
+                    nameConfirmed = true
+                }
             }
-            Text("O novo perfil começa sem conversas, contactos ou cofres. O acesso à aplicação será sempre por PIN.")
-                .foregroundStyle(palette.muted)
-            if step == .confirm {
-                Text("Guarda o novo PIN. Não é possível recuperar o acesso se o perderes.")
-                    .font(.footnote).foregroundStyle(palette.muted)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { XauXatSettingsBackButton { dismiss() } }
             }
-        } else if mode == .changeAlternate || mode == .resumeAlternate {
-            Text("Confirma os dois PINs para aceder a esta opção. O PIN da aplicação mantém-se.")
-                .foregroundStyle(palette.muted)
-        } else if mode == .pauseAlternate {
-            Text("Só o titular do perfil principal pode pôr o perfil de disfarce em pausa.")
-                .foregroundStyle(palette.muted)
-        } else {
-            Text("Os PINs próprios de conversas e cofres mantêm-se.").foregroundStyle(palette.muted)
         }
-        if step == .confirm, profile.biometricsEnabled {
-            Text("Confirma também com \(DeviceBiometrics.label) para manter o desbloqueio biométrico.")
-                .font(.footnote).foregroundStyle(palette.muted)
-        }
-        SecureField("PIN de seis dígitos", text: Binding(get: { pin }, set: { value in
-            pin = String(value.filter { $0.isASCII && $0.isNumber }.prefix(6))
-            warning = nil
-        }))
-        .keyboardType(.numberPad)
-        .focused($focused)
-        .frame(minHeight: 44)
-        .disabled(work != nil || status.blocked)
-        .accessibilityIdentifier("appLock.changePIN.\(step.rawValue)")
-        if let message = warning ?? status.message {
-            Text(verbatim: message).monospacedDigit().foregroundStyle(palette.danger)
-        }
-        if work != nil {
-            ProgressView()
-        } else {
-            XauXatPrimaryButton(label: action, enabled: ready, action: submit)
-                .accessibilityIdentifier("appLock.changePIN.submit")
-        }
+        .navigationViewStyle(.stack)
     }
 
     private func submit() {
@@ -261,6 +266,7 @@ struct XauChangePIN: View {
         pin = ""
         chosen = ""
         displayName = ""
+        nameConfirmed = false
         warning = nil
         focused = false
     }
