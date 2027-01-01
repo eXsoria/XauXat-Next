@@ -24,21 +24,22 @@ struct XauGroupTimeline<Row: View>: View {
             XauGroupScrollItem(id: $0.id, gap: XauMessageGrouping.gap(closes: $0.closes))
         }
         return GeometryReader { bounds in
+            let size = bounds.size
             ZStack(alignment: .bottomTrailing) {
                 ScrollRepresentable(scrollView: scroll, items: items, opening: nil,
                                     following: following, covered: covered, query: "",
-                                    onLayout: updateViewport) { index, item in
+                                    onLayout: updateViewport, onBeginDragging: dismissKeyboard) { index, item in
                     let line = lines[lines.count - 1 - index]
                     return VStack(spacing: 0) {
                         if let day = line.day { XauDateSeparator(date: day) }
                         row(line, scroll)
                             .environment(\.xauBubbleTail, line.closes && !line.row.hidden &&
                                          line.row.file?.hidesTail(caption: line.row.text) != true)
-                            .environment(\.xauBubbleWidth, XauMessageGrouping.groupWidth(in: bounds.size.width))
+                            .environment(\.xauBubbleWidth, XauMessageGrouping.groupWidth(in: size.width))
                             .padding(.bottom, item.gap)
                     }
                     .padding(.leading, 12).padding(.trailing, 16)
-                    .frame(width: bounds.size.width)
+                    .frame(width: size.width)
                     .environment(\.self, environment)
                     .id(item.id)
                 }
