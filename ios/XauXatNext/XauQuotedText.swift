@@ -5,6 +5,8 @@ import UIKit
 
 struct XauQuotedText: View {
     let quote: ConversationQuote
+    var media: XauQuoteMedia? = nil
+    var thumbnail: CGImage? = nil
     var open: ((XauHistory.Message.RowID) -> Void)?
 
     var body: some View {
@@ -18,7 +20,37 @@ struct XauQuotedText: View {
         }
     }
 
+    // Keep the text, thumbnail and file icon inside the same jump button.
     private var preview: some View {
+        ZStack(alignment: .topTrailing) {
+            if let thumbnail {
+                quoteText.padding(.trailing, 70)
+                Image(decorative: thumbnail, scale: 1)
+                    .resizable()
+                    .aspectRatio(contentMode: .fill)
+                    .frame(width: 68, height: 68)
+                    .clipped()
+                    .padding(.top, -6)
+                    .padding(.trailing, -12)
+                    .padding(.bottom, -6)
+                    .accessibilityHidden(true)
+            } else if media == .document || media == .voice {
+                quoteText.padding(.trailing, 20)
+                Image(systemName: media == .document ? "doc.fill" : "mic.fill")
+                    .resizable()
+                    .aspectRatio(contentMode: .fit)
+                    .foregroundColor(Color(uiColor: .tertiaryLabel))
+                    .frame(width: 18, height: 18)
+                    .padding(.trailing, -6)
+                    .accessibilityHidden(true)
+            } else {
+                quoteText
+            }
+        }
+        .contentShape(Rectangle())
+    }
+
+    private var quoteText: some View {
         // ciQuotedMsgView of the original. The strip behind it comes from
         // XauBubbleHeader.
         VStack(alignment: .leading, spacing: 2) {
@@ -73,40 +105,19 @@ enum XauQuoteMedia: Equatable {
 
 /// FramedItemView.ciQuoteView. Keep decoding above XauBubbleHeader because
 /// its hidden sizing copy must not start a second decode.
-struct XauQuotedBubble<Header: View, Content: View>: View {
+struct XauQuotedBubble<Content: View>: View {
     let outgoing: Bool
     let media: XauQuoteMedia?
-    @ViewBuilder let header: () -> Header
+    let quote: ConversationQuote
+    let open: (XauHistory.Message.RowID) -> Void
     @ViewBuilder let content: () -> Content
     @State private var decoded: (key: XauQuoteMedia, image: CGImage)?
 
     var body: some View {
         XauBubbleHeader(outgoing: outgoing) {
-            ZStack(alignment: .topTrailing) {
-                if let media, let decoded, decoded.key == media {
-                    header().padding(.trailing, 70)
-                    Image(decorative: decoded.image, scale: 1)
-                        .resizable()
-                        .aspectRatio(contentMode: .fill)
-                        .frame(width: 68, height: 68)
-                        .clipped()
-                        .padding(.top, -6)
-                        .padding(.trailing, -12)
-                        .padding(.bottom, -6)
-                        .accessibilityHidden(true)
-                } else if media == .document || media == .voice {
-                    header().padding(.trailing, 20)
-                    Image(systemName: media == .document ? "doc.fill" : "mic.fill")
-                        .resizable()
-                        .aspectRatio(contentMode: .fit)
-                        .foregroundColor(Color(uiColor: .tertiaryLabel))
-                        .frame(width: 18, height: 18)
-                        .padding(.trailing, -6)
-                        .accessibilityHidden(true)
-                } else {
-                    header()
-                }
-            }
+            XauQuotedText(quote: quote, media: media,
+                          thumbnail: decoded?.key == media ? decoded?.image : nil,
+                          open: open)
         } content: {
             content()
         }

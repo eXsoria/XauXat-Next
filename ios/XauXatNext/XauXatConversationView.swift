@@ -1255,16 +1255,14 @@ private struct ConversationTimeline: View {
             if let quote = message.quote {
                 let media = XauQuoteMedia.resolve(id, in: entries.rows,
                                                   reading: allowQuoteMedia && openResult == nil && !covered)
-                XauQuotedBubble(outgoing: id.outgoing, media: media) {
-                    XauQuotedText(quote: quote) { target in
-                        guard openQuote(id, target) else { return }
-                        Task { @MainActor [weak scrollView] in
-                            guard let scrollView, let index = scrollView.listState.items.firstIndex(where: {
-                                $0.id == .text(target)
-                            }) else { return }
-                            if reduceMotion { scrollView.scrollToItem(index) }
-                            else { await scrollView.scrollToItemAnimated(index) }
-                        }
+                XauQuotedBubble(outgoing: id.outgoing, media: media, quote: quote) { target in
+                    guard openQuote(id, target) else { return }
+                    Task { @MainActor [weak scrollView] in
+                        guard let scrollView, let index = scrollView.listState.items.firstIndex(where: {
+                            $0.id == .text(target)
+                        }) else { return }
+                        if reduceMotion { scrollView.scrollToItem(index) }
+                        else { await scrollView.scrollToItemAnimated(index) }
                     }
                 } content: { bubbleText(message, sticker: sticker) }
             } else if message.forwarded {
