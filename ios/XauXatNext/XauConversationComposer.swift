@@ -19,6 +19,7 @@ struct XauConversationComposer: View {
     var startLive: (() -> Void)?
     var protectText: (() -> Void)?
     var writingLive = false
+    var pulseLiveButton = false
     var expressions: XauExpressionScope?
     var transfers: XauFileTransfers?
     var sendExpression: ((XauPickedAttachment) async throws -> Void)? = nil
@@ -458,7 +459,7 @@ struct XauConversationComposer: View {
     private var sendControl: some View {
         Button(action: submit) {
             Image(systemName: original == nil && !writingLive ? "arrow.up.circle.fill" : "checkmark.circle.fill")
-                .resizable().frame(width: 29, height: 29)
+                .resizable().modifier(XauLiveSendPulse(enabled: writingLive && pulseLiveButton))
                 .frame(width: 31, height: 31)
                 .padding([.bottom, .trailing], 4)
                 .frame(minWidth: 44, minHeight: 44, alignment: .bottomTrailing)
