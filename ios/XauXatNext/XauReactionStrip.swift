@@ -1,3 +1,4 @@
+// UI from eXsoria/XauXat 8d263036, Chat/ChatView.swift. AGPL-3.0, see ios/NOTICE.md.
 // Adapted from XauXat 0.0.1 ChatView. Copyright © 2022 SimpleX Chat.
 // The Next engine supplies the two authors and owns pending changes. See ios/NOTICE.md.
 import SwiftUI
@@ -80,13 +81,13 @@ struct XauGroupReactionStrip: View {
                             HStack(spacing: 4) {
                                 Text(verbatim: badge.id.glyph)
                                 if badge.count > 1 {
-                                    Text(verbatim: String(badge.count)).fontWeight(badge.mine ? .bold : .light)
+                                    Text(verbatim: String(badge.count))
+                                        .fontWeight(badge.mine ? .bold : .light)
+                                        .foregroundColor(badge.mine ? Color.accentColor : .secondary)
                                 }
                             }
                             .font(.caption)
-                            .foregroundColor(badge.mine ? Color.accentColor : .secondary)
                             .padding(.horizontal, 6).padding(.vertical, 4)
-                            .background(badge.mine ? Color.accentColor.opacity(0.13) : Color.clear, in: Capsule())
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
