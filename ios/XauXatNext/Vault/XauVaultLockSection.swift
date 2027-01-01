@@ -1,3 +1,4 @@
+// XauXat 8d263036 · LocalAuth/VaultPINView.swift · VaultLockOptions (AGPL-3.0)
 // VaultLockSection and VaultLockOptions, XauXat 370, VaultPINView.swift.
 // See ios/NOTICE.md. Only the authenticated profile's personal vaults appear.
 import SwiftUI
@@ -10,7 +11,6 @@ struct XauVaultLockSection: View {
     @State private var owner: UUID?
     @State private var request: VaultRequest?
     @State private var failed = false
-    @State private var unavailable = false
     @State private var generation = UUID()
 
     var body: some View {
@@ -39,7 +39,6 @@ struct XauVaultLockSection: View {
                 PersonalVaultView(request: item, profile: profile).id(item.id)
             }
         }
-        .xauUnavailable($unavailable)
         .task(id: generation) { await load(generation) }
         .onChange(of: phase) { _ in reload() }
         .onChange(of: profile.slotID) { _ in reload() }
@@ -73,8 +72,10 @@ struct XauVaultLockSection: View {
         XauXatSettingsDivider()
         option("Usar o mesmo PIN de desbloqueio do XauXat", .app, for: header)
         XauXatSettingsDivider()
-        Button("Apenas Face ID") { unavailable = true }
+        Button("Apenas Face ID") {}
             .buttonStyle(XauXatSettingsActionStyle())
+            .disabled(true)
+            .accessibilityHint("Esta opção não está disponível nesta versão.")
         if header?.method == .separate {
             XauXatSettingsDivider()
             Button("Alterar PIN do cofre") { start(header, .renewPIN) }
@@ -89,6 +90,7 @@ struct XauVaultLockSection: View {
         return Button { start(header, .use(method)) } label: {
             HStack {
                 Text(title)
+                    .multilineTextAlignment(.leading)
                 Spacer()
                 if checked { Image(systemName: "checkmark") }
             }
