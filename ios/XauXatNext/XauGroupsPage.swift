@@ -385,8 +385,28 @@ struct XauCreateGroup: View {
     @State private var issue: String?
     @FocusState private var focus: Bool
 
+    // XauXat 8d263036 · NewChat/AddGroupView.swift (AGPL-3.0).
+    private var ownerName: String? { profile.name.flatMap(GroupResponse.cleanName) }
+    private var canCreate: Bool {
+        ownerName != nil && GroupResponse.cleanName(name) != nil && groups.owner != nil
+            && groups.owner == profile.slotID && !groups.busy && !groups.opening
+    }
+
+    private func createGroup() {
+        guard canCreate else { return }
+        guard let owner = profile.slotID, let ownerName else { return }
+        let title = name
+        let compatible = classic
+        issue = nil
+        Task {
+            guard owner == profile.slotID, compatible == classic, title == name,
+                  ownerName == profile.name.flatMap(GroupResponse.cleanName) else { return }
+            do { room = try await groups.create(title, ownerName: ownerName, as: owner, classic: compatible) }
+            catch { if owner == profile.slotID { issue = groupFailure(error) } }
+        }
+    }
+
     var body: some View {
-        let ownerName = profile.name.flatMap(GroupResponse.cleanName)
         Group {
             if let room {
                 XauInviteGroupMember(id: room, groups: groups, directory: directory, profile: profile, finish: finish)
@@ -400,10 +420,31 @@ struct XauCreateGroup: View {
                             .overlay(alignment: .bottomTrailing) { Image(systemName: "camera.circle.fill").font(.largeTitle) }
                             .frame(maxWidth: .infinity)
                     }
+                    .buttonStyle(.borderless)
+                    .padding(.horizontal, 10)
                     .accessibilityLabel("Imagem do grupo")
                     .listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden)
+                    .listRowInsets(EdgeInsets(top: 8, leading: 0, bottom: 0, trailing: 0))
                     Section {
-                        TextField("Nome do grupo", text: $name).focused($focus).accessibilityIdentifier("group.name")
+                        ZStack(alignment: .leading) {
+                            if !name.isEmpty && GroupResponse.cleanName(name) == nil {
+                                Button { issue = "Escolhe um nome válido com até 50 caracteres." } label: {
+                                    Image(systemName: "exclamationmark.circle").foregroundColor(.red)
+                                }
+                                .accessibilityLabel("Nome inválido")
+                                .buttonStyle(.borderless)
+                            } else {
+                                Image(systemName: "pencil").foregroundColor(.secondary)
+                            }
+                            TextField("Nome do grupo", text: $name)
+                                .padding(.leading, 36)
+                                .focused($focus)
+                                .submitLabel(.continue)
+                                .onSubmit { createGroup() }
+                                .onChange(of: name) { _ in issue = nil }
+                                .accessibilityIdentifier("group.name")
+                        }
                         Toggle("Incógnito", isOn: Binding(get: { false }, set: { _ in unavailable = true }))
                     } footer: {
                         VStack(alignment: .leading, spacing: 4) {
@@ -416,6 +457,9 @@ struct XauCreateGroup: View {
                             if groups.owner == nil && !directory.restoring { Text("A ligação aos servidores está indisponível nesta versão.") }
                             if let issue { Text(verbatim: issue).foregroundStyle(.red) }
                         }
+                        .foregroundColor(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .onTapGesture { focus = false }
                     }
                     Section {
                         Toggle("Compatível com a 0.0.1", isOn: $classic)
@@ -431,28 +475,18 @@ struct XauCreateGroup: View {
                 }
                 .navigationTitle("Criar grupo")
                 .navigationBarTitleDisplayMode(.inline)
-                .onAppear { focus = true }
+                .task {
+                    do { try await Task.sleep(nanoseconds: 1_000_000_000) } catch { return }
+                    if !Task.isCancelled, room == nil, name.isEmpty { focus = true }
+                }
                 .toolbar {
                     ToolbarItem(placement: .navigationBarTrailing) {
                         Button(action: finish) { Image(systemName: "xmark") }.accessibilityLabel("Fechar")
                             .disabled(groups.busy)
                     }
                 }
-                .safeAreaInset(edge: .bottom) {
-                    XauXatPrimaryButton(label: "Criar grupo",
-                                        enabled: ownerName != nil && GroupResponse.cleanName(name) != nil && groups.owner != nil
-                                            && groups.owner == profile.slotID && !groups.busy && !groups.opening) {
-                        guard let owner = profile.slotID, let ownerName else { return }
-                        let title = name
-                        let compatible = classic
-                        issue = nil
-                        Task {
-                            guard owner == profile.slotID, compatible == classic, title == name,
-                                  ownerName == profile.name.flatMap(GroupResponse.cleanName) else { return }
-                            do { room = try await groups.create(title, ownerName: ownerName, as: owner, classic: compatible) }
-                            catch { if owner == profile.slotID { issue = groupFailure(error) } }
-                        }
-                    }
+                .safeAreaInset(edge: .bottom, spacing: 0) {
+                    XauXatPrimaryButton(label: "Criar grupo", enabled: canCreate, action: createGroup)
                     .accessibilityIdentifier("group.create")
                     .padding(.horizontal, 22).padding(.vertical, 12).background(.regularMaterial)
                 }
